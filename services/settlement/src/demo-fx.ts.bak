@@ -1,0 +1,68 @@
+import { createFundedAccount, configureMultisig, server, Keypair } from './stellar';
+import { makeAssets, addTrustline, issueAsset, postFxOffer } from './assets';
+import { buildPathPaymentRelease } from './pathpay';
+
+async function main() {
+  console.log('Setting up dual-currency (EURC -> USDC) cross-border settlement on testnet...\n');
+
+  // Accounts
+  const issuer = await createFundedAccount();    // simulates Circle (issues EURC + USDC)
+  const maker  = await createFundedAccount();    // provides FX liquidity
+  const escrow = await createFundedAccount();    // the 2-of-3 escrow (EU buyer funds in EURC)
+  const seller = await createFundedAccount();    // US seller (wants USDC)
+
+  const { USDC, EURC } = makeAssets(issuer);
+
+  const settlx = Keypair.random();
+  const delubac = Keypair.random();
+  const arbitration = Keypair.random();
+
+  console.log('Issuer (Circle) :', issuer.publicKey());
+  console.log('Escrow          :', escrow.publicKey());
+  console.log('Seller          :', seller.publicKey());
+
+  // Trustlines: escrow must hold EURC; seller must hold USDC; maker holds both
+  console.log('\nEstablishing trustlines...');
+  await addTrustline(escrow, EURC);
+  await addTrustline(seller, USDC);
+  await addTrustline(maker, USDC);
+  await addTrustline(maker, EURC);
+
+  // Fund: buyer deposits 1,000 EURC into escrow; maker holds USDC to sell
+  console.log('Funding escrow with EURC and seeding FX liquidity...');
+  await issueAsset(issuer, escrow.publicKey(), EURC, '1000');
+  await issueAsset(issuer, maker.publicKey(), USDC, '2000');
+  await postFxOffer(maker, USDC, EURC, '2000');   // maker sells USDC for EURC
+
+  // Lock escrow to 2-of-3
+  console.log('Locking escrow to 2-of-3 multisig...\n');
+  await configureMultisig(escrow, { settlx, delubac, arbitration });
+
+  // Release: seller must RECEIVE exactly 950 USDC; escrow spends up to 1000 EURC
+  console.log('Releasing: seller receives exactly 950 USDC, escrow spends <= 1000 EURC...');
+  const tx = await buildPathPaymentRelease(
+    escrow.publicKey(), seller.publicKey(),
+    EURC, '1000',     // sendMax (slippage guard)
+    USDC, '950',      // exact destination amount
+  );
+  tx.sign(settlx);    // signature 1
+  tx.sign(delubac);   // signature 2 -> 2-of-3 met
+  const result = await server.submitTransaction(tx);
+
+  console.log('  SUCCESS. Tx hash:', result.hash);
+  console.log('  View: https://stellar.expert/explorer/testnet/tx/' + result.hash);
+
+  // Confirm seller now holds USDC
+  const sellerAcct = await server.loadAccount(seller.publicKey());
+  const usdcBal = sellerAcct.balances.find(
+    (b: any) => b.asset_code === 'USDC',
+  );
+  console.log('\nSeller USDC balance:', usdcBal?.balance);
+
+  process.exit(0);
+}
+
+main().catch(e => {
+  console.error(e?.response?.data?.extras?.result_codes ?? e);
+  process.exit(1);
+});

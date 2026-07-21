@@ -1,0 +1,374 @@
+const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
+
+export type Currency = 'USDC' | 'EURC';
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    credentials: 'include', // <-- send/receive the settlx_session cookie
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : undefined;
+  if (!res.ok) {
+    const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
+    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    (err as any).status = res.status; // expose status so callers can detect 401
+    throw err;
+  }
+  return data as T;
+}
+
+export type Institution = 'SETTLX' | 'DELUBAC';
+
+export interface Session {
+  role: Role;
+  email: string;
+  displayName?: string;
+  // operator
+  institution?: 'SETTLX' | 'DELUBAC';
+  // customer
+  userId?: string;
+  party?: 'BUYER' | 'SELLER' | 'INSPECTOR';
+}
+
+export interface Deal {
+  id: string;
+  reference: string;
+  state: string;
+  buyerId: string;
+  sellerId: string;
+  totalAmount: string;
+  fundingCurrency: Currency;
+  payoutCurrency: Currency;
+  feeBps: number;
+  feeAmount?: string;
+  fundedAmount?: string;
+  buyerTotalDue?: string;
+  sellerPayout?: string;
+  assetDescription?: string;
+  productType?: string;
+  destinationPort?: string;
+  lcMode?: boolean;
+  escrowContractId?: string;
+  refundDeadline?: string;
+  buyerCountry?: string;
+  sellerCountry?: string;
+  governingLawCountry?: string;
+  incoterm?: string;
+}
+
+export const INCOTERMS = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
+export type Incoterm = (typeof INCOTERMS)[number];
+
+// Kept in sync with services/deal-engine/src/jurisdictions.ts — used to let the
+// buyer declare their own country and preview the governing-law choice before
+// submitting. The server resolves the seller's country independently from the
+// seller's own contact record (never trusts this list for the seller side).
+export const COUNTRIES: Array<{ code: string; en: string; fr: string }> = [
+  { code: 'FR', en: 'France', fr: 'France' },
+  { code: 'IN', en: 'India', fr: 'Inde' },
+  { code: 'US', en: 'United States', fr: 'États-Unis' },
+  { code: 'GB', en: 'United Kingdom', fr: 'Royaume-Uni' },
+  { code: 'DE', en: 'Germany', fr: 'Allemagne' },
+  { code: 'ES', en: 'Spain', fr: 'Espagne' },
+  { code: 'IT', en: 'Italy', fr: 'Italie' },
+  { code: 'NL', en: 'Netherlands', fr: 'Pays-Bas' },
+  { code: 'BE', en: 'Belgium', fr: 'Belgique' },
+  { code: 'CH', en: 'Switzerland', fr: 'Suisse' },
+  { code: 'CN', en: 'China', fr: 'Chine' },
+  { code: 'AE', en: 'United Arab Emirates', fr: 'Émirats arabes unis' },
+  { code: 'SA', en: 'Saudi Arabia', fr: 'Arabie saoudite' },
+  { code: 'ZA', en: 'South Africa', fr: 'Afrique du Sud' },
+  { code: 'NG', en: 'Nigeria', fr: 'Nigeria' },
+  { code: 'MA', en: 'Morocco', fr: 'Maroc' },
+  { code: 'EG', en: 'Egypt', fr: 'Égypte' },
+  { code: 'BR', en: 'Brazil', fr: 'Brésil' },
+  { code: 'SG', en: 'Singapore', fr: 'Singapour' },
+  { code: 'JP', en: 'Japan', fr: 'Japon' },
+  { code: 'CA', en: 'Canada', fr: 'Canada' },
+  { code: 'AU', en: 'Australia', fr: 'Australie' },
+  { code: 'SN', en: 'Senegal', fr: 'Sénégal' },
+  { code: 'CI', en: "Côte d'Ivoire", fr: "Côte d'Ivoire" },
+  { code: 'ML', en: 'Mali', fr: 'Mali' },
+  { code: 'BF', en: 'Burkina Faso', fr: 'Burkina Faso' },
+  { code: 'CM', en: 'Cameroon', fr: 'Cameroun' },
+  { code: 'GA', en: 'Gabon', fr: 'Gabon' },
+  { code: 'CD', en: 'DR Congo', fr: 'RD Congo' },
+];
+
+export interface MissionPhoto { id: string; filename: string; sha256: string; size: number; at: string; lat?: number; lng?: number }
+export interface Mission {
+  id: string; dealId: string; milestoneId: string; controllerId: string;
+  assignmentScore: number;
+  status: 'ASSIGNED' | 'ACCEPTED' | 'SUBMITTED' | 'PAID' | 'DECLINED';
+  lcVerified: boolean; deliveryNoteVerified: boolean; contentsMatch: boolean;
+  notes?: string; photos: MissionPhoto[];
+  feeAmount?: string; paidTxHash?: string;
+  assignedAt: string; acceptedAt?: string; submittedAt?: string; paidAt?: string;
+  declinedBy?: string[];
+  controllerName?: string;
+  deal?: {
+    reference: string; state: string; assetDescription?: string;
+    productType?: string; destinationPort?: string; lcMode?: boolean;
+    totalAmount?: string; payoutCurrency?: string;
+  } | null;
+  milestone?: { seq: number; title: string; pct: number; state: string } | null;
+}
+export interface ControllerRank {
+  userId: string; name: string; score: number;
+  breakdown: { port: number; product: number; zone: number; rating: number; trust: number };
+  rating: string; trustScore: number; missionsCompleted: number; missionFee: string;
+}
+export interface ControllerProfile {
+  userId: string; homePorts: string[]; zones: string[]; productTypes: string[];
+  rating: string; trustScore: number; missionsCompleted: number; missionFee: string; status: string;
+}
+
+export interface Proposal {
+  kind: 'RELEASE' | 'REFUND' | 'FINALISE';
+  status: 'NONE' | 'PROPOSED' | 'EXECUTED' | 'CANCELLED';
+  approvals: Array<{ approver: string; at: string }>;
+  threshold: number;
+  signaturesCollected: number;
+  txHash?: string;
+  state?: string;
+  sellerPayout?: string;
+  refundedAmount?: string;
+}
+
+export interface InspectionResult {
+  state: string;
+  invoiceFunded: string;
+  feeCollected: string;
+  fundTxHash?: string;
+  swapTxHash?: string;
+  feeTxHash?: string;
+  swapRate?: number;
+  swapSourceMax?: string;
+}
+
+export interface Contact {
+  id: string;
+  userId: string;
+  name: string;
+  role: 'BUYER' | 'SELLER' | 'BOTH' | 'INSPECTOR';
+  publicKey: string;
+  country?: string;
+}
+
+export interface Milestone {
+  id: string; seq: number; title: string; description?: string;
+  pct: number; state: string; trancheAmount?: string; txHash?: string;
+}
+export interface DealDocument {
+  id: string; filename: string; sha256: string; uploadedBy: string; uploadedAt: string;
+}
+
+export type OfficialDocType =
+  | 'PURCHASE_CONTRACT' | 'LETTER_OF_CREDIT' | 'DEPOSIT_CERTIFICATE'
+  | 'PROFORMA_INVOICE' | 'COMMERCIAL_INVOICE' | 'DELIVERY_NOTE' | 'PACKING_LIST'
+  | 'CERTIFICATE_OF_ORIGIN' | 'INSURANCE_CERTIFICATE' | 'CONTRACT_AMENDMENT';
+
+export interface Amendment {
+  id: string; dealId: string; seq: number; description: string;
+  proposedBy: 'BUYER' | 'SELLER'; status: 'PROPOSED' | 'ACCEPTED' | 'REJECTED';
+  createdAt: string; respondedAt?: string;
+}
+
+export interface DocumentTemplate {
+  id: string; docType: OfficialDocType; countryCode: string | null; label: string;
+  extraClauseText: string | null; extraFields: Array<{ label: string; value: string }>;
+  referenceFilename: string | null; referenceSha256: string | null; referenceTextPreview: string | null;
+  createdBy: string; updatedBy: string | null; createdAt: string; updatedAt: string;
+}
+export interface GeneratedDocument {
+  id: string; docType: OfficialDocType; lang: 'en' | 'fr';
+  filename: string; sha256: string; generatedBy: string; createdAt: string;
+}
+
+export type Role = 'OPERATOR' | 'CUSTOMER';
+
+export const api = {
+  // auth
+  login: (email: string, password: string) =>
+    req<Session>('POST', '/v1/auth/login', { email, password }),
+  logout: () => req<{ ok: boolean }>('POST', '/v1/auth/logout'),
+  me: () => req<Session>('GET', '/v1/auth/me'),
+
+  // wallets
+  provisionWallet: (userId: string) =>
+    req<{ userId: string; publicKey: string }>('POST', '/v1/wallets/provision', { userId }),
+  listDestinations: (userId: string) =>
+    req<Array<{ address: string; label?: string; verified: boolean }>>('GET', `/v1/wallets/${userId}/destinations`),
+  registerDestination: (userId: string, address: string, label?: string) =>
+    req<{ userId: string; address: string }>('POST', `/v1/wallets/${userId}/destinations`, { address, label }),
+  withdraw: (userId: string, destination: string, currency: Currency, amount: string) =>
+    req<{ txHash: string; from: string; to: string; explorer: string }>('POST', `/v1/wallets/${userId}/withdraw`, { destination, currency, amount }),
+
+  // governance — approver now comes from the session, not the body
+  proposeRelease: (id: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/release/propose`, {}),
+  cosignRelease: (id: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/release/cosign`, {}),
+  proposeRefund: (id: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/refund/propose`, {}),
+  cosignRefund: (id: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, {}),
+  proposal: (id: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE' = 'RELEASE') =>
+  req<Proposal>('GET', `/v1/deals/${id}/proposal?kind=${kind}`),
+  refundTimelock: (id: string) =>
+    req<{ state: string; refundedAmount: string; txHash: string; explorer: string }>('POST', `/v1/deals/${id}/refund/timelock`),
+  openProposals: () =>
+    req<Array<{
+      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string;
+      totalAmount?: string; fundingCurrency?: string; payoutCurrency?: string;
+      approvals: Array<{ approver: string; at: string }>; threshold: number; signaturesCollected: number;
+    }>>('GET', '/v1/proposals'),
+  contacts: () => req<Contact[]>('GET', '/v1/contacts'),
+  setTerms: (id: string, b: { timelockWindowSecs?: number; inspectorId?: string; governingLawCountry?: string; incoterm?: Incoterm }) =>
+    req<Deal>('POST', `/v1/deals/${id}/terms`, b),
+  setMilestones: (id: string, ms: { seq: number; title: string; pct: number }[]) =>
+    req<{ ok: boolean }>('PUT', `/v1/deals/${id}/milestones`, { milestones: ms }),
+  addDocument: (id: string, d: { filename: string; sha256: string }) =>
+    req<{ ok: boolean }>('POST', `/v1/deals/${id}/documents`, d),
+
+  // official documents (contract, LC, deposit certificate)
+  generateDocument: (id: string, docType: OfficialDocType, lang: 'en' | 'fr', extra?: {
+    milestoneSeq?: number; hsCode?: string; logisticsDetails?: string;
+    originCountry?: string; tradeAgreement?: string;
+    insurer?: string; policyNumber?: string; insuredValue?: string; coverageType?: string;
+    amendmentId?: string;
+  }) =>
+    req<GeneratedDocument>('POST', `/v1/deals/${id}/documents/generate`, { docType, lang, ...extra }),
+  listGeneratedDocuments: (id: string) =>
+    req<GeneratedDocument[]>('GET', `/v1/deals/${id}/documents/generated`),
+
+  // contract amendments
+  proposeAmendment: (id: string, description: string) =>
+    req<Amendment>('POST', `/v1/deals/${id}/amendments`, { description }),
+  listAmendments: (id: string) =>
+    req<Amendment[]>('GET', `/v1/deals/${id}/amendments`),
+  acceptAmendment: (id: string, amendmentId: string) =>
+    req<Amendment>('POST', `/v1/deals/${id}/amendments/${amendmentId}/accept`, {}),
+  rejectAmendment: (id: string, amendmentId: string) =>
+    req<Amendment>('POST', `/v1/deals/${id}/amendments/${amendmentId}/reject`, {}),
+
+  // document templates (SettlX-maintained, per docType + optional country)
+  listTemplates: () => req<DocumentTemplate[]>('GET', '/v1/document-templates'),
+  getTemplate: (id: string) => req<DocumentTemplate>('GET', `/v1/document-templates/${id}`),
+  saveTemplate: (b: {
+    docType: OfficialDocType; countryCode?: string; label: string;
+    extraClauseText?: string; extraFields?: Array<{ label: string; value: string }>;
+  }) => req<DocumentTemplate>('POST', '/v1/document-templates', b),
+  deleteTemplate: (id: string) => req<{ ok: boolean }>('DELETE', `/v1/document-templates/${id}`),
+  uploadTemplateReferenceFile: async (id: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${BASE}/v1/document-templates/${id}/reference-file`, {
+      method: 'POST', credentials: 'include', body: fd,
+    });
+    const data = await res.json().catch(() => undefined);
+    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+    return data as { id: string; referenceFilename: string; referenceSha256: string; referenceTextPreview: string | null };
+  },
+  templateReferenceFileUrl: (id: string) => `${BASE}/v1/document-templates/${id}/reference-file`,
+
+  generatedDocumentUrl: (dealId: string, docId: string) =>
+    `${BASE}/v1/deals/${dealId}/documents/generated/${docId}/download`,
+  inviteSeller: (b: { email: string; name: string }) =>
+    req<{ userId: string; name: string; email: string; link: string }>('POST', '/v1/sellers/invite', b),
+  inviteInfo: (token: string) =>
+    req<{ email: string; name: string }>('GET', `/v1/sellers/invite/${token}`),
+  registerSeller: (b: { token: string; password: string }) =>
+    req<{ ok: boolean; email: string }>('POST', '/v1/sellers/register', b),
+  // milestone & document reads
+  getMilestones: (id: string) =>
+    req<Milestone[]>('GET', `/v1/deals/${id}/milestones`),
+  getDocuments: (id: string) =>
+    req<DealDocument[]>('GET', `/v1/deals/${id}/documents`),
+
+  // handshake
+  submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
+  acceptDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/accept`, {}),
+  rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
+
+  // finalise governance (2-of-3)
+  proposeFinalise: (id: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/finalise/propose`, {}),
+  cosignFinalise: (id: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/finalise/cosign`, {}),
+  // milestone lifecycle
+  claimMilestone: (id: string, seq: number) =>
+    req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/claim`, {}),
+  acceptMilestone: (id: string, seq: number) =>
+    req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/accept`, {}),
+  disputeMilestone: (id: string, seq: number, reason: string) =>
+    req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/dispute`, { reason }),
+
+  // milestone release governance (2-of-3)
+  proposeMilestoneRelease: (id: string, seq: number) =>
+    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/propose`, {}),
+  cosignMilestoneRelease: (id: string, seq: number) =>
+    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, {}),
+  milestoneProposal: (id: string, seq: number) =>
+    req<Proposal>('GET', `/v1/deals/${id}/milestones/${seq}/proposal?kind=RELEASE`),
+
+  createDeal: (b: {
+    sellerId: string; totalAmount: string;
+    fundingCurrency: Currency; payoutCurrency: Currency;
+    assetDescription?: string;
+    productType?: string;
+    destinationPort?: string;
+    lcMode?: boolean;
+    buyerCountry: string;
+    governingLawCountry?: string;
+    incoterm?: Incoterm;
+  }) => req<Deal>('POST', '/v1/deals', b),
+
+  // controller missions
+  missionsMine: () => req<Mission[]>('GET', '/v1/missions/mine'),
+  controllerMe: () => req<ControllerProfile>('GET', '/v1/controllers/me'),
+  acceptMission: (id: string) => req<{ ok: boolean; status: string }>('POST', `/v1/missions/${id}/accept`, {}),
+  declineMission: (id: string, reason?: string) =>
+    req<{ ok: boolean; status: string; reassigned: boolean; newControllerId?: string }>(
+      'POST', `/v1/missions/${id}/decline`, { reason }),
+  submitMission: (id: string, b: { lcVerified: boolean; deliveryNoteVerified: boolean; contentsMatch: boolean; notes?: string }) =>
+    req<{ ok: boolean; status: string; milestoneState: string; paidTxHash?: string; explorer?: string; paymentError?: string }>(
+      'POST', `/v1/missions/${id}/submit`, b),
+  uploadMissionPhoto: async (id: string, file: File, geo?: { lat: number; lng: number }) => {
+    const fd = new FormData();
+    // fields must precede the file so @fastify/multipart exposes them on file.fields
+    if (geo) { fd.append('lat', String(geo.lat)); fd.append('lng', String(geo.lng)); }
+    fd.append('file', file);
+    const res = await fetch(`${BASE}/v1/missions/${id}/photos`, {
+      method: 'POST', credentials: 'include', body: fd,
+    });
+    const data = await res.json().catch(() => undefined);
+    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+    return data as { id: string; sha256: string; count: number };
+  },
+  missionPhotoUrl: (missionId: string, photoId: string) =>
+    `${BASE}/v1/missions/${missionId}/photos/${photoId}`,
+  controllersRanking: (dealId: string) =>
+    req<ControllerRank[]>('GET', `/v1/deals/${dealId}/controllers/ranking`),
+  dealMissions: (dealId: string) => req<Mission[]>('GET', `/v1/deals/${dealId}/missions`),
+  listDeals: () => req<Deal[]>('GET', '/v1/deals'),
+  getDeal: (id: string) => req<Deal>('GET', `/v1/deals/${id}`),
+  compliance: (id: string) => req<Deal>('POST', `/v1/deals/${id}/compliance`),
+  escrow: (id: string) => req<{ escrowContractId: string; refundDeadline: string; state: string }>('POST', `/v1/deals/${id}/escrow`),
+  inspection: (id: string) => req<InspectionResult>('POST', `/v1/deals/${id}/inspection`),
+  conditions: (id: string) => req<Deal>('POST', `/v1/deals/${id}/conditions`),
+  audit: (id: string) => req<{ chainIntact: boolean; count: number; events: Array<{ eventType: string; actor: string; thisHash: string; createdAt: string }> }>('GET', `/v1/deals/${id}/audit`),
+
+  // Horizon balance (testnet, read-only) — leave credentials off; it's a third-party origin
+  balance: async (publicKey: string) => {
+    const res = await fetch(`https://horizon-testnet.stellar.org/accounts/${publicKey}`);
+    if (!res.ok) return [];
+    const j = await res.json();
+    return (j.balances ?? [])
+      .filter((b: any) => b.asset_type !== 'native')        // drop XLM (network gas)
+      .map((b: any) => ({ code: b.asset_code, balance: b.balance }));
+  },
+};

@@ -1,0 +1,17 @@
+node_modules/
+.turbo/
+dist/
+.next/
+out/
+target/
+*.tsbuildinfo
+.env
+.env.local
+coverage/
+.DS_Store
+*.tfstate*
+
+uploads/
+generated-documents/
+demo-transactions/
+template-reference-files/

@@ -1,0 +1,51 @@
+import {
+  createFundedAccount, configureMultisig, buildPayment, server, Keypair,
+} from './stellar';
+
+async function main() {
+  console.log('Creating + funding escrow and signer accounts on testnet...\n');
+
+  // The escrow account (will be locked to 2-of-3) and the seller (payout target)
+  const escrow = await createFundedAccount();
+  const seller = await createFundedAccount();
+
+  // The three co-signers
+  const settlx = Keypair.random();
+  const delubac = Keypair.random();
+  const arbitration = Keypair.random();
+
+  console.log('Escrow account :', escrow.publicKey());
+  console.log('Seller account :', seller.publicKey());
+  console.log('SettlX signer  :', settlx.publicKey());
+  console.log('Delubac signer :', delubac.publicKey());
+  console.log('Arbitration    :', arbitration.publicKey());
+
+  console.log('\nConfiguring escrow as 2-of-3 native multisig...');
+  await configureMultisig(escrow, { settlx, delubac, arbitration });
+  console.log('Done. Master key disabled; thresholds = 2.\n');
+
+  // ── Attempt 1: pay with ONLY SettlX's signature (1 of 3) → must FAIL ──
+  console.log('Attempt 1: release signed by SettlX alone (1 signature)...');
+  try {
+    const tx1 = await buildPayment(escrow.publicKey(), seller.publicKey(), '100');
+    tx1.sign(settlx);                       // only one signature
+    await server.submitTransaction(tx1);
+    console.log('  UNEXPECTED: succeeded with one signature!');
+  } catch (e: any) {
+    const codes = e?.response?.data?.extras?.result_codes;
+    console.log('  Rejected as expected. result_codes:', JSON.stringify(codes));
+  }
+
+  // ── Attempt 2: pay with SettlX + Delubac (2 of 3) → must SUCCEED ──
+  console.log('\nAttempt 2: release co-signed by SettlX + Banque Delubac (2 signatures)...');
+  const tx2 = await buildPayment(escrow.publicKey(), seller.publicKey(), '100');
+  tx2.sign(settlx);                         // signature 1
+  tx2.sign(delubac);                        // signature 2 → threshold met
+  const result = await server.submitTransaction(tx2);
+  console.log('  SUCCESS. Tx hash:', result.hash);
+  console.log('  View: https://stellar.expert/explorer/testnet/tx/' + result.hash);
+
+  process.exit(0);
+}
+
+main().catch(e => { console.error(e); process.exit(1); });

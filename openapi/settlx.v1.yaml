@@ -1,0 +1,240 @@
+openapi: 3.1.0
+info:
+  title: SettlX API
+  version: 1.0.0
+  description: Trust infrastructure for global trade — escrow, multisig, verification on Stellar.
+servers:
+  - url: https://api.settlx.io/v1
+    description: Production
+  - url: http://localhost:3000/v1
+    description: Local
+security:
+  - oauth2: []
+
+paths:
+  /parties:
+    post:
+      summary: Create party and trigger KYC/KYB
+      operationId: createParty
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PartyCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Party' }
+
+  /parties/{id}/kyc:
+    get:
+      summary: Get KYC/KYB status
+      operationId: getKyc
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KycStatus' }
+
+  /deals:
+    post:
+      summary: Create a deal (DRAFT)
+      operationId: createDeal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DealCreate' }
+      responses:
+        '201':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deal' }
+    get:
+      summary: List deals
+      operationId: listDeals
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Deal' }
+
+  /deals/{id}:
+    get:
+      summary: Get deal detail
+      operationId: getDeal
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deal' }
+
+  /deals/{id}/agree:
+    post:
+      summary: Both parties accept terms -> AGREED
+      operationId: agreeDeal
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Transitioned }
+
+  /deals/{id}/escrow:
+    post:
+      summary: Provision 2-of-3 Stellar escrow account
+      operationId: provisionEscrow
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '201':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Escrow' }
+
+  /deals/{id}/deposits:
+    post:
+      summary: Register/confirm an on-chain deposit
+      operationId: registerDeposit
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '202': { description: Accepted }
+
+  /deals/{id}/inspections:
+    post:
+      summary: Request inspection (Vallis/Outspection)
+      operationId: requestInspection
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '201':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Inspection' }
+
+  /inspections/{id}/report:
+    put:
+      summary: Upload inspection report (hashed + anchored)
+      operationId: uploadReport
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Recorded }
+
+  /deals/{id}/release:
+    post:
+      summary: Evaluate conditions, build tx, SettlX signs (1 of 2)
+      operationId: initiateRelease
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReleaseProposal' }
+        '409': { description: conditions_not_met or compliance_required }
+
+  /deals/{id}/release/cosign:
+    post:
+      summary: Partner (Banque Delubac) co-signs (2 of 2) -> submit
+      operationId: cosignRelease
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Submitted to Stellar }
+
+  /deals/{id}/audit:
+    get:
+      summary: Full hash-chained audit trail
+      operationId: getAudit
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditEvent' }
+
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.settlx.io/oauth/token
+          scopes: {}
+  schemas:
+    PartyCreate:
+      type: object
+      required: [type, legalName, jurisdiction]
+      properties:
+        type: { type: string, enum: [BUYER, SELLER, INSPECTOR, PARTNER, BANK] }
+        legalName: { type: string }
+        jurisdiction: { type: string }
+    Party:
+      allOf:
+        - $ref: '#/components/schemas/PartyCreate'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            kycStatus: { type: string, enum: [PENDING, PASSED, REJECTED] }
+            walletAddress: { type: string }
+    KycStatus:
+      type: object
+      properties:
+        status: { type: string, enum: [PENDING, PASSED, REJECTED] }
+    DealCreate:
+      type: object
+      required: [buyerId, sellerId, totalAmount, fundingCurrency, payoutCurrency, feeBps]
+      properties:
+        buyerId: { type: string, format: uuid }
+        sellerId: { type: string, format: uuid }
+        corridor: { type: string }
+        assetDescription: { type: string }
+        totalAmount: { type: number }
+        fundingCurrency: { type: string, enum: [USDC, EURC] }
+        payoutCurrency: { type: string, enum: [USDC, EURC] }
+        partialPct: { type: number }
+        feeBps: { type: integer, minimum: 100, maximum: 300 }
+        maxSlippageBps: { type: integer, default: 50 }
+    Deal:
+      allOf:
+        - $ref: '#/components/schemas/DealCreate'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            reference: { type: string }
+            state: { type: string }
+            escrowAddress: { type: string }
+            fxMode: { type: string, enum: [NONE, PATH_PAYMENT] }
+    Escrow:
+      type: object
+      properties:
+        address: { type: string }
+        signers: { type: array, items: { type: string } }
+        threshold: { type: integer }
+    Inspection:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string, enum: [VALLIS, OUTSPECTION, LOCAL] }
+        status: { type: string, enum: [REQUESTED, DEPLOYED, PASS, FAIL] }
+    ReleaseProposal:
+      type: object
+      properties:
+        xdr: { type: string }
+        signaturesCollected: { type: integer }
+        threshold: { type: integer }
+    AuditEvent:
+      type: object
+      properties:
+        eventType: { type: string }
+        actor: { type: string }
+        payload: { type: object }
+        thisHash: { type: string }
+        createdAt: { type: string, format: date-time }

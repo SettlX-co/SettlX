@@ -1,0 +1,82 @@
+import 'dotenv/config';
+import { Keypair, Asset } from '@stellar/stellar-sdk';
+import {
+  server, provisionSponsoredAccount, configureMultisig, submitWithFeeBump,
+} from './stellar.js';
+import { issueAsset, postFxOffer } from './assets.js';
+import {
+  Operation, TransactionBuilder, BASE_FEE, Networks,
+} from '@stellar/stellar-sdk';
+
+const FRIENDBOT = 'https://friendbot.stellar.org';
+const NETWORK = Networks.TESTNET;
+
+async function friendbotFund(kp: Keypair, label: string) {
+  const res = await fetch(`${FRIENDBOT}?addr=${encodeURIComponent(kp.publicKey())}`);
+  if (!res.ok) throw new Error(`friendbot failed for ${label} ${kp.publicKey()}: ${res.status}`);
+  console.log(`  funded ${label}: ${kp.publicKey()}`);
+}
+
+async function main() {
+  console.log('Generating production-model keys + provisioning on testnet...\n');
+
+  // Operational + role keys
+  const sponsor = Keypair.random();      // SettlX: pays reserves + fees
+  const issuer = Keypair.random();       // simulates Circle (testnet only)
+  const maker = Keypair.random();        // FX liquidity (testnet only)
+  const escrow = Keypair.random();       // per-deal escrow (sponsored)
+  const seller = Keypair.random();       // beneficiary (sponsored)
+  const settlx = Keypair.random();       // signer 1
+  const delubac = Keypair.random();      // signer 2
+  const arbitration = Keypair.random();  // signer 3
+
+  // Fund the accounts that must self-exist with XLM (operational + testnet sim)
+  console.log('Funding operational accounts via Friendbot...');
+  await friendbotFund(sponsor, 'SPONSOR');
+  await friendbotFund(issuer, 'ISSUER');
+  await friendbotFund(maker, 'MAKER');
+
+  // Set ASSET_ISSUER_PUBKEY in the environment so settlement helpers resolve assets.
+  process.env.ASSET_ISSUER_PUBKEY = issuer.publicKey();
+  const usdc = new Asset('USDC', issuer.publicKey());
+  const eurc = new Asset('EURC', issuer.publicKey());
+
+  // Provision the SELLER: sponsored account with USDC+EURC trustlines, zero XLM.
+  console.log('\nProvisioning sponsored seller (USDC+EURC trustlines, no XLM)...');
+  await provisionSponsoredAccount(sponsor, seller);
+
+  // Provision the ESCROW: sponsored account with trustlines, then 2-of-3 multisig.
+  console.log('Provisioning sponsored escrow (USDC+EURC trustlines, no XLM)...');
+  await provisionSponsoredAccount(sponsor, escrow);
+
+  console.log('Configuring escrow as 2-of-3 multisig (fee-bumped)...');
+  await configureMultisig(sponsor, escrow, { settlx, delubac, arbitration });
+
+  // Maker needs trustlines too, then fund maker + escrow with stablecoins.
+  console.log('Funding stablecoin balances (testnet issuance)...');
+  await provisionSponsoredAccount(sponsor, maker); // maker holds USDC+EURC trustlines
+  await issueAsset(issuer, escrow.publicKey(), usdc, '5000');   // escrow USDC for same-ccy releases
+  await issueAsset(issuer, escrow.publicKey(), eurc, '5000');   // escrow EURC for cross-ccy releases
+  await issueAsset(issuer, maker.publicKey(), usdc, '10000');   // maker USDC liquidity
+
+  console.log('Posting FX liquidity (maker sells USDC for EURC ~1:1)...');
+  await postFxOffer(maker, usdc, eurc, '10000');
+
+  // Output the .env block
+  console.log('\n=== Copy into services/deal-engine/.env and services/settlement/.env ===\n');
+  console.log(`ASSET_ISSUER_PUBKEY=${issuer.publicKey()}`);
+  console.log(`SPONSOR_SECRET=${sponsor.secret()}`);
+  console.log(`ESCROW_SECRET=${escrow.secret()}`);
+  console.log(`SETTLX_SECRET=${settlx.secret()}`);
+  console.log(`DELUBAC_SECRET=${delubac.secret()}`);
+  console.log(`ARBITRATION_SECRET=${arbitration.secret()}`);
+  console.log(`SELLER_SECRET=${seller.secret()}`);
+  console.log(`# testnet-only liquidity simulation`);
+  console.log(`ISSUER_SECRET=${issuer.secret()}`);
+  console.log(`MAKER_SECRET=${maker.secret()}`);
+  console.log(`\nEscrow account: https://stellar.expert/explorer/testnet/account/${escrow.publicKey()}`);
+
+  process.exit(0);
+}
+
+main().catch(e => { console.error(e); process.exit(1); });

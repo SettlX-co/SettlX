@@ -1,0 +1,20 @@
+{
+  "name": "settlx",
+  "private": true,
+  "packageManager": "pnpm@9.0.0",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "openapi:gen": "openapi-typescript openapi/settlx.v1.yaml -o packages/sdk/src/types.ts"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.5.0",
+    "openapi-typescript": "^7.0.0",
+    "@types/node": "^20.0.0"
+  }
+}

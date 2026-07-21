@@ -1,0 +1,1025 @@
+import { useEffect, useState } from 'react';
+import { api, COUNTRIES } from './api';
+import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment } from './api';
+import { useSession } from './session';
+import { useTranslation } from 'react-i18next';
+
+type Approval = { approver: string; at: string };
+type Proposal = {
+  kind: 'RELEASE' | 'REFUND' | 'FINALISE';
+  status: 'NONE' | 'PROPOSED' | 'EXECUTED' | 'CANCELLED';
+  approvals: Approval[];
+  threshold: number;
+  signaturesCollected: number;
+  txHash?: string;
+};
+
+const APPROVERS = ['SETTLX', 'DELUBAC'] as const;
+const MILESTONE_REQUIRED = new Set<OfficialDocType>(['DELIVERY_NOTE', 'PACKING_LIST']);
+
+function emptyDocModal(docType: OfficialDocType, milestoneSeq = '') {
+  return {
+    docType, milestoneSeq, hsCode: '', logisticsDetails: '',
+    originCountry: '', tradeAgreement: '',
+    insurer: '', policyNumber: '', insuredValue: '', coverageType: '',
+    amendmentId: '',
+  };
+}
+
+export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
+  const { session } = useSession();
+  const { t, i18n } = useTranslation();
+  const me = session?.institution;                  // operator: 'SETTLX' | 'DELUBAC'
+  const isOperator = session?.role === 'OPERATOR';
+  const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
+  const isSeller = session?.role === 'CUSTOMER' && session?.party === 'SELLER';
+  const isInspector = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
+
+  const [deal, setDeal] = useState<Deal | null>(null);
+  const [missions, setMissions] = useState<Mission[]>([]);
+  const [milestones, setMilestones] = useState<Milestone[]>([]);
+  const [docs, setDocs] = useState<DealDocument[]>([]);
+  const [genDocs, setGenDocs] = useState<GeneratedDocument[]>([]);
+  const [genBusy, setGenBusy] = useState<OfficialDocType | ''>('');
+  const [genErr, setGenErr] = useState('');
+  const [docModal, setDocModal] = useState<{
+    docType: OfficialDocType; milestoneSeq: string; hsCode: string; logisticsDetails: string;
+    originCountry: string; tradeAgreement: string;
+    insurer: string; policyNumber: string; insuredValue: string; coverageType: string;
+    amendmentId: string;
+  } | null>(null);
+  const [amendments, setAmendments] = useState<Amendment[]>([]);
+  const [amendBusy, setAmendBusy] = useState('');
+  const [amendErr, setAmendErr] = useState('');
+  const [amendDraft, setAmendDraft] = useState('');
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  // milestone-scoped proposals, keyed by milestone seq
+  const [msProps, setMsProps] = useState<Record<number, Proposal>>({});
+  const [log, setLog] = useState<Array<{ label: string; ok: boolean; detail: string; tx?: string }>>([]);
+  const [busy, setBusy] = useState('');
+  const [audit, setAudit] = useState<{ chainIntact: boolean; count: number } | null>(null);
+  const [release, setRelease] = useState<Proposal | null>(null);
+  const [refund, setRefund] = useState<Proposal | null>(null);
+  const [finalise, setFinalise] = useState<Proposal | null>(null);
+
+  const reload = async () => {
+    await api.getDeal(id).then(setDeal).catch(() => {});
+    const ms = await api.getMilestones(id).catch(() => []);
+    setMilestones(ms);
+    await api.getDocuments(id).then(setDocs).catch(() => {});
+    await api.listGeneratedDocuments(id).then(setGenDocs).catch(() => {});
+    await api.listAmendments(id).then(setAmendments).catch(() => {});
+    await api.contacts().then(setContacts).catch(() => {});
+    await api.dealMissions(id).then(setMissions).catch(() => {});
+    await api.proposal(id, 'RELEASE').then(setRelease).catch(() => {});
+    await api.proposal(id, 'REFUND').then(setRefund).catch(() => {});
+    await api.proposal(id, 'FINALISE').then(setFinalise).catch(() => {});
+    // load a proposal per milestone (operators need the signature progress)
+    if (isOperator && ms.length) {
+      const entries = await Promise.all(
+        ms.map(async (m) => {
+          const p = await api.milestoneProposal(id, m.seq).catch(() => null);
+          return [m.seq, p] as const;
+        }),
+      );
+      const map: Record<number, Proposal> = {};
+      for (const [seq, p] of entries) if (p) map[seq] = p;
+      setMsProps(map);
+    }
+  };
+  useEffect(() => { reload(); }, [id]);
+
+  const run = async (label: string, fn: () => Promise<any>, pick?: (r: any) => { detail: string; tx?: string }) => {
+    setBusy(label);
+    try {
+      const r = await fn();
+      const p = pick ? pick(r) : { detail: r?.state ?? r?.status ?? 'ok' };
+      setLog((l) => [{ label, ok: true, ...p }, ...l]);
+      await reload();
+    } catch (e: any) {
+      setLog((l) => [{ label, ok: false, detail: e.message }, ...l]);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const refreshAudit = async () => {
+    const a = await api.audit(id);
+    setAudit({ chainIntact: a.chainIntact, count: a.count });
+  };
+
+  const generateDoc = async (docType: OfficialDocType, extra?: {
+    milestoneSeq?: number; hsCode?: string; logisticsDetails?: string;
+    originCountry?: string; tradeAgreement?: string;
+    insurer?: string; policyNumber?: string; insuredValue?: string; coverageType?: string;
+    amendmentId?: string;
+  }) => {
+    setGenBusy(docType); setGenErr('');
+    try {
+      await api.generateDocument(id, docType, i18n.language === 'fr' ? 'fr' : 'en', extra);
+      await api.listGeneratedDocuments(id).then(setGenDocs);
+      setDocModal(null);
+    } catch (e: any) {
+      setGenErr(e.message);
+    } finally {
+      setGenBusy('');
+    }
+  };
+
+  const proposeAmendment = async () => {
+    if (!amendDraft.trim()) return;
+    setAmendBusy('propose'); setAmendErr('');
+    try {
+      await api.proposeAmendment(id, amendDraft.trim());
+      setAmendDraft('');
+      await api.listAmendments(id).then(setAmendments);
+    } catch (e: any) { setAmendErr(e.message); }
+    finally { setAmendBusy(''); }
+  };
+  const respondAmendment = async (amendmentId: string, accept: boolean) => {
+    setAmendBusy(amendmentId); setAmendErr('');
+    try {
+      await (accept ? api.acceptAmendment(id, amendmentId) : api.rejectAmendment(id, amendmentId));
+      await api.listAmendments(id).then(setAmendments);
+    } catch (e: any) { setAmendErr(e.message); }
+    finally { setAmendBusy(''); }
+  };
+
+  if (!deal) return <p className="text-cream-dim">{t('common.loading')}</p>;
+
+  const cross = deal.fundingCurrency !== deal.payoutCurrency;
+  const state = deal.state;
+
+  // --- contact name resolution ---
+  const nameFor = (userId?: string) =>
+    contacts.find((c) => c.userId === userId)?.name ?? userId?.slice(0, 8) ?? '—';
+  const countryLabel = (code?: string) =>
+    code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : '—';
+  // Buyer is the logged-in user and may not be in contacts; fall back to session.
+  const applicantName = isBuyer
+    ? (session?.displayName ?? session?.email ?? nameFor(deal.buyerId))
+    : nameFor(deal.buyerId);
+  const beneficiaryName = nameFor(deal.sellerId);
+
+  const buyerCanSubmit = isBuyer && state === 'DRAFT';
+  const sellerCanRespond = isSeller && state === 'PROPOSED';
+  const operatorCanFinalise = isOperator && state === 'ACCEPTED';
+  const active = state === 'ACTIVE';
+
+  // --- per-milestone action handlers (internal labels stay English) ---
+  const claim = (m: Milestone) =>
+    run(`claim #${m.seq}`, () => api.claimMilestone(id, m.seq), (r) => ({ detail: r.state }));
+  const accept = (m: Milestone) =>
+    run(`accept #${m.seq}`, () => api.acceptMilestone(id, m.seq), (r) => ({ detail: r.state }));
+  const dispute = (m: Milestone) => {
+    const reason = window.prompt(t('dealDetail.disputePrompt', { seq: m.seq, title: m.title })) ?? '';
+    if (reason === null) return;
+    return run(`dispute #${m.seq}`, () => api.disputeMilestone(id, m.seq, reason), (r) => ({ detail: r.state }));
+  };
+  const proposeMs = (m: Milestone) =>
+    run(`propose release #${m.seq} (${me})`, () => api.proposeMilestoneRelease(id, m.seq), (r) => ({
+      detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+    }));
+  const cosignMs = (m: Milestone) =>
+    run(`co-sign release #${m.seq} (${me})`, () => api.cosignMilestoneRelease(id, m.seq), (r) => ({
+      detail: r.status === 'EXECUTED' ? `EXECUTED · ${r.state}` : `${r.signaturesCollected}/${r.threshold}`,
+      tx: r.txHash,
+    }));
+
+  // decide which buttons a milestone row shows for the current user
+  const rowActions = (m: Milestone) => {
+    if (!active) return null;
+    const p = msProps[m.seq];
+    const signedBy = new Set((p?.approvals ?? []).map((a) => a.approver));
+    const iSigned = me ? signedBy.has(me) : false;
+    const proposed = p?.status === 'PROPOSED';
+
+    if (m.state === 'PENDING' && (isSeller || isInspector)) {
+      return (
+        <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => claim(m)}>
+          {busy === `claim #${m.seq}` ? '…' : t('dealDetail.claimDelivered')}
+        </button>
+      );
+    }
+    if (m.state === 'CLAIMED' && isBuyer) {
+      return (
+        <div className="flex gap-2">
+          <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => accept(m)}>
+            {busy === `accept #${m.seq}` ? '…' : t('dealDetail.accept')}
+          </button>
+          <button disabled={!!busy} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300" onClick={() => dispute(m)}>
+            {busy === `dispute #${m.seq}` ? '…' : t('dealDetail.dispute')}
+          </button>
+        </div>
+      );
+    }
+    if (m.state === 'CLAIMED' && (isSeller || isInspector)) {
+      return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingBuyer')}</span>;
+    }
+    if (m.state === 'ACCEPTED' && isOperator) {
+      if (!proposed) {
+        return (
+          <button disabled={!!busy || !me} className="btn-gold !py-1 !px-3 text-xs" onClick={() => proposeMs(m)}>
+            {busy === `propose release #${m.seq} (${me})` ? '…' : t('dealDetail.proposeReleaseAs', { me })}
+          </button>
+        );
+      }
+      // proposed — show progress + cosign if I haven't signed
+      return (
+        <div className="flex items-center gap-2">
+          <span className="text-cream-dim/70 text-xs">{(p?.approvals ?? []).length}/{p?.threshold ?? 2}</span>
+          {iSigned ? (
+            <span className="text-cream-dim/60 text-xs">{t('dealDetail.signedNeedsOther', { me })}</span>
+          ) : (
+            <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => cosignMs(m)}>
+              {busy === `co-sign release #${m.seq} (${me})` ? '…' : t('dealDetail.cosignAs', { me })}
+            </button>
+          )}
+        </div>
+      );
+    }
+    if (m.state === 'ACCEPTED' && (isSeller || isInspector || isBuyer)) {
+      return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingValidators')}</span>;
+    }
+    if (m.state === 'DISPUTED') {
+      return <span className="text-red-300/80 text-xs">{t('dealDetail.disputedResolve')}</span>;
+    }
+    if (m.state === 'RELEASED' && m.txHash) {
+      return (
+        <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
+          href={`https://stellar.expert/explorer/testnet/tx/${m.txHash}`}>{t('dealDetail.tx')}</a>
+      );
+    }
+    return null;
+  };
+
+  return (
+    <div className="space-y-6">
+      <button onClick={onBack} className="text-gold hover:text-gold-soft text-sm transition-colors lc-noprint">← {t('deals.title')}</button>
+
+      <section className="panel p-6 lc-noprint">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xl font-mono">{deal.reference}</h2>
+          <span className="inline-block px-2.5 py-0.5 rounded-full border border-ink-600 text-cream-dim text-[11px] tracking-wide">{state}</span>
+        </div>
+        <div className="hr-gold !mx-0 !my-5" />
+        <div className="grid grid-cols-3 gap-5">
+          <Meta label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
+          <Meta label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
+          <Meta label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
+          <Meta label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
+          <Meta label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
+          <Meta label={t('dealDetail.refundBy')} value={deal.refundDeadline ? new Date(deal.refundDeadline).toLocaleDateString() : '—'} />
+          <Meta label={t('dealDetail.governingLaw')} value={countryLabel(deal.governingLawCountry)} />
+          <Meta label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
+        </div>
+
+        {(buyerCanSubmit || sellerCanRespond || operatorCanFinalise) && (
+          <>
+            <div className="hr-gold !mx-0 !my-5" />
+            <div className="flex flex-wrap items-center gap-3">
+              {buyerCanSubmit && (
+                <button disabled={!!busy} className="btn-gold"
+                  onClick={() => run('submit to seller', () => api.submitDeal(id), (r) => ({ detail: r.state }))}>
+                  {busy === 'submit to seller' ? '…' : t('dealDetail.submit')}
+                </button>
+              )}
+              {sellerCanRespond && (
+                <>
+                  <button disabled={!!busy} className="btn-gold"
+                    onClick={() => run('accept deal', () => api.acceptDeal(id), (r) => ({ detail: r.state }))}>
+                    {busy === 'accept deal' ? '…' : t('dealDetail.acceptDeal')}
+                  </button>
+                  <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
+                    onClick={() => run('reject deal', () => api.rejectDeal(id), (r) => ({ detail: r.state }))}>
+                    {busy === 'reject deal' ? '…' : t('dealDetail.reject')}
+                  </button>
+                </>
+              )}
+              {operatorCanFinalise && (
+                <span className="text-cream-dim text-sm">{t('dealDetail.sellerAcceptedHint')}</span>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* --- official documents (contract, LC, deposit certificate) --- */}
+      <section className="panel p-6 lc-noprint">
+        <h3 className="text-lg mb-1">{t('officialDocs.heading')}</h3>
+        <p className="text-cream-dim text-sm">{t('officialDocs.subtitle')}</p>
+        <div className="hr-gold !mx-0 !my-4" />
+
+        {isBuyer && (
+          <div className="flex flex-wrap gap-3 mb-5">
+            <DocButton
+              label={t('officialDocs.purchaseContract')}
+              busy={genBusy === 'PURCHASE_CONTRACT'}
+              disabled={!!genBusy || milestones.length === 0}
+              title={milestones.length === 0 ? t('officialDocs.needMilestones') : ''}
+              onClick={() => generateDoc('PURCHASE_CONTRACT')}
+            />
+            <DocButton
+              label={t('officialDocs.letterOfCredit')}
+              busy={genBusy === 'LETTER_OF_CREDIT'}
+              disabled={!!genBusy || !deal.lcMode}
+              title={!deal.lcMode ? t('officialDocs.needLcMode') : ''}
+              onClick={() => generateDoc('LETTER_OF_CREDIT')}
+            />
+            <DocButton
+              label={t('officialDocs.depositCertificate')}
+              busy={genBusy === 'DEPOSIT_CERTIFICATE'}
+              disabled={!!genBusy || !deal.escrowContractId}
+              title={!deal.escrowContractId ? t('officialDocs.needEscrow') : ''}
+              onClick={() => generateDoc('DEPOSIT_CERTIFICATE')}
+            />
+          </div>
+        )}
+
+        {isSeller && (
+          <div className="flex flex-wrap gap-3 mb-5">
+            <DocButton
+              label={t('officialDocs.proformaInvoice')}
+              busy={genBusy === 'PROFORMA_INVOICE'}
+              disabled={!!genBusy || state === 'DRAFT'}
+              title={state === 'DRAFT' ? t('officialDocs.needSubmitted') : ''}
+              onClick={() => generateDoc('PROFORMA_INVOICE')}
+            />
+            <DocButton
+              label={t('officialDocs.commercialInvoice')}
+              busy={genBusy === 'COMMERCIAL_INVOICE'}
+              disabled={!!genBusy || !active}
+              title={!active ? t('officialDocs.needActive') : ''}
+              onClick={() => setDocModal(emptyDocModal('COMMERCIAL_INVOICE'))}
+            />
+            <DocButton
+              label={t('officialDocs.deliveryNote')}
+              busy={genBusy === 'DELIVERY_NOTE'}
+              disabled={!!genBusy || !active || milestones.length === 0}
+              title={!active ? t('officialDocs.needActive') : ''}
+              onClick={() => setDocModal(emptyDocModal('DELIVERY_NOTE', String(milestones[0]?.seq ?? '')))}
+            />
+            <DocButton
+              label={t('officialDocs.packingList')}
+              busy={genBusy === 'PACKING_LIST'}
+              disabled={!!genBusy || !active || milestones.length === 0}
+              title={!active ? t('officialDocs.needActive') : ''}
+              onClick={() => setDocModal(emptyDocModal('PACKING_LIST', String(milestones[0]?.seq ?? '')))}
+            />
+            <DocButton
+              label={t('officialDocs.certificateOfOrigin')}
+              busy={genBusy === 'CERTIFICATE_OF_ORIGIN'}
+              disabled={!!genBusy || !active}
+              title={!active ? t('officialDocs.needActive') : ''}
+              onClick={() => setDocModal(emptyDocModal('CERTIFICATE_OF_ORIGIN'))}
+            />
+            <DocButton
+              label={t('officialDocs.insuranceCertificate')}
+              busy={genBusy === 'INSURANCE_CERTIFICATE'}
+              disabled={!!genBusy || !active}
+              title={!active ? t('officialDocs.needActive') : ''}
+              onClick={() => setDocModal(emptyDocModal('INSURANCE_CERTIFICATE'))}
+            />
+          </div>
+        )}
+
+        {(isBuyer || isSeller) && (
+          <div className="flex flex-wrap gap-3 mb-5">
+            <DocButton
+              label={t('officialDocs.contractAmendment')}
+              busy={genBusy === 'CONTRACT_AMENDMENT'}
+              disabled={!!genBusy || amendments.filter((a) => a.status === 'ACCEPTED').length === 0}
+              title={amendments.filter((a) => a.status === 'ACCEPTED').length === 0 ? t('officialDocs.needAcceptedAmendment') : ''}
+              onClick={() => setDocModal({
+                ...emptyDocModal('CONTRACT_AMENDMENT'),
+                amendmentId: amendments.find((a) => a.status === 'ACCEPTED')?.id ?? '',
+              })}
+            />
+          </div>
+        )}
+        {genErr && <p className="text-red-400 text-sm mb-3">{genErr}</p>}
+
+        {genDocs.length === 0 ? (
+          <p className="text-cream-dim/60 text-sm">{t('officialDocs.none')}</p>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {genDocs.map((d) => (
+              <li key={d.id} className="flex items-center justify-between border-b border-ink-600/50 pb-2">
+                <div>
+                  <span className="text-cream">{t(`officialDocs.type.${d.docType}`)}</span>
+                  <span className="text-cream-dim/70 text-xs ml-2">
+                    {d.lang.toUpperCase()} · {new Date(d.createdAt).toLocaleString()}
+                  </span>
+                  <div className="font-mono text-[11px] text-cream-dim/60">{d.sha256.slice(0, 24)}…</div>
+                </div>
+                <a className="text-gold hover:text-gold-soft text-sm whitespace-nowrap ml-4"
+                  href={api.generatedDocumentUrl(id, d.id)} target="_blank" rel="noreferrer">
+                  {t('officialDocs.download')}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {docModal && (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-6"
+            onClick={() => setDocModal(null)}>
+            <div className="panel p-6 w-full max-w-md space-y-4" onClick={(e) => e.stopPropagation()}>
+              <h3 className="text-xl">{t(`officialDocs.type.${docModal.docType}`)}</h3>
+
+              {(docModal.docType === 'DELIVERY_NOTE' || docModal.docType === 'PACKING_LIST'
+                || ((docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN') && milestones.length > 0)) && (
+                <label className="block">
+                  <span className="label block mb-1.5">{t('officialDocs.milestoneScope')}</span>
+                  <select className="field w-full" value={docModal.milestoneSeq}
+                    onChange={(e) => setDocModal({ ...docModal, milestoneSeq: e.target.value })}>
+                    {(docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN') && (
+                      <option value="">{t('officialDocs.wholeDeal')}</option>
+                    )}
+                    {milestones.map((m) => (
+                      <option key={m.seq} value={m.seq}>#{m.seq} — {m.title} ({m.pct}%)</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {(docModal.docType === 'PROFORMA_INVOICE' || docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN') && (
+                <label className="block">
+                  <span className="label block mb-1.5">{t('officialDocs.hsCode')}</span>
+                  <input className="field w-full" placeholder="e.g. 0801.32"
+                    value={docModal.hsCode} onChange={(e) => setDocModal({ ...docModal, hsCode: e.target.value })} />
+                </label>
+              )}
+
+              {(docModal.docType === 'DELIVERY_NOTE' || docModal.docType === 'PACKING_LIST' || docModal.docType === 'COMMERCIAL_INVOICE') && (
+                <label className="block">
+                  <span className="label block mb-1.5">{t('officialDocs.logisticsDetails')}</span>
+                  <textarea className="field w-full min-h-20" placeholder={t('officialDocs.logisticsPlaceholder')}
+                    value={docModal.logisticsDetails} onChange={(e) => setDocModal({ ...docModal, logisticsDetails: e.target.value })} />
+                </label>
+              )}
+
+              {docModal.docType === 'CERTIFICATE_OF_ORIGIN' && (
+                <>
+                  <label className="block">
+                    <span className="label block mb-1.5">{t('officialDocs.originCountry')}</span>
+                    <select className="field w-full" value={docModal.originCountry}
+                      onChange={(e) => setDocModal({ ...docModal, originCountry: e.target.value })}>
+                      <option value="">
+                        {deal.sellerCountry ? t('deals.governingLawDefault', { country: countryLabel(deal.sellerCountry) }) : t('officialDocs.originCountryDefault')}
+                      </option>
+                      {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="label block mb-1.5">{t('officialDocs.tradeAgreement')}</span>
+                    <input className="field w-full" placeholder="e.g. OHADA, AfCFTA, GSP"
+                      value={docModal.tradeAgreement} onChange={(e) => setDocModal({ ...docModal, tradeAgreement: e.target.value })} />
+                  </label>
+                </>
+              )}
+
+              {docModal.docType === 'INSURANCE_CERTIFICATE' && (
+                <>
+                  <p className="text-cream-dim/70 text-xs">{t('officialDocs.insuranceHint')}</p>
+                  <label className="block">
+                    <span className="label block mb-1.5">{t('officialDocs.insurer')} *</span>
+                    <input className="field w-full" value={docModal.insurer}
+                      onChange={(e) => setDocModal({ ...docModal, insurer: e.target.value })} />
+                  </label>
+                  <label className="block">
+                    <span className="label block mb-1.5">{t('officialDocs.policyNumber')} *</span>
+                    <input className="field w-full" value={docModal.policyNumber}
+                      onChange={(e) => setDocModal({ ...docModal, policyNumber: e.target.value })} />
+                  </label>
+                  <label className="block">
+                    <span className="label block mb-1.5">{t('officialDocs.insuredValue')}</span>
+                    <input className="field w-full" placeholder={t('officialDocs.insuredValueHint')}
+                      value={docModal.insuredValue} onChange={(e) => setDocModal({ ...docModal, insuredValue: e.target.value })} />
+                  </label>
+                  <label className="block">
+                    <span className="label block mb-1.5">{t('officialDocs.coverageType')}</span>
+                    <input className="field w-full" placeholder="e.g. All Risks (ICC A)"
+                      value={docModal.coverageType} onChange={(e) => setDocModal({ ...docModal, coverageType: e.target.value })} />
+                  </label>
+                </>
+              )}
+
+              {docModal.docType === 'CONTRACT_AMENDMENT' && (
+                <label className="block">
+                  <span className="label block mb-1.5">{t('officialDocs.amendment')}</span>
+                  <select className="field w-full" value={docModal.amendmentId}
+                    onChange={(e) => setDocModal({ ...docModal, amendmentId: e.target.value })}>
+                    <option value="">{t('officialDocs.selectAmendment')}</option>
+                    {amendments.filter((a) => a.status === 'ACCEPTED').map((a) => (
+                      <option key={a.id} value={a.id}>#{a.seq} — {a.description.slice(0, 40)}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {genErr && <p className="text-red-400 text-sm">{genErr}</p>}
+
+              <div className="flex gap-3">
+                <button
+                  disabled={!!genBusy
+                    || (MILESTONE_REQUIRED.has(docModal.docType) && !docModal.milestoneSeq)
+                    || (docModal.docType === 'INSURANCE_CERTIFICATE' && (!docModal.insurer.trim() || !docModal.policyNumber.trim()))
+                    || (docModal.docType === 'CONTRACT_AMENDMENT' && !docModal.amendmentId)}
+                  className="btn-gold"
+                  onClick={() => generateDoc(docModal.docType, {
+                    milestoneSeq: docModal.milestoneSeq ? Number(docModal.milestoneSeq) : undefined,
+                    hsCode: docModal.hsCode || undefined,
+                    logisticsDetails: docModal.logisticsDetails || undefined,
+                    originCountry: docModal.originCountry || undefined,
+                    tradeAgreement: docModal.tradeAgreement || undefined,
+                    insurer: docModal.insurer || undefined,
+                    policyNumber: docModal.policyNumber || undefined,
+                    insuredValue: docModal.insuredValue || undefined,
+                    coverageType: docModal.coverageType || undefined,
+                    amendmentId: docModal.amendmentId || undefined,
+                  })}>
+                  {genBusy === docModal.docType ? t('deals.creating') : t('officialDocs.generate')}
+                </button>
+                <button onClick={() => setDocModal(null)} className="text-cream-dim hover:text-cream text-sm px-2">{t('common.cancel')}</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* --- contract amendments (bilateral) --- */}
+      <section className="panel p-6 lc-noprint">
+        <h3 className="text-lg mb-1">{t('officialDocs.amendmentsHeading')}</h3>
+        <p className="text-cream-dim text-sm">{t('officialDocs.amendmentsSubtitle')}</p>
+        <div className="hr-gold !mx-0 !my-4" />
+
+        {(isBuyer || isSeller) && (
+          <div className="flex gap-2 mb-5">
+            <input className="field flex-1" placeholder={t('officialDocs.amendmentPlaceholder')}
+              value={amendDraft} onChange={(e) => setAmendDraft(e.target.value)} />
+            <button disabled={amendBusy === 'propose' || !amendDraft.trim()} className="btn-gold whitespace-nowrap"
+              onClick={proposeAmendment}>
+              {amendBusy === 'propose' ? t('deals.creating') : t('officialDocs.proposeAmendment')}
+            </button>
+          </div>
+        )}
+        {amendErr && <p className="text-red-400 text-sm mb-3">{amendErr}</p>}
+
+        {amendments.length === 0 ? (
+          <p className="text-cream-dim/60 text-sm">{t('officialDocs.noAmendments')}</p>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {amendments.map((a) => {
+              const myParty = isBuyer ? 'BUYER' : isSeller ? 'SELLER' : null;
+              const canRespond = a.status === 'PROPOSED' && myParty && myParty !== a.proposedBy;
+              return (
+                <li key={a.id} className="border-b border-ink-600/50 pb-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-cream-dim/70 text-xs">
+                      #{a.seq} · {t(`officialDocs.proposedBy.${a.proposedBy}`)} · {new Date(a.createdAt).toLocaleDateString()}
+                    </span>
+                    <AmendmentBadge status={a.status} />
+                  </div>
+                  <p className="text-cream mt-1">{a.description}</p>
+                  {canRespond && (
+                    <div className="flex gap-2 mt-2">
+                      <button disabled={amendBusy === a.id} className="btn-gold !py-1 !px-3 text-xs"
+                        onClick={() => respondAmendment(a.id, true)}>{t('officialDocs.acceptAmendment')}</button>
+                      <button disabled={amendBusy === a.id} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300"
+                        onClick={() => respondAmendment(a.id, false)}>{t('officialDocs.rejectAmendment')}</button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      {/* --- Letter of Credit document (LC deals only) --- */}
+      {deal.lcMode && (
+        <section className="panel p-6 lc-document">
+          <div className="flex items-center justify-between mb-4 lc-noprint">
+            <h3 className="text-lg">{t('lc.tabTitle')}</h3>
+            <button onClick={() => window.print()} className="btn text-sm">
+              {t('lc.print')}
+            </button>
+          </div>
+          <div className="hr-gold !mx-0 !my-4 lc-noprint" />
+
+          <article className="space-y-4 text-sm leading-relaxed text-cream">
+            <p className="text-base font-medium">{t('lc.heading')}</p>
+            <p>{t('lc.preamble', { reference: deal.reference, date: new Date().toLocaleDateString() })}</p>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div><span className="label block mb-1">{t('lc.applicant')}</span>{applicantName}</div>
+              <div><span className="label block mb-1">{t('lc.beneficiary')}</span>{beneficiaryName}</div>
+            </div>
+
+            <p>{t('lc.amountClause', {
+              amount: deal.totalAmount,
+              currency: deal.fundingCurrency,
+              payoutCurrency: deal.payoutCurrency,
+            })}</p>
+
+            {deal.assetDescription && (
+              <p>{t('lc.goodsClause', { description: deal.assetDescription })}</p>
+            )}
+
+            <div>
+              <span className="label block mb-2">{t('lc.documentsRequired')}</span>
+              {milestones.length === 0 ? (
+                <p className="text-cream-dim/60">{t('lc.noMilestones')}</p>
+              ) : (
+                <ol className="list-decimal ml-5 space-y-1">
+                  {milestones.map((m) => (
+                    <li key={m.id}>
+                      {m.title} — {m.pct}% ({((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency})
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+
+            {docs.length > 0 && (
+              <div>
+                <span className="label block mb-2">{t('lc.documentsPresented')}</span>
+                <ul className="space-y-1">
+                  {docs.map((d) => (
+                    <li key={d.id} className="text-cream-dim">
+                      {d.filename} <span className="font-mono text-[11px] text-cream-dim/70">({d.sha256.slice(0, 16)}…)</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <p>{t('lc.expiryClause', {
+              days: Math.round(deal.refundDeadline
+                ? (new Date(deal.refundDeadline).getTime() - Date.now()) / 86400000
+                : 0),
+              date: deal.refundDeadline ? new Date(deal.refundDeadline).toLocaleDateString() : t('lc.notSet'),
+            })}</p>
+
+            <p className="text-cream-dim text-xs pt-2">{t('lc.footer')}</p>
+
+            {/* Signature blocks for the printed LC */}
+            <div className="lc-signatures">
+              <div className="lc-sig-block">
+                <div className="lc-sig-line" />
+                <div className="lc-sig-label">{t('lc.sigApplicant')}</div>
+                <div className="lc-sig-name">{applicantName}</div>
+                <div className="lc-sig-date">{t('lc.sigDate')}: _______________</div>
+              </div>
+              <div className="lc-sig-block">
+                <div className="lc-sig-line" />
+                <div className="lc-sig-label">{t('lc.sigBeneficiary')}</div>
+                <div className="lc-sig-name">{beneficiaryName}</div>
+                <div className="lc-sig-date">{t('lc.sigDate')}: _______________</div>
+              </div>
+            </div>
+          </article>
+        </section>
+      )}
+
+      {/* --- milestones (interactive) --- */}
+      <section className="panel p-6 lc-noprint">
+        <h3 className="text-lg mb-4">{t('dealDetail.milestones')}</h3>
+        {milestones.length === 0 ? (
+          <p className="text-cream-dim/60 text-sm">{t('dealDetail.noMilestones')}</p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-ink-600">
+                <th className="label text-left py-2 font-normal">#</th>
+                <th className="label text-left py-2 font-normal">{t('dealDetail.milestone')}</th>
+                <th className="label text-left py-2 font-normal">%</th>
+                <th className="label text-left py-2 font-normal">{t('dealDetail.amount')}</th>
+                <th className="label text-left py-2 font-normal">{t('dealDetail.state')}</th>
+                <th className="label text-right py-2 font-normal">{t('dealDetail.action')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {milestones.map((m) => (
+                <tr key={m.id} className="border-b border-ink-600/50">
+                  <td className="py-2 text-cream-dim">{m.seq}</td>
+                  <td className="py-2 text-cream">{m.title}</td>
+                  <td className="py-2 text-cream-dim">{m.pct}%</td>
+                  <td className="py-2 text-cream-dim">
+                    {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
+                  </td>
+                  <td className="py-2"><MilestoneBadge state={m.state} /></td>
+                  <td className="py-2 text-right">{rowActions(m)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      {/* --- physical control (missions) --- */}
+      {missions.length > 0 && (
+        <section className="panel p-6 lc-noprint">
+          <h3 className="text-lg mb-4">{t('dealDetail.controlHeading')}</h3>
+          <div className="space-y-4">
+            {missions.map((m) => (
+              <div key={m.id} className="rounded-md border border-ink-600 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-cream">{m.controllerName}</span>
+                    <span className="text-cream-dim/70 text-xs ml-2">
+                      {t('dealDetail.controlScore')} {m.assignmentScore} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}
+                    </span>
+                  </div>
+                  <ControlBadge status={m.status} />
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-4 text-xs">
+                  <CheckTag ok={m.lcVerified} label={t('dealDetail.controlLc')} pending={m.status === 'ASSIGNED' || m.status === 'ACCEPTED'} />
+                  <CheckTag ok={m.deliveryNoteVerified} label={t('dealDetail.controlDeliveryNote')} pending={m.status === 'ASSIGNED' || m.status === 'ACCEPTED'} />
+                  <CheckTag ok={m.contentsMatch} label={t('dealDetail.controlContents')} pending={m.status === 'ASSIGNED' || m.status === 'ACCEPTED'} />
+                </div>
+
+                {m.notes && <p className="text-cream-dim text-sm mt-3 italic">« {m.notes} »</p>}
+
+                {m.photos.length > 0 && (
+                  <div className="mt-3">
+                    <span className="label">{t('control.photos')} ({m.photos.length})</span>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {m.photos.map((p) => (
+                        <a key={p.id} href={api.missionPhotoUrl(m.id, p.id)} target="_blank" rel="noreferrer"
+                          className="relative block">
+                          <img src={api.missionPhotoUrl(m.id, p.id)} alt={p.filename}
+                            className="w-20 h-20 object-cover rounded-md border border-ink-600" />
+                          {p.lat !== undefined && (
+                            <span title={`${p.lat}, ${p.lng}`}
+                              className="absolute bottom-0.5 right-0.5 text-[10px]">📍</span>
+                          )}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {m.paidTxHash && (
+                  <p className="text-emerald-300/90 text-xs mt-3">
+                    {t('dealDetail.controllerPaid', { amount: Number(m.feeAmount ?? 0).toFixed(0) })}
+                    {' · '}
+                    <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer"
+                      href={`https://stellar.expert/explorer/testnet/tx/${m.paidTxHash}`}>{t('dealDetail.tx')}</a>
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* --- documents --- */}
+      <section className="panel p-6 lc-noprint">
+        <h3 className="text-lg mb-4">{t('dealDetail.documents')}</h3>
+        {docs.length === 0 ? (
+          <p className="text-cream-dim/60 text-sm">{t('dealDetail.noDocuments')}</p>
+        ) : (
+          <ul className="space-y-1.5 text-sm">
+            {docs.map((d) => (
+              <li key={d.id} className="flex items-center gap-3">
+                <span className="text-cream">{d.filename}</span>
+                <span className="font-mono text-[11px] text-cream-dim/70">{d.sha256.slice(0, 24)}…</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* --- finalise (2-of-3) — operators only --- */}
+      {isOperator && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED' || finalise?.status === 'EXECUTED') && (
+        <Governance
+          title={t('dealDetail.finaliseTitle')}
+          kind="FINALISE"
+          proposal={finalise}
+          busy={busy}
+          variant="gold"
+          me={me}
+          onPropose={() =>
+            run(`propose finalise (${me})`, () => api.proposeFinalise(id), (r) => ({
+              detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+            }))}
+          onCosign={() =>
+            run(`co-sign finalise (${me})`, () => api.cosignFinalise(id), (r) => ({
+              detail: r.status === 'EXECUTED' ? `EXECUTED · ${r.state}` : `${r.signaturesCollected}/${r.threshold}`,
+              tx: r.txHash,
+            }))}
+        />
+      )}
+
+      {/* --- operator-only legacy lifecycle + deal-wide governance --- */}
+      {isOperator && (
+        <>
+          <section className="panel p-6 lc-noprint">
+            <h3 className="text-lg mb-4">{t('dealDetail.lifecycleLegacy')}</h3>
+            <div className="flex flex-wrap gap-2">
+              <Step label={`1 ${t('dealDetail.compliance')}`} actionKey="1 Compliance" busy={busy} onClick={() => run('1 Compliance', () => api.compliance(id))} />
+              <Step label={`2 ${t('dealDetail.escrow')}`} actionKey="2 Escrow" busy={busy} onClick={() => run('2 Escrow', () => api.escrow(id), (r) => ({ detail: r.state }))} />
+              <Step label={`3 ${t('dealDetail.inspection')}${cross ? ' + swap' : ''}`} actionKey={`3 Inspection${cross ? ' + swap' : ''}`} busy={busy}
+                onClick={() => run(`3 Inspection${cross ? ' + swap' : ''}`, () => api.inspection(id), (r) => ({
+                  detail: `funded ${r.invoiceFunded}${r.swapRate ? ` @${r.swapRate}` : ''}`, tx: r.swapTxHash ?? r.fundTxHash,
+                }))} />
+              <Step label={`4 ${t('dealDetail.conditions')}`} actionKey="4 Conditions" busy={busy} onClick={() => run('4 Conditions', () => api.conditions(id))} />
+            </div>
+          </section>
+
+          <Governance
+            title={t('dealDetail.releaseLegacy')}
+            kind="RELEASE"
+            proposal={release}
+            busy={busy}
+            variant="gold"
+            me={me}
+            onPropose={() =>
+              run(`propose release (${me})`, () => api.proposeRelease(id), (r) => ({
+                detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+              }))}
+            onCosign={() =>
+              run(`co-sign release (${me})`, () => api.cosignRelease(id), (r) => ({
+                detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${r.sellerPayout}` : `${r.signaturesCollected}/${r.threshold}`,
+                tx: r.txHash,
+              }))}
+          />
+
+          <Governance
+            title={t('dealDetail.refundDispute')}
+            kind="REFUND"
+            proposal={refund}
+            busy={busy}
+            variant="danger"
+            me={me}
+            onPropose={() =>
+              run(`propose refund (${me})`, () => api.proposeRefund(id), (r) => ({
+                detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+              }))}
+            onCosign={() =>
+              run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
+                detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${r.refundedAmount}` : `${r.signaturesCollected}/${r.threshold}`,
+                tx: r.txHash,
+              }))}
+          />
+        </>
+      )}
+
+      <section className="panel p-6 lc-noprint">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-lg">{t('dealDetail.activity')}</h3>
+          <button onClick={refreshAudit} className="text-gold hover:text-gold-soft text-sm transition-colors">
+            {t('dealDetail.audit')} {audit ? `(${audit.count}, ${audit.chainIntact ? t('dealDetail.intact') : t('dealDetail.broken')})` : ''}
+          </button>
+        </div>
+        <ul className="space-y-1.5 text-sm">
+          {log.map((e, i) => (
+            <li key={i} className={e.ok ? 'text-cream' : 'text-red-400'}>
+              <span className="font-medium">{e.ok ? '✓' : '✕'} {e.label}</span> — {e.detail}
+              {e.tx && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${e.tx}`}>{t('dealDetail.tx')}</a></>}
+            </li>
+          ))}
+          {log.length === 0 && <li className="text-cream-dim/60">{t('dealDetail.noActions')}</li>}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+function DocButton({ label, busy, disabled, title, onClick }: {
+  label: string; busy: boolean; disabled: boolean; title?: string; onClick: () => void;
+}) {
+  return (
+    <button onClick={onClick} disabled={disabled} title={title} className="btn text-sm">
+      {busy ? '…' : `+ ${label}`}
+    </button>
+  );
+}
+
+function Governance({
+  title, kind, proposal, busy, variant, me, onPropose, onCosign,
+}: {
+  title: string;
+  kind: 'RELEASE' | 'REFUND' | 'FINALISE';
+  proposal: Proposal | null;
+  busy: string;
+  variant: 'gold' | 'danger';
+  me?: string;
+  onPropose: () => void;
+  onCosign: () => void;
+}) {
+  const { t } = useTranslation();
+  const p = proposal;
+  const collected = p?.signaturesCollected ?? 0;
+  const threshold = p?.threshold ?? 2;
+  const status = p?.status ?? 'NONE';
+  const signedBy = new Set((p?.approvals ?? []).map((a) => a.approver));
+  const executed = status === 'EXECUTED';
+  const iSigned = me ? signedBy.has(me) : true;
+  const btnCls = variant === 'gold' ? 'btn-gold' : 'btn border-red-500/40 hover:border-red-400 hover:text-red-300';
+
+  return (
+    <section className="panel p-6 lc-noprint">
+      <div className="flex items-center justify-between mb-1">
+        <h3 className="text-lg">{title}</h3>
+        <span className="label">{t('dealDetail.approvalsOf', { collected, threshold })}{executed ? ` · ${t('dealDetail.executed')}` : ''}</span>
+      </div>
+      <div className="hr-gold !mx-0 !my-4" />
+
+      <div className="flex gap-2 mb-4">
+        {APPROVERS.map((a) => {
+          const has = signedBy.has(a);
+          return (
+            <span key={a}
+              className={`px-3 py-1 rounded-full border text-xs tracking-wide ${
+                has ? 'border-emerald-400/40 text-emerald-300' : 'border-ink-600 text-cream-dim/60'
+              }`}>
+              {has ? '✓ ' : ''}{a}
+            </span>
+          );
+        })}
+      </div>
+
+      {executed ? (
+        <p className="text-emerald-300 text-sm">
+          {t('dealDetail.executedMsg', { title })}
+          {p?.txHash && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${p.txHash}`}>{t('dealDetail.tx')}</a></>}
+        </p>
+      ) : status === 'NONE' ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <button disabled={!!busy || !me} className={btnCls} onClick={onPropose}>
+            {busy.startsWith(`propose ${kind.toLowerCase()}`) ? '…' : t('dealDetail.proposeAs', { me: me ?? '—' })}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-cream-dim text-sm mr-1">{t('dealDetail.awaitingCosign')}</span>
+          {iSigned ? (
+            <span className="text-cream-dim/60 text-sm">{t('dealDetail.hasSignedNeedsOther', { me })}</span>
+          ) : (
+            <button disabled={!!busy} className={btnCls} onClick={onCosign}>
+              {busy.startsWith(`co-sign ${kind.toLowerCase()}`) ? '…' : t('dealDetail.cosignAsFull', { me: me ?? '—' })}
+            </button>
+          )}
+          {APPROVERS.every((a) => signedBy.has(a)) && (
+            <span className="text-cream-dim/60 text-sm">{t('dealDetail.allSigned')}</span>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Meta({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div>
+      <div className="label mb-1">{label}</div>
+      <div className={`text-cream ${mono ? 'font-mono text-xs break-all' : ''}`}>{value}</div>
+    </div>
+  );
+}
+
+function AmendmentBadge({ status }: { status: 'PROPOSED' | 'ACCEPTED' | 'REJECTED' }) {
+  const cls = status === 'ACCEPTED' ? 'border-emerald-400/40 text-emerald-300'
+    : status === 'REJECTED' ? 'border-red-500/40 text-red-300'
+    : 'border-gold/40 text-gold';
+  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{status}</span>;
+}
+
+function ControlBadge({ status }: { status: string }) {
+  const cls = status === 'PAID' ? 'border-emerald-400/40 text-emerald-300'
+    : status === 'SUBMITTED' ? 'border-gold/40 text-gold'
+    : status === 'DECLINED' ? 'border-red-500/40 text-red-300'
+    : status === 'ACCEPTED' ? 'border-steel/50 text-steel'
+    : 'border-ink-600 text-cream-dim';
+  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{status}</span>;
+}
+
+function CheckTag({ ok, label, pending }: { ok: boolean; label: string; pending: boolean }) {
+  const cls = ok ? 'text-emerald-300' : pending ? 'text-cream-dim/60' : 'text-red-300';
+  return <span className={cls}>{ok ? '✓' : pending ? '…' : '✕'} {label}</span>;
+}
+
+function MilestoneBadge({ state }: { state: string }) {
+  const cls = state === 'RELEASED' ? 'border-emerald-400/40 text-emerald-300'
+    : state === 'ACCEPTED' ? 'border-steel/50 text-steel'
+    : state === 'CLAIMED' ? 'border-gold/40 text-gold'
+    : state === 'DISPUTED' ? 'border-red-500/40 text-red-300'
+    : 'border-ink-600 text-cream-dim';
+  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{state}</span>;
+}
+
+function Step({ label, onClick, busy, actionKey, variant }: { label: string; onClick: () => void; busy: string; actionKey: string; variant?: 'gold' | 'danger' }) {
+  const cls = variant === 'gold' ? 'btn-gold'
+    : variant === 'danger' ? 'btn border-red-500/40 hover:border-red-400 hover:text-red-300'
+    : 'btn';
+  const isBusy = busy === actionKey;
+  return (
+    <button onClick={onClick} disabled={!!busy} className={cls}>
+      {isBusy ? '…' : label}
+    </button>
+  );
+}

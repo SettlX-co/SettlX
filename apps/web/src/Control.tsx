@@ -1,0 +1,286 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from './api';
+import type { Mission, ControllerProfile } from './api';
+import { useTranslation } from 'react-i18next';
+
+/**
+ * Controller ("contrôleur") interface — mobile-first.
+ * On-site flow: open mission → verify LC + delivery note + container contents
+ * → photograph → submit. Payment lands on the controller's wallet on submit.
+ */
+export function Control() {
+  const { t } = useTranslation();
+  const [profile, setProfile] = useState<ControllerProfile | null>(null);
+  const [missions, setMissions] = useState<Mission[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+
+  const load = async () => {
+    try {
+      const [p, ms] = await Promise.all([api.controllerMe().catch(() => null), api.missionsMine()]);
+      setProfile(p);
+      setMissions(ms);
+    } catch (e: any) { setErr(e.message); }
+  };
+  useEffect(() => { load(); }, []);
+
+  const open = missions.find((m) => m.id === openId) ?? null;
+  const earned = missions.filter((m) => m.status === 'PAID')
+    .reduce((s, m) => s + Number(m.feeAmount ?? 0), 0);
+
+  return (
+    <div className="max-w-xl mx-auto space-y-6">
+      {/* profile strip */}
+      <section className="panel p-5">
+        <div className="flex items-baseline justify-between">
+          <h2 className="text-2xl">{t('control.title')}</h2>
+          {profile && (
+            <span className="text-gold text-sm">★ {Number(profile.rating).toFixed(2)}</span>
+          )}
+        </div>
+        {profile && (
+          <div className="mt-3 grid grid-cols-3 gap-3 text-center">
+            <Stat label={t('control.missions')} value={String(profile.missionsCompleted)} />
+            <Stat label={t('control.trust')} value={`${profile.trustScore}/100`} />
+            <Stat label={t('control.earned')} value={`${earned.toFixed(0)} USDC`} />
+          </div>
+        )}
+        {profile && (
+          <p className="text-cream-dim/70 text-xs mt-3">
+            {t('control.ports')}: {profile.homePorts.join(', ') || '—'} · {t('control.products')}: {profile.productTypes.join(', ') || '—'}
+          </p>
+        )}
+      </section>
+
+      {err && <p className="text-red-400 text-sm">{err}</p>}
+
+      {!open && (
+        <section className="space-y-3">
+          <h3 className="label">{t('control.myMissions')}</h3>
+          {missions.length === 0 && (
+            <p className="text-cream-dim/60 text-sm">{t('control.noMissions')}</p>
+          )}
+          {missions.map((m) => (
+            <button key={m.id} onClick={() => setOpenId(m.id)}
+              className="panel p-4 w-full text-left hover:border-gold/40 transition-colors">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs text-cream-dim">{m.deal?.reference}</span>
+                <MissionBadge status={m.status} />
+              </div>
+              <div className="mt-2 text-cream text-sm">
+                {m.deal?.assetDescription || m.deal?.productType || '—'}
+              </div>
+              <div className="mt-1 flex items-center justify-between text-xs text-cream-dim">
+                <span>⚓ {m.deal?.destinationPort ?? '—'} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}</span>
+                <span className="text-gold">{Number(m.feeAmount ?? 0).toFixed(0)} USDC</span>
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {open && <MissionDetail mission={open} onBack={() => { setOpenId(null); load(); }} onChanged={load} />}
+    </div>
+  );
+}
+
+function MissionDetail({ mission, onBack, onChanged }: {
+  mission: Mission; onBack: () => void; onChanged: () => void;
+}) {
+  const { t } = useTranslation();
+  const [checks, setChecks] = useState({
+    lcVerified: mission.lcVerified,
+    deliveryNoteVerified: mission.deliveryNoteVerified,
+    contentsMatch: mission.contentsMatch,
+  });
+  const [notes, setNotes] = useState(mission.notes ?? '');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const [result, setResult] = useState<{ paidTxHash?: string; explorer?: string; paymentError?: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const editable = mission.status === 'ASSIGNED' || mission.status === 'ACCEPTED';
+  const allChecked = checks.lcVerified && checks.deliveryNoteVerified && checks.contentsMatch;
+  const canSubmit = editable && allChecked && mission.photos.length > 0 && !busy;
+
+  const accept = async () => {
+    setBusy('accept'); setErr('');
+    try { await api.acceptMission(mission.id); onChanged(); }
+    catch (e: any) { setErr(e.message); }
+    finally { setBusy(''); }
+  };
+
+  const decline = async () => {
+    const reason = window.prompt(t('control.declineReason')) ?? undefined;
+    if (reason === undefined) return;
+    setBusy('decline'); setErr('');
+    try { await api.declineMission(mission.id, reason); onBack(); }
+    catch (e: any) { setErr(e.message); }
+    finally { setBusy(''); }
+  };
+
+  // Best-effort device position; missions proceed without it if denied.
+  const getGeo = () => new Promise<{ lat: number; lng: number } | undefined>((resolve) => {
+    if (!navigator.geolocation) return resolve(undefined);
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      () => resolve(undefined),
+      { timeout: 4000, maximumAge: 60000 },
+    );
+  });
+
+  const onPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setBusy('photo'); setErr('');
+    try {
+      const geo = await getGeo();
+      for (const f of Array.from(files)) await api.uploadMissionPhoto(mission.id, f, geo);
+      onChanged();
+    } catch (e: any) { setErr(e.message); }
+    finally { setBusy(''); }
+  };
+
+  const submit = async () => {
+    setBusy('submit'); setErr('');
+    try {
+      const r = await api.submitMission(mission.id, { ...checks, notes });
+      setResult(r);
+      onChanged();
+    } catch (e: any) { setErr(e.message); }
+    finally { setBusy(''); }
+  };
+
+  return (
+    <section className="panel p-5 space-y-5">
+      <div className="flex items-center justify-between">
+        <button onClick={onBack} className="text-cream-dim hover:text-cream text-sm">← {t('common.back')}</button>
+        <MissionBadge status={mission.status} />
+      </div>
+
+      <div>
+        <p className="font-mono text-xs text-cream-dim">{mission.deal?.reference}</p>
+        <h3 className="text-xl mt-1">{mission.deal?.assetDescription || mission.deal?.productType || '—'}</h3>
+        <p className="text-cream-dim text-sm mt-1">
+          ⚓ {mission.deal?.destinationPort ?? '—'} · {mission.deal?.totalAmount} {mission.deal?.payoutCurrency}
+          {mission.deal?.lcMode ? ` · ${t('control.lcDeal')}` : ''}
+        </p>
+        <p className="text-cream-dim text-sm">
+          {t('control.milestone')} {mission.milestone?.seq}: {mission.milestone?.title} ({mission.milestone?.pct}%)
+        </p>
+        <p className="text-gold text-sm mt-1">{t('control.fee')}: {Number(mission.feeAmount ?? 0).toFixed(0)} USDC</p>
+      </div>
+
+      {mission.status === 'ASSIGNED' && (
+        <div className="flex gap-2">
+          <button onClick={accept} disabled={!!busy} className="btn-gold flex-1">
+            {busy === 'accept' ? '…' : t('control.acceptMission')}
+          </button>
+          <button onClick={decline} disabled={!!busy}
+            className="btn border-red-500/40 hover:border-red-400 hover:text-red-300">
+            {busy === 'decline' ? '…' : t('control.declineMission')}
+          </button>
+        </div>
+      )}
+
+      {/* checklist */}
+      <div className="space-y-2">
+        <h4 className="label">{t('control.checklist')}</h4>
+        <Check label={t('control.lcRespected')} checked={checks.lcVerified} disabled={!editable}
+          onChange={(v) => setChecks({ ...checks, lcVerified: v })} />
+        <Check label={t('control.deliveryNoteOk')} checked={checks.deliveryNoteVerified} disabled={!editable}
+          onChange={(v) => setChecks({ ...checks, deliveryNoteVerified: v })} />
+        <Check label={t('control.contentsMatch')} checked={checks.contentsMatch} disabled={!editable}
+          onChange={(v) => setChecks({ ...checks, contentsMatch: v })} />
+      </div>
+
+      {/* photos */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <h4 className="label">{t('control.photos')} ({mission.photos.length})</h4>
+          {editable && (
+            <button onClick={() => fileRef.current?.click()} disabled={!!busy}
+              className="text-gold hover:text-gold-soft text-sm">
+              {busy === 'photo' ? t('control.uploading') : `+ ${t('control.addPhoto')}`}
+            </button>
+          )}
+        </div>
+        <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple
+          className="hidden" onChange={(e) => { onPhotos(e.target.files); e.currentTarget.value = ''; }} />
+        {mission.photos.length === 0 && (
+          <p className="text-cream-dim/60 text-sm">{t('control.noPhotos')}</p>
+        )}
+        <div className="grid grid-cols-3 gap-2">
+          {mission.photos.map((p) => (
+            <a key={p.id} href={api.missionPhotoUrl(mission.id, p.id)} target="_blank" rel="noreferrer"
+              className="block">
+              <img src={api.missionPhotoUrl(mission.id, p.id)} alt={p.filename}
+                className="w-full h-24 object-cover rounded-md border border-ink-600" />
+            </a>
+          ))}
+        </div>
+      </div>
+
+      {/* notes */}
+      <div>
+        <h4 className="label mb-2">{t('control.notes')}</h4>
+        <textarea className="field w-full min-h-20" value={notes} disabled={!editable}
+          placeholder={t('control.notesPlaceholder')}
+          onChange={(e) => setNotes(e.target.value)} />
+      </div>
+
+      {editable && (
+        <div className="space-y-2">
+          <button onClick={submit} disabled={!canSubmit} className="btn-gold w-full">
+            {busy === 'submit' ? t('control.submitting') : t('control.validate')}
+          </button>
+          {!allChecked && <p className="text-cream-dim/70 text-xs text-center">{t('control.allChecksRequired')}</p>}
+          {allChecked && mission.photos.length === 0 && (
+            <p className="text-cream-dim/70 text-xs text-center">{t('control.photoRequired')}</p>
+          )}
+        </div>
+      )}
+
+      {(result?.paidTxHash || mission.paidTxHash) && (
+        <div className="rounded-md border border-emerald-400/30 p-3 text-sm">
+          <p className="text-emerald-300">{t('control.paid')} · {Number(mission.feeAmount ?? 0).toFixed(0)} USDC</p>
+          <a className="text-gold hover:text-gold-soft text-xs break-all"
+            href={result?.explorer ?? `https://stellar.expert/explorer/testnet/tx/${mission.paidTxHash}`}
+            target="_blank" rel="noreferrer">
+            {result?.paidTxHash ?? mission.paidTxHash}
+          </a>
+        </div>
+      )}
+      {result?.paymentError && <p className="text-red-400 text-sm">{t('control.paymentError')}: {result.paymentError}</p>}
+      {err && <p className="text-red-400 text-sm">{err}</p>}
+    </section>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <div className="text-cream text-lg">{value}</div>
+      <div className="label mt-0.5">{label}</div>
+    </div>
+  );
+}
+
+function Check({ label, checked, disabled, onChange }: {
+  label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void;
+}) {
+  return (
+    <label className={`flex items-center gap-3 panel !p-3 cursor-pointer ${disabled ? 'opacity-70' : ''}`}>
+      <input type="checkbox" className="accent-gold w-4 h-4" checked={checked} disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)} />
+      <span className="text-sm text-cream">{label}</span>
+    </label>
+  );
+}
+
+function MissionBadge({ status }: { status: Mission['status'] }) {
+  const cls = status === 'PAID' ? 'border-emerald-400/40 text-emerald-300'
+    : status === 'SUBMITTED' ? 'border-gold/40 text-gold'
+    : status === 'ACCEPTED' ? 'border-steel/50 text-steel'
+    : 'border-ink-600 text-cream-dim';
+  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{status}</span>;
+}

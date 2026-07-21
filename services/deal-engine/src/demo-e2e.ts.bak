@@ -1,0 +1,74 @@
+import 'dotenv/config';
+import { DealRepository } from './deal.repository';
+import { ReleaseOrchestrator } from './release.orchestrator';
+import { verifyChain } from './audit';
+import { DealContext } from '@settlx/shared';
+
+console.log('ESCROW_SECRET loaded:', JSON.stringify(process.env.ESCROW_SECRET));
+console.log('cwd:', process.cwd());
+
+async function main() {
+  const repo = new DealRepository();
+  const orch = new ReleaseOrchestrator(repo);
+
+  // A deal that starts with nothing satisfied; facts flip as we progress.
+  const ctx: DealContext = {
+    buyerKycPassed: false, sellerKycPassed: false, sanctionsClear: false,
+    partialRequired: false, escrowProvisioned: false, inspectionPassed: false,
+    fullyFunded: false, docsConfirmed: false, multisigThresholdMet: false,
+  };
+
+  const deal = await repo.create({
+    reference: `E2E-${Date.now()}`,
+    buyerId: '00000000-0000-0000-0000-000000000001',
+    sellerId: '00000000-0000-0000-0000-000000000002',
+    fundingCurrency: 'USDC', payoutCurrency: 'USDC',
+    totalAmount: '100.00', feeBps: 200, context: ctx,
+  });
+  console.log(`\nDeal ${deal.reference} created — state=${deal.state}`);
+
+  // 1. Compliance clears (KYC + sanctions) -> AGREED
+  await repo.apply(deal.id, 'INVITE_PARTIES', 'system');
+  await repo.updateContext(deal.id, { buyerKycPassed: true, sellerKycPassed: true, sanctionsClear: true });
+  await repo.apply(deal.id, 'KYC_CLEARED', 'compliance');
+  console.log('Compliance cleared -> AGREED');
+
+  // 2. Settlement provisions on-chain 2-of-3 escrow -> ESCROW_READY
+  const keys = await orch.provisionEscrow(deal.id);
+  console.log('Escrow provisioned on Stellar (2-of-3):', keys.escrow.publicKey());
+
+  // 3. Inspection passes -> through to FULLY_FUNDED
+  await repo.apply(deal.id, 'REQUEST_INSPECTION', 'system');
+  await repo.updateContext(deal.id, { inspectionPassed: true });
+  await repo.apply(deal.id, 'INSPECTION_PASS', 'inspection-gateway');
+  await repo.updateContext(deal.id, { fullyFunded: true });
+  await repo.apply(deal.id, 'BALANCE_DEPOSIT', 'settlement');
+  console.log('Inspection passed + fully funded -> FULLY_FUNDED');
+
+  // 4. Conditions met -> RELEASE_PENDING
+  await repo.updateContext(deal.id, { docsConfirmed: true });
+  await repo.apply(deal.id, 'CONDITIONS_MET', 'system');
+  console.log('Conditions met -> RELEASE_PENDING');
+
+  // 5. SettlX signs, Banque Delubac co-signs, submit -> RELEASED (on-chain)
+  const tx = await orch.signFirst(keys.escrow, keys.settlx, keys.seller.publicKey(), '50');
+  const hash = await orch.cosignAndSubmit(deal.id, tx, keys.delubac);
+  console.log('Co-signed + submitted. Tx:', hash);
+
+  const final = await repo.get(deal.id);
+  console.log(`\nFinal deal state: ${final.state}`);
+
+  // 6. Verify the full audit trail is intact
+  const trail = await repo.getAudit(deal.id);
+  const ok = verifyChain(trail.map(t => ({
+    prevHash: t.prevHash, thisHash: t.thisHash, dealId: t.dealId!,
+    actor: t.actor, eventType: t.eventType, payload: t.payload,
+  })));
+  console.log(`Audit events: ${trail.length}, chain intact: ${ok}`);
+  console.log('\nAudit trail:');
+  for (const e of trail) console.log(`  [${e.actor}] ${e.eventType}`);
+
+  process.exit(0);
+}
+
+main().catch(e => { console.error(e?.response?.data?.extras?.result_codes ?? e); process.exit(1); });

@@ -1,0 +1,1563 @@
+import 'dotenv/config';
+import Fastify from 'fastify';
+import { DealRepository } from './deal.repository';
+import { ReleaseOrchestrator } from './release.orchestrator';
+import { verifyChain } from './audit';
+import { DealContext } from '@settlx/shared';
+import { db, schema } from './db/client';
+import { eq } from 'drizzle-orm';
+import cors from '@fastify/cors';
+import jwt from '@fastify/jwt';
+import cookie from '@fastify/cookie';
+import bcrypt from 'bcryptjs';
+import { verifySignature } from './signing';
+import multipart from '@fastify/multipart';
+import { encryptDocument, decryptDocument } from './doc-crypto';
+import { pinCiphertext, fetchCiphertext } from './ipfs';
+import * as ctrl from './controller.service';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { generateDocumentPdf, DocType, Lang } from './documents';
+import { PDFParse } from 'pdf-parse';
+
+const repo = new DealRepository();
+const orch = new ReleaseOrchestrator(repo);
+const app = Fastify({ logger: true });
+
+app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } }); // 25 MB cap
+
+// cookie must be registered before jwt (jwt reads the cookie)
+app.register(cookie);
+app.register(jwt, {
+  secret: process.env.JWT_SECRET ?? 'dev-only-insecure-secret-change-me',
+  cookie: { cookieName: 'settlx_session', signed: false },
+});
+
+// ---- auth guards (declared before use) ----
+async function requireAuth(req: any, reply: any) {
+  try { await req.jwtVerify(); }
+  catch { return reply.code(401).send({ error: 'not authenticated' }); }
+}
+async function requireOperator(req: any, reply: any) {
+  try {
+    await req.jwtVerify();
+    if (req.user?.role !== 'OPERATOR') {
+      return reply.code(403).send({ error: 'operator access required' });
+    }
+  } catch {
+    return reply.code(401).send({ error: 'not authenticated' });
+  }
+}
+// Document templates are SettlX's own editorial content (wording, added
+// fields per jurisdiction) — Delubac can read them but not edit, since it is
+// not the party responsible for adapting document format to a new country.
+async function requireSettlx(req: any, reply: any) {
+  try {
+    await req.jwtVerify();
+    if (req.user?.role !== 'OPERATOR' || req.user?.institution !== 'SETTLX') {
+      return reply.code(403).send({ error: 'SettlX operator access required' });
+    }
+  } catch {
+    return reply.code(401).send({ error: 'not authenticated' });
+  }
+}
+
+function summarise(p: any) {
+  return {
+    status: p.status,
+    approvals: p.approvals ?? [],
+    threshold: p.threshold ?? 2,
+    signaturesCollected: (p.approvals ?? []).length,
+  };
+}
+
+// JSON bodies
+app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+  req.log.error({ rawBody: body, len: (body as string).length }, 'JSON parser got body');
+  const s = (body as string);
+  if (!s || s.trim() === '') return done(null, {});
+  try { done(null, JSON.parse(s)); }
+  catch (err) { done(err as Error, undefined); }
+});
+
+// Bodyless POSTs with no/odd content-type -> treat as empty object.
+// Do NOT try to JSON.parse here; just return {} so empty-body POSTs work.
+app.addContentTypeParser('text/plain', { parseAs: 'string' }, (_req, body, done) => {
+  const s = (body as string);
+  if (!s || s.trim() === '') return done(null, {});
+  try { done(null, JSON.parse(s)); }
+  catch { done(null, {}); }
+});
+
+const emptyContext: DealContext = {
+  buyerKycPassed: false, sellerKycPassed: false, sanctionsClear: false,
+  partialRequired: false, escrowProvisioned: false, inspectionPassed: false,
+  fullyFunded: false, docsConfirmed: false, multisigThresholdMet: false,
+  // Phase 1 additions:
+  sellerAccepted: false, escrowFunded: false, allMilestonesReleased: false,
+};
+
+const TIMELOCK_PRESETS = [14, 30, 60, 90].map((d) => d * 24 * 3600);
+
+function computeFee(totalAmount: string | number, feeBps: number): string {
+  return ((Number(totalAmount) * feeBps) / 10_000).toFixed(7);
+}
+
+// Deal creation: buyer derived from session; created in DRAFT (terms/milestones added after)
+const INCOTERMS_2020 = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
+
+const createDealSchema = {
+  body: {
+    type: 'object',
+    required: ['sellerId', 'totalAmount', 'buyerCountry'],
+    properties: {
+      reference: { type: 'string' },
+      sellerId: { type: 'string' },
+      fundingCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
+      payoutCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
+      totalAmount: { type: 'string' },
+      feeBps: { type: 'integer', minimum: 0, maximum: 10000 },
+      lcMode: { type: 'boolean' },
+      assetDescription: { type: 'string' },
+      productType: { type: 'string', enum: ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'] },
+      destinationPort: { type: 'string', pattern: '^[A-Z]{5}$' },
+      // Applicable law: buyer's own domicile (self-declared) is required at
+      // creation; governingLawCountry lets the buyer override the default
+      // (seller's country) explicitly, and must be equally deliberate.
+      buyerCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
+      governingLawCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
+      incoterm: { type: 'string', enum: [...INCOTERMS_2020] },
+    },
+  },
+};
+
+// Health
+app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
+
+// ===========================================================================
+// AUTH
+// ===========================================================================
+
+app.post('/v1/auth/login', async (req, reply) => {
+  const { email, password } = (req.body as any) ?? {};
+  if (!email || !password) return reply.code(400).send({ error: 'email and password required' });
+
+  const op = await repo.findOperatorByEmail(email);
+  if (op && (await bcrypt.compare(password, op.passwordHash))) {
+    const token = app.jwt.sign(
+      { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email },
+      { expiresIn: '12h' },
+    );
+    reply.setCookie('settlx_session', token, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
+    return reply.send({ role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName });
+  }
+
+  const cust = await repo.findCustomerByEmail(email);
+  if (cust && (await bcrypt.compare(password, cust.passwordHash))) {
+    const token = app.jwt.sign(
+      { sub: cust.id, role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email },
+      { expiresIn: '12h' },
+    );
+    reply.setCookie('settlx_session', token, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
+    return reply.send({ role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email, displayName: cust.displayName });
+  }
+
+  return reply.code(401).send({ error: 'invalid credentials' });
+});
+
+app.post('/v1/auth/logout', async (_req, reply) => {
+  reply.clearCookie('settlx_session', { path: '/' });
+  return reply.send({ ok: true });
+});
+
+app.get('/v1/auth/me', async (req, reply) => {
+  try {
+    await req.jwtVerify();
+    const u = (req as any).user;
+    if (u.role === 'OPERATOR') {
+      return reply.send({ role: 'OPERATOR', institution: u.institution, email: u.email });
+    }
+    return reply.send({ role: 'CUSTOMER', userId: u.userId, party: u.party, email: u.email });
+  } catch {
+    return reply.code(401).send({ error: 'not authenticated' });
+  }
+});
+
+// ===========================================================================
+// DEALS — creation + authoring (Phase 1)
+// ===========================================================================
+
+// Create a bare DRAFT deal (buyer only; milestones/docs/terms added after).
+app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+    return reply.code(403).send({ error: 'only a buyer can create a deal' });
+  }
+  const b = req.body as any;
+  const buyerId = u.userId;
+  if (!b.sellerId) return reply.code(400).send({ error: 'sellerId required' });
+  if (b.sellerId === buyerId) return reply.code(400).send({ error: 'buyer and seller must differ' });
+
+  const totalAmount = String(b.totalAmount ?? '0');
+  const feeBps = b.feeBps ?? 200;
+  const feeAmount = computeFee(totalAmount, feeBps);
+  const fundedAmount = Number(totalAmount).toFixed(7);
+
+  // The seller's country is never taken from the buyer's request — it is
+  // resolved from the seller's own contact record, since it drives the
+  // default governing law and must reflect the seller's actual registration,
+  // not a value the counterparty could misstate.
+  const contacts = await repo.listContacts();
+  const sellerContact = contacts.find((c) => c.userId === b.sellerId);
+  const sellerCountry: string | undefined = sellerContact?.country ?? undefined;
+  const buyerCountry: string = b.buyerCountry;
+  // Default per the standard private-international-law rule for sales of
+  // goods (e.g. Rome I Regulation Art. 4): the law of the seller's country,
+  // as the party performing the sale's characteristic obligation. The buyer
+  // may override this explicitly at creation.
+  const governingLawCountry: string | undefined = b.governingLawCountry ?? sellerCountry ?? undefined;
+
+  const deal = await repo.create({
+    reference: b.reference ?? `DEAL-${Date.now()}`,
+    buyerId,
+    sellerId: b.sellerId,
+    fundingCurrency: b.fundingCurrency ?? 'USDC',
+    payoutCurrency: b.payoutCurrency ?? 'USDC',
+    totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
+    fundedAmount, context: emptyContext,
+    lcMode: b.lcMode ?? false,
+    assetDescription: b.assetDescription,
+    productType: b.productType,
+    destinationPort: b.destinationPort,
+    buyerCountry, sellerCountry, governingLawCountry,
+    incoterm: b.incoterm,
+  });
+  return reply.code(201).send(deal);
+});
+
+app.get('/v1/deals', async (req) => {
+  const q = req.query as any;
+  const limit = Math.min(Number(q.limit ?? 50), 200);
+  return repo.list(limit);
+});
+
+app.get('/v1/deals/:id', async (req, reply) => {
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
+  return {
+    ...deal,
+    feeAmount,
+    sellerPayout: Number(deal.totalAmount).toFixed(7),
+    buyerTotalDue: (Number(deal.totalAmount) + Number(feeAmount)).toFixed(7),
+    feePayer: 'BUYER',
+  };
+});
+
+// --- milestones (buyer authoring, DRAFT only) ---
+app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer can edit milestones' });
+  if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'milestones editable only in DRAFT' });
+  const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number }>;
+  try { await repo.replaceMilestones(id, items); }
+  catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  return reply.send(await repo.listMilestones(id));
+});
+
+app.get('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req) => {
+  const { id } = req.params as any;
+  return repo.listMilestones(id);
+});
+
+// --- documents (hash-anchored) ---
+app.post('/v1/deals/:id/documents', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const { filename, sha256 } = (req.body as any) ?? {};
+  if (!filename || !sha256) return reply.code(400).send({ error: 'filename and sha256 required' });
+  const row = await repo.addDocument(id, { filename, sha256, uploadedBy: u.userId ?? u.sub });
+  return reply.code(201).send(row);
+});
+app.get('/v1/deals/:id/documents', { preHandler: requireAuth }, async (req) => {
+  const { id } = req.params as any;
+  return repo.listDocuments(id);
+});
+
+// ===========================================================================
+// CONTRACT AMENDMENTS — bilateral, off-chain paper trail (no state-machine
+// or escrow impact). Either party proposes; only the OTHER party responds.
+// ===========================================================================
+
+app.post('/v1/deals/:id/amendments', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const { description } = (req.body as any) ?? {};
+  if (!description || !String(description).trim()) return reply.code(400).send({ error: 'description required' });
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (deal.state === 'DRAFT' || deal.state === 'PROPOSED') {
+    return reply.code(409).send({ error: 'edit the deal directly while it is still in DRAFT/PROPOSED; amendments apply once accepted' });
+  }
+  let party: 'BUYER' | 'SELLER';
+  if (u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId) party = 'BUYER';
+  else if (u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId) party = 'SELLER';
+  else return reply.code(403).send({ error: 'only the buyer or seller of this deal can propose an amendment' });
+
+  const row = await repo.proposeAmendment(id, party, String(description).trim(), u.userId);
+  return reply.code(201).send(row);
+});
+
+app.get('/v1/deals/:id/amendments', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (!isDealParty(u, deal)) return reply.code(403).send({ error: 'forbidden' });
+  return repo.listAmendments(id);
+});
+
+async function respondToAmendment(id: string, amendmentId: string, status: 'ACCEPTED' | 'REJECTED', u: any, reply: any) {
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const amendment = await repo.getAmendment(id, amendmentId);
+  if (!amendment) return reply.code(404).send({ error: 'amendment not found' });
+  if (amendment.status !== 'PROPOSED') return reply.code(409).send({ error: `amendment already ${amendment.status}` });
+
+  const isBuyer = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId;
+  const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  if (!isBuyer && !isSeller) return reply.code(403).send({ error: 'only the buyer or seller of this deal can respond' });
+  const responderParty = isBuyer ? 'BUYER' : 'SELLER';
+  if (responderParty === amendment.proposedBy) {
+    return reply.code(403).send({ error: 'the proposing party cannot respond to their own amendment' });
+  }
+
+  const row = await repo.respondAmendment(id, amendmentId, status, u.userId);
+  return reply.send(row);
+}
+
+app.post('/v1/deals/:id/amendments/:amendmentId/accept', { preHandler: requireAuth }, async (req, reply) => {
+  const { id, amendmentId } = req.params as any;
+  return respondToAmendment(id, amendmentId, 'ACCEPTED', (req as any).user, reply);
+});
+app.post('/v1/deals/:id/amendments/:amendmentId/reject', { preHandler: requireAuth }, async (req, reply) => {
+  const { id, amendmentId } = req.params as any;
+  return respondToAmendment(id, amendmentId, 'REJECTED', (req as any).user, reply);
+});
+
+// ===========================================================================
+// DOCUMENT TEMPLATES — SettlX-maintained, per docType (+ optional country)
+// ===========================================================================
+
+const TEMPLATE_FILES_ROOT = join(process.cwd(), 'template-reference-files');
+const KNOWN_DOC_TYPES = [
+  'PURCHASE_CONTRACT', 'LETTER_OF_CREDIT', 'DEPOSIT_CERTIFICATE',
+  'PROFORMA_INVOICE', 'COMMERCIAL_INVOICE', 'DELIVERY_NOTE', 'PACKING_LIST',
+  'CERTIFICATE_OF_ORIGIN', 'INSURANCE_CERTIFICATE', 'CONTRACT_AMENDMENT',
+];
+
+app.post('/v1/document-templates', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { docType, countryCode, label, extraClauseText, extraFields } = (req.body as any) ?? {};
+  if (!KNOWN_DOC_TYPES.includes(docType)) return reply.code(400).send({ error: 'invalid docType' });
+  if (countryCode !== undefined && countryCode !== null && !/^[A-Z]{2}$/.test(countryCode)) {
+    return reply.code(400).send({ error: 'countryCode must be an ISO-3166 alpha-2 code, or omitted for the docType-wide default' });
+  }
+  if (!label || !String(label).trim()) return reply.code(400).send({ error: 'label required' });
+  if (extraFields !== undefined && !Array.isArray(extraFields)) {
+    return reply.code(400).send({ error: 'extraFields must be an array of { label, value }' });
+  }
+
+  const row = await repo.upsertTemplate({
+    docType, countryCode: countryCode ?? null, label: String(label).trim(),
+    extraClauseText: extraClauseText ?? null,
+    extraFields: (extraFields ?? []).map((f: any) => ({ label: String(f.label ?? ''), value: String(f.value ?? '') })),
+    actorId: u.userId ?? u.sub,
+  });
+  // Not deal-scoped, so this doesn't join the per-deal hash-chained audit trail;
+  // createdBy/updatedBy/updatedAt on the row itself is the accountability record.
+  return reply.code(201).send(row);
+});
+
+app.get('/v1/document-templates', { preHandler: requireOperator }, async () => {
+  return repo.listTemplates();
+});
+
+app.get('/v1/document-templates/:id', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const row = await repo.getTemplate(id);
+  if (!row) return reply.code(404).send({ error: 'not_found' });
+  return row;
+});
+
+app.delete('/v1/document-templates/:id', { preHandler: requireSettlx }, async (req, reply) => {
+  const { id } = req.params as any;
+  const row = await repo.getTemplate(id);
+  if (!row) return reply.code(404).send({ error: 'not_found' });
+  await repo.deleteTemplate(id);
+  return reply.send({ ok: true });
+});
+
+// Upload a pre-made reference document (e.g. a lawyer-approved local format)
+// for staff to consult. This is kept purely as a reference artifact — SettlX
+// does not attempt to parse arbitrary uploaded files into the live template;
+// the actual generated PDF only picks up the structured fields/clause above.
+app.post('/v1/document-templates/:id/reference-file', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const row = await repo.getTemplate(id);
+  if (!row) return reply.code(404).send({ error: 'not_found' });
+
+  const file = await (req as any).file();
+  if (!file) return reply.code(400).send({ error: 'no file' });
+  const buf = await file.toBuffer();
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+
+  mkdirSync(TEMPLATE_FILES_ROOT, { recursive: true });
+  writeFileSync(join(TEMPLATE_FILES_ROOT, id), buf);
+
+  // Best-effort text extraction so staff can read the reference document
+  // in-app without downloading it. PDF only; failures are non-fatal.
+  let textPreview: string | null = null;
+  if (buf.subarray(0, 4).toString('ascii') === '%PDF') {
+    try {
+      const parser = new PDFParse({ data: buf });
+      const result = await parser.getText();
+      await parser.destroy();
+      textPreview = result.text.slice(0, 8000);
+    } catch (e: any) {
+      app.log.warn({ err: e?.message, templateId: id }, 'reference file text extraction failed');
+    }
+  }
+
+  const updated = await repo.setTemplateReferenceFile(id, file.filename, sha256, u.userId ?? u.sub, textPreview);
+  return reply.send({
+    id: updated.id, referenceFilename: updated.referenceFilename, referenceSha256: updated.referenceSha256,
+    referenceTextPreview: updated.referenceTextPreview,
+  });
+});
+
+app.get('/v1/document-templates/:id/reference-file', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const row = await repo.getTemplate(id);
+  if (!row || !row.referenceFilename) return reply.code(404).send({ error: 'no reference file' });
+  const path = join(TEMPLATE_FILES_ROOT, id);
+  if (!existsSync(path)) return reply.code(404).send({ error: 'file missing on disk' });
+  reply.header('Content-Type', 'application/octet-stream');
+  reply.header('Content-Disposition', `attachment; filename="${row.referenceFilename}"`);
+  return reply.send(readFileSync(path));
+});
+
+// ===========================================================================
+// OFFICIAL DOCUMENTS — contract, letter of credit, deposit certificate (PDF)
+// ===========================================================================
+
+const GENERATED_DOCS_ROOT = join(process.cwd(), 'generated-documents');
+
+async function resolvePartyName(userId?: string | null): Promise<string> {
+  if (!userId) return '—';
+  const contacts = await repo.listContacts();
+  const c = contacts.find((x) => x.userId === userId);
+  if (c) return c.name;
+  const cust = await repo.findCustomerByUserId(userId);
+  if (cust?.displayName) return cust.displayName;
+  if (cust?.email) return cust.email;
+  return userId.slice(0, 8);
+}
+
+function isDealParty(u: any, deal: any): boolean {
+  if (u.role === 'OPERATOR') return true;
+  return u.role === 'CUSTOMER' && (u.userId === deal.buyerId || u.userId === deal.sellerId);
+}
+
+const DOC_TYPE_OWNER: Record<string, 'BUYER' | 'SELLER' | 'EITHER'> = {
+  PURCHASE_CONTRACT: 'BUYER', LETTER_OF_CREDIT: 'BUYER', DEPOSIT_CERTIFICATE: 'BUYER',
+  PROFORMA_INVOICE: 'SELLER', COMMERCIAL_INVOICE: 'SELLER', DELIVERY_NOTE: 'SELLER', PACKING_LIST: 'SELLER',
+  CERTIFICATE_OF_ORIGIN: 'SELLER', INSURANCE_CERTIFICATE: 'SELLER',
+  CONTRACT_AMENDMENT: 'EITHER',
+};
+// Documents scoped to a single shipment/milestone rather than the whole deal.
+const MILESTONE_SCOPED: Record<string, 'required' | 'optional'> = {
+  DELIVERY_NOTE: 'required', PACKING_LIST: 'required', COMMERCIAL_INVOICE: 'optional', CERTIFICATE_OF_ORIGIN: 'optional',
+};
+
+app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const {
+    docType, lang, milestoneSeq, hsCode, logisticsDetails,
+    originCountry, tradeAgreement, insurer, policyNumber, insuredValue, coverageType,
+    amendmentId,
+  } = (req.body as any) ?? {};
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+
+  const owner = DOC_TYPE_OWNER[docType];
+  if (!owner) return reply.code(400).send({ error: 'invalid docType' });
+  const isBuyerUser = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId;
+  const isSellerUser = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  if (owner === 'BUYER' && !isBuyerUser) {
+    return reply.code(403).send({ error: 'only the buyer can generate this document' });
+  }
+  if (owner === 'SELLER' && !isSellerUser) {
+    return reply.code(403).send({ error: 'only the seller can generate this document' });
+  }
+  if (owner === 'EITHER' && !isBuyerUser && !isSellerUser) {
+    return reply.code(403).send({ error: 'only the buyer or seller of this deal can generate this document' });
+  }
+  const chosenLang: Lang = lang === 'fr' ? 'fr' : 'en';
+
+  const milestones = await repo.listMilestones(id);
+  if (docType === 'PURCHASE_CONTRACT' && milestones.length === 0) {
+    return reply.code(409).send({ error: 'add milestones before generating the purchase contract' });
+  }
+  if (docType === 'LETTER_OF_CREDIT' && !deal.lcMode) {
+    return reply.code(409).send({ error: 'this deal is not issued as a Letter of Credit' });
+  }
+  if (docType === 'DEPOSIT_CERTIFICATE' && !deal.escrowContractId) {
+    return reply.code(409).send({ error: 'escrow not provisioned yet' });
+  }
+  if (owner === 'SELLER' && docType !== 'PROFORMA_INVOICE' && deal.state !== 'ACTIVE' && deal.state !== 'COMPLETED') {
+    return reply.code(409).send({ error: 'deal must be active (escrow funded) to issue this document' });
+  }
+  if (owner === 'SELLER' && docType === 'PROFORMA_INVOICE' && deal.state === 'DRAFT') {
+    return reply.code(409).send({ error: 'submit the deal to the seller before issuing a proforma invoice' });
+  }
+  if (docType === 'INSURANCE_CERTIFICATE' && (!insurer || !policyNumber)) {
+    return reply.code(400).send({ error: 'insurer and policyNumber are required — SettlX only formats a real, seller-declared policy, it never invents coverage' });
+  }
+
+  let amendment: Awaited<ReturnType<typeof repo.getAmendment>> | undefined;
+  if (docType === 'CONTRACT_AMENDMENT') {
+    if (!amendmentId) return reply.code(400).send({ error: 'amendmentId is required' });
+    amendment = await repo.getAmendment(id, amendmentId);
+    if (!amendment) return reply.code(404).send({ error: 'amendment not found' });
+    if (amendment.status !== 'ACCEPTED') return reply.code(409).send({ error: 'amendment must be accepted by both parties before generating the document' });
+  }
+
+  // Milestone scoping (shipment-specific documents).
+  let milestoneScope: { seq: number; title: string; pct: number; amount: string } | undefined;
+  const scoping = MILESTONE_SCOPED[docType];
+  if (scoping) {
+    if (milestoneSeq === undefined || milestoneSeq === null) {
+      if (scoping === 'required') return reply.code(400).send({ error: 'milestoneSeq is required for this document' });
+    } else {
+      const m = milestones.find((x) => x.seq === Number(milestoneSeq));
+      if (!m) return reply.code(404).send({ error: 'milestone not found' });
+      milestoneScope = { seq: m.seq, title: m.title, pct: m.pct, amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2) };
+    }
+  }
+
+  const [applicantName, beneficiaryName] = await Promise.all([
+    resolvePartyName(deal.buyerId), resolvePartyName(deal.sellerId),
+  ]);
+
+  let fundTxHash: string | undefined;
+  if (docType === 'DEPOSIT_CERTIFICATE') {
+    const p = await repo.getProposal(id, 'FINALISE');
+    fundTxHash = p?.txHash ?? undefined;
+  }
+
+  // Country-specific overrides SettlX has configured for this docType — falls
+  // back to a docType-wide default, then to nothing (generic document).
+  const template = await repo.resolveTemplate(docType, deal.sellerCountry);
+
+  const { buffer, sha256 } = await generateDocumentPdf(docType as DocType, {
+    lang: chosenLang,
+    reference: deal.reference,
+    createdAt: new Date(),
+    applicantName, beneficiaryName,
+    assetDescription: deal.assetDescription ?? undefined,
+    productType: deal.productType ?? undefined,
+    destinationPort: deal.destinationPort ?? undefined,
+    totalAmount: String(deal.totalAmount),
+    fundingCurrency: deal.fundingCurrency,
+    payoutCurrency: deal.payoutCurrency,
+    feeAmount: deal.feeAmount ?? undefined,
+    milestones: milestones.map((m) => ({
+      seq: m.seq, title: m.title, pct: m.pct,
+      amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2),
+    })),
+    refundDeadline: deal.refundDeadline,
+    timelockWindowDays: Math.round((deal.timelockWindowSecs ?? 0) / 86400),
+    escrowContractId: deal.escrowContractId ?? undefined,
+    fundTxHash,
+    fundedAmount: deal.fundedAmount ?? undefined,
+    buyerCountry: deal.buyerCountry ?? undefined,
+    sellerCountry: deal.sellerCountry ?? undefined,
+    governingLawCountry: deal.governingLawCountry ?? undefined,
+    incoterm: deal.incoterm ?? undefined,
+    milestoneScope,
+    hsCode: typeof hsCode === 'string' && hsCode.trim() ? hsCode.trim() : undefined,
+    logisticsDetails: typeof logisticsDetails === 'string' && logisticsDetails.trim() ? logisticsDetails.trim() : undefined,
+    originCountry: typeof originCountry === 'string' && originCountry.trim() ? originCountry.trim().toUpperCase() : undefined,
+    tradeAgreement: typeof tradeAgreement === 'string' && tradeAgreement.trim() ? tradeAgreement.trim() : undefined,
+    insurer: typeof insurer === 'string' && insurer.trim() ? insurer.trim() : undefined,
+    policyNumber: typeof policyNumber === 'string' && policyNumber.trim() ? policyNumber.trim() : undefined,
+    insuredValue: typeof insuredValue === 'string' && insuredValue.trim() ? insuredValue.trim() : undefined,
+    coverageType: typeof coverageType === 'string' && coverageType.trim() ? coverageType.trim() : undefined,
+    amendmentSeq: amendment?.seq,
+    amendmentDescription: amendment?.description,
+    amendmentDate: amendment?.respondedAt ?? undefined,
+    amendmentProposedBy: amendment?.proposedBy,
+    templateExtraClause: template?.extraClauseText ?? undefined,
+    templateExtraFields: (template?.extraFields as Array<{ label: string; value: string }>) ?? undefined,
+  });
+
+  const docId = randomUUID();
+  const dir = join(GENERATED_DOCS_ROOT, id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, docId), buffer);
+
+  const filename = `${docType}_${deal.reference}_${chosenLang}.pdf`;
+  const row = await repo.addGeneratedDocument({
+    id: docId, dealId: id, docType, lang: chosenLang, filename, sha256, generatedBy: u.userId,
+  });
+
+  return reply.code(201).send({
+    id: row.id, docType: row.docType, lang: row.lang, filename: row.filename,
+    sha256: row.sha256, createdAt: row.createdAt,
+  });
+});
+
+app.get('/v1/deals/:id/documents/generated', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (!isDealParty(u, deal)) return reply.code(403).send({ error: 'forbidden' });
+  return repo.listGeneratedDocuments(id);
+});
+
+app.get('/v1/deals/:id/documents/generated/:docId/download', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, docId } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (!isDealParty(u, deal)) return reply.code(403).send({ error: 'forbidden' });
+
+  const row = await repo.getGeneratedDocument(docId);
+  if (!row || row.dealId !== id) return reply.code(404).send({ error: 'document not found' });
+
+  const path = join(GENERATED_DOCS_ROOT, id, docId);
+  if (!existsSync(path)) return reply.code(404).send({ error: 'file missing on disk' });
+
+  reply.header('Content-Type', 'application/pdf');
+  reply.header('Content-Disposition', `attachment; filename="${row.filename}"`);
+  return reply.send(readFileSync(path));
+});
+
+// --- terms: timelock window preset + optional inspector (buyer, DRAFT only) ---
+app.post('/v1/deals/:id/terms', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer' });
+  if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'terms editable only in DRAFT' });
+  const { timelockWindowSecs, inspectorId, governingLawCountry, incoterm } = (req.body as any) ?? {};
+  if (timelockWindowSecs !== undefined && !TIMELOCK_PRESETS.includes(Number(timelockWindowSecs))) {
+    return reply.code(400).send({ error: 'timelockWindowSecs must be a 14/30/60/90-day preset' });
+  }
+  if (governingLawCountry !== undefined && !/^[A-Z]{2}$/.test(governingLawCountry)) {
+    return reply.code(400).send({ error: 'governingLawCountry must be an ISO-3166 alpha-2 code' });
+  }
+  if (incoterm !== undefined && incoterm !== null && !INCOTERMS_2020.includes(incoterm)) {
+    return reply.code(400).send({ error: 'invalid incoterm' });
+  }
+  await db.update(schema.deals).set({
+    ...(timelockWindowSecs !== undefined ? { timelockWindowSecs: Number(timelockWindowSecs) } : {}),
+    ...(inspectorId !== undefined ? { inspectorId } : {}),
+    ...(governingLawCountry !== undefined ? { governingLawCountry } : {}),
+    ...(incoterm !== undefined ? { incoterm } : {}),
+    updatedAt: new Date(),
+  }).where(eq(schema.deals.id, id));
+  return reply.send(await repo.get(id));
+});
+
+// --- handshake: buyer submits, seller accepts/rejects ---
+app.post('/v1/deals/:id/submit', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer' });
+  const ms = await repo.listMilestones(id);
+  if (ms.length === 0) return reply.code(400).send({ error: 'add at least one milestone before submitting' });
+  if (ms.reduce((a, m) => a + Number(m.pct), 0) !== 100) return reply.code(400).send({ error: 'milestones must sum to 100%' });
+  await repo.submitProposal(id);
+  return reply.send(await repo.get(id));
+});
+
+app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
+  await repo.sellerAccept(id);
+  return reply.send(await repo.get(id));
+});
+app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
+  await repo.sellerReject(id);
+  return reply.send(await repo.get(id));
+});
+
+// ===========================================================================
+// VALIDATOR FINALISATION — deal-level 2-of-3 (kind=FINALISE)
+// ===========================================================================
+
+app.post('/v1/deals/:id/finalise/propose', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const deal = await repo.get(id);
+  if (deal?.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
+  const p = await repo.createProposal(id, 'FINALISE', approver);
+  return reply.code(201).send({
+    kind: 'FINALISE', status: p.status, approvals: p.approvals,
+    threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
+  });
+});
+
+app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  let p;
+  try { p = await repo.addApproval(id, 'FINALISE', approver); }
+  catch (e: any) { return reply.code(409).send({ error: e.message }); }
+  const collected = (p.approvals as any[]).length;
+  if (collected < p.threshold) {
+    return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
+  }
+  // threshold met -> provision tranche escrow + fund, then FINALISE to ACTIVE
+  await repo.updateContext(id, { multisigThresholdMet: true });
+  const { contractId } = await orch.provisionEscrow(id);
+  await repo.updateContext(id, { escrowProvisioned: true });
+  const funding = await orch.fundEscrow(id);
+  await repo.updateContext(id, { escrowFunded: true, fullyFunded: true });
+  await repo.markProposalExecuted(id, 'FINALISE', funding.fundTxHash ?? '');
+  await repo.apply(id, 'FINALISE', 'settlx+delubac');
+
+  // Auto-assign a field controller to the delivery (last) milestone — best effort.
+  let controllerId: string | undefined;
+  try {
+    const ms = await repo.listMilestones(id);
+    if (ms.length > 0) {
+      const r = await assignController(id, ms[ms.length - 1].seq);
+      controllerId = r.controllerId;
+    }
+  } catch (e: any) {
+    app.log.warn({ dealId: id, err: e?.message }, 'controller auto-assign skipped');
+  }
+
+  const deal = await repo.get(id);
+  return reply.send({ status: 'EXECUTED', state: deal!.state, escrowContractId: contractId, controllerId });
+});
+
+// ===========================================================================
+// WALLETS
+// ===========================================================================
+
+app.post('/v1/wallets/provision', async (req, reply) => {
+  const { userId } = (req.body as any) ?? {};
+  if (!userId) return reply.code(400).send({ error: 'userId required' });
+  const publicKey = await repo.provisionWalletForUser(userId);
+  return reply.code(201).send({ userId, publicKey });
+});
+
+app.post('/v1/wallets/:userId/destinations', async (req, reply) => {
+  const { userId } = req.params as any;
+  const { address, label } = (req.body as any) ?? {};
+  if (!address) return reply.code(400).send({ error: 'address required' });
+  if (!/^G[A-Z2-7]{55}$/.test(address)) {
+    return reply.code(400).send({ error: 'address must be a valid G... public key' });
+  }
+  const r = await repo.registerWithdrawalDestination(userId, address, label);
+  return reply.code(201).send({ userId, ...r });
+});
+
+app.get('/v1/wallets/:userId/destinations', async (req) => {
+  const { userId } = req.params as any;
+  return repo.listWithdrawalDestinations(userId);
+});
+
+app.post('/v1/wallets/:userId/withdraw', async (req, reply) => {
+  const { userId } = req.params as any;
+  const { destination, currency, amount } = (req.body as any) ?? {};
+  if (!destination || !currency || !amount) {
+    return reply.code(400).send({ error: 'destination, currency, amount required' });
+  }
+  if (currency !== 'USDC' && currency !== 'EURC') {
+    return reply.code(400).send({ error: 'currency must be USDC or EURC' });
+  }
+  const allowed = await repo.isRegisteredDestination(userId, destination);
+  if (!allowed) return reply.code(403).send({ error: 'destination not registered for this user' });
+  const r = await orch.withdraw(userId, destination, currency, amount);
+  return reply.send({ ...r, explorer: `https://stellar.expert/explorer/testnet/tx/${r.txHash}` });
+});
+
+// Contact book — now readable by any authenticated session (buyer needs the seller list).
+app.get('/v1/contacts', { preHandler: requireAuth }, async () => {
+  return repo.listContacts();
+});
+
+// ===========================================================================
+// LEGACY LIFECYCLE (kept for back-compat / existing single-shot deals)
+// ===========================================================================
+
+app.post('/v1/deals/:id/compliance', async (req, reply) => {
+  const { id } = req.params as any;
+  await repo.apply(id, 'INVITE_PARTIES', 'system');
+  await repo.updateContext(id, { buyerKycPassed: true, sellerKycPassed: true, sanctionsClear: true });
+  await repo.apply(id, 'KYC_CLEARED', 'compliance');
+  return reply.send(await repo.get(id));
+});
+
+app.post('/v1/deals/:id/escrow', async (req, reply) => {
+  const { id } = req.params as any;
+  const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
+  await repo.updateContext(id, { escrowProvisioned: true });
+  await repo.apply(id, 'PROVISION_ESCROW', 'settlement');
+  const deal = await repo.get(id);
+  return reply.code(201).send({
+    escrowContractId: contractId,
+    timelockWindowSecs,
+    threshold: 2, signers: 3, state: deal!.state,
+  });
+});
+
+app.post('/v1/deals/:id/inspection', async (req, reply) => {
+  const { id } = req.params as any;
+  await repo.apply(id, 'REQUEST_INSPECTION', 'system');
+  await repo.updateContext(id, { inspectionPassed: true });
+  await repo.apply(id, 'INSPECTION_PASS', 'inspection-gateway');
+
+  const funding = await orch.fundEscrow(id);
+
+  if (funding.swapTxHash) {
+    const deal0 = await repo.get(id);
+    await repo.recordFxSwap(id, {
+      swapTxHash: funding.swapTxHash, rate: funding.swapRate!,
+      fundingCurrency: deal0!.fundingCurrency, payoutCurrency: deal0!.payoutCurrency,
+      invoiceFunding: String(deal0!.totalAmount), payoutAmount: funding.invoiceFunded,
+      feeTxHash: funding.feeTxHash, feeCollected: funding.feeCollected, sourceMax: funding.swapSourceMax,
+    });
+  }
+
+  await repo.updateContext(id, { fullyFunded: true });
+  await repo.apply(id, 'BALANCE_DEPOSIT', 'settlement');
+  const deal = await repo.get(id);
+  return reply.send({
+    state: deal!.state,
+    invoiceFunded: funding.invoiceFunded, feeCollected: funding.feeCollected,
+    fundTxHash: funding.fundTxHash, swapTxHash: funding.swapTxHash, feeTxHash: funding.feeTxHash,
+    swapRate: funding.swapRate, swapSourceMax: funding.swapSourceMax,
+  });
+});
+
+app.post('/v1/deals/:id/conditions', async (req, reply) => {
+  const { id } = req.params as any;
+  await repo.updateContext(id, { docsConfirmed: true });
+  await repo.apply(id, 'CONDITIONS_MET', 'system');
+  return reply.send(await repo.get(id));
+});
+
+// ===========================================================================
+// RELEASE / REFUND — two-step 2-of-3 governance (operator-authenticated)
+// ===========================================================================
+
+app.post('/v1/deals/:id/release/propose', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const deal = await repo.get(id);
+  if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
+  const p = await repo.createProposal(id, 'RELEASE', approver);
+  return reply.code(201).send({
+    kind: 'RELEASE', status: p.status, approvals: p.approvals,
+    threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
+  });
+});
+
+app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  let p;
+  try { p = await repo.addApproval(id, 'RELEASE', approver); }
+  catch (e: any) { return reply.code(409).send({ error: e.message }); }
+  const collected = (p.approvals as any[]).length;
+  if (collected < p.threshold) {
+    return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
+  }
+  const { txHash, payout } = await orch.executeRelease(id);
+  await repo.markProposalExecuted(id, 'RELEASE', txHash);
+  await repo.updateContext(id, { multisigThresholdMet: true });
+  await repo.apply(id, 'RELEASE_SUBMITTED', 'settlx+delubac');
+  const deal = await repo.get(id);
+  return reply.send({
+    status: 'EXECUTED', state: deal!.state, sellerPayout: payout, feePayer: 'BUYER',
+    signaturesCollected: collected, threshold: p.threshold, txHash,
+    explorer: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+  });
+});
+
+app.post('/v1/deals/:id/refund/propose', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const deal = await repo.get(id);
+  if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
+  const p = await repo.createProposal(id, 'REFUND', approver);
+  return reply.code(201).send({
+    kind: 'REFUND', status: p.status, approvals: p.approvals,
+    threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
+  });
+});
+
+app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (req, reply) => {
+  const { id } = req.params as any;
+  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  let p;
+  try { p = await repo.addApproval(id, 'REFUND', approver); }
+  catch (e: any) { return reply.code(409).send({ error: e.message }); }
+  const collected = (p.approvals as any[]).length;
+  if (collected < p.threshold) {
+    return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
+  }
+  const dealBefore = await repo.get(id);
+  const { txHash, refunded } = await orch.executeRefund(id, true);
+  await repo.markProposalExecuted(id, 'REFUND', txHash);
+  await repo.updateContext(id, { multisigThresholdMet: true });
+  await repo.apply(id, 'RAISE_DISPUTE', 'system');
+  await repo.apply(id, 'ARBITRATE_REFUND', 'settlx+delubac');
+  await repo.recordRefund(id, {
+    txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
+    mode: 'DISPUTE', recipient: 'BUYER',
+  });
+  const deal = await repo.get(id);
+  return reply.send({
+    status: 'EXECUTED', state: deal!.state, refundedAmount: refunded, refundRecipient: 'BUYER',
+    signaturesCollected: collected, threshold: p.threshold, txHash,
+    explorer: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+  });
+});
+
+app.post('/v1/deals/:id/refund/timelock', async (req, reply) => {
+  const { id } = req.params as any;
+  const dealBefore = await repo.get(id);
+  const pastDeadline =
+    dealBefore?.refundDeadline && new Date(dealBefore.refundDeadline).getTime() <= Date.now();
+  if (!pastDeadline) {
+    return reply.code(409).send({ error: 'refund deadline not reached; use the dispute (2-of-3) path' });
+  }
+  const { txHash, refunded } = await orch.refund(id);
+  await repo.apply(id, 'TIMELOCK_REFUND', 'timelock');
+  await repo.recordRefund(id, {
+    txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
+    mode: 'TIMELOCK', recipient: 'BUYER',
+  });
+  const deal = await repo.get(id);
+  return reply.send({
+    state: deal!.state, refundedAmount: refunded, refundRecipient: 'BUYER', txHash,
+    explorer: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+  });
+});
+
+// Read current proposal state (RELEASE | REFUND | FINALISE).
+app.get('/v1/deals/:id/proposal', async (req, reply) => {
+  const { id } = req.params as any;
+  const kind = (((req.query as any).kind ?? 'RELEASE') as string).toUpperCase() as 'RELEASE' | 'REFUND' | 'FINALISE';
+  const p = await repo.getProposal(id, kind);
+  if (!p) return reply.send({ kind, status: 'NONE', approvals: [], threshold: 2, signaturesCollected: 0 });
+  return reply.send({ ...p, signaturesCollected: (p.approvals as any[]).length });
+});
+
+app.get('/v1/proposals', { preHandler: requireOperator }, async () => {
+  const rows = await repo.listOpenProposals();
+  const out = [];
+  for (const p of rows) {
+    const deal = await repo.get(p.dealId);
+    out.push({
+      dealId: p.dealId, reference: deal?.reference, kind: p.kind, state: deal?.state,
+      totalAmount: deal?.totalAmount, fundingCurrency: deal?.fundingCurrency, payoutCurrency: deal?.payoutCurrency,
+      approvals: p.approvals, threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
+    });
+  }
+  return out;
+});
+
+app.get('/v1/deals/:id/audit', async (req, reply) => {
+  const { id } = req.params as any;
+  const trail = await repo.getAudit(id);
+  const intact = verifyChain(trail.map((t) => ({
+    prevHash: t.prevHash, thisHash: t.thisHash, dealId: t.dealId!,
+    actor: t.actor, eventType: t.eventType, payload: t.payload,
+  })));
+  return { chainIntact: intact, count: trail.length, events: trail };
+});
+
+const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173';
+
+// buyer invites a new seller
+app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+    return reply.code(403).send({ error: 'only buyers can invite sellers' });
+  }
+  const { email, name } = (req.body as any) ?? {};
+  if (!email || !name) return reply.code(400).send({ error: 'email and name required' });
+
+  const inv = await repo.inviteSeller({ email, name, invitedBy: u.userId });
+  const link = `${APP_ORIGIN}/register?token=${inv.token}`;
+
+  // MAGIC LINK: log it instead of emailing. Swap this for a real send later.
+  app.log.info({ to: inv.email, link }, 'SELLER INVITE LINK');
+
+  // returned to the buyer's UI so it can be shown/copied during the demo
+  return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, link });
+});
+
+// public: validate a token (so the register page can show who it's for)
+app.get('/v1/sellers/invite/:token', async (req, reply) => {
+  const inv = await repo.getInvite((req.params as any).token);
+  if (!inv || inv.status !== 'PENDING' || new Date(inv.expiresAt) < new Date()) {
+    return reply.code(404).send({ error: 'invalid or expired invite' });
+  }
+  return reply.send({ email: inv.email, name: inv.name });
+});
+
+// public: complete registration
+app.post('/v1/sellers/register', async (req, reply) => {
+  const { token, password } = (req.body as any) ?? {};
+  if (!token || !password) return reply.code(400).send({ error: 'token and password required' });
+  if (String(password).length < 8) return reply.code(400).send({ error: 'password too short' });
+  try {
+    const hash = await bcrypt.hash(password, 10);
+    const out = await repo.acceptInvite(token, hash);
+    return reply.send({ ok: true, email: out.email });
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
+
+// seller (or assigned inspector) claims a milestone as delivered
+app.post('/v1/deals/:id/milestones/:seq/claim', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, seq } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'deal not found' });
+  if (deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'deal not active' });
+
+  const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  const isInspector = u.role === 'CUSTOMER' && u.party === 'INSPECTOR' && u.userId === deal.inspectorId;
+  if (!isSeller && !isInspector) {
+    return reply.code(403).send({ error: 'only the seller or assigned inspector can claim' });
+  }
+
+  const m = await repo.getMilestone(id, Number(seq));
+  if (!m) return reply.code(404).send({ error: 'milestone not found' });
+  if (m.state !== 'PENDING') return reply.code(409).send({ error: `milestone is ${m.state}` });
+
+  await repo.setMilestoneState(m.id, { state: 'CLAIMED', claimedBy: u.party, claimedAt: new Date() });
+  return reply.send({ ok: true, seq: m.seq, state: 'CLAIMED' });
+});
+
+// buyer accepts a claimed milestone
+app.post('/v1/deals/:id/milestones/:seq/accept', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, seq } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'deal not found' });
+  if (!(u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId)) {
+    return reply.code(403).send({ error: 'only the buyer can accept' });
+  }
+
+  const m = await repo.getMilestone(id, Number(seq));
+  if (!m) return reply.code(404).send({ error: 'milestone not found' });
+  if (m.state !== 'CLAIMED') return reply.code(409).send({ error: `milestone is ${m.state}` });
+
+  await repo.setMilestoneState(m.id, { state: 'ACCEPTED', acceptedAt: new Date() });
+  return reply.send({ ok: true, seq: m.seq, state: 'ACCEPTED' });
+});
+
+// buyer disputes a claimed milestone
+app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, seq } = req.params as any;
+  const { reason } = (req.body as any) ?? {};
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'deal not found' });
+  if (!(u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId)) {
+    return reply.code(403).send({ error: 'only the buyer can dispute' });
+  }
+
+  const m = await repo.getMilestone(id, Number(seq));
+  if (!m) return reply.code(404).send({ error: 'milestone not found' });
+  if (m.state !== 'CLAIMED') return reply.code(409).send({ error: `milestone is ${m.state}` });
+
+  await repo.setMilestoneState(m.id, { state: 'DISPUTED', disputeReason: reason ?? '' });
+  return reply.send({ ok: true, seq: m.seq, state: 'DISPUTED' });
+});
+
+// validators propose release of an ACCEPTED milestone (2-of-3)
+app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, seq } = req.params as any;
+  const m = await repo.getMilestone(id, Number(seq));
+  if (!m) return reply.code(404).send({ error: 'milestone not found' });
+  if (m.state !== 'ACCEPTED') {
+    return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED` });
+  }
+  const p = await repo.createMilestoneProposal(id, m.id, u.institution);
+  return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
+});
+
+// validators co-sign -> on the second signature, release the tranche on-chain
+app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, seq } = req.params as any;
+  const m = await repo.getMilestone(id, Number(seq));
+  if (!m) return reply.code(404).send({ error: 'milestone not found' });
+
+  const p = await repo.addMilestoneApproval(id, m.id, u.institution);
+  if ((p.approvals as any[]).length < p.threshold) {
+    return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
+  }
+
+  const { txHash, allReleased } = await orch.releaseMilestone(id, m.id);
+  await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash });
+  await repo.markMilestoneProposalExecuted(id, m.id, txHash);
+  await repo.recordSettlement(id, txHash);
+  if (allReleased) await repo.maybeComplete(id);
+
+  return reply.send({
+    kind: 'RELEASE',
+    milestoneId: m.id,
+    seq: m.seq,
+    status: 'EXECUTED',
+    txHash,
+    payout: 'tranche',
+    state: allReleased ? 'COMPLETED' : 'ACTIVE',
+  });
+});
+
+app.get('/v1/deals/:id/milestones/:seq/proposal', { preHandler: requireOperator }, async (req, reply) => {
+  const { id, seq } = req.params as any;
+  const m = await repo.getMilestone(id, Number(seq));
+  if (!m) return reply.send({ status: 'NONE', approvals: [], threshold: 2, signaturesCollected: 0 });
+  const p = await repo.getMilestoneProposal(id, m.id);
+  if (!p) return reply.send({ status: 'NONE', approvals: [], threshold: 2, signaturesCollected: 0 });
+  return reply.send({ ...p, signaturesCollected: (p.approvals as any[]).length });
+});
+
+// ===========================================================================
+// CONTROLLERS — physical inspection missions ("contrôleurs")
+// ===========================================================================
+
+const UPLOAD_ROOT = join(process.cwd(), 'uploads');
+
+/** Pick the best-ranked controller for a deal and open a mission on a milestone. */
+async function assignController(dealId: string, milestoneSeq: number) {
+  const deal = await repo.get(dealId);
+  if (!deal) throw new Error('deal not found');
+  const m = await repo.getMilestone(dealId, milestoneSeq);
+  if (!m) throw new Error('milestone not found');
+
+  const existing = await ctrl.missionForMilestone(m.id);
+  if (existing) return { mission: existing, controllerId: existing.controllerId, alreadyAssigned: true as const };
+
+  const ranked = await ctrl.rankControllers(deal);
+  if (ranked.length === 0) throw new Error('no active controller available');
+  const best = ranked[0];
+
+  const mission = await ctrl.createMission({
+    dealId, milestoneId: m.id, controllerId: best.userId,
+    assignmentScore: best.score, feeAmount: best.missionFee,
+  });
+  await db.update(schema.deals)
+    .set({ inspectorId: best.userId, updatedAt: new Date() })
+    .where(eq(schema.deals.id, dealId));
+  await repo.recordAudit(dealId, 'system', 'CONTROLLER_ASSIGNED', {
+    milestoneSeq, milestoneId: m.id, controllerId: best.userId,
+    score: best.score, breakdown: best.breakdown, missionFee: best.missionFee,
+  });
+  return { mission, controllerId: best.userId, ranked: ranked.slice(0, 5), alreadyAssigned: false as const };
+}
+
+// Operator (or buyer) triggers/inspects assignment for a milestone.
+app.post('/v1/deals/:id/milestones/:seq/mission/assign', { preHandler: requireOperator }, async (req, reply) => {
+  const { id, seq } = req.params as any;
+  try {
+    const r = await assignController(id, Number(seq));
+    return reply.send({
+      missionId: r.mission?.id, controllerId: r.controllerId,
+      alreadyAssigned: r.alreadyAssigned ?? false,
+      ranking: (r as any).ranked ?? [],
+    });
+  } catch (e: any) { return reply.code(409).send({ error: e.message }); }
+});
+
+// Ranking preview (why this controller was picked) — for the console/demo.
+app.get('/v1/deals/:id/controllers/ranking', { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const ranked = await ctrl.rankControllers(deal);
+  const contacts = await repo.listContacts();
+  return ranked.map((r) => ({
+    ...r,
+    name: contacts.find((c) => c.userId === r.userId)?.name ?? r.userId.slice(0, 8),
+  }));
+});
+
+// Controller: my profile (rating, trust, ports, fee).
+app.get('/v1/controllers/me', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER' || u.party !== 'INSPECTOR') {
+    return reply.code(403).send({ error: 'controller access required' });
+  }
+  const p = await ctrl.getProfile(u.userId);
+  if (!p) return reply.code(404).send({ error: 'no controller profile' });
+  return reply.send(p);
+});
+
+// Controller: my missions (enriched with deal + milestone context).
+app.get('/v1/missions/mine', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER' || u.party !== 'INSPECTOR') {
+    return reply.code(403).send({ error: 'controller access required' });
+  }
+  const missions = await ctrl.missionsForController(u.userId);
+  const out = [];
+  for (const m of missions) {
+    const deal = await repo.get(m.dealId);
+    const ms = (await repo.listMilestones(m.dealId)).find((x) => x.id === m.milestoneId);
+    out.push({
+      ...m,
+      deal: deal ? {
+        reference: deal.reference, state: deal.state,
+        assetDescription: deal.assetDescription, productType: deal.productType,
+        destinationPort: deal.destinationPort, lcMode: deal.lcMode,
+        totalAmount: deal.totalAmount, payoutCurrency: deal.payoutCurrency,
+      } : null,
+      milestone: ms ? { seq: ms.seq, title: ms.title, pct: ms.pct, state: ms.state } : null,
+    });
+  }
+  return out;
+});
+
+// Parties/operators: missions of a deal (enriched with controller + milestone).
+app.get('/v1/deals/:id/missions', { preHandler: requireAuth }, async (req) => {
+  const { id } = req.params as any;
+  const missions = await ctrl.missionsForDeal(id);
+  const contacts = await repo.listContacts();
+  const milestones = await repo.listMilestones(id);
+  return missions.map((m) => {
+    const ms = milestones.find((x) => x.id === m.milestoneId);
+    return {
+      ...m,
+      controllerName: contacts.find((c) => c.userId === m.controllerId)?.name ?? m.controllerId.slice(0, 8),
+      milestone: ms ? { seq: ms.seq, title: ms.title, pct: ms.pct, state: ms.state } : null,
+    };
+  });
+});
+
+// Controller declines a mission -> auto-reassign to the next best candidate.
+app.post('/v1/missions/:mid/decline', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { mid } = req.params as any;
+  const { reason } = (req.body as any) ?? {};
+  const m = await ctrl.getMission(mid);
+  if (!m) return reply.code(404).send({ error: 'mission not found' });
+  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
+  if (m.status !== 'ASSIGNED' && m.status !== 'ACCEPTED') {
+    return reply.code(409).send({ error: `mission is ${m.status}` });
+  }
+
+  const declinedBy = [...((m.declinedBy as string[]) ?? []), m.controllerId];
+  await repo.recordAudit(m.dealId, u.userId, 'MISSION_DECLINED', {
+    missionId: mid, controllerId: m.controllerId, reason: reason ?? '',
+  });
+
+  const deal = await repo.get(m.dealId);
+  const ranked = await ctrl.rankControllers(deal!, declinedBy);
+  if (ranked.length === 0) {
+    await ctrl.updateMission(mid, { status: 'DECLINED', declinedBy });
+    await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_POOL_EXHAUSTED', { missionId: mid });
+    return reply.send({ ok: true, status: 'DECLINED', reassigned: false });
+  }
+
+  const next = ranked[0];
+  await ctrl.updateMission(mid, {
+    status: 'ASSIGNED', declinedBy,
+    controllerId: next.userId, assignmentScore: next.score, feeAmount: next.missionFee,
+    assignedAt: new Date(),
+  });
+  await db.update(schema.deals)
+    .set({ inspectorId: next.userId, updatedAt: new Date() })
+    .where(eq(schema.deals.id, m.dealId));
+  await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_REASSIGNED', {
+    missionId: mid, from: m.controllerId, to: next.userId,
+    score: next.score, breakdown: next.breakdown,
+  });
+  return reply.send({ ok: true, status: 'REASSIGNED', reassigned: true, newControllerId: next.userId });
+});
+
+app.post('/v1/missions/:mid/accept', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { mid } = req.params as any;
+  const m = await ctrl.getMission(mid);
+  if (!m) return reply.code(404).send({ error: 'mission not found' });
+  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
+  if (m.status !== 'ASSIGNED') return reply.code(409).send({ error: `mission is ${m.status}` });
+  await ctrl.updateMission(mid, { status: 'ACCEPTED', acceptedAt: new Date() });
+  await repo.recordAudit(m.dealId, u.userId, 'MISSION_ACCEPTED', { missionId: mid });
+  return reply.send({ ok: true, status: 'ACCEPTED' });
+});
+
+// Photo upload (multipart) — hash-anchored, stored on local disk (dev).
+app.post('/v1/missions/:mid/photos', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { mid } = req.params as any;
+  const m = await ctrl.getMission(mid);
+  if (!m) return reply.code(404).send({ error: 'mission not found' });
+  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
+  if (m.status !== 'ASSIGNED' && m.status !== 'ACCEPTED') {
+    return reply.code(409).send({ error: `mission is ${m.status}` });
+  }
+
+  const file = await (req as any).file();
+  if (!file) return reply.code(400).send({ error: 'no file' });
+  const buf = await file.toBuffer();
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+  const photoId = randomUUID();
+
+  // Optional geolocation fields sent alongside the file (best effort from the device).
+  const fields = file.fields ?? {};
+  const lat = fields.lat?.value !== undefined ? Number(fields.lat.value) : undefined;
+  const lng = fields.lng?.value !== undefined ? Number(fields.lng.value) : undefined;
+  const geo = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : {};
+
+  const dir = join(UPLOAD_ROOT, mid);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, photoId), buf);
+
+  const photos = [...((m.photos as any[]) ?? []), {
+    id: photoId, filename: file.filename, sha256, size: buf.length, at: new Date().toISOString(), ...geo,
+  }];
+  await ctrl.updateMission(mid, { photos });
+  await repo.recordAudit(m.dealId, u.userId, 'CONTROL_PHOTO_ANCHORED', {
+    missionId: mid, photoId, filename: file.filename, sha256, size: buf.length, ...geo,
+  });
+  return reply.code(201).send({ id: photoId, sha256, count: photos.length });
+});
+
+app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async (req, reply) => {
+  const { mid, photoId } = req.params as any;
+  const m = await ctrl.getMission(mid);
+  if (!m) return reply.code(404).send({ error: 'mission not found' });
+  const meta = ((m.photos as any[]) ?? []).find((p) => p.id === photoId);
+  const path = join(UPLOAD_ROOT, mid, photoId);
+  if (!meta || !existsSync(path)) return reply.code(404).send({ error: 'photo not found' });
+  reply.header('Content-Type', 'application/octet-stream');
+  reply.header('Content-Disposition', `inline; filename="${meta.filename}"`);
+  return reply.send(readFileSync(path));
+});
+
+// Submit the control report: checklist must be fully positive + at least one photo.
+// Validates the milestone (CLAIMED) and pays the controller on-chain.
+app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { mid } = req.params as any;
+  const { lcVerified, deliveryNoteVerified, contentsMatch, notes } = (req.body as any) ?? {};
+
+  const m = await ctrl.getMission(mid);
+  if (!m) return reply.code(404).send({ error: 'mission not found' });
+  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
+  if (m.status !== 'ASSIGNED' && m.status !== 'ACCEPTED') {
+    return reply.code(409).send({ error: `mission is ${m.status}` });
+  }
+  const deal = await repo.get(m.dealId);
+  if (deal?.state !== 'ACTIVE') return reply.code(409).send({ error: 'deal not active' });
+
+  const photos = (m.photos as any[]) ?? [];
+  if (photos.length === 0) return reply.code(400).send({ error: 'at least one photo required' });
+  if (!(lcVerified && deliveryNoteVerified && contentsMatch)) {
+    return reply.code(400).send({
+      error: 'all checks must pass to validate (LC, delivery note, container contents)',
+    });
+  }
+
+  const milestone = (await repo.listMilestones(m.dealId)).find((x) => x.id === m.milestoneId);
+  if (!milestone) return reply.code(404).send({ error: 'milestone not found' });
+  if (milestone.state !== 'PENDING') return reply.code(409).send({ error: `milestone is ${milestone.state}` });
+
+  await ctrl.updateMission(mid, {
+    status: 'SUBMITTED', submittedAt: new Date(),
+    lcVerified: true, deliveryNoteVerified: true, contentsMatch: true,
+    notes: notes ?? '',
+  });
+  await repo.setMilestoneState(m.milestoneId, { state: 'CLAIMED', claimedBy: 'INSPECTOR', claimedAt: new Date() });
+  await repo.recordAudit(m.dealId, u.userId, 'CONTROL_REPORT_SUBMITTED', {
+    missionId: mid, milestoneSeq: milestone.seq,
+    checklist: { lcVerified: true, deliveryNoteVerified: true, contentsMatch: true },
+    photoHashes: photos.map((p) => p.sha256), notes: notes ?? '',
+  });
+
+  // Pay the controller (testnet: mint USDC to their custodial wallet).
+  let paidTxHash: string | undefined;
+  let paymentError: string | undefined;
+  try {
+    const { mintToAccount, sacFor } = await import('@settlx/settlement');
+    const wallet = await repo.walletForUser(m.controllerId);
+    const fee = String(m.feeAmount ?? '150');
+    paidTxHash = await mintToAccount(sacFor('USDC'), wallet, fee);
+    await ctrl.updateMission(mid, { status: 'PAID', paidTxHash, paidAt: new Date() });
+    await ctrl.bumpControllerStats(m.controllerId);
+    await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_PAID', {
+      missionId: mid, controllerId: m.controllerId, amount: fee, currency: 'USDC', txHash: paidTxHash,
+    });
+  } catch (e: any) {
+    paymentError = e?.message ?? 'payment failed';
+    app.log.error({ err: e, missionId: mid }, 'controller payment failed');
+  }
+
+  return reply.send({
+    ok: true,
+    status: paidTxHash ? 'PAID' : 'SUBMITTED',
+    milestoneState: 'CLAIMED',
+    paidTxHash,
+    paymentError,
+    explorer: paidTxHash ? `https://stellar.expert/explorer/testnet/tx/${paidTxHash}` : undefined,
+  });
+});
+
+// ===========================================================================
+// SIGNING KEYS (PKI registration)
+// ===========================================================================
+
+app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { publicKeyJwk, dealId, label } = (req.body as any) ?? {};
+  if (!publicKeyJwk?.x || publicKeyJwk.crv !== 'Ed25519') {
+    return reply.code(400).send({ error: 'invalid Ed25519 public JWK' });
+  }
+  const subjectId = u.userId;
+  const subjectKind = u.kind ?? 'CUSTOMER';
+  const row = await repo.registerSigningKey({
+    subjectId, subjectKind, dealId: dealId ?? null, publicKeyJwk, label,
+  });
+  if (dealId) await repo.recordAudit(dealId, subjectId, 'SIGNING_KEY_REGISTERED', { keyId: row.id });
+  return reply.code(201).send({ id: row.id, dealId: row.dealId, registeredAt: row.createdAt });
+});
+
+app.get('/v1/signing-keys/me', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const subjectId = u.userId;
+  const { dealId } = req.query as any;
+  const key = await repo.getSigningKey(subjectId, dealId);
+  if (!key) return reply.send({ hasKey: false, scope: 'NONE' });
+  return reply.send({ hasKey: true, scope: key.dealId ? 'DEAL' : 'ACCOUNT' });
+});
+
+// ===========================================================================
+// LC DOCUMENTS — encrypted IPFS storage
+// ===========================================================================
+
+app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, pid } = req.params as any;
+  const file = await (req as any).file();
+  if (!file) return reply.code(400).send({ error: 'no file' });
+
+  const plaintext = await file.toBuffer();
+  const fields = file.fields ?? {};
+  const docType = (fields.docType?.value as string) ?? 'UNSPECIFIED';
+  const requiredDocumentId = (fields.requiredDocumentId?.value as string) ?? null;
+  const signature = (fields.signature?.value as string) ?? null;
+
+  // 1. encrypt
+  const blob = encryptDocument(plaintext);
+
+  // 2. verify the signature covers THIS document (plaintext hash)
+  if (signature) {
+    const subjectId = u.userId;
+    const key = await repo.getSigningKey(subjectId, id);
+    if (!key) return reply.code(400).send({ error: 'no signing key registered' });
+    const payload = { dealId: id, presentationId: pid, sha256: blob.sha256, docType };
+    const ok = await verifySignature(key.publicKeyJwk as any, payload, signature);
+    if (!ok) return reply.code(400).send({ error: 'signature verification failed' });
+  }
+
+  // 3. pin ciphertext to IPFS
+  const cid = await pinCiphertext(blob.ciphertext, `${id}-${pid}-${docType}`);
+
+  // 4. persist
+  const row = await repo.addPresentedDocument({
+    presentationId: pid,
+    requiredDocumentId,
+    filename: file.filename,
+    docType,
+    cid, iv: blob.iv, authTag: blob.authTag, sha256: blob.sha256,
+    signature, signerSubjectId: signature ? u.userId : null,
+  });
+
+  await repo.recordAudit(id, u.userId, 'LC_DOCUMENT_PRESENTED', {
+    presentationId: pid, docType, cid, sha256: blob.sha256, signed: !!signature,
+  });
+
+  return reply.code(201).send({ id: row.id, cid, sha256: blob.sha256, signed: !!signature });
+});
+
+app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, async (req, reply) => {
+  const { docId } = req.params as any;
+  const doc = await repo.getPresentedDocument(docId);
+  if (!doc) return reply.code(404).send({ error: 'not found' });
+
+  // TODO: authorise — confirm req.user is the deal's buyer, seller, or an operator.
+  // const deal = await repo.getDealForPresentation(doc.presentationId);
+  // if (!isParty(req.user, deal)) return reply.code(403).send({ error: 'forbidden' });
+
+  const ciphertext = await fetchCiphertext(doc.cid);
+  let plaintext: Buffer;
+  try {
+    plaintext = decryptDocument(ciphertext, doc.iv, doc.authTag);
+  } catch {
+    return reply.code(502).send({ error: 'decryption/integrity check failed' });
+  }
+
+  reply.header('Content-Type', 'application/octet-stream');
+  reply.header('Content-Disposition', `attachment; filename="${doc.filename}"`);
+  return reply.send(plaintext);
+});
+
+// ===========================================================================
+// BOOT
+// ===========================================================================
+
+const PORT = Number(process.env.PORT ?? 3000);
+
+async function start() {
+  try {
+    await app.register(cors, {
+      origin: 'http://localhost:5173',
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    });
+    await app.listen({ port: PORT, host: '0.0.0.0' });
+    app.log.info(`deal-engine API on :${PORT}`);
+  } catch (err) {
+    app.log.error(err);
+    process.exit(1);
+  }
+}
+
+start();

@@ -1,0 +1,291 @@
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, numeric } from 'drizzle-orm/pg-core';
+
+export const deals = pgTable('deals', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  reference: text('reference').notNull().unique(),
+  buyerId: uuid('buyer_id'),
+  sellerId: uuid('seller_id'),
+  corridor: text('corridor'),
+  assetDescription: text('asset_description'),
+  fundingCurrency: text('funding_currency').notNull(),   // USDC | EURC
+  payoutCurrency: text('payout_currency').notNull(),     // USDC | EURC
+  fxMode: text('fx_mode').notNull().default('NONE'),     // NONE | PATH_PAYMENT
+  maxSlippageBps: integer('max_slippage_bps').notNull().default(50),
+  totalAmount: numeric('total_amount', { precision: 20, scale: 2 }).notNull(),
+  partialPct: numeric('partial_pct', { precision: 5, scale: 2 }).notNull().default('0'),
+  feeBps: integer('fee_bps').notNull(),
+  state: text('state').notNull().default('DRAFT'),
+  lcMode: boolean('lc_mode').notNull().default(false),
+  escrowAddress: text('escrow_address'),
+  // Persisted deal context (the booleans the state machine guards read)
+  context: jsonb('context').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  feeAmount: numeric('fee_amount', { precision: 20, scale: 7 }),
+  feePayer: text('fee_payer').default('BUYER'),
+  fundedAmount: numeric('funded_amount', { precision: 20, scale: 7 }),
+  escrowContractId: text('escrow_contract_id'),
+  refundDeadline: timestamp('refund_deadline', { withTimezone: true }),
+  inspectorId: uuid('inspector_id'),
+  // Physical-control routing inputs (controller assignment)
+  productType: text('product_type'),          // e.g. AGRI | METALS | MACHINERY | TEXTILE | CHEMICALS | OTHER
+  destinationPort: text('destination_port'),  // UN/LOCODE, e.g. SNDKR (Dakar), INNML (Mangalore)
+  // Applicable law (contract formation) — frozen at deal creation, not derived
+  // live from a mutable contact record, so a later address change never
+  // silently rewrites an already-signed contract's governing law.
+  buyerCountry: text('buyer_country'),            // ISO-3166 alpha-2, buyer-declared
+  sellerCountry: text('seller_country'),          // ISO-3166 alpha-2, resolved from the seller's contact
+  governingLawCountry: text('governing_law_country'), // ISO-3166 alpha-2; defaults to sellerCountry (Rome I Art.4 convention)
+  incoterm: text('incoterm'),                     // Incoterms® 2020 code, e.g. FOB, CIF, DAP — optional
+  timelockWindowSecs: integer('timelock_window_secs').notNull().default(2592000),
+  proposedAt: timestamp('proposed_at', { withTimezone: true }),
+  sellerAcceptedAt: timestamp('seller_accepted_at', { withTimezone: true }),
+
+});
+
+// Append-only, hash-chained audit log.
+export const auditEvents = pgTable('audit_events', {
+  id: bigserial('id', { mode: 'number' }).primaryKey(),
+  dealId: uuid('deal_id'),
+  actor: text('actor').notNull(),
+  eventType: text('event_type').notNull(),
+  payload: jsonb('payload').notNull(),
+  prevHash: text('prev_hash'),
+  thisHash: text('this_hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const userWallets = pgTable('user_wallets', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().unique(),
+  publicKey: text('public_key').notNull().unique(),
+  usdcTrustline: boolean('usdc_trustline').notNull().default(false),
+  eurcTrustline: boolean('eurc_trustline').notNull().default(false),
+  masterKeyDisabled: boolean('master_key_disabled').notNull().default(false),
+  status: text('status').notNull().default('PROVISIONING'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const withdrawalDestinations = pgTable('withdrawal_destinations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  address: text('address').notNull(),       // external G... destination
+  label: text('label'),                      // optional friendly name
+  verified: boolean('verified').notNull().default(true), // testnet: auto-verified
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const releaseProposals = pgTable('release_proposals', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  kind: text('kind').notNull(),
+  status: text('status').notNull().default('PROPOSED'),
+  threshold: integer('threshold').notNull().default(2),
+  approvals: jsonb('approvals').notNull().default([]),
+  txHash: text('tx_hash'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  milestoneId: uuid('milestone_id'),
+}, (t) => ({
+  // Required by the upsert in DealRepository.createProposal (ON CONFLICT deal_id, kind).
+  uniqDealKind: unique('release_proposals_deal_id_kind_key').on(t.dealId, t.kind),
+}));
+
+export const operators = pgTable('operators', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  email: text('email').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  institution: text('institution').notNull(),
+  displayName: text('display_name'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const contacts = pgTable('contacts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().unique(),
+  name: text('name').notNull().unique(),
+  role: text('role').notNull().default('BOTH'),
+  publicKey: text('public_key').notNull(),
+  country: text('country'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const customers = pgTable('customers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  email: text('email').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  userId: uuid('user_id').notNull(),
+  party: text('party').notNull(),       // 'BUYER' | 'SELLER'
+  displayName: text('display_name'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const milestones = pgTable('milestones', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  title: text('title').notNull(),
+  description: text('description'),
+  pct: integer('pct').notNull(),
+  state: text('state').notNull().default('PENDING'),
+  claimedBy: text('claimed_by'),
+  claimedAt: timestamp('claimed_at', { withTimezone: true }),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  disputeReason: text('dispute_reason'),
+  trancheAmount: numeric('tranche_amount', { precision: 20, scale: 7 }),
+  txHash: text('tx_hash'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const dealDocuments = pgTable('deal_documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  filename: text('filename').notNull(),
+  sha256: text('sha256').notNull(),
+  uploadedBy: uuid('uploaded_by').notNull(),
+  uploadedAt: timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Country-specific overrides for generated documents, maintained by SettlX
+// operators. Resolved at generation time by (docType, sellerCountry), falling
+// back to a docType-wide default (countryCode = null) if no country-specific
+// override exists. Lets SettlX adapt wording/fields to a new jurisdiction
+// without a code change — e.g. an extra mandatory mention a given country's
+// customs authority requires, or an additional labelled field.
+export const documentTemplates = pgTable('document_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  docType: text('doc_type').notNull(),
+  countryCode: text('country_code'),   // ISO-3166 alpha-2; null = default for this docType
+  label: text('label').notNull(),
+  extraClauseText: text('extra_clause_text'),      // free-text paragraph appended to the document
+  extraFields: jsonb('extra_fields').notNull().default([]), // [{ label, value }]
+  referenceFilename: text('reference_filename'),   // an uploaded reference document (e.g. lawyer-approved format)
+  referenceSha256: text('reference_sha256'),
+  referenceTextPreview: text('reference_text_preview'), // auto-extracted text, PDF uploads only; truncated
+  createdBy: uuid('created_by').notNull(),
+  updatedBy: uuid('updated_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  uniqDocTypeCountry: unique('document_templates_doc_type_country_key').on(t.docType, t.countryCode),
+}));
+
+// Bilateral changes to an already-accepted deal (paper trail only — does not
+// touch the on-chain escrow or the state machine). Either party proposes;
+// only the OTHER party can accept/reject.
+export const dealAmendments = pgTable('deal_amendments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  description: text('description').notNull(),
+  proposedBy: text('proposed_by').notNull(),   // 'BUYER' | 'SELLER'
+  status: text('status').notNull().default('PROPOSED'), // PROPOSED | ACCEPTED | REJECTED
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  respondedAt: timestamp('responded_at', { withTimezone: true }),
+}, (t) => ({
+  uniqDealSeq: unique('deal_amendments_deal_id_seq_key').on(t.dealId, t.seq),
+}));
+
+// Officially generated, hash-anchored trade documents (contract, LC, deposit
+// certificate) — server-rendered PDFs, distinct from dealDocuments (which only
+// anchors hashes of files the buyer keeps off-platform).
+export const generatedDocuments = pgTable('generated_documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  docType: text('doc_type').notNull(), // PURCHASE_CONTRACT | LETTER_OF_CREDIT | DEPOSIT_CERTIFICATE
+  lang: text('lang').notNull().default('en'),
+  filename: text('filename').notNull(),
+  sha256: text('sha256').notNull(),
+  generatedBy: uuid('generated_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const sellerInvites = pgTable('seller_invites', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  token: text('token').notNull().unique(),
+  email: text('email').notNull(),
+  name: text('name').notNull(),
+  userId: uuid('user_id').notNull(),
+  invitedBy: uuid('invited_by'),
+  status: text('status').notNull().default('PENDING'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const signingKeys = pgTable('signing_keys', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id').notNull(),
+  subjectKind: text('subject_kind').notNull(), // 'CUSTOMER' | 'OPERATOR'
+  dealId: uuid('deal_id'),                      // null = account-level key
+  publicKeyJwk: jsonb('public_key_jwk').notNull(),
+  label: text('label'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  uniqSubjectDeal: unique().on(t.subjectId, t.dealId),
+}));
+
+// Field controllers ("contrôleurs"): vetted third parties who physically verify
+// goods at the port. Assignment is score-based (port, product, zone, rating, trust).
+export const controllerProfiles = pgTable('controller_profiles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().unique(),   // customers.userId (party = INSPECTOR)
+  homePorts: jsonb('home_ports').notNull().default([]),      // UN/LOCODEs, e.g. ["SNDKR"]
+  zones: jsonb('zones').notNull().default([]),               // ISO country codes, e.g. ["SN","GM"]
+  productTypes: jsonb('product_types').notNull().default([]),// e.g. ["AGRI","TEXTILE"]
+  rating: numeric('rating', { precision: 3, scale: 2 }).notNull().default('0'),   // 0.00–5.00
+  trustScore: integer('trust_score').notNull().default(50),  // 0–100
+  missionsCompleted: integer('missions_completed').notNull().default(0),
+  missionFee: numeric('mission_fee', { precision: 20, scale: 7 }).notNull().default('150'), // USDC per mission
+  status: text('status').notNull().default('ACTIVE'),        // ACTIVE | SUSPENDED
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// One mission = one on-site control for one milestone of one deal.
+export const inspectionMissions = pgTable('inspection_missions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  milestoneId: uuid('milestone_id').notNull(),
+  controllerId: uuid('controller_id').notNull(),  // controllerProfiles.userId
+  assignmentScore: integer('assignment_score').notNull().default(0),
+  status: text('status').notNull().default('ASSIGNED'), // ASSIGNED | ACCEPTED | SUBMITTED | PAID | DECLINED
+  // checklist (all three must be true to validate)
+  lcVerified: boolean('lc_verified').notNull().default(false),
+  deliveryNoteVerified: boolean('delivery_note_verified').notNull().default(false),
+  contentsMatch: boolean('contents_match').notNull().default(false),
+  notes: text('notes'),
+  photos: jsonb('photos').notNull().default([]),  // [{ id, filename, sha256, size, at, lat?, lng? }]
+  declinedBy: jsonb('declined_by').notNull().default([]), // controller userIds who declined (excluded from reassignment)
+  // payment
+  feeAmount: numeric('fee_amount', { precision: 20, scale: 7 }),
+  paidTxHash: text('paid_tx_hash'),
+  assignedAt: timestamp('assigned_at', { withTimezone: true }).notNull().defaultNow(),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  paidAt: timestamp('paid_at', { withTimezone: true }),
+}, (t) => ({
+  uniqMilestone: unique('inspection_missions_milestone_key').on(t.milestoneId),
+}));
+
+export const lcPresentedDocuments = pgTable('lc_presented_documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  presentationId: uuid('presentation_id').notNull(),
+  requiredDocumentId: uuid('required_document_id'),
+  filename: text('filename').notNull(),
+  docType: text('doc_type').notNull(),
+  // storage
+  cid: text('cid').notNull(),               // IPFS hash of ciphertext
+  iv: text('iv').notNull(),                 // base64
+  authTag: text('auth_tag').notNull(),      // base64
+  sha256: text('sha256').notNull(),         // hex, plaintext hash (signed)
+  // signing
+  signature: text('signature'),             // base64 Ed25519 sig over presentation payload
+  signerSubjectId: uuid('signer_subject_id'),
+  // examination
+  verdict: text('verdict').notNull().default('PENDING'), // PENDING|CONFORMING|DISCREPANT
+  discrepancyNote: text('discrepancy_note'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+

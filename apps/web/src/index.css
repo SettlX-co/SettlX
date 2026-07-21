@@ -1,0 +1,95 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {                      /* LIGHT (default — no .dark class) */
+    --c-ink-900: 250 248 242;  /* page background  → warm cream */
+    --c-ink-800: 255 255 255;  /* panel background → white */
+    --c-ink-700: 244 240 232;  /* hover row */
+    --c-ink-600: 214 206 190;  /* borders */
+    --c-cream:   26 26 26;      /* primary text → near-black */
+    --c-cream-dim: 90 86 78;    /* secondary text */
+    --c-gold:    150 110 30;    /* gold, darkened for contrast on light */
+    --c-gold-soft: 176 130 40;
+    --c-steel:   70 95 140;
+    --dot: rgba(90,125,176,0.05);
+  }
+  :root.dark {                 /* DARK (your original look) */
+    --c-ink-900: 18 16 12;
+    --c-ink-800: 28 25 20;
+    --c-ink-700: 38 34 28;
+    --c-ink-600: 58 53 45;
+    --c-cream:   244 239 226;
+    --c-cream-dim: 154 148 136;
+    --c-gold:    212 175 55;
+    --c-gold-soft: 226 192 90;
+    --c-steel:   90 125 176;
+    --dot: rgba(90,125,176,0.07);
+  }
+  body {
+    @apply text-cream font-serif antialiased;
+    background-color: rgb(var(--c-ink-900));
+    background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+}
+
+@layer components {
+  .label {
+    @apply text-steel uppercase tracking-label text-xs font-medium;
+  }
+  .panel {
+    @apply bg-ink-800/60 border border-ink-600 rounded-lg shadow-panel;
+  }
+  .btn {
+    @apply px-4 py-2 rounded-md border border-ink-600 text-cream
+           hover:border-gold/60 hover:text-gold transition-colors
+           disabled:opacity-40 disabled:cursor-not-allowed text-sm;
+  }
+  .btn-gold {
+    @apply px-4 py-2 rounded-md bg-gold/90 text-ink-900 font-medium
+           hover:bg-gold transition-colors disabled:opacity-40 text-sm;
+  }
+  .field {
+    @apply w-full bg-ink-900 border border-ink-600 rounded-md px-3 py-2
+           text-cream placeholder-cream-dim/50 focus:border-gold/60
+           focus:outline-none text-sm;
+  }
+  .hr-gold { @apply w-12 h-px bg-gold/60 mx-auto my-6; }
+
+  /* --- LC signature blocks --- */
+  .lc-signatures {
+    display: flex;
+    gap: 3rem;
+    margin-top: 3rem;
+    flex-wrap: wrap;
+  }
+  .lc-sig-block { flex: 1; min-width: 220px; }
+  .lc-sig-line {
+    border-bottom: 1px solid rgb(var(--c-cream-dim));
+    height: 2.5rem;            /* space to sign by hand */
+    margin-bottom: 0.4rem;
+  }
+  .lc-sig-label {
+    @apply font-medium text-sm text-cream;
+  }
+  .lc-sig-name {
+    @apply text-xs text-cream-dim;
+  }
+  .lc-sig-date {
+    @apply text-xs text-cream-dim;
+    margin-top: 0.3rem;
+  }
+}
+
+@media print {
+  body * { visibility: hidden; }
+  .lc-document, .lc-document * { visibility: visible; }
+  .lc-document { position: absolute; inset: 0; margin: 2rem; }
+  .lc-noprint { display: none !important; }
+
+  /* keep signature blocks together and force a black line on paper */
+  .lc-signatures { page-break-inside: avoid; }
+  .lc-sig-line { border-bottom: 1px solid #000; }
+}
