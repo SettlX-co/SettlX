@@ -61,9 +61,19 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteErr, setInviteErr] = useState('');
 
-  const load = () => api.listDeals().then(setDeals).catch((e) => setErr(e.message));
+  const load = () =>
+    api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE })
+      .then((r) => { setDeals(r.items); setTotal(r.total); })
+      .catch((e) => setErr(e.message));
   const loadContacts = () => api.contacts().then(setContacts).catch(() => {});
-  useEffect(() => { load(); if (isBuyer) loadContacts(); }, [isBuyer]);
+  useEffect(() => { load(); }, [offset, stateFilter]);
+  useEffect(() => { if (isBuyer) loadContacts(); }, [isBuyer]);
+  // debounce free-text search — reset to page 1 and reload after the user pauses typing
+  useEffect(() => {
+    const t = setTimeout(() => { setOffset(0); load(); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
 
   const sellers = contacts.filter((c) => c.role === 'SELLER' || c.role === 'BOTH');
   const selectedSeller = contacts.find((c) => c.userId === form.sellerId);
@@ -363,7 +373,18 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
       )}
 
       <section className="panel">
-        <h2 className="text-2xl px-6 pt-6 pb-4">{t('deals.title')}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-4">
+          <h2 className="text-2xl">{t('deals.title')}</h2>
+          <div className="flex items-center gap-2">
+            <input className="field text-sm" placeholder={t('deals.searchPlaceholder')}
+              value={q} onChange={(e) => setQ(e.target.value)} />
+            <select className="field text-sm" value={stateFilter}
+              onChange={(e) => { setStateFilter(e.target.value); setOffset(0); }}>
+              <option value="">{t('deals.allStates')}</option>
+              {DEAL_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+        </div>
         <table className="w-full text-sm">
           <thead>
             <tr className="border-y border-ink-600">
@@ -389,6 +410,21 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
             {deals.length === 0 && <tr><td colSpan={5} className="px-6 py-6 text-cream-dim/60">{t('deals.noDeals')}</td></tr>}
           </tbody>
         </table>
+        {total > 0 && (
+          <div className="flex items-center justify-between px-6 py-4 text-xs text-cream-dim/70">
+            <span>{t('deals.pageSummary', { from: offset + 1, to: Math.min(offset + PAGE_SIZE, total), total })}</span>
+            <div className="flex gap-3">
+              <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                className="text-gold hover:text-gold-soft disabled:opacity-30 disabled:pointer-events-none transition-colors">
+                {t('deals.prevPage')}
+              </button>
+              <button disabled={offset + PAGE_SIZE >= total} onClick={() => setOffset(offset + PAGE_SIZE)}
+                className="text-gold hover:text-gold-soft disabled:opacity-30 disabled:pointer-events-none transition-colors">
+                {t('deals.nextPage')}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
