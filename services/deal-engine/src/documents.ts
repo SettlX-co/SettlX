@@ -831,6 +831,76 @@ function renderTemplateExtras(doc: PDFKit.PDFDocument, c: DocContext) {
   }
 }
 
+// Milestone-scoped doc types, duplicated from server.ts's MILESTONE_SCOPED
+// (kept as a plain literal here to avoid a server->documents import cycle).
+const PREVIEW_MILESTONE_SCOPED: Partial<Record<DocType, 'required' | 'optional'>> = {
+  DELIVERY_NOTE: 'required', PACKING_LIST: 'required', COMMERCIAL_INVOICE: 'optional', CERTIFICATE_OF_ORIGIN: 'optional',
+};
+
+/**
+ * Builds a fully-populated, clearly-labelled placeholder DocContext so a
+ * SettlX operator can see what a template's extra clause/fields will look
+ * like rendered into an actual document, without needing a real deal to
+ * exist. Every value is a made-up sample — never persisted, never audited.
+ */
+export function buildPreviewContext(docType: DocType, lang: Lang, countryCode?: string | null): DocContext {
+  const fr = lang === 'fr';
+  const today = new Date();
+  const inFuture = (days: number) => new Date(today.getTime() + days * 86400_000);
+  const sellerCountry = countryCode ?? undefined;
+  const buyerCountry = sellerCountry === 'FR' ? 'DE' : 'FR';
+
+  const milestones: MilestoneLine[] = [
+    { seq: 1, title: fr ? 'Acompte à la commande' : 'Deposit on order', pct: 30, amount: '37500.00' },
+    { seq: 2, title: fr ? 'Expédition' : 'Shipment', pct: 40, amount: '50000.00' },
+    { seq: 3, title: fr ? 'Réception conforme' : 'Confirmed receipt', pct: 30, amount: '37500.00' },
+  ];
+
+  const ctx: DocContext = {
+    lang,
+    reference: 'SAMPLE-0001',
+    createdAt: today,
+    applicantName: fr ? 'Acheteur Exemple SARL' : 'Sample Buyer Ltd.',
+    beneficiaryName: fr ? 'Vendeur Exemple SA' : 'Sample Seller Inc.',
+    assetDescription: fr ? '[Description de la marchandise — exemple]' : '[Sample goods description]',
+    productType: 'OTHER',
+    destinationPort: 'FRLEH',
+    totalAmount: '125000.00',
+    fundingCurrency: 'USDC',
+    payoutCurrency: 'EURC',
+    feeAmount: '625.00',
+    milestones,
+    refundDeadline: inFuture(45),
+    timelockWindowDays: 14,
+    escrowContractId: 'C' + 'SAMPLE'.repeat(9).slice(0, 55),
+    fundTxHash: 'sample0tx0hash0' + '0'.repeat(49),
+    fundedAmount: '125000.00',
+    buyerCountry,
+    sellerCountry,
+    governingLawCountry: sellerCountry,
+    incoterm: 'CIF',
+    hsCode: '8471.30',
+    logisticsDetails: fr ? '[Détails logistiques — exemple : 4 palettes, 1200 kg, conteneur 20\']' : '[Sample logistics details: 4 pallets, 1200 kg, 20\' container]',
+    originCountry: sellerCountry,
+    tradeAgreement: fr ? '[Accord commercial invoqué — exemple]' : '[Sample trade agreement invoked]',
+    insurer: fr ? '[Assureur — exemple]' : '[Sample insurer]',
+    policyNumber: 'POL-SAMPLE-0001',
+    insuredValue: '137500.00',
+    coverageType: 'All Risks (Institute Cargo Clauses A)',
+    amendmentSeq: 1,
+    amendmentDescription: fr ? '[Description de l\'avenant — exemple]' : '[Sample amendment description]',
+    amendmentDate: today,
+    amendmentProposedBy: 'BUYER',
+  };
+
+  const scoping = PREVIEW_MILESTONE_SCOPED[docType];
+  if (scoping) {
+    ctx.milestoneScope = { seq: 2, title: milestones[1].title, pct: milestones[1].pct, amount: milestones[1].amount };
+  }
+
+  return ctx;
+}
+
 export async function generateDocumentPdf(docType: DocType, ctx: DocContext): Promise<{ buffer: Buffer; sha256: string }> {
   const buffer = await renderToBuffer((doc) => {
     RENDERERS[docType](doc, ctx);

@@ -27,6 +27,7 @@ export function Templates() {
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
   const [uploadBusy, setUploadBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   const load = () => api.listTemplates().then(setTemplates).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
@@ -65,6 +66,27 @@ export function Templates() {
       edit(saved);
     } catch (e: any) { setErr(e.message); }
     finally { setBusy(false); }
+  };
+
+  const preview = async () => {
+    setPreviewBusy(true); setErr('');
+    // Open the tab synchronously on the click gesture, then point it at the
+    // blob once ready — an async window.open() after the fetch resolves gets
+    // blocked as a popup by most browsers.
+    const tab = window.open('', '_blank');
+    try {
+      const blob = await api.previewTemplate({
+        docType: form.docType,
+        countryCode: form.countryCode || undefined,
+        lang: i18n.language === 'fr' ? 'fr' : 'en',
+        extraClauseText: form.extraClauseText.trim() || undefined,
+        extraFields: form.extraFields.filter((f) => f.label.trim() || f.value.trim()),
+      });
+      const url = URL.createObjectURL(blob);
+      if (tab) tab.location.href = url;
+      else window.open(url, '_blank');
+    } catch (e: any) { setErr(e.message); tab?.close(); }
+    finally { setPreviewBusy(false); }
   };
 
   const remove = async (id: string) => {
@@ -182,9 +204,12 @@ export function Templates() {
         {err && <p className="text-red-400 text-sm mt-4">{err}</p>}
         {msg && <p className="text-emerald-300 text-sm mt-4">{msg}</p>}
 
-        <div className="flex gap-3 mt-5">
+        <div className="flex items-center gap-3 mt-5">
           <button disabled={busy} className="btn-gold" onClick={save}>
             {busy ? t('deals.creating') : form.id ? t('templates.update') : t('templates.create')}
+          </button>
+          <button disabled={previewBusy} className="btn" onClick={preview} title={t('templates.previewHint')}>
+            {previewBusy ? t('templates.previewing') : t('templates.preview')}
           </button>
           {form.id && <button onClick={resetForm} className="text-cream-dim hover:text-cream text-sm px-2">{t('templates.newTemplate')}</button>}
         </div>

@@ -18,7 +18,7 @@ import * as ctrl from './controller.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateDocumentPdf, DocType, Lang } from './documents';
+import { generateDocumentPdf, buildPreviewContext, DocType, Lang } from './documents';
 import { PDFParse } from 'pdf-parse';
 
 const repo = new DealRepository();
@@ -382,6 +382,31 @@ app.post('/v1/document-templates', { preHandler: requireSettlx }, async (req, re
   // Not deal-scoped, so this doesn't join the per-deal hash-chained audit trail;
   // createdBy/updatedBy/updatedAt on the row itself is the accountability record.
   return reply.code(201).send(row);
+});
+
+// Live preview of a template being edited: renders it into the real PDF
+// generator against made-up placeholder data, so an operator can see the
+// extra clause/fields in situ before saving anything. Not deal-scoped, not
+// persisted, no audit entry — purely a what-you-see-is-what-you-get check.
+app.post('/v1/document-templates/preview', { preHandler: requireSettlx }, async (req, reply) => {
+  const { docType, countryCode, lang, extraClauseText, extraFields } = (req.body as any) ?? {};
+  if (!KNOWN_DOC_TYPES.includes(docType)) return reply.code(400).send({ error: 'invalid docType' });
+  if (countryCode !== undefined && countryCode !== null && countryCode !== '' && !/^[A-Z]{2}$/.test(countryCode)) {
+    return reply.code(400).send({ error: 'countryCode must be an ISO-3166 alpha-2 code, or omitted for the docType-wide default' });
+  }
+  if (extraFields !== undefined && !Array.isArray(extraFields)) {
+    return reply.code(400).send({ error: 'extraFields must be an array of { label, value }' });
+  }
+  const chosenLang: Lang = lang === 'fr' ? 'fr' : 'en';
+
+  const ctx = buildPreviewContext(docType as DocType, chosenLang, countryCode || null);
+  ctx.templateExtraClause = extraClauseText || undefined;
+  ctx.templateExtraFields = (extraFields ?? []).map((f: any) => ({ label: String(f.label ?? ''), value: String(f.value ?? '') }));
+
+  const { buffer } = await generateDocumentPdf(docType as DocType, ctx);
+  reply.header('Content-Type', 'application/pdf');
+  reply.header('Content-Disposition', `inline; filename="preview_${docType}.pdf"`);
+  return reply.send(buffer);
 });
 
 app.get('/v1/document-templates', { preHandler: requireOperator }, async () => {

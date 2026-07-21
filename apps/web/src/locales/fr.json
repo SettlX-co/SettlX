@@ -301,7 +301,10 @@
     "existing": "Modèles existants",
     "none": "Aucun modèle créé pour le moment.",
     "updated": "Modifié le",
-    "saved": "Modèle enregistré."
+    "saved": "Modèle enregistré.",
+    "preview": "Aperçu avec données d'exemple",
+    "previewing": "Génération…",
+    "previewHint": "Génère un vrai PDF avec ce modèle en utilisant des données fictives (acheteur/vendeur, montants, jalons d'exemple), pour vérifier la mise en page avant d'enregistrer."
   },
   "lc": {
     "tabTitle": "Lettre de crédit",

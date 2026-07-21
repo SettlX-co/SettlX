@@ -274,6 +274,21 @@ export const api = {
     return data as { id: string; referenceFilename: string; referenceSha256: string; referenceTextPreview: string | null };
   },
   templateReferenceFileUrl: (id: string) => `${BASE}/v1/document-templates/${id}/reference-file`,
+  previewTemplate: async (b: {
+    docType: OfficialDocType; countryCode?: string; lang: 'en' | 'fr';
+    extraClauseText?: string; extraFields?: Array<{ label: string; value: string }>;
+  }): Promise<Blob> => {
+    const res = await fetch(`${BASE}/v1/document-templates/preview`, {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(b),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => undefined);
+      throw new Error(data?.error ?? `HTTP ${res.status}`);
+    }
+    return res.blob();
+  },
 
   generatedDocumentUrl: (dealId: string, docId: string) =>
     `${BASE}/v1/deals/${dealId}/documents/generated/${docId}/download`,

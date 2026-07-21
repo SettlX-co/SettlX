@@ -301,7 +301,10 @@
     "existing": "Existing templates",
     "none": "No template created yet.",
     "updated": "Updated",
-    "saved": "Template saved."
+    "saved": "Template saved.",
+    "preview": "Preview with sample data",
+    "previewing": "Rendering…",
+    "previewHint": "Renders this template into an actual PDF using placeholder data (sample buyer/seller, amounts, milestones), so you can check the layout before saving."
   },
   "lc": {
     "tabTitle": "Letter of Credit",
