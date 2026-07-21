@@ -129,7 +129,7 @@ export interface ControllerProfile {
 export interface Proposal {
   kind: 'RELEASE' | 'REFUND' | 'FINALISE';
   status: 'NONE' | 'PROPOSED' | 'EXECUTED' | 'CANCELLED';
-  approvals: Array<{ approver: string; at: string }>;
+  approvals: Array<{ approver: string; at: string; rationale?: string }>;
   threshold: number;
   signaturesCollected: number;
   txHash?: string;
@@ -161,6 +161,7 @@ export interface Contact {
 export interface Milestone {
   id: string; seq: number; title: string; description?: string;
   pct: number; state: string; trancheAmount?: string; txHash?: string;
+  disputeReason?: string | null; disputedAt?: string | null;
 }
 export interface DealDocument {
   id: string; filename: string; sha256: string; uploadedBy: string; uploadedAt: string;
@@ -212,10 +213,10 @@ export const api = {
     req<Proposal>('POST', `/v1/deals/${id}/release/propose`, {}),
   cosignRelease: (id: string) =>
     req<Proposal>('POST', `/v1/deals/${id}/release/cosign`, {}),
-  proposeRefund: (id: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/refund/propose`, {}),
-  cosignRefund: (id: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, {}),
+  proposeRefund: (id: string, rationale?: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/refund/propose`, { rationale }),
+  cosignRefund: (id: string, rationale?: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, { rationale }),
   proposal: (id: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE' = 'RELEASE') =>
   req<Proposal>('GET', `/v1/deals/${id}/proposal?kind=${kind}`),
   refundTimelock: (id: string) =>
@@ -323,12 +324,19 @@ export const api = {
     req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/dispute`, { reason }),
 
   // milestone release governance (2-of-3)
-  proposeMilestoneRelease: (id: string, seq: number) =>
-    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/propose`, {}),
-  cosignMilestoneRelease: (id: string, seq: number) =>
-    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, {}),
+  proposeMilestoneRelease: (id: string, seq: number, rationale?: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/propose`, { rationale }),
+  cosignMilestoneRelease: (id: string, seq: number, rationale?: string) =>
+    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale }),
   milestoneProposal: (id: string, seq: number) =>
     req<Proposal>('GET', `/v1/deals/${id}/milestones/${seq}/proposal?kind=RELEASE`),
+
+  // disputes (operator triage view, cross-deals)
+  listDisputes: () => req<Array<{
+    milestoneId: string; dealId: string; seq: number; title: string;
+    disputeReason: string | null; disputedAt: string | null; trancheAmount: string | null;
+    reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
+  }>>('GET', '/v1/disputes'),
 
   createDeal: (b: {
     sellerId: string; totalAmount: string;
@@ -369,7 +377,15 @@ export const api = {
   controllersRanking: (dealId: string) =>
     req<ControllerRank[]>('GET', `/v1/deals/${dealId}/controllers/ranking`),
   dealMissions: (dealId: string) => req<Mission[]>('GET', `/v1/deals/${dealId}/missions`),
-  listDeals: () => req<Deal[]>('GET', '/v1/deals'),
+  listDeals: (opts?: { q?: string; state?: string; offset?: number; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.q) params.set('q', opts.q);
+    if (opts?.state) params.set('state', opts.state);
+    if (opts?.offset) params.set('offset', String(opts.offset));
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return req<{ items: Deal[]; total: number }>('GET', `/v1/deals${qs ? `?${qs}` : ''}`);
+  },
   getDeal: (id: string) => req<Deal>('GET', `/v1/deals/${id}`),
   compliance: (id: string) => req<Deal>('POST', `/v1/deals/${id}/compliance`),
   escrow: (id: string) => req<{ escrowContractId: string; refundDeadline: string; state: string }>('POST', `/v1/deals/${id}/escrow`),

@@ -2,6 +2,7 @@
   "nav": {
     "deals": "Transactions",
     "approvals": "Approbations",
+    "disputes": "Litiges",
     "wallet": "Portefeuille",
     "control": "Contrôles",
     "templates": "Modèles",
@@ -138,9 +139,15 @@
     "milestone": "Jalon", "amount": "Montant", "state": "État", "action": "Action",
     "claimDelivered": "Déclarer livré", "dispute": "Contester",
     "disputePrompt": "Motif de contestation du jalon n°{{seq}} ({{title}}) ?",
+    "disputeReasonPlaceholder": "Motif de la contestation de ce jalon…",
+    "disputeSubmit": "Envoyer la contestation",
     "awaitingBuyer": "en attente de l'examen de l'acheteur",
     "awaitingValidators": "en attente des validateurs",
-    "disputedResolve": "contesté — à résoudre par les validateurs",
+    "disputedResolve": "Contesté — en attente d'arbitrage",
+    "rationalePlaceholder": "Motif de la décision d'arbitrage (facultatif, enregistré avec l'approbation)…",
+    "resolveRelease": "Libérer au vendeur",
+    "resolveRefund": "Rembourser l'acheteur",
+    "resolveRefundHint": "Rembourse le solde restant de l'entiercement (pas seulement ce jalon) — voir le panneau Remboursement/litige plus bas pour co-signer.",
     "proposeReleaseAs": "Proposer le déblocage ({{me}})",
     "signedNeedsOther": "{{me}} a signé — l'autre est requis",
     "cosignAs": "Co-signer ({{me}})",
@@ -200,6 +207,18 @@
     "alreadySignedTitle": "{{me}} a déjà signé cette proposition",
     "meSigned": "{{me}} a signé",
     "cosignAs": "Co-signer en tant que {{me}}"
+  },
+  "disputes": {
+    "heading": "Litiges",
+    "subtitle": "Jalons actuellement contestés par un acheteur, tous deals confondus, en attente d'arbitrage.",
+    "none": "Aucun litige ouvert.",
+    "reference": "Référence",
+    "milestone": "Jalon",
+    "reason": "Motif",
+    "age": "Ancienneté",
+    "amount": "Montant",
+    "today": "aujourd'hui",
+    "daysAgo": "il y a {{days}} j"
   },
   "register": {
     "title": "Inscription du vendeur",

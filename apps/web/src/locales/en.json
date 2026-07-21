@@ -2,6 +2,7 @@
   "nav": {
     "deals": "Deals",
     "approvals": "Approvals",
+    "disputes": "Disputes",
     "wallet": "Wallet",
     "control": "Inspections",
     "templates": "Templates",
@@ -138,9 +139,15 @@
     "milestone": "Milestone", "amount": "Amount", "state": "State", "action": "Action",
     "claimDelivered": "Claim delivered", "dispute": "Dispute",
     "disputePrompt": "Reason for disputing milestone #{{seq}} ({{title}})?",
+    "disputeReasonPlaceholder": "Reason for disputing this milestone…",
+    "disputeSubmit": "Submit dispute",
     "awaitingBuyer": "awaiting buyer review",
     "awaitingValidators": "awaiting validators",
-    "disputedResolve": "disputed — validators to resolve",
+    "disputedResolve": "Disputed — awaiting arbitration",
+    "rationalePlaceholder": "Arbitration rationale (optional, recorded with the approval)…",
+    "resolveRelease": "Release to seller",
+    "resolveRefund": "Refund buyer",
+    "resolveRefundHint": "Refunds the escrow's remaining balance (not only this milestone) — see the Refund / dispute panel below to co-sign.",
     "proposeReleaseAs": "Propose release ({{me}})",
     "signedNeedsOther": "{{me}} signed — needs the other",
     "cosignAs": "Co-sign ({{me}})",
@@ -200,6 +207,18 @@
     "alreadySignedTitle": "{{me}} has already signed this proposal",
     "meSigned": "{{me}} signed",
     "cosignAs": "Co-sign as {{me}}"
+  },
+  "disputes": {
+    "heading": "Disputes",
+    "subtitle": "Milestones currently disputed by a buyer, across all deals, awaiting arbitration.",
+    "none": "No open disputes.",
+    "reference": "Reference",
+    "milestone": "Milestone",
+    "reason": "Reason",
+    "age": "Age",
+    "amount": "Amount",
+    "today": "today",
+    "daysAgo": "{{days}}d ago"
   },
   "register": {
     "title": "Seller registration",

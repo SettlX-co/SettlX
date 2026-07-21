@@ -1,0 +1,68 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import { useTranslation } from 'react-i18next';
+
+type Row = {
+  milestoneId: string; dealId: string; seq: number; title: string;
+  disputeReason: string | null; disputedAt: string | null; trancheAmount: string | null;
+  reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
+};
+
+function ageLabel(iso: string | null, t: (k: string, o?: any) => string): string {
+  if (!iso) return '—';
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400_000);
+  return days <= 0 ? t('disputes.today') : t('disputes.daysAgo', { days });
+}
+
+export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<Row[]>([]);
+  const [err, setErr] = useState('');
+
+  const load = () => api.listDisputes().then(setRows).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+
+  return (
+    <div className="space-y-6">
+      <section className="panel p-6">
+        <h2 className="text-2xl mb-1">{t('disputes.heading')}</h2>
+        <p className="text-cream-dim text-sm">{t('disputes.subtitle')}</p>
+        <div className="hr-gold !mx-0 !my-4" />
+
+        {rows.length === 0 ? (
+          <p className="text-cream-dim/60">{t('disputes.none')}</p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-y border-ink-600">
+                <th className="label text-left py-3 font-normal">{t('disputes.reference')}</th>
+                <th className="label text-left py-3 font-normal">{t('disputes.milestone')}</th>
+                <th className="label text-left py-3 font-normal">{t('disputes.reason')}</th>
+                <th className="label text-left py-3 font-normal">{t('disputes.age')}</th>
+                <th className="label text-left py-3 font-normal">{t('disputes.amount')}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.milestoneId} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
+                  <td className="py-3 font-mono text-xs text-cream-dim">{r.reference}</td>
+                  <td className="text-cream">#{r.seq} {r.title}</td>
+                  <td className="text-cream-dim max-w-xs truncate" title={r.disputeReason ?? ''}>{r.disputeReason || '—'}</td>
+                  <td className="text-cream-dim/70 text-xs">{ageLabel(r.disputedAt, t)}</td>
+                  <td className="text-cream">{r.trancheAmount ?? r.totalAmount} {r.fundingCurrency}</td>
+                  <td className="py-3 text-right">
+                    <button onClick={() => onOpen(r.dealId)} className="text-gold hover:text-gold-soft transition-colors">{t('common.open')}</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {err && <p className="text-red-400 text-sm mt-4">{err}</p>}
+        <button onClick={load} className="text-gold hover:text-gold-soft text-xs mt-4 transition-colors">{t('common.refresh')}</button>
+      </section>
+    </div>
+  );
+}

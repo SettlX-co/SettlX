@@ -236,10 +236,20 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   return reply.code(201).send(deal);
 });
 
-app.get('/v1/deals', async (req) => {
+app.get('/v1/deals', { preHandler: requireAuth }, async (req) => {
+  const u = (req as any).user;
   const q = req.query as any;
   const limit = Math.min(Number(q.limit ?? 50), 200);
-  return repo.list(limit);
+  const offset = Math.max(Number(q.offset ?? 0), 0);
+  const state = typeof q.state === 'string' && q.state ? q.state : undefined;
+  const search = typeof q.q === 'string' && q.q.trim() ? q.q.trim() : undefined;
+  // Buyers/sellers only ever see their own deals; operators see everything
+  // and get the full filter set (this is what makes "my deals" meaningful —
+  // the route used to be public and scope-free).
+  const scope = u.role === 'CUSTOMER' && u.party === 'BUYER' ? { buyerId: u.userId }
+    : u.role === 'CUSTOMER' && u.party === 'SELLER' ? { sellerId: u.userId }
+    : {};
+  return repo.list({ limit, offset, state, search, ...scope });
 });
 
 app.get('/v1/deals/:id', async (req, reply) => {
@@ -904,9 +914,10 @@ app.post('/v1/deals/:id/conditions', async (req, reply) => {
 app.post('/v1/deals/:id/release/propose', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
-  const p = await repo.createProposal(id, 'RELEASE', approver);
+  const p = await repo.createProposal(id, 'RELEASE', approver, rationale);
   return reply.code(201).send({
     kind: 'RELEASE', status: p.status, approvals: p.approvals,
     threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
@@ -916,8 +927,9 @@ app.post('/v1/deals/:id/release/propose', { preHandler: requireOperator }, async
 app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const { rationale } = (req.body as any) ?? {};
   let p;
-  try { p = await repo.addApproval(id, 'RELEASE', approver); }
+  try { p = await repo.addApproval(id, 'RELEASE', approver, rationale); }
   catch (e: any) { return reply.code(409).send({ error: e.message }); }
   const collected = (p.approvals as any[]).length;
   if (collected < p.threshold) {
@@ -938,9 +950,10 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async 
 app.post('/v1/deals/:id/refund/propose', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
-  const p = await repo.createProposal(id, 'REFUND', approver);
+  const p = await repo.createProposal(id, 'REFUND', approver, rationale);
   return reply.code(201).send({
     kind: 'REFUND', status: p.status, approvals: p.approvals,
     threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
@@ -950,8 +963,9 @@ app.post('/v1/deals/:id/refund/propose', { preHandler: requireOperator }, async 
 app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const { rationale } = (req.body as any) ?? {};
   let p;
-  try { p = await repo.addApproval(id, 'REFUND', approver); }
+  try { p = await repo.addApproval(id, 'REFUND', approver, rationale); }
   catch (e: any) { return reply.code(409).send({ error: e.message }); }
   const collected = (p.approvals as any[]).length;
   if (collected < p.threshold) {
@@ -1128,20 +1142,29 @@ app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, a
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
   if (m.state !== 'CLAIMED') return reply.code(409).send({ error: `milestone is ${m.state}` });
 
-  await repo.setMilestoneState(m.id, { state: 'DISPUTED', disputeReason: reason ?? '' });
+  const disputedAt = new Date();
+  await repo.setMilestoneState(m.id, { state: 'DISPUTED', disputeReason: reason ?? '', disputedAt });
+  await repo.recordAudit(id, u.userId, 'MILESTONE_DISPUTED', { seq: m.seq, title: m.title, reason: reason ?? '' });
   return reply.send({ ok: true, seq: m.seq, state: 'DISPUTED' });
 });
 
-// validators propose release of an ACCEPTED milestone (2-of-3)
+// SettlX-only triage view: every milestone stuck in DISPUTED, across all deals.
+app.get('/v1/disputes', { preHandler: requireOperator }, async () => {
+  return repo.listDisputes();
+});
+
+// validators propose release of an ACCEPTED (or DISPUTED, as arbitration
+// resolution in the seller's favor) milestone (2-of-3)
 app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireOperator }, async (req, reply) => {
   const u = (req as any).user;
   const { id, seq } = req.params as any;
+  const { rationale } = (req.body as any) ?? {};
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
-  if (m.state !== 'ACCEPTED') {
-    return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED` });
+  if (m.state !== 'ACCEPTED' && m.state !== 'DISPUTED') {
+    return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
-  const p = await repo.createMilestoneProposal(id, m.id, u.institution);
+  const p = await repo.createMilestoneProposal(id, m.id, u.institution, rationale);
   return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
 });
 
@@ -1149,10 +1172,11 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireO
 app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOperator }, async (req, reply) => {
   const u = (req as any).user;
   const { id, seq } = req.params as any;
+  const { rationale } = (req.body as any) ?? {};
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
 
-  const p = await repo.addMilestoneApproval(id, m.id, u.institution);
+  const p = await repo.addMilestoneApproval(id, m.id, u.institution, rationale);
   if ((p.approvals as any[]).length < p.threshold) {
     return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
   }

@@ -4,7 +4,7 @@ import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 
-type Approval = { approver: string; at: string };
+type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
   kind: 'RELEASE' | 'REFUND' | 'FINALISE';
   status: 'NONE' | 'PROPOSED' | 'EXECUTED' | 'CANCELLED';
@@ -52,6 +52,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [amendBusy, setAmendBusy] = useState('');
   const [amendErr, setAmendErr] = useState('');
   const [amendDraft, setAmendDraft] = useState('');
+  // per-milestone dispute drafts: the reason textarea (buyer) and the
+  // arbitration rationale textarea (operator, attached to the resolution).
+  const [disputeDrafts, setDisputeDrafts] = useState<Record<number, string>>({});
+  const [resolutionDrafts, setResolutionDrafts] = useState<Record<number, string>>({});
+  const [disputingSeq, setDisputingSeq] = useState<number | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
   // milestone-scoped proposals, keyed by milestone seq
   const [msProps, setMsProps] = useState<Record<number, Proposal>>({});
@@ -171,11 +176,24 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     run(`claim #${m.seq}`, () => api.claimMilestone(id, m.seq), (r) => ({ detail: r.state }));
   const accept = (m: Milestone) =>
     run(`accept #${m.seq}`, () => api.acceptMilestone(id, m.seq), (r) => ({ detail: r.state }));
-  const dispute = (m: Milestone) => {
-    const reason = window.prompt(t('dealDetail.disputePrompt', { seq: m.seq, title: m.title })) ?? '';
-    if (reason === null) return;
-    return run(`dispute #${m.seq}`, () => api.disputeMilestone(id, m.seq, reason), (r) => ({ detail: r.state }));
+  const submitDispute = (m: Milestone) => {
+    const reason = (disputeDrafts[m.seq] ?? '').trim();
+    if (!reason) return;
+    return run(`dispute #${m.seq}`, () => api.disputeMilestone(id, m.seq, reason), (r) => ({ detail: r.state }))
+      .then(() => { setDisputingSeq(null); setDisputeDrafts((d) => ({ ...d, [m.seq]: '' })); });
   };
+  // Arbitration resolution of a DISPUTED milestone: reuses the existing
+  // per-milestone RELEASE flow (seller's favor) or the deal-wide REFUND flow
+  // (buyer's favor — refunds the escrow's remaining balance, not just this
+  // milestone; the contract has no per-milestone refund primitive).
+  const resolveRelease = (m: Milestone) =>
+    run(`propose release #${m.seq} (${me})`, () => api.proposeMilestoneRelease(id, m.seq, resolutionDrafts[m.seq]), (r) => ({
+      detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+    }));
+  const resolveRefund = (rationale?: string) =>
+    run(`propose refund (${me})`, () => api.proposeRefund(id, rationale), (r) => ({
+      detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+    }));
   const proposeMs = (m: Milestone) =>
     run(`propose release #${m.seq} (${me})`, () => api.proposeMilestoneRelease(id, m.seq), (r) => ({
       detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
@@ -202,13 +220,33 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       );
     }
     if (m.state === 'CLAIMED' && isBuyer) {
+      if (disputingSeq === m.seq) {
+        return (
+          <div className="space-y-1.5 max-w-xs">
+            <textarea className="field w-full text-xs" rows={2}
+              placeholder={t('dealDetail.disputeReasonPlaceholder')}
+              value={disputeDrafts[m.seq] ?? ''}
+              onChange={(e) => setDisputeDrafts((d) => ({ ...d, [m.seq]: e.target.value }))} />
+            <div className="flex gap-2">
+              <button disabled={!!busy || !(disputeDrafts[m.seq] ?? '').trim()}
+                className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300"
+                onClick={() => submitDispute(m)}>
+                {busy === `dispute #${m.seq}` ? '…' : t('dealDetail.disputeSubmit')}
+              </button>
+              <button className="text-cream-dim hover:text-cream text-xs" onClick={() => setDisputingSeq(null)}>
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="flex gap-2">
           <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => accept(m)}>
             {busy === `accept #${m.seq}` ? '…' : t('dealDetail.accept')}
           </button>
-          <button disabled={!!busy} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300" onClick={() => dispute(m)}>
-            {busy === `dispute #${m.seq}` ? '…' : t('dealDetail.dispute')}
+          <button disabled={!!busy} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300" onClick={() => setDisputingSeq(m.seq)}>
+            {t('dealDetail.dispute')}
           </button>
         </div>
       );
@@ -242,7 +280,45 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingValidators')}</span>;
     }
     if (m.state === 'DISPUTED') {
-      return <span className="text-red-300/80 text-xs">{t('dealDetail.disputedResolve')}</span>;
+      return (
+        <div className="text-xs space-y-1.5 max-w-xs">
+          <div className="text-red-300/80">
+            {t('dealDetail.disputedResolve')}
+            {m.disputeReason && <span className="text-cream-dim block mt-0.5">"{m.disputeReason}"</span>}
+          </div>
+          {isOperator && !proposed && (
+            <div className="space-y-1.5">
+              <textarea className="field w-full text-[11px]" rows={2}
+                placeholder={t('dealDetail.rationalePlaceholder')}
+                value={resolutionDrafts[m.seq] ?? ''}
+                onChange={(e) => setResolutionDrafts((d) => ({ ...d, [m.seq]: e.target.value }))} />
+              <div className="flex flex-wrap gap-2">
+                <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={() => resolveRelease(m)}>
+                  {busy === `propose release #${m.seq} (${me})` ? '…' : t('dealDetail.resolveRelease')}
+                </button>
+                <button disabled={!!busy}
+                  className="btn !py-1 !px-2 text-[11px] border-red-500/40 hover:border-red-400 hover:text-red-300"
+                  onClick={() => resolveRefund(resolutionDrafts[m.seq])}>
+                  {busy === `propose refund (${me})` ? '…' : t('dealDetail.resolveRefund')}
+                </button>
+              </div>
+              <p className="text-cream-dim/50 text-[10px]">{t('dealDetail.resolveRefundHint')}</p>
+            </div>
+          )}
+          {isOperator && proposed && (
+            <div className="flex items-center gap-2">
+              <span className="text-cream-dim/70">{(p?.approvals ?? []).length}/{p?.threshold ?? 2}</span>
+              {iSigned ? (
+                <span className="text-cream-dim/60">{t('dealDetail.signedNeedsOther', { me })}</span>
+              ) : (
+                <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={() => cosignMs(m)}>
+                  {t('dealDetail.cosignAs', { me })}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      );
     }
     if (m.state === 'RELEASED' && m.txHash) {
       return (

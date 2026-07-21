@@ -11,6 +11,11 @@ const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days90', secs: 90 * 86400 },
 ];
 
+const DEAL_STATES = [
+  'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
+];
+const PAGE_SIZE = 20;
+
 type MilestoneRow = { title: string; pct: number };
 type DocRow = { filename: string; sha256: string };
 
@@ -20,6 +25,10 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
 
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [q, setQ] = useState('');
+  const [stateFilter, setStateFilter] = useState('');
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);

@@ -1,4 +1,4 @@
-import { eq, and, asc, desc, isNull } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, ilike, sql } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
@@ -164,10 +164,28 @@ export class DealRepository {
     });
   }
 
-  async list(limit = 50) {
-    return db.select().from(schema.deals)
-      .orderBy(desc(schema.deals.createdAt))
-      .limit(limit);
+  async list(opts: {
+    limit?: number; offset?: number; state?: string; search?: string;
+    buyerId?: string; sellerId?: string;
+  } = {}) {
+    const { limit = 50, offset = 0, state, search, buyerId, sellerId } = opts;
+    const conditions = [];
+    if (state) conditions.push(eq(schema.deals.state, state));
+    if (buyerId) conditions.push(eq(schema.deals.buyerId, buyerId));
+    if (sellerId) conditions.push(eq(schema.deals.sellerId, sellerId));
+    if (search) {
+      conditions.push(or(
+        ilike(schema.deals.reference, `%${search}%`),
+        ilike(schema.deals.assetDescription, `%${search}%`),
+      ));
+    }
+    const where = conditions.length ? and(...conditions) : undefined;
+    const [items, countRows] = await Promise.all([
+      db.select().from(schema.deals).where(where)
+        .orderBy(desc(schema.deals.createdAt)).limit(limit).offset(offset),
+      db.select({ count: sql<number>`count(*)::int` }).from(schema.deals).where(where),
+    ]);
+    return { items, total: countRows[0]?.count ?? 0 };
   }
 
   async setEscrowContract(dealId: string, contractId: string, timelockWindowSecs: number) {
@@ -184,7 +202,7 @@ export class DealRepository {
   }
 
   async setMilestoneState(milestoneId: string, patch: {
-    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; txHash?: string;
+    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; txHash?: string;
   }) {
     await db.update(schema.milestones)
       .set({ ...patch, updatedAt: new Date() })
@@ -209,23 +227,23 @@ export class DealRepository {
     return p ?? null;
   }
 
-  async createMilestoneProposal(dealId: string, milestoneId: string, approver: string) {
+  async createMilestoneProposal(dealId: string, milestoneId: string, approver: string, rationale?: string) {
     const existing = await this.getMilestoneProposal(dealId, milestoneId);
     if (existing && existing.status === 'PROPOSED') return existing;
-    const approvals = [{ approver, at: new Date().toISOString() }];
+    const approvals = [{ approver, at: new Date().toISOString(), rationale: rationale || undefined }];
     const [p] = await db.insert(schema.releaseProposals)
       .values({ dealId, milestoneId, kind: 'RELEASE', approvals, status: 'PROPOSED', threshold: 2 })
       .returning();
     return p;
   }
 
-  async addMilestoneApproval(dealId: string, milestoneId: string, approver: string) {
+  async addMilestoneApproval(dealId: string, milestoneId: string, approver: string, rationale?: string) {
     const p = await this.getMilestoneProposal(dealId, milestoneId);
     if (!p) throw new Error('no open milestone proposal');
     if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
-    const approvals = (p.approvals as Array<{ approver: string; at: string }>) ?? [];
+    const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
     if (approvals.some((a) => a.approver === approver)) throw new Error(`${approver} already approved`);
-    approvals.push({ approver, at: new Date().toISOString() });
+    approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
     await db.update(schema.releaseProposals).set({ approvals, updatedAt: new Date() })
       .where(eq(schema.releaseProposals.id, p.id));
     return { ...p, approvals };
@@ -304,11 +322,11 @@ export class DealRepository {
     return p ?? null;
   }
 
-  async createProposal(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string) {
+  async createProposal(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
     // idempotent: if an open proposal exists, return it; else insert with first approval
     const existing = await this.getProposal(dealId, kind);
     if (existing && existing.status === 'PROPOSED') return existing;
-    const approvals = [{ approver, at: new Date().toISOString() }];
+    const approvals = [{ approver, at: new Date().toISOString(), rationale: rationale || undefined }];
     const [p] = await db.insert(schema.releaseProposals)
       .values({ dealId, kind, approvals, status: 'PROPOSED', threshold: 2 })
       .onConflictDoUpdate({
@@ -319,15 +337,15 @@ export class DealRepository {
     return p;
   }
 
-  async addApproval(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string) {
+  async addApproval(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
     const p = await this.getProposal(dealId, kind);
     if (!p) throw new Error('no open proposal to co-sign');
     if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
-    const approvals = (p.approvals as Array<{ approver: string; at: string }>) ?? [];
+    const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
     if (approvals.some((a) => a.approver === approver)) {
       throw new Error(`${approver} has already approved`);
     }
-    approvals.push({ approver, at: new Date().toISOString() });
+    approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
     await db.update(schema.releaseProposals)
       .set({ approvals, updatedAt: new Date() })
       .where(eq(schema.releaseProposals.id, p.id));
@@ -341,8 +359,12 @@ export class DealRepository {
   }
 
   async listOpenProposals() {
+    // Deal-wide proposals only: milestone-scoped RELEASE proposals share the
+    // same 'RELEASE' kind but co-sign through a different (milestone-scoped)
+    // endpoint — the generic operator console has no way to tell them apart,
+    // so it must not surface them (they're cosigned from the deal page).
     const rows = await db.select().from(schema.releaseProposals)
-      .where(eq(schema.releaseProposals.status, 'PROPOSED'))
+      .where(and(eq(schema.releaseProposals.status, 'PROPOSED'), isNull(schema.releaseProposals.milestoneId)))
       .orderBy(asc(schema.releaseProposals.createdAt));
     return rows;
   }
@@ -414,6 +436,27 @@ export class DealRepository {
     return db.select().from(schema.milestones)
       .where(eq(schema.milestones.dealId, dealId))
       .orderBy(asc(schema.milestones.seq));
+  }
+  // Cross-deal triage view for operators: every milestone currently stuck in
+  // DISPUTED, joined with the deal it belongs to.
+  async listDisputes() {
+    return db.select({
+      milestoneId: schema.milestones.id,
+      dealId: schema.milestones.dealId,
+      seq: schema.milestones.seq,
+      title: schema.milestones.title,
+      disputeReason: schema.milestones.disputeReason,
+      disputedAt: schema.milestones.disputedAt,
+      trancheAmount: schema.milestones.trancheAmount,
+      reference: schema.deals.reference,
+      buyerId: schema.deals.buyerId,
+      sellerId: schema.deals.sellerId,
+      totalAmount: schema.deals.totalAmount,
+      fundingCurrency: schema.deals.fundingCurrency,
+    }).from(schema.milestones)
+      .innerJoin(schema.deals, eq(schema.milestones.dealId, schema.deals.id))
+      .where(eq(schema.milestones.state, 'DISPUTED'))
+      .orderBy(desc(schema.milestones.disputedAt));
   }
   async replaceMilestones(dealId: string, items: Array<{ seq: number; title: string; description?: string; pct: number }>) {
     const sum = items.reduce((a, b) => a + b.pct, 0);

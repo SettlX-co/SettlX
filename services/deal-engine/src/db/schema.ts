@@ -133,6 +133,7 @@ export const milestones = pgTable('milestones', {
   claimedAt: timestamp('claimed_at', { withTimezone: true }),
   acceptedAt: timestamp('accepted_at', { withTimezone: true }),
   disputeReason: text('dispute_reason'),
+  disputedAt: timestamp('disputed_at', { withTimezone: true }),
   trancheAmount: numeric('tranche_amount', { precision: 20, scale: 7 }),
   txHash: text('tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

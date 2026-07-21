@@ -6,6 +6,7 @@ import { Deals } from './Deals';
 import { DealDetail } from './DealDetail';
 import { Wallet } from './Wallet';
 import { Approvals } from './Approvals';
+import { Disputes } from './Disputes';
 import { Control } from './Control';
 import { Templates } from './Templates';
 import { Register } from './Register';
@@ -17,6 +18,7 @@ type View =
   | { name: 'deal'; id: string }
   | { name: 'wallet' }
   | { name: 'approvals' }
+  | { name: 'disputes' }
   | { name: 'control' }
   | { name: 'templates' };
 
@@ -48,6 +50,9 @@ function Shell() {
           <button onClick={() => setView({ name: 'deals' })} className={navCls(view.name === 'deals' || view.name === 'deal')}>{t('nav.deals')}</button>
           {isOperator && (
             <button onClick={() => setView({ name: 'approvals' })} className={navCls(view.name === 'approvals')}>{t('nav.approvals')}</button>
+          )}
+          {isOperator && (
+            <button onClick={() => setView({ name: 'disputes' })} className={navCls(view.name === 'disputes')}>{t('nav.disputes')}</button>
           )}
           {isSettlxOperator && (
             <button onClick={() => setView({ name: 'templates' })} className={navCls(view.name === 'templates')}>{t('nav.templates')}</button>
@@ -84,6 +89,7 @@ function Shell() {
         {view.name === 'deals' && <Deals onOpen={(id) => setView({ name: 'deal', id })} />}
         {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
         {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
+        {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
         {view.name === 'wallet' && isCustomer && <Wallet />}
         {view.name === 'control' && isController && <Control />}
         {view.name === 'templates' && isSettlxOperator && <Templates />}
