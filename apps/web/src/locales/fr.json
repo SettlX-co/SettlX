@@ -1,8 +1,10 @@
 {
   "nav": {
+    "dashboard": "Tableau de bord",
     "deals": "Transactions",
     "approvals": "Approbations",
     "disputes": "Litiges",
+    "treasury": "Trésorerie",
     "wallet": "Portefeuille",
     "control": "Contrôles",
     "templates": "Modèles",
@@ -10,9 +12,20 @@
     "light": "Clair",
     "dark": "Sombre",
     "switchLight": "Passer en clair",
-    "switchDark": "Passer en sombre"
+    "switchDark": "Passer en sombre",
+    "menu": "Menu"
   },
   "common": { "loading": "Chargement…", "back": "Retour", "open": "Ouvrir", "cancel": "Annuler", "save": "Enregistrer", "remove": "supprimer", "copy": "Copier", "refresh": "Actualiser" },
+  "timeline": {
+    "draft": "Brouillon",
+    "proposed": "Proposé",
+    "accepted": "Accepté",
+    "active": "Actif",
+    "completed": "Terminé",
+    "cancelled": "Annulé",
+    "disputed": "Contesté",
+    "refunded": "Remboursé"
+  },
   "login": {
     "title": "Connexion", "email": "E-mail", "password": "Mot de passe",
     "submit": "Se connecter", "error": "Échec de la connexion",
@@ -163,6 +176,8 @@
     "compliance": "Conformité", "inspection": "Inspection", "conditions": "Conditions",
     "releaseLegacy": "Déblocage (complet, hérité)",
     "refundDispute": "Remboursement (litige)",
+    "transactions": "Transactions",
+    "txType": "Type", "txDate": "Date",
     "activity": "Activité", "audit": "Audit", "intact": "intègre ✓", "broken": "ROMPU",
     "noActions": "Aucune action pour le moment.",
     "approvalsOf": "{{collected}} approbations sur {{threshold}}",
@@ -212,6 +227,45 @@
     "alreadySignedTitle": "{{me}} a déjà signé cette proposition",
     "meSigned": "{{me}} a signé",
     "cosignAs": "Co-signer en tant que {{me}}"
+  },
+  "treasury": {
+    "heading": "Trésorerie",
+    "subtitle": "Instantané en direct de la valeur bloquée en escrow et des soldes de frais plateforme, lu directement on-chain.",
+    "escrowTvlUsdc": "TVL escrow (USDC)",
+    "escrowTvlEurc": "TVL escrow (EURC)",
+    "tvlHint": "Somme des soldes SAC courants des escrows actifs, pas le montant financé figé en base.",
+    "activeDeals": "Deals actifs avec escrow financé",
+    "feeAccount": "Compte de frais plateforme"
+  },
+  "dashboard": {
+    "heading": "Tableau de bord",
+    "subtitle": "KPI opérationnels : volume de deals, performance des contrôleurs, litiges et trésorerie.",
+    "volumeHeading": "Volume et activité des deals",
+    "totalDeals": "Total des deals",
+    "totalVolume": "Volume total (toutes devises)",
+    "totalVolumeHint": "Somme du montant total de tous les deals, quel que soit leur état.",
+    "avgDraftToProposed": "Délai moyen brouillon → proposé",
+    "avgProposedToAccepted": "Délai moyen proposé → accepté",
+    "avgAcceptedToActive": "Délai moyen accepté → actif",
+    "avgActiveToCompleted": "Délai moyen actif → terminé",
+    "newColumnHint": "Aucun deal n'a encore franchi cette étape depuis le début du suivi.",
+    "durationDays": "{{days}} j",
+    "durationHours": "{{hours}} h",
+    "durationMinutes": "{{minutes}} min",
+    "controllersHeading": "Performance des contrôleurs",
+    "controllerCount": "Contrôleurs actifs",
+    "missionSuccessRate": "Taux de réussite des missions",
+    "missionSuccessHint": "{{declined}} refusée(s)",
+    "avgAcceptTime": "Délai moyen d'acceptation d'une mission",
+    "avgRatingTrust": "Note / confiance moyennes",
+    "disputesHeading": "Litiges et SLA",
+    "disputeRate": "Taux de litige des jalons",
+    "disputeRateHint": "{{count}} sur {{total}} jalons déjà contestés",
+    "currentlyDisputed": "Actuellement contestés",
+    "avgResolutionTime": "Délai moyen de résolution",
+    "staleDisputes": "Litiges en souffrance (3+ jours)",
+    "staleDisputesHint": "Jalons contestés sans résolution à ce jour.",
+    "treasuryHeading": "Trésorerie"
   },
   "disputes": {
     "heading": "Litiges",

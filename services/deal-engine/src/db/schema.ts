@@ -40,6 +40,8 @@ export const deals = pgTable('deals', {
   timelockWindowSecs: integer('timelock_window_secs').notNull().default(2592000),
   proposedAt: timestamp('proposed_at', { withTimezone: true }),
   sellerAcceptedAt: timestamp('seller_accepted_at', { withTimezone: true }),
+  activatedAt: timestamp('activated_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
 
 });
 
@@ -134,6 +136,7 @@ export const milestones = pgTable('milestones', {
   acceptedAt: timestamp('accepted_at', { withTimezone: true }),
   disputeReason: text('dispute_reason'),
   disputedAt: timestamp('disputed_at', { withTimezone: true }),
+  releasedAt: timestamp('released_at', { withTimezone: true }),
   trancheAmount: numeric('tranche_amount', { precision: 20, scale: 7 }),
   txHash: text('tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

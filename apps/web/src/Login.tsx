@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
+import { Spinner } from './components/Loading';
 
 const QUICK = [
   { label: 'Demo Buyer',  email: 'buyer@demo.settlx',  password: 'demo1234' },
@@ -45,9 +46,9 @@ export function Login() {
             <input className="field w-full" type="password" value={password}
               onChange={(e) => setPassword(e.target.value)} />
           </div>
-          {err && <p className="text-red-400 text-sm">{err}</p>}
-          <button type="submit" disabled={!!busy} className="btn-gold w-full">
-            {busy === 'form' ? t('login.signingIn') : t('login.submit')}
+          {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
+          <button type="submit" disabled={!!busy} className="btn-gold w-full inline-flex items-center justify-center gap-2">
+            {busy === 'form' && <Spinner size={14} />} {busy === 'form' ? t('login.signingIn') : t('login.submit')}
           </button>
         </form>
 
@@ -58,7 +59,7 @@ export function Login() {
               <button key={q.label} disabled={!!busy}
                 onClick={() => doLogin(q.email, q.password, q.label)}
                 className="btn text-sm">
-                {busy === q.label ? '…' : q.label}
+                {busy === q.label ? <Spinner size={13} /> : q.label}
               </button>
             ))}
           </div>

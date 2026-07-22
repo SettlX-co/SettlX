@@ -3,6 +3,7 @@ import { api } from './api';
 import type { Currency } from './api';
 import { useUser } from './user';
 import { useTranslation } from 'react-i18next';
+import { CheckCircle2, Clock } from 'lucide-react';
 
 export function Wallet() {
   const { userId, wallet } = useUser();
@@ -66,8 +67,8 @@ export function Wallet() {
             <h3 className="text-lg mb-3">{t('wallet.destinations')} <span className="text-cream-dim text-sm">{t('wallet.allowlist')}</span></h3>
             <ul className="text-sm mb-4 space-y-1">
               {dests.map((d) => (
-                <li key={d.address} className="font-mono text-xs text-cream-dim">
-                  {d.address} {d.label && <span className="text-cream-dim/60">({d.label})</span>} {d.verified ? <span className="text-emerald-300">✓</span> : <span className="text-gold">⏳</span>}
+                <li key={d.address} className="font-mono text-xs text-cream-dim inline-flex items-center gap-1">
+                  {d.address} {d.label && <span className="text-cream-dim/60">({d.label})</span>} {d.verified ? <CheckCircle2 size={13} className="text-emerald-700 dark:text-emerald-300" /> : <Clock size={13} className="text-gold" />}
                 </li>
               ))}
               {dests.length === 0 && <li className="text-cream-dim/60">{t('wallet.noDestinations')}</li>}
@@ -105,8 +106,8 @@ export function Wallet() {
         </>
       )}
 
-      {msg && <p className="text-emerald-300 text-sm">{msg}</p>}
-      {err && <p className="text-red-400 text-sm">{err}</p>}
+      {msg && <p className="text-emerald-700 dark:text-emerald-300 text-sm">{msg}</p>}
+      {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
     </div>
   );
 }

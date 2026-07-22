@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
+import { StatusPill, proposalKindTone } from './components/StatusPill';
+import { CheckCircle2 } from 'lucide-react';
+import { Spinner, TableSkeleton } from './components/Loading';
 
 const APPROVERS = ['SETTLX', 'DELUBAC'] as const;
 
@@ -22,8 +25,9 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
 
-  const load = () => api.openProposals().then(setRows).catch((e) => setErr(e.message));
+  const load = () => api.openProposals().then(setRows).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
 
   const cosignFn: Record<Kind, (id: string) => Promise<any>> = {
@@ -45,11 +49,6 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
     finally { setBusy(''); }
   };
 
-  const badgeCls = (kind: Kind) =>
-    kind === 'RELEASE' ? 'border-gold/40 text-gold'
-    : kind === 'REFUND' ? 'border-red-500/40 text-red-300'
-    : 'border-steel/50 text-steel'; // FINALISE
-
   return (
     <div className="space-y-6">
       <section className="panel p-6">
@@ -67,10 +66,15 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
         </div>
         <div className="hr-gold !mx-0 !my-4" />
 
-        {rows.length === 0 ? (
+        {loading && rows.length === 0 ? (
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={3} cols={5} /></table>
+          </div>
+        ) : rows.length === 0 ? (
           <p className="text-cream-dim/60">{t('approvals.noProposals')}</p>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]">
             <thead>
               <tr className="border-y border-ink-600">
                 <th className="label text-left py-3 font-normal">{t('approvals.reference')}</th>
@@ -88,18 +92,14 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                 return (
                   <tr key={key} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
                     <td className="py-3 font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</td>
-                    <td>
-                      <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${badgeCls(row.kind)}`}>
-                        {row.kind}
-                      </span>
-                    </td>
+                    <td><StatusPill label={row.kind} tone={proposalKindTone(row.kind)} /></td>
                     <td className="text-cream">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</td>
                     <td>
                       <div className="flex gap-1.5">
                         {APPROVERS.map((a) => (
-                          <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide ${
-                            signedBy.has(a) ? 'border-emerald-400/40 text-emerald-300' : 'border-ink-600 text-cream-dim/50'
-                          }`}>{signedBy.has(a) ? '✓ ' : ''}{a}</span>
+                          <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${
+                            signedBy.has(a) ? 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300' : 'border-ink-600 text-cream-dim/50'
+                          }`}>{signedBy.has(a) && <CheckCircle2 size={11} />}{a}</span>
                         ))}
                       </div>
                     </td>
@@ -110,7 +110,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                         disabled={!!busy || iSigned}
                         className="btn-gold"
                         title={iSigned ? t('approvals.alreadySignedTitle', { me }) : ''}>
-                        {busy === key ? '…' : iSigned ? t('approvals.meSigned', { me }) : t('approvals.cosignAs', { me })}
+                        {busy === key ? <Spinner size={13} /> : iSigned ? t('approvals.meSigned', { me }) : t('approvals.cosignAs', { me })}
                       </button>
                     </td>
                   </tr>
@@ -118,10 +118,11 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
               })}
             </tbody>
           </table>
+          </div>
         )}
 
-        {msg && <p className="text-emerald-300 text-sm mt-4">{msg}</p>}
-        {err && <p className="text-red-400 text-sm mt-4">{err}</p>}
+        {msg && <p className="text-emerald-700 dark:text-emerald-300 text-sm mt-4">{msg}</p>}
+        {err && <p className="text-red-600 dark:text-red-400 text-sm mt-4">{err}</p>}
         <button onClick={load} className="text-gold hover:text-gold-soft text-xs mt-4 transition-colors">{t('common.refresh')}</button>
       </section>
     </div>

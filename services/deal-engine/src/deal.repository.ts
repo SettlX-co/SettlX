@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, ilike, sql } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
@@ -188,6 +188,84 @@ export class DealRepository {
     return { items, total: countRows[0]?.count ?? 0 };
   }
 
+  // ---------------------------------------------------------------------
+  // Dashboard KPIs — first grouped/aggregate queries in this repository.
+  // Every average is computed only over rows where both timestamps in the
+  // pair are actually set (real durations, never a fabricated/default one).
+  // ---------------------------------------------------------------------
+
+  async kpiDealVolume() {
+    const byState = await db.select({
+      state: schema.deals.state,
+      count: sql<number>`count(*)::int`,
+      totalAmount: sql<string>`coalesce(sum(${schema.deals.totalAmount}), 0)::text`,
+    }).from(schema.deals).groupBy(schema.deals.state);
+
+    const avgSecs = async (to: any, from: any) => {
+      const [row] = await db.select({
+        avgSecs: sql<number | null>`avg(extract(epoch from ${to} - ${from}))::float`,
+      }).from(schema.deals).where(and(isNotNull(to), isNotNull(from)));
+      return row?.avgSecs ?? null;
+    };
+
+    return {
+      byState,
+      avgSecsDraftToProposed: await avgSecs(schema.deals.proposedAt, schema.deals.createdAt),
+      avgSecsProposedToAccepted: await avgSecs(schema.deals.sellerAcceptedAt, schema.deals.proposedAt),
+      avgSecsAcceptedToActive: await avgSecs(schema.deals.activatedAt, schema.deals.sellerAcceptedAt),
+      avgSecsActiveToCompleted: await avgSecs(schema.deals.completedAt, schema.deals.activatedAt),
+    };
+  }
+
+  async kpiControllerStats() {
+    const byStatus = await db.select({
+      status: schema.inspectionMissions.status,
+      count: sql<number>`count(*)::int`,
+    }).from(schema.inspectionMissions).groupBy(schema.inspectionMissions.status);
+
+    const [accept] = await db.select({
+      avgSecs: sql<number | null>`avg(extract(epoch from ${schema.inspectionMissions.acceptedAt} - ${schema.inspectionMissions.assignedAt}))::float`,
+    }).from(schema.inspectionMissions).where(isNotNull(schema.inspectionMissions.acceptedAt));
+
+    const [profile] = await db.select({
+      avgRating: sql<number | null>`avg(${schema.controllerProfiles.rating})::float`,
+      avgTrustScore: sql<number | null>`avg(${schema.controllerProfiles.trustScore})::float`,
+      controllerCount: sql<number>`count(*)::int`,
+    }).from(schema.controllerProfiles);
+
+    return {
+      byStatus,
+      avgAcceptSecs: accept?.avgSecs ?? null,
+      avgRating: profile?.avgRating ?? null,
+      avgTrustScore: profile?.avgTrustScore ?? null,
+      controllerCount: profile?.controllerCount ?? 0,
+    };
+  }
+
+  async kpiDisputeStats(staleAfterDays = 3) {
+    const [totals] = await db.select({
+      totalMilestones: sql<number>`count(*)::int`,
+      everDisputed: sql<number>`count(*) filter (where ${schema.milestones.disputedAt} is not null)::int`,
+      currentlyDisputed: sql<number>`count(*) filter (where ${schema.milestones.state} = 'DISPUTED')::int`,
+      stale: sql<number>`count(*) filter (where ${schema.milestones.state} = 'DISPUTED' and ${schema.milestones.disputedAt} < now() - (${staleAfterDays} || ' days')::interval)::int`,
+    }).from(schema.milestones);
+
+    const [resolution] = await db.select({
+      avgResolutionSecs: sql<number | null>`avg(extract(epoch from ${schema.milestones.releasedAt} - ${schema.milestones.disputedAt}))::float`,
+    }).from(schema.milestones).where(and(
+      isNotNull(schema.milestones.disputedAt),
+      isNotNull(schema.milestones.releasedAt),
+    ));
+
+    return {
+      totalMilestones: totals?.totalMilestones ?? 0,
+      everDisputed: totals?.everDisputed ?? 0,
+      currentlyDisputed: totals?.currentlyDisputed ?? 0,
+      staleDisputes: totals?.stale ?? 0,
+      avgResolutionSecs: resolution?.avgResolutionSecs ?? null,
+    };
+  }
+
   async setEscrowContract(dealId: string, contractId: string, timelockWindowSecs: number) {
     await db
       .update(schema.deals)
@@ -202,7 +280,7 @@ export class DealRepository {
   }
 
   async setMilestoneState(milestoneId: string, patch: {
-    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; txHash?: string;
+    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; releasedAt?: Date; txHash?: string;
   }) {
     await db.update(schema.milestones)
       .set({ ...patch, updatedAt: new Date() })
@@ -213,6 +291,7 @@ export class DealRepository {
     const ms = await this.listMilestones(dealId);
     if (ms.length > 0 && ms.every((m) => m.state === 'RELEASED')) {
       await this.updateContext(dealId, { allMilestonesReleased: true } as any);
+      await this.markCompleted(dealId);
       return this.apply(dealId, 'COMPLETE', 'system');
     }
   }
@@ -432,6 +511,41 @@ export class DealRepository {
       .returning();
     return row;
   }
+  // Consolidated on-chain transaction ledger for a deal: tx hashes live
+  // scattered across release_proposals (FINALISE/RELEASE/REFUND, deal-wide or
+  // per-milestone), milestones (per-milestone release), and inspection_missions
+  // (controller fee payout) — this merges them into one timeline.
+  async listTransactions(dealId: string) {
+    const [proposals, milestones, missions] = await Promise.all([
+      db.select().from(schema.releaseProposals)
+        .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.status, 'EXECUTED'))),
+      db.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId)),
+      db.select().from(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId)),
+    ]);
+
+    const rows: Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }> = [];
+    for (const p of proposals) {
+      if (!p.txHash) continue;
+      const scope = p.milestoneId ? ` (milestone)` : '';
+      rows.push({ type: p.kind, label: `${p.kind}${scope}`, txHash: p.txHash, at: (p.updatedAt as Date).toISOString() });
+    }
+    for (const m of milestones) {
+      if (!m.txHash) continue;
+      rows.push({
+        type: 'MILESTONE_RELEASE', label: `Milestone #${m.seq} — ${m.title}`,
+        amount: m.trancheAmount ?? undefined, txHash: m.txHash, at: (m.updatedAt as Date).toISOString(),
+      });
+    }
+    for (const ms of missions) {
+      if (!ms.paidTxHash) continue;
+      rows.push({
+        type: 'CONTROLLER_PAYMENT', label: 'Controller fee payment', amount: ms.feeAmount ?? undefined,
+        txHash: ms.paidTxHash, at: (ms.paidAt as Date | null)?.toISOString() ?? (ms.assignedAt as Date).toISOString(),
+      });
+    }
+    return rows.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  }
+
   async listMilestones(dealId: string) {
     return db.select().from(schema.milestones)
       .where(eq(schema.milestones.dealId, dealId))
@@ -495,6 +609,14 @@ export class DealRepository {
     await this.updateContext(dealId, { sellerAccepted: false });
     await db.update(schema.deals).set({ proposedAt: null, updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
     return this.apply(dealId, 'SELLER_REJECT', 'seller');
+  }
+  // Timestamps for the deal lifecycle tracker — set right before the
+  // corresponding apply() call, same pattern as proposedAt/sellerAcceptedAt.
+  async markActivated(dealId: string) {
+    await db.update(schema.deals).set({ activatedAt: new Date() }).where(eq(schema.deals.id, dealId));
+  }
+  async markCompleted(dealId: string) {
+    await db.update(schema.deals).set({ completedAt: new Date() }).where(eq(schema.deals.id, dealId));
   }
 
   async inviteSeller(input: { email: string; name: string; invitedBy?: string }) {

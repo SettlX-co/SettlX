@@ -1,8 +1,10 @@
 {
   "nav": {
+    "dashboard": "Dashboard",
     "deals": "Deals",
     "approvals": "Approvals",
     "disputes": "Disputes",
+    "treasury": "Treasury",
     "wallet": "Wallet",
     "control": "Inspections",
     "templates": "Templates",
@@ -10,9 +12,20 @@
     "light": "Light",
     "dark": "Dark",
     "switchLight": "Switch to light",
-    "switchDark": "Switch to dark"
+    "switchDark": "Switch to dark",
+    "menu": "Menu"
   },
   "common": { "loading": "Loading…", "back": "Back", "open": "Open", "cancel": "Cancel", "save": "Save", "remove": "remove", "copy": "Copy", "refresh": "Refresh" },
+  "timeline": {
+    "draft": "Draft",
+    "proposed": "Proposed",
+    "accepted": "Accepted",
+    "active": "Active",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "disputed": "Disputed",
+    "refunded": "Refunded"
+  },
   "login": {
     "title": "Sign in", "email": "Email", "password": "Password",
     "submit": "Sign in", "error": "Login failed",
@@ -163,6 +176,8 @@
     "compliance": "Compliance", "inspection": "Inspection", "conditions": "Conditions",
     "releaseLegacy": "Release (full, legacy)",
     "refundDispute": "Refund (dispute)",
+    "transactions": "Transactions",
+    "txType": "Type", "txDate": "Date",
     "activity": "Activity", "audit": "Audit", "intact": "intact ✓", "broken": "BROKEN",
     "noActions": "No actions yet.",
     "approvalsOf": "{{collected}} of {{threshold}} approvals",
@@ -212,6 +227,45 @@
     "alreadySignedTitle": "{{me}} has already signed this proposal",
     "meSigned": "{{me}} signed",
     "cosignAs": "Co-sign as {{me}}"
+  },
+  "treasury": {
+    "heading": "Treasury",
+    "subtitle": "Live snapshot of the escrow value locked and platform fee balances, read directly off-chain.",
+    "escrowTvlUsdc": "Escrow TVL (USDC)",
+    "escrowTvlEurc": "Escrow TVL (EURC)",
+    "tvlHint": "Sum of current SAC balances across active escrows, not the static funded amount.",
+    "activeDeals": "Active deals with funded escrow",
+    "feeAccount": "Platform fee account"
+  },
+  "dashboard": {
+    "heading": "Dashboard",
+    "subtitle": "Operational KPIs across deal volume, controller performance, disputes and treasury.",
+    "volumeHeading": "Deal volume & activity",
+    "totalDeals": "Total deals",
+    "totalVolume": "Total volume (all currencies)",
+    "totalVolumeHint": "Sum of totalAmount across every deal, regardless of state.",
+    "avgDraftToProposed": "Avg. draft → proposed",
+    "avgProposedToAccepted": "Avg. proposed → accepted",
+    "avgAcceptedToActive": "Avg. accepted → active",
+    "avgActiveToCompleted": "Avg. active → completed",
+    "newColumnHint": "No deal has completed this transition since tracking started.",
+    "durationDays": "{{days}}d",
+    "durationHours": "{{hours}}h",
+    "durationMinutes": "{{minutes}}m",
+    "controllersHeading": "Controller performance",
+    "controllerCount": "Active controllers",
+    "missionSuccessRate": "Mission success rate",
+    "missionSuccessHint": "{{declined}} declined",
+    "avgAcceptTime": "Avg. time to accept a mission",
+    "avgRatingTrust": "Avg. rating / trust score",
+    "disputesHeading": "Disputes & SLA",
+    "disputeRate": "Milestone dispute rate",
+    "disputeRateHint": "{{count}} of {{total}} milestones ever disputed",
+    "currentlyDisputed": "Currently disputed",
+    "avgResolutionTime": "Avg. resolution time",
+    "staleDisputes": "Stale disputes (3+ days)",
+    "staleDisputesHint": "Disputed milestones with no resolution yet.",
+    "treasuryHeading": "Treasury"
   },
   "disputes": {
     "heading": "Disputes",

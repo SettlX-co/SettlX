@@ -3,6 +3,10 @@ import { api, COUNTRIES, INCOTERMS } from './api';
 import type { Deal, Currency, Contact, Incoterm } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
+import { StatusPill, dealStateTone } from './components/StatusPill';
+import { dealProgressRatio } from './components/DealTimeline';
+import { CheckCircle2, X } from 'lucide-react';
+import { TableSkeleton } from './components/Loading';
 
 const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days14', secs: 14 * 86400 },
@@ -33,6 +37,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [listLoading, setListLoading] = useState(true);
 
   const [form, setForm] = useState({
     sellerId: '',
@@ -64,7 +69,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const load = () =>
     api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE })
       .then((r) => { setDeals(r.items); setTotal(r.total); })
-      .catch((e) => setErr(e.message));
+      .catch((e) => setErr(e.message))
+      .finally(() => setListLoading(false));
   const loadContacts = () => api.contacts().then(setContacts).catch(() => {});
   useEffect(() => { load(); }, [offset, stateFilter]);
   useEffect(() => { if (isBuyer) loadContacts(); }, [isBuyer]);
@@ -177,7 +183,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           <p className="text-cream-dim text-sm">{t('deals.youAreBuyer')} · {session?.email}</p>
           <div className="hr-gold !mx-0 !my-4" />
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={t('deals.seller')}>
               <div className="flex gap-2">
                 <select className="field flex-1" value={form.sellerId}
@@ -274,8 +280,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           <div className="hr-gold !mx-0 !my-5" />
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-lg">{t('deals.milestonesHeading')}</h3>
-            <span className={`text-sm ${pctOk ? 'text-emerald-300' : 'text-red-400'}`}>
-              {t('deals.total')}: {pctSum}% {pctOk ? '✓' : t('deals.mustEqual100')}
+            <span className={`text-sm inline-flex items-center gap-1 ${pctOk ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
+              {t('deals.total')}: {pctSum}% {pctOk ? <CheckCircle2 size={14} /> : t('deals.mustEqual100')}
             </span>
           </div>
           <div className="space-y-2">
@@ -290,7 +296,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                   {((Number(m.pct) || 0) / 100 * Number(form.totalAmount || 0)).toFixed(2)} {form.fundingCurrency}
                 </span>
                 <button onClick={() => removeMilestone(i)} disabled={milestones.length <= 1}
-                  className="text-cream-dim hover:text-red-400 disabled:opacity-30 px-2">✕</button>
+                  className="text-cream-dim hover:text-red-400 disabled:opacity-30 px-2"><X size={14} /></button>
               </div>
             ))}
           </div>
@@ -327,8 +333,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
             </button>
             {!pctOk && <span className="text-cream-dim/70 text-sm">{t('deals.mustSum100')}</span>}
           </div>
-          {err && <p className="text-red-400 text-sm mt-3">{err}</p>}
-          {msg && <p className="text-emerald-300 text-sm mt-3">{msg}</p>}
+          {err && <p className="text-red-600 dark:text-red-400 text-sm mt-3">{err}</p>}
+          {msg && <p className="text-emerald-700 dark:text-emerald-300 text-sm mt-3">{msg}</p>}
 
           {/* --- invite seller modal --- */}
           {showInvite && (
@@ -346,7 +352,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                     onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })} />
                 </Field>
 
-                {inviteErr && <p className="text-red-400 text-sm">{inviteErr}</p>}
+                {inviteErr && <p className="text-red-600 dark:text-red-400 text-sm">{inviteErr}</p>}
 
                 {!inviteLink ? (
                   <div className="flex gap-3">
@@ -357,7 +363,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    <p className="text-emerald-300 text-sm">{t('deals.sellerCreated')}</p>
+                    <p className="text-emerald-700 dark:text-emerald-300 text-sm">{t('deals.sellerCreated')}</p>
                     <div className="flex gap-2">
                       <input readOnly className="field flex-1 font-mono text-xs" value={inviteLink} />
                       <button onClick={() => navigator.clipboard.writeText(inviteLink)}
@@ -385,7 +391,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
             </select>
           </div>
         </div>
-        <table className="w-full text-sm">
+        <div className="overflow-x-auto">
+        <table className="w-full text-sm min-w-[560px]">
           <thead>
             <tr className="border-y border-ink-600">
               <th className="label text-left px-6 py-3 font-normal">{t('deals.reference')}</th>
@@ -395,11 +402,18 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
               <th></th>
             </tr>
           </thead>
-          <tbody>
+          {listLoading && deals.length === 0 ? <TableSkeleton rows={5} cols={5} /> : <tbody>
             {deals.map((d) => (
               <tr key={d.id} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
                 <td className="px-6 py-3 font-mono text-xs text-cream-dim">{d.reference}</td>
-                <td><Badge state={d.state} /></td>
+                <td>
+                  <StatusPill label={d.state} tone={dealStateTone(d.state)} />
+                  {!['CANCELLED', 'DISPUTED', 'REFUNDED'].includes(d.state) && (
+                    <div className="mt-1 h-1 w-16 rounded-full bg-ink-600 overflow-hidden">
+                      <div className="h-full bg-gold" style={{ width: `${dealProgressRatio(d) * 100}%` }} />
+                    </div>
+                  )}
+                </td>
                 <td className="text-cream">{d.totalAmount} {d.fundingCurrency}</td>
                 <td className="text-cream-dim">{d.fundingCurrency}→{d.payoutCurrency}</td>
                 <td className="px-6 py-3 text-right">
@@ -408,8 +422,9 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
               </tr>
             ))}
             {deals.length === 0 && <tr><td colSpan={5} className="px-6 py-6 text-cream-dim/60">{t('deals.noDeals')}</td></tr>}
-          </tbody>
+          </tbody>}
         </table>
+        </div>
         {total > 0 && (
           <div className="flex items-center justify-between px-6 py-4 text-xs text-cream-dim/70">
             <span>{t('deals.pageSummary', { from: offset + 1, to: Math.min(offset + PAGE_SIZE, total), total })}</span>
@@ -439,11 +454,3 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Badge({ state }: { state: string }) {
-  const cls = state === 'RELEASED' ? 'border-emerald-400/40 text-emerald-300'
-    : state === 'REFUNDED' ? 'border-gold/40 text-gold'
-    : state === 'ACTIVE' ? 'border-steel/50 text-steel'
-    : state === 'PROPOSED' ? 'border-gold/40 text-gold'
-    : 'border-ink-600 text-cream-dim';
-  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{state}</span>;
-}

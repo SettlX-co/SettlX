@@ -57,6 +57,11 @@ export interface Deal {
   sellerCountry?: string;
   governingLawCountry?: string;
   incoterm?: string;
+  createdAt?: string;
+  proposedAt?: string | null;
+  sellerAcceptedAt?: string | null;
+  activatedAt?: string | null;
+  completedAt?: string | null;
 }
 
 export const INCOTERMS = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
@@ -161,7 +166,7 @@ export interface Contact {
 export interface Milestone {
   id: string; seq: number; title: string; description?: string;
   pct: number; state: string; trancheAmount?: string; txHash?: string;
-  disputeReason?: string | null; disputedAt?: string | null;
+  disputeReason?: string | null; disputedAt?: string | null; releasedAt?: string | null;
 }
 export interface DealDocument {
   id: string; filename: string; sha256: string; uploadedBy: string; uploadedAt: string;
@@ -330,6 +335,48 @@ export const api = {
     req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale }),
   milestoneProposal: (id: string, seq: number) =>
     req<Proposal>('GET', `/v1/deals/${id}/milestones/${seq}/proposal?kind=RELEASE`),
+
+  // operator treasury overview: live escrow TVL + platform fee account balances
+  treasuryOverview: () => req<{
+    escrowTvl: { USDC: string; EURC: string };
+    activeDealCount: number;
+    feeAccount: { USDC: string; EURC: string };
+  }>('GET', '/v1/treasury/overview'),
+
+  // operator dashboard KPIs: deal volume, controller performance, disputes/SLA, treasury
+  dashboardKpis: () => req<{
+    volume: {
+      byState: Array<{ state: string; count: number; totalAmount: string }>;
+      avgSecsDraftToProposed: number | null;
+      avgSecsProposedToAccepted: number | null;
+      avgSecsAcceptedToActive: number | null;
+      avgSecsActiveToCompleted: number | null;
+    };
+    controllers: {
+      byStatus: Array<{ status: string; count: number }>;
+      avgAcceptSecs: number | null;
+      avgRating: number | null;
+      avgTrustScore: number | null;
+      controllerCount: number;
+    };
+    disputes: {
+      totalMilestones: number;
+      everDisputed: number;
+      currentlyDisputed: number;
+      staleDisputes: number;
+      avgResolutionSecs: number | null;
+    };
+    treasury: {
+      escrowTvl: { USDC: string; EURC: string };
+      activeDealCount: number;
+      feeAccount: { USDC: string; EURC: string };
+    };
+  }>('GET', '/v1/dashboard/kpis'),
+
+  // consolidated per-deal transaction ledger (FINALISE/RELEASE/REFUND, per-milestone releases, controller payouts)
+  listTransactions: (id: string) => req<Array<{
+    type: string; label: string; amount?: string; currency?: string; txHash: string; at: string;
+  }>>('GET', `/v1/deals/${id}/transactions`),
 
   // disputes (operator triage view, cross-deals)
   listDisputes: () => req<Array<{

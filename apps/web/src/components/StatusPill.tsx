@@ -1,0 +1,84 @@
+// Single source of truth for the small colored status pill used everywhere in
+// the app (deal state, milestone state, mission status, amendment status,
+// governance proposal kind). Before this component existed, each page had its
+// own copy-pasted color mapping — DealDetail's own deal-state pill in
+// particular never matched any of them and was permanently gray regardless of
+// state.
+export type PillTone = 'emerald' | 'gold' | 'steel' | 'red' | 'neutral';
+
+// The light-mode pastel Tailwind shades (emerald-300/red-300 etc.) read at
+// ~9-11:1 contrast on the dark ink-900 background but collapse to ~1.4-1.8:1
+// on the light background — near-invisible. `gold`/`steel`/`neutral` are fine
+// as-is (theme-aware CSS variables); only the stock Tailwind reds/emeralds
+// need an explicit darker light-mode shade via `dark:`.
+const TONE_CLASS: Record<PillTone, string> = {
+  emerald: 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300',
+  gold: 'border-gold/40 text-gold',
+  steel: 'border-steel/50 text-steel',
+  red: 'border-red-600/50 text-red-700 dark:border-red-500/40 dark:text-red-300',
+  neutral: 'border-ink-600 text-cream-dim',
+};
+
+// Solid-fill equivalents of the same tones, for bars/dots/lines (not just
+// pill borders/text) — used by DealTimeline and the KPI dashboard chart.
+export const TONE_BAR_CLASS: Record<PillTone, string> = {
+  emerald: 'bg-emerald-600 dark:bg-emerald-400',
+  gold: 'bg-gold',
+  steel: 'bg-steel',
+  red: 'bg-red-600 dark:bg-red-400',
+  neutral: 'bg-ink-600',
+};
+
+export function StatusPill({ label, tone }: { label: string; tone: PillTone }) {
+  return (
+    <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide whitespace-nowrap ${TONE_CLASS[tone]}`}>
+      {label}
+    </span>
+  );
+}
+
+export function dealStateTone(state: string): PillTone {
+  switch (state) {
+    case 'RELEASED': case 'COMPLETED': return 'emerald';
+    case 'ACTIVE': return 'steel';
+    case 'PROPOSED': case 'ACCEPTED': case 'REFUNDED': return 'gold';
+    case 'CANCELLED': case 'DISPUTED': return 'red';
+    default: return 'neutral'; // DRAFT + legacy KYC/escrow/inspection states
+  }
+}
+
+export function milestoneStateTone(state: string): PillTone {
+  switch (state) {
+    case 'RELEASED': return 'emerald';
+    case 'ACCEPTED': return 'steel';
+    case 'CLAIMED': return 'gold';
+    case 'DISPUTED': return 'red';
+    default: return 'neutral'; // PENDING
+  }
+}
+
+export function missionStatusTone(status: string): PillTone {
+  switch (status) {
+    case 'PAID': return 'emerald';
+    case 'ACCEPTED': return 'steel';
+    case 'SUBMITTED': return 'gold';
+    case 'DECLINED': return 'red';
+    default: return 'neutral'; // ASSIGNED
+  }
+}
+
+export function amendmentStatusTone(status: string): PillTone {
+  switch (status) {
+    case 'ACCEPTED': return 'emerald';
+    case 'REJECTED': return 'red';
+    default: return 'gold'; // PROPOSED
+  }
+}
+
+export function proposalKindTone(kind: string): PillTone {
+  switch (kind) {
+    case 'REFUND': return 'red';
+    case 'FINALISE': return 'steel';
+    default: return 'gold'; // RELEASE
+  }
+}

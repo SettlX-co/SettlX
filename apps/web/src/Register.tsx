@@ -38,7 +38,7 @@ export function Register() {
         <div className="hr-gold !mx-0" />
         {done ? (
           <div className="space-y-4 text-center">
-            <p className="text-emerald-300 text-sm">{t('register.success')}</p>
+            <p className="text-emerald-700 dark:text-emerald-300 text-sm">{t('register.success')}</p>
             <a href="/" className="btn-gold inline-block">{t('register.goSignIn')}</a>
           </div>
         ) : (
@@ -62,7 +62,7 @@ export function Register() {
               <input className="field w-full" type="password" value={confirm}
                 onChange={(e) => setConfirm(e.target.value)} required />
             </div>
-            {err && <p className="text-red-400 text-sm">{err}</p>}
+            {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
             <button type="submit" disabled={busy || !info} className="btn-gold w-full">
               {busy ? t('register.creating') : t('register.createAccount')}
             </button>

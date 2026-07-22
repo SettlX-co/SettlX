@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { useTranslation } from 'react-i18next';
+import { TableSkeleton } from './components/Loading';
 
 type Row = {
   milestoneId: string; dealId: string; seq: number; title: string;
@@ -18,8 +19,9 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<Row[]>([]);
   const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
 
-  const load = () => api.listDisputes().then(setRows).catch((e) => setErr(e.message));
+  const load = () => api.listDisputes().then(setRows).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
 
   return (
@@ -29,10 +31,15 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
         <p className="text-cream-dim text-sm">{t('disputes.subtitle')}</p>
         <div className="hr-gold !mx-0 !my-4" />
 
-        {rows.length === 0 ? (
+        {loading && rows.length === 0 ? (
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={3} cols={6} /></table>
+          </div>
+        ) : rows.length === 0 ? (
           <p className="text-cream-dim/60">{t('disputes.none')}</p>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]">
             <thead>
               <tr className="border-y border-ink-600">
                 <th className="label text-left py-3 font-normal">{t('disputes.reference')}</th>
@@ -58,9 +65,10 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
               ))}
             </tbody>
           </table>
+          </div>
         )}
 
-        {err && <p className="text-red-400 text-sm mt-4">{err}</p>}
+        {err && <p className="text-red-600 dark:text-red-400 text-sm mt-4">{err}</p>}
         <button onClick={load} className="text-gold hover:text-gold-soft text-xs mt-4 transition-colors">{t('common.refresh')}</button>
       </section>
     </div>

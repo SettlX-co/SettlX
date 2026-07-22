@@ -660,6 +660,30 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
   });
 });
 
+app.get('/v1/treasury/overview', { preHandler: requireOperator }, async () => {
+  return orch.treasuryOverview();
+});
+
+app.get('/v1/dashboard/kpis', { preHandler: requireOperator }, async () => {
+  const [volume, controllers, disputes, treasury] = await Promise.all([
+    repo.kpiDealVolume(),
+    repo.kpiControllerStats(),
+    repo.kpiDisputeStats(),
+    orch.treasuryOverview(),
+  ]);
+  return { volume, controllers, disputes, treasury };
+});
+
+app.get('/v1/deals/:id/transactions', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await repo.get(id);
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (!isDealParty(u, deal)) return reply.code(403).send({ error: 'forbidden' });
+  const rows = await repo.listTransactions(id);
+  return rows.map((r) => ({ ...r, currency: r.currency ?? deal.payoutCurrency }));
+});
+
 app.get('/v1/deals/:id/documents/generated', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id } = req.params as any;
@@ -781,6 +805,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async
   const funding = await orch.fundEscrow(id);
   await repo.updateContext(id, { escrowFunded: true, fullyFunded: true });
   await repo.markProposalExecuted(id, 'FINALISE', funding.fundTxHash ?? '');
+  await repo.markActivated(id);
   await repo.apply(id, 'FINALISE', 'settlx+delubac');
 
   // Auto-assign a field controller to the delivery (last) milestone — best effort.
@@ -1182,7 +1207,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOp
   }
 
   const { txHash, allReleased } = await orch.releaseMilestone(id, m.id);
-  await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash });
+  await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
   await repo.markMilestoneProposalExecuted(id, m.id, txHash);
   await repo.recordSettlement(id, txHash);
   if (allReleased) await repo.maybeComplete(id);

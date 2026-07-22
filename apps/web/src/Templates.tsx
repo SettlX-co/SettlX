@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { api, COUNTRIES } from './api';
 import type { DocumentTemplate, OfficialDocType } from './api';
 import { useTranslation } from 'react-i18next';
+import { X } from 'lucide-react';
+import { TableSkeleton } from './components/Loading';
 
 const DOC_TYPES: OfficialDocType[] = [
   'PURCHASE_CONTRACT', 'LETTER_OF_CREDIT', 'DEPOSIT_CERTIFICATE',
@@ -28,8 +30,9 @@ export function Templates() {
   const [msg, setMsg] = useState('');
   const [uploadBusy, setUploadBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
 
-  const load = () => api.listTemplates().then(setTemplates).catch((e) => setErr(e.message));
+  const load = () => api.listTemplates().then(setTemplates).catch((e) => setErr(e.message)).finally(() => setListLoading(false));
   useEffect(() => { load(); }, []);
 
   const countryLabel = (code: string | null) =>
@@ -120,7 +123,7 @@ export function Templates() {
         <p className="text-cream-dim text-sm">{t('templates.subtitle')}</p>
         <div className="hr-gold !mx-0 !my-4" />
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="block">
             <span className="label block mb-1.5">{t('templates.docType')}</span>
             <select className="field w-full" value={form.docType}
@@ -163,7 +166,7 @@ export function Templates() {
                   value={f.label} onChange={(e) => setField(i, { label: e.target.value })} />
                 <input className="field flex-1" placeholder={t('templates.fieldValue')}
                   value={f.value} onChange={(e) => setField(i, { value: e.target.value })} />
-                <button onClick={() => removeField(i)} className="text-cream-dim hover:text-red-400 px-2">✕</button>
+                <button onClick={() => removeField(i)} className="text-cream-dim hover:text-red-400 px-2"><X size={14} /></button>
               </div>
             ))}
           </div>
@@ -201,8 +204,8 @@ export function Templates() {
           </div>
         )}
 
-        {err && <p className="text-red-400 text-sm mt-4">{err}</p>}
-        {msg && <p className="text-emerald-300 text-sm mt-4">{msg}</p>}
+        {err && <p className="text-red-600 dark:text-red-400 text-sm mt-4">{err}</p>}
+        {msg && <p className="text-emerald-700 dark:text-emerald-300 text-sm mt-4">{msg}</p>}
 
         <div className="flex items-center gap-3 mt-5">
           <button disabled={busy} className="btn-gold" onClick={save}>
@@ -217,10 +220,15 @@ export function Templates() {
 
       <section className="panel p-6">
         <h3 className="text-lg mb-4">{t('templates.existing')}</h3>
-        {templates.length === 0 ? (
+        {listLoading && templates.length === 0 ? (
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={3} cols={5} /></table>
+          </div>
+        ) : templates.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('templates.none')}</p>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]">
             <thead>
               <tr className="border-b border-ink-600">
                 <th className="label text-left py-2 font-normal">{t('templates.docType')}</th>
@@ -245,6 +253,7 @@ export function Templates() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </section>
     </div>

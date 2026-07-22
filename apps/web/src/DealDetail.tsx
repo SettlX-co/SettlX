@@ -3,6 +3,10 @@ import { api, COUNTRIES } from './api';
 import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
+import { StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone } from './components/StatusPill';
+import { DealTimeline } from './components/DealTimeline';
+import { ArrowLeft, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { PageLoader, Spinner } from './components/Loading';
 
 type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
@@ -63,6 +67,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [log, setLog] = useState<Array<{ label: string; ok: boolean; detail: string; tx?: string }>>([]);
   const [busy, setBusy] = useState('');
   const [audit, setAudit] = useState<{ chainIntact: boolean; count: number } | null>(null);
+  const [txs, setTxs] = useState<Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }>>([]);
   const [release, setRelease] = useState<Proposal | null>(null);
   const [refund, setRefund] = useState<Proposal | null>(null);
   const [finalise, setFinalise] = useState<Proposal | null>(null);
@@ -76,6 +81,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     await api.listAmendments(id).then(setAmendments).catch(() => {});
     await api.contacts().then(setContacts).catch(() => {});
     await api.dealMissions(id).then(setMissions).catch(() => {});
+    await api.listTransactions(id).then(setTxs).catch(() => {});
     await api.proposal(id, 'RELEASE').then(setRelease).catch(() => {});
     await api.proposal(id, 'REFUND').then(setRefund).catch(() => {});
     await api.proposal(id, 'FINALISE').then(setFinalise).catch(() => {});
@@ -150,7 +156,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     finally { setAmendBusy(''); }
   };
 
-  if (!deal) return <p className="text-cream-dim">{t('common.loading')}</p>;
+  if (!deal) return <PageLoader label={t('common.loading')} />;
 
   const cross = deal.fundingCurrency !== deal.payoutCurrency;
   const state = deal.state;
@@ -215,7 +221,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     if (m.state === 'PENDING' && (isSeller || isInspector)) {
       return (
         <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => claim(m)}>
-          {busy === `claim #${m.seq}` ? '…' : t('dealDetail.claimDelivered')}
+          {busy === `claim #${m.seq}` ? <Spinner size={13} /> : t('dealDetail.claimDelivered')}
         </button>
       );
     }
@@ -231,7 +237,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <button disabled={!!busy || !(disputeDrafts[m.seq] ?? '').trim()}
                 className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300"
                 onClick={() => submitDispute(m)}>
-                {busy === `dispute #${m.seq}` ? '…' : t('dealDetail.disputeSubmit')}
+                {busy === `dispute #${m.seq}` ? <Spinner size={13} /> : t('dealDetail.disputeSubmit')}
               </button>
               <button className="text-cream-dim hover:text-cream text-xs" onClick={() => setDisputingSeq(null)}>
                 {t('common.cancel')}
@@ -243,7 +249,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       return (
         <div className="flex gap-2">
           <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => accept(m)}>
-            {busy === `accept #${m.seq}` ? '…' : t('dealDetail.accept')}
+            {busy === `accept #${m.seq}` ? <Spinner size={13} /> : t('dealDetail.accept')}
           </button>
           <button disabled={!!busy} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300" onClick={() => setDisputingSeq(m.seq)}>
             {t('dealDetail.dispute')}
@@ -258,7 +264,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       if (!proposed) {
         return (
           <button disabled={!!busy || !me} className="btn-gold !py-1 !px-3 text-xs" onClick={() => proposeMs(m)}>
-            {busy === `propose release #${m.seq} (${me})` ? '…' : t('dealDetail.proposeReleaseAs', { me })}
+            {busy === `propose release #${m.seq} (${me})` ? <Spinner size={13} /> : t('dealDetail.proposeReleaseAs', { me })}
           </button>
         );
       }
@@ -270,7 +276,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             <span className="text-cream-dim/60 text-xs">{t('dealDetail.signedNeedsOther', { me })}</span>
           ) : (
             <button disabled={!!busy} className="btn-gold !py-1 !px-3 text-xs" onClick={() => cosignMs(m)}>
-              {busy === `co-sign release #${m.seq} (${me})` ? '…' : t('dealDetail.cosignAs', { me })}
+              {busy === `co-sign release #${m.seq} (${me})` ? <Spinner size={13} /> : t('dealDetail.cosignAs', { me })}
             </button>
           )}
         </div>
@@ -282,7 +288,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     if (m.state === 'DISPUTED') {
       return (
         <div className="text-xs space-y-1.5 max-w-xs">
-          <div className="text-red-300/80">
+          <div className="text-red-700/90 dark:text-red-300/80">
             {t('dealDetail.disputedResolve')}
             {m.disputeReason && <span className="text-cream-dim block mt-0.5">"{m.disputeReason}"</span>}
           </div>
@@ -294,12 +300,12 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 onChange={(e) => setResolutionDrafts((d) => ({ ...d, [m.seq]: e.target.value }))} />
               <div className="flex flex-wrap gap-2">
                 <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={() => resolveRelease(m)}>
-                  {busy === `propose release #${m.seq} (${me})` ? '…' : t('dealDetail.resolveRelease')}
+                  {busy === `propose release #${m.seq} (${me})` ? <Spinner size={13} /> : t('dealDetail.resolveRelease')}
                 </button>
                 <button disabled={!!busy}
                   className="btn !py-1 !px-2 text-[11px] border-red-500/40 hover:border-red-400 hover:text-red-300"
                   onClick={() => resolveRefund(resolutionDrafts[m.seq])}>
-                  {busy === `propose refund (${me})` ? '…' : t('dealDetail.resolveRefund')}
+                  {busy === `propose refund (${me})` ? <Spinner size={13} /> : t('dealDetail.resolveRefund')}
                 </button>
               </div>
               <p className="text-cream-dim/50 text-[10px]">{t('dealDetail.resolveRefundHint')}</p>
@@ -331,15 +337,20 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
   return (
     <div className="space-y-6">
-      <button onClick={onBack} className="text-gold hover:text-gold-soft text-sm transition-colors lc-noprint">← {t('deals.title')}</button>
+      <button onClick={onBack} className="text-gold hover:text-gold-soft text-sm transition-colors lc-noprint inline-flex items-center gap-1">
+        <ArrowLeft size={14} /> {t('deals.title')}
+      </button>
 
       <section className="panel p-6 lc-noprint">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-mono">{deal.reference}</h2>
-          <span className="inline-block px-2.5 py-0.5 rounded-full border border-ink-600 text-cream-dim text-[11px] tracking-wide">{state}</span>
+          <StatusPill label={state} tone={dealStateTone(state)} />
+        </div>
+        <div className="mt-4">
+          <DealTimeline deal={deal} />
         </div>
         <div className="hr-gold !mx-0 !my-5" />
-        <div className="grid grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           <Meta label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
           <Meta label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
           <Meta label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
@@ -357,18 +368,18 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               {buyerCanSubmit && (
                 <button disabled={!!busy} className="btn-gold"
                   onClick={() => run('submit to seller', () => api.submitDeal(id), (r) => ({ detail: r.state }))}>
-                  {busy === 'submit to seller' ? '…' : t('dealDetail.submit')}
+                  {busy === 'submit to seller' ? <Spinner size={13} /> : t('dealDetail.submit')}
                 </button>
               )}
               {sellerCanRespond && (
                 <>
                   <button disabled={!!busy} className="btn-gold"
                     onClick={() => run('accept deal', () => api.acceptDeal(id), (r) => ({ detail: r.state }))}>
-                    {busy === 'accept deal' ? '…' : t('dealDetail.acceptDeal')}
+                    {busy === 'accept deal' ? <Spinner size={13} /> : t('dealDetail.acceptDeal')}
                   </button>
                   <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
                     onClick={() => run('reject deal', () => api.rejectDeal(id), (r) => ({ detail: r.state }))}>
-                    {busy === 'reject deal' ? '…' : t('dealDetail.reject')}
+                    {busy === 'reject deal' ? <Spinner size={13} /> : t('dealDetail.reject')}
                   </button>
                 </>
               )}
@@ -473,7 +484,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             />
           </div>
         )}
-        {genErr && <p className="text-red-400 text-sm mb-3">{genErr}</p>}
+        {genErr && <p className="text-red-600 dark:text-red-400 text-sm mb-3">{genErr}</p>}
 
         {genDocs.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('officialDocs.none')}</p>
@@ -594,7 +605,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 </label>
               )}
 
-              {genErr && <p className="text-red-400 text-sm">{genErr}</p>}
+              {genErr && <p className="text-red-600 dark:text-red-400 text-sm">{genErr}</p>}
 
               <div className="flex gap-3">
                 <button
@@ -640,7 +651,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             </button>
           </div>
         )}
-        {amendErr && <p className="text-red-400 text-sm mb-3">{amendErr}</p>}
+        {amendErr && <p className="text-red-600 dark:text-red-400 text-sm mb-3">{amendErr}</p>}
 
         {amendments.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('officialDocs.noAmendments')}</p>
@@ -655,7 +666,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                     <span className="text-cream-dim/70 text-xs">
                       #{a.seq} · {t(`officialDocs.proposedBy.${a.proposedBy}`)} · {new Date(a.createdAt).toLocaleDateString()}
                     </span>
-                    <AmendmentBadge status={a.status} />
+                    <StatusPill label={a.status} tone={amendmentStatusTone(a.status)} />
                   </div>
                   <p className="text-cream mt-1">{a.description}</p>
                   {canRespond && (
@@ -688,7 +699,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             <p className="text-base font-medium">{t('lc.heading')}</p>
             <p>{t('lc.preamble', { reference: deal.reference, date: new Date().toLocaleDateString() })}</p>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div><span className="label block mb-1">{t('lc.applicant')}</span>{applicantName}</div>
               <div><span className="label block mb-1">{t('lc.beneficiary')}</span>{beneficiaryName}</div>
             </div>
@@ -765,7 +776,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         {milestones.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('dealDetail.noMilestones')}</p>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[560px]">
             <thead>
               <tr className="border-b border-ink-600">
                 <th className="label text-left py-2 font-normal">#</th>
@@ -785,12 +797,13 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   <td className="py-2 text-cream-dim">
                     {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
                   </td>
-                  <td className="py-2"><MilestoneBadge state={m.state} /></td>
+                  <td className="py-2"><StatusPill label={m.state} tone={milestoneStateTone(m.state)} /></td>
                   <td className="py-2 text-right">{rowActions(m)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </section>
 
@@ -808,7 +821,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                       {t('dealDetail.controlScore')} {m.assignmentScore} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}
                     </span>
                   </div>
-                  <ControlBadge status={m.status} />
+                  <StatusPill label={m.status} tone={missionStatusTone(m.status)} />
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-4 text-xs">
@@ -839,7 +852,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 )}
 
                 {m.paidTxHash && (
-                  <p className="text-emerald-300/90 text-xs mt-3">
+                  <p className="text-emerald-700/90 dark:text-emerald-300/90 text-xs mt-3">
                     {t('dealDetail.controllerPaid', { amount: Number(m.feeAmount ?? 0).toFixed(0) })}
                     {' · '}
                     <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer"
@@ -944,6 +957,37 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </>
       )}
 
+      {txs.length > 0 && (
+        <section className="panel p-6 lc-noprint">
+          <h3 className="text-lg mb-3">{t('dealDetail.transactions')}</h3>
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[560px]">
+            <thead>
+              <tr className="border-b border-ink-600">
+                <th className="label text-left py-2 font-normal">{t('dealDetail.txType')}</th>
+                <th className="label text-left py-2 font-normal">{t('dealDetail.amount')}</th>
+                <th className="label text-left py-2 font-normal">{t('dealDetail.txDate')}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {txs.map((tx, i) => (
+                <tr key={i} className="border-b border-ink-600/50">
+                  <td className="py-2 text-cream">{tx.label}</td>
+                  <td className="py-2 text-cream-dim">{tx.amount ? `${tx.amount} ${tx.currency}` : '—'}</td>
+                  <td className="py-2 text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</td>
+                  <td className="py-2 text-right">
+                    <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
+                      href={`https://stellar.expert/explorer/testnet/tx/${tx.txHash}`}>{t('dealDetail.tx')}</a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          </div>
+        </section>
+      )}
+
       <section className="panel p-6 lc-noprint">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-lg">{t('dealDetail.activity')}</h3>
@@ -953,8 +997,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
         <ul className="space-y-1.5 text-sm">
           {log.map((e, i) => (
-            <li key={i} className={e.ok ? 'text-cream' : 'text-red-400'}>
-              <span className="font-medium">{e.ok ? '✓' : '✕'} {e.label}</span> — {e.detail}
+            <li key={i} className={e.ok ? 'text-cream' : 'text-red-600 dark:text-red-400'}>
+              <span className="font-medium inline-flex items-center gap-1">
+                {e.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {e.label}
+              </span> — {e.detail}
               {e.tx && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${e.tx}`}>{t('dealDetail.tx')}</a></>}
             </li>
           ))}
@@ -970,7 +1016,7 @@ function DocButton({ label, busy, disabled, title, onClick }: {
 }) {
   return (
     <button onClick={onClick} disabled={disabled} title={title} className="btn text-sm">
-      {busy ? '…' : `+ ${label}`}
+      {busy ? <Spinner size={13} /> : `+ ${label}`}
     </button>
   );
 }
@@ -1010,24 +1056,24 @@ function Governance({
           const has = signedBy.has(a);
           return (
             <span key={a}
-              className={`px-3 py-1 rounded-full border text-xs tracking-wide ${
-                has ? 'border-emerald-400/40 text-emerald-300' : 'border-ink-600 text-cream-dim/60'
+              className={`px-3 py-1 rounded-full border text-xs tracking-wide inline-flex items-center gap-1 ${
+                has ? 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300' : 'border-ink-600 text-cream-dim/60'
               }`}>
-              {has ? '✓ ' : ''}{a}
+              {has && <CheckCircle2 size={12} />}{a}
             </span>
           );
         })}
       </div>
 
       {executed ? (
-        <p className="text-emerald-300 text-sm">
+        <p className="text-emerald-700 dark:text-emerald-300 text-sm">
           {t('dealDetail.executedMsg', { title })}
           {p?.txHash && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${p.txHash}`}>{t('dealDetail.tx')}</a></>}
         </p>
       ) : status === 'NONE' ? (
         <div className="flex flex-wrap items-center gap-2">
           <button disabled={!!busy || !me} className={btnCls} onClick={onPropose}>
-            {busy.startsWith(`propose ${kind.toLowerCase()}`) ? '…' : t('dealDetail.proposeAs', { me: me ?? '—' })}
+            {busy.startsWith(`propose ${kind.toLowerCase()}`) ? <Spinner size={13} /> : t('dealDetail.proposeAs', { me: me ?? '—' })}
           </button>
         </div>
       ) : (
@@ -1037,7 +1083,7 @@ function Governance({
             <span className="text-cream-dim/60 text-sm">{t('dealDetail.hasSignedNeedsOther', { me })}</span>
           ) : (
             <button disabled={!!busy} className={btnCls} onClick={onCosign}>
-              {busy.startsWith(`co-sign ${kind.toLowerCase()}`) ? '…' : t('dealDetail.cosignAsFull', { me: me ?? '—' })}
+              {busy.startsWith(`co-sign ${kind.toLowerCase()}`) ? <Spinner size={13} /> : t('dealDetail.cosignAsFull', { me: me ?? '—' })}
             </button>
           )}
           {APPROVERS.every((a) => signedBy.has(a)) && (
@@ -1058,34 +1104,10 @@ function Meta({ label, value, mono }: { label: string; value: string; mono?: boo
   );
 }
 
-function AmendmentBadge({ status }: { status: 'PROPOSED' | 'ACCEPTED' | 'REJECTED' }) {
-  const cls = status === 'ACCEPTED' ? 'border-emerald-400/40 text-emerald-300'
-    : status === 'REJECTED' ? 'border-red-500/40 text-red-300'
-    : 'border-gold/40 text-gold';
-  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{status}</span>;
-}
-
-function ControlBadge({ status }: { status: string }) {
-  const cls = status === 'PAID' ? 'border-emerald-400/40 text-emerald-300'
-    : status === 'SUBMITTED' ? 'border-gold/40 text-gold'
-    : status === 'DECLINED' ? 'border-red-500/40 text-red-300'
-    : status === 'ACCEPTED' ? 'border-steel/50 text-steel'
-    : 'border-ink-600 text-cream-dim';
-  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{status}</span>;
-}
-
 function CheckTag({ ok, label, pending }: { ok: boolean; label: string; pending: boolean }) {
-  const cls = ok ? 'text-emerald-300' : pending ? 'text-cream-dim/60' : 'text-red-300';
-  return <span className={cls}>{ok ? '✓' : pending ? '…' : '✕'} {label}</span>;
-}
-
-function MilestoneBadge({ state }: { state: string }) {
-  const cls = state === 'RELEASED' ? 'border-emerald-400/40 text-emerald-300'
-    : state === 'ACCEPTED' ? 'border-steel/50 text-steel'
-    : state === 'CLAIMED' ? 'border-gold/40 text-gold'
-    : state === 'DISPUTED' ? 'border-red-500/40 text-red-300'
-    : 'border-ink-600 text-cream-dim';
-  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{state}</span>;
+  const cls = ok ? 'text-emerald-700 dark:text-emerald-300' : pending ? 'text-cream-dim/60' : 'text-red-700 dark:text-red-300';
+  const Icon = ok ? CheckCircle2 : pending ? Loader2 : XCircle;
+  return <span className={`inline-flex items-center gap-1 ${cls}`}><Icon size={13} className={pending ? 'animate-spin' : ''} /> {label}</span>;
 }
 
 function Step({ label, onClick, busy, actionKey, variant }: { label: string; onClick: () => void; busy: string; actionKey: string; variant?: 'gold' | 'danger' }) {
@@ -1095,7 +1117,7 @@ function Step({ label, onClick, busy, actionKey, variant }: { label: string; onC
   const isBusy = busy === actionKey;
   return (
     <button onClick={onClick} disabled={!!busy} className={cls}>
-      {isBusy ? '…' : label}
+      {isBusy ? <Spinner size={13} /> : label}
     </button>
   );
 }

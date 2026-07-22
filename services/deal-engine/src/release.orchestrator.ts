@@ -23,6 +23,7 @@ import {
   issuerKeypair,
   toI128Stroops,
   fromI128Stroops,
+  platformFeeBalances,
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
 
@@ -303,6 +304,42 @@ export class ReleaseOrchestrator {
 
   async executeRefund(dealId: string, force: boolean) {
     return this.refund(dealId, { force });
+  }
+
+  /**
+   * Live TVL snapshot: sums each ACTIVE deal's *current* escrow balance
+   * (read straight off the SAC token, not the static `fundedAmount` DB
+   * column — that column is a creation-time snapshot and never reflects
+   * milestone releases or the actual FX-adjusted funded amount), plus the
+   * platform fee account's balance. One RPC round-trip per active escrow —
+   * fine at current demo volume, would need batching/caching at scale.
+   */
+  async treasuryOverview(): Promise<{
+    escrowTvl: { USDC: string; EURC: string };
+    activeDealCount: number;
+    feeAccount: { USDC: string; EURC: string };
+  }> {
+    const { items: activeDeals } = await this.repo.list({ state: 'ACTIVE', limit: 1000 });
+    const withEscrow = activeDeals.filter((d) => d.escrowContractId);
+
+    const balances = await Promise.all(
+      withEscrow.map(async (d) => {
+        const currency = (d.payoutCurrency as Currency) ?? 'USDC';
+        const bal = await tokenBalance(sacFor(currency), d.escrowContractId!).catch(() => 0n);
+        return { currency, amount: fromI128Stroops(bal) };
+      }),
+    );
+
+    const escrowTvl = { USDC: 0, EURC: 0 };
+    for (const b of balances) escrowTvl[b.currency] += Number(b.amount);
+
+    const feeAccount = await platformFeeBalances().catch(() => ({ USDC: '0', EURC: '0' }));
+
+    return {
+      escrowTvl: { USDC: escrowTvl.USDC.toFixed(7), EURC: escrowTvl.EURC.toFixed(7) },
+      activeDealCount: withEscrow.length,
+      feeAccount,
+    };
   }
 
   async settled(dealId: string): Promise<boolean> {

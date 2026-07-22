@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import type { Mission, ControllerProfile } from './api';
 import { useTranslation } from 'react-i18next';
+import { StatusPill, missionStatusTone } from './components/StatusPill';
+import { ArrowLeft, Star, Anchor } from 'lucide-react';
+import { Spinner, CardSkeleton } from './components/Loading';
 
 /**
  * Controller ("contrôleur") interface — mobile-first.
@@ -14,6 +17,7 @@ export function Control() {
   const [missions, setMissions] = useState<Mission[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
 
   const load = async () => {
     try {
@@ -21,6 +25,7 @@ export function Control() {
       setProfile(p);
       setMissions(ms);
     } catch (e: any) { setErr(e.message); }
+    finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
 
@@ -35,7 +40,9 @@ export function Control() {
         <div className="flex items-baseline justify-between">
           <h2 className="text-2xl">{t('control.title')}</h2>
           {profile && (
-            <span className="text-gold text-sm">★ {Number(profile.rating).toFixed(2)}</span>
+            <span className="text-gold text-sm inline-flex items-center gap-1">
+              <Star size={14} className="fill-gold" /> {Number(profile.rating).toFixed(2)}
+            </span>
           )}
         </div>
         {profile && (
@@ -52,12 +59,17 @@ export function Control() {
         )}
       </section>
 
-      {err && <p className="text-red-400 text-sm">{err}</p>}
+      {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
 
       {!open && (
         <section className="space-y-3">
           <h3 className="label">{t('control.myMissions')}</h3>
-          {missions.length === 0 && (
+          {loading && missions.length === 0 && (
+            <>
+              <CardSkeleton /><CardSkeleton /><CardSkeleton />
+            </>
+          )}
+          {!loading && missions.length === 0 && (
             <p className="text-cream-dim/60 text-sm">{t('control.noMissions')}</p>
           )}
           {missions.map((m) => (
@@ -65,13 +77,13 @@ export function Control() {
               className="panel p-4 w-full text-left hover:border-gold/40 transition-colors">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs text-cream-dim">{m.deal?.reference}</span>
-                <MissionBadge status={m.status} />
+                <StatusPill label={m.status} tone={missionStatusTone(m.status)} />
               </div>
               <div className="mt-2 text-cream text-sm">
                 {m.deal?.assetDescription || m.deal?.productType || '—'}
               </div>
               <div className="mt-1 flex items-center justify-between text-xs text-cream-dim">
-                <span>⚓ {m.deal?.destinationPort ?? '—'} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}</span>
+                <span className="inline-flex items-center gap-1"><Anchor size={12} /> {m.deal?.destinationPort ?? '—'} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}</span>
                 <span className="text-gold">{Number(m.feeAmount ?? 0).toFixed(0)} USDC</span>
               </div>
             </button>
@@ -153,15 +165,17 @@ function MissionDetail({ mission, onBack, onChanged }: {
   return (
     <section className="panel p-5 space-y-5">
       <div className="flex items-center justify-between">
-        <button onClick={onBack} className="text-cream-dim hover:text-cream text-sm">← {t('common.back')}</button>
-        <MissionBadge status={mission.status} />
+        <button onClick={onBack} className="text-cream-dim hover:text-cream text-sm inline-flex items-center gap-1">
+          <ArrowLeft size={14} /> {t('common.back')}
+        </button>
+        <StatusPill label={mission.status} tone={missionStatusTone(mission.status)} />
       </div>
 
       <div>
         <p className="font-mono text-xs text-cream-dim">{mission.deal?.reference}</p>
         <h3 className="text-xl mt-1">{mission.deal?.assetDescription || mission.deal?.productType || '—'}</h3>
-        <p className="text-cream-dim text-sm mt-1">
-          ⚓ {mission.deal?.destinationPort ?? '—'} · {mission.deal?.totalAmount} {mission.deal?.payoutCurrency}
+        <p className="text-cream-dim text-sm mt-1 inline-flex items-center gap-1">
+          <Anchor size={12} /> {mission.deal?.destinationPort ?? '—'} · {mission.deal?.totalAmount} {mission.deal?.payoutCurrency}
           {mission.deal?.lcMode ? ` · ${t('control.lcDeal')}` : ''}
         </p>
         <p className="text-cream-dim text-sm">
@@ -173,11 +187,11 @@ function MissionDetail({ mission, onBack, onChanged }: {
       {mission.status === 'ASSIGNED' && (
         <div className="flex gap-2">
           <button onClick={accept} disabled={!!busy} className="btn-gold flex-1">
-            {busy === 'accept' ? '…' : t('control.acceptMission')}
+            {busy === 'accept' ? <Spinner size={13} /> : t('control.acceptMission')}
           </button>
           <button onClick={decline} disabled={!!busy}
             className="btn border-red-500/40 hover:border-red-400 hover:text-red-300">
-            {busy === 'decline' ? '…' : t('control.declineMission')}
+            {busy === 'decline' ? <Spinner size={13} /> : t('control.declineMission')}
           </button>
         </div>
       )}
@@ -209,7 +223,7 @@ function MissionDetail({ mission, onBack, onChanged }: {
         {mission.photos.length === 0 && (
           <p className="text-cream-dim/60 text-sm">{t('control.noPhotos')}</p>
         )}
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {mission.photos.map((p) => (
             <a key={p.id} href={api.missionPhotoUrl(mission.id, p.id)} target="_blank" rel="noreferrer"
               className="block">
@@ -241,8 +255,8 @@ function MissionDetail({ mission, onBack, onChanged }: {
       )}
 
       {(result?.paidTxHash || mission.paidTxHash) && (
-        <div className="rounded-md border border-emerald-400/30 p-3 text-sm">
-          <p className="text-emerald-300">{t('control.paid')} · {Number(mission.feeAmount ?? 0).toFixed(0)} USDC</p>
+        <div className="rounded-md border border-emerald-600/40 dark:border-emerald-400/30 p-3 text-sm">
+          <p className="text-emerald-700 dark:text-emerald-300">{t('control.paid')} · {Number(mission.feeAmount ?? 0).toFixed(0)} USDC</p>
           <a className="text-gold hover:text-gold-soft text-xs break-all"
             href={result?.explorer ?? `https://stellar.expert/explorer/testnet/tx/${mission.paidTxHash}`}
             target="_blank" rel="noreferrer">
@@ -250,8 +264,8 @@ function MissionDetail({ mission, onBack, onChanged }: {
           </a>
         </div>
       )}
-      {result?.paymentError && <p className="text-red-400 text-sm">{t('control.paymentError')}: {result.paymentError}</p>}
-      {err && <p className="text-red-400 text-sm">{err}</p>}
+      {result?.paymentError && <p className="text-red-600 dark:text-red-400 text-sm">{t('control.paymentError')}: {result.paymentError}</p>}
+      {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
     </section>
   );
 }
@@ -277,10 +291,3 @@ function Check({ label, checked, disabled, onChange }: {
   );
 }
 
-function MissionBadge({ status }: { status: Mission['status'] }) {
-  const cls = status === 'PAID' ? 'border-emerald-400/40 text-emerald-300'
-    : status === 'SUBMITTED' ? 'border-gold/40 text-gold'
-    : status === 'ACCEPTED' ? 'border-steel/50 text-steel'
-    : 'border-ink-600 text-cream-dim';
-  return <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide ${cls}`}>{status}</span>;
-}
