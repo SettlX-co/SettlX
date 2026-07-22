@@ -3,6 +3,7 @@ import { api } from './api';
 import { useTranslation } from 'react-i18next';
 import { dealStateTone, TONE_BAR_CLASS } from './components/StatusPill';
 import { TileSkeleton, Skeleton } from './components/Loading';
+import { TrendingUp, Users, AlertTriangle, Landmark, RefreshCw } from 'lucide-react';
 
 type Kpis = Awaited<ReturnType<typeof api.dashboardKpis>>;
 
@@ -70,7 +71,7 @@ export function Dashboard() {
             <h2 className="text-2xl">{t('dashboard.heading')}</h2>
             <p className="text-cream-dim text-sm mt-1">{t('dashboard.subtitle')}</p>
           </div>
-          <button onClick={load} className="text-gold hover:text-gold-soft text-xs transition-colors">{t('common.refresh')}</button>
+          <button onClick={load} className="text-gold hover:text-gold-soft text-xs transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
         </div>
       </section>
 
@@ -97,7 +98,7 @@ export function Dashboard() {
         <>
           {/* --- volume / activity --- */}
           <section className="space-y-4">
-            <h3 className="label">{t('dashboard.volumeHeading')}</h3>
+            <h3 className="label inline-flex items-center gap-1.5"><TrendingUp size={13} />{t('dashboard.volumeHeading')}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile label={t('dashboard.totalDeals')} value={String(totalDeals)} />
               <Tile label={t('dashboard.totalVolume')} value={`${totalUsdcVolume.toLocaleString(undefined, { maximumFractionDigits: 0 })}`} hint={t('dashboard.totalVolumeHint')} />
@@ -131,7 +132,7 @@ export function Dashboard() {
 
           {/* --- controllers --- */}
           <section className="space-y-4">
-            <h3 className="label">{t('dashboard.controllersHeading')}</h3>
+            <h3 className="label inline-flex items-center gap-1.5"><Users size={13} />{t('dashboard.controllersHeading')}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile label={t('dashboard.controllerCount')} value={String(data.controllers.controllerCount)} />
               <Tile label={t('dashboard.missionSuccessRate')}
@@ -145,7 +146,7 @@ export function Dashboard() {
 
           {/* --- disputes / SLA --- */}
           <section className="space-y-4">
-            <h3 className="label">{t('dashboard.disputesHeading')}</h3>
+            <h3 className="label inline-flex items-center gap-1.5"><AlertTriangle size={13} />{t('dashboard.disputesHeading')}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile label={t('dashboard.disputeRate')} value={fmtPct(data.disputes.everDisputed, data.disputes.totalMilestones)}
                 hint={t('dashboard.disputeRateHint', { count: data.disputes.everDisputed, total: data.disputes.totalMilestones })} />
@@ -157,7 +158,7 @@ export function Dashboard() {
 
           {/* --- treasury (summary; see Treasury page for full detail) --- */}
           <section className="space-y-4">
-            <h3 className="label">{t('dashboard.treasuryHeading')}</h3>
+            <h3 className="label inline-flex items-center gap-1.5"><Landmark size={13} />{t('dashboard.treasuryHeading')}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile label={t('treasury.escrowTvlUsdc')} value={`${data.treasury.escrowTvl.USDC} USDC`} />
               <Tile label={t('treasury.escrowTvlEurc')} value={`${data.treasury.escrowTvl.EURC} EURC`} />

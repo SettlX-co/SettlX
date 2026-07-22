@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, COUNTRIES } from './api';
 import type { DocumentTemplate, OfficialDocType } from './api';
 import { useTranslation } from 'react-i18next';
-import { X } from 'lucide-react';
+import { X, FileStack } from 'lucide-react';
 import { TableSkeleton } from './components/Loading';
 
 const DOC_TYPES: OfficialDocType[] = [
@@ -225,7 +225,10 @@ export function Templates() {
           <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={3} cols={5} /></table>
           </div>
         ) : templates.length === 0 ? (
-          <p className="text-cream-dim/60 text-sm">{t('templates.none')}</p>
+          <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
+            <FileStack size={28} strokeWidth={1.5} />
+            <p className="text-sm">{t('templates.none')}</p>
+          </div>
         ) : (
           <div className="overflow-x-auto">
           <table className="w-full text-sm min-w-[640px]">

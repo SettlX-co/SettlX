@@ -14,7 +14,10 @@ import { Templates } from './Templates';
 import { Register } from './Register';
 import { useTheme } from './theme';
 import { StatusPill } from './components/StatusPill';
-import { Menu, X } from 'lucide-react';
+import {
+  Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
+  Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Globe,
+} from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { useTranslation } from 'react-i18next';
 
@@ -47,7 +50,7 @@ function Shell() {
   const { i18n } = useTranslation();
 
   const navCls = (active: boolean) =>
-    `text-sm transition-colors ${active ? 'text-gold' : 'text-cream-dim hover:text-cream'}`;
+    `text-sm transition-colors inline-flex items-center gap-1.5 ${active ? 'text-gold' : 'text-cream-dim hover:text-cream'}`;
 
   return (
     <div className="min-h-screen bg-ink-900 text-cream font-serif">
@@ -56,50 +59,56 @@ function Shell() {
           <span className="text-xl tracking-wide">Settl<span className="text-gold">X</span></span>
           <nav className="hidden md:flex items-center gap-6">
             {isController && (
-              <button onClick={() => setView({ name: 'control' })} className={navCls(view.name === 'control')}>{t('nav.control')}</button>
+              <button onClick={() => setView({ name: 'control' })} className={navCls(view.name === 'control')}><ClipboardCheck size={15} />{t('nav.control')}</button>
             )}
             {isOperator && (
-              <button onClick={() => setView({ name: 'dashboard' })} className={navCls(view.name === 'dashboard')}>{t('nav.dashboard')}</button>
+              <button onClick={() => setView({ name: 'dashboard' })} className={navCls(view.name === 'dashboard')}><LayoutDashboard size={15} />{t('nav.dashboard')}</button>
             )}
-            <button onClick={() => setView({ name: 'deals' })} className={navCls(view.name === 'deals' || view.name === 'deal')}>{t('nav.deals')}</button>
+            <button onClick={() => setView({ name: 'deals' })} className={navCls(view.name === 'deals' || view.name === 'deal')}><FileText size={15} />{t('nav.deals')}</button>
             {isOperator && (
-              <button onClick={() => setView({ name: 'approvals' })} className={navCls(view.name === 'approvals')}>{t('nav.approvals')}</button>
-            )}
-            {isOperator && (
-              <button onClick={() => setView({ name: 'disputes' })} className={navCls(view.name === 'disputes')}>{t('nav.disputes')}</button>
+              <button onClick={() => setView({ name: 'approvals' })} className={navCls(view.name === 'approvals')}><GitPullRequest size={15} />{t('nav.approvals')}</button>
             )}
             {isOperator && (
-              <button onClick={() => setView({ name: 'treasury' })} className={navCls(view.name === 'treasury')}>{t('nav.treasury')}</button>
+              <button onClick={() => setView({ name: 'disputes' })} className={navCls(view.name === 'disputes')}><AlertTriangle size={15} />{t('nav.disputes')}</button>
+            )}
+            {isOperator && (
+              <button onClick={() => setView({ name: 'treasury' })} className={navCls(view.name === 'treasury')}><Landmark size={15} />{t('nav.treasury')}</button>
             )}
             {isSettlxOperator && (
-              <button onClick={() => setView({ name: 'templates' })} className={navCls(view.name === 'templates')}>{t('nav.templates')}</button>
+              <button onClick={() => setView({ name: 'templates' })} className={navCls(view.name === 'templates')}><FileEdit size={15} />{t('nav.templates')}</button>
             )}
             {isCustomer && (
-              <button onClick={() => setView({ name: 'wallet' })} className={navCls(view.name === 'wallet')}>{t('nav.wallet')}</button>
+              <button onClick={() => setView({ name: 'wallet' })} className={navCls(view.name === 'wallet')}><WalletIcon size={15} />{t('nav.wallet')}</button>
             )}
           </nav>
           <div className="hidden md:flex ml-auto items-center gap-4">
-            <select
-              value={i18n.language}
-              onChange={(e) => {
-                i18n.changeLanguage(e.target.value);
-                localStorage.setItem('settlx-lang', e.target.value);
-              }}
-              className="bg-transparent border border-ink-600 rounded-md px-2 py-0.5 text-xs text-cream-dim hover:text-cream focus:outline-none"
-            >
-              <option value="en">EN</option>
-              <option value="fr">FR</option>
-            </select>
+            <div className="flex items-center gap-1.5 text-cream-dim">
+              <Globe size={14} />
+              <select
+                value={i18n.language}
+                onChange={(e) => {
+                  i18n.changeLanguage(e.target.value);
+                  localStorage.setItem('settlx-lang', e.target.value);
+                }}
+                className="bg-transparent border border-ink-600 rounded-md px-2 py-0.5 text-xs text-cream-dim hover:text-cream focus:outline-none"
+              >
+                <option value="en">EN</option>
+                <option value="fr">FR</option>
+              </select>
+            </div>
             <button
               onClick={toggle}
-              className="text-cream-dim hover:text-cream text-sm transition-colors"
+              className="text-cream-dim hover:text-cream transition-colors"
               title={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
+              aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
             >
-              {theme === 'dark' ? t('nav.light') : t('nav.dark')}
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
             <StatusPill label={badge ?? ''} tone="gold" />
             <span className="text-cream-dim/60 text-xs">{session?.email}</span>
-            <button onClick={logout} className="text-cream-dim hover:text-cream text-sm transition-colors">{t('nav.signOut')}</button>
+            <button onClick={logout} className="text-cream-dim hover:text-cream text-sm transition-colors inline-flex items-center gap-1.5" title={t('nav.signOut')}>
+              <LogOut size={15} />{t('nav.signOut')}
+            </button>
           </div>
           <button
             onClick={() => setMobileOpen((o) => !o)}
@@ -115,53 +124,58 @@ function Shell() {
             <nav className="flex flex-col gap-1">
               {isController && (
                 <button onClick={() => { setView({ name: 'control' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'control')}`}>{t('nav.control')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'control')}`}><ClipboardCheck size={15} />{t('nav.control')}</button>
               )}
               {isOperator && (
                 <button onClick={() => { setView({ name: 'dashboard' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'dashboard')}`}>{t('nav.dashboard')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'dashboard')}`}><LayoutDashboard size={15} />{t('nav.dashboard')}</button>
               )}
               <button onClick={() => { setView({ name: 'deals' }); setMobileOpen(false); }}
-                className={`text-left py-1.5 ${navCls(view.name === 'deals' || view.name === 'deal')}`}>{t('nav.deals')}</button>
+                className={`text-left py-1.5 ${navCls(view.name === 'deals' || view.name === 'deal')}`}><FileText size={15} />{t('nav.deals')}</button>
               {isOperator && (
                 <button onClick={() => { setView({ name: 'approvals' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'approvals')}`}>{t('nav.approvals')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'approvals')}`}><GitPullRequest size={15} />{t('nav.approvals')}</button>
               )}
               {isOperator && (
                 <button onClick={() => { setView({ name: 'disputes' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'disputes')}`}>{t('nav.disputes')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'disputes')}`}><AlertTriangle size={15} />{t('nav.disputes')}</button>
               )}
               {isOperator && (
                 <button onClick={() => { setView({ name: 'treasury' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'treasury')}`}>{t('nav.treasury')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'treasury')}`}><Landmark size={15} />{t('nav.treasury')}</button>
               )}
               {isSettlxOperator && (
                 <button onClick={() => { setView({ name: 'templates' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'templates')}`}>{t('nav.templates')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'templates')}`}><FileEdit size={15} />{t('nav.templates')}</button>
               )}
               {isCustomer && (
                 <button onClick={() => { setView({ name: 'wallet' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'wallet')}`}>{t('nav.wallet')}</button>
+                  className={`text-left py-1.5 ${navCls(view.name === 'wallet')}`}><WalletIcon size={15} />{t('nav.wallet')}</button>
               )}
             </nav>
             <div className="flex items-center flex-wrap gap-3 pt-3 border-t border-ink-600/50">
-              <select
-                value={i18n.language}
-                onChange={(e) => {
-                  i18n.changeLanguage(e.target.value);
-                  localStorage.setItem('settlx-lang', e.target.value);
-                }}
-                className="bg-transparent border border-ink-600 rounded-md px-2 py-0.5 text-xs text-cream-dim hover:text-cream focus:outline-none"
-              >
-                <option value="en">EN</option>
-                <option value="fr">FR</option>
-              </select>
-              <button onClick={toggle} className="text-cream-dim hover:text-cream text-sm transition-colors">
-                {theme === 'dark' ? t('nav.light') : t('nav.dark')}
+              <div className="flex items-center gap-1.5 text-cream-dim">
+                <Globe size={14} />
+                <select
+                  value={i18n.language}
+                  onChange={(e) => {
+                    i18n.changeLanguage(e.target.value);
+                    localStorage.setItem('settlx-lang', e.target.value);
+                  }}
+                  className="bg-transparent border border-ink-600 rounded-md px-2 py-0.5 text-xs text-cream-dim hover:text-cream focus:outline-none"
+                >
+                  <option value="en">EN</option>
+                  <option value="fr">FR</option>
+                </select>
+              </div>
+              <button onClick={toggle} className="text-cream-dim hover:text-cream transition-colors" aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}>
+                {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
               </button>
               <StatusPill label={badge ?? ''} tone="gold" />
               <span className="text-cream-dim/60 text-xs">{session?.email}</span>
-              <button onClick={logout} className="text-cream-dim hover:text-cream text-sm transition-colors ml-auto">{t('nav.signOut')}</button>
+              <button onClick={logout} className="text-cream-dim hover:text-cream transition-colors ml-auto" title={t('nav.signOut')} aria-label={t('nav.signOut')}>
+                <LogOut size={16} />
+              </button>
             </div>
           </div>
         )}

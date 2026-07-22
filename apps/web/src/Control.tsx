@@ -3,7 +3,7 @@ import { api } from './api';
 import type { Mission, ControllerProfile } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, missionStatusTone } from './components/StatusPill';
-import { ArrowLeft, Star, Anchor } from 'lucide-react';
+import { ArrowLeft, Star, Anchor, PackageCheck } from 'lucide-react';
 import { Spinner, CardSkeleton } from './components/Loading';
 
 /**
@@ -70,7 +70,10 @@ export function Control() {
             </>
           )}
           {!loading && missions.length === 0 && (
-            <p className="text-cream-dim/60 text-sm">{t('control.noMissions')}</p>
+            <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
+              <PackageCheck size={28} strokeWidth={1.5} />
+              <p className="text-sm">{t('control.noMissions')}</p>
+            </div>
           )}
           {missions.map((m) => (
             <button key={m.id} onClick={() => setOpenId(m.id)}

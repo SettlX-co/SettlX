@@ -3,7 +3,7 @@ import { api } from './api';
 import type { Currency } from './api';
 import { useUser } from './user';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle2, Clock } from 'lucide-react';
+import { CheckCircle2, Clock, Coins, Send, RefreshCw, Wallet as WalletIcon, ShieldPlus } from 'lucide-react';
 
 export function Wallet() {
   const { userId, wallet } = useUser();
@@ -41,7 +41,7 @@ export function Wallet() {
   return (
     <div className="space-y-6 max-w-2xl">
       <section className="panel p-6">
-        <h2 className="text-2xl mb-1">{t('wallet.title')}</h2>
+        <h2 className="text-2xl mb-1 inline-flex items-center gap-2"><WalletIcon size={20} className="text-gold" />{t('wallet.title')}</h2>
         <div className="hr-gold !mx-0 !my-4" />
         {!wallet ? (
           <p className="text-cream-dim/60 text-sm">{t('wallet.loading')}</p>
@@ -50,13 +50,14 @@ export function Wallet() {
             <p className="text-xs font-mono break-all text-cream-dim">{wallet}</p>
             <div className="flex gap-6 mt-4">
               {bal.map((b) => (
-                <div key={b.code} className="text-sm">
+                <div key={b.code} className="text-sm inline-flex items-center gap-1.5">
+                  <Coins size={14} className="text-gold" />
                   <span className="label">{b.code}</span> <span className="text-cream ml-1">{b.balance}</span>
                 </div>
               ))}
               {bal.length === 0 && <span className="text-cream-dim/60 text-sm">{t('wallet.noBalances')}</span>}
             </div>
-            <button onClick={refresh} className="text-gold hover:text-gold-soft text-xs mt-3 transition-colors">{t('common.refresh')}</button>
+            <button onClick={refresh} className="text-gold hover:text-gold-soft text-xs mt-3 transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
           </>
         )}
       </section>
@@ -76,7 +77,7 @@ export function Wallet() {
             <div className="flex gap-2">
               <input className="field flex-1 font-mono" placeholder={t('wallet.addressPlaceholder')} value={newDest.address} onChange={(e) => setNewDest({ ...newDest, address: e.target.value })} />
               <input className="field w-32" placeholder={t('wallet.labelPlaceholder')} value={newDest.label} onChange={(e) => setNewDest({ ...newDest, label: e.target.value })} />
-              <button onClick={addDest} className="btn whitespace-nowrap">{t('wallet.add')}</button>
+              <button onClick={addDest} className="btn whitespace-nowrap inline-flex items-center gap-1.5"><ShieldPlus size={14} />{t('wallet.add')}</button>
             </div>
           </section>
 
@@ -100,7 +101,7 @@ export function Wallet() {
                 <span className="label block mb-1.5">{t('wallet.amount')}</span>
                 <input className="field w-28" value={wd.amount} onChange={(e) => setWd({ ...wd, amount: e.target.value })} />
               </label>
-              <button onClick={doWithdraw} disabled={!wd.destination} className="btn-gold">{t('wallet.send')}</button>
+              <button onClick={doWithdraw} disabled={!wd.destination} className="btn-gold inline-flex items-center gap-1.5"><Send size={14} />{t('wallet.send')}</button>
             </div>
           </section>
         </>

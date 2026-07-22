@@ -5,7 +5,7 @@ import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone } from './components/StatusPill';
 import { dealProgressRatio } from './components/DealTimeline';
-import { CheckCircle2, X } from 'lucide-react';
+import { CheckCircle2, X, Search, Inbox } from 'lucide-react';
 import { TableSkeleton } from './components/Loading';
 
 const TIMELOCK_OPTIONS = [
@@ -382,8 +382,11 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-4">
           <h2 className="text-2xl">{t('deals.title')}</h2>
           <div className="flex items-center gap-2">
-            <input className="field text-sm" placeholder={t('deals.searchPlaceholder')}
-              value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="relative">
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-cream-dim/50 pointer-events-none" />
+              <input className="field text-sm !pl-8" placeholder={t('deals.searchPlaceholder')}
+                value={q} onChange={(e) => setQ(e.target.value)} />
+            </div>
             <select className="field text-sm" value={stateFilter}
               onChange={(e) => { setStateFilter(e.target.value); setOffset(0); }}>
               <option value="">{t('deals.allStates')}</option>
@@ -421,7 +424,14 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                 </td>
               </tr>
             ))}
-            {deals.length === 0 && <tr><td colSpan={5} className="px-6 py-6 text-cream-dim/60">{t('deals.noDeals')}</td></tr>}
+            {deals.length === 0 && (
+              <tr><td colSpan={5} className="px-6 py-10 text-cream-dim/60">
+                <div className="flex flex-col items-center gap-2">
+                  <Inbox size={28} strokeWidth={1.5} />
+                  <span>{t('deals.noDeals')}</span>
+                </div>
+              </td></tr>
+            )}
           </tbody>}
         </table>
         </div>

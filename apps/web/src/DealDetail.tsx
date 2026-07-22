@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
+import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
 import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone } from './components/StatusPill';
 import { DealTimeline } from './components/DealTimeline';
-import { ArrowLeft, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import {
+  ArrowLeft, CheckCircle2, XCircle, Loader2,
+  Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
+} from 'lucide-react';
 import { PageLoader, Spinner } from './components/Loading';
 
 type Approval = { approver: string; at: string; rationale?: string };
@@ -351,14 +355,14 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
         <div className="hr-gold !mx-0 !my-5" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          <Meta label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
-          <Meta label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
-          <Meta label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
-          <Meta label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
-          <Meta label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
-          <Meta label={t('dealDetail.refundBy')} value={deal.refundDeadline ? new Date(deal.refundDeadline).toLocaleDateString() : '—'} />
-          <Meta label={t('dealDetail.governingLaw')} value={countryLabel(deal.governingLawCountry)} />
-          <Meta label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
+          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
+          <Meta icon={Package} label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
+          <Meta icon={ArrowLeftRight} label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
+          <Meta icon={Link2} label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
+          <Meta icon={Clock} label={t('dealDetail.refundBy')} value={deal.refundDeadline ? new Date(deal.refundDeadline).toLocaleDateString() : '—'} />
+          <Meta icon={Scale} label={t('dealDetail.governingLaw')} value={countryLabel(deal.governingLawCountry)} />
+          <Meta icon={Truck} label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
         </div>
 
         {(buyerCanSubmit || sellerCanRespond || operatorCanFinalise) && (
@@ -1095,10 +1099,10 @@ function Governance({
   );
 }
 
-function Meta({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function Meta({ label, value, mono, icon: Icon }: { label: string; value: string; mono?: boolean; icon?: ComponentType<{ size?: number; className?: string }> }) {
   return (
     <div>
-      <div className="label mb-1">{label}</div>
+      <div className="label mb-1 inline-flex items-center gap-1.5">{Icon && <Icon size={12} />}{label}</div>
       <div className={`text-cream ${mono ? 'font-mono text-xs break-all' : ''}`}>{value}</div>
     </div>
   );
