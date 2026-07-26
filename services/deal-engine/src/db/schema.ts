@@ -1,4 +1,5 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, numeric } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, numeric } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -78,6 +79,26 @@ export const withdrawalDestinations = pgTable('withdrawal_destinations', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+// Bank-transfer funding requests: manual-reconciliation rail (no real banking
+// partner is integrated) — a customer declares an incoming wire with a unique
+// reference, an operator matches it against the real bank statement and
+// confirms, which mints the equivalent USDC/EURC to their wallet (same "mint
+// = simulated real-world funding" convention already used elsewhere).
+export const bankTransferRequests = pgTable('bank_transfer_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  reference: text('reference').notNull().unique(),
+  amount: numeric('amount', { precision: 20, scale: 2 }).notNull(),
+  currency: text('currency').notNull(), // 'USDC' | 'EURC'
+  status: text('status').notNull().default('PENDING'), // PENDING | CONFIRMED | REJECTED
+  note: text('note'),
+  reviewedBy: text('reviewed_by'),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  reviewNote: text('review_note'),
+  mintTxHash: text('mint_tx_hash'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const releaseProposals = pgTable('release_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),
   dealId: uuid('deal_id').notNull(),
@@ -90,8 +111,11 @@ export const releaseProposals = pgTable('release_proposals', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   milestoneId: uuid('milestone_id'),
 }, (t) => ({
+  // Deal-level proposals (milestoneId null): one open RELEASE/REFUND/FINALISE per deal.
   // Required by the upsert in DealRepository.createProposal (ON CONFLICT deal_id, kind).
-  uniqDealKind: unique('release_proposals_deal_id_kind_key').on(t.dealId, t.kind),
+  uniqDealKind: uniqueIndex('release_proposals_deal_id_kind_key').on(t.dealId, t.kind).where(sql`${t.milestoneId} is null`),
+  // Milestone-scoped proposals: one open RELEASE per milestone, independent of other milestones on the same deal.
+  uniqDealKindMilestone: uniqueIndex('release_proposals_deal_id_kind_milestone_id_key').on(t.dealId, t.kind, t.milestoneId).where(sql`${t.milestoneId} is not null`),
 }));
 
 export const operators = pgTable('operators', {

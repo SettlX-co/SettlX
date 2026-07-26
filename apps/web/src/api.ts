@@ -154,6 +154,16 @@ export interface InspectionResult {
   swapSourceMax?: string;
 }
 
+export interface BankDetails {
+  beneficiary: string; iban: string; bic: string; bankName: string;
+}
+export interface BankTransferRequest {
+  id: string; userId: string; reference: string; amount: string; currency: Currency;
+  status: 'PENDING' | 'CONFIRMED' | 'REJECTED'; note?: string | null;
+  reviewedBy?: string | null; reviewedAt?: string | null; reviewNote?: string | null;
+  mintTxHash?: string | null; createdAt: string;
+}
+
 export interface Contact {
   id: string;
   userId: string;
@@ -213,6 +223,17 @@ export const api = {
   withdraw: (userId: string, destination: string, currency: Currency, amount: string) =>
     req<{ txHash: string; from: string; to: string; explorer: string }>('POST', `/v1/wallets/${userId}/withdraw`, { destination, currency, amount }),
 
+  // bank transfers (manual-reconciliation funding rail)
+  bankDetails: () => req<BankDetails>('GET', '/v1/transfers/bank/details'),
+  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string }) =>
+    req<BankTransferRequest & { bankDetails: BankDetails }>('POST', '/v1/transfers/bank/request', b),
+  myBankTransfers: () => req<BankTransferRequest[]>('GET', '/v1/transfers/bank/mine'),
+  listBankTransfers: () => req<Array<BankTransferRequest & { requesterName: string }>>('GET', '/v1/transfers/bank'),
+  confirmBankTransfer: (id: string, amount?: string, note?: string) =>
+    req<BankTransferRequest & { explorer: string }>('POST', `/v1/transfers/bank/${id}/confirm`, { amount, note }),
+  rejectBankTransfer: (id: string, reason?: string) =>
+    req<BankTransferRequest>('POST', `/v1/transfers/bank/${id}/reject`, { reason }),
+
   // governance — approver now comes from the session, not the body
   proposeRelease: (id: string) =>
     req<Proposal>('POST', `/v1/deals/${id}/release/propose`, {}),
@@ -226,6 +247,8 @@ export const api = {
   req<Proposal>('GET', `/v1/deals/${id}/proposal?kind=${kind}`),
   refundTimelock: (id: string) =>
     req<{ state: string; refundedAmount: string; txHash: string; explorer: string }>('POST', `/v1/deals/${id}/refund/timelock`),
+  refundDeadlineStatus: (id: string) =>
+    req<{ deadline: string | null; pastDeadline: boolean }>('GET', `/v1/deals/${id}/refund/deadline`),
   openProposals: () =>
     req<Array<{
       dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string;
@@ -438,7 +461,7 @@ export const api = {
   escrow: (id: string) => req<{ escrowContractId: string; refundDeadline: string; state: string }>('POST', `/v1/deals/${id}/escrow`),
   inspection: (id: string) => req<InspectionResult>('POST', `/v1/deals/${id}/inspection`),
   conditions: (id: string) => req<Deal>('POST', `/v1/deals/${id}/conditions`),
-  audit: (id: string) => req<{ chainIntact: boolean; count: number; events: Array<{ eventType: string; actor: string; thisHash: string; createdAt: string }> }>('GET', `/v1/deals/${id}/audit`),
+  audit: (id: string) => req<{ chainIntact: boolean; count: number; events: Array<{ eventType: string; actor: string; payload: any; thisHash: string; createdAt: string }> }>('GET', `/v1/deals/${id}/audit`),
 
   // Horizon balance (testnet, read-only) — leave credentials off; it's a third-party origin
   balance: async (publicKey: string) => {

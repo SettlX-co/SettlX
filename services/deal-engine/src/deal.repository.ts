@@ -392,6 +392,58 @@ export class DealRepository {
     return w.publicKey;
   }
 
+  // --- bank-transfer funding requests (manual reconciliation rail) ---
+  async createBankTransferRequest(input: { userId: string; amount: string; currency: 'USDC' | 'EURC'; note?: string }) {
+    // Short, human-friendly, collision-checked reference for the wire memo.
+    let reference: string;
+    for (;;) {
+      reference = `STLX-${randomBytes(4).toString('hex').toUpperCase()}`;
+      const [clash] = await db.select({ id: schema.bankTransferRequests.id }).from(schema.bankTransferRequests)
+        .where(eq(schema.bankTransferRequests.reference, reference)).limit(1);
+      if (!clash) break;
+    }
+    const [row] = await db.insert(schema.bankTransferRequests)
+      .values({ userId: input.userId, reference, amount: input.amount, currency: input.currency, note: input.note ?? null })
+      .returning();
+    return row;
+  }
+
+  async listBankTransferRequestsForUser(userId: string) {
+    return db.select().from(schema.bankTransferRequests)
+      .where(eq(schema.bankTransferRequests.userId, userId))
+      .orderBy(desc(schema.bankTransferRequests.createdAt));
+  }
+
+  async listBankTransferRequests() {
+    return db.select().from(schema.bankTransferRequests)
+      .orderBy(desc(schema.bankTransferRequests.createdAt));
+  }
+
+  async getBankTransferRequest(id: string) {
+    const [row] = await db.select().from(schema.bankTransferRequests)
+      .where(eq(schema.bankTransferRequests.id, id)).limit(1);
+    return row ?? null;
+  }
+
+  async confirmBankTransferRequest(id: string, input: { reviewedBy: string; amount: string; mintTxHash: string; reviewNote?: string }) {
+    const [row] = await db.update(schema.bankTransferRequests)
+      .set({
+        status: 'CONFIRMED', amount: input.amount, mintTxHash: input.mintTxHash,
+        reviewedBy: input.reviewedBy, reviewedAt: new Date(), reviewNote: input.reviewNote ?? null,
+      })
+      .where(eq(schema.bankTransferRequests.id, id))
+      .returning();
+    return row;
+  }
+
+  async rejectBankTransferRequest(id: string, input: { reviewedBy: string; reviewNote?: string }) {
+    const [row] = await db.update(schema.bankTransferRequests)
+      .set({ status: 'REJECTED', reviewedBy: input.reviewedBy, reviewedAt: new Date(), reviewNote: input.reviewNote ?? null })
+      .where(eq(schema.bankTransferRequests.id, id))
+      .returning();
+    return row;
+  }
+
   // --- release / refund proposals (2-of-3 governance) ---
 
   async getProposal(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE') {
@@ -410,6 +462,9 @@ export class DealRepository {
       .values({ dealId, kind, approvals, status: 'PROPOSED', threshold: 2 })
       .onConflictDoUpdate({
         target: [schema.releaseProposals.dealId, schema.releaseProposals.kind],
+        // Must match the partial unique index's predicate exactly (release_proposals_deal_id_kind_key),
+        // otherwise Postgres can't infer which constraint this ON CONFLICT targets.
+        targetWhere: isNull(schema.releaseProposals.milestoneId),
         set: { approvals, status: 'PROPOSED', txHash: null, updatedAt: new Date() },
       })
       .returning();
@@ -516,11 +571,13 @@ export class DealRepository {
   // per-milestone), milestones (per-milestone release), and inspection_missions
   // (controller fee payout) — this merges them into one timeline.
   async listTransactions(dealId: string) {
-    const [proposals, milestones, missions] = await Promise.all([
+    const [proposals, milestones, missions, refundEvents] = await Promise.all([
       db.select().from(schema.releaseProposals)
         .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.status, 'EXECUTED'))),
       db.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId)),
       db.select().from(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId)),
+      db.select().from(schema.auditEvents)
+        .where(and(eq(schema.auditEvents.dealId, dealId), eq(schema.auditEvents.eventType, 'REFUNDED_ONCHAIN'))),
     ]);
 
     const rows: Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }> = [];
@@ -541,6 +598,17 @@ export class DealRepository {
       rows.push({
         type: 'CONTROLLER_PAYMENT', label: 'Controller fee payment', amount: ms.feeAmount ?? undefined,
         txHash: ms.paidTxHash, at: (ms.paidAt as Date | null)?.toISOString() ?? (ms.assignedAt as Date).toISOString(),
+      });
+    }
+    // Timelock refunds bypass the release_proposals table entirely (no propose/cosign
+    // step), so they'd otherwise never show up here — dispute-mode refunds are already
+    // covered above via their EXECUTED REFUND proposal row, skip those to avoid duplicates.
+    for (const e of refundEvents) {
+      const payload = e.payload as { mode?: string; amount?: string; currency?: string; txHash?: string };
+      if (payload.mode !== 'TIMELOCK' || !payload.txHash) continue;
+      rows.push({
+        type: 'REFUND', label: 'REFUND (timelock)', amount: payload.amount, currency: payload.currency,
+        txHash: payload.txHash, at: (e.createdAt as Date).toISOString(),
       });
     }
     return rows.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
@@ -617,6 +685,12 @@ export class DealRepository {
   }
   async markCompleted(dealId: string) {
     await db.update(schema.deals).set({ completedAt: new Date() }).where(eq(schema.deals.id, dealId));
+  }
+  // Snapshot of the deadline as of funding — display-only (documents, "refund by"
+  // field). The contract's rolling timelock is the actual source of truth for
+  // enforcement, since each validated milestone pushes it forward on-chain.
+  async setRefundDeadline(dealId: string, deadline: Date) {
+    await db.update(schema.deals).set({ refundDeadline: deadline }).where(eq(schema.deals.id, dealId));
   }
 
   async inviteSeller(input: { email: string; name: string; invitedBy?: string }) {

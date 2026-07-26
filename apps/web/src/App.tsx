@@ -9,6 +9,7 @@ import { Approvals } from './Approvals';
 import { Disputes } from './Disputes';
 import { Treasury } from './Treasury';
 import { Dashboard } from './Dashboard';
+import { BankTransfers } from './BankTransfers';
 import { Control } from './Control';
 import { Templates } from './Templates';
 import { Register } from './Register';
@@ -16,9 +17,10 @@ import { useTheme } from './theme';
 import { StatusPill } from './components/StatusPill';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
-  Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Globe,
+  Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Globe, Building2,
 } from 'lucide-react';
 import { Spinner } from './components/Loading';
+import { ToastProvider } from './toast';
 import { useTranslation } from 'react-i18next';
 
 type View =
@@ -29,6 +31,7 @@ type View =
   | { name: 'approvals' }
   | { name: 'disputes' }
   | { name: 'treasury' }
+  | { name: 'bankTransfers' }
   | { name: 'control' }
   | { name: 'templates' };
 
@@ -73,6 +76,9 @@ function Shell() {
             )}
             {isOperator && (
               <button onClick={() => setView({ name: 'treasury' })} className={navCls(view.name === 'treasury')}><Landmark size={15} />{t('nav.treasury')}</button>
+            )}
+            {isOperator && (
+              <button onClick={() => setView({ name: 'bankTransfers' })} className={navCls(view.name === 'bankTransfers')}><Building2 size={15} />{t('nav.bankTransfers')}</button>
             )}
             {isSettlxOperator && (
               <button onClick={() => setView({ name: 'templates' })} className={navCls(view.name === 'templates')}><FileEdit size={15} />{t('nav.templates')}</button>
@@ -144,6 +150,10 @@ function Shell() {
                 <button onClick={() => { setView({ name: 'treasury' }); setMobileOpen(false); }}
                   className={`text-left py-1.5 ${navCls(view.name === 'treasury')}`}><Landmark size={15} />{t('nav.treasury')}</button>
               )}
+              {isOperator && (
+                <button onClick={() => { setView({ name: 'bankTransfers' }); setMobileOpen(false); }}
+                  className={`text-left py-1.5 ${navCls(view.name === 'bankTransfers')}`}><Building2 size={15} />{t('nav.bankTransfers')}</button>
+              )}
               {isSettlxOperator && (
                 <button onClick={() => { setView({ name: 'templates' }); setMobileOpen(false); }}
                   className={`text-left py-1.5 ${navCls(view.name === 'templates')}`}><FileEdit size={15} />{t('nav.templates')}</button>
@@ -187,6 +197,7 @@ function Shell() {
         {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
         {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
         {view.name === 'treasury' && isOperator && <Treasury />}
+        {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
         {view.name === 'wallet' && isCustomer && <Wallet />}
         {view.name === 'control' && isController && <Control />}
         {view.name === 'templates' && isSettlxOperator && <Templates />}
@@ -213,10 +224,12 @@ function Gate() {
 
 export default function App() {
   return (
-    <SessionProvider>
-      <UserProvider>
-        <Gate />
-      </UserProvider>
-    </SessionProvider>
+    <ToastProvider>
+      <SessionProvider>
+        <UserProvider>
+          <Gate />
+        </UserProvider>
+      </SessionProvider>
+    </ToastProvider>
   );
 }

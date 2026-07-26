@@ -263,6 +263,14 @@ export const isSettled = (contractId: string) => readScalar<boolean>(contractId,
 export const releasedStroops = (contractId: string) => readScalar<bigint>(contractId, 'released');
 export const totalStroops = (contractId: string) => readScalar<bigint>(contractId, 'total');
 
+// Live rolling timelock deadline (last_activity + timelock_window), read directly
+// from the contract — the DB has no fixed refundDeadline to trust since each
+// validated milestone pushes this forward on-chain.
+export async function escrowDeadline(contractId: string): Promise<Date> {
+  const secs = await readScalar<bigint | number>(contractId, 'deadline');
+  return new Date(Number(secs) * 1000);
+}
+
 export async function mintToAccount(tokenSac: string, toAccount: string, amountDecimal: string): Promise<string> {
   const c = new Contract(tokenSac);
   const op = c.call('mint', addr(toAccount), nativeToScVal(toI128Stroops(amountDecimal), { type: 'i128' }));

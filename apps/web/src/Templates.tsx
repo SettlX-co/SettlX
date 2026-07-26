@@ -4,6 +4,7 @@ import type { DocumentTemplate, OfficialDocType } from './api';
 import { useTranslation } from 'react-i18next';
 import { X, FileStack } from 'lucide-react';
 import { TableSkeleton } from './components/Loading';
+import { ConfirmDialog } from './components/Modal';
 
 const DOC_TYPES: OfficialDocType[] = [
   'PURCHASE_CONTRACT', 'LETTER_OF_CREDIT', 'DEPOSIT_CERTIFICATE',
@@ -92,6 +93,7 @@ export function Templates() {
     finally { setPreviewBusy(false); }
   };
 
+  const [removing, setRemoving] = useState<DocumentTemplate | null>(null);
   const remove = async (id: string) => {
     setBusy(true); setErr('');
     try {
@@ -99,7 +101,7 @@ export function Templates() {
       if (form.id === id) resetForm();
       await load();
     } catch (e: any) { setErr(e.message); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setRemoving(null); }
   };
 
   const onUpload = async (files: FileList | null) => {
@@ -250,7 +252,7 @@ export function Templates() {
                   <td className="py-2 text-cream-dim/70 text-xs">{new Date(tp.updatedAt).toLocaleDateString()}</td>
                   <td className="py-2 text-right whitespace-nowrap">
                     <button onClick={() => edit(tp)} className="text-gold hover:text-gold-soft mr-4">{t('common.open')}</button>
-                    <button onClick={() => remove(tp.id)} className="text-cream-dim hover:text-red-400">{t('common.remove')}</button>
+                    <button onClick={() => setRemoving(tp)} className="text-cream-dim hover:text-red-400">{t('common.remove')}</button>
                   </td>
                 </tr>
               ))}
@@ -259,6 +261,19 @@ export function Templates() {
           </div>
         )}
       </section>
+
+      {removing && (
+        <ConfirmDialog
+          title={t('templates.confirmRemoveTitle')}
+          message={t('templates.confirmRemoveMessage', { label: removing.label })}
+          confirmLabel={t('common.remove')}
+          cancelLabel={t('common.cancel')}
+          danger
+          busy={busy}
+          onConfirm={() => remove(removing.id)}
+          onCancel={() => setRemoving(null)}
+        />
+      )}
     </div>
   );
 }

@@ -252,7 +252,7 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req) => {
   return repo.list({ limit, offset, state, search, ...scope });
 });
 
-app.get('/v1/deals/:id', async (req, reply) => {
+app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
@@ -800,8 +800,11 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async
   }
   // threshold met -> provision tranche escrow + fund, then FINALISE to ACTIVE
   await repo.updateContext(id, { multisigThresholdMet: true });
-  const { contractId } = await orch.provisionEscrow(id);
+  const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
   await repo.updateContext(id, { escrowProvisioned: true });
+  // Snapshot deadline for display (documents, "refund by"); the contract's
+  // rolling timelock is what actually gets enforced and moves forward on release.
+  await repo.setRefundDeadline(id, new Date(Date.now() + timelockWindowSecs * 1000));
   const funding = await orch.fundEscrow(id);
   await repo.updateContext(id, { escrowFunded: true, fullyFunded: true });
   await repo.markProposalExecuted(id, 'FINALISE', funding.fundTxHash ?? '');
@@ -828,15 +831,26 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async
 // WALLETS
 // ===========================================================================
 
-app.post('/v1/wallets/provision', async (req, reply) => {
+// A customer may only ever act on their own wallet (the frontend only ever
+// calls these with its own session's userId via useUser()) — these routes
+// used to have no auth guard at all, meaning anyone who guessed a userId
+// could list/register a withdrawal destination or withdraw from it.
+function ownsWallet(req: any, userId: string): boolean {
+  const u = req.user;
+  return u?.role === 'CUSTOMER' && u?.userId === userId;
+}
+
+app.post('/v1/wallets/provision', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = (req.body as any) ?? {};
   if (!userId) return reply.code(400).send({ error: 'userId required' });
+  if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
   const publicKey = await repo.provisionWalletForUser(userId);
   return reply.code(201).send({ userId, publicKey });
 });
 
-app.post('/v1/wallets/:userId/destinations', async (req, reply) => {
+app.post('/v1/wallets/:userId/destinations', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = req.params as any;
+  if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
   const { address, label } = (req.body as any) ?? {};
   if (!address) return reply.code(400).send({ error: 'address required' });
   if (!/^G[A-Z2-7]{55}$/.test(address)) {
@@ -846,13 +860,15 @@ app.post('/v1/wallets/:userId/destinations', async (req, reply) => {
   return reply.code(201).send({ userId, ...r });
 });
 
-app.get('/v1/wallets/:userId/destinations', async (req) => {
+app.get('/v1/wallets/:userId/destinations', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = req.params as any;
+  if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
   return repo.listWithdrawalDestinations(userId);
 });
 
-app.post('/v1/wallets/:userId/withdraw', async (req, reply) => {
+app.post('/v1/wallets/:userId/withdraw', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = req.params as any;
+  if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
   const { destination, currency, amount } = (req.body as any) ?? {};
   if (!destination || !currency || !amount) {
     return reply.code(400).send({ error: 'destination, currency, amount required' });
@@ -866,6 +882,79 @@ app.post('/v1/wallets/:userId/withdraw', async (req, reply) => {
   return reply.send({ ...r, explorer: `https://stellar.expert/explorer/testnet/tx/${r.txHash}` });
 });
 
+// ===========================================================================
+// BANK TRANSFERS — manual-reconciliation funding rail (no real banking
+// partner integrated; an operator matches the wire against the real bank
+// statement and confirms, which mints the equivalent amount to the wallet).
+// ===========================================================================
+
+// Demo/testnet bank details only — clearly not a real IBAN. Presented under
+// the platform's existing fictional banking partner (Banque Delubac).
+const DEMO_BANK_DETAILS = {
+  beneficiary: 'SettlX Client Funds (Banque Delubac)',
+  iban: 'FR76 3000 4000 0112 3456 7890 143',
+  bic: 'DELUFRP1XXX',
+  bankName: 'Banque Delubac — demo/testnet account, no real transfer is executed',
+};
+
+app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
+  const { amount, currency, note } = (req.body as any) ?? {};
+  if (!amount || Number(amount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
+  if (currency !== 'USDC' && currency !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
+  const row = await repo.createBankTransferRequest({
+    userId: u.userId, amount: String(amount), currency, note: typeof note === 'string' ? note.slice(0, 300) : undefined,
+  });
+  return reply.code(201).send({ ...row, bankDetails: DEMO_BANK_DETAILS });
+});
+
+app.get('/v1/transfers/bank/mine', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
+  return repo.listBankTransferRequestsForUser(u.userId);
+});
+
+app.get('/v1/transfers/bank/details', { preHandler: requireAuth }, async () => DEMO_BANK_DETAILS);
+
+app.get('/v1/transfers/bank', { preHandler: requireOperator }, async () => {
+  const rows = await repo.listBankTransferRequests();
+  return Promise.all(rows.map(async (r) => ({ ...r, requesterName: await resolvePartyName(r.userId) })));
+});
+
+app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const { amount, note } = (req.body as any) ?? {};
+  const row = await repo.getBankTransferRequest(id);
+  if (!row) return reply.code(404).send({ error: 'not_found' });
+  if (row.status !== 'PENDING') return reply.code(409).send({ error: `already ${row.status}` });
+  const confirmedAmount = amount ? String(amount) : row.amount;
+  if (Number(confirmedAmount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
+
+  let wallet: string;
+  try { wallet = await repo.walletForUser(row.userId); }
+  catch { return reply.code(409).send({ error: 'this customer has no provisioned wallet yet' }); }
+
+  const { mintToAccount, sacFor } = await import('@settlx/settlement');
+  const mintTxHash = await mintToAccount(sacFor(row.currency as 'USDC' | 'EURC'), wallet, confirmedAmount);
+  const updated = await repo.confirmBankTransferRequest(id, {
+    reviewedBy: u.institution, amount: confirmedAmount, mintTxHash, reviewNote: note,
+  });
+  return reply.send({ ...updated, explorer: `https://stellar.expert/explorer/testnet/tx/${mintTxHash}` });
+});
+
+app.post('/v1/transfers/bank/:id/reject', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const { reason } = (req.body as any) ?? {};
+  const row = await repo.getBankTransferRequest(id);
+  if (!row) return reply.code(404).send({ error: 'not_found' });
+  if (row.status !== 'PENDING') return reply.code(409).send({ error: `already ${row.status}` });
+  const updated = await repo.rejectBankTransferRequest(id, { reviewedBy: u.institution, reviewNote: reason });
+  return reply.send(updated);
+});
+
 // Contact book — now readable by any authenticated session (buyer needs the seller list).
 app.get('/v1/contacts', { preHandler: requireAuth }, async () => {
   return repo.listContacts();
@@ -875,7 +964,7 @@ app.get('/v1/contacts', { preHandler: requireAuth }, async () => {
 // LEGACY LIFECYCLE (kept for back-compat / existing single-shot deals)
 // ===========================================================================
 
-app.post('/v1/deals/:id/compliance', async (req, reply) => {
+app.post('/v1/deals/:id/compliance', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   await repo.apply(id, 'INVITE_PARTIES', 'system');
   await repo.updateContext(id, { buyerKycPassed: true, sellerKycPassed: true, sanctionsClear: true });
@@ -883,7 +972,7 @@ app.post('/v1/deals/:id/compliance', async (req, reply) => {
   return reply.send(await repo.get(id));
 });
 
-app.post('/v1/deals/:id/escrow', async (req, reply) => {
+app.post('/v1/deals/:id/escrow', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
   await repo.updateContext(id, { escrowProvisioned: true });
@@ -896,7 +985,7 @@ app.post('/v1/deals/:id/escrow', async (req, reply) => {
   });
 });
 
-app.post('/v1/deals/:id/inspection', async (req, reply) => {
+app.post('/v1/deals/:id/inspection', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   await repo.apply(id, 'REQUEST_INSPECTION', 'system');
   await repo.updateContext(id, { inspectionPassed: true });
@@ -925,7 +1014,7 @@ app.post('/v1/deals/:id/inspection', async (req, reply) => {
   });
 });
 
-app.post('/v1/deals/:id/conditions', async (req, reply) => {
+app.post('/v1/deals/:id/conditions', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   await repo.updateContext(id, { docsConfirmed: true });
   await repo.apply(id, 'CONDITIONS_MET', 'system');
@@ -1014,16 +1103,35 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (
   });
 });
 
-app.post('/v1/deals/:id/refund/timelock', async (req, reply) => {
+// Anyone can read the live deadline — it's what decides whether the claim button below is usable.
+app.get('/v1/deals/:id/refund/deadline', { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as any;
+  const deadline = await orch.refundDeadline(id).catch(() => null);
+  return reply.send({
+    deadline: deadline ? deadline.toISOString() : null,
+    pastDeadline: !!deadline && deadline.getTime() <= Date.now(),
+  });
+});
+
+app.post('/v1/deals/:id/refund/timelock', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const dealBefore = await repo.get(id);
-  const pastDeadline =
-    dealBefore?.refundDeadline && new Date(dealBefore.refundDeadline).getTime() <= Date.now();
+  if (!dealBefore) return reply.code(404).send({ error: 'not_found' });
+  if (dealBefore.state !== 'ACTIVE') {
+    return reply.code(409).send({ error: `deal is ${dealBefore.state}, not ACTIVE` });
+  }
+  const deadline = await orch.refundDeadline(id).catch(() => null);
+  const pastDeadline = !!deadline && deadline.getTime() <= Date.now();
   if (!pastDeadline) {
     return reply.code(409).send({ error: 'refund deadline not reached; use the dispute (2-of-3) path' });
   }
   const { txHash, refunded } = await orch.refund(id);
-  await repo.apply(id, 'TIMELOCK_REFUND', 'timelock');
+  // The plain-ACTIVE state machine track has no TIMELOCK_REFUND transition (only
+  // the legacy KYC_PENDING/ESCROW_READY track does) — reuse the same DISPUTED
+  // hop the mutual-cosign refund path already relies on to reach REFUNDED from ACTIVE.
+  await repo.updateContext(id, { multisigThresholdMet: true });
+  await repo.apply(id, 'RAISE_DISPUTE', 'timelock');
+  await repo.apply(id, 'ARBITRATE_REFUND', 'timelock');
   await repo.recordRefund(id, {
     txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
     mode: 'TIMELOCK', recipient: 'BUYER',
@@ -1036,7 +1144,7 @@ app.post('/v1/deals/:id/refund/timelock', async (req, reply) => {
 });
 
 // Read current proposal state (RELEASE | REFUND | FINALISE).
-app.get('/v1/deals/:id/proposal', async (req, reply) => {
+app.get('/v1/deals/:id/proposal', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const kind = (((req.query as any).kind ?? 'RELEASE') as string).toUpperCase() as 'RELEASE' | 'REFUND' | 'FINALISE';
   const p = await repo.getProposal(id, kind);
@@ -1058,7 +1166,7 @@ app.get('/v1/proposals', { preHandler: requireOperator }, async () => {
   return out;
 });
 
-app.get('/v1/deals/:id/audit', async (req, reply) => {
+app.get('/v1/deals/:id/audit', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const trail = await repo.getAudit(id);
   const intact = verifyChain(trail.map((t) => ({
@@ -1211,6 +1319,10 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOp
   await repo.markMilestoneProposalExecuted(id, m.id, txHash);
   await repo.recordSettlement(id, txHash);
   if (allReleased) await repo.maybeComplete(id);
+  // Each validated milestone pushes the contract's rolling timelock forward —
+  // refresh the display snapshot to match ("refund by" field, LC document).
+  const newDeadline = await orch.refundDeadline(id).catch(() => null);
+  if (newDeadline) await repo.setRefundDeadline(id, newDeadline);
 
   return reply.send({
     kind: 'RELEASE',

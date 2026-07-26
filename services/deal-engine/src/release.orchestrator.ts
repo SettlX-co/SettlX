@@ -24,6 +24,7 @@ import {
   toI128Stroops,
   fromI128Stroops,
   platformFeeBalances,
+  escrowDeadline,
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
 
@@ -300,6 +301,17 @@ export class ReleaseOrchestrator {
       : await refundEarly(deal.escrowContractId, [settlxKey(), delubacKey()]);
 
     return { txHash, refunded: fromI128Stroops(balBefore) };
+  }
+
+  /**
+   * The live rolling refund deadline, read straight from the escrow contract
+   * (last validated milestone + timelock window) — the deal-level record
+   * has no fixed deadline column worth trusting since it moves on-chain.
+   */
+  async refundDeadline(dealId: string): Promise<Date | null> {
+    const deal = await this.repo.get(dealId);
+    if (!deal?.escrowContractId) return null;
+    return escrowDeadline(deal.escrowContractId);
   }
 
   async executeRefund(dealId: string, force: boolean) {

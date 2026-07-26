@@ -9,6 +9,9 @@ import { DealTimeline } from './components/DealTimeline';
 import {
   ArrowLeft, CheckCircle2, XCircle, Loader2,
   Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
+  ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, GitCommitHorizontal,
+  AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
+  KeyRound, FileText, FileCheck2, FileEdit, History,
 } from 'lucide-react';
 import { PageLoader, Spinner } from './components/Loading';
 
@@ -32,6 +35,47 @@ function emptyDocModal(docType: OfficialDocType, milestoneSeq = '') {
     insurer: '', policyNumber: '', insuredValue: '', coverageType: '',
     amendmentId: '',
   };
+}
+
+const AUDIT_ICON: Record<string, ComponentType<{ size?: number; className?: string }>> = {
+  STATE_TRANSITION: GitCommitHorizontal,
+  MILESTONE_DISPUTED: AlertTriangle,
+  CONTROLLER_ASSIGNED: UserCheck,
+  CONTROLLER_REASSIGNED: Users,
+  CONTROLLER_POOL_EXHAUSTED: Users,
+  MISSION_ACCEPTED: UserCheck,
+  MISSION_DECLINED: UserX,
+  CONTROL_PHOTO_ANCHORED: Camera,
+  CONTROL_REPORT_SUBMITTED: ClipboardList,
+  CONTROLLER_PAID: WalletIcon,
+  SIGNING_KEY_REGISTERED: KeyRound,
+  LC_DOCUMENT_PRESENTED: FileText,
+  DOCUMENT_ANCHORED: FileText,
+  OFFICIAL_DOCUMENT_GENERATED: FileCheck2,
+  AMENDMENT_PROPOSED: FileEdit,
+  AMENDMENT_ACCEPTED: FileCheck2,
+  AMENDMENT_REJECTED: XCircle,
+};
+
+function auditEventDetail(eventType: string, payload: any): string {
+  if (!payload || typeof payload !== 'object') return '';
+  switch (eventType) {
+    case 'STATE_TRANSITION': return `${payload.from} → ${payload.to}`;
+    case 'MILESTONE_DISPUTED': return `#${payload.seq} ${payload.title ?? ''}`.trim();
+    case 'MISSION_DECLINED': return payload.reason ?? '';
+    case 'CONTROL_REPORT_SUBMITTED':
+    case 'CONTROL_PHOTO_ANCHORED': return payload.missionId ? `mission ${String(payload.missionId).slice(0, 8)}` : '';
+    case 'DOCUMENT_ANCHORED': return payload.filename ?? '';
+    case 'OFFICIAL_DOCUMENT_GENERATED': return payload.docType ?? '';
+    case 'AMENDMENT_PROPOSED':
+    case 'AMENDMENT_ACCEPTED':
+    case 'AMENDMENT_REJECTED': return payload.description ?? '';
+    default: return '';
+  }
+}
+
+function auditEventLabel(eventType: string): string {
+  return eventType.toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 }
 
 export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
@@ -70,7 +114,12 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [msProps, setMsProps] = useState<Record<number, Proposal>>({});
   const [log, setLog] = useState<Array<{ label: string; ok: boolean; detail: string; tx?: string }>>([]);
   const [busy, setBusy] = useState('');
-  const [audit, setAudit] = useState<{ chainIntact: boolean; count: number } | null>(null);
+  const [audit, setAudit] = useState<{
+    chainIntact: boolean; count: number;
+    events: Array<{ eventType: string; actor: string; payload: any; thisHash: string; createdAt: string }>;
+  } | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [refundStatus, setRefundStatus] = useState<{ deadline: string | null; pastDeadline: boolean } | null>(null);
   const [txs, setTxs] = useState<Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }>>([]);
   const [release, setRelease] = useState<Proposal | null>(null);
   const [refund, setRefund] = useState<Proposal | null>(null);
@@ -89,6 +138,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     await api.proposal(id, 'RELEASE').then(setRelease).catch(() => {});
     await api.proposal(id, 'REFUND').then(setRefund).catch(() => {});
     await api.proposal(id, 'FINALISE').then(setFinalise).catch(() => {});
+    await api.refundDeadlineStatus(id).then(setRefundStatus).catch(() => {});
+    await refreshAudit();
     // load a proposal per milestone (operators need the signature progress)
     if (isOperator && ms.length) {
       const entries = await Promise.all(
@@ -119,8 +170,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   };
 
   const refreshAudit = async () => {
-    const a = await api.audit(id);
-    setAudit({ chainIntact: a.chainIntact, count: a.count });
+    const a = await api.audit(id).catch(() => null);
+    if (a) setAudit({ chainIntact: a.chainIntact, count: a.count, events: a.events });
   };
 
   const generateDoc = async (docType: OfficialDocType, extra?: {
@@ -180,6 +231,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const sellerCanRespond = isSeller && state === 'PROPOSED';
   const operatorCanFinalise = isOperator && state === 'ACCEPTED';
   const active = state === 'ACTIVE';
+  const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
 
   // --- per-milestone action handlers (internal labels stay English) ---
   const claim = (m: Milestone) =>
@@ -365,7 +417,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           <Meta icon={Truck} label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
         </div>
 
-        {(buyerCanSubmit || sellerCanRespond || operatorCanFinalise) && (
+        {(buyerCanSubmit || sellerCanRespond || operatorCanFinalise || buyerCanClaimTimelock) && (
           <>
             <div className="hr-gold !mx-0 !my-5" />
             <div className="flex flex-wrap items-center gap-3">
@@ -389,6 +441,17 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               )}
               {operatorCanFinalise && (
                 <span className="text-cream-dim text-sm">{t('dealDetail.sellerAcceptedHint')}</span>
+              )}
+              {buyerCanClaimTimelock && (
+                <>
+                  <span className="text-cream-dim text-sm inline-flex items-center gap-1.5">
+                    <Clock size={14} className="text-red-600 dark:text-red-400" />{t('dealDetail.timelockExpiredHint')}
+                  </span>
+                  <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
+                    onClick={() => run('claim timelock refund', () => api.refundTimelock(id), (r) => ({ detail: r.state, tx: r.txHash }))}>
+                    {busy === 'claim timelock refund' ? <Spinner size={13} /> : t('dealDetail.claimTimelockRefund')}
+                  </button>
+                </>
               )}
             </div>
           </>
@@ -993,12 +1056,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       )}
 
       <section className="panel p-6 lc-noprint">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-lg">{t('dealDetail.activity')}</h3>
-          <button onClick={refreshAudit} className="text-gold hover:text-gold-soft text-sm transition-colors">
-            {t('dealDetail.audit')} {audit ? `(${audit.count}, ${audit.chainIntact ? t('dealDetail.intact') : t('dealDetail.broken')})` : ''}
-          </button>
-        </div>
+        <h3 className="text-lg mb-3">{t('dealDetail.activity')}</h3>
         <ul className="space-y-1.5 text-sm">
           {log.map((e, i) => (
             <li key={i} className={e.ok ? 'text-cream' : 'text-red-600 dark:text-red-400'}>
@@ -1010,6 +1068,45 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           ))}
           {log.length === 0 && <li className="text-cream-dim/60">{t('dealDetail.noActions')}</li>}
         </ul>
+      </section>
+
+      <section className="panel p-6 lc-noprint">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-lg inline-flex items-center gap-1.5"><History size={16} className="text-steel" />{t('dealDetail.auditTrail')}</h3>
+          <div className="flex items-center gap-3">
+            {audit && (
+              <span className={`inline-flex items-center gap-1 text-xs ${audit.chainIntact ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
+                {audit.chainIntact ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
+                {audit.count} · {audit.chainIntact ? t('dealDetail.intact') : t('dealDetail.broken')}
+              </span>
+            )}
+            <button onClick={() => setAuditOpen((o) => !o)} className="text-gold hover:text-gold-soft text-sm transition-colors inline-flex items-center gap-1">
+              {auditOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              {auditOpen ? t('dealDetail.auditHide') : t('dealDetail.auditShow')}
+            </button>
+          </div>
+        </div>
+        {auditOpen && (
+          <ul className="space-y-2 text-sm border-t border-ink-600 pt-3">
+            {(audit?.events ?? []).map((e, i) => {
+              const Icon = AUDIT_ICON[e.eventType] ?? GitCommitHorizontal;
+              const detail = auditEventDetail(e.eventType, e.payload);
+              return (
+                <li key={i} className="flex items-start gap-2">
+                  <Icon size={14} className="text-steel mt-0.5 flex-shrink-0" />
+                  <div className="min-w-0">
+                    <span className="text-cream">{auditEventLabel(e.eventType)}</span>
+                    {detail && <span className="text-cream-dim"> — {detail}</span>}
+                    <div className="text-cream-dim/60 text-xs">
+                      {new Date(e.createdAt).toLocaleString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')} · {e.actor}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+            {(!audit || audit.events.length === 0) && <li className="text-cream-dim/60">{t('dealDetail.noActions')}</li>}
+          </ul>
+        )}
       </section>
     </div>
   );

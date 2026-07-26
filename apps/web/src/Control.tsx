@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { StatusPill, missionStatusTone } from './components/StatusPill';
 import { ArrowLeft, Star, Anchor, PackageCheck } from 'lucide-react';
 import { Spinner, CardSkeleton } from './components/Loading';
+import { PromptDialog } from './components/Modal';
 
 /**
  * Controller ("contrôleur") interface — mobile-first.
@@ -112,6 +113,7 @@ function MissionDetail({ mission, onBack, onChanged }: {
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [result, setResult] = useState<{ paidTxHash?: string; explorer?: string; paymentError?: string } | null>(null);
+  const [declining, setDeclining] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const editable = mission.status === 'ASSIGNED' || mission.status === 'ACCEPTED';
@@ -125,13 +127,11 @@ function MissionDetail({ mission, onBack, onChanged }: {
     finally { setBusy(''); }
   };
 
-  const decline = async () => {
-    const reason = window.prompt(t('control.declineReason')) ?? undefined;
-    if (reason === undefined) return;
+  const decline = async (reason: string) => {
     setBusy('decline'); setErr('');
     try { await api.declineMission(mission.id, reason); onBack(); }
     catch (e: any) { setErr(e.message); }
-    finally { setBusy(''); }
+    finally { setBusy(''); setDeclining(false); }
   };
 
   // Best-effort device position; missions proceed without it if denied.
@@ -192,7 +192,7 @@ function MissionDetail({ mission, onBack, onChanged }: {
           <button onClick={accept} disabled={!!busy} className="btn-gold flex-1">
             {busy === 'accept' ? <Spinner size={13} /> : t('control.acceptMission')}
           </button>
-          <button onClick={decline} disabled={!!busy}
+          <button onClick={() => setDeclining(true)} disabled={!!busy}
             className="btn border-red-500/40 hover:border-red-400 hover:text-red-300">
             {busy === 'decline' ? <Spinner size={13} /> : t('control.declineMission')}
           </button>
@@ -269,6 +269,17 @@ function MissionDetail({ mission, onBack, onChanged }: {
       )}
       {result?.paymentError && <p className="text-red-600 dark:text-red-400 text-sm">{t('control.paymentError')}: {result.paymentError}</p>}
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
+
+      {declining && (
+        <PromptDialog
+          title={t('control.declineMission')}
+          hint={t('control.declineReason')}
+          confirmLabel={t('control.declineMission')}
+          busy={busy === 'decline'}
+          onSubmit={decline}
+          onCancel={() => setDeclining(false)}
+        />
+      )}
     </section>
   );
 }

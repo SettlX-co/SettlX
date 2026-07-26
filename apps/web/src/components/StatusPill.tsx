@@ -75,6 +75,14 @@ export function amendmentStatusTone(status: string): PillTone {
   }
 }
 
+export function bankTransferStatusTone(status: string): PillTone {
+  switch (status) {
+    case 'CONFIRMED': return 'emerald';
+    case 'REJECTED': return 'red';
+    default: return 'gold'; // PENDING
+  }
+}
+
 export function proposalKindTone(kind: string): PillTone {
   switch (kind) {
     case 'REFUND': return 'red';
