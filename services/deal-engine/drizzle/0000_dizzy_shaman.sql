@@ -1,6 +1,3 @@
--- Current sql file was generated after introspecting the database
--- If you want to run this migration please uncomment this code before executing migrations
-/*
 CREATE TABLE "audit_events" (
 	"id" bigserial PRIMARY KEY NOT NULL,
 	"deal_id" uuid,
@@ -186,4 +183,3 @@ CREATE TABLE "deal_documents" (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX "signing_keys_acct_uniq" ON "signing_keys" USING btree ("subject_id" uuid_ops) WHERE (deal_id IS NULL);
-*/
