@@ -24,7 +24,7 @@ const feeKp = () => Keypair.fromSecret(req('FEE_ACCOUNT_SECRET'));
 const sponsorPub = () => Keypair.fromSecret(req('SPONSOR_SECRET')).publicKey();
 function assets() {
   const issuer = req('ASSET_ISSUER_PUBKEY');
-  return { usdc: new Asset('USDC', issuer), eurc: new Asset('EURC', issuer) };
+  return { usdc: new Asset('USDC', issuer), eurc: new Asset('EURC', issuer), issuer };
 }
 
 async function balances(account: string) {
@@ -63,7 +63,7 @@ async function probeStrictSendToXlm(sendAsset: Asset, sendAmt: number): Promise<
 async function main() {
   const fee = feeKp();
   const sponsor = sponsorPub();
-  const { usdc, eurc } = assets();
+  const { usdc, eurc, issuer } = assets();
 
   console.log('=== Treasury sweep ===');
 
@@ -82,8 +82,8 @@ async function main() {
 
   // 2. Read fee account balances.
   const { find } = await balances(fee.publicKey());
-  const usdcBal = Number(find('USDC', usdc.getIssuer())?.balance ?? '0');
-  const eurcBal = Number(find('EURC', eurc.getIssuer())?.balance ?? '0');
+  const usdcBal = Number(find('USDC', issuer)?.balance ?? '0');
+  const eurcBal = Number(find('EURC', issuer)?.balance ?? '0');
   console.log(`  fee account: ${usdcBal} USDC, ${eurcBal} EURC`);
 
   // 3. Liquidate fee balances to XLM (USDC first, then EURC).

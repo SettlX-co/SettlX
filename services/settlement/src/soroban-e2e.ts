@@ -113,7 +113,7 @@ async function invokeWithApprovers(
 ) {
   const c = new Contract(contractId);
   const approverAddrs = approverKeys.map((k) => new Address(k.publicKey()));
-  const op = c.call(fn, nativeToScVal(approverAddrs, { type: 'Vec' }));
+  const op = c.call(fn, nativeToScVal(approverAddrs));
 
   const account = await server.getAccount(submitter.publicKey());
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: PASSPHRASE })
@@ -256,14 +256,11 @@ async function main() {
       addr(buyer.publicKey()),
       addr(seller.publicKey()),
       addr(USDC_SAC),
-      nativeToScVal(
-        [
-          new Address(settlx.publicKey()),
-          new Address(delubac.publicKey()),
-          new Address(arbitration.publicKey()),
-        ],
-        { type: 'Vec' },
-      ),
+      nativeToScVal([
+        new Address(settlx.publicKey()),
+        new Address(delubac.publicKey()),
+        new Address(arbitration.publicKey()),
+      ]),
       nativeToScVal(2, { type: 'u32' }),
       nativeToScVal(BigInt(deadline), { type: 'u64' }),
     ),

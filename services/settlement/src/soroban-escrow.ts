@@ -157,7 +157,7 @@ export async function initEscrow(args: {
     addr(args.buyer),
     addr(args.seller),
     addr(args.tokenSac),
-    nativeToScVal(args.signers.map((s) => new Address(s)), { type: 'Vec' }),
+    nativeToScVal(args.signers.map((s) => new Address(s))),
     nativeToScVal(args.threshold, { type: 'u32' }),
     nativeToScVal(BigInt(args.timelockWindowSecs), { type: 'u64' }),   // CHANGED
     nativeToScVal(toI128Stroops(args.totalDecimal), { type: 'i128' }),
@@ -185,7 +185,7 @@ async function invokeWithApprovers(
   const c = new Contract(contractId);
   const op = c.call(
     fn,
-    nativeToScVal(approverKeys.map((k) => new Address(k.publicKey())), { type: 'Vec' }),
+    nativeToScVal(approverKeys.map((k) => new Address(k.publicKey()))),
     ...extraArgs,
   );
 
@@ -242,7 +242,7 @@ export async function refundEarly(contractId: string, approverKeys: Keypair[]): 
 export async function refundTimelock(contractId: string): Promise<string> {
   const submitter = sponsorKeypair();
   const c = new Contract(contractId);
-  const op = c.call('refund', nativeToScVal([], { type: 'Vec' }));
+  const op = c.call('refund', nativeToScVal([]));
   const res = await invokeSimple(submitter, op);
   return res.txHash;
 }

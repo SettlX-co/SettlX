@@ -25,6 +25,20 @@ const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
 const app = Fastify({ logger: true });
 
+// Cross-site deployments (frontend and API on different registrable domains, e.g.
+// Vercel + a bare API host) need sameSite:'none'+secure — which only works over HTTPS.
+// Same-site/local dev keeps the old lax/non-secure behavior unless overridden.
+const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
+const COOKIE_SAME_SITE: 'lax' | 'none' | 'strict' =
+  (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict') ?? (COOKIE_SECURE ? 'none' : 'lax');
+const SESSION_COOKIE_OPTS = {
+  httpOnly: true,
+  sameSite: COOKIE_SAME_SITE,
+  secure: COOKIE_SECURE,
+  path: '/',
+  maxAge: 60 * 60 * 12,
+} as const;
+
 app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } }); // 25 MB cap
 
 // cookie must be registered before jwt (jwt reads the cookie)
@@ -149,7 +163,7 @@ app.post('/v1/auth/login', async (req, reply) => {
       { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email },
       { expiresIn: '12h' },
     );
-    reply.setCookie('settlx_session', token, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
+    reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
     return reply.send({ role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName });
   }
 
@@ -159,7 +173,7 @@ app.post('/v1/auth/login', async (req, reply) => {
       { sub: cust.id, role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email },
       { expiresIn: '12h' },
     );
-    reply.setCookie('settlx_session', token, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 12 });
+    reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
     return reply.send({ role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email, displayName: cust.displayName });
   }
 
@@ -1730,15 +1744,21 @@ app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, a
 // ===========================================================================
 
 const PORT = Number(process.env.PORT ?? 3000);
+const HOST = process.env.HOST ?? '0.0.0.0';
+
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? APP_ORIGIN)
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
 
 async function start() {
   try {
     await app.register(cors, {
-      origin: 'http://localhost:5173',
+      origin: ALLOWED_ORIGINS,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     });
-    await app.listen({ port: PORT, host: '0.0.0.0' });
+    await app.listen({ port: PORT, host: HOST });
     app.log.info(`deal-engine API on :${PORT}`);
   } catch (err) {
     app.log.error(err);
