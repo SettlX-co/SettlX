@@ -1,0 +1,24 @@
+# Dedicated Postgres for deal-engine on a shared host, isolated from any other
+# project's database/container. Bound to loopback only -- nothing outside this
+# machine can reach it; the app connects via 127.0.0.1 same as any local process.
+#
+# Usage:
+#   POSTGRES_PASSWORD=<strong password> docker compose -f docker-compose.postgres.yml up -d
+#
+# Then set DATABASE_URL in .env to:
+#   postgres://settlx:<strong password>@127.0.0.1:5433/settlx
+services:
+  postgres:
+    image: postgres:16
+    container_name: settlx-deal-engine-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: settlx
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD before running}
+      POSTGRES_DB: settlx
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - settlx_deal_engine_pgdata:/var/lib/postgresql/data
+volumes:
+  settlx_deal_engine_pgdata:
