@@ -15,3 +15,9 @@ uploads/
 generated-documents/
 demo-transactions/
 template-reference-files/
+
+# Database dumps — never commit, they contain real signing keys/password
+# hashes/customer data. Schema migrations (services/*/drizzle/*.sql) are fine
+# and stay tracked; this only blocks data dumps.
+*dump*.sql
+*.dump
