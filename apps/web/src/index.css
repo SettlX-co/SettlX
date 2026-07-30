@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+html {
+  /* Reserve the scrollbar's width permanently instead of letting it pop in
+     and out as tab content changes height (e.g. Wallet's Crypto/Bank tabs) —
+     otherwise every such height change yanks the whole page a scrollbar's
+     width sideways. */
+  scrollbar-gutter: stable;
+}
+
 @layer base {
   :root {                      /* LIGHT (default — no .dark class) */
     --c-ink-900: 250 248 242;  /* page background  → warm cream */
@@ -12,12 +20,20 @@
     --c-cream-dim: 90 86 78;    /* secondary text */
     --c-gold:    150 110 30;    /* gold, darkened for contrast on light */
     --c-gold-soft: 176 130 40;
-    --c-steel:   70 95 140;
-    --dot: rgba(90,125,176,0.05);
+    --c-steel:   95 100 108;
+    --dot: rgba(150,110,30,0.05);
     /* Subtle card lift on a light page — a dark, heavy shadow here reads as a
        dirty smudge rather than depth. Barely-there ambient shadow + crisp border
        does the work instead. */
+    --shadow-sm: 0 1px 2px rgba(20, 16, 8, 0.05);
     --shadow-panel: 0 1px 2px rgba(20, 16, 8, 0.04), 0 6px 16px -8px rgba(20, 16, 8, 0.10);
+    --shadow-lg: 0 2px 6px rgba(20, 16, 8, 0.06), 0 24px 48px -16px rgba(20, 16, 8, 0.16);
+    --shadow-gold: 0 6px 20px -6px rgba(150, 110, 30, 0.35);
+    --gradient-gold: linear-gradient(135deg, rgb(176 130 40), rgb(150 110 30));
+    /* Select chevron as a data-URI mask isn't themeable via var() inside the
+       SVG itself, so the whole background-image is duplicated per theme here
+       instead — same pattern as the shadows above. */
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%235A564E' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   :root.dark {                 /* DARK (your original look) */
     --c-ink-900: 18 16 12;
@@ -28,45 +44,94 @@
     --c-cream-dim: 154 148 136;
     --c-gold:    212 175 55;
     --c-gold-soft: 226 192 90;
-    --c-steel:   90 125 176;
-    --dot: rgba(90,125,176,0.07);
+    --c-steel:   150 155 162;
+    --dot: rgba(212,175,55,0.06);
+    --shadow-sm: 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 10px -4px rgba(0, 0, 0, 0.5);
     --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.04), 0 20px 50px -20px rgba(0, 0, 0, 0.6);
+    --shadow-lg: 0 1px 0 rgba(255, 255, 255, 0.05), 0 32px 70px -20px rgba(0, 0, 0, 0.75);
+    --shadow-gold: 0 8px 28px -6px rgba(212, 175, 55, 0.28);
+    --gradient-gold: linear-gradient(135deg, rgb(226 192 90), rgb(212 175 55));
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%239A9488' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   body {
-    @apply text-cream font-serif antialiased;
+    @apply text-cream font-sans antialiased;
     background-color: rgb(var(--c-ink-900));
     background-image: radial-gradient(var(--dot) 1px, transparent 1px);
     background-size: 22px 22px;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* Headings keep the serif display face — it's what makes a data-dense
+     screen still read as "editorial" instead of a bare admin panel — but
+     every number/label/control stays on Inter (`font-sans`), since a
+     decorative serif's figures are exactly what's hard to scan at a glance. */
+  h1, h2, .font-display {
+    @apply font-serif;
   }
 }
 
 @layer components {
   .label {
-    @apply text-steel uppercase tracking-label text-xs font-medium;
+    @apply text-cream-dim/80 uppercase tracking-label text-xs font-medium font-sans;
   }
   .panel {
-    @apply bg-ink-800/60 border border-ink-600 rounded-lg;
+    @apply bg-ink-800/60 border border-ink-600 rounded-xl transition-shadow duration-300 ease-out;
     box-shadow: var(--shadow-panel);
+  }
+  /* Only panels that are actually interactive (buttons/links wrapping a whole
+     card) get a hover lift — plain display panels stay still, so hover never
+     implies clickability where there is none. */
+  .panel-interactive {
+    @apply cursor-pointer;
+  }
+  .panel-interactive:hover {
+    box-shadow: var(--shadow-lg);
+    border-color: rgb(var(--c-gold) / 0.3);
   }
   /* A card nested inside another .panel (e.g. a KPI tile inside a dashboard
      section) — no shadow of its own, so shadows never stack, just a slightly
      recessed fill + border to read as a distinct cell. */
   .panel-flat {
     @apply bg-ink-900/40 border border-ink-600/60 rounded-lg;
+    box-shadow: var(--shadow-sm);
   }
   .btn {
-    @apply px-4 py-2 rounded-md border border-ink-600 text-cream
-           hover:border-gold/60 hover:text-gold transition-colors
-           disabled:opacity-40 disabled:cursor-not-allowed text-sm;
+    @apply px-4 py-2 rounded-md border border-ink-600 text-cream font-sans
+           hover:border-gold/50 hover:text-gold hover:bg-gold/[0.06] transition-all duration-200 ease-out
+           disabled:opacity-40 disabled:cursor-not-allowed text-sm active:scale-[0.98];
   }
   .btn-gold {
-    @apply px-4 py-2 rounded-md bg-gold/90 text-ink-900 font-medium
-           hover:bg-gold transition-colors disabled:opacity-40 text-sm;
+    @apply px-4 py-2 rounded-md text-ink-900 font-medium font-sans
+           transition-all duration-200 ease-out disabled:opacity-40 text-sm
+           active:scale-[0.98] disabled:active:scale-100;
+    background-image: var(--gradient-gold);
+    box-shadow: var(--shadow-gold);
+  }
+  .btn-gold:hover:not(:disabled) {
+    filter: brightness(1.06);
+    box-shadow: 0 8px 24px -6px rgb(var(--c-gold) / 0.45);
   }
   .field {
-    @apply w-full bg-ink-900 border border-ink-600 rounded-md px-3 py-2
+    @apply w-full bg-ink-900 border border-ink-600 rounded-md px-3 py-2 font-sans
            text-cream placeholder-cream-dim/50 focus:border-gold/60
-           focus:outline-none text-sm;
+           focus:outline-none focus:ring-2 focus:ring-gold/20 transition-all duration-150 text-sm;
+  }
+  /* Native <select> keeps its OS-drawn arrow otherwise — inconsistent across
+     browsers and can't be recolored. Swap it for our own chevron and drop the
+     browser's default affordance so every dropdown in the app looks the same. */
+  select.field {
+    @apply appearance-none bg-no-repeat pr-9 cursor-pointer;
+    background-image: var(--chevron);
+    background-position: right 0.85rem center;
+  }
+  /* Any small icon-only control (remove a row, dismiss a toast, close a
+     panel) gets the same circular hover affordance and a real ≥28px hit
+     target — a bare color change on hover reads as decoration, not a button. */
+  .icon-btn {
+    @apply inline-flex items-center justify-center rounded-full text-cream-dim
+           hover:text-cream hover:bg-ink-700/70 transition-all duration-150 active:scale-95;
+    width: 1.75rem;
+    height: 1.75rem;
   }
   .hr-gold { @apply w-12 h-px bg-gold/60 mx-auto my-6; }
 

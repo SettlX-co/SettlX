@@ -6,6 +6,7 @@ import { StatusPill, missionStatusTone } from './components/StatusPill';
 import { ArrowLeft, Star, Anchor, PackageCheck } from 'lucide-react';
 import { Spinner, CardSkeleton } from './components/Loading';
 import { PromptDialog } from './components/Modal';
+import { Checkbox } from './components/Checkbox';
 
 /**
  * Controller ("contrôleur") interface — mobile-first.
@@ -88,7 +89,7 @@ export function Control() {
               </div>
               <div className="mt-1 flex items-center justify-between text-xs text-cream-dim">
                 <span className="inline-flex items-center gap-1"><Anchor size={12} /> {m.deal?.destinationPort ?? '—'} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}</span>
-                <span className="text-gold">{Number(m.feeAmount ?? 0).toFixed(0)} USDC</span>
+                <span className="text-cream">{Number(m.feeAmount ?? 0).toFixed(0)} USDC</span>
               </div>
             </button>
           ))}
@@ -110,6 +111,8 @@ function MissionDetail({ mission, onBack, onChanged }: {
     contentsMatch: mission.contentsMatch,
   });
   const [notes, setNotes] = useState(mission.notes ?? '');
+  const [buyerRating, setBuyerRating] = useState(mission.buyerRating ?? 0);
+  const [sellerRating, setSellerRating] = useState(mission.sellerRating ?? 0);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [result, setResult] = useState<{ paidTxHash?: string; explorer?: string; paymentError?: string } | null>(null);
@@ -158,7 +161,11 @@ function MissionDetail({ mission, onBack, onChanged }: {
   const submit = async () => {
     setBusy('submit'); setErr('');
     try {
-      const r = await api.submitMission(mission.id, { ...checks, notes });
+      const r = await api.submitMission(mission.id, {
+        ...checks, notes,
+        ...(buyerRating > 0 ? { buyerRating } : {}),
+        ...(sellerRating > 0 ? { sellerRating } : {}),
+      });
       setResult(r);
       onChanged();
     } catch (e: any) { setErr(e.message); }
@@ -184,7 +191,7 @@ function MissionDetail({ mission, onBack, onChanged }: {
         <p className="text-cream-dim text-sm">
           {t('control.milestone')} {mission.milestone?.seq}: {mission.milestone?.title} ({mission.milestone?.pct}%)
         </p>
-        <p className="text-gold text-sm mt-1">{t('control.fee')}: {Number(mission.feeAmount ?? 0).toFixed(0)} USDC</p>
+        <p className="text-cream text-sm mt-1">{t('control.fee')}: {Number(mission.feeAmount ?? 0).toFixed(0)} USDC</p>
       </div>
 
       {mission.status === 'ASSIGNED' && (
@@ -234,6 +241,19 @@ function MissionDetail({ mission, onBack, onChanged }: {
                 className="w-full h-24 object-cover rounded-md border border-ink-600" />
             </a>
           ))}
+        </div>
+      </div>
+
+      {/* buyer/seller rating */}
+      <div className="space-y-2">
+        <h4 className="label">{t('control.rateParties')}</h4>
+        <div className="flex items-center justify-between panel !p-3">
+          <span className="text-sm text-cream">{t('control.rateBuyer')}</span>
+          <StarPicker value={buyerRating} disabled={!editable} onChange={setBuyerRating} />
+        </div>
+        <div className="flex items-center justify-between panel !p-3">
+          <span className="text-sm text-cream">{t('control.rateSeller')}</span>
+          <StarPicker value={sellerRating} disabled={!editable} onChange={setSellerRating} />
         </div>
       </div>
 
@@ -293,15 +313,30 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
+function StarPicker({ value, disabled, onChange }: {
+  value: number; disabled?: boolean; onChange: (v: number) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1">
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button key={n} type="button" disabled={disabled}
+          onClick={() => onChange(n === value ? 0 : n)}
+          className={disabled ? 'cursor-default' : 'cursor-pointer'}
+          aria-label={`${n} star${n > 1 ? 's' : ''}`}>
+          <Star size={16} className={n <= value ? 'fill-gold text-gold' : 'text-cream-dim/40'} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Check({ label, checked, disabled, onChange }: {
   label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void;
 }) {
   return (
-    <label className={`flex items-center gap-3 panel !p-3 cursor-pointer ${disabled ? 'opacity-70' : ''}`}>
-      <input type="checkbox" className="accent-gold w-4 h-4" checked={checked} disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)} />
-      <span className="text-sm text-cream">{label}</span>
-    </label>
+    <div className={`panel !p-3 ${disabled ? 'opacity-70' : ''}`}>
+      <Checkbox checked={checked} disabled={disabled} onChange={onChange} label={label} />
+    </div>
   );
 }
 

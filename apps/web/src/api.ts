@@ -33,6 +33,8 @@ export interface Session {
   party?: 'BUYER' | 'SELLER' | 'INSPECTOR';
 }
 
+export type SettlementMethod = 'CRYPTO' | 'FIAT';
+
 export interface Deal {
   id: string;
   reference: string;
@@ -42,6 +44,10 @@ export interface Deal {
   totalAmount: string;
   fundingCurrency: Currency;
   payoutCurrency: Currency;
+  fundingMethod: SettlementMethod;
+  payoutMethod: SettlementMethod;
+  bufferAmount?: string;
+  bufferUsed?: string;
   feeBps: number;
   feeAmount?: string;
   fundedAmount?: string;
@@ -110,6 +116,7 @@ export interface Mission {
   status: 'ASSIGNED' | 'ACCEPTED' | 'SUBMITTED' | 'PAID' | 'DECLINED';
   lcVerified: boolean; deliveryNoteVerified: boolean; contentsMatch: boolean;
   notes?: string; photos: MissionPhoto[];
+  buyerRating?: number; sellerRating?: number;
   feeAmount?: string; paidTxHash?: string;
   assignedAt: string; acceptedAt?: string; submittedAt?: string; paidAt?: string;
   declinedBy?: string[];
@@ -162,6 +169,9 @@ export interface BankTransferRequest {
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED'; note?: string | null;
   reviewedBy?: string | null; reviewedAt?: string | null; reviewNote?: string | null;
   mintTxHash?: string | null; createdAt: string;
+  dealId?: string | null;
+  direction: 'DEPOSIT' | 'PAYOUT';
+  dealReference?: string;
 }
 
 export interface Contact {
@@ -171,6 +181,21 @@ export interface Contact {
   role: 'BUYER' | 'SELLER' | 'BOTH' | 'INSPECTOR';
   publicKey: string;
   country?: string;
+  ratingSum: number;
+  ratingCount: number;
+}
+
+export interface Person {
+  userId: string; name: string; role: string; country?: string | null;
+  publicKey: string; ratingSum: number; ratingCount: number;
+  email: string | null; createdAt: string;
+}
+export interface CreatedPerson {
+  userId: string; email: string; publicKey: string; password: string;
+}
+export interface ImportResult {
+  total: number; created: number; failed: number;
+  results: Array<{ row: number; email?: string; status: 'created' | 'error'; password?: string; error?: string }>;
 }
 
 export interface Milestone {
@@ -225,7 +250,7 @@ export const api = {
 
   // bank transfers (manual-reconciliation funding rail)
   bankDetails: () => req<BankDetails>('GET', '/v1/transfers/bank/details'),
-  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string }) =>
+  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string; dealId?: string }) =>
     req<BankTransferRequest & { bankDetails: BankDetails }>('POST', '/v1/transfers/bank/request', b),
   myBankTransfers: () => req<BankTransferRequest[]>('GET', '/v1/transfers/bank/mine'),
   listBankTransfers: () => req<Array<BankTransferRequest & { requesterName: string }>>('GET', '/v1/transfers/bank'),
@@ -321,6 +346,21 @@ export const api = {
 
   generatedDocumentUrl: (dealId: string, docId: string) =>
     `${BASE}/v1/deals/${dealId}/documents/generated/${docId}/download`,
+
+  // admin — SettlX operator creates buyer/seller/inspector accounts
+  listPeople: () => req<Person[]>('GET', '/v1/admin/people'),
+  createPerson: (b: {
+    email: string; name: string; party: 'BUYER' | 'SELLER' | 'INSPECTOR'; country?: string;
+    homePorts?: string; zones?: string; productTypes?: string; missionFee?: string;
+  }) => req<CreatedPerson>('POST', '/v1/admin/people', b),
+  importPeopleCsv: async (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${BASE}/v1/admin/people/import`, { method: 'POST', credentials: 'include', body: fd });
+    const data = await res.json().catch(() => undefined);
+    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+    return data as ImportResult;
+  },
   inviteSeller: (b: { email: string; name: string }) =>
     req<{ userId: string; name: string; email: string; link: string }>('POST', '/v1/sellers/invite', b),
   inviteInfo: (token: string) =>
@@ -411,6 +451,7 @@ export const api = {
   createDeal: (b: {
     sellerId: string; totalAmount: string;
     fundingCurrency: Currency; payoutCurrency: Currency;
+    fundingMethod?: SettlementMethod; payoutMethod?: SettlementMethod;
     assetDescription?: string;
     productType?: string;
     destinationPort?: string;
@@ -427,7 +468,7 @@ export const api = {
   declineMission: (id: string, reason?: string) =>
     req<{ ok: boolean; status: string; reassigned: boolean; newControllerId?: string }>(
       'POST', `/v1/missions/${id}/decline`, { reason }),
-  submitMission: (id: string, b: { lcVerified: boolean; deliveryNoteVerified: boolean; contentsMatch: boolean; notes?: string }) =>
+  submitMission: (id: string, b: { lcVerified: boolean; deliveryNoteVerified: boolean; contentsMatch: boolean; notes?: string; buyerRating?: number; sellerRating?: number }) =>
     req<{ ok: boolean; status: string; milestoneState: string; paidTxHash?: string; explorer?: string; paymentError?: string }>(
       'POST', `/v1/missions/${id}/submit`, b),
   uploadMissionPhoto: async (id: string, file: File, geo?: { lat: number; lng: number }) => {

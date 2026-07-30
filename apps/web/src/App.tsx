@@ -12,14 +12,17 @@ import { Dashboard } from './Dashboard';
 import { BankTransfers } from './BankTransfers';
 import { Control } from './Control';
 import { Templates } from './Templates';
+import { Admin } from './Admin';
 import { Register } from './Register';
 import { useTheme } from './theme';
 import { StatusPill } from './components/StatusPill';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
-  Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Globe, Building2,
+  Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
 } from 'lucide-react';
 import { Spinner } from './components/Loading';
+import { Logomark } from './components/Logomark';
+import { LangSwitch } from './components/LangSwitch';
 import { ToastProvider } from './toast';
 import { useTranslation } from 'react-i18next';
 
@@ -33,7 +36,8 @@ type View =
   | { name: 'treasury' }
   | { name: 'bankTransfers' }
   | { name: 'control' }
-  | { name: 'templates' };
+  | { name: 'templates' }
+  | { name: 'admin' };
 
 function Shell() {
   const { session, logout } = useSession();
@@ -53,14 +57,19 @@ function Shell() {
   const { i18n } = useTranslation();
 
   const navCls = (active: boolean) =>
-    `text-sm transition-colors inline-flex items-center gap-1.5 ${active ? 'text-gold' : 'text-cream-dim hover:text-cream'}`;
+    `text-sm font-sans transition-all duration-200 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full ${
+      active ? 'text-gold bg-gold/10' : 'text-cream-dim hover:text-cream hover:bg-ink-700/60'
+    }`;
 
   return (
-    <div className="min-h-screen bg-ink-900 text-cream font-serif">
-      <header className="border-b border-ink-600 px-4 sm:px-6 py-4">
-        <div className="flex items-center gap-4 sm:gap-8">
-          <span className="text-xl tracking-wide">Settl<span className="text-gold">X</span></span>
-          <nav className="hidden md:flex items-center gap-6">
+    <div className="min-h-screen bg-ink-900 text-cream font-sans">
+      <header className="sticky top-0 z-30 border-b border-ink-600 bg-ink-900/80 backdrop-blur-md px-4 sm:px-6 py-3.5">
+        <div className="flex items-center gap-4 sm:gap-6">
+          <span className="flex items-center gap-2.5">
+            <Logomark size={28} />
+            <span className="text-xl tracking-wide font-serif">Settl<span className="text-gold">X</span></span>
+          </span>
+          <nav className="hidden md:flex items-center gap-1">
             {isController && (
               <button onClick={() => setView({ name: 'control' })} className={navCls(view.name === 'control')}><ClipboardCheck size={15} />{t('nav.control')}</button>
             )}
@@ -83,28 +92,21 @@ function Shell() {
             {isSettlxOperator && (
               <button onClick={() => setView({ name: 'templates' })} className={navCls(view.name === 'templates')}><FileEdit size={15} />{t('nav.templates')}</button>
             )}
+            {isSettlxOperator && (
+              <button onClick={() => setView({ name: 'admin' })} className={navCls(view.name === 'admin')}><Users size={15} />{t('nav.admin')}</button>
+            )}
             {isCustomer && (
               <button onClick={() => setView({ name: 'wallet' })} className={navCls(view.name === 'wallet')}><WalletIcon size={15} />{t('nav.wallet')}</button>
             )}
           </nav>
           <div className="hidden md:flex ml-auto items-center gap-4">
-            <div className="flex items-center gap-1.5 text-cream-dim">
-              <Globe size={14} />
-              <select
-                value={i18n.language}
-                onChange={(e) => {
-                  i18n.changeLanguage(e.target.value);
-                  localStorage.setItem('settlx-lang', e.target.value);
-                }}
-                className="bg-transparent border border-ink-600 rounded-md px-2 py-0.5 text-xs text-cream-dim hover:text-cream focus:outline-none"
-              >
-                <option value="en">EN</option>
-                <option value="fr">FR</option>
-              </select>
-            </div>
+            <LangSwitch value={i18n.language} onChange={(code) => {
+              i18n.changeLanguage(code);
+              localStorage.setItem('settlx-lang', code);
+            }} />
             <button
               onClick={toggle}
-              className="text-cream-dim hover:text-cream transition-colors"
+              className="icon-btn"
               title={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
               aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
             >
@@ -112,16 +114,16 @@ function Shell() {
             </button>
             <StatusPill label={badge ?? ''} tone="gold" />
             <span className="text-cream-dim/60 text-xs">{session?.email}</span>
-            <button onClick={logout} className="text-cream-dim hover:text-cream text-sm transition-colors inline-flex items-center gap-1.5" title={t('nav.signOut')}>
+            <button onClick={logout} className="text-cream-dim hover:text-cream text-sm transition-colors inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 hover:bg-ink-700/60" title={t('nav.signOut')}>
               <LogOut size={15} />{t('nav.signOut')}
             </button>
           </div>
           <button
             onClick={() => setMobileOpen((o) => !o)}
-            className="md:hidden ml-auto text-cream-dim hover:text-cream"
+            className="icon-btn md:hidden ml-auto"
             aria-label={t('nav.menu')}
           >
-            {mobileOpen ? <X size={22} /> : <Menu size={22} />}
+            {mobileOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
         </div>
 
@@ -158,32 +160,26 @@ function Shell() {
                 <button onClick={() => { setView({ name: 'templates' }); setMobileOpen(false); }}
                   className={`text-left py-1.5 ${navCls(view.name === 'templates')}`}><FileEdit size={15} />{t('nav.templates')}</button>
               )}
+              {isSettlxOperator && (
+                <button onClick={() => { setView({ name: 'admin' }); setMobileOpen(false); }}
+                  className={`text-left py-1.5 ${navCls(view.name === 'admin')}`}><Users size={15} />{t('nav.admin')}</button>
+              )}
               {isCustomer && (
                 <button onClick={() => { setView({ name: 'wallet' }); setMobileOpen(false); }}
                   className={`text-left py-1.5 ${navCls(view.name === 'wallet')}`}><WalletIcon size={15} />{t('nav.wallet')}</button>
               )}
             </nav>
             <div className="flex items-center flex-wrap gap-3 pt-3 border-t border-ink-600/50">
-              <div className="flex items-center gap-1.5 text-cream-dim">
-                <Globe size={14} />
-                <select
-                  value={i18n.language}
-                  onChange={(e) => {
-                    i18n.changeLanguage(e.target.value);
-                    localStorage.setItem('settlx-lang', e.target.value);
-                  }}
-                  className="bg-transparent border border-ink-600 rounded-md px-2 py-0.5 text-xs text-cream-dim hover:text-cream focus:outline-none"
-                >
-                  <option value="en">EN</option>
-                  <option value="fr">FR</option>
-                </select>
-              </div>
-              <button onClick={toggle} className="text-cream-dim hover:text-cream transition-colors" aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}>
+              <LangSwitch value={i18n.language} onChange={(code) => {
+                i18n.changeLanguage(code);
+                localStorage.setItem('settlx-lang', code);
+              }} />
+              <button onClick={toggle} className="icon-btn" aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}>
                 {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
               </button>
               <StatusPill label={badge ?? ''} tone="gold" />
               <span className="text-cream-dim/60 text-xs">{session?.email}</span>
-              <button onClick={logout} className="text-cream-dim hover:text-cream transition-colors ml-auto" title={t('nav.signOut')} aria-label={t('nav.signOut')}>
+              <button onClick={logout} className="icon-btn ml-auto" title={t('nav.signOut')} aria-label={t('nav.signOut')}>
                 <LogOut size={16} />
               </button>
             </div>
@@ -201,6 +197,7 @@ function Shell() {
         {view.name === 'wallet' && isCustomer && <Wallet />}
         {view.name === 'control' && isController && <Control />}
         {view.name === 'templates' && isSettlxOperator && <Templates />}
+        {view.name === 'admin' && isSettlxOperator && <Admin />}
       </main>
     </div>
   );
@@ -212,7 +209,7 @@ function Gate() {
   if (window.location.pathname === '/register') return <Register />;
   if (loading) {
     return (
-      <div className="min-h-screen bg-ink-900 text-cream-dim font-serif flex items-center justify-center gap-2">
+      <div className="min-h-screen bg-ink-900 text-cream-dim font-sans flex items-center justify-center gap-2">
         <Spinner size={16} />
         <span className="text-sm tracking-wide">{t('common.loading')}</span>
       </div>

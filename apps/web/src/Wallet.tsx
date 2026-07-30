@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import type { Currency, BankTransferRequest } from './api';
+import { fmtMoney } from './format';
 import { useUser } from './user';
 import { useTranslation } from 'react-i18next';
 import {
@@ -8,6 +9,7 @@ import {
   Landmark, QrCode, Copy, ArrowDownToLine,
 } from 'lucide-react';
 import { StatusPill, bankTransferStatusTone } from './components/StatusPill';
+import { Tabs } from './components/Tabs';
 import { useToast } from './toast';
 import QRCode from 'qrcode';
 
@@ -93,7 +95,7 @@ export function Wallet() {
   };
 
   return (
-    <div className="space-y-6 max-w-2xl">
+    <div className="space-y-6 max-w-2xl mx-auto">
       <section className="panel p-6">
         <h2 className="text-2xl mb-1 inline-flex items-center gap-2"><WalletIcon size={20} className="text-gold" />{t('wallet.title')}</h2>
         <div className="hr-gold !mx-0 !my-4" />
@@ -106,7 +108,7 @@ export function Wallet() {
               {bal.map((b) => (
                 <div key={b.code} className="text-sm inline-flex items-center gap-1.5">
                   <Coins size={14} className="text-gold" />
-                  <span className="label">{b.code}</span> <span className="text-cream ml-1">{b.balance}</span>
+                  <span className="label">{b.code}</span> <span className="text-cream ml-1">{fmtMoney(b.balance)}</span>
                 </div>
               ))}
               {bal.length === 0 && <span className="text-cream-dim/60 text-sm">{t('wallet.noBalances')}</span>}
@@ -122,19 +124,17 @@ export function Wallet() {
           <section className="panel p-6">
             <h3 className="text-lg mb-1 inline-flex items-center gap-2"><ArrowDownToLine size={18} className="text-gold" />{t('wallet.addFunds')}</h3>
             <p className="text-cream-dim text-sm mb-4">{t('wallet.addFundsHint')}</p>
-            <div className="flex gap-2 mb-4">
-              <button onClick={() => setFundTab('crypto')}
-                className={`px-3 py-1.5 rounded-md text-sm inline-flex items-center gap-1.5 border transition-colors ${fundTab === 'crypto' ? 'border-gold/60 text-gold' : 'border-ink-600 text-cream-dim hover:text-cream'}`}>
-                <Coins size={14} />{t('wallet.tabCrypto')}
-              </button>
-              <button onClick={() => setFundTab('bank')}
-                className={`px-3 py-1.5 rounded-md text-sm inline-flex items-center gap-1.5 border transition-colors ${fundTab === 'bank' ? 'border-gold/60 text-gold' : 'border-ink-600 text-cream-dim hover:text-cream'}`}>
-                <Landmark size={14} />{t('wallet.tabBank')}
-              </button>
-            </div>
+            <Tabs
+              tabs={[
+                { key: 'crypto', label: t('wallet.tabCrypto') },
+                { key: 'bank', label: t('wallet.tabBank') },
+              ]}
+              active={fundTab}
+              onChange={(k) => setFundTab(k as 'crypto' | 'bank')}
+            />
 
             {fundTab === 'crypto' && (
-              <div className="space-y-4">
+              <div className="space-y-4 mt-4">
                 <div className="flex flex-col sm:flex-row gap-4 items-start">
                   {qrDataUrl && (
                     <div className="bg-white p-2 rounded-md border border-ink-600 flex-shrink-0">
@@ -175,7 +175,7 @@ export function Wallet() {
             )}
 
             {fundTab === 'bank' && (
-              <div className="space-y-4">
+              <div className="space-y-4 mt-4">
                 {!lastRequest ? (
                   <div className="flex flex-wrap gap-3 items-end">
                     <label>

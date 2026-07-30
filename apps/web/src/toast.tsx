@@ -32,7 +32,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className={`pointer-events-auto panel px-4 py-3 flex items-start gap-2.5 text-sm animate-[toast-in_.2s_ease-out] ${KIND_CLASS[t.kind]}`}>
             {t.kind === 'success' ? <CheckCircle2 size={16} className="flex-shrink-0 mt-0.5" /> : <XCircle size={16} className="flex-shrink-0 mt-0.5" />}
             <span className="flex-1 text-cream">{t.message}</span>
-            <button onClick={() => dismiss(t.id)} className="text-cream-dim/60 hover:text-cream flex-shrink-0"><X size={14} /></button>
+            <button onClick={() => dismiss(t.id)} className="icon-btn -mr-1 -mt-1 flex-shrink-0" aria-label="Dismiss"><X size={14} /></button>
           </div>
         ))}
       </div>

@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api, COUNTRIES, INCOTERMS } from './api';
-import type { Deal, Currency, Contact, Incoterm } from './api';
+import type { Deal, Currency, Contact, Incoterm, SettlementMethod } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone } from './components/StatusPill';
 import { dealProgressRatio } from './components/DealTimeline';
-import { CheckCircle2, X, Search, Inbox } from 'lucide-react';
+import { CheckCircle2, X, Search, Inbox, ChevronDown } from 'lucide-react';
 import { TableSkeleton } from './components/Loading';
+import { Modal } from './components/Modal';
+import { Checkbox } from './components/Checkbox';
 
 const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days14', secs: 14 * 86400 },
@@ -45,6 +47,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
     totalAmount: '100.00',
     fundingCurrency: 'EURC' as Currency,
     payoutCurrency: 'USDC' as Currency,
+    fundingMethod: 'CRYPTO' as SettlementMethod,
+    payoutMethod: 'CRYPTO' as SettlementMethod,
     timelockWindowSecs: TIMELOCK_OPTIONS[2].secs, // 60 days default
     productType: 'AGRI',
     destinationPort: '',
@@ -58,6 +62,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
     { title: 'Goods received', pct: 50 },
   ]);
   const [docs, setDocs] = useState<DocRow[]>([]);
+  const [openStep, setOpenStep] = useState<1 | 2 | 3>(1);
 
   // --- invite a new seller ---
   const [showInvite, setShowInvite] = useState(false);
@@ -112,6 +117,10 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const pctSum = milestones.reduce((s, m) => s + (Number(m.pct) || 0), 0);
   const pctOk = pctSum === 100;
   const milestonesNamed = milestones.every((m) => m.title.trim().length > 0);
+  const step1Valid = !!form.sellerId && !!form.buyerCountry;
+  const step1Summary = selectedSeller ? `${selectedSeller.name} · ${form.totalAmount} ${form.fundingCurrency}` : '';
+  const step2Summary = `${milestones.length} · ${pctSum}%`;
+  const step3Summary = docs.length > 0 ? t('deals.step3Summary', { count: docs.length }) : t('deals.noDocuments');
 
   const setMilestone = (i: number, patch: Partial<MilestoneRow>) =>
     setMilestones((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
@@ -145,6 +154,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         totalAmount: form.totalAmount,
         fundingCurrency: form.fundingCurrency,
         payoutCurrency: form.payoutCurrency,
+        fundingMethod: form.fundingMethod,
+        payoutMethod: form.payoutMethod,
         productType: form.productType || undefined,
         destinationPort: form.destinationPort.length === 5 ? form.destinationPort : undefined,
         lcMode: form.lcMode,
@@ -183,13 +194,19 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           <p className="text-cream-dim text-sm">{t('deals.youAreBuyer')} · {session?.email}</p>
           <div className="hr-gold !mx-0 !my-4" />
 
+          <Step n={1} title={t('deals.step1Title')} summary={step1Summary} done={step1Valid}
+            open={openStep === 1} onToggle={() => setOpenStep(1)}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={t('deals.seller')}>
               <div className="flex gap-2">
                 <select className="field flex-1" value={form.sellerId}
                   onChange={(e) => setForm({ ...form, sellerId: e.target.value })}>
                   <option value="">{t('deals.selectSeller')}</option>
-                  {sellers.map((c) => <option key={c.id} value={c.userId}>{c.name}</option>)}
+                  {sellers.map((c) => (
+                    <option key={c.id} value={c.userId}>
+                      {c.name}{c.ratingCount > 0 ? ` — ★${(c.ratingSum / c.ratingCount).toFixed(1)} (${c.ratingCount})` : ''}
+                    </option>
+                  ))}
                 </select>
                 <button type="button" onClick={openInvite}
                   className="text-gold hover:text-gold-soft text-sm whitespace-nowrap px-2">{t('deals.newSeller')}</button>
@@ -223,6 +240,22 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
               <select className="field" value={form.payoutCurrency} onChange={(e) => setForm({ ...form, payoutCurrency: e.target.value as Currency })}>
                 <option>USDC</option><option>EURC</option>
               </select>
+            </Field>
+            <Field label={t('deals.fundingMethod')}>
+              <select className="field" value={form.fundingMethod}
+                onChange={(e) => setForm({ ...form, fundingMethod: e.target.value as SettlementMethod })}>
+                <option value="CRYPTO">{t('deals.methodCrypto')}</option>
+                <option value="FIAT">{t('deals.methodFiat')}</option>
+              </select>
+              <span className="text-cream-dim/60 text-xs mt-1 block">{t('deals.fundingMethodHint')}</span>
+            </Field>
+            <Field label={t('deals.payoutMethod')}>
+              <select className="field" value={form.payoutMethod}
+                onChange={(e) => setForm({ ...form, payoutMethod: e.target.value as SettlementMethod })}>
+                <option value="CRYPTO">{t('deals.methodCrypto')}</option>
+                <option value="FIAT">{t('deals.methodFiat')}</option>
+              </select>
+              <span className="text-cream-dim/60 text-xs mt-1 block">{t('deals.payoutMethodHint')}</span>
             </Field>
             <Field label={t('deals.refundWindow')}>
               <select className="field" value={form.timelockWindowSecs}
@@ -265,19 +298,21 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
             </p>
           )}
           {/* --- LC toggle --- */}
-          <label className="flex items-center gap-3 mt-4 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.lcMode}
-              onChange={(e) => setForm({ ...form, lcMode: e.target.checked })}
-              className="accent-gold"
-            />
-            <span className="text-sm text-cream">{t('deals.lcMode')}</span>
-            <span className="text-cream-dim/70 text-xs">{t('deals.lcModeHint')}</span>
-          </label>
+          <div className="mt-4">
+            <Checkbox checked={form.lcMode} onChange={(v) => setForm({ ...form, lcMode: v })}
+              label={t('deals.lcMode')} hint={t('deals.lcModeHint')} />
+          </div>
 
+          <div className="flex justify-end mt-4">
+            <button type="button" onClick={() => setOpenStep(2)} disabled={!step1Valid} className="btn-gold text-sm">
+              {t('deals.continueToMilestones')}
+            </button>
+          </div>
+          </Step>
+
+          <Step n={2} title={t('deals.step2Title')} summary={step2Summary} done={pctOk && milestonesNamed}
+            open={openStep === 2} onToggle={() => setOpenStep(2)}>
           {/* --- milestones --- */}
-          <div className="hr-gold !mx-0 !my-5" />
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-lg">{t('deals.milestonesHeading')}</h3>
             <span className={`text-sm inline-flex items-center gap-1 ${pctOk ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
@@ -296,14 +331,22 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                   {((Number(m.pct) || 0) / 100 * Number(form.totalAmount || 0)).toFixed(2)} {form.fundingCurrency}
                 </span>
                 <button onClick={() => removeMilestone(i)} disabled={milestones.length <= 1}
-                  className="text-cream-dim hover:text-red-400 disabled:opacity-30 px-2"><X size={14} /></button>
+                  className="icon-btn hover:!text-red-400 disabled:opacity-30" aria-label={t('common.remove')}><X size={14} /></button>
               </div>
             ))}
           </div>
           <button onClick={addMilestone} className="text-gold hover:text-gold-soft text-sm mt-3">{t('deals.addMilestone')}</button>
 
+          <div className="flex justify-end mt-4">
+            <button type="button" onClick={() => setOpenStep(3)} disabled={!pctOk || !milestonesNamed} className="btn-gold text-sm">
+              {t('deals.continueToDocuments')}
+            </button>
+          </div>
+          </Step>
+
+          <Step n={3} title={t('deals.step3Title')} summary={step3Summary}
+            open={openStep === 3} onToggle={() => setOpenStep(3)}>
           {/* --- documents --- */}
-          <div className="hr-gold !mx-0 !my-5" />
           <h3 className="text-lg mb-3">{t('deals.documents')}</h3>
           <label className="btn-gold inline-block cursor-pointer">
             {t('deals.addDocuments')}
@@ -326,8 +369,9 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
               ))}
             </ul>
           )}
+          </Step>
 
-          <div className="mt-6 flex items-center gap-4">
+          <div className="mt-2 flex items-center gap-4">
             <button onClick={create} disabled={!ready} className="btn-gold">
               {busy ? t('deals.creating') : t('deals.create')}
             </button>
@@ -338,10 +382,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
 
           {/* --- invite seller modal --- */}
           {showInvite && (
-            <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-6"
-              onClick={() => setShowInvite(false)}>
-              <div className="panel p-6 w-full max-w-md space-y-4" onClick={(e) => e.stopPropagation()}>
-                <h3 className="text-xl">{t('deals.inviteSeller')}</h3>
+            <Modal onClose={() => setShowInvite(false)}>
+                <h3 className="text-xl pr-6">{t('deals.inviteSeller')}</h3>
                 <p className="text-cream-dim text-sm">{t('deals.inviteHint')}</p>
                 <Field label={t('deals.inviteName')}>
                   <input className="field" value={inviteForm.name}
@@ -372,8 +414,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                     <button onClick={() => setShowInvite(false)} className="btn-gold">{t('common.done')}</button>
                   </div>
                 )}
-              </div>
-            </div>
+            </Modal>
           )}
         </section>
       )}
@@ -461,6 +502,34 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <span className="label block mb-1.5">{label}</span>
       {children}
     </label>
+  );
+}
+
+/**
+ * One numbered step of the create-deal wizard. The order genuinely matters
+ * here (milestones/documents build on the terms above them), so a numbered
+ * accordion — rather than one long scroll — makes that sequence legible.
+ * Closed steps collapse to a one-line summary instead of disappearing.
+ */
+function Step({ n, title, summary, open, done, onToggle, children }: {
+  n: number; title: string; summary?: string; open: boolean; done?: boolean;
+  onToggle: () => void; children: React.ReactNode;
+}) {
+  return (
+    <div className="border border-ink-600 rounded-lg mb-3 overflow-hidden">
+      <button type="button" onClick={onToggle}
+        className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-ink-700/30 transition-colors">
+        <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs shrink-0 ${
+          done ? 'bg-gold text-ink-900' : 'border border-ink-600 text-cream-dim'
+        }`}>
+          {done ? <CheckCircle2 size={13} /> : n}
+        </span>
+        <span className={`flex-1 ${open ? 'text-cream' : 'text-cream-dim'}`}>{title}</span>
+        {!open && summary && <span className="text-cream-dim/60 text-xs truncate max-w-[45%]">{summary}</span>}
+        <ChevronDown size={16} className={`text-cream-dim/60 transition-transform shrink-0 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && <div className="px-4 pb-5 pt-1">{children}</div>}
+    </div>
   );
 }
 

@@ -152,12 +152,34 @@ export class ReleaseOrchestrator {
       () => undefined,
     );
 
+    // The ancillary-cost buffer is NOT funded into the escrow contract: once
+    // milestones cumulatively release 100% of Total, the contract sets
+    // Settled=true itself (lib.rs release_amount) and permanently locks out
+    // any further release_amount/refund call — a leftover buffer balance
+    // would be stuck forever. It's tracked in the DB instead and paid out by
+    // a plain mint straight to the buyer at COMPLETED (see sweepBuffer below).
     const fundTxHash = await mintToContract(tokenSac, deal.escrowContractId, invoice);
 
     const { mintToAccount } = await import('@settlx/settlement');
     const feeTxHash = await mintToAccount(tokenSac, reqEnv('FEE_ACCOUNT_PUBKEY'), fee);
 
     return { invoiceFunded: invoice, feeCollected: fee, feeTxHash, fundTxHash };
+  }
+
+  /**
+   * The buffer is never funded into the escrow contract (see the note in
+   * fundEscrow above) — it's a DB-tracked figure, paid out by a plain mint
+   * straight to the buyer once the deal completes with money left unused.
+   */
+  async sweepBuffer(dealId: string): Promise<{ txHash: string; amount: string } | null> {
+    const deal = await this.repo.get(dealId);
+    if (!deal) return null;
+    const remaining = (Number(deal.bufferAmount ?? 0) - Number(deal.bufferUsed ?? 0)).toFixed(7);
+    if (Number(remaining) <= 0) return null;
+    const buyerPub = await this.buyerAddress(deal);
+    const { mintToAccount } = await import('@settlx/settlement');
+    const txHash = await mintToAccount(sacFor((deal.fundingCurrency as Currency) ?? 'USDC'), buyerPub, remaining);
+    return { txHash, amount: remaining };
   }
 
   private async fundEscrowCrossCurrency(dealId: string): Promise<{

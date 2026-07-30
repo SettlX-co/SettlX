@@ -1,0 +1,355 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, COUNTRIES } from './api';
+import type { Person, CreatedPerson, ImportResult } from './api';
+import { useTranslation } from 'react-i18next';
+import { StatusPill } from './components/StatusPill';
+import type { PillTone } from './components/StatusPill';
+import { TableSkeleton } from './components/Loading';
+import { Modal } from './components/Modal';
+import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2 } from 'lucide-react';
+import { Spinner } from './components/Loading';
+import { useToast } from './toast';
+import { TONE_BAR_CLASS } from './components/StatusPill';
+
+type PartyRole = 'BUYER' | 'SELLER' | 'INSPECTOR';
+
+// Cumulative headcount over time, one point per calendar day between the
+// first and last account creation — a real trend line rather than a static
+// total, so growth (or a stall) is visible at a glance.
+function GrowthChart({ people }: { people: Person[] }) {
+  const { t, i18n } = useTranslation();
+  if (people.length === 0) return null;
+
+  const dayKey = (iso: string) => iso.slice(0, 10);
+  const sorted = [...people].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const firstDay = dayKey(sorted[0].createdAt);
+  const lastDay = dayKey(sorted[sorted.length - 1].createdAt);
+
+  const days: string[] = [];
+  const cur = new Date(firstDay + 'T00:00:00Z');
+  const end = new Date(lastDay + 'T00:00:00Z');
+  while (cur <= end) { days.push(cur.toISOString().slice(0, 10)); cur.setUTCDate(cur.getUTCDate() + 1); }
+  if (days.length === 0) days.push(firstDay);
+
+  const countsByDay = new Map<string, number>();
+  for (const p of sorted) { const k = dayKey(p.createdAt); countsByDay.set(k, (countsByDay.get(k) ?? 0) + 1); }
+
+  let running = 0;
+  const values = days.map((d) => { running += countsByDay.get(d) ?? 0; return running; });
+  const max = Math.max(1, ...values);
+
+  const W = 600, H = 160, PAD_X = 4, PAD_TOP = 10, PAD_BOTTOM = 24;
+  const innerH = H - PAD_TOP - PAD_BOTTOM;
+  const stepX = values.length > 1 ? (W - PAD_X * 2) / (values.length - 1) : 0;
+  const coords = values.map((v, i) => [
+    PAD_X + i * stepX,
+    PAD_TOP + innerH - (v / max) * innerH,
+  ]);
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const [lastX, lastY] = coords[coords.length - 1];
+  const [firstX] = coords[0];
+  const areaPath = `${linePath} L${lastX.toFixed(1)},${PAD_TOP + innerH} L${firstX.toFixed(1)},${PAD_TOP + innerH} Z`;
+
+  const fmt = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB', { day: '2-digit', month: 'short' });
+
+  return (
+    <div>
+      <div className="flex items-baseline justify-between mb-1">
+        <span className="text-2xl font-semibold text-gold tracking-tight">{people.length}</span>
+        <span className="text-cream-dim/60 text-xs">{t('admin.growthRange', { from: fmt(firstDay), to: fmt(lastDay) })}</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-36" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="admin-growth-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgb(var(--c-gold))" stopOpacity="0.35" />
+            <stop offset="100%" stopColor="rgb(var(--c-gold))" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {[0.25, 0.5, 0.75].map((f) => (
+          <line key={f} x1={PAD_X} x2={W - PAD_X} y1={PAD_TOP + innerH * f} y2={PAD_TOP + innerH * f}
+            stroke="rgb(var(--c-ink-600))" strokeWidth="1" strokeDasharray="3 4" />
+        ))}
+        <path d={areaPath} fill="url(#admin-growth-fill)" />
+        <path d={linePath} fill="none" stroke="rgb(var(--c-gold))" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+        <circle cx={lastX} cy={lastY} r="4" fill="rgb(var(--c-gold))" />
+      </svg>
+      <div className="flex justify-between text-cream-dim/50 text-[11px] -mt-1">
+        <span>{fmt(firstDay)}</span>
+        <span>{fmt(lastDay)}</span>
+      </div>
+    </div>
+  );
+}
+
+// Reuses the same label+bar+count row pattern as the Dashboard's "deals by
+// state" chart, and the same tone→color mapping as the role pills in the
+// directory table below, so a BUYER bar and a BUYER pill are always the same
+// gold rather than two unrelated color choices for the same concept.
+function BreakdownBars({ rows, toneOf }: { rows: Array<{ label: string; count: number }>; toneOf: (label: string) => PillTone }) {
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  return (
+    <div className="space-y-2.5">
+      {rows.map((r) => (
+        <div key={r.label} className="flex items-center gap-3 text-sm">
+          <span className="w-28 truncate text-cream-dim text-xs" title={r.label}>{r.label}</span>
+          <div className="flex-1 h-2 rounded-full bg-ink-600 overflow-hidden">
+            <div className={`h-full rounded-full transition-all duration-500 ease-out ${TONE_BAR_CLASS[toneOf(r.label)]}`}
+              style={{ width: `${(r.count / max) * 100}%` }} />
+          </div>
+          <span className="w-6 text-right text-cream-dim/70 text-xs">{r.count}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function emptyForm() {
+  return {
+    email: '', name: '', party: 'BUYER' as PartyRole, country: '',
+    homePorts: '', zones: '', productTypes: '', missionFee: '150',
+  };
+}
+
+const roleTone = (role: string): PillTone =>
+  role === 'BUYER' ? 'gold' : role === 'SELLER' ? 'emerald' : role === 'INSPECTOR' ? 'steel' : 'neutral';
+
+export function Admin() {
+  const { t, i18n } = useTranslation();
+  const toast = useToast();
+  const [people, setPeople] = useState<Person[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [form, setForm] = useState(emptyForm());
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<CreatedPerson | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = () => api.listPeople().then(setPeople).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
+  useEffect(() => { load(); }, []);
+
+  const countryLabel = (code?: string | null) =>
+    code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : '—';
+
+  const create = async () => {
+    if (!form.email.trim() || !form.name.trim()) return;
+    setBusy(true);
+    try {
+      const person = await api.createPerson({
+        email: form.email.trim(), name: form.name.trim(), party: form.party,
+        country: form.country || undefined,
+        ...(form.party === 'INSPECTOR' ? {
+          homePorts: form.homePorts, zones: form.zones, productTypes: form.productTypes, missionFee: form.missionFee,
+        } : {}),
+      });
+      setCreated(person);
+      setForm(emptyForm());
+      await load();
+    } catch (e: any) { toast.error(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const onImport = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setImportBusy(true);
+    try {
+      const result = await api.importPeopleCsv(files[0]);
+      setImportResult(result);
+      toast.success(t('admin.importDone', { created: result.created, total: result.total }));
+      await load();
+    } catch (e: any) { toast.error(e.message); }
+    finally { setImportBusy(false); }
+  };
+
+  const copy = (text: string) => { navigator.clipboard.writeText(text); toast.success(t('common.copied')); };
+
+  const roleRows = (['BUYER', 'SELLER', 'INSPECTOR'] as const)
+    .map((role) => ({ label: t(`admin.role${role[0]}${role.slice(1).toLowerCase()}`), count: people.filter((p) => p.role === role).length, role }))
+    .filter((r) => r.count > 0);
+  const roleToneByLabel = new Map(roleRows.map((r) => [r.label, roleTone(r.role)]));
+
+  const countryCounts = new Map<string, number>();
+  for (const p of people) { if (p.country) countryCounts.set(p.country, (countryCounts.get(p.country) ?? 0) + 1); }
+  const countryRows = [...countryCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([code, count]) => ({ label: countryLabel(code), count }));
+
+  return (
+    <div className="space-y-6">
+      <section className="panel p-6">
+        <h2 className="text-2xl mb-1 inline-flex items-center gap-2"><Users size={22} className="text-gold" />{t('admin.heading')}</h2>
+        <p className="text-cream-dim text-sm">{t('admin.subtitle')}</p>
+        <div className="hr-gold !mx-0 !my-4" />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="block">
+            <span className="label block mb-1.5">{t('admin.email')}</span>
+            <input className="field w-full" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+          </label>
+          <label className="block">
+            <span className="label block mb-1.5">{t('admin.name')}</span>
+            <input className="field w-full" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <label className="block">
+            <span className="label block mb-1.5">{t('admin.role')}</span>
+            <select className="field w-full" value={form.party} onChange={(e) => setForm({ ...form, party: e.target.value as PartyRole })}>
+              <option value="BUYER">{t('admin.roleBuyer')}</option>
+              <option value="SELLER">{t('admin.roleSeller')}</option>
+              <option value="INSPECTOR">{t('admin.roleInspector')}</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="label block mb-1.5">{t('admin.country')}</span>
+            <select className="field w-full" value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })}>
+              <option value="">{t('deals.selectCountry')}</option>
+              {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
+            </select>
+          </label>
+        </div>
+
+        {form.party === 'INSPECTOR' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+            <label className="block">
+              <span className="label block mb-1.5">{t('admin.homePorts')}</span>
+              <input className="field w-full" placeholder="SNDKR|INNML" value={form.homePorts}
+                onChange={(e) => setForm({ ...form, homePorts: e.target.value })} />
+            </label>
+            <label className="block">
+              <span className="label block mb-1.5">{t('admin.zones')}</span>
+              <input className="field w-full" placeholder="SN|GM" value={form.zones}
+                onChange={(e) => setForm({ ...form, zones: e.target.value })} />
+            </label>
+            <label className="block">
+              <span className="label block mb-1.5">{t('admin.productTypes')}</span>
+              <input className="field w-full" placeholder="AGRI|TEXTILE" value={form.productTypes}
+                onChange={(e) => setForm({ ...form, productTypes: e.target.value })} />
+            </label>
+            <label className="block">
+              <span className="label block mb-1.5">{t('admin.missionFee')}</span>
+              <input className="field w-full" value={form.missionFee}
+                onChange={(e) => setForm({ ...form, missionFee: e.target.value })} />
+            </label>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 mt-5">
+          <button disabled={busy || !form.email.trim() || !form.name.trim()} className="btn-gold" onClick={create}>
+            {busy ? <Spinner size={13} /> : t('admin.create')}
+          </button>
+          <label className="btn inline-flex items-center gap-1.5 cursor-pointer text-sm">
+            {importBusy ? <Spinner size={13} /> : <UploadCloud size={14} />}{t('admin.importCsv')}
+            <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden"
+              onChange={(e) => { onImport(e.target.files); e.currentTarget.value = ''; }} />
+          </label>
+        </div>
+        <p className="text-cream-dim/60 text-xs mt-2">{t('admin.csvHint')}</p>
+      </section>
+
+      {!loading && people.length > 0 && (
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="panel p-6 lg:col-span-2">
+            <h3 className="label mb-4 inline-flex items-center gap-1.5"><TrendingUp size={13} />{t('admin.growthTitle')}</h3>
+            <GrowthChart people={people} />
+          </div>
+          <div className="panel p-6">
+            <h3 className="label mb-4 inline-flex items-center gap-1.5"><PieChart size={13} />{t('admin.byRole')}</h3>
+            <BreakdownBars rows={roleRows} toneOf={(label) => roleToneByLabel.get(label) ?? 'neutral'} />
+          </div>
+          {countryRows.length > 0 && (
+            <div className="panel p-6 lg:col-span-3">
+              <h3 className="label mb-4 inline-flex items-center gap-1.5"><Globe2 size={13} />{t('admin.byCountry')}</h3>
+              <BreakdownBars rows={countryRows} toneOf={() => 'gold'} />
+            </div>
+          )}
+        </section>
+      )}
+
+      <section className="panel p-6">
+        <h3 className="text-lg mb-4">{t('admin.directory')}</h3>
+        {loading && people.length === 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={4} cols={5} /></table>
+          </div>
+        ) : people.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
+            <Users size={28} strokeWidth={1.5} />
+            <p className="text-sm">{t('admin.none')}</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[640px]">
+              <thead>
+                <tr className="border-b border-ink-600">
+                  <th className="label text-left py-2 font-normal">{t('admin.name')}</th>
+                  <th className="label text-left py-2 font-normal">{t('admin.role')}</th>
+                  <th className="label text-left py-2 font-normal">{t('admin.email')}</th>
+                  <th className="label text-left py-2 font-normal">{t('admin.country')}</th>
+                  <th className="label text-left py-2 font-normal">{t('admin.rating')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {people.map((p) => (
+                  <tr key={p.userId} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
+                    <td className="py-2 text-cream">{p.name}</td>
+                    <td className="py-2"><StatusPill label={p.role} tone={roleTone(p.role)} /></td>
+                    <td className="py-2 text-cream-dim">{p.email ?? '—'}</td>
+                    <td className="py-2 text-cream-dim">{countryLabel(p.country)}</td>
+                    <td className="py-2 text-cream-dim">{p.ratingCount > 0 ? `★${(p.ratingSum / p.ratingCount).toFixed(1)} (${p.ratingCount})` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {created && (
+        <Modal onClose={() => setCreated(null)}>
+          <h3 className="text-lg inline-flex items-center gap-1.5"><CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />{t('admin.accountCreated')}</h3>
+          <p className="text-cream-dim text-sm">{t('admin.passwordOnceHint')}</p>
+          <div className="space-y-2 text-sm">
+            <div><span className="label block mb-0.5">{t('admin.email')}</span><span className="font-mono">{created.email}</span></div>
+            <div className="flex items-center gap-2">
+              <div><span className="label block mb-0.5">{t('admin.password')}</span><span className="font-mono text-gold">{created.password}</span></div>
+              <button onClick={() => copy(created.password)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+            </div>
+          </div>
+          <div className="flex justify-end pt-2">
+            <button onClick={() => setCreated(null)} className="btn-gold">{t('common.close')}</button>
+          </div>
+        </Modal>
+      )}
+
+      {importResult && (
+        <Modal onClose={() => setImportResult(null)} maxWidth="max-w-lg">
+          <h3 className="text-lg">{t('admin.importResults')}</h3>
+          <p className="text-cream-dim text-sm">
+            {t('admin.importSummary', { created: importResult.created, failed: importResult.failed, total: importResult.total })}
+          </p>
+          <div className="max-h-72 overflow-y-auto space-y-1.5">
+            {importResult.results.map((r) => (
+              <div key={r.row} className="flex items-center justify-between text-sm panel !p-3">
+                <span className="inline-flex items-center gap-1.5">
+                  {r.status === 'created' ? <CheckCircle2 size={13} className="text-emerald-600 dark:text-emerald-400" /> : <XCircle size={13} className="text-red-600 dark:text-red-400" />}
+                  {t('admin.rowLabel', { row: r.row })} — {r.email ?? '—'}
+                </span>
+                {r.status === 'created' ? (
+                  <span className="flex items-center gap-1.5">
+                    <span className="font-mono text-xs text-gold">{r.password}</span>
+                    <button onClick={() => copy(r.password!)} className="icon-btn" title={t('common.copy')}><Copy size={12} /></button>
+                  </span>
+                ) : (
+                  <span className="text-red-600 dark:text-red-400 text-xs">{r.error}</span>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end pt-2">
+            <button onClick={() => setImportResult(null)} className="btn-gold">{t('common.close')}</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

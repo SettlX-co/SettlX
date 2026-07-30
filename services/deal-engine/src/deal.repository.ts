@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
@@ -26,6 +26,9 @@ export class DealRepository {
     sellerCountry?: string;
     governingLawCountry?: string;
     incoterm?: string;
+    fundingMethod?: string;
+    payoutMethod?: string;
+    bufferAmount?: string;
   }) {
     const fxMode = input.fundingCurrency === input.payoutCurrency ? 'NONE' : 'PATH_PAYMENT';
     const [deal] = await db.insert(schema.deals).values({
@@ -39,6 +42,9 @@ export class DealRepository {
       feeBps: input.feeBps,
       feeAmount: input.feeAmount,
       feePayer: input.feePayer ?? 'BUYER',
+      fundingMethod: input.fundingMethod ?? 'CRYPTO',
+      payoutMethod: input.payoutMethod ?? 'CRYPTO',
+      bufferAmount: input.bufferAmount,
       fundedAmount: input.fundedAmount,
       state: 'DRAFT',
       lcMode: input.lcMode ?? false,
@@ -393,7 +399,10 @@ export class DealRepository {
   }
 
   // --- bank-transfer funding requests (manual reconciliation rail) ---
-  async createBankTransferRequest(input: { userId: string; amount: string; currency: 'USDC' | 'EURC'; note?: string }) {
+  async createBankTransferRequest(input: {
+    userId: string; amount: string; currency: 'USDC' | 'EURC'; note?: string;
+    dealId?: string; direction?: 'DEPOSIT' | 'PAYOUT';
+  }) {
     // Short, human-friendly, collision-checked reference for the wire memo.
     let reference: string;
     for (;;) {
@@ -403,7 +412,10 @@ export class DealRepository {
       if (!clash) break;
     }
     const [row] = await db.insert(schema.bankTransferRequests)
-      .values({ userId: input.userId, reference, amount: input.amount, currency: input.currency, note: input.note ?? null })
+      .values({
+        userId: input.userId, reference, amount: input.amount, currency: input.currency,
+        note: input.note ?? null, dealId: input.dealId ?? null, direction: input.direction ?? 'DEPOSIT',
+      })
       .returning();
     return row;
   }
@@ -425,10 +437,10 @@ export class DealRepository {
     return row ?? null;
   }
 
-  async confirmBankTransferRequest(id: string, input: { reviewedBy: string; amount: string; mintTxHash: string; reviewNote?: string }) {
+  async confirmBankTransferRequest(id: string, input: { reviewedBy: string; amount: string; mintTxHash?: string; reviewNote?: string }) {
     const [row] = await db.update(schema.bankTransferRequests)
       .set({
-        status: 'CONFIRMED', amount: input.amount, mintTxHash: input.mintTxHash,
+        status: 'CONFIRMED', amount: input.amount, mintTxHash: input.mintTxHash ?? null,
         reviewedBy: input.reviewedBy, reviewedAt: new Date(), reviewNote: input.reviewNote ?? null,
       })
       .where(eq(schema.bankTransferRequests.id, id))
@@ -528,6 +540,15 @@ export class DealRepository {
     return c ?? null;
   }
 
+  // Rolling buyer/seller reputation — rated by inspectors on mission submission.
+  // Sum+count (not a stored average) so it can always be recomputed exactly.
+  async bumpContactRating(userId: string, rating: number) {
+    await db.update(schema.contacts).set({
+      ratingSum: sql`${schema.contacts.ratingSum} + ${rating}`,
+      ratingCount: sql`${schema.contacts.ratingCount} + 1`,
+    }).where(eq(schema.contacts.userId, userId));
+  }
+
   async createContact(input: {
     userId: string; name: string; role: string; publicKey: string; country?: string;
   }) {
@@ -560,6 +581,23 @@ export class DealRepository {
     return c ?? null;
   }
 
+  // Admin directory view (SettlX operator) — joins the contact "directory"
+  // row with its login-capable customer row by the shared userId convention
+  // (there's no real FK between them, see schema.ts comments).
+  async listPeople() {
+    const [contactsList, customersList] = await Promise.all([
+      db.select().from(schema.contacts).orderBy(asc(schema.contacts.name)),
+      db.select().from(schema.customers),
+    ]);
+    const byUserId = new Map(customersList.map((c) => [c.userId, c]));
+    return contactsList.map((c) => ({
+      userId: c.userId, name: c.name, role: c.role, country: c.country,
+      publicKey: c.publicKey, ratingSum: c.ratingSum, ratingCount: c.ratingCount,
+      email: byUserId.get(c.userId)?.email ?? null,
+      createdAt: c.createdAt,
+    }));
+  }
+
   async addMilestone(dealId: string, m: { seq: number; title: string; description?: string; pct: number }) {
     const [row] = await db.insert(schema.milestones)
       .values({ dealId, seq: m.seq, title: m.title, description: m.description, pct: m.pct })
@@ -577,7 +615,7 @@ export class DealRepository {
       db.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId)),
       db.select().from(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId)),
       db.select().from(schema.auditEvents)
-        .where(and(eq(schema.auditEvents.dealId, dealId), eq(schema.auditEvents.eventType, 'REFUNDED_ONCHAIN'))),
+        .where(and(eq(schema.auditEvents.dealId, dealId), inArray(schema.auditEvents.eventType, ['REFUNDED_ONCHAIN', 'BUFFER_REFUNDED']))),
     ]);
 
     const rows: Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }> = [];
@@ -605,6 +643,14 @@ export class DealRepository {
     // covered above via their EXECUTED REFUND proposal row, skip those to avoid duplicates.
     for (const e of refundEvents) {
       const payload = e.payload as { mode?: string; amount?: string; currency?: string; txHash?: string };
+      if (e.eventType === 'BUFFER_REFUNDED') {
+        if (!payload.txHash) continue;
+        rows.push({
+          type: 'BUFFER_REFUND', label: 'Unused buffer refund', amount: payload.amount,
+          txHash: payload.txHash, at: (e.createdAt as Date).toISOString(),
+        });
+        continue;
+      }
       if (payload.mode !== 'TIMELOCK' || !payload.txHash) continue;
       rows.push({
         type: 'REFUND', label: 'REFUND (timelock)', amount: payload.amount, currency: payload.currency,
@@ -691,6 +737,21 @@ export class DealRepository {
   // enforcement, since each validated milestone pushes it forward on-chain.
   async setRefundDeadline(dealId: string, deadline: Date) {
     await db.update(schema.deals).set({ refundDeadline: deadline }).where(eq(schema.deals.id, dealId));
+  }
+
+  // Ancillary-cost buffer bookkeeping — tracked purely in the DB (never
+  // actually held in the escrow contract, see release.orchestrator.ts).
+  async addBufferUsage(dealId: string, amount: string) {
+    await db.update(schema.deals).set({
+      bufferUsed: sql`${schema.deals.bufferUsed} + ${amount}`,
+    }).where(eq(schema.deals.id, dealId));
+  }
+
+  async recordBufferRefund(dealId: string, amount: string, txHash: string) {
+    await this.writeAudit(dealId, 'settlement', 'BUFFER_REFUNDED', {
+      amount, txHash, recipient: 'BUYER',
+      explorer: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+    });
   }
 
   async inviteSeller(input: { email: string; name: string; invitedBy?: string }) {

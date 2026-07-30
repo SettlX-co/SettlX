@@ -145,6 +145,7 @@ export async function updateMission(id: string, patch: Partial<{
   notes: string; photos: unknown; declinedBy: unknown;
   controllerId: string; assignmentScore: number; feeAmount: string;
   paidTxHash: string;
+  buyerRating: number; sellerRating: number;
   assignedAt: Date; acceptedAt: Date; submittedAt: Date; paidAt: Date;
 }>) {
   await db.update(schema.inspectionMissions).set(patch as any)

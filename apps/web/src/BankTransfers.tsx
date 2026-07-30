@@ -75,6 +75,7 @@ export function BankTransfers() {
                 <tr className="border-y border-ink-600">
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.reference')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.requester')}</th>
+                  <th className="label text-left py-3 font-normal">{t('bankTransfers.deal')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.amount')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.note')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.submitted')}</th>
@@ -86,16 +87,34 @@ export function BankTransfers() {
                   <tr key={r.id} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
                     <td className="py-3 font-mono text-xs text-gold">{r.reference}</td>
                     <td className="text-cream">{r.requesterName}</td>
+                    <td className="text-cream-dim text-xs">
+                      {r.dealReference ? (
+                        <span className="inline-flex items-center gap-1">
+                          <span className="font-mono">{r.dealReference}</span>
+                          <StatusPill label={r.direction === 'PAYOUT' ? t('bankTransfers.payout') : t('bankTransfers.deposit')}
+                            tone={r.direction === 'PAYOUT' ? 'steel' : 'gold'} />
+                        </span>
+                      ) : (
+                        <span className="text-cream-dim/50">{t('bankTransfers.accountTopUp')}</span>
+                      )}
+                    </td>
                     <td>
-                      <input className="field w-28 text-xs" value={amountDrafts[r.id] ?? r.amount}
-                        onChange={(e) => setAmountDrafts((d) => ({ ...d, [r.id]: e.target.value }))} />
-                      <span className="text-cream-dim text-xs ml-1">{r.currency}</span>
+                      {r.direction === 'PAYOUT' ? (
+                        <span className="text-cream">{r.amount} {r.currency}</span>
+                      ) : (
+                        <>
+                          <input className="field w-28 text-xs" value={amountDrafts[r.id] ?? r.amount}
+                            onChange={(e) => setAmountDrafts((d) => ({ ...d, [r.id]: e.target.value }))} />
+                          <span className="text-cream-dim text-xs ml-1">{r.currency}</span>
+                        </>
+                      )}
                     </td>
                     <td className="text-cream-dim text-xs max-w-[160px] truncate" title={r.note ?? ''}>{r.note || '—'}</td>
                     <td className="text-cream-dim/70 text-xs">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</td>
                     <td className="py-3 text-right whitespace-nowrap">
                       <button onClick={() => confirm(r)} disabled={!!busy} className="btn-gold !py-1 !px-2 text-xs mr-2 inline-flex items-center gap-1">
-                        {busy === r.id ? <Spinner size={12} /> : <CheckCircle2 size={12} />}{t('bankTransfers.confirm')}
+                        {busy === r.id ? <Spinner size={12} /> : <CheckCircle2 size={12} />}
+                        {r.direction === 'PAYOUT' ? t('bankTransfers.markWired') : t('bankTransfers.confirm')}
                       </button>
                       <button onClick={() => setRejecting(r)} disabled={!!busy}
                         className="btn !py-1 !px-2 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300 inline-flex items-center gap-1">
@@ -120,6 +139,7 @@ export function BankTransfers() {
                 <tr className="border-y border-ink-600">
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.reference')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.requester')}</th>
+                  <th className="label text-left py-3 font-normal">{t('bankTransfers.deal')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.amount')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.status')}</th>
                   <th className="label text-left py-3 font-normal">{t('bankTransfers.reviewedBy')}</th>
@@ -131,6 +151,7 @@ export function BankTransfers() {
                   <tr key={r.id} className="border-b border-ink-600/50">
                     <td className="py-3 font-mono text-xs text-cream-dim">{r.reference}</td>
                     <td className="text-cream">{r.requesterName}</td>
+                    <td className="text-cream-dim text-xs font-mono">{r.dealReference ?? '—'}</td>
                     <td className="text-cream">{r.amount} {r.currency}</td>
                     <td><StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} /></td>
                     <td className="text-cream-dim text-xs">{r.reviewedBy ?? '—'}</td>

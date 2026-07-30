@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { api } from './api';
+import { fmtMoney } from './format';
 import { useTranslation } from 'react-i18next';
 import { dealStateTone, TONE_BAR_CLASS } from './components/StatusPill';
 import { TileSkeleton, Skeleton } from './components/Loading';
@@ -12,14 +14,21 @@ type Kpis = Awaited<ReturnType<typeof api.dashboardKpis>>;
 // order, not cycled).
 const STATE_ORDER = ['DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED'];
 
-function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function Tile({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
   return (
-    <div className="panel p-6">
-      <div className="label mb-2">{label}</div>
-      <div className="text-3xl text-gold">{value}</div>
-      {hint && <div className="text-cream-dim/60 text-xs mt-1">{hint}</div>}
+    <div className="panel p-6 min-w-0">
+      <div className="label mb-2.5">{label}</div>
+      <div className="text-2xl font-semibold text-gold tracking-tight break-words leading-tight">{value}</div>
+      {hint && <div className="text-cream-dim/60 text-xs mt-1.5">{hint}</div>}
     </div>
   );
+}
+
+// Number stays gold (the KPI headline), the currency ticker stays a dim
+// secondary label — gluing both into one gold string reads as one long
+// bright block instead of "a number, with its unit".
+function Money({ amount, ccy }: { amount: string; ccy: string }) {
+  return <>{fmtMoney(amount)} <span className="text-base text-cream-dim/60 font-normal">{ccy}</span></>;
 }
 
 function fmtDuration(secs: number | null, t: (k: string, o?: any) => string): string {
@@ -69,9 +78,9 @@ export function Dashboard() {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-2xl">{t('dashboard.heading')}</h2>
-            <p className="text-cream-dim text-sm mt-1">{t('dashboard.subtitle')}</p>
+            <p className="text-cream-dim text-sm font-sans mt-1">{t('dashboard.subtitle')}</p>
           </div>
-          <button onClick={load} className="text-gold hover:text-gold-soft text-xs transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
+          <button onClick={load} className="text-gold hover:text-gold-soft text-xs font-sans font-medium transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
         </div>
       </section>
 
@@ -119,11 +128,11 @@ export function Dashboard() {
                 const tone = dealStateTone(s);
                 return (
                   <div key={s} className="flex items-center gap-3 text-sm">
-                    <span className="w-24 text-cream-dim text-xs">{s}</span>
+                    <span className="w-24 text-cream-dim text-xs font-sans">{s}</span>
                     <div className="flex-1 h-2 rounded-full bg-ink-600 overflow-hidden">
-                      <div className={`h-full rounded-full ${TONE_BAR_CLASS[tone]}`} style={{ width: `${(row.count / maxCount) * 100}%` }} />
+                      <div className={`h-full rounded-full transition-all duration-500 ease-out ${TONE_BAR_CLASS[tone]}`} style={{ width: `${(row.count / maxCount) * 100}%` }} />
                     </div>
-                    <span className="w-8 text-right text-cream-dim/70 text-xs">{row.count}</span>
+                    <span className="w-8 text-right text-cream-dim/70 text-xs font-sans">{row.count}</span>
                   </div>
                 );
               })}
@@ -160,10 +169,15 @@ export function Dashboard() {
           <section className="space-y-4">
             <h3 className="label inline-flex items-center gap-1.5"><Landmark size={13} />{t('dashboard.treasuryHeading')}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <Tile label={t('treasury.escrowTvlUsdc')} value={`${data.treasury.escrowTvl.USDC} USDC`} />
-              <Tile label={t('treasury.escrowTvlEurc')} value={`${data.treasury.escrowTvl.EURC} EURC`} />
+              <Tile label={t('treasury.escrowTvlUsdc')} value={<Money amount={data.treasury.escrowTvl.USDC} ccy="USDC" />} />
+              <Tile label={t('treasury.escrowTvlEurc')} value={<Money amount={data.treasury.escrowTvl.EURC} ccy="EURC" />} />
               <Tile label={t('treasury.activeDeals')} value={String(data.treasury.activeDealCount)} />
-              <Tile label={t('treasury.feeAccount')} value={`${data.treasury.feeAccount.USDC} / ${data.treasury.feeAccount.EURC}`} />
+              <Tile label={t('treasury.feeAccount')} value={
+                <div className="space-y-0.5">
+                  <div><Money amount={data.treasury.feeAccount.USDC} ccy="USDC" /></div>
+                  <div><Money amount={data.treasury.feeAccount.EURC} ccy="EURC" /></div>
+                </div>
+              } />
             </div>
           </section>
         </>

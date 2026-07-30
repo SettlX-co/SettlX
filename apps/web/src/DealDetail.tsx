@@ -1,19 +1,23 @@
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment } from './api';
+import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, BankTransferRequest, BankDetails, Currency } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
-import { StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone } from './components/StatusPill';
+import { StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone, bankTransferStatusTone } from './components/StatusPill';
 import { DealTimeline } from './components/DealTimeline';
+import { Tabs } from './components/Tabs';
+import type { TabItem } from './components/Tabs';
+import { useToast } from './toast';
 import {
   ArrowLeft, CheckCircle2, XCircle, Loader2,
   Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
   ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, GitCommitHorizontal,
   AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
-  KeyRound, FileText, FileCheck2, FileEdit, History,
+  KeyRound, FileText, FileCheck2, FileEdit, History, Landmark, Copy,
 } from 'lucide-react';
 import { PageLoader, Spinner } from './components/Loading';
+import { Modal } from './components/Modal';
 
 type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
@@ -81,6 +85,7 @@ function auditEventLabel(eventType: string): string {
 export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const { session } = useSession();
   const { t, i18n } = useTranslation();
+  const toast = useToast();
   const me = session?.institution;                  // operator: 'SETTLX' | 'DELUBAC'
   const isOperator = session?.role === 'OPERATOR';
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
@@ -120,10 +125,15 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   } | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const [refundStatus, setRefundStatus] = useState<{ deadline: string | null; pastDeadline: boolean } | null>(null);
+  const [dealTransfers, setDealTransfers] = useState<BankTransferRequest[]>([]);
+  const [transferForm, setTransferForm] = useState({ amount: '', note: '' });
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferResult, setTransferResult] = useState<(BankTransferRequest & { bankDetails: BankDetails }) | null>(null);
   const [txs, setTxs] = useState<Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }>>([]);
   const [release, setRelease] = useState<Proposal | null>(null);
   const [refund, setRefund] = useState<Proposal | null>(null);
   const [finalise, setFinalise] = useState<Proposal | null>(null);
+  const [activeTab, setActiveTab] = useState<'documents' | 'milestones' | 'governance' | 'history'>('documents');
 
   const reload = async () => {
     await api.getDeal(id).then(setDeal).catch(() => {});
@@ -139,6 +149,9 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     await api.proposal(id, 'REFUND').then(setRefund).catch(() => {});
     await api.proposal(id, 'FINALISE').then(setFinalise).catch(() => {});
     await api.refundDeadlineStatus(id).then(setRefundStatus).catch(() => {});
+    if (isBuyer) {
+      await api.myBankTransfers().then((rows) => setDealTransfers(rows.filter((r) => r.dealId === id))).catch(() => {});
+    }
     await refreshAudit();
     // load a proposal per milestone (operators need the signature progress)
     if (isOperator && ms.length) {
@@ -154,6 +167,12 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     }
   };
   useEffect(() => { reload(); }, [id]);
+  useEffect(() => {
+    if (deal?.buyerTotalDue && !transferForm.amount) {
+      setTransferForm((f) => ({ ...f, amount: deal.buyerTotalDue! }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deal?.buyerTotalDue]);
 
   const run = async (label: string, fn: () => Promise<any>, pick?: (r: any) => { detail: string; tx?: string }) => {
     setBusy(label);
@@ -232,6 +251,42 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const operatorCanFinalise = isOperator && state === 'ACCEPTED';
   const active = state === 'ACTIVE';
   const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
+  const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED'
+    && deal.fundingMethod === 'FIAT' && !!deal.escrowContractId;
+
+  // --- tabbed content below the always-visible header/fund-by-wire zone ---
+  const disputedCount = milestones.filter((m) => m.state === 'DISPUTED').length;
+  const iSignedProposal = (p: Proposal | null) => !me || !p ? true : (p.approvals ?? []).some((a) => a.approver === me);
+  const governanceNeedsMe = isOperator && [finalise, release, refund].some(
+    (p) => p?.status === 'PROPOSED' && !iSignedProposal(p),
+  );
+  // Governance panels only surface when they're actually actionable for the
+  // current state, instead of always showing all four (finalise/legacy
+  // lifecycle/release/refund) regardless of relevance.
+  const showFinaliseGov = isOperator && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED');
+  const showReleaseGov = isOperator && (active || release?.status === 'PROPOSED');
+  const showRefundGov = isOperator && (active || state === 'DISPUTED' || refund?.status === 'PROPOSED');
+  const tabs: TabItem[] = [
+    { key: 'documents', label: t('dealDetail.tabDocuments'), badge: genDocs.length || undefined },
+    { key: 'milestones', label: t('dealDetail.tabMilestones'), dot: disputedCount > 0 },
+    ...(isOperator ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
+    { key: 'history', label: t('dealDetail.tabHistory') },
+  ];
+
+  const requestDealTransfer = async () => {
+    if (!transferForm.amount || Number(transferForm.amount) <= 0) return;
+    setTransferBusy(true);
+    try {
+      const r = await api.requestBankTransfer({
+        amount: transferForm.amount, currency: deal.fundingCurrency as Currency,
+        note: transferForm.note || undefined, dealId: id,
+      });
+      setTransferResult(r);
+      toast.success(t('dealDetail.transferRequested'));
+      await reload();
+    } catch (e: any) { toast.error(e.message); }
+    finally { setTransferBusy(false); }
+  };
 
   // --- per-milestone action handlers (internal labels stay English) ---
   const claim = (m: Milestone) =>
@@ -409,6 +464,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
           <Meta icon={Coins} label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.buffer')}
+            value={`${deal.bufferAmount ?? '—'} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: deal.bufferUsed })})` : ''}`} />
           <Meta icon={Package} label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
           <Meta icon={ArrowLeftRight} label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
           <Meta icon={Link2} label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
@@ -458,6 +515,87 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         )}
       </section>
 
+      {log.length > 0 && (
+        <section className="panel p-6 lc-noprint">
+          <h3 className="text-lg mb-3">{t('dealDetail.activity')}</h3>
+          <ul className="space-y-1.5 text-sm">
+            {log.map((e, i) => (
+              <li key={i} className={e.ok ? 'text-cream' : 'text-red-600 dark:text-red-400'}>
+                <span className="font-medium inline-flex items-center gap-1">
+                  {e.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {e.label}
+                </span> — {e.detail}
+                {e.tx && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${e.tx}`}>{t('dealDetail.tx')}</a></>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {buyerAwaitingFiatFunding && (
+        <section className="panel p-6 lc-noprint">
+          <h3 className="text-lg mb-1 inline-flex items-center gap-1.5"><Landmark size={16} className="text-gold" />{t('dealDetail.fundByWireHeading')}</h3>
+          <p className="text-cream-dim text-sm">{t('dealDetail.fundByWireSubtitle')}</p>
+          <div className="hr-gold !mx-0 !my-4" />
+
+          {!transferResult ? (
+            <div className="space-y-3 max-w-sm">
+              <div>
+                <span className="label block mb-1">{t('bankTransfers.amount')}</span>
+                <input className="field w-full" value={transferForm.amount}
+                  onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })} />
+                <span className="text-cream-dim/60 text-xs mt-1 block">
+                  {t('dealDetail.amountDueHint', { amount: deal.buyerTotalDue, currency: deal.fundingCurrency })}
+                </span>
+              </div>
+              <div>
+                <span className="label block mb-1">{t('bankTransfers.note')}</span>
+                <input className="field w-full" value={transferForm.note}
+                  onChange={(e) => setTransferForm({ ...transferForm, note: e.target.value })} />
+              </div>
+              <button disabled={transferBusy} onClick={requestDealTransfer} className="btn-gold inline-flex items-center gap-1.5">
+                {transferBusy ? <Spinner size={13} /> : <Landmark size={14} />}{t('dealDetail.requestTransfer')}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2 text-sm max-w-md">
+              <p className="text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                <CheckCircle2 size={14} />{t('wallet.bankRequestCreated')}
+              </p>
+              <div><span className="label block mb-0.5">{t('wallet.bankBeneficiary')}</span>{transferResult.bankDetails.beneficiary}</div>
+              <div className="flex items-center gap-2">
+                <div><span className="label block mb-0.5">IBAN</span><span className="font-mono">{transferResult.bankDetails.iban}</span></div>
+                <button onClick={() => { navigator.clipboard.writeText(transferResult.bankDetails.iban); toast.success(t('common.copied')); }}
+                  className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+              </div>
+              <div className="flex items-center gap-2">
+                <div><span className="label block mb-0.5">{t('wallet.bankReference')}</span><span className="font-mono text-gold">{transferResult.reference}</span></div>
+                <button onClick={() => { navigator.clipboard.writeText(transferResult.reference); toast.success(t('common.copied')); }}
+                  className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+              </div>
+            </div>
+          )}
+
+          {dealTransfers.length > 0 && (
+            <div className="mt-5">
+              <h4 className="label mb-2">{t('dealDetail.myTransfersForDeal')}</h4>
+              <div className="space-y-1.5">
+                {dealTransfers.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between text-sm panel !p-3">
+                    <span className="font-mono text-xs text-gold">{r.reference}</span>
+                    <span className="text-cream-dim">{r.amount} {r.currency}</span>
+                    <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      <Tabs tabs={tabs} active={activeTab} onChange={(k) => setActiveTab(k as typeof activeTab)} />
+
+      {activeTab === 'documents' && (
+      <>
       {/* --- official documents (contract, LC, deposit certificate) --- */}
       <section className="panel p-6 lc-noprint">
         <h3 className="text-lg mb-1">{t('officialDocs.heading')}</h3>
@@ -576,10 +714,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         )}
 
         {docModal && (
-          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-6"
-            onClick={() => setDocModal(null)}>
-            <div className="panel p-6 w-full max-w-md space-y-4" onClick={(e) => e.stopPropagation()}>
-              <h3 className="text-xl">{t(`officialDocs.type.${docModal.docType}`)}</h3>
+          <Modal onClose={() => setDocModal(null)}>
+              <h3 className="text-xl pr-6">{t(`officialDocs.type.${docModal.docType}`)}</h3>
 
               {(docModal.docType === 'DELIVERY_NOTE' || docModal.docType === 'PACKING_LIST'
                 || ((docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN') && milestones.length > 0)) && (
@@ -697,8 +833,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 </button>
                 <button onClick={() => setDocModal(null)} className="text-cream-dim hover:text-cream text-sm px-2">{t('common.cancel')}</button>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
       </section>
 
@@ -836,7 +971,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           </article>
         </section>
       )}
+      </>
+      )}
 
+      {activeTab === 'milestones' && (
+      <>
       {/* --- milestones (interactive) --- */}
       <section className="panel p-6 lc-noprint">
         <h3 className="text-lg mb-4">{t('dealDetail.milestones')}</h3>
@@ -948,9 +1087,18 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           </ul>
         )}
       </section>
+      </>
+      )}
 
+      {activeTab === 'governance' && isOperator && (
+      <>
+      {!showFinaliseGov && !showReleaseGov && !showRefundGov && (
+        <section className="panel p-6 lc-noprint">
+          <p className="text-cream-dim/60 text-sm">{t('dealDetail.governanceNone')}</p>
+        </section>
+      )}
       {/* --- finalise (2-of-3) — operators only --- */}
-      {isOperator && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED' || finalise?.status === 'EXECUTED') && (
+      {showFinaliseGov && (
         <Governance
           title={t('dealDetail.finaliseTitle')}
           kind="FINALISE"
@@ -970,60 +1118,67 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         />
       )}
 
-      {/* --- operator-only legacy lifecycle + deal-wide governance --- */}
-      {isOperator && (
-        <>
-          <section className="panel p-6 lc-noprint">
-            <h3 className="text-lg mb-4">{t('dealDetail.lifecycleLegacy')}</h3>
-            <div className="flex flex-wrap gap-2">
-              <Step label={`1 ${t('dealDetail.compliance')}`} actionKey="1 Compliance" busy={busy} onClick={() => run('1 Compliance', () => api.compliance(id))} />
-              <Step label={`2 ${t('dealDetail.escrow')}`} actionKey="2 Escrow" busy={busy} onClick={() => run('2 Escrow', () => api.escrow(id), (r) => ({ detail: r.state }))} />
-              <Step label={`3 ${t('dealDetail.inspection')}${cross ? ' + swap' : ''}`} actionKey={`3 Inspection${cross ? ' + swap' : ''}`} busy={busy}
-                onClick={() => run(`3 Inspection${cross ? ' + swap' : ''}`, () => api.inspection(id), (r) => ({
-                  detail: `funded ${r.invoiceFunded}${r.swapRate ? ` @${r.swapRate}` : ''}`, tx: r.swapTxHash ?? r.fundTxHash,
-                }))} />
-              <Step label={`4 ${t('dealDetail.conditions')}`} actionKey="4 Conditions" busy={busy} onClick={() => run('4 Conditions', () => api.conditions(id))} />
-            </div>
-          </section>
-
-          <Governance
-            title={t('dealDetail.releaseLegacy')}
-            kind="RELEASE"
-            proposal={release}
-            busy={busy}
-            variant="gold"
-            me={me}
-            onPropose={() =>
-              run(`propose release (${me})`, () => api.proposeRelease(id), (r) => ({
-                detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
-              }))}
-            onCosign={() =>
-              run(`co-sign release (${me})`, () => api.cosignRelease(id), (r) => ({
-                detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${r.sellerPayout}` : `${r.signaturesCollected}/${r.threshold}`,
-                tx: r.txHash,
-              }))}
-          />
-
-          <Governance
-            title={t('dealDetail.refundDispute')}
-            kind="REFUND"
-            proposal={refund}
-            busy={busy}
-            variant="danger"
-            me={me}
-            onPropose={() =>
-              run(`propose refund (${me})`, () => api.proposeRefund(id), (r) => ({
-                detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
-              }))}
-            onCosign={() =>
-              run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
-                detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${r.refundedAmount}` : `${r.signaturesCollected}/${r.threshold}`,
-                tx: r.txHash,
-              }))}
-          />
-        </>
+      {showReleaseGov && (
+        <Governance
+          title={t('dealDetail.releaseLegacy')}
+          kind="RELEASE"
+          proposal={release}
+          busy={busy}
+          variant="gold"
+          me={me}
+          onPropose={() =>
+            run(`propose release (${me})`, () => api.proposeRelease(id), (r) => ({
+              detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+            }))}
+          onCosign={() =>
+            run(`co-sign release (${me})`, () => api.cosignRelease(id), (r) => ({
+              detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${r.sellerPayout}` : `${r.signaturesCollected}/${r.threshold}`,
+              tx: r.txHash,
+            }))}
+        />
       )}
 
+      {showRefundGov && (
+        <Governance
+          title={t('dealDetail.refundDispute')}
+          kind="REFUND"
+          proposal={refund}
+          busy={busy}
+          variant="danger"
+          me={me}
+          onPropose={() =>
+            run(`propose refund (${me})`, () => api.proposeRefund(id), (r) => ({
+              detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+            }))}
+          onCosign={() =>
+            run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
+              detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${r.refundedAmount}` : `${r.signaturesCollected}/${r.threshold}`,
+              tx: r.txHash,
+            }))}
+        />
+      )}
+
+      {/* legacy manual pipeline — rarely needed since automation, kept for
+          completeness but collapsed so it doesn't compete for attention */}
+      <section className="panel p-6 lc-noprint">
+        <details>
+          <summary className="text-lg cursor-pointer select-none text-cream-dim hover:text-cream">{t('dealDetail.lifecycleLegacy')}</summary>
+          <div className="flex flex-wrap gap-2 mt-4">
+            <Step label={`1 ${t('dealDetail.compliance')}`} actionKey="1 Compliance" busy={busy} onClick={() => run('1 Compliance', () => api.compliance(id))} />
+            <Step label={`2 ${t('dealDetail.escrow')}`} actionKey="2 Escrow" busy={busy} onClick={() => run('2 Escrow', () => api.escrow(id), (r) => ({ detail: r.state }))} />
+            <Step label={`3 ${t('dealDetail.inspection')}${cross ? ' + swap' : ''}`} actionKey={`3 Inspection${cross ? ' + swap' : ''}`} busy={busy}
+              onClick={() => run(`3 Inspection${cross ? ' + swap' : ''}`, () => api.inspection(id), (r) => ({
+                detail: `funded ${r.invoiceFunded}${r.swapRate ? ` @${r.swapRate}` : ''}`, tx: r.swapTxHash ?? r.fundTxHash,
+              }))} />
+            <Step label={`4 ${t('dealDetail.conditions')}`} actionKey="4 Conditions" busy={busy} onClick={() => run('4 Conditions', () => api.conditions(id))} />
+          </div>
+        </details>
+      </section>
+      </>
+      )}
+
+      {activeTab === 'history' && (
+      <>
       {txs.length > 0 && (
         <section className="panel p-6 lc-noprint">
           <h3 className="text-lg mb-3">{t('dealDetail.transactions')}</h3>
@@ -1056,23 +1211,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       )}
 
       <section className="panel p-6 lc-noprint">
-        <h3 className="text-lg mb-3">{t('dealDetail.activity')}</h3>
-        <ul className="space-y-1.5 text-sm">
-          {log.map((e, i) => (
-            <li key={i} className={e.ok ? 'text-cream' : 'text-red-600 dark:text-red-400'}>
-              <span className="font-medium inline-flex items-center gap-1">
-                {e.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {e.label}
-              </span> — {e.detail}
-              {e.tx && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${e.tx}`}>{t('dealDetail.tx')}</a></>}
-            </li>
-          ))}
-          {log.length === 0 && <li className="text-cream-dim/60">{t('dealDetail.noActions')}</li>}
-        </ul>
-      </section>
-
-      <section className="panel p-6 lc-noprint">
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-lg inline-flex items-center gap-1.5"><History size={16} className="text-steel" />{t('dealDetail.auditTrail')}</h3>
+          <h3 className="text-lg inline-flex items-center gap-1.5"><History size={16} className="text-gold/70" />{t('dealDetail.auditTrail')}</h3>
           <div className="flex items-center gap-3">
             {audit && (
               <span className={`inline-flex items-center gap-1 text-xs ${audit.chainIntact ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
@@ -1093,7 +1233,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               const detail = auditEventDetail(e.eventType, e.payload);
               return (
                 <li key={i} className="flex items-start gap-2">
-                  <Icon size={14} className="text-steel mt-0.5 flex-shrink-0" />
+                  <Icon size={14} className="text-cream-dim mt-0.5 flex-shrink-0" />
                   <div className="min-w-0">
                     <span className="text-cream">{auditEventLabel(e.eventType)}</span>
                     {detail && <span className="text-cream-dim"> — {detail}</span>}
@@ -1108,6 +1248,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           </ul>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 }

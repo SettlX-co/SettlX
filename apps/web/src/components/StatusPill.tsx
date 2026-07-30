@@ -12,11 +12,11 @@ export type PillTone = 'emerald' | 'gold' | 'steel' | 'red' | 'neutral';
 // as-is (theme-aware CSS variables); only the stock Tailwind reds/emeralds
 // need an explicit darker light-mode shade via `dark:`.
 const TONE_CLASS: Record<PillTone, string> = {
-  emerald: 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300',
-  gold: 'border-gold/40 text-gold',
-  steel: 'border-steel/50 text-steel',
-  red: 'border-red-600/50 text-red-700 dark:border-red-500/40 dark:text-red-300',
-  neutral: 'border-ink-600 text-cream-dim',
+  emerald: 'border-emerald-600/40 bg-emerald-600/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-300',
+  gold: 'border-gold/35 bg-gold/10 text-gold',
+  steel: 'border-steel/40 bg-steel/10 text-steel',
+  red: 'border-red-600/40 bg-red-600/10 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300',
+  neutral: 'border-ink-600 bg-ink-600/20 text-cream-dim',
 };
 
 // Solid-fill equivalents of the same tones, for bars/dots/lines (not just
@@ -31,7 +31,7 @@ export const TONE_BAR_CLASS: Record<PillTone, string> = {
 
 export function StatusPill({ label, tone }: { label: string; tone: PillTone }) {
   return (
-    <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] tracking-wide whitespace-nowrap ${TONE_CLASS[tone]}`}>
+    <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] font-sans font-medium tracking-wide whitespace-nowrap ${TONE_CLASS[tone]}`}>
       {label}
     </span>
   );

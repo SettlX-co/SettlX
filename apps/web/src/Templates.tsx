@@ -168,7 +168,7 @@ export function Templates() {
                   value={f.label} onChange={(e) => setField(i, { label: e.target.value })} />
                 <input className="field flex-1" placeholder={t('templates.fieldValue')}
                   value={f.value} onChange={(e) => setField(i, { value: e.target.value })} />
-                <button onClick={() => removeField(i)} className="text-cream-dim hover:text-red-400 px-2"><X size={14} /></button>
+                <button onClick={() => removeField(i)} className="icon-btn hover:!text-red-400" aria-label={t('common.remove')}><X size={14} /></button>
               </div>
             ))}
           </div>

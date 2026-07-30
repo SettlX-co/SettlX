@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { api } from './api';
+import { fmtMoney } from './format';
 import { useTranslation } from 'react-i18next';
 import { TileSkeleton } from './components/Loading';
 import { RefreshCw } from 'lucide-react';
@@ -10,14 +12,21 @@ type Overview = {
   feeAccount: { USDC: string; EURC: string };
 };
 
-function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function Tile({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
   return (
-    <div className="panel p-6">
+    <div className="panel p-6 min-w-0">
       <div className="label mb-2">{label}</div>
-      <div className="text-3xl text-gold">{value}</div>
+      <div className="text-2xl font-semibold text-gold tracking-tight break-words leading-tight">{value}</div>
       {hint && <div className="text-cream-dim/60 text-xs mt-1">{hint}</div>}
     </div>
   );
+}
+
+// Number stays gold (the KPI headline), the currency ticker stays a dim
+// secondary label — gluing both into one gold string reads as one long
+// bright block instead of "a number, with its unit".
+function Money({ amount, ccy }: { amount: string; ccy: string }) {
+  return <>{fmtMoney(amount)} <span className="text-base text-cream-dim/60 font-normal">{ccy}</span></>;
 }
 
 export function Treasury() {
@@ -53,10 +62,15 @@ export function Treasury() {
 
       {data && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <Tile label={t('treasury.escrowTvlUsdc')} value={`${data.escrowTvl.USDC} USDC`} hint={t('treasury.tvlHint')} />
-          <Tile label={t('treasury.escrowTvlEurc')} value={`${data.escrowTvl.EURC} EURC`} hint={t('treasury.tvlHint')} />
+          <Tile label={t('treasury.escrowTvlUsdc')} value={<Money amount={data.escrowTvl.USDC} ccy="USDC" />} hint={t('treasury.tvlHint')} />
+          <Tile label={t('treasury.escrowTvlEurc')} value={<Money amount={data.escrowTvl.EURC} ccy="EURC" />} hint={t('treasury.tvlHint')} />
           <Tile label={t('treasury.activeDeals')} value={String(data.activeDealCount)} />
-          <Tile label={t('treasury.feeAccount')} value={`${data.feeAccount.USDC} USDC / ${data.feeAccount.EURC} EURC`} />
+          <Tile label={t('treasury.feeAccount')} value={
+            <div className="space-y-0.5">
+              <div><Money amount={data.feeAccount.USDC} ccy="USDC" /></div>
+              <div><Money amount={data.feeAccount.EURC} ccy="EURC" /></div>
+            </div>
+          } />
         </div>
       )}
     </div>

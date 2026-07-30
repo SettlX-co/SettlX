@@ -15,7 +15,7 @@ import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { pinCiphertext, fetchCiphertext } from './ipfs';
 import * as ctrl from './controller.service';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateDocumentPdf, buildPreviewContext, DocType, Lang } from './documents';
@@ -142,9 +142,15 @@ const createDealSchema = {
       buyerCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       governingLawCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       incoterm: { type: 'string', enum: [...INCOTERMS_2020] },
+      fundingMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
+      payoutMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
     },
   },
 };
+
+// Ancillary-cost buffer: 10% of the invoice, funded alongside it and swept
+// back to the buyer at COMPLETED if unused (controller fees, etc.).
+const BUFFER_BPS = 1000;
 
 // Health
 app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
@@ -216,6 +222,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   const totalAmount = String(b.totalAmount ?? '0');
   const feeBps = b.feeBps ?? 200;
   const feeAmount = computeFee(totalAmount, feeBps);
+  const bufferAmount = computeFee(totalAmount, BUFFER_BPS);
   const fundedAmount = Number(totalAmount).toFixed(7);
 
   // The seller's country is never taken from the buyer's request — it is
@@ -239,6 +246,9 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     fundingCurrency: b.fundingCurrency ?? 'USDC',
     payoutCurrency: b.payoutCurrency ?? 'USDC',
     totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
+    bufferAmount,
+    fundingMethod: b.fundingMethod ?? 'CRYPTO',
+    payoutMethod: b.payoutMethod ?? 'CRYPTO',
     fundedAmount, context: emptyContext,
     lcMode: b.lcMode ?? false,
     assetDescription: b.assetDescription,
@@ -271,11 +281,13 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
+  const bufferAmount = deal.bufferAmount ?? computeFee(deal.totalAmount, BUFFER_BPS);
   return {
     ...deal,
     feeAmount,
+    bufferAmount,
     sellerPayout: Number(deal.totalAmount).toFixed(7),
-    buyerTotalDue: (Number(deal.totalAmount) + Number(feeAmount)).toFixed(7),
+    buyerTotalDue: (Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount)).toFixed(7),
     feePayer: 'BUYER',
   };
 });
@@ -790,6 +802,46 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
 // VALIDATOR FINALISATION — deal-level 2-of-3 (kind=FINALISE)
 // ===========================================================================
 
+/**
+ * State-transition half of activation: assumes the escrow is already funded
+ * (by whichever path got it there — automatic mint or a confirmed bank wire)
+ * and flips the deal to ACTIVE, then auto-assigns a field inspector.
+ */
+async function finalizeActivation(dealId: string): Promise<{ state: string; controllerId?: string }> {
+  await repo.updateContext(dealId, { escrowFunded: true, fullyFunded: true });
+  await repo.markActivated(dealId);
+  await repo.apply(dealId, 'FINALISE', 'settlx+delubac');
+
+  // Auto-assign a field inspector to the delivery (last) milestone — best effort.
+  let controllerId: string | undefined;
+  try {
+    const ms = await repo.listMilestones(dealId);
+    if (ms.length > 0) {
+      const r = await assignController(dealId, ms[ms.length - 1].seq);
+      controllerId = r.controllerId;
+    }
+  } catch (e: any) {
+    app.log.warn({ dealId, err: e?.message }, 'inspector auto-assign skipped');
+  }
+
+  const deal = await repo.get(dealId);
+  return { state: deal!.state, controllerId };
+}
+
+/**
+ * Funds the escrow (automatic mint) and activates the deal. Escrow must
+ * already be provisioned (finalise/cosign does this for every deal regardless
+ * of funding method, since a fiat-funded deal still needs a contract to mint
+ * into once its bank transfer is confirmed). Called immediately for
+ * fundingMethod=CRYPTO; the FIAT path funds via a bank transfer confirmation
+ * instead (fundEscrowFromWire) and calls finalizeActivation directly.
+ */
+async function activateDeal(dealId: string): Promise<{ state: string; controllerId?: string; fundTxHash?: string }> {
+  const funding = await orch.fundEscrow(dealId);
+  const r = await finalizeActivation(dealId);
+  return { ...r, fundTxHash: funding.fundTxHash };
+}
+
 app.post('/v1/deals/:id/finalise/propose', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
@@ -812,33 +864,28 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async
   if (collected < p.threshold) {
     return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
   }
-  // threshold met -> provision tranche escrow + fund, then FINALISE to ACTIVE
+  // threshold met -> provision escrow (always, regardless of funding method:
+  // a fiat-funded deal still needs a contract to mint into once its wire lands)
   await repo.updateContext(id, { multisigThresholdMet: true });
   const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
   await repo.updateContext(id, { escrowProvisioned: true });
   // Snapshot deadline for display (documents, "refund by"); the contract's
   // rolling timelock is what actually gets enforced and moves forward on release.
   await repo.setRefundDeadline(id, new Date(Date.now() + timelockWindowSecs * 1000));
-  const funding = await orch.fundEscrow(id);
-  await repo.updateContext(id, { escrowFunded: true, fullyFunded: true });
-  await repo.markProposalExecuted(id, 'FINALISE', funding.fundTxHash ?? '');
-  await repo.markActivated(id);
-  await repo.apply(id, 'FINALISE', 'settlx+delubac');
-
-  // Auto-assign a field controller to the delivery (last) milestone — best effort.
-  let controllerId: string | undefined;
-  try {
-    const ms = await repo.listMilestones(id);
-    if (ms.length > 0) {
-      const r = await assignController(id, ms[ms.length - 1].seq);
-      controllerId = r.controllerId;
-    }
-  } catch (e: any) {
-    app.log.warn({ dealId: id, err: e?.message }, 'controller auto-assign skipped');
-  }
 
   const deal = await repo.get(id);
-  return reply.send({ status: 'EXECUTED', state: deal!.state, escrowContractId: contractId, controllerId });
+  if (deal?.fundingMethod === 'FIAT') {
+    // Funding deferred to a dealId-scoped bank transfer — see /v1/transfers/bank/:id/confirm.
+    await repo.markProposalExecuted(id, 'FINALISE', '');
+    return reply.send({
+      status: 'AWAITING_FUNDING', state: deal.state, escrowContractId: contractId,
+      amountDue: (Number(deal.totalAmount) + Number(deal.feeAmount ?? 0) + Number(deal.bufferAmount ?? 0)).toFixed(2),
+    });
+  }
+
+  const { state, controllerId, fundTxHash } = await activateDeal(id);
+  await repo.markProposalExecuted(id, 'FINALISE', fundTxHash ?? '');
+  return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, controllerId });
 });
 
 // ===========================================================================
@@ -914,11 +961,18 @@ const DEMO_BANK_DETAILS = {
 app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
-  const { amount, currency, note } = (req.body as any) ?? {};
+  const { amount, currency, note, dealId } = (req.body as any) ?? {};
   if (!amount || Number(amount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
   if (currency !== 'USDC' && currency !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
+  if (dealId) {
+    const deal = await repo.get(dealId);
+    if (!deal) return reply.code(404).send({ error: 'deal not found' });
+    if (deal.buyerId !== u.userId) return reply.code(403).send({ error: 'only this deal\'s buyer can fund it' });
+    if (deal.fundingMethod !== 'FIAT') return reply.code(409).send({ error: 'this deal is not set up for fiat funding' });
+  }
   const row = await repo.createBankTransferRequest({
     userId: u.userId, amount: String(amount), currency, note: typeof note === 'string' ? note.slice(0, 300) : undefined,
+    dealId: dealId || undefined, direction: 'DEPOSIT',
   });
   return reply.code(201).send({ ...row, bankDetails: DEMO_BANK_DETAILS });
 });
@@ -933,7 +987,11 @@ app.get('/v1/transfers/bank/details', { preHandler: requireAuth }, async () => D
 
 app.get('/v1/transfers/bank', { preHandler: requireOperator }, async () => {
   const rows = await repo.listBankTransferRequests();
-  return Promise.all(rows.map(async (r) => ({ ...r, requesterName: await resolvePartyName(r.userId) })));
+  return Promise.all(rows.map(async (r) => ({
+    ...r,
+    requesterName: await resolvePartyName(r.userId),
+    dealReference: r.dealId ? (await repo.get(r.dealId))?.reference : undefined,
+  })));
 });
 
 app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, async (req, reply) => {
@@ -946,12 +1004,41 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   const confirmedAmount = amount ? String(amount) : row.amount;
   if (Number(confirmedAmount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
 
+  // PAYOUT (seller fiat payout traceability): no mint, the on-chain release
+  // already paid the seller — this just records the wire as sent.
+  if (row.direction === 'PAYOUT') {
+    const updated = await repo.confirmBankTransferRequest(id, {
+      reviewedBy: u.institution, amount: confirmedAmount, reviewNote: note,
+    });
+    return reply.send(updated);
+  }
+
+  // DEPOSIT scoped to a deal awaiting fiat funding: fund the escrow and
+  // activate exactly as the automatic (crypto) path does — the wired amount
+  // the operator confirms here is a reconciliation record, not what actually
+  // gets minted (that's always the deal's own fixed invoice/fee amounts).
+  if (row.dealId) {
+    const deal = await repo.get(row.dealId);
+    if (!deal?.escrowContractId) return reply.code(409).send({ error: 'this deal\'s escrow is not provisioned yet' });
+    if (deal.state !== 'ACCEPTED' || (deal.context as any)?.escrowFunded) {
+      return reply.code(409).send({ error: 'this deal is not awaiting fiat funding' });
+    }
+    const { fundTxHash } = await activateDeal(row.dealId);
+    await repo.markProposalExecuted(row.dealId, 'FINALISE', fundTxHash ?? '');
+    const updated = await repo.confirmBankTransferRequest(id, {
+      reviewedBy: u.institution, amount: confirmedAmount, mintTxHash: fundTxHash, reviewNote: note,
+    });
+    return reply.send({ ...updated, explorer: `https://stellar.expert/explorer/testnet/tx/${fundTxHash}` });
+  }
+
+  const { mintToAccount, sacFor } = await import('@settlx/settlement');
+  const tokenSac = sacFor(row.currency as 'USDC' | 'EURC');
+
   let wallet: string;
   try { wallet = await repo.walletForUser(row.userId); }
   catch { return reply.code(409).send({ error: 'this customer has no provisioned wallet yet' }); }
 
-  const { mintToAccount, sacFor } = await import('@settlx/settlement');
-  const mintTxHash = await mintToAccount(sacFor(row.currency as 'USDC' | 'EURC'), wallet, confirmedAmount);
+  const mintTxHash = await mintToAccount(tokenSac, wallet, confirmedAmount);
   const updated = await repo.confirmBankTransferRequest(id, {
     reviewedBy: u.institution, amount: confirmedAmount, mintTxHash, reviewNote: note,
   });
@@ -1234,6 +1321,105 @@ app.post('/v1/sellers/register', async (req, reply) => {
   }
 });
 
+// ===========================================================================
+// ADMIN — SettlX operator creates buyer/seller/inspector accounts directly
+// (manually or via CSV import), instead of the self-serve invite flow above.
+// No email sending exists in this app, so the password is always generated
+// here and returned once in the response for the operator to relay.
+// ===========================================================================
+
+function generatePassword(): string {
+  return randomBytes(9).toString('base64url'); // 12 chars, URL-safe
+}
+
+function splitList(v: string | undefined): string[] {
+  return (v ?? '').split('|').map((s) => s.trim()).filter(Boolean);
+}
+
+async function createPerson(input: {
+  email: string; name: string; party: 'BUYER' | 'SELLER' | 'INSPECTOR'; country?: string;
+  homePorts?: string[]; zones?: string[]; productTypes?: string[]; missionFee?: string;
+}): Promise<{ userId: string; email: string; publicKey: string; password: string }> {
+  const email = input.email.trim().toLowerCase();
+  const name = input.name.trim();
+  if (!email || !name) throw new Error('email and name are required');
+  if (await repo.findCustomerByEmail(email)) throw new Error(`email already in use: ${email}`);
+  if (await repo.findContactByName(name)) throw new Error(`name already in use: ${name}`);
+
+  const userId = randomUUID();
+  const publicKey = await repo.provisionWalletForUser(userId);
+  await repo.createContact({ userId, name, role: input.party, publicKey, country: input.country });
+  const password = generatePassword();
+  const passwordHash = await bcrypt.hash(password, 10);
+  await repo.createCustomer({ email, passwordHash, userId, party: input.party, displayName: name });
+  if (input.party === 'INSPECTOR') {
+    await ctrl.upsertProfile({
+      userId,
+      homePorts: input.homePorts ?? [],
+      zones: input.zones ?? [],
+      productTypes: input.productTypes ?? [],
+      missionFee: input.missionFee,
+    });
+  }
+  return { userId, email, publicKey, password };
+}
+
+app.get('/v1/admin/people', { preHandler: requireSettlx }, async () => repo.listPeople());
+
+app.post('/v1/admin/people', { preHandler: requireSettlx }, async (req, reply) => {
+  const b = (req.body as any) ?? {};
+  if (!['BUYER', 'SELLER', 'INSPECTOR'].includes(b.party)) {
+    return reply.code(400).send({ error: 'party must be BUYER, SELLER or INSPECTOR' });
+  }
+  try {
+    const person = await createPerson({
+      email: b.email, name: b.name, party: b.party, country: b.country,
+      homePorts: splitList(b.homePorts), zones: splitList(b.zones), productTypes: splitList(b.productTypes),
+      missionFee: b.missionFee,
+    });
+    return reply.code(201).send(person);
+  } catch (e: any) {
+    return reply.code(409).send({ error: e.message });
+  }
+});
+
+// CSV columns: email,name,party,country,homePorts,zones,productTypes,missionFee
+// (the last four are optional and only meaningful for party=INSPECTOR; list
+// columns are pipe-separated, e.g. "SNDKR|INNML").
+app.post('/v1/admin/people/import', { preHandler: requireSettlx }, async (req, reply) => {
+  const file = await (req as any).file();
+  if (!file) return reply.code(400).send({ error: 'file required' });
+  const text = (await file.toBuffer()).toString('utf-8');
+  const lines = text.split(/\r?\n/).map((l: string) => l.trim()).filter((l: string) => l.length > 0);
+  if (lines.length < 2) return reply.code(400).send({ error: 'CSV must have a header row and at least one data row' });
+
+  const header = lines[0].split(',').map((h: string) => h.trim().toLowerCase());
+  const col = (row: string[], name: string) => {
+    const i = header.indexOf(name);
+    return i >= 0 ? row[i]?.trim() : undefined;
+  };
+
+  const results: Array<{ row: number; email?: string; status: 'created' | 'error'; password?: string; error?: string }> = [];
+  for (let i = 1; i < lines.length; i++) {
+    const row = lines[i].split(',');
+    const email = col(row, 'email');
+    try {
+      const party = (col(row, 'party') ?? '').toUpperCase();
+      if (!['BUYER', 'SELLER', 'INSPECTOR'].includes(party)) throw new Error('party must be BUYER, SELLER or INSPECTOR');
+      const person = await createPerson({
+        email: email ?? '', name: col(row, 'name') ?? '', party: party as any, country: col(row, 'country'),
+        homePorts: splitList(col(row, 'homeports')), zones: splitList(col(row, 'zones')),
+        productTypes: splitList(col(row, 'producttypes')), missionFee: col(row, 'missionfee'),
+      });
+      results.push({ row: i + 1, email: person.email, status: 'created', password: person.password });
+    } catch (e: any) {
+      results.push({ row: i + 1, email, status: 'error', error: e.message });
+    }
+  }
+  const created = results.filter((r) => r.status === 'created').length;
+  return reply.send({ total: results.length, created, failed: results.length - created, results });
+});
+
 // seller (or assigned inspector) claims a milestone as delivered
 app.post('/v1/deals/:id/milestones/:seq/claim', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -1332,11 +1518,34 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOp
   await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
   await repo.markMilestoneProposalExecuted(id, m.id, txHash);
   await repo.recordSettlement(id, txHash);
-  if (allReleased) await repo.maybeComplete(id);
+  if (allReleased) {
+    await repo.maybeComplete(id);
+    // Any ancillary-cost buffer left unused (e.g. no inspector fee incurred)
+    // goes straight back to the buyer now that the deal is fully settled.
+    const swept = await orch.sweepBuffer(id).catch((e: any) => {
+      app.log.warn({ dealId: id, err: e?.message }, 'buffer sweep skipped');
+      return null;
+    });
+    if (swept) await repo.recordBufferRefund(id, swept.amount, swept.txHash);
+  }
   // Each validated milestone pushes the contract's rolling timelock forward —
   // refresh the display snapshot to match ("refund by" field, LC document).
   const newDeadline = await orch.refundDeadline(id).catch(() => null);
   if (newDeadline) await repo.setRefundDeadline(id, newDeadline);
+
+  // Seller chose fiat payout: the tranche still lands in their crypto wallet
+  // on-chain exactly as above, but queue a wire so an operator can pay them
+  // by bank and track it — no burn/deduction of the crypto balance.
+  const dealForPayout = await repo.get(id);
+  if (dealForPayout?.payoutMethod === 'FIAT' && dealForPayout.sellerId) {
+    await repo.createBankTransferRequest({
+      userId: dealForPayout.sellerId,
+      amount: m.trancheAmount ?? String((Number(dealForPayout.totalAmount) * m.pct) / 100),
+      currency: dealForPayout.payoutCurrency as 'USDC' | 'EURC',
+      dealId: id, direction: 'PAYOUT',
+      note: `Milestone #${m.seq} — ${m.title}`,
+    });
+  }
 
   return reply.send({
     kind: 'RELEASE',
@@ -1577,7 +1786,14 @@ app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async 
 app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { mid } = req.params as any;
-  const { lcVerified, deliveryNoteVerified, contentsMatch, notes } = (req.body as any) ?? {};
+  const { lcVerified, deliveryNoteVerified, contentsMatch, notes, buyerRating, sellerRating } = (req.body as any) ?? {};
+  const validRating = (r: unknown): r is number => Number.isInteger(r) && (r as number) >= 1 && (r as number) <= 5;
+  if (buyerRating !== undefined && !validRating(buyerRating)) {
+    return reply.code(400).send({ error: 'buyerRating must be an integer 1-5' });
+  }
+  if (sellerRating !== undefined && !validRating(sellerRating)) {
+    return reply.code(400).send({ error: 'sellerRating must be an integer 1-5' });
+  }
 
   const m = await ctrl.getMission(mid);
   if (!m) return reply.code(404).send({ error: 'mission not found' });
@@ -1604,12 +1820,18 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
     status: 'SUBMITTED', submittedAt: new Date(),
     lcVerified: true, deliveryNoteVerified: true, contentsMatch: true,
     notes: notes ?? '',
+    ...(validRating(buyerRating) ? { buyerRating } : {}),
+    ...(validRating(sellerRating) ? { sellerRating } : {}),
   });
+  if (validRating(buyerRating)) await repo.bumpContactRating(deal.buyerId!, buyerRating);
+  if (validRating(sellerRating)) await repo.bumpContactRating(deal.sellerId!, sellerRating);
   await repo.setMilestoneState(m.milestoneId, { state: 'CLAIMED', claimedBy: 'INSPECTOR', claimedAt: new Date() });
   await repo.recordAudit(m.dealId, u.userId, 'CONTROL_REPORT_SUBMITTED', {
     missionId: mid, milestoneSeq: milestone.seq,
     checklist: { lcVerified: true, deliveryNoteVerified: true, contentsMatch: true },
     photoHashes: photos.map((p) => p.sha256), notes: notes ?? '',
+    buyerRating: validRating(buyerRating) ? buyerRating : undefined,
+    sellerRating: validRating(sellerRating) ? sellerRating : undefined,
   });
 
   // Pay the controller (testnet: mint USDC to their custodial wallet).
@@ -1622,6 +1844,7 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
     paidTxHash = await mintToAccount(sacFor('USDC'), wallet, fee);
     await ctrl.updateMission(mid, { status: 'PAID', paidTxHash, paidAt: new Date() });
     await ctrl.bumpControllerStats(m.controllerId);
+    await repo.addBufferUsage(m.dealId, fee);
     await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_PAID', {
       missionId: mid, controllerId: m.controllerId, amount: fee, currency: 'USDC', txHash: paidTxHash,
     });

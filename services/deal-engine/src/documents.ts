@@ -574,13 +574,13 @@ function renderDeliveryNote(doc: PDFKit.PDFDocument, c: DocContext) {
     fr ? '(à faire signer à la réception)' : '(to be signed upon receipt)',
     [
       fr ? 'Expédié par (Vendeur)' : 'Dispatched by (Seller)',
-      fr ? 'Réceptionné par (Acheteur / représentant / contrôleur)' : 'Received by (Buyer / representative / controller)',
+      fr ? 'Réceptionné par (Acheteur / représentant / inspecteur)' : 'Received by (Buyer / representative / inspector)',
     ],
   );
   doc.font('Times-Roman').fontSize(8).fillColor('#999').text(
     fr
-      ? "Colonne de gauche : expédié par le vendeur. Colonne de droite : à faire signer par l'acheteur, son représentant ou le contrôleur assigné, en confirmation de la réception en bon état."
-      : 'Left column: dispatched by the seller. Right column: to be signed by the buyer, their representative, or the assigned controller, confirming receipt in good order.',
+      ? "Colonne de gauche : expédié par le vendeur. Colonne de droite : à faire signer par l'acheteur, son représentant ou l'inspecteur assigné, en confirmation de la réception en bon état."
+      : 'Left column: dispatched by the seller. Right column: to be signed by the buyer, their representative, or the assigned inspector, confirming receipt in good order.',
   );
 }
 

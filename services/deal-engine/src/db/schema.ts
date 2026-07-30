@@ -43,7 +43,15 @@ export const deals = pgTable('deals', {
   sellerAcceptedAt: timestamp('seller_accepted_at', { withTimezone: true }),
   activatedAt: timestamp('activated_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
-
+  // Settlement rail chosen at creation — CRYPTO funds/pays automatically as
+  // today; FIAT defers funding to a dealId-scoped bank transfer (buyer side)
+  // or queues a manual wire for operator traceability (seller payout side).
+  fundingMethod: text('funding_method').notNull().default('CRYPTO'), // CRYPTO | FIAT
+  payoutMethod: text('payout_method').notNull().default('CRYPTO'),  // CRYPTO | FIAT
+  // Ancillary-cost buffer: 10% of totalAmount, funded alongside the invoice,
+  // swept back to the buyer at COMPLETED if unused.
+  bufferAmount: numeric('buffer_amount', { precision: 20, scale: 7 }),
+  bufferUsed: numeric('buffer_used', { precision: 20, scale: 7 }).notNull().default('0'),
 });
 
 // Append-only, hash-chained audit log.
@@ -91,6 +99,12 @@ export const bankTransferRequests = pgTable('bank_transfer_requests', {
   amount: numeric('amount', { precision: 20, scale: 2 }).notNull(),
   currency: text('currency').notNull(), // 'USDC' | 'EURC'
   status: text('status').notNull().default('PENDING'), // PENDING | CONFIRMED | REJECTED
+  // Null dealId = account-level top-up (today's behaviour, mints to the user's
+  // wallet). A dealId scopes it to that deal's escrow instead.
+  dealId: uuid('deal_id'),
+  // DEPOSIT = incoming wire (mints on confirm). PAYOUT = outgoing wire owed to
+  // a seller who chose fiat payout — confirm just marks it wired, no mint.
+  direction: text('direction').notNull().default('DEPOSIT'),
   note: text('note'),
   reviewedBy: text('reviewed_by'),
   reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
@@ -134,6 +148,10 @@ export const contacts = pgTable('contacts', {
   role: text('role').notNull().default('BOTH'),
   publicKey: text('public_key').notNull(),
   country: text('country'),
+  // Buyer/seller reputation, rated by inspectors on mission submission (1-5 each).
+  // Sum+count rather than a stored average so it never drifts from re-computation.
+  ratingSum: integer('rating_sum').notNull().default(0),
+  ratingCount: integer('rating_count').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -286,6 +304,9 @@ export const inspectionMissions = pgTable('inspection_missions', {
   notes: text('notes'),
   photos: jsonb('photos').notNull().default([]),  // [{ id, filename, sha256, size, at, lat?, lng? }]
   declinedBy: jsonb('declined_by').notNull().default([]), // controller userIds who declined (excluded from reassignment)
+  // buyer/seller rating given by the inspector on submission (1-5, optional)
+  buyerRating: integer('buyer_rating'),
+  sellerRating: integer('seller_rating'),
   // payment
   feeAmount: numeric('fee_amount', { precision: 20, scale: 7 }),
   paidTxHash: text('paid_tx_hash'),
