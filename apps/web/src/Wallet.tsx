@@ -6,7 +6,7 @@ import { useUser } from './user';
 import { useTranslation } from 'react-i18next';
 import {
   CheckCircle2, Clock, Coins, Send, RefreshCw, Wallet as WalletIcon, ShieldPlus,
-  Landmark, QrCode, Copy, ArrowDownToLine,
+  Landmark, QrCode, Copy, SlidersHorizontal,
 } from 'lucide-react';
 import { StatusPill, bankTransferStatusTone } from './components/StatusPill';
 import { Tabs } from './components/Tabs';
@@ -14,6 +14,8 @@ import { useToast } from './toast';
 import QRCode from 'qrcode';
 
 type Deposit = { txHash: string; amount: string; asset: string; from: string; at: string };
+type InfoTab = 'overview' | 'deposits' | 'transfers' | 'destinations';
+type OpTab = 'crypto' | 'bank' | 'withdraw';
 
 export function Wallet() {
   const { userId, wallet } = useUser();
@@ -24,8 +26,8 @@ export function Wallet() {
   const [newDest, setNewDest] = useState({ address: '', label: '' });
   const [wd, setWd] = useState({ destination: '', currency: 'USDC' as Currency, amount: '10.0000000' });
 
-  // --- add funds ---
-  const [fundTab, setFundTab] = useState<'bank' | 'crypto'>('crypto');
+  const [infoTab, setInfoTab] = useState<InfoTab>('overview');
+  const [opTab, setOpTab] = useState<OpTab>('crypto');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [deposits, setDeposits] = useState<Deposit[]>([]);
   const [depositsLoading, setDepositsLoading] = useState(true);
@@ -95,192 +97,219 @@ export function Wallet() {
   };
 
   return (
-    <div className="space-y-6 max-w-2xl mx-auto">
-      <section className="panel p-6">
+    <div className="space-y-4 max-w-2xl mx-auto">
+      {/* --- account card: identity, balances, history — one card, switchable views --- */}
+      <section className="panel p-5">
         <h2 className="text-2xl mb-1 inline-flex items-center gap-2"><WalletIcon size={20} className="text-gold" />{t('wallet.title')}</h2>
-        <div className="hr-gold !mx-0 !my-4" />
+        <div className="hr-gold !mx-0 !my-3" />
         {!wallet ? (
           <p className="text-cream-dim/60 text-sm">{t('wallet.loading')}</p>
         ) : (
           <>
-            <p className="text-xs font-mono break-all text-cream-dim">{wallet}</p>
-            <div className="flex gap-6 mt-4">
-              {bal.map((b) => (
-                <div key={b.code} className="text-sm inline-flex items-center gap-1.5">
-                  <Coins size={14} className="text-gold" />
-                  <span className="label">{b.code}</span> <span className="text-cream ml-1">{fmtMoney(b.balance)}</span>
+            <Tabs
+              tabs={[
+                { key: 'overview', label: t('wallet.tabOverview') },
+                { key: 'deposits', label: t('wallet.tabDeposits') },
+                { key: 'transfers', label: t('wallet.tabTransfers'), badge: myTransfers.length || undefined },
+                { key: 'destinations', label: t('wallet.tabDestinations'), badge: dests.length || undefined },
+              ]}
+              active={infoTab}
+              onChange={(k) => setInfoTab(k as InfoTab)}
+            />
+
+            {infoTab === 'overview' && (
+              <div className="mt-3">
+                <p className="text-xs font-mono break-all text-cream-dim">{wallet}</p>
+                <div className="flex flex-wrap gap-6 mt-3">
+                  {bal.map((b) => (
+                    <div key={b.code} className="text-sm inline-flex items-center gap-1.5">
+                      <Coins size={14} className="text-gold" />
+                      <span className="label">{b.code}</span> <span className="text-cream ml-1">{fmtMoney(b.balance)}</span>
+                    </div>
+                  ))}
+                  {bal.length === 0 && <span className="text-cream-dim/60 text-sm">{t('wallet.noBalances')}</span>}
                 </div>
-              ))}
-              {bal.length === 0 && <span className="text-cream-dim/60 text-sm">{t('wallet.noBalances')}</span>}
-            </div>
-            <button onClick={refresh} className="text-gold hover:text-gold-soft text-xs mt-3 transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
+                <button onClick={refresh} className="text-gold hover:text-gold-soft text-xs mt-3 transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
+              </div>
+            )}
+
+            {infoTab === 'deposits' && (
+              <div className="mt-3">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="label inline-flex items-center gap-1.5"><QrCode size={12} />{t('wallet.recentDeposits')}</span>
+                  <button onClick={loadDeposits} className="text-gold hover:text-gold-soft text-xs inline-flex items-center gap-1"><RefreshCw size={11} />{t('common.refresh')}</button>
+                </div>
+                {depositsLoading ? (
+                  <p className="text-cream-dim/60 text-sm">{t('common.loading')}</p>
+                ) : deposits.length === 0 ? (
+                  <p className="text-cream-dim/60 text-sm">{t('wallet.noDeposits')}</p>
+                ) : (
+                  <ul className="text-sm space-y-1.5">
+                    {deposits.map((d) => (
+                      <li key={d.txHash} className="flex items-center justify-between text-xs">
+                        <span className="text-cream">+{d.amount} {d.asset}</span>
+                        <span className="text-cream-dim/60 font-mono">{d.from.slice(0, 6)}…{d.from.slice(-4)}</span>
+                        <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer"
+                          href={`https://stellar.expert/explorer/testnet/tx/${d.txHash}`}>{t('dealDetail.tx')}</a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {infoTab === 'transfers' && (
+              <div className="mt-3">
+                {myTransfers.length === 0 ? (
+                  <p className="text-cream-dim/60 text-sm">{t('wallet.noDeposits')}</p>
+                ) : (
+                  <ul className="text-sm space-y-1.5">
+                    {myTransfers.map((r) => (
+                      <li key={r.id} className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-mono text-cream-dim">{r.reference}</span>
+                        <span className="text-cream">{r.amount} {r.currency}</span>
+                        <span className="text-cream-dim/60">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</span>
+                        <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {infoTab === 'destinations' && (
+              <div className="mt-3">
+                <p className="text-cream-dim text-sm mb-3">{t('wallet.allowlistHint')}</p>
+                <ul className="text-sm mb-3 space-y-1">
+                  {dests.map((d) => (
+                    <li key={d.address} className="font-mono text-xs text-cream-dim inline-flex items-center gap-1">
+                      {d.address} {d.label && <span className="text-cream-dim/60">({d.label})</span>} {d.verified ? <CheckCircle2 size={13} className="text-emerald-700 dark:text-emerald-300" /> : <Clock size={13} className="text-gold" />}
+                    </li>
+                  ))}
+                  {dests.length === 0 && <li className="text-cream-dim/60">{t('wallet.noDestinations')}</li>}
+                </ul>
+                <div className="flex flex-wrap gap-2">
+                  <input className="field flex-1 min-w-[180px] font-mono" placeholder={t('wallet.addressPlaceholder')} value={newDest.address} onChange={(e) => setNewDest({ ...newDest, address: e.target.value })} />
+                  <input className="field w-32" placeholder={t('wallet.labelPlaceholder')} value={newDest.label} onChange={(e) => setNewDest({ ...newDest, label: e.target.value })} />
+                  <button onClick={addDest} className="btn whitespace-nowrap inline-flex items-center gap-1.5"><ShieldPlus size={14} />{t('wallet.add')}</button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </section>
 
+      {/* --- operations card: deposit / bank / withdraw — one card, switchable actions --- */}
       {wallet && (
-        <>
-          {/* --- add funds --- */}
-          <section className="panel p-6">
-            <h3 className="text-lg mb-1 inline-flex items-center gap-2"><ArrowDownToLine size={18} className="text-gold" />{t('wallet.addFunds')}</h3>
-            <p className="text-cream-dim text-sm mb-4">{t('wallet.addFundsHint')}</p>
-            <Tabs
-              tabs={[
-                { key: 'crypto', label: t('wallet.tabCrypto') },
-                { key: 'bank', label: t('wallet.tabBank') },
-              ]}
-              active={fundTab}
-              onChange={(k) => setFundTab(k as 'crypto' | 'bank')}
-            />
+        <section className="panel p-5">
+          <h3 className="text-lg mb-1 inline-flex items-center gap-2"><SlidersHorizontal size={18} className="text-gold" />{t('wallet.operationsTitle')}</h3>
+          <p className="text-cream-dim text-sm mb-3">{t('wallet.operationsHint')}</p>
+          <Tabs
+            tabs={[
+              { key: 'crypto', label: t('wallet.tabCrypto') },
+              { key: 'bank', label: t('wallet.tabBank') },
+              { key: 'withdraw', label: t('wallet.withdraw') },
+            ]}
+            active={opTab}
+            onChange={(k) => setOpTab(k as OpTab)}
+          />
 
-            {fundTab === 'crypto' && (
-              <div className="space-y-4 mt-4">
-                <div className="flex flex-col sm:flex-row gap-4 items-start">
-                  {qrDataUrl && (
-                    <div className="bg-white p-2 rounded-md border border-ink-600 flex-shrink-0">
-                      <img src={qrDataUrl} alt="QR" width={176} height={176} />
-                    </div>
-                  )}
-                  <div className="flex-1 min-w-0 space-y-2">
-                    <p className="text-cream-dim text-sm">{t('wallet.cryptoHint')}</p>
-                    <div className="flex items-center gap-2">
-                      <input readOnly className="field flex-1 font-mono text-xs" value={wallet} />
-                      <button onClick={() => copy(wallet)} className="btn !p-2" title={t('common.copy')}><Copy size={14} /></button>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="label inline-flex items-center gap-1.5"><QrCode size={12} />{t('wallet.recentDeposits')}</span>
-                    <button onClick={loadDeposits} className="text-gold hover:text-gold-soft text-xs inline-flex items-center gap-1"><RefreshCw size={11} />{t('common.refresh')}</button>
-                  </div>
-                  {depositsLoading ? (
-                    <p className="text-cream-dim/60 text-sm">{t('common.loading')}</p>
-                  ) : deposits.length === 0 ? (
-                    <p className="text-cream-dim/60 text-sm">{t('wallet.noDeposits')}</p>
-                  ) : (
-                    <ul className="text-sm space-y-1.5">
-                      {deposits.map((d) => (
-                        <li key={d.txHash} className="flex items-center justify-between text-xs">
-                          <span className="text-cream">+{d.amount} {d.asset}</span>
-                          <span className="text-cream-dim/60 font-mono">{d.from.slice(0, 6)}…{d.from.slice(-4)}</span>
-                          <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer"
-                            href={`https://stellar.expert/explorer/testnet/tx/${d.txHash}`}>{t('dealDetail.tx')}</a>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {fundTab === 'bank' && (
-              <div className="space-y-4 mt-4">
-                {!lastRequest ? (
-                  <div className="flex flex-wrap gap-3 items-end">
-                    <label>
-                      <span className="label block mb-1.5">{t('wallet.amount')}</span>
-                      <input className="field w-32" value={bankForm.amount} onChange={(e) => setBankForm({ ...bankForm, amount: e.target.value })} />
-                    </label>
-                    <label>
-                      <span className="label block mb-1.5">{t('wallet.asset')}</span>
-                      <select className="field" value={bankForm.currency} onChange={(e) => setBankForm({ ...bankForm, currency: e.target.value as Currency })}>
-                        <option>USDC</option><option>EURC</option>
-                      </select>
-                    </label>
-                    <label className="flex-1 min-w-[160px]">
-                      <span className="label block mb-1.5">{t('wallet.bankNote')}</span>
-                      <input className="field w-full" value={bankForm.note} onChange={(e) => setBankForm({ ...bankForm, note: e.target.value })} />
-                    </label>
-                    <button onClick={submitBankRequest} disabled={bankBusy} className="btn-gold inline-flex items-center gap-1.5">
-                      <Landmark size={14} />{t('wallet.bankRequest')}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="rounded-md border border-gold/40 p-4 space-y-3">
-                    <p className="text-emerald-700 dark:text-emerald-300 text-sm inline-flex items-center gap-1.5">
-                      <CheckCircle2 size={14} />{t('wallet.bankRequestCreated')}
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-                      <div><span className="label block mb-0.5">{t('wallet.bankBeneficiary')}</span>{lastRequest.bankDetails.beneficiary}</div>
-                      <div><span className="label block mb-0.5">{t('wallet.bankName')}</span>{lastRequest.bankDetails.bankName}</div>
-                      <div className="inline-flex items-center gap-2">
-                        <div><span className="label block mb-0.5">IBAN</span><span className="font-mono">{lastRequest.bankDetails.iban}</span></div>
-                        <button onClick={() => copy(lastRequest.bankDetails.iban)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
-                      </div>
-                      <div><span className="label block mb-0.5">BIC</span><span className="font-mono">{lastRequest.bankDetails.bic}</span></div>
-                      <div className="sm:col-span-2 inline-flex items-center gap-2">
-                        <div><span className="label block mb-0.5">{t('wallet.bankReference')}</span><span className="font-mono text-gold">{lastRequest.reference}</span></div>
-                        <button onClick={() => copy(lastRequest.reference)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
-                      </div>
-                    </div>
-                    <p className="text-cream-dim/60 text-xs">{t('wallet.bankReferenceHint')}</p>
-                    <p className="text-gold/80 text-xs">{t('wallet.bankDemoNotice')}</p>
-                    <button onClick={() => setLastRequest(null)} className="text-gold hover:text-gold-soft text-xs">{t('wallet.bankNewRequest')}</button>
+          {opTab === 'crypto' && (
+            <div className="space-y-3 mt-3">
+              <div className="flex flex-col sm:flex-row gap-4 items-start">
+                {qrDataUrl && (
+                  <div className="bg-white p-2 rounded-md border border-ink-600 flex-shrink-0">
+                    <img src={qrDataUrl} alt="QR" width={176} height={176} />
                   </div>
                 )}
-                {bankErr && <p className="text-red-600 dark:text-red-400 text-sm">{bankErr}</p>}
-
-                {myTransfers.length > 0 && (
-                  <div>
-                    <span className="label block mb-2">{t('wallet.myTransfers')}</span>
-                    <ul className="text-sm space-y-1.5">
-                      {myTransfers.map((r) => (
-                        <li key={r.id} className="flex items-center justify-between text-xs gap-2">
-                          <span className="font-mono text-cream-dim">{r.reference}</span>
-                          <span className="text-cream">{r.amount} {r.currency}</span>
-                          <span className="text-cream-dim/60">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</span>
-                          <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
-                        </li>
-                      ))}
-                    </ul>
+                <div className="flex-1 min-w-0 space-y-2">
+                  <p className="text-cream-dim text-sm">{t('wallet.cryptoHint')}</p>
+                  <div className="flex items-center gap-2">
+                    <input readOnly className="field flex-1 font-mono text-xs" value={wallet} />
+                    <button onClick={() => copy(wallet)} className="btn !p-2" title={t('common.copy')}><Copy size={14} /></button>
                   </div>
-                )}
+                </div>
               </div>
-            )}
-          </section>
-
-          <section className="panel p-6">
-            <h3 className="text-lg mb-3">{t('wallet.destinations')} <span className="text-cream-dim text-sm">{t('wallet.allowlist')}</span></h3>
-            <ul className="text-sm mb-4 space-y-1">
-              {dests.map((d) => (
-                <li key={d.address} className="font-mono text-xs text-cream-dim inline-flex items-center gap-1">
-                  {d.address} {d.label && <span className="text-cream-dim/60">({d.label})</span>} {d.verified ? <CheckCircle2 size={13} className="text-emerald-700 dark:text-emerald-300" /> : <Clock size={13} className="text-gold" />}
-                </li>
-              ))}
-              {dests.length === 0 && <li className="text-cream-dim/60">{t('wallet.noDestinations')}</li>}
-            </ul>
-            <div className="flex gap-2">
-              <input className="field flex-1 font-mono" placeholder={t('wallet.addressPlaceholder')} value={newDest.address} onChange={(e) => setNewDest({ ...newDest, address: e.target.value })} />
-              <input className="field w-32" placeholder={t('wallet.labelPlaceholder')} value={newDest.label} onChange={(e) => setNewDest({ ...newDest, label: e.target.value })} />
-              <button onClick={addDest} className="btn whitespace-nowrap inline-flex items-center gap-1.5"><ShieldPlus size={14} />{t('wallet.add')}</button>
             </div>
-          </section>
+          )}
 
-          <section className="panel p-6">
-            <h3 className="text-lg mb-3">{t('wallet.withdraw')}</h3>
-            <div className="flex gap-3 items-end">
-              <label className="flex-1">
-                <span className="label block mb-1.5">{t('wallet.to')}</span>
-                <select className="field font-mono text-xs" value={wd.destination} onChange={(e) => setWd({ ...wd, destination: e.target.value })}>
-                  <option value="">{t('wallet.selectRegistered')}</option>
-                  {dests.filter((d) => d.verified).map((d) => <option key={d.address} value={d.address}>{d.label || d.address.slice(0, 12)}…</option>)}
-                </select>
-              </label>
-              <label>
-                <span className="label block mb-1.5">{t('wallet.asset')}</span>
-                <select className="field" value={wd.currency} onChange={(e) => setWd({ ...wd, currency: e.target.value as Currency })}>
-                  <option>USDC</option><option>EURC</option>
-                </select>
-              </label>
-              <label>
-                <span className="label block mb-1.5">{t('wallet.amount')}</span>
-                <input className="field w-28" value={wd.amount} onChange={(e) => setWd({ ...wd, amount: e.target.value })} />
-              </label>
-              <button onClick={doWithdraw} disabled={!wd.destination} className="btn-gold inline-flex items-center gap-1.5"><Send size={14} />{t('wallet.send')}</button>
+          {opTab === 'bank' && (
+            <div className="space-y-3 mt-3">
+              {!lastRequest ? (
+                <div className="flex flex-wrap gap-3 items-end">
+                  <label>
+                    <span className="label block mb-1.5">{t('wallet.amount')}</span>
+                    <input className="field w-32" value={bankForm.amount} onChange={(e) => setBankForm({ ...bankForm, amount: e.target.value })} />
+                  </label>
+                  <label>
+                    <span className="label block mb-1.5">{t('wallet.asset')}</span>
+                    <select className="field" value={bankForm.currency} onChange={(e) => setBankForm({ ...bankForm, currency: e.target.value as Currency })}>
+                      <option>USDC</option><option>EURC</option>
+                    </select>
+                  </label>
+                  <label className="flex-1 min-w-[160px]">
+                    <span className="label block mb-1.5">{t('wallet.bankNote')}</span>
+                    <input className="field w-full" value={bankForm.note} onChange={(e) => setBankForm({ ...bankForm, note: e.target.value })} />
+                  </label>
+                  <button onClick={submitBankRequest} disabled={bankBusy} className="btn-gold inline-flex items-center gap-1.5">
+                    <Landmark size={14} />{t('wallet.bankRequest')}
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-md border border-gold/40 p-4 space-y-3">
+                  <p className="text-emerald-700 dark:text-emerald-300 text-sm inline-flex items-center gap-1.5">
+                    <CheckCircle2 size={14} />{t('wallet.bankRequestCreated')}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div><span className="label block mb-0.5">{t('wallet.bankBeneficiary')}</span>{lastRequest.bankDetails.beneficiary}</div>
+                    <div><span className="label block mb-0.5">{t('wallet.bankName')}</span>{lastRequest.bankDetails.bankName}</div>
+                    <div className="inline-flex items-center gap-2">
+                      <div><span className="label block mb-0.5">IBAN</span><span className="font-mono">{lastRequest.bankDetails.iban}</span></div>
+                      <button onClick={() => copy(lastRequest.bankDetails.iban)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+                    </div>
+                    <div><span className="label block mb-0.5">BIC</span><span className="font-mono">{lastRequest.bankDetails.bic}</span></div>
+                    <div className="sm:col-span-2 inline-flex items-center gap-2">
+                      <div><span className="label block mb-0.5">{t('wallet.bankReference')}</span><span className="font-mono text-gold">{lastRequest.reference}</span></div>
+                      <button onClick={() => copy(lastRequest.reference)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+                    </div>
+                  </div>
+                  <p className="text-cream-dim/60 text-xs">{t('wallet.bankReferenceHint')}</p>
+                  <p className="text-gold/80 text-xs">{t('wallet.bankDemoNotice')}</p>
+                  <button onClick={() => setLastRequest(null)} className="text-gold hover:text-gold-soft text-xs">{t('wallet.bankNewRequest')}</button>
+                </div>
+              )}
+              {bankErr && <p className="text-red-600 dark:text-red-400 text-sm">{bankErr}</p>}
             </div>
-          </section>
-        </>
+          )}
+
+          {opTab === 'withdraw' && (
+            <div className="mt-3">
+              {dests.filter((d) => d.verified).length === 0 && (
+                <p className="text-cream-dim/60 text-sm mb-3">{t('wallet.noVerifiedDestinationsHint')}</p>
+              )}
+              <div className="flex flex-wrap gap-3 items-end">
+                <label className="flex-1 min-w-[160px]">
+                  <span className="label block mb-1.5">{t('wallet.to')}</span>
+                  <select className="field font-mono text-xs w-full" value={wd.destination} onChange={(e) => setWd({ ...wd, destination: e.target.value })}>
+                    <option value="">{t('wallet.selectRegistered')}</option>
+                    {dests.filter((d) => d.verified).map((d) => <option key={d.address} value={d.address}>{d.label || d.address.slice(0, 12)}…</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span className="label block mb-1.5">{t('wallet.asset')}</span>
+                  <select className="field" value={wd.currency} onChange={(e) => setWd({ ...wd, currency: e.target.value as Currency })}>
+                    <option>USDC</option><option>EURC</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="label block mb-1.5">{t('wallet.amount')}</span>
+                  <input className="field w-28" value={wd.amount} onChange={(e) => setWd({ ...wd, amount: e.target.value })} />
+                </label>
+                <button onClick={doWithdraw} disabled={!wd.destination} className="btn-gold inline-flex items-center gap-1.5"><Send size={14} />{t('wallet.send')}</button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

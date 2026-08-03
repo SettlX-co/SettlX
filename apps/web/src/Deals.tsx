@@ -5,8 +5,8 @@ import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone } from './components/StatusPill';
 import { dealProgressRatio } from './components/DealTimeline';
-import { CheckCircle2, X, Search, Inbox, ChevronDown } from 'lucide-react';
-import { TableSkeleton } from './components/Loading';
+import { CheckCircle2, X, Search, Inbox, ChevronDown, Sparkles } from 'lucide-react';
+import { TableSkeleton, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
 import { Checkbox } from './components/Checkbox';
 
@@ -144,6 +144,47 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
 
   const ready = !!form.sellerId && !!form.buyerCountry && pctOk && milestonesNamed && !busy;
 
+  // --- AI autofill (step 1) ---
+  const [showAi, setShowAi] = useState(false);
+  const [aiDescription, setAiDescription] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+
+  const runAutofill = async () => {
+    if (!aiDescription.trim()) return;
+    setErr(''); setMsg(''); setAiBusy(true);
+    try {
+      const fields = await api.assistantAutofill(aiDescription.trim());
+      // sellerId is deliberately never touched — it's a real account the
+      // buyer must still pick themselves.
+      setForm((f) => ({
+        ...f,
+        assetDescription: fields.assetDescription || f.assetDescription,
+        totalAmount: fields.totalAmount || f.totalAmount,
+        fundingCurrency: fields.fundingCurrency || f.fundingCurrency,
+        payoutCurrency: fields.payoutCurrency || f.payoutCurrency,
+        fundingMethod: fields.fundingMethod || f.fundingMethod,
+        payoutMethod: fields.payoutMethod || f.payoutMethod,
+        timelockWindowSecs: fields.timelockWindowSecs || f.timelockWindowSecs,
+        productType: fields.productType || f.productType,
+        destinationPort: fields.destinationPort || f.destinationPort,
+        lcMode: fields.lcMode,
+        buyerCountry: fields.buyerCountry || f.buyerCountry,
+        governingLawCountry: fields.governingLawCountry || f.governingLawCountry,
+        incoterm: (fields.incoterm as Incoterm | '') || f.incoterm,
+      }));
+      if (fields.milestones?.length) {
+        setMilestones(fields.milestones.map((m) => ({ title: m.title, pct: m.pct })));
+      }
+      setMsg(t('assistant.autofillDone'));
+      setShowAi(false);
+      setAiDescription('');
+    } catch (e: any) {
+      setErr(e.message || t('assistant.error'));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const create = async () => {
     setErr(''); setMsg(''); setBusy(true);
     try {
@@ -196,6 +237,25 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
 
           <Step n={1} title={t('deals.step1Title')} summary={step1Summary} done={step1Valid}
             open={openStep === 1} onToggle={() => setOpenStep(1)}>
+          <div className="flex justify-end mb-3">
+            <button type="button" onClick={() => setShowAi((s) => !s)}
+              className="btn text-sm inline-flex items-center gap-1.5">
+              <Sparkles size={14} className="text-gold" />{t('assistant.autofillButton')}
+            </button>
+          </div>
+          {showAi && (
+            <div className="panel-flat p-4 mb-4 space-y-2">
+              <textarea className="field w-full min-h-20" placeholder={t('assistant.autofillPlaceholder')}
+                value={aiDescription} onChange={(e) => setAiDescription(e.target.value)} disabled={aiBusy} />
+              <div className="flex items-center justify-between">
+                <span className="text-cream-dim/60 text-xs">{t('assistant.autofillHint')}</span>
+                <button type="button" onClick={runAutofill} disabled={aiBusy || !aiDescription.trim()}
+                  className="btn-gold text-sm inline-flex items-center gap-1.5">
+                  {aiBusy && <Spinner size={13} />}{t('assistant.autofillSubmit')}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={t('deals.seller')}>
               <div className="flex gap-2">

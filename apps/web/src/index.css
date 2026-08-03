@@ -3,11 +3,46 @@
 @tailwind utilities;
 
 html {
-  /* Reserve the scrollbar's width permanently instead of letting it pop in
-     and out as tab content changes height (e.g. Wallet's Crypto/Bank tabs) —
-     otherwise every such height change yanks the whole page a scrollbar's
-     width sideways. */
-  scrollbar-gutter: stable;
+  /* Firefox — thin themed scrollbar, matches the ::-webkit- rules below */
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--c-ink-600)) transparent;
+  /* No scrollbar-gutter:stable here on purpose: reserving a permanent gutter
+     made Windows render the *native* classic scrollbar (arrows included) in
+     that reserved space whenever the page didn't actually need to scroll —
+     ignoring the ::-webkit-scrollbar theme below entirely. A real, themed,
+     arrow-free scrollbar only ever appears now when a page genuinely
+     overflows; pages sized to fit (see Wallet.tsx spacing) show nothing. */
+}
+
+/* A page just a few pixels taller than the viewport is common (a panel's
+   padding, a loaded badge) and shouldn't need scrolling to matter visually —
+   but the OS's default scrollbar (classic Windows theme: a thick track with
+   up/down arrow buttons) looks like a foreign widget dropped onto a themed
+   dark UI. Replace it with a slim themed thumb and drop the arrow buttons
+   everywhere in the app (Chromium/WebKit; Firefox uses the rules above). */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--c-ink-600));
+  border-radius: 999px;
+  border: 2px solid rgb(var(--c-ink-900));
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(var(--c-gold) / 0.5);
+}
+::-webkit-scrollbar-button {
+  display: none;
+  height: 0;
+  width: 0;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 @layer base {

@@ -35,6 +35,23 @@ export interface Session {
 
 export type SettlementMethod = 'CRYPTO' | 'FIAT';
 
+export interface AssistantAutofillResult {
+  assetDescription: string;
+  totalAmount: string;
+  fundingCurrency: Currency;
+  payoutCurrency: Currency;
+  fundingMethod: SettlementMethod;
+  payoutMethod: SettlementMethod;
+  timelockWindowSecs: number;
+  productType: string;
+  destinationPort: string;
+  lcMode: boolean;
+  buyerCountry: string;
+  governingLawCountry: string;
+  incoterm: string;
+  milestones: Array<{ title: string; pct: number }>;
+}
+
 export interface Deal {
   id: string;
   reference: string;
@@ -503,6 +520,12 @@ export const api = {
   inspection: (id: string) => req<InspectionResult>('POST', `/v1/deals/${id}/inspection`),
   conditions: (id: string) => req<Deal>('POST', `/v1/deals/${id}/conditions`),
   audit: (id: string) => req<{ chainIntact: boolean; count: number; events: Array<{ eventType: string; actor: string; payload: any; thisHash: string; createdAt: string }> }>('GET', `/v1/deals/${id}/audit`),
+
+  // assistant — advisory only, never mutates data itself (see server-side assistant.ts)
+  assistantChat: (messages: Array<{ role: 'user' | 'assistant'; content: string }>) =>
+    req<{ reply: string }>('POST', '/v1/assistant/chat', { messages }),
+  assistantAutofill: (description: string) =>
+    req<AssistantAutofillResult>('POST', '/v1/assistant/autofill', { description }),
 
   // Horizon balance (testnet, read-only) — leave credentials off; it's a third-party origin
   balance: async (publicKey: string) => {

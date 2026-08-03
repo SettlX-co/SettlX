@@ -20,6 +20,8 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateDocumentPdf, buildPreviewContext, DocType, Lang } from './documents';
 import { PDFParse } from 'pdf-parse';
+import rateLimit from '@fastify/rate-limit';
+import { chatWithAssistant, autofillDealForm } from './assistant';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -47,6 +49,9 @@ app.register(jwt, {
   secret: process.env.JWT_SECRET ?? 'dev-only-insecure-secret-change-me',
   cookie: { cookieName: 'settlx_session', signed: false },
 });
+// global: false — only routes that opt in via `config: { rateLimit: {...} }`
+// are throttled (the assistant routes below); every other route is untouched.
+app.register(rateLimit, { global: false });
 
 // ---- auth guards (declared before use) ----
 async function requireAuth(req: any, reply: any) {
@@ -1960,6 +1965,51 @@ app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, a
   reply.header('Content-Type', 'application/octet-stream');
   reply.header('Content-Disposition', `attachment; filename="${doc.filename}"`);
   return reply.send(plaintext);
+});
+
+// ===========================================================================
+// ASSISTANT — advisory only (never mutates data itself; see assistant.ts)
+// ===========================================================================
+
+const assistantRateLimitConfig = {
+  rateLimit: {
+    max: 20,
+    timeWindow: '10 minutes',
+    keyGenerator: (req: any) => req.user?.userId ?? req.user?.sub ?? req.ip,
+  },
+};
+
+app.post('/v1/assistant/chat', { preHandler: requireAuth, config: assistantRateLimitConfig }, async (req, reply) => {
+  const u = (req as any).user;
+  const b = req.body as any;
+  if (!Array.isArray(b?.messages) || b.messages.length === 0) {
+    return reply.code(400).send({ error: 'messages required' });
+  }
+  try {
+    const reply_ = await chatWithAssistant(b.messages, { role: u.role, party: u.party });
+    return { reply: reply_ };
+  } catch (e: any) {
+    req.log.error(e);
+    return reply.code(502).send({ error: 'assistant unavailable' });
+  }
+});
+
+app.post('/v1/assistant/autofill', { preHandler: requireAuth, config: assistantRateLimitConfig }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+    return reply.code(403).send({ error: 'only a buyer can use deal autofill' });
+  }
+  const b = req.body as any;
+  if (!b?.description || typeof b.description !== 'string') {
+    return reply.code(400).send({ error: 'description required' });
+  }
+  try {
+    const fields = await autofillDealForm(b.description);
+    return fields;
+  } catch (e: any) {
+    req.log.error(e);
+    return reply.code(502).send({ error: 'assistant unavailable' });
+  }
 });
 
 // ===========================================================================

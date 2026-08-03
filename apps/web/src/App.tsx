@@ -23,6 +23,7 @@ import {
 import { Spinner } from './components/Loading';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
+import { AssistantChat } from './components/AssistantChat';
 import { ToastProvider } from './toast';
 import { useTranslation } from 'react-i18next';
 
@@ -199,6 +200,7 @@ function Shell() {
         {view.name === 'templates' && isSettlxOperator && <Templates />}
         {view.name === 'admin' && isSettlxOperator && <Admin />}
       </main>
+      <AssistantChat />
     </div>
   );
 }
