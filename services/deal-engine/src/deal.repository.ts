@@ -322,16 +322,35 @@ export class DealRepository {
     return p;
   }
 
+  // `SELECT ... FOR UPDATE` inside a transaction: without this, two
+  // near-simultaneous cosign requests for the same milestone (two operators
+  // clicking within the same DB round-trip) could both read the proposal
+  // BEFORE either write lands, both independently compute "this is the 2nd
+  // approval, threshold met", and both go on to call the on-chain
+  // `release_amount` for the same milestone — a real double-payout, since
+  // the contract itself only tracks a cumulative total, not milestone
+  // identity, so it has no way to know the second call was a duplicate. The
+  // row lock serializes the two requests: the second one only proceeds
+  // after the first has committed, at which point it sees `status !==
+  // 'PROPOSED'` and throws instead of executing again.
   async addMilestoneApproval(dealId: string, milestoneId: string, approver: string, rationale?: string) {
-    const p = await this.getMilestoneProposal(dealId, milestoneId);
-    if (!p) throw new Error('no open milestone proposal');
-    if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
-    const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
-    if (approvals.some((a) => a.approver === approver)) throw new Error(`${approver} already approved`);
-    approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
-    await db.update(schema.releaseProposals).set({ approvals, updatedAt: new Date() })
-      .where(eq(schema.releaseProposals.id, p.id));
-    return { ...p, approvals };
+    return db.transaction(async (tx) => {
+      const [p] = await tx.select().from(schema.releaseProposals)
+        .where(and(
+          eq(schema.releaseProposals.dealId, dealId),
+          eq(schema.releaseProposals.milestoneId, milestoneId),
+        ))
+        .for('update')
+        .limit(1);
+      if (!p) throw new Error('no open milestone proposal');
+      if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
+      const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
+      if (approvals.some((a) => a.approver === approver)) throw new Error(`${approver} already approved`);
+      approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
+      await tx.update(schema.releaseProposals).set({ approvals, updatedAt: new Date() })
+        .where(eq(schema.releaseProposals.id, p.id));
+      return { ...p, approvals };
+    });
   }
 
   async markMilestoneProposalExecuted(dealId: string, milestoneId: string, txHash: string) {
@@ -483,19 +502,28 @@ export class DealRepository {
     return p;
   }
 
+  // Same TOCTOU concern as addMilestoneApproval above: row-locked inside a
+  // transaction so two near-simultaneous cosigns for the same deal-level
+  // proposal can't both independently observe "threshold met" and both
+  // trigger the on-chain release/refund.
   async addApproval(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
-    const p = await this.getProposal(dealId, kind);
-    if (!p) throw new Error('no open proposal to co-sign');
-    if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
-    const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
-    if (approvals.some((a) => a.approver === approver)) {
-      throw new Error(`${approver} has already approved`);
-    }
-    approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
-    await db.update(schema.releaseProposals)
-      .set({ approvals, updatedAt: new Date() })
-      .where(eq(schema.releaseProposals.id, p.id));
-    return { ...p, approvals };
+    return db.transaction(async (tx) => {
+      const [p] = await tx.select().from(schema.releaseProposals)
+        .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, kind)))
+        .for('update')
+        .limit(1);
+      if (!p) throw new Error('no open proposal to co-sign');
+      if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
+      const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
+      if (approvals.some((a) => a.approver === approver)) {
+        throw new Error(`${approver} has already approved`);
+      }
+      approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
+      await tx.update(schema.releaseProposals)
+        .set({ approvals, updatedAt: new Date() })
+        .where(eq(schema.releaseProposals.id, p.id));
+      return { ...p, approvals };
+    });
   }
 
   async markProposalExecuted(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', txHash: string) {

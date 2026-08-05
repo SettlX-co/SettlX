@@ -982,7 +982,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         {milestones.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('dealDetail.noMilestones')}</p>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Desktop/tablet: table. A horizontally-scrolling table on a phone
+              is functional but never reads as "premium" — below sm, a
+              stacked card per milestone replaces it instead of shrinking. */}
+          <div className="overflow-x-auto hidden sm:block">
           <table className="w-full text-sm min-w-[560px]">
             <thead>
               <tr className="border-b border-ink-600">
@@ -1010,6 +1014,22 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             </tbody>
           </table>
           </div>
+
+          <div className="space-y-3 sm:hidden">
+            {milestones.map((m) => (
+              <div key={m.id} className="panel-flat p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cream font-medium">#{m.seq} {m.title}</span>
+                  <StatusPill label={m.state} tone={milestoneStateTone(m.state)} />
+                </div>
+                <div className="text-cream-dim text-xs mt-1.5">
+                  {m.pct}% · {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
+                </div>
+                {rowActions(m) && <div className="mt-3">{rowActions(m)}</div>}
+              </div>
+            ))}
+          </div>
+          </>
         )}
       </section>
 
@@ -1182,7 +1202,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       {txs.length > 0 && (
         <section className="panel p-6 lc-noprint">
           <h3 className="text-lg mb-3">{t('dealDetail.transactions')}</h3>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto hidden sm:block">
           <table className="w-full text-sm min-w-[560px]">
             <thead>
               <tr className="border-b border-ink-600">
@@ -1206,6 +1226,22 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               ))}
             </tbody>
           </table>
+          </div>
+
+          <div className="space-y-2 sm:hidden">
+            {txs.map((tx, i) => (
+              <div key={i} className="panel-flat p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cream text-sm">{tx.label}</span>
+                  <a className="text-gold hover:text-gold-soft text-xs whitespace-nowrap" target="_blank" rel="noreferrer"
+                    href={`https://stellar.expert/explorer/testnet/tx/${tx.txHash}`}>{t('dealDetail.tx')}</a>
+                </div>
+                <div className="flex items-center justify-between mt-1">
+                  <span className="text-cream-dim text-sm">{tx.amount ? `${tx.amount} ${tx.currency}` : '—'}</span>
+                  <span className="text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</span>
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       )}

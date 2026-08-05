@@ -103,6 +103,20 @@ html {
   h1, h2, .font-display {
     @apply font-serif;
   }
+  /* One rule for keyboard-focus everywhere, instead of chasing every ad-hoc
+     `<button className="text-gold ...">` link across the app individually —
+     plenty of controls (table "Open" links, tab bars, "+ New") are plain
+     text buttons with no `.btn` class at all. `:focus-visible` only fires
+     for keyboard navigation, not mouse clicks, so this never adds visual
+     noise to normal pointer use. `.btn-gold` opts out here (see its own
+     `:focus-visible` rule) because it already owns `box-shadow` for its
+     ambient glow and needs the ring layered into that same property. */
+  button:not(.btn-gold):focus-visible,
+  a:focus-visible,
+  select:not(.field):focus-visible,
+  [tabindex]:focus-visible {
+    @apply outline-none ring-2 ring-gold/50 rounded-sm;
+  }
 }
 
 @layer components {
@@ -138,13 +152,22 @@ html {
   .btn-gold {
     @apply px-4 py-2 rounded-md text-ink-900 font-medium font-sans
            transition-all duration-200 ease-out disabled:opacity-40 text-sm
-           active:scale-[0.98] disabled:active:scale-100;
+           active:scale-[0.98] disabled:active:scale-100
+           focus-visible:outline-none;
     background-image: var(--gradient-gold);
     box-shadow: var(--shadow-gold);
   }
   .btn-gold:hover:not(:disabled) {
     filter: brightness(1.06);
     box-shadow: 0 8px 24px -6px rgb(var(--c-gold) / 0.45);
+  }
+  /* .btn-gold already owns `box-shadow` for its ambient glow, so the
+     keyboard-focus ring is layered into that same property here (glow +
+     ring, comma-separated) instead of via the `ring-*` utility, which would
+     silently lose to whichever box-shadow declaration comes later in the
+     cascade. */
+  .btn-gold:focus-visible {
+    box-shadow: var(--shadow-gold), 0 0 0 2px rgb(var(--c-ink-900)), 0 0 0 4px rgb(var(--c-gold) / 0.5);
   }
   .field {
     @apply w-full bg-ink-900 border border-ink-600 rounded-md px-3 py-2 font-sans
@@ -199,6 +222,14 @@ html {
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Replays whenever a StatusPill's label changes (deal/milestone/mission
+   state transition) — a quick pop instead of a silent, glitch-looking swap. */
+@keyframes pill-in {
+  from { opacity: 0; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-pill-in { animation: pill-in 0.25s ease-out; }
 
 @media print {
   body * { visibility: hidden; }

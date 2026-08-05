@@ -73,6 +73,8 @@
     "payoutMethodHint": "Fiat: the seller is still paid on-chain, plus a wire is queued for the operator to send manually.",
     "refundWindow": "Auto-refund window",
     "days14": "14 days", "days30": "30 days", "days60": "60 days", "days90": "90 days",
+    "onboardingTitle": "New here? Here's the fast path.",
+    "onboardingBody": "Pick your seller, describe the goods in plain language, then hit \"Fill with AI\" to auto-complete the rest of step 1. Milestones and documents come next — each step collapses once you're done with it.",
     "step1Title": "Terms & parties",
     "step2Title": "Milestones",
     "step3Title": "Documents",

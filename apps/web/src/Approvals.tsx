@@ -77,7 +77,8 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
             <p>{t('approvals.noProposals')}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <div className="overflow-x-auto hidden sm:block">
           <table className="w-full text-sm min-w-[640px]">
             <thead>
               <tr className="border-y border-ink-600">
@@ -123,6 +124,41 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
             </tbody>
           </table>
           </div>
+
+          <div className="space-y-2 sm:hidden">
+            {rows.map((row) => {
+              const signedBy = new Set(row.approvals.map((a) => a.approver));
+              const iSigned = me ? signedBy.has(me) : true;
+              const key = row.dealId + row.kind;
+              return (
+                <div key={key} className="panel-flat p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</span>
+                    <StatusPill label={row.kind} tone={proposalKindTone(row.kind)} />
+                  </div>
+                  <div className="text-cream text-sm mt-1.5">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</div>
+                  <div className="flex gap-1.5 mt-2">
+                    {APPROVERS.map((a) => (
+                      <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${
+                        signedBy.has(a) ? 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300' : 'border-ink-600 text-cream-dim/50'
+                      }`}>{signedBy.has(a) && <CheckCircle2 size={11} />}{a}</span>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between mt-3">
+                    <button onClick={() => onOpen(row.dealId)} className="text-gold hover:text-gold-soft text-sm transition-colors">{t('common.open')}</button>
+                    <button
+                      onClick={() => cosign(row)}
+                      disabled={!!busy || iSigned}
+                      className="btn-gold !py-1 !px-3 text-xs"
+                      title={iSigned ? t('approvals.alreadySignedTitle', { me }) : ''}>
+                      {busy === key ? <Spinner size={13} /> : iSigned ? t('approvals.meSigned', { me }) : t('approvals.cosignAs', { me })}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          </>
         )}
 
         {msg && <p className="text-emerald-700 dark:text-emerald-300 text-sm mt-4">{msg}</p>}

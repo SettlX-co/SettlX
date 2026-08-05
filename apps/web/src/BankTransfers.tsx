@@ -69,7 +69,8 @@ export function BankTransfers() {
             <p className="text-sm">{t('bankTransfers.noPending')}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <div className="overflow-x-auto hidden sm:block">
             <table className="w-full text-sm min-w-[720px]">
               <thead>
                 <tr className="border-y border-ink-600">
@@ -126,6 +127,50 @@ export function BankTransfers() {
               </tbody>
             </table>
           </div>
+
+          <div className="space-y-2 sm:hidden">
+            {pending.map((r) => (
+              <div key={r.id} className="panel-flat p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-gold">{r.reference}</span>
+                  <span className="text-cream-dim/70 text-xs">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</span>
+                </div>
+                <div className="text-cream text-sm mt-1">{r.requesterName}</div>
+                <div className="text-cream-dim text-xs mt-0.5">
+                  {r.dealReference ? (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="font-mono">{r.dealReference}</span>
+                      <StatusPill label={r.direction === 'PAYOUT' ? t('bankTransfers.payout') : t('bankTransfers.deposit')}
+                        tone={r.direction === 'PAYOUT' ? 'steel' : 'gold'} />
+                    </span>
+                  ) : t('bankTransfers.accountTopUp')}
+                </div>
+                <div className="mt-2">
+                  {r.direction === 'PAYOUT' ? (
+                    <span className="text-cream text-sm">{r.amount} {r.currency}</span>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input className="field w-28 text-xs" value={amountDrafts[r.id] ?? r.amount}
+                        onChange={(e) => setAmountDrafts((d) => ({ ...d, [r.id]: e.target.value }))} />
+                      <span className="text-cream-dim text-xs">{r.currency}</span>
+                    </div>
+                  )}
+                </div>
+                {r.note && <div className="text-cream-dim text-xs mt-1.5">{r.note}</div>}
+                <div className="flex items-center gap-2 mt-3">
+                  <button onClick={() => confirm(r)} disabled={!!busy} className="btn-gold !py-1 !px-2 text-xs inline-flex items-center gap-1">
+                    {busy === r.id ? <Spinner size={12} /> : <CheckCircle2 size={12} />}
+                    {r.direction === 'PAYOUT' ? t('bankTransfers.markWired') : t('bankTransfers.confirm')}
+                  </button>
+                  <button onClick={() => setRejecting(r)} disabled={!!busy}
+                    className="btn !py-1 !px-2 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300 inline-flex items-center gap-1">
+                    <XCircle size={12} />{t('bankTransfers.reject')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          </>
         )}
         {err && <p className="text-red-600 dark:text-red-400 text-sm mt-4">{err}</p>}
       </section>
@@ -133,7 +178,7 @@ export function BankTransfers() {
       {resolved.length > 0 && (
         <section className="panel p-6">
           <h3 className="text-lg mb-4">{t('bankTransfers.history')}</h3>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto hidden sm:block">
             <table className="w-full text-sm min-w-[640px]">
               <thead>
                 <tr className="border-y border-ink-600">
@@ -165,6 +210,26 @@ export function BankTransfers() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          <div className="space-y-2 sm:hidden">
+            {resolved.map((r) => (
+              <div key={r.id} className="panel-flat p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-cream-dim">{r.reference}</span>
+                  <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
+                </div>
+                <div className="text-cream text-sm mt-1">{r.requesterName}</div>
+                <div className="text-cream-dim text-xs mt-0.5 font-mono">{r.dealReference ?? '—'}</div>
+                <div className="flex items-center justify-between mt-1.5">
+                  <span className="text-cream text-sm">{r.amount} {r.currency}</span>
+                  {r.mintTxHash && (
+                    <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
+                      href={`https://stellar.expert/explorer/testnet/tx/${r.mintTxHash}`}>{t('dealDetail.tx')}</a>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       )}

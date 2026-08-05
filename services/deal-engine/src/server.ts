@@ -2024,8 +2024,30 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? APP_ORIGIN)
   .map((o) => o.trim())
   .filter(Boolean);
 
+// Audit finding: the escrow contract's 2-of-3 governance (SettlX / Delubac /
+// arbitration) is only a real security boundary if those three keys are held
+// independently. Today this same process reads and signs with all three —
+// a code-level check can't fix that (it needs separate signing
+// infrastructure per institution), but it can at least fail loudly instead
+// of silently running with a degraded security model, e.g. two "distinct"
+// institutions accidentally sharing one secret.
+function warnIfSignerKeysAreNotIndependent() {
+  const keys = ['SETTLX_SECRET', 'DELUBAC_SECRET', 'ARBITRATION_SECRET'] as const;
+  const values = keys.map((k) => process.env[k]).filter(Boolean) as string[];
+  const distinct = new Set(values);
+  if (values.length > 1 && distinct.size < values.length) {
+    app.log.warn(
+      '⚠ SETTLX_SECRET / DELUBAC_SECRET / ARBITRATION_SECRET are not all distinct — ' +
+      'the on-chain 2-of-3 escrow threshold provides no real protection beyond a single ' +
+      'compromised key in this configuration. Fine for a shared testnet demo; must be fixed ' +
+      '(separate signing services/HSMs per institution) before handling real funds.',
+    );
+  }
+}
+
 async function start() {
   try {
+    warnIfSignerKeysAreNotIndependent();
     await app.register(cors, {
       origin: ALLOWED_ORIGINS,
       credentials: true,

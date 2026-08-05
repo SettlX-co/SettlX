@@ -73,6 +73,8 @@
     "payoutMethodHint": "Fiat : le vendeur est quand même payé on-chain, plus un virement est mis en file pour que l'opérateur l'envoie manuellement.",
     "refundWindow": "Délai de remboursement automatique",
     "days14": "14 jours", "days30": "30 jours", "days60": "60 jours", "days90": "90 jours",
+    "onboardingTitle": "Nouveau ici ? Le chemin le plus rapide.",
+    "onboardingBody": "Choisis ton vendeur, décris la marchandise en langage naturel, puis clique sur « Remplir avec l'IA » pour compléter automatiquement le reste de l'étape 1. Les jalons et documents viennent ensuite — chaque étape se replie une fois terminée.",
     "step1Title": "Conditions & parties",
     "step2Title": "Jalons",
     "step3Title": "Documents",

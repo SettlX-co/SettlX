@@ -30,8 +30,14 @@ export const TONE_BAR_CLASS: Record<PillTone, string> = {
 };
 
 export function StatusPill({ label, tone }: { label: string; tone: PillTone }) {
+  // A deal/milestone/mission changing state is the single most important
+  // "something happened" moment in the app — a silent re-render read as a
+  // glitch, not an update. Re-keying on `label` remounts the span whenever
+  // the status text actually changes (not on every parent re-render), which
+  // replays the `animate-pill-in` entrance defined in index.css.
   return (
-    <span className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] font-sans font-medium tracking-wide whitespace-nowrap ${TONE_CLASS[tone]}`}>
+    <span key={label}
+      className={`inline-block px-2.5 py-0.5 rounded-full border text-[11px] font-sans font-medium tracking-wide whitespace-nowrap transition-colors duration-300 animate-pill-in ${TONE_CLASS[tone]}`}>
       {label}
     </span>
   );

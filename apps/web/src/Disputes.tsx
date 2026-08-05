@@ -42,7 +42,8 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
             <p>{t('disputes.none')}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <div className="overflow-x-auto hidden sm:block">
           <table className="w-full text-sm min-w-[640px]">
             <thead>
               <tr className="border-y border-ink-600">
@@ -70,6 +71,22 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
             </tbody>
           </table>
           </div>
+
+          <div className="space-y-2 sm:hidden">
+            {rows.map((r) => (
+              <button key={r.milestoneId} onClick={() => onOpen(r.dealId)}
+                className="panel-flat p-3 w-full text-left hover:border-gold/40 transition-colors">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-cream-dim">{r.reference}</span>
+                  <span className="text-cream-dim/70 text-xs">{ageLabel(r.disputedAt, t)}</span>
+                </div>
+                <div className="text-cream text-sm mt-1">#{r.seq} {r.title}</div>
+                <div className="text-cream-dim text-xs mt-0.5 truncate">{r.disputeReason || '—'}</div>
+                <div className="text-cream text-sm mt-1.5">{r.trancheAmount ?? r.totalAmount} {r.fundingCurrency}</div>
+              </button>
+            ))}
+          </div>
+          </>
         )}
 
         {err && <p className="text-red-600 dark:text-red-400 text-sm mt-4">{err}</p>}

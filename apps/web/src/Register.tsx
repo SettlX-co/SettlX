@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { useTranslation, Trans } from 'react-i18next';
+import { Logomark } from './components/Logomark';
 
 export function Register() {
   const { t } = useTranslation();
@@ -32,7 +33,10 @@ export function Register() {
     <div className="min-h-screen bg-ink-900 text-cream font-sans flex items-center justify-center px-6">
       <div className="panel p-8 w-full max-w-sm space-y-5">
         <div className="text-center">
-          <span className="text-2xl tracking-wide font-serif">Settl<span className="text-gold">X</span></span>
+          <span className="inline-flex items-center gap-2 text-2xl tracking-wide font-serif">
+            <Logomark size={26} />
+            Settl<span className="text-gold">X</span>
+          </span>
           <p className="text-cream-dim text-sm mt-2">{t('register.title')}</p>
         </div>
         <div className="hr-gold !mx-0" />

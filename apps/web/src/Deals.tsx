@@ -5,7 +5,7 @@ import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone } from './components/StatusPill';
 import { dealProgressRatio } from './components/DealTimeline';
-import { CheckCircle2, X, Search, Inbox, ChevronDown, Sparkles } from 'lucide-react';
+import { CheckCircle2, X, Search, Inbox, ChevronDown, Sparkles, Wand2 } from 'lucide-react';
 import { TableSkeleton, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
 import { Checkbox } from './components/Checkbox';
@@ -62,7 +62,19 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
     { title: 'Goods received', pct: 50 },
   ]);
   const [docs, setDocs] = useState<DocRow[]>([]);
-  const [openStep, setOpenStep] = useState<1 | 2 | 3>(1);
+  const [openStep, setOpenStep] = useState<1 | 2 | 3 | null>(1);
+  const toggleStep = (n: 1 | 2 | 3) => setOpenStep((cur) => (cur === n ? null : n));
+
+  // --- first-run onboarding banner (buyer's create-deal screen) ---
+  const onboardingKey = session?.userId ? `settlx.onboarding.deals.${session.userId}` : null;
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  useEffect(() => {
+    if (onboardingKey) setShowOnboarding(localStorage.getItem(onboardingKey) !== '1');
+  }, [onboardingKey]);
+  const dismissOnboarding = () => {
+    setShowOnboarding(false);
+    if (onboardingKey) localStorage.setItem(onboardingKey, '1');
+  };
 
   // --- invite a new seller ---
   const [showInvite, setShowInvite] = useState(false);
@@ -229,6 +241,22 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
 
   return (
     <div className="space-y-8">
+      {isBuyer && showOnboarding && (
+        <section className="panel p-5 border-gold/30 relative">
+          <button onClick={dismissOnboarding} aria-label={t('common.close')}
+            className="icon-btn absolute top-3 right-3"><X size={14} /></button>
+          <div className="flex items-start gap-3 pr-8">
+            <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 flex items-center justify-center shrink-0 text-gold">
+              <Wand2 size={16} />
+            </span>
+            <div>
+              <h3 className="text-cream font-medium">{t('deals.onboardingTitle')}</h3>
+              <p className="text-cream-dim text-sm mt-1">{t('deals.onboardingBody')}</p>
+            </div>
+          </div>
+        </section>
+      )}
+
       {isBuyer && (
         <section className="panel p-6">
           <h2 className="text-2xl mb-1">{t('deals.createTitle')}</h2>
@@ -236,7 +264,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           <div className="hr-gold !mx-0 !my-4" />
 
           <Step n={1} title={t('deals.step1Title')} summary={step1Summary} done={step1Valid}
-            open={openStep === 1} onToggle={() => setOpenStep(1)}>
+            open={openStep === 1} onToggle={() => toggleStep(1)}>
           <div className="flex justify-end mb-3">
             <button type="button" onClick={() => setShowAi((s) => !s)}
               className="btn text-sm inline-flex items-center gap-1.5">
@@ -371,7 +399,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           </Step>
 
           <Step n={2} title={t('deals.step2Title')} summary={step2Summary} done={pctOk && milestonesNamed}
-            open={openStep === 2} onToggle={() => setOpenStep(2)}>
+            open={openStep === 2} onToggle={() => toggleStep(2)}>
           {/* --- milestones --- */}
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-lg">{t('deals.milestonesHeading')}</h3>
@@ -405,7 +433,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           </Step>
 
           <Step n={3} title={t('deals.step3Title')} summary={step3Summary}
-            open={openStep === 3} onToggle={() => setOpenStep(3)}>
+            open={openStep === 3} onToggle={() => toggleStep(3)}>
           {/* --- documents --- */}
           <h3 className="text-lg mb-3">{t('deals.documents')}</h3>
           <label className="btn-gold inline-block cursor-pointer">
@@ -495,7 +523,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
             </select>
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto hidden sm:block">
         <table className="w-full text-sm min-w-[560px]">
           <thead>
             <tr className="border-y border-ink-600">
@@ -535,6 +563,41 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
             )}
           </tbody>}
         </table>
+        </div>
+
+        {/* Mobile: stacked cards instead of a horizontally-scrolling table. */}
+        <div className="sm:hidden px-4 pb-2">
+          {listLoading && deals.length === 0 ? (
+            <div className="space-y-2">
+              {Array.from({ length: 4 }).map((_, i) => <div key={i} className="panel-flat h-16 animate-pulse" />)}
+            </div>
+          ) : deals.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
+              <Inbox size={28} strokeWidth={1.5} />
+              <span>{t('deals.noDeals')}</span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {deals.map((d) => (
+                <button key={d.id} onClick={() => onOpen(d.id)}
+                  className="panel-flat p-3 w-full text-left hover:border-gold/40 transition-colors">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs text-cream-dim">{d.reference}</span>
+                    <StatusPill label={d.state} tone={dealStateTone(d.state)} />
+                  </div>
+                  <div className="flex items-center justify-between mt-1.5 text-sm">
+                    <span className="text-cream">{d.totalAmount} {d.fundingCurrency}</span>
+                    <span className="text-cream-dim text-xs">{d.fundingCurrency}→{d.payoutCurrency}</span>
+                  </div>
+                  {!['CANCELLED', 'DISPUTED', 'REFUNDED'].includes(d.state) && (
+                    <div className="mt-2 h-1 w-full rounded-full bg-ink-600 overflow-hidden">
+                      <div className="h-full bg-gold" style={{ width: `${dealProgressRatio(d) * 100}%` }} />
+                    </div>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         {total > 0 && (
           <div className="flex items-center justify-between px-6 py-4 text-xs text-cream-dim/70">

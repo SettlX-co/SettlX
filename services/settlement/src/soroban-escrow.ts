@@ -122,14 +122,51 @@ export async function tokenBalance(sac: string, who: string): Promise<bigint> {
   return BigInt(scValToNative(sim.result!.retval) as any);
 }
 
-// --- deploy + init ---
-export async function deployEscrowInstance(): Promise<string> {
+// --- deploy + configure, atomically ---
+//
+// The contract's `__constructor` (see contracts/escrow/src/lib.rs) runs as
+// part of contract creation itself — the network guarantees it executes
+// exactly once, atomically with deployment, in the SAME operation. There is
+// deliberately no separate "deploy, then call init()" step: two sequential
+// transactions would leave a window on the public ledger where the contract
+// exists but isn't configured yet, and anyone watching the network could
+// race the deployer's own follow-up call and take the contract over with
+// their own buyer/seller/signers (an unauthenticated `init()` used to allow
+// exactly that). Passing the config in as `constructorArgs` on the deploy
+// operation itself closes that window entirely.
+export async function deployEscrowInstance(args: {
+  buyer: string;
+  seller: string;
+  tokenSac: string;
+  signers: string[];
+  threshold: number;
+  timelockWindowSecs: number;
+  // Absolute hard cap (from contract creation) on how far the rolling
+  // timelock can ever be pushed out by repeated release_amount calls — see
+  // the comment on Config.max_lifetime_secs in lib.rs. Optional here only
+  // for caller convenience; defaults to 4x the rolling window, which is
+  // generous for any realistic multi-milestone deal while still guaranteeing
+  // the buyer an eventual no-signer refund path.
+  maxLifetimeSecs?: number;
+  totalDecimal: string;
+}): Promise<string> {
   const deployer = sponsorKeypair();
   const account = await server.getAccount(deployer.publicKey());
+  const maxLifetimeSecs = args.maxLifetimeSecs ?? args.timelockWindowSecs * 4;
   const op = Operation.createCustomContract({
     address: new Address(deployer.publicKey()),
     wasmHash: Buffer.from(WASM_HASH(), 'hex'),
     salt: randomBytes(32),
+    constructorArgs: [
+      addr(args.buyer),
+      addr(args.seller),
+      addr(args.tokenSac),
+      nativeToScVal(args.signers.map((s) => new Address(s))),
+      nativeToScVal(args.threshold, { type: 'u32' }),
+      nativeToScVal(BigInt(args.timelockWindowSecs), { type: 'u64' }),
+      nativeToScVal(BigInt(maxLifetimeSecs), { type: 'u64' }),
+      nativeToScVal(toI128Stroops(args.totalDecimal), { type: 'i128' }),
+    ],
   });
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: PASSPHRASE })
     .addOperation(op)
@@ -139,31 +176,6 @@ export async function deployEscrowInstance(): Promise<string> {
   prepared.sign(deployer);
   const res = await submitAndPoll(prepared);
   return scValToNative(res.returnValue!) as string;
-}
-
-export async function initEscrow(args: {
-  contractId: string;
-  buyer: string;
-  seller: string;
-  tokenSac: string;
-  signers: string[];
-  threshold: number;
-  timelockWindowSecs: number;   // CHANGED: relative window, not absolute deadline
-  totalDecimal: string;
-}): Promise<string> {
-  const c = new Contract(args.contractId);
-  const op = c.call(
-    'init',
-    addr(args.buyer),
-    addr(args.seller),
-    addr(args.tokenSac),
-    nativeToScVal(args.signers.map((s) => new Address(s))),
-    nativeToScVal(args.threshold, { type: 'u32' }),
-    nativeToScVal(BigInt(args.timelockWindowSecs), { type: 'u64' }),   // CHANGED
-    nativeToScVal(toI128Stroops(args.totalDecimal), { type: 'i128' }),
-  );
-  const res = await invokeSimple(sponsorKeypair(), op);
-  return res.txHash;
 }
 
 // --- funding (testnet: mint; prod: real deposit) ---

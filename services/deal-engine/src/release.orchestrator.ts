@@ -9,7 +9,6 @@ import {
 } from '@stellar/stellar-sdk';
 import {
   deployEscrowInstance,
-  initEscrow,
   mintToContract,
   transferToContract,
   releaseTranche,
@@ -101,15 +100,15 @@ export class ReleaseOrchestrator {
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
     const tokenSac = sacFor(payoutCurrency);
 
-    const contractId = await deployEscrowInstance();
-
     const cross = fundingCurrency !== payoutCurrency;
     const totalPayout = cross ? Number(deal.totalAmount) * FX_RATE : Number(deal.totalAmount);
 
     const timelockWindowSecs = deal.timelockWindowSecs ?? 60 * 24 * 3600;
 
-    await initEscrow({
-      contractId,
+    // Deploy and configure in one atomic step (constructor args on the
+    // deploy op itself) — see the comment on deployEscrowInstance for why
+    // this replaced the old separate deploy-then-init call pair.
+    const contractId = await deployEscrowInstance({
       buyer: await this.buyerAddress(deal),
       seller: await this.sellerAddress(deal),
       tokenSac,
