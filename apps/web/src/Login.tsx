@@ -3,6 +3,9 @@ import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { Spinner } from './components/Loading';
 import { Logomark } from './components/Logomark';
+import { LangSwitch } from './components/LangSwitch';
+import { useTheme } from './theme';
+import { Sun, Moon } from 'lucide-react';
 
 const QUICK = [
   { label: 'Demo Buyer',  email: 'buyer@demo.settlx',  password: 'demo1234' },
@@ -14,7 +17,8 @@ const QUICK = [
 
 export function Login() {
   const { login } = useSession();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { theme, toggle } = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState('');
@@ -28,7 +32,25 @@ export function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-ink-900 text-cream font-sans flex items-stretch justify-center">
+    <div className="min-h-screen bg-ink-900 text-cream font-sans flex items-stretch justify-center relative">
+      {/* Theme/language weren't reachable at all pre-login — only inside the
+          authenticated Shell's header — so a non-English speaker or anyone
+          on a light-mode system landed on a dark, English-only screen with
+          no way to fix either before signing in. */}
+      <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-10 flex items-center gap-2">
+        <LangSwitch value={i18n.language} onChange={(code) => {
+          i18n.changeLanguage(code);
+          localStorage.setItem('settlx-lang', code);
+        }} />
+        <button
+          onClick={toggle}
+          className="icon-btn"
+          title={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
+          aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
+        >
+          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
+      </div>
       {/* Brand panel — desktop only, an evaluator's first impression of the product */}
       <div className="hidden lg:flex flex-col justify-between w-[42%] max-w-md relative overflow-hidden border-r border-ink-600 px-12 py-14"
         style={{ backgroundImage: 'radial-gradient(circle at 20% 15%, rgb(var(--c-gold) / 0.10), transparent 55%)' }}>

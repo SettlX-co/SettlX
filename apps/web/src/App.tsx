@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
 import { Login } from './Login';
@@ -49,6 +49,22 @@ function Shell() {
     isController ? { name: 'control' } : isOperator ? { name: 'dashboard' } : { name: 'deals' },
   );
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  // A browser tab titled "SettlX" for every single page is useless once
+  // someone (an operator especially) has several open at once — Deals vs
+  // Wallet vs Approvals should be distinguishable at a glance. The 'deal'
+  // view is the one exception: it sets its own title once it knows the
+  // deal's reference (see DealDetail.tsx), so it's skipped here.
+  useEffect(() => {
+    if (view.name === 'deal') return;
+    const labelKey: Record<Exclude<View['name'], 'deal'>, string> = {
+      dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
+      approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
+      bankTransfers: 'nav.bankTransfers', control: 'nav.control',
+      templates: 'nav.templates', admin: 'nav.admin',
+    };
+    document.title = `${t(labelKey[view.name])} — SettlX`;
+  }, [view, t]);
 
   const isSettlxOperator = isOperator && session?.institution === 'SETTLX';
   const isCustomer = session?.role === 'CUSTOMER';
@@ -222,6 +238,17 @@ function Gate() {
 }
 
 export default function App() {
+  const { i18n } = useTranslation();
+  // index.html hardcodes lang="en" — switching the UI to French via
+  // LangSwitch never touched it, so screen readers kept applying English
+  // pronunciation rules to French text, and browsers offering to auto-
+  // translate the page used the wrong source-language hint. Synced here
+  // (App is the one component always mounted, Login/Register included) so
+  // it's correct from first paint and on every language change.
+  useEffect(() => {
+    document.documentElement.lang = i18n.language;
+  }, [i18n.language]);
+
   return (
     <ToastProvider>
       <SessionProvider>

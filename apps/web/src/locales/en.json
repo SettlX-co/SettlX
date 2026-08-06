@@ -18,6 +18,7 @@
     "menu": "Menu"
   },
   "common": { "loading": "Loading…", "back": "Back", "open": "Open", "cancel": "Cancel", "save": "Save", "remove": "remove", "copy": "Copy", "copied": "Copied to clipboard.", "refresh": "Refresh", "close": "Close" },
+  "language": { "title": "Choose a language" },
   "assistant": {
     "title": "SettlX Assistant",
     "intro": "Ask me anything about how SettlX works — deal stages, milestones, LC mode, funding methods…",

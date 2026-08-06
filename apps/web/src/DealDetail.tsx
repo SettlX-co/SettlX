@@ -168,6 +168,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   };
   useEffect(() => { reload(); }, [id]);
   useEffect(() => {
+    if (deal?.reference) document.title = `${deal.reference} — SettlX`;
+    return () => { document.title = 'SettlX'; };
+  }, [deal?.reference]);
+  useEffect(() => {
     if (deal?.buyerTotalDue && !transferForm.amount) {
       setTransferForm((f) => ({ ...f, amount: deal.buyerTotalDue! }));
     }
@@ -565,12 +569,12 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <div className="flex items-center gap-2">
                 <div><span className="label block mb-0.5">IBAN</span><span className="font-mono">{transferResult.bankDetails.iban}</span></div>
                 <button onClick={() => { navigator.clipboard.writeText(transferResult.bankDetails.iban); toast.success(t('common.copied')); }}
-                  className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+                  className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
               </div>
               <div className="flex items-center gap-2">
                 <div><span className="label block mb-0.5">{t('wallet.bankReference')}</span><span className="font-mono text-gold">{transferResult.reference}</span></div>
                 <button onClick={() => { navigator.clipboard.writeText(transferResult.reference); toast.success(t('common.copied')); }}
-                  className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+                  className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
               </div>
             </div>
           )}

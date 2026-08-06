@@ -226,7 +226,7 @@ export function Wallet() {
                   <p className="text-cream-dim text-sm">{t('wallet.cryptoHint')}</p>
                   <div className="flex items-center gap-2">
                     <input readOnly className="field flex-1 font-mono text-xs" value={wallet} />
-                    <button onClick={() => copy(wallet)} className="btn !p-2" title={t('common.copy')}><Copy size={14} /></button>
+                    <button onClick={() => copy(wallet)} className="btn !p-2" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={14} /></button>
                   </div>
                 </div>
               </div>
@@ -265,12 +265,12 @@ export function Wallet() {
                     <div><span className="label block mb-0.5">{t('wallet.bankName')}</span>{lastRequest.bankDetails.bankName}</div>
                     <div className="inline-flex items-center gap-2">
                       <div><span className="label block mb-0.5">IBAN</span><span className="font-mono">{lastRequest.bankDetails.iban}</span></div>
-                      <button onClick={() => copy(lastRequest.bankDetails.iban)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+                      <button onClick={() => copy(lastRequest.bankDetails.iban)} className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
                     </div>
                     <div><span className="label block mb-0.5">BIC</span><span className="font-mono">{lastRequest.bankDetails.bic}</span></div>
                     <div className="sm:col-span-2 inline-flex items-center gap-2">
                       <div><span className="label block mb-0.5">{t('wallet.bankReference')}</span><span className="font-mono text-gold">{lastRequest.reference}</span></div>
-                      <button onClick={() => copy(lastRequest.reference)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+                      <button onClick={() => copy(lastRequest.reference)} className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
                     </div>
                   </div>
                   <p className="text-cream-dim/60 text-xs">{t('wallet.bankReferenceHint')}</p>

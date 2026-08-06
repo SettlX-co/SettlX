@@ -312,7 +312,7 @@ export function Admin() {
             <div><span className="label block mb-0.5">{t('admin.email')}</span><span className="font-mono">{created.email}</span></div>
             <div className="flex items-center gap-2">
               <div><span className="label block mb-0.5">{t('admin.password')}</span><span className="font-mono text-gold">{created.password}</span></div>
-              <button onClick={() => copy(created.password)} className="btn !p-1.5 mt-4" title={t('common.copy')}><Copy size={12} /></button>
+              <button onClick={() => copy(created.password)} className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
             </div>
           </div>
           <div className="flex justify-end pt-2">
@@ -337,7 +337,7 @@ export function Admin() {
                 {r.status === 'created' ? (
                   <span className="flex items-center gap-1.5">
                     <span className="font-mono text-xs text-gold">{r.password}</span>
-                    <button onClick={() => copy(r.password!)} className="icon-btn" title={t('common.copy')}><Copy size={12} /></button>
+                    <button onClick={() => copy(r.password!)} className="icon-btn" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
                   </span>
                 ) : (
                   <span className="text-red-600 dark:text-red-400 text-xs">{r.error}</span>

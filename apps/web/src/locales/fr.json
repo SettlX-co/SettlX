@@ -18,6 +18,7 @@
     "menu": "Menu"
   },
   "common": { "loading": "Chargement…", "back": "Retour", "open": "Ouvrir", "cancel": "Annuler", "save": "Enregistrer", "remove": "supprimer", "copy": "Copier", "copied": "Copié dans le presse-papiers.", "refresh": "Actualiser", "close": "Fermer" },
+  "language": { "title": "Choisir une langue" },
   "assistant": {
     "title": "Assistant SettlX",
     "intro": "Pose-moi une question sur le fonctionnement de SettlX — étapes d'un deal, jalons, mode LC, méthodes de financement…",

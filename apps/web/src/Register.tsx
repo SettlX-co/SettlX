@@ -2,9 +2,13 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { useTranslation, Trans } from 'react-i18next';
 import { Logomark } from './components/Logomark';
+import { LangSwitch } from './components/LangSwitch';
+import { useTheme } from './theme';
+import { Sun, Moon } from 'lucide-react';
 
 export function Register() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { theme, toggle } = useTheme();
   const token = new URLSearchParams(window.location.search).get('token') ?? '';
   const [info, setInfo] = useState<{ email: string; name: string } | null>(null);
   const [password, setPassword] = useState('');
@@ -30,7 +34,21 @@ export function Register() {
   };
 
   return (
-    <div className="min-h-screen bg-ink-900 text-cream font-sans flex items-center justify-center px-6">
+    <div className="min-h-screen bg-ink-900 text-cream font-sans flex items-center justify-center px-6 relative">
+      <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-10 flex items-center gap-2">
+        <LangSwitch value={i18n.language} onChange={(code) => {
+          i18n.changeLanguage(code);
+          localStorage.setItem('settlx-lang', code);
+        }} />
+        <button
+          onClick={toggle}
+          className="icon-btn"
+          title={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
+          aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
+        >
+          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
+      </div>
       <div className="panel p-8 w-full max-w-sm space-y-5">
         <div className="text-center">
           <span className="inline-flex items-center gap-2 text-2xl tracking-wide font-serif">
