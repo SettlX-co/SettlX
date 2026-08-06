@@ -32,6 +32,7 @@ const ROLES = [
   'ISSUER',           // issues testnet USDC/EURC (stand-in for Circle)
   'PLATFORM_SIGNER',  // sole signer on custodial user wallets
   'FEE_ACCOUNT',      // collects platform fees
+  'BUFFER_ACCOUNT',   // pools every deal's 10% ancillary-cost buffer
   'MAKER',            // SDEX market maker for EURC<->USDC path payments
   'SETTLX',           // 2-of-3 signer 1
   'DELUBAC',          // 2-of-3 signer 2
@@ -135,6 +136,8 @@ SPONSOR_SECRET=${keys.SPONSOR.secret()}
 PLATFORM_SIGNER_SECRET=${keys.PLATFORM_SIGNER.secret()}
 FEE_ACCOUNT_PUBKEY=${keys.FEE_ACCOUNT.publicKey()}
 FEE_ACCOUNT_SECRET=${keys.FEE_ACCOUNT.secret()}
+BUFFER_ACCOUNT_PUBKEY=${keys.BUFFER_ACCOUNT.publicKey()}
+BUFFER_ACCOUNT_SECRET=${keys.BUFFER_ACCOUNT.secret()}
 MAKER_SECRET=${keys.MAKER.secret()}
 
 # 2-of-3 signers

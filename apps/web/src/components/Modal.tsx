@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { Spinner } from './Loading';
@@ -11,8 +12,17 @@ import { Spinner } from './Loading';
 // window.prompt()/window.confirm() (unstyled, blocking, breaks the app's look).
 // Always renders a visible close X — closing via backdrop click alone isn't
 // discoverable, especially on touch where there's no hover to hint at it.
+//
+// Portaled to document.body rather than rendered in place: a `fixed`
+// element's containing block becomes its nearest ancestor with a
+// transform/filter/backdrop-filter, not the viewport — App.tsx's sticky
+// header uses `backdrop-blur-md`, so any modal opened from a control that
+// lives inside that header (e.g. the language switcher) was being
+// positioned and clipped against the ~60px header bar instead of centered
+// on the screen. Portaling guarantees `fixed inset-0` always means the
+// actual viewport, no matter where in the tree the trigger sits.
 export function Modal({ onClose, children, maxWidth = 'max-w-md' }: { onClose: () => void; children: ReactNode; maxWidth?: string }) {
-  return (
+  return createPortal(
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-6 animate-fade-up" onClick={onClose}>
       <div className={`relative panel shadow-[var(--shadow-lg)] p-6 w-full ${maxWidth} space-y-4`} onClick={(e) => e.stopPropagation()}>
         <button onClick={onClose} className="icon-btn absolute top-3 right-3" aria-label="Close" title="Close">
@@ -20,7 +30,8 @@ export function Modal({ onClose, children, maxWidth = 'max-w-md' }: { onClose: (
         </button>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

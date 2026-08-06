@@ -1839,14 +1839,18 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
     sellerRating: validRating(sellerRating) ? sellerRating : undefined,
   });
 
-  // Pay the controller (testnet: mint USDC to their custodial wallet).
+  // Pay the controller out of this deal's ancillary-cost buffer — a real
+  // transfer from the pooled BUFFER_ACCOUNT (see release.orchestrator.ts
+  // payFromBuffer), not a fresh mint, and the transfer itself enforces this
+  // deal's remaining buffer ceiling so one deal's inspector fees can never
+  // dip into another deal's reserve.
   let paidTxHash: string | undefined;
   let paymentError: string | undefined;
   try {
-    const { mintToAccount, sacFor } = await import('@settlx/settlement');
     const wallet = await repo.walletForUser(m.controllerId);
     const fee = String(m.feeAmount ?? '150');
-    paidTxHash = await mintToAccount(sacFor('USDC'), wallet, fee);
+    const { txHash } = await orch.payFromBuffer(m.dealId, wallet, fee);
+    paidTxHash = txHash;
     await ctrl.updateMission(mid, { status: 'PAID', paidTxHash, paidAt: new Date() });
     await ctrl.bumpControllerStats(m.controllerId);
     await repo.addBufferUsage(m.dealId, fee);
@@ -1856,6 +1860,9 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
   } catch (e: any) {
     paymentError = e?.message ?? 'payment failed';
     app.log.error({ err: e, missionId: mid }, 'controller payment failed');
+    await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_PAYMENT_FAILED', {
+      missionId: mid, controllerId: m.controllerId, reason: paymentError,
+    });
   }
 
   return reply.send({

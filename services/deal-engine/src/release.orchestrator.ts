@@ -10,6 +10,7 @@ import {
 import {
   deployEscrowInstance,
   mintToContract,
+  mintToAccount,
   transferToContract,
   releaseTranche,
   refundTimelock,
@@ -29,6 +30,9 @@ import { DealRepository } from './deal.repository.js';
 
 function settlxKey(): Keypair {
   return Keypair.fromSecret(reqEnv('SETTLX_SECRET'));
+}
+function bufferAccountKeypair(): Keypair {
+  return Keypair.fromSecret(reqEnv('BUFFER_ACCOUNT_SECRET'));
 }
 function delubacKey(): Keypair {
   return Keypair.fromSecret(reqEnv('DELUBAC_SECRET'));
@@ -155,29 +159,91 @@ export class ReleaseOrchestrator {
     // milestones cumulatively release 100% of Total, the contract sets
     // Settled=true itself (lib.rs release_amount) and permanently locks out
     // any further release_amount/refund call — a leftover buffer balance
-    // would be stuck forever. It's tracked in the DB instead and paid out by
-    // a plain mint straight to the buyer at COMPLETED (see sweepBuffer below).
+    // would be stuck forever. Instead it's minted into a dedicated pooled
+    // BUFFER_ACCOUNT (same pattern as FEE_ACCOUNT), with this deal's slice of
+    // that pool tracked in the DB (bufferAmount/bufferUsed) — inspector fees
+    // are then real transfers OUT of that pool (see payFromBuffer), and
+    // whatever's left is transferred back to the buyer at completion (see
+    // sweepBuffer), instead of both being separately-minted amounts that
+    // never actually passed through a held balance.
     const fundTxHash = await mintToContract(tokenSac, deal.escrowContractId, invoice);
 
-    const { mintToAccount } = await import('@settlx/settlement');
     const feeTxHash = await mintToAccount(tokenSac, reqEnv('FEE_ACCOUNT_PUBKEY'), fee);
+    await this.fundBufferPool(deal);
 
     return { invoiceFunded: invoice, feeCollected: fee, feeTxHash, fundTxHash };
   }
 
   /**
-   * The buffer is never funded into the escrow contract (see the note in
-   * fundEscrow above) — it's a DB-tracked figure, paid out by a plain mint
-   * straight to the buyer once the deal completes with money left unused.
+   * Mints this deal's buffer slice into the pooled BUFFER_ACCOUNT. Inspector
+   * fees are hardcoded in USDC (see payFromBuffer / server.ts controller
+   * payment route), so the buffer is collected and tracked in USDC too —
+   * `bufferAmount` is computed off `totalAmount` in the deal's funding
+   * currency, converted here via the same FX_RATE used for the invoice
+   * itself when funding currency isn't already USDC.
+   */
+  private async fundBufferPool(deal: any): Promise<void> {
+    const bufferUsdc = this.bufferAmountUsdc(deal);
+    if (bufferUsdc <= 0) return;
+    await ensureTrustline(bufferAccountKeypair(), 'USDC').catch(() => undefined);
+    await mintToAccount(sacFor('USDC'), reqEnv('BUFFER_ACCOUNT_PUBKEY'), dp7(bufferUsdc));
+  }
+
+  /** Buffer ceiling for this deal, expressed in USDC (see fundBufferPool). */
+  private bufferAmountUsdc(deal: any): number {
+    const fundingCurrency = (deal.fundingCurrency as Currency) ?? 'USDC';
+    const raw = Number(deal.bufferAmount ?? 0);
+    return fundingCurrency === 'USDC' ? raw : raw * FX_RATE;
+  }
+
+  /**
+   * Pay an ancillary cost (inspector fee) OUT of this deal's slice of the
+   * pooled buffer, as a real transfer — not a fresh mint. Enforces the
+   * per-deal ceiling itself (`bufferAmountUsdc - bufferUsed`) rather than
+   * relying on the pool's on-chain balance to reject overspend: the pool is
+   * shared across every active deal, so a purely on-chain check would let
+   * one deal's inspector fees dip into another deal's reserve as long as the
+   * pool as a whole still had funds.
+   */
+  async payFromBuffer(dealId: string, toWallet: string, amountUsdc: string): Promise<{ txHash: string }> {
+    const deal = await this.repo.get(dealId);
+    if (!deal) throw new Error('deal not found');
+    const ceiling = this.bufferAmountUsdc(deal);
+    const used = Number(deal.bufferUsed ?? 0);
+    const remaining = ceiling - used;
+    if (Number(amountUsdc) > remaining) {
+      throw new Error(
+        `insufficient buffer remaining for this deal (${remaining.toFixed(7)} USDC available, ${amountUsdc} requested)`,
+      );
+    }
+    const txHash = await transferToContract(
+      sacFor('USDC'),
+      reqEnv('BUFFER_ACCOUNT_PUBKEY'),
+      bufferAccountKeypair(),
+      toWallet,
+      amountUsdc,
+    );
+    return { txHash };
+  }
+
+  /**
+   * Whatever's left of this deal's buffer slice, transferred back to the
+   * buyer from the pooled BUFFER_ACCOUNT (not minted fresh) once the deal
+   * completes with money unused.
    */
   async sweepBuffer(dealId: string): Promise<{ txHash: string; amount: string } | null> {
     const deal = await this.repo.get(dealId);
     if (!deal) return null;
-    const remaining = (Number(deal.bufferAmount ?? 0) - Number(deal.bufferUsed ?? 0)).toFixed(7);
+    const remaining = (this.bufferAmountUsdc(deal) - Number(deal.bufferUsed ?? 0)).toFixed(7);
     if (Number(remaining) <= 0) return null;
     const buyerPub = await this.buyerAddress(deal);
-    const { mintToAccount } = await import('@settlx/settlement');
-    const txHash = await mintToAccount(sacFor((deal.fundingCurrency as Currency) ?? 'USDC'), buyerPub, remaining);
+    const txHash = await transferToContract(
+      sacFor('USDC'),
+      reqEnv('BUFFER_ACCOUNT_PUBKEY'),
+      bufferAccountKeypair(),
+      buyerPub,
+      remaining,
+    );
     return { txHash, amount: remaining };
   }
 
@@ -214,7 +280,6 @@ export class ReleaseOrchestrator {
       () => undefined,
     );
 
-    const { mintToAccount } = await import('@settlx/settlement');
     await mintToAccount(sacFor(fundingCurrency), buyerPub, dp7(buyerOutlay));
 
     const feeTxHash = await submitClassic(buyerPub, platform, [
@@ -243,6 +308,7 @@ export class ReleaseOrchestrator {
       deal.escrowContractId,
       dp7(payoutAmount),
     );
+    await this.fundBufferPool(deal);
 
     return {
       invoiceFunded: dp7(payoutAmount),
