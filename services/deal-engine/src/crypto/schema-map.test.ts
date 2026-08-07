@@ -9,6 +9,8 @@ import {
   ensureRowId,
 } from './schema-map';
 import { isEncrypted } from './field-crypto';
+import { getTableColumns, Table } from 'drizzle-orm';
+import * as schema from '../db/schema';
 
 const keys = new LocalKeyService(randomBytes(32));
 
@@ -62,6 +64,48 @@ describe('registry shape', () => {
     for (const t of ['deals', 'milestones', 'inspection_missions', 'audit_events', 'deal_documents']) {
       expect(ENCRYPTED_COLUMNS[t]).toBeDefined();
     }
+  });
+});
+
+// The registry names tables and columns as strings, so nothing stops it drifting
+// from the actual schema. It did: `lc_presented_documents` was registered with a
+// `dealId` scope although it only has `presentationId`, and `deal_amendments`
+// listed `rationale`/`responseNote`, which do not exist. The first crashed the
+// backfill against a real database; the second silently encrypted nothing.
+//
+// These checks turn both classes of drift into a failing test. `db/schema.ts`
+// imports only from drizzle-orm, so this needs no database connection.
+describe('registry matches the Drizzle schema', () => {
+  const byTableName = new Map<string, any>();
+  for (const value of Object.values(schema)) {
+    const t = value as any;
+    if (t && typeof t === 'object' && t[Table.Symbol.Name]) byTableName.set(t[Table.Symbol.Name], t);
+  }
+
+  const columnsOf = (table: any) => new Set(Object.keys(getTableColumns(table)));
+
+  it.each(Object.keys(ENCRYPTED_COLUMNS))('%s exists in the schema', (table) => {
+    expect(byTableName.has(table)).toBe(true);
+  });
+
+  it.each(Object.entries(ENCRYPTED_COLUMNS))(
+    '%s has every column the registry encrypts, plus its id and scope columns',
+    (table, spec) => {
+      const cols = columnsOf(byTableName.get(table));
+      expect(cols).toContain(spec.idColumn);
+      if (spec.scope.kind === 'deal' || spec.scope.kind === 'user') {
+        expect(cols).toContain(spec.scope.column);
+      }
+      for (const c of [...(spec.text ?? []), ...(spec.json ?? [])]) {
+        expect(cols).toContain(c);
+      }
+    },
+  );
+
+  it.each(BLIND_INDEXED)('$table.$column and its $indexColumn both exist', (entry) => {
+    const cols = columnsOf(byTableName.get(entry.table));
+    expect(cols).toContain(entry.column);
+    expect(cols).toContain(entry.indexColumn);
   });
 });
 

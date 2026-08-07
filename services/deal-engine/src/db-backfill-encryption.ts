@@ -97,6 +97,22 @@ async function main() {
           select column_name from information_schema.columns where table_name = ${table}`)
           .map((r) => r.column_name),
       );
+      // A registry entry naming a scope column the table does not have is a
+      // configuration error, not a row-level one. Skip loudly rather than
+      // aborting the run — stopping here would leave earlier tables encrypted
+      // and later ones untouched, which is worse than an incomplete pass that
+      // reports itself and can be re-run.
+      if (scopeCol && !actual.has(scopeCol)) {
+        console.error(`  ! ${table}: no "${scopeCol}" column — cannot derive key scope, SKIPPED`);
+        process.exitCode = 1;
+        continue;
+      }
+      if (!actual.has(idCol)) {
+        console.error(`  ! ${table}: no "${idCol}" column — cannot bind AAD, SKIPPED`);
+        process.exitCode = 1;
+        continue;
+      }
+
       const usable = cols.filter((c) => actual.has(snake(c)));
       if (!usable.length) continue;
 

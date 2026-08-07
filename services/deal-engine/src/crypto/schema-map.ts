@@ -68,16 +68,21 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // Encrypting the file while storing its name in the clear protects little.
     text: ['filename'],
   },
-  lc_presented_documents: {
-    idColumn: 'id',
-    // Scope comes from the presentation's deal, resolved by the caller.
-    scope: { kind: 'deal', column: 'dealId' },
-    text: ['filename', 'docType', 'discrepancyNote'],
-  },
+  // NOT REGISTERED YET: lc_presented_documents.
+  // It has no `deal_id` — it links to a deal only through `presentation_id`,
+  // and the presentations table it points at is not declared in schema.ts at
+  // all. Scoping it therefore needs a join, which `sealRow`/`openRow` cannot
+  // express from a single row. Listing it here with a `dealId` scope was wrong
+  // and made the backfill fail with `column "deal_id" does not exist`.
+  // Encrypting `filename`, `docType` and `discrepancyNote` needs either a
+  // resolver-style scope or a denormalised deal_id column on that table.
   deal_amendments: {
     idColumn: 'id',
     scope: { kind: 'deal', column: 'dealId' },
-    text: ['rationale', 'responseNote'],
+    // The free-text column here is `description`. An earlier draft named
+    // `rationale`/`responseNote`, which do not exist — they were silently
+    // skipped by the "only columns that exist" filter rather than encrypted.
+    text: ['description', 'proposedBy'],
   },
   audit_events: {
     // Bound to `thisHash`, NOT `id`. The id is a bigserial assigned by the
