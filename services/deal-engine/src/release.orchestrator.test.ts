@@ -101,16 +101,69 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
+// Local stroop helper — the real one lives in deal.repository.ts, but importing
+// from there would drag in db/client and a live Postgres connection.
+const stroops = (d: string | number) => Math.round(Number(d) * 1e7);
+
 // Minimal fake repo: only the methods release.orchestrator.ts actually calls
 // for the paths under test. Cast to DealRepository so the orchestrator's
 // constructor is happy without dragging in a real Postgres connection.
+//
+// `reserveBufferSpend` deliberately models the REAL transactional semantics:
+// it checks the ceiling and commits the debit together, with no `await`
+// between them, exactly as `SELECT ... FOR UPDATE` + UPDATE in one transaction
+// does. That is what makes the concurrency tests below meaningful — under the
+// old design the check lived here and the debit lived in server.ts, so two
+// interleaved callers both passed.
 function fakeRepo(deal: Record<string, any>): DealRepository {
+  const ledger: Array<Record<string, any>> = [];
+  let seq = 0;
+
   return {
     get: jest.fn(async (id: string) => (id === deal.id ? deal : undefined)),
     walletForUser: jest.fn(async (userId: string) => {
       if (userId === deal.buyerId) return BUYER_WALLET;
       if (userId === deal.sellerId) return SELLER_WALLET;
       throw new Error(`no wallet stub for ${userId}`);
+    }),
+    bufferLedger: ledger,
+    reserveBufferSpend: jest.fn(async (input: any) => {
+      // --- atomic section: no await from here to the mutation ---
+      if (input.dealId !== deal.id) throw new Error('deal not found');
+      if (
+        input.missionId != null &&
+        ledger.some((r) => r.missionId === input.missionId && r.status !== 'VOID')
+      ) {
+        throw new Error('this mission has already been paid from the buffer');
+      }
+      const ceiling = stroops(input.ceilingUsdcFor(deal));
+      const used = stroops(deal.bufferUsed ?? '0');
+      const amount = stroops(input.amountUsdc);
+      if (amount <= 0) throw new Error('buffer spend must be a positive amount');
+      if (amount > ceiling - used) {
+        throw new Error(
+          `insufficient buffer remaining for this deal (${((ceiling - used) / 1e7).toFixed(7)} USDC available, ${input.amountUsdc} requested)`,
+        );
+      }
+      const reservationId = `res-${++seq}`;
+      ledger.push({ id: reservationId, missionId: input.missionId, amount: input.amountUsdc, status: 'RESERVED' });
+      deal.bufferUsed = ((used + amount) / 1e7).toFixed(7);
+      // --- end atomic section ---
+      return { reservationId, remainingAfter: ((ceiling - used - amount) / 1e7).toFixed(7) };
+    }),
+    settleBufferSpend: jest.fn(async (id: string, txHash: string) => {
+      const row = ledger.find((r) => r.id === id);
+      if (row) { row.status = 'SETTLED'; row.txHash = txHash; }
+    }),
+    markBufferSpendUnconfirmed: jest.fn(async (id: string, reason: string) => {
+      const row = ledger.find((r) => r.id === id);
+      if (row) { row.status = 'UNCONFIRMED'; row.failureReason = reason; }
+    }),
+    voidBufferSpend: jest.fn(async (id: string) => {
+      const row = ledger.find((r) => r.id === id);
+      if (!row || row.status === 'VOID') return;
+      row.status = 'VOID';
+      deal.bufferUsed = ((stroops(deal.bufferUsed ?? '0') - stroops(row.amount)) / 1e7).toFixed(7);
     }),
   } as unknown as DealRepository;
 }
@@ -166,7 +219,7 @@ describe('paying an inspector out of the buffer (payFromBuffer)', () => {
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '30' }); // 70 remaining
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
 
-    const { txHash } = await orch.payFromBuffer(deal.id, INSPECTOR_WALLET, '50');
+    const { txHash } = await orch.payFromBuffer(deal.id, 'mission-1', INSPECTOR_WALLET, '50');
 
     expect(txHash).toBe('tx-transfer');
     expect(mockTransferToContract).toHaveBeenCalledWith(
@@ -174,13 +227,16 @@ describe('paying an inspector out of the buffer (payFromBuffer)', () => {
     );
     // must NOT have minted fresh funds for the inspector
     expect(mockMintToAccount).not.toHaveBeenCalled();
+    // the debit is persisted by the reservation itself, not by the caller
+    expect(deal.bufferUsed).toBe('80.0000000');
   });
 
   it('rejects a payment that would exceed THIS deal\'s remaining buffer', async () => {
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '80' }); // 20 remaining
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
 
-    await expect(orch.payFromBuffer(deal.id, INSPECTOR_WALLET, '50')).rejects.toThrow(/insufficient buffer/i);
+    await expect(orch.payFromBuffer(deal.id, 'mission-1', INSPECTOR_WALLET, '50'))
+      .rejects.toThrow(/insufficient buffer/i);
     expect(mockTransferToContract).not.toHaveBeenCalled();
   });
 
@@ -189,12 +245,77 @@ describe('paying an inspector out of the buffer (payFromBuffer)', () => {
     const atCeiling = baseDeal({ id: 'deal-at', bufferAmount: '100', bufferUsed: '0' });
     const overCeiling = baseDeal({ id: 'deal-over', bufferAmount: '100', bufferUsed: '0' });
 
-    await new ReleaseOrchestrator(fakeRepo(atCeiling)).payFromBuffer(atCeiling.id, INSPECTOR_WALLET, '100');
+    await new ReleaseOrchestrator(fakeRepo(atCeiling)).payFromBuffer(atCeiling.id, 'm-at', INSPECTOR_WALLET, '100');
     expect(mockTransferToContract).toHaveBeenCalledTimes(1);
 
     await expect(
-      new ReleaseOrchestrator(fakeRepo(overCeiling)).payFromBuffer(overCeiling.id, INSPECTOR_WALLET, '100.0000001'),
+      new ReleaseOrchestrator(fakeRepo(overCeiling)).payFromBuffer(overCeiling.id, 'm-over', INSPECTOR_WALLET, '100.0000001'),
     ).rejects.toThrow(/insufficient buffer/i);
+  });
+
+  // Regression test for the critical audit finding. Previously the ceiling was
+  // checked here and `bufferUsed` was incremented by the CALLER three awaits
+  // later, so two concurrent submits both read the same stale figure, both
+  // passed, and both paid — the excess coming out of other deals' slices,
+  // because BUFFER_ACCOUNT is one pooled account.
+  it('serializes concurrent payments so two cannot both spend the same remaining balance', async () => {
+    const deal = baseDeal({ bufferAmount: '100', bufferUsed: '0' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    // Two different missions, each 60 — together 120 against a 100 ceiling.
+    const results = await Promise.allSettled([
+      orch.payFromBuffer(deal.id, 'mission-a', INSPECTOR_WALLET, '60'),
+      orch.payFromBuffer(deal.id, 'mission-b', INSPECTOR_WALLET, '60'),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0].reason)).toMatch(/insufficient buffer/i);
+    expect(mockTransferToContract).toHaveBeenCalledTimes(1);
+    expect(deal.bufferUsed).toBe('60.0000000');
+  });
+
+  it('refuses a second payment for a mission that has already been paid', async () => {
+    const deal = baseDeal({ bufferAmount: '100', bufferUsed: '0' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    await orch.payFromBuffer(deal.id, 'mission-dup', INSPECTOR_WALLET, '20');
+    await expect(orch.payFromBuffer(deal.id, 'mission-dup', INSPECTOR_WALLET, '20'))
+      .rejects.toThrow(/already been paid/i);
+
+    expect(mockTransferToContract).toHaveBeenCalledTimes(1);
+    expect(deal.bufferUsed).toBe('20.0000000');
+  });
+
+  it('does NOT release the reservation when the transfer errors — an unconfirmed transfer may still have landed', async () => {
+    const deal = baseDeal({ bufferAmount: '100', bufferUsed: '0' });
+    const repo = fakeRepo(deal);
+    const orch = new ReleaseOrchestrator(repo);
+    mockTransferToContract.mockRejectedValueOnce(new Error('rpc timeout') as never);
+
+    await expect(orch.payFromBuffer(deal.id, 'mission-x', INSPECTOR_WALLET, '40')).rejects.toThrow(/rpc timeout/i);
+
+    // Ceiling stays consumed: releasing it would let a retry pay twice if the
+    // original transfer actually settled.
+    expect(deal.bufferUsed).toBe('40.0000000');
+    expect((repo as any).markBufferSpendUnconfirmed).toHaveBeenCalled();
+    expect((repo as any).bufferLedger[0].status).toBe('UNCONFIRMED');
+  });
+
+  it('rejects a non-numeric amount instead of silently passing the ceiling check', async () => {
+    const deal = baseDeal({ bufferAmount: '100', bufferUsed: '0' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    // `Number('abc') > remaining` is false, so this used to sail straight past
+    // the ceiling check and into a transfer.
+    await expect(orch.payFromBuffer(deal.id, 'mission-nan', INSPECTOR_WALLET, 'abc'))
+      .rejects.toThrow(/positive number/i);
+    await expect(orch.payFromBuffer(deal.id, 'mission-neg', INSPECTOR_WALLET, '-10'))
+      .rejects.toThrow(/positive number/i);
+    expect(mockTransferToContract).not.toHaveBeenCalled();
   });
 });
 
@@ -255,14 +376,18 @@ describe('end-to-end buffer lifecycle for a single deal', () => {
     await orch.fundEscrow(deal.id);
     expect(mockMintToAccount).toHaveBeenCalledWith('SAC_USDC', BUFFER_KP.publicKey(), '100.0000000');
 
-    // 2) two milestones each incur an inspector fee, drawn from the buffer
-    await orch.payFromBuffer(deal.id, INSPECTOR_WALLET, '30');
-    deal.bufferUsed = '30'; // mirrors what server.ts's addBufferUsage would persist
-    await orch.payFromBuffer(deal.id, INSPECTOR_WALLET, '25');
-    deal.bufferUsed = '55';
+    // 2) two milestones each incur an inspector fee, drawn from the buffer.
+    // The debit is now persisted by the reservation inside payFromBuffer, so
+    // the test no longer has to hand-mutate bufferUsed to stand in for a
+    // caller-side write — that gap between transfer and write WAS the bug.
+    await orch.payFromBuffer(deal.id, 'mission-1', INSPECTOR_WALLET, '30');
+    expect(deal.bufferUsed).toBe('30.0000000');
+    await orch.payFromBuffer(deal.id, 'mission-2', INSPECTOR_WALLET, '25');
+    expect(deal.bufferUsed).toBe('55.0000000');
 
     // 3) a third payment that would blow the remaining 45 is rejected outright
-    await expect(orch.payFromBuffer(deal.id, INSPECTOR_WALLET, '46')).rejects.toThrow(/insufficient buffer/i);
+    await expect(orch.payFromBuffer(deal.id, 'mission-3', INSPECTOR_WALLET, '46'))
+      .rejects.toThrow(/insufficient buffer/i);
 
     // 4) at completion, exactly the untouched remainder (100 - 55 = 45) goes to the buyer
     const swept = await orch.sweepBuffer(deal.id);

@@ -1,9 +1,13 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, numeric } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
   id: uuid('id').primaryKey().defaultRandom(),
-  reference: text('reference').notNull().unique(),
+  reference: text('reference').notNull(),
+  // Keyed HMAC of `reference` — see crypto/schema-map.ts BLIND_INDEXED. Carries
+  // the uniqueness and equality lookup the plaintext used to, without the
+  // plaintext ever reaching the database.
+  referenceBidx: text('reference_bidx').notNull().unique(),
   buyerId: uuid('buyer_id'),
   sellerId: uuid('seller_id'),
   corridor: text('corridor'),
@@ -54,6 +58,46 @@ export const deals = pgTable('deals', {
   bufferUsed: numeric('buffer_used', { precision: 20, scale: 7 }).notNull().default('0'),
 });
 
+// Line-item ledger for every debit against a deal's slice of the pooled
+// BUFFER_ACCOUNT.
+//
+// `deals.buffer_used` is a running total and cannot, on its own, make a spend
+// safe: the previous code read it, checked a ceiling, moved money on chain, and
+// only then incremented it — with no lock and no transaction — so two
+// concurrent mission payments both read the same value, both passed the check,
+// and both paid out. Because BUFFER_ACCOUNT is ONE pooled classic account
+// shared by every active deal, the overspend came out of other deals' reserves.
+//
+// This table makes the reservation atomic with the ceiling check, and gives the
+// database the final say on duplicates: the partial unique index below means a
+// second live spend for the same mission is rejected by Postgres, not by
+// application logic racing itself. VOID rows are excluded so a genuinely failed
+// payment can be retried.
+export const bufferLedger = pgTable('buffer_ledger', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  // Null for spends not tied to an inspection mission (none today, but the
+  // ledger should not assume missions are the only ancillary cost).
+  missionId: uuid('mission_id'),
+  amount: numeric('amount', { precision: 20, scale: 7 }).notNull(),
+  // RESERVED    — ceiling consumed, transfer not yet confirmed
+  // SETTLED     — transfer confirmed on chain, tx_hash set
+  // UNCONFIRMED — transfer errored; we cannot prove it did not land, so the
+  //               reservation is deliberately NOT released. Needs manual
+  //               reconciliation against the chain (see payFromBuffer).
+  // VOID        — proven not to have moved money; ceiling returned
+  status: text('status').notNull().default('RESERVED'),
+  txHash: text('tx_hash'),
+  failureReason: text('failure_reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  settledAt: timestamp('settled_at', { withTimezone: true }),
+}, (t) => ({
+  liveMissionSpend: uniqueIndex('buffer_ledger_mission_live_uniq')
+    .on(t.missionId)
+    .where(sql`mission_id is not null and status <> 'VOID'`),
+  byDeal: index('buffer_ledger_deal_idx').on(t.dealId),
+}));
+
 // Append-only, hash-chained audit log.
 export const auditEvents = pgTable('audit_events', {
   id: bigserial('id', { mode: 'number' }).primaryKey(),
@@ -95,7 +139,8 @@ export const withdrawalDestinations = pgTable('withdrawal_destinations', {
 export const bankTransferRequests = pgTable('bank_transfer_requests', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull(),
-  reference: text('reference').notNull().unique(),
+  reference: text('reference').notNull(),
+  referenceBidx: text('reference_bidx').notNull().unique(),
   amount: numeric('amount', { precision: 20, scale: 2 }).notNull(),
   currency: text('currency').notNull(), // 'USDC' | 'EURC'
   status: text('status').notNull().default('PENDING'), // PENDING | CONFIRMED | REJECTED
@@ -134,7 +179,8 @@ export const releaseProposals = pgTable('release_proposals', {
 
 export const operators = pgTable('operators', {
   id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
+  email: text('email').notNull(),
+  emailBidx: text('email_bidx').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   institution: text('institution').notNull(),
   displayName: text('display_name'),
@@ -144,7 +190,8 @@ export const operators = pgTable('operators', {
 export const contacts = pgTable('contacts', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().unique(),
-  name: text('name').notNull().unique(),
+  name: text('name').notNull(),
+  nameBidx: text('name_bidx').notNull().unique(),
   role: text('role').notNull().default('BOTH'),
   publicKey: text('public_key').notNull(),
   country: text('country'),
@@ -157,7 +204,8 @@ export const contacts = pgTable('contacts', {
 
 export const customers = pgTable('customers', {
   id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
+  email: text('email').notNull(),
+  emailBidx: text('email_bidx').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   userId: uuid('user_id').notNull(),
   party: text('party').notNull(),       // 'BUYER' | 'SELLER'
@@ -250,8 +298,12 @@ export const generatedDocuments = pgTable('generated_documents', {
 
 export const sellerInvites = pgTable('seller_invites', {
   id: uuid('id').primaryKey().defaultRandom(),
-  token: text('token').notNull().unique(),
+  // One-way HMAC of the invite token. The token is a bearer credential that
+  // lets its holder claim this seller account and set its password, so it is
+  // never stored in a recoverable form — see crypto/key-service.ts tokenDigest.
+  tokenDigest: text('token_digest').notNull().unique(),
   email: text('email').notNull(),
+  emailBidx: text('email_bidx').notNull().unique(),
   name: text('name').notNull(),
   userId: uuid('user_id').notNull(),
   invitedBy: uuid('invited_by'),

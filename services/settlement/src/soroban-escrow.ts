@@ -137,6 +137,8 @@ export async function tokenBalance(sac: string, who: string): Promise<bigint> {
 export async function deployEscrowInstance(args: {
   buyer: string;
   seller: string;
+  /** Destination for the platform fee — fixed here, immutable afterwards. */
+  platform: string;
   tokenSac: string;
   signers: string[];
   threshold: number;
@@ -149,6 +151,15 @@ export async function deployEscrowInstance(args: {
   // the buyer an eventual no-signer refund path.
   maxLifetimeSecs?: number;
   totalDecimal: string;
+  // The ancillary-cost allowance (the "X% overshoot"), held IN the contract
+  // alongside the invoice. The contract must be funded with
+  // totalDecimal + bufferTotalDecimal. Spendable only via payPlatformFee /
+  // payThirdParty, never by a seller release; whatever is left returns to the
+  // buyer when the escrow closes.
+  bufferTotalDecimal?: string;
+  // Ceiling on what may be paid to `platform`, drawn from the buffer. Fixed
+  // here so the fee cannot be inflated mid-deal.
+  platformFeeDecimal?: string;
 }): Promise<string> {
   const deployer = sponsorKeypair();
   const account = await server.getAccount(deployer.publicKey());
@@ -160,12 +171,15 @@ export async function deployEscrowInstance(args: {
     constructorArgs: [
       addr(args.buyer),
       addr(args.seller),
+      addr(args.platform),
       addr(args.tokenSac),
       nativeToScVal(args.signers.map((s) => new Address(s))),
       nativeToScVal(args.threshold, { type: 'u32' }),
       nativeToScVal(BigInt(args.timelockWindowSecs), { type: 'u64' }),
       nativeToScVal(BigInt(maxLifetimeSecs), { type: 'u64' }),
       nativeToScVal(toI128Stroops(args.totalDecimal), { type: 'i128' }),
+      nativeToScVal(toI128Stroops(args.bufferTotalDecimal ?? '0'), { type: 'i128' }),
+      nativeToScVal(toI128Stroops(args.platformFeeDecimal ?? '0'), { type: 'i128' }),
     ],
   });
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: PASSPHRASE })
@@ -186,12 +200,29 @@ export async function mintToContract(tokenSac: string, toContractId: string, amo
   return res.txHash;
 }
 
-// --- multi-party invoke (release / early refund) ---
+/**
+ * An address whose `require_auth()` must be satisfied, paired with the key that
+ * actually signs for it.
+ *
+ * For the escrow's own signers the two coincide. They do NOT coincide for the
+ * buyer: buyer wallets are custodial, so the account's only signer is
+ * PLATFORM_SIGNER, and the auth entry has to carry the platform signer's public
+ * key while the credentials address stays the buyer's. Passing the Keypair to
+ * `authorizeEntry` (rather than a bare sign callback) is what lets the SDK
+ * embed the signing key's own public key, which is what the host checks against
+ * the account's signer set.
+ */
+type AuthSigner = { address: string; key: Keypair };
+
+// --- multi-party invoke (release / early refund / buffer payouts) ---
 async function invokeWithApprovers(
   contractId: string,
-  fn: 'release_amount' | 'refund',
+  fn: 'release_amount' | 'refund' | 'pay_platform_fee' | 'pay_third_party',
   approverKeys: Keypair[],
   extraArgs: xdr.ScVal[] = [],          // e.g. [amount] for release_amount
+  // Addresses beyond the approver set whose authorization the contract also
+  // demands — today just the buyer, for pay_third_party.
+  extraAuth: AuthSigner[] = [],
 ): Promise<string> {
   const submitter = sponsorKeypair();
   const c = new Contract(contractId);
@@ -218,10 +249,20 @@ async function invokeWithApprovers(
       continue;
     }
     const required = Address.fromScAddress(entry.credentials().address().address()).toString();
-    const signer = approverKeys.find((k) => k.publicKey() === required);
-    if (!signer) throw new Error(`no key for required auth address ${required}`);
-    const signed = await authorizeEntry(entry, async (preimage) => signer.sign(hash(preimage.toXDR())), validUntil, PASSPHRASE);
-    signedAuth.push(signed);
+    const approver = approverKeys.find((k) => k.publicKey() === required);
+    if (approver) {
+      const signed = await authorizeEntry(entry, async (preimage) => approver.sign(hash(preimage.toXDR())), validUntil, PASSPHRASE);
+      signedAuth.push(signed);
+      continue;
+    }
+    // Not one of the escrow signers — an address authorized by a different key
+    // (a custodial buyer wallet signed by PLATFORM_SIGNER). Hand the Keypair
+    // itself to authorizeEntry so the entry carries the SIGNING key's public
+    // key; a bare callback would leave the required address's own public key in
+    // the signature struct and the host would reject it.
+    const extra = extraAuth.find((s) => s.address === required);
+    if (!extra) throw new Error(`no key for required auth address ${required}`);
+    signedAuth.push(await authorizeEntry(entry, extra.key, validUntil, PASSPHRASE));
   }
 
   const freshAccount = await server.getAccount(submitter.publicKey());
@@ -248,6 +289,60 @@ export async function releaseTranche(
 
 export async function refundEarly(contractId: string, approverKeys: Keypair[]): Promise<string> {
   return invokeWithApprovers(contractId, 'refund', approverKeys);
+}
+
+/**
+ * Pay the platform fee out of the in-contract buffer. Threshold signers only —
+ * destination and ceiling were both fixed at construction, so there is nothing
+ * per-payment for the buyer to validate.
+ *
+ * `payoutRef` is caller-assigned and single-use ON CHAIN: the contract refuses a
+ * reference it has already executed, so a retry after a lost confirmation
+ * cannot pay twice. Use a stable id (mission/milestone), never a random value.
+ */
+export async function payPlatformFee(
+  contractId: string,
+  approverKeys: Keypair[],
+  amountDecimal: string,
+  payoutRef: bigint | number,
+): Promise<string> {
+  return invokeWithApprovers(contractId, 'pay_platform_fee', approverKeys, [
+    nativeToScVal(toI128Stroops(amountDecimal), { type: 'i128' }),
+    nativeToScVal(BigInt(payoutRef), { type: 'u64' }),
+  ]);
+}
+
+/**
+ * Pay an ancillary cost out of the in-contract buffer to an arbitrary payee —
+ * an inspector against a registered invoice, or any third party declared in the
+ * milestone.
+ *
+ * Requires the threshold AND the buyer's own authorization: the payee is not
+ * fixed anywhere in the config, so the buyer signing is what makes "declared in
+ * the milestone and validated by the buyer" enforceable on chain rather than a
+ * convention. `buyerSigner` is the key that controls the buyer's wallet — for
+ * custodial wallets that is PLATFORM_SIGNER, not a key matching the buyer's own
+ * address.
+ */
+export async function payThirdParty(
+  contractId: string,
+  approverKeys: Keypair[],
+  buyer: { address: string; signer: Keypair },
+  payee: string,
+  amountDecimal: string,
+  payoutRef: bigint | number,
+): Promise<string> {
+  return invokeWithApprovers(
+    contractId,
+    'pay_third_party',
+    approverKeys,
+    [
+      addr(payee),
+      nativeToScVal(toI128Stroops(amountDecimal), { type: 'i128' }),
+      nativeToScVal(BigInt(payoutRef), { type: 'u64' }),
+    ],
+    [{ address: buyer.address, key: buyer.signer }],
+  );
 }
 
 // timelock refund after deadline — no approvers needed

@@ -112,14 +112,35 @@ export class ReleaseOrchestrator {
     // Deploy and configure in one atomic step (constructor args on the
     // deploy op itself) — see the comment on deployEscrowInstance for why
     // this replaced the old separate deploy-then-init call pair.
+    // NOTE: deployed with a ZERO in-contract buffer for now, which reproduces
+    // exactly today's behaviour — the ancillary buffer is still collected in
+    // the pooled BUFFER_ACCOUNT and the platform fee still goes to FEE_ACCOUNT
+    // at funding time.
+    //
+    // The contract itself now supports holding the buffer (see
+    // contracts/escrow/src/lib.rs: buffer_total / platform_fee /
+    // pay_platform_fee / pay_third_party). Switching it on is a THREE-part
+    // change that must land together, or money will be minted to one place and
+    // spent from another:
+    //   1. pass the real bufferTotalDecimal + platformFeeDecimal here;
+    //   2. fundEscrow mints total + buffer INTO the contract, and stops minting
+    //      to BUFFER_ACCOUNT and FEE_ACCOUNT;
+    //   3. payFromBuffer becomes payThirdParty/payPlatformFee against the
+    //      contract, and sweepBuffer disappears (refund already returns the
+    //      surplus to the buyer).
+    // In-flight deals keep their old instances and must stay on the pooled path
+    // until they close.
     const contractId = await deployEscrowInstance({
       buyer: await this.buyerAddress(deal),
       seller: await this.sellerAddress(deal),
+      platform: reqEnv('FEE_ACCOUNT_PUBKEY'),
       tokenSac,
       signers: [settlxKey().publicKey(), delubacKey().publicKey(), arbitrationKey().publicKey()],
       threshold: 2,
       timelockWindowSecs,
       totalDecimal: dp7(totalPayout),
+      bufferTotalDecimal: '0',
+      platformFeeDecimal: '0',
     });
 
     await this.repo.setEscrowContract(dealId, contractId, timelockWindowSecs);
@@ -204,25 +225,62 @@ export class ReleaseOrchestrator {
    * shared across every active deal, so a purely on-chain check would let
    * one deal's inspector fees dip into another deal's reserve as long as the
    * pool as a whole still had funds.
+   *
+   * RESERVE, then move. The debit is committed to the DB — atomically with the
+   * ceiling check, under a row lock — BEFORE the transfer is submitted.
+   *
+   * This ordering is the whole point. The previous version checked the ceiling,
+   * transferred, and left the caller to increment `bufferUsed` three awaits
+   * later, so:
+   *   - two concurrent mission payments both read `bufferUsed = 0`, both passed
+   *     the check, and both paid out; and
+   *   - if any step between the transfer and the increment threw, the payment
+   *     had happened but was never recorded, freeing the slice to be spent again.
+   * Either way the excess came out of OTHER deals' reserves, because
+   * BUFFER_ACCOUNT is one pooled account. Reserving first makes the worst case
+   * an over-reservation (recoverable, visible) instead of an over-payment
+   * (irreversible, invisible).
    */
-  async payFromBuffer(dealId: string, toWallet: string, amountUsdc: string): Promise<{ txHash: string }> {
-    const deal = await this.repo.get(dealId);
-    if (!deal) throw new Error('deal not found');
-    const ceiling = this.bufferAmountUsdc(deal);
-    const used = Number(deal.bufferUsed ?? 0);
-    const remaining = ceiling - used;
-    if (Number(amountUsdc) > remaining) {
-      throw new Error(
-        `insufficient buffer remaining for this deal (${remaining.toFixed(7)} USDC available, ${amountUsdc} requested)`,
-      );
+  async payFromBuffer(
+    dealId: string,
+    missionId: string | null,
+    toWallet: string,
+    amountUsdc: string,
+  ): Promise<{ txHash: string }> {
+    // `Number('abc') > remaining` is false, so a non-numeric amount used to
+    // sail past the ceiling check entirely. Validate the shape up front.
+    const amt = Number(amountUsdc);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      throw new Error(`buffer payment amount must be a positive number, got ${JSON.stringify(amountUsdc)}`);
     }
-    const txHash = await transferToContract(
-      sacFor('USDC'),
-      reqEnv('BUFFER_ACCOUNT_PUBKEY'),
-      bufferAccountKeypair(),
-      toWallet,
+
+    const { reservationId } = await this.repo.reserveBufferSpend({
+      dealId,
+      missionId,
       amountUsdc,
-    );
+      ceilingUsdcFor: (deal) => dp7(this.bufferAmountUsdc(deal)),
+    });
+
+    let txHash: string;
+    try {
+      txHash = await transferToContract(
+        sacFor('USDC'),
+        reqEnv('BUFFER_ACCOUNT_PUBKEY'),
+        bufferAccountKeypair(),
+        toWallet,
+        amountUsdc,
+      );
+    } catch (e: any) {
+      // We cannot distinguish "rejected" from "submitted but the confirmation
+      // was lost" here, so the reservation is NOT released — see
+      // markBufferSpendUnconfirmed. Releasing it would let a retry pay twice.
+      await this.repo
+        .markBufferSpendUnconfirmed(reservationId, e?.message ?? 'transfer failed')
+        .catch(() => undefined);
+      throw e;
+    }
+
+    await this.repo.settleBufferSpend(reservationId, txHash);
     return { txHash };
   }
 

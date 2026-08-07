@@ -10,7 +10,13 @@
     "test": "jest",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "dotenv -e .env -- drizzle-kit migrate"
+    "db:migrate": "dotenv -e .env -- drizzle-kit migrate",
+    "seed:operators": "dotenv -e .env -- tsx src/seed-operators.ts",
+    "seed:customers": "dotenv -e .env -- tsx src/seed-customers.ts",
+    "seed:controllers": "dotenv -e .env -- tsx src/seed-controllers.ts",
+    "seed:contacts": "dotenv -e .env -- tsx src/seed-contacts.ts",
+    "seed:inspections": "dotenv -e .env -- tsx src/seed-inspections.ts",
+    "seed": "pnpm seed:operators && pnpm seed:customers && pnpm seed:controllers && pnpm seed:contacts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

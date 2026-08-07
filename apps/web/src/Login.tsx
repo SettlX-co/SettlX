@@ -7,13 +7,24 @@ import { LangSwitch } from './components/LangSwitch';
 import { useTheme } from './theme';
 import { Sun, Moon } from 'lucide-react';
 
-const QUICK = [
-  { label: 'Demo Buyer',  email: 'buyer@demo.settlx',  password: 'demo1234' },
-  { label: 'Demo Seller', email: 'seller@demo.settlx', password: 'demo1234' },
-  { label: 'Contrôleur',  email: 'controle.dakar@demo.settlx', password: 'demo1234' },
-  { label: 'SETTLX',      email: 'settlx@settlx.co',   password: 'changeme-settlx' },
-  { label: 'DELUBAC',     email: 'delubac@settlx.co',  password: 'changeme-delubac' },
-];
+// Quick-login shortcuts are a DEVELOPMENT convenience and must never reach a
+// production bundle. `import.meta.env.DEV` is statically false in `vite build`,
+// so this whole array — and every credential in it — is tree-shaken out of the
+// shipped JS rather than merely hidden at runtime.
+//
+// The SETTLX and DELUBAC operator accounts are deliberately NOT listed here at
+// all, even for dev. They are the two institutions that make up the 2-of-3
+// release quorum: holding both is sufficient to propose AND cosign any release
+// or refund single-handedly. Shipping them in the bundle previously handed full
+// settlement authority to anyone who loaded the login page. Operators type
+// their own credentials.
+const QUICK = import.meta.env.DEV
+  ? [
+      { label: 'Demo Buyer',  email: 'buyer@demo.settlx',  password: 'demo1234' },
+      { label: 'Demo Seller', email: 'seller@demo.settlx', password: 'demo1234' },
+      { label: 'Contrôleur',  email: 'controle.dakar@demo.settlx', password: 'demo1234' },
+    ]
+  : [];
 
 export function Login() {
   const { login } = useSession();
@@ -99,18 +110,20 @@ export function Login() {
             </button>
           </form>
 
-          <div className="pt-2">
-            <p className="label mb-2">{t('login.quickLogin')}</p>
-            <div className="grid grid-cols-2 gap-2">
-              {QUICK.map((q) => (
-                <button key={q.label} disabled={!!busy}
-                  onClick={() => doLogin(q.email, q.password, q.label)}
-                  className="btn text-sm">
-                  {busy === q.label ? <Spinner size={13} /> : q.label}
-                </button>
-              ))}
+          {QUICK.length > 0 && (
+            <div className="pt-2">
+              <p className="label mb-2">{t('login.quickLogin')}</p>
+              <div className="grid grid-cols-2 gap-2">
+                {QUICK.map((q) => (
+                  <button key={q.label} disabled={!!busy}
+                    onClick={() => doLogin(q.email, q.password, q.label)}
+                    className="btn text-sm">
+                    {busy === q.label ? <Spinner size={13} /> : q.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

@@ -9,7 +9,7 @@ import { eq } from 'drizzle-orm';
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import cookie from '@fastify/cookie';
-import bcrypt from 'bcryptjs';
+import { keys, hashPassword, verifyPassword } from './crypto';
 import { verifySignature } from './signing';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
@@ -45,8 +45,25 @@ app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } }); // 25 MB ca
 
 // cookie must be registered before jwt (jwt reads the cookie)
 app.register(cookie);
+// Every authorization decision in this service is derived from claims inside
+// this token (role, institution, party, userId). A fallback literal here means
+// the signing key is whatever is committed to the repo, so anyone who can read
+// the source can mint themselves an OPERATOR session and pass requireAuth /
+// requireOperator / requireSettlx. There is deliberately no default: the
+// service must fail to boot rather than start with a forgeable session key.
+const JWT_SECRET = (() => {
+  const s = process.env.JWT_SECRET;
+  if (!s || s.length < 32) {
+    throw new Error(
+      'JWT_SECRET must be set to a random value of at least 32 characters. ' +
+      'Generate one with: openssl rand -hex 32',
+    );
+  }
+  return s;
+})();
+
 app.register(jwt, {
-  secret: process.env.JWT_SECRET ?? 'dev-only-insecure-secret-change-me',
+  secret: JWT_SECRET,
   cookie: { cookieName: 'settlx_session', signed: false },
 });
 // global: false — only routes that opt in via `config: { rateLimit: {...} }`
@@ -92,8 +109,14 @@ function summarise(p: any) {
 }
 
 // JSON bodies
-app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
-  req.log.error({ rawBody: body, len: (body as string).length }, 'JSON parser got body');
+//
+// This parser previously logged every request body at `error` level, which put
+// login and registration passwords, seller invite tokens, and every milestone
+// description and dispute reason into stdout in plaintext — defeating both the
+// password hashing and the field-level encryption below. Do not reintroduce
+// body logging here; if a body is ever needed for debugging, gate it on
+// NODE_ENV !== 'production' and redact `password`, `token`, and free-text fields.
+app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
   const s = (body as string);
   if (!s || s.trim() === '') return done(null, {});
   try { done(null, JSON.parse(s)); }
@@ -101,12 +124,14 @@ app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, 
 });
 
 // Bodyless POSTs with no/odd content-type -> treat as empty object.
-// Do NOT try to JSON.parse here; just return {} so empty-body POSTs work.
-app.addContentTypeParser('text/plain', { parseAs: 'string' }, (_req, body, done) => {
-  const s = (body as string);
-  if (!s || s.trim() === '') return done(null, {});
-  try { done(null, JSON.parse(s)); }
-  catch { done(null, {}); }
+//
+// Deliberately does NOT parse a supplied body. `text/plain` is a CORS-simple
+// content type, so a cross-site POST carrying one is not preflighted — parsing
+// it would let an attacker page drive any state-changing endpoint with the
+// victim's cookie riding along. Empty-body POSTs still work; anything with a
+// real body must declare application/json and take the preflight.
+app.addContentTypeParser('text/plain', { parseAs: 'string' }, (_req, _body, done) => {
+  done(null, {});
 });
 
 const emptyContext: DealContext = {
@@ -169,23 +194,40 @@ app.post('/v1/auth/login', async (req, reply) => {
   if (!email || !password) return reply.code(400).send({ error: 'email and password required' });
 
   const op = await repo.findOperatorByEmail(email);
-  if (op && (await bcrypt.compare(password, op.passwordHash))) {
-    const token = app.jwt.sign(
-      { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email },
-      { expiresIn: '12h' },
-    );
-    reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
-    return reply.send({ role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName });
+  if (op) {
+    const check = await verifyPassword(keys(), password, op.passwordHash);
+    if (check.ok) {
+      // Legacy un-peppered hash: upgrade it in place now that we hold the
+      // plaintext, so the account is protected on the next login without a
+      // reset or any user-visible step.
+      if (check.needsRehash) {
+        await repo.updateOperatorPasswordHash(op.id, await hashPassword(keys(), password))
+          .catch((err) => app.log.error({ err, operatorId: op.id }, 'password pepper upgrade failed'));
+      }
+      const token = app.jwt.sign(
+        { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email },
+        { expiresIn: '12h' },
+      );
+      reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
+      return reply.send({ role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName });
+    }
   }
 
   const cust = await repo.findCustomerByEmail(email);
-  if (cust && (await bcrypt.compare(password, cust.passwordHash))) {
-    const token = app.jwt.sign(
-      { sub: cust.id, role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email },
-      { expiresIn: '12h' },
-    );
-    reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
-    return reply.send({ role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email, displayName: cust.displayName });
+  if (cust) {
+    const check = await verifyPassword(keys(), password, cust.passwordHash);
+    if (check.ok) {
+      if (check.needsRehash) {
+        await repo.updateCustomerPasswordHash(cust.id, await hashPassword(keys(), password))
+          .catch((err) => app.log.error({ err, customerId: cust.id }, 'password pepper upgrade failed'));
+      }
+      const token = app.jwt.sign(
+        { sub: cust.id, role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email },
+        { expiresIn: '12h' },
+      );
+      reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
+      return reply.send({ role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email, displayName: cust.displayName });
+    }
   }
 
   return reply.code(401).send({ error: 'invalid credentials' });
@@ -1318,7 +1360,7 @@ app.post('/v1/sellers/register', async (req, reply) => {
   if (!token || !password) return reply.code(400).send({ error: 'token and password required' });
   if (String(password).length < 8) return reply.code(400).send({ error: 'password too short' });
   try {
-    const hash = await bcrypt.hash(password, 10);
+    const hash = await hashPassword(keys(), password);
     const out = await repo.acceptInvite(token, hash);
     return reply.send({ ok: true, email: out.email });
   } catch (e: any) {
@@ -1355,7 +1397,7 @@ async function createPerson(input: {
   const publicKey = await repo.provisionWalletForUser(userId);
   await repo.createContact({ userId, name, role: input.party, publicKey, country: input.country });
   const password = generatePassword();
-  const passwordHash = await bcrypt.hash(password, 10);
+  const passwordHash = await hashPassword(keys(), password);
   await repo.createCustomer({ email, passwordHash, userId, party: input.party, displayName: name });
   if (input.party === 'INSPECTOR') {
     await ctrl.upsertProfile({
@@ -1849,11 +1891,17 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
   try {
     const wallet = await repo.walletForUser(m.controllerId);
     const fee = String(m.feeAmount ?? '150');
-    const { txHash } = await orch.payFromBuffer(m.dealId, wallet, fee);
+    // The mission id is what makes this payment idempotent: payFromBuffer
+    // reserves against it under a unique index, so a concurrent or repeated
+    // submit for the same mission is rejected by the database rather than
+    // paying the controller twice out of the shared pool. The buffer debit is
+    // now committed inside that reservation — there is deliberately no
+    // separate addBufferUsage call here, because the gap between the transfer
+    // and that call was itself the bug.
+    const { txHash } = await orch.payFromBuffer(m.dealId, mid, wallet, fee);
     paidTxHash = txHash;
     await ctrl.updateMission(mid, { status: 'PAID', paidTxHash, paidAt: new Date() });
     await ctrl.bumpControllerStats(m.controllerId);
-    await repo.addBufferUsage(m.dealId, fee);
     await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_PAID', {
       missionId: mid, controllerId: m.controllerId, amount: fee, currency: 'USDC', txHash: paidTxHash,
     });

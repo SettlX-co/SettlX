@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import bcrypt from 'bcryptjs';
+import { keys, hashPassword } from './crypto';
 import { DealRepository } from './deal.repository';
 
 const repo = new DealRepository();
@@ -18,7 +18,7 @@ async function main() {
     if (existing) { console.log(`skip  ${s.email} (exists)`); continue; }
     const contact = await repo.findContactByName(s.contactName);
     if (!contact) { console.log(`MISS  ${s.email}: contact "${s.contactName}" not found — run seed-contacts first`); continue; }
-    const passwordHash = await bcrypt.hash(s.password, 10);
+    const passwordHash = await hashPassword(keys(), s.password);
     const c = await repo.createCustomer({
       email: s.email, passwordHash, userId: contact.userId, party: s.party, displayName: s.displayName,
     });

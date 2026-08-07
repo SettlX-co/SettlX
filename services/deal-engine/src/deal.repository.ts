@@ -2,7 +2,36 @@ import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray } from '
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
+import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows } from './crypto';
 import { randomBytes, randomUUID } from 'node:crypto';
+
+// Stellar amounts are integers of 1e-7 ("stroops"). Money comparisons are done
+// in these integers rather than as JS floats: `0.1 + 0.2 > 0.3` is true in
+// binary floating point, and a ceiling check that can be off by one ulp is a
+// ceiling check that can be crossed.
+const STROOP_DECIMALS = 7;
+
+export function toStroops(decimal: string | number): bigint {
+  const s = String(decimal).trim();
+  if (!/^-?\d+(\.\d+)?$/.test(s)) {
+    throw new Error(`not a valid decimal amount: ${JSON.stringify(decimal)}`);
+  }
+  const neg = s.startsWith('-');
+  const [whole, frac = ''] = (neg ? s.slice(1) : s).split('.');
+  if (frac.length > STROOP_DECIMALS) {
+    throw new Error(`amount has more than ${STROOP_DECIMALS} decimal places: ${s}`);
+  }
+  const v = BigInt(whole + frac.padEnd(STROOP_DECIMALS, '0'));
+  return neg ? -v : v;
+}
+
+export function fromStroops(v: bigint): string {
+  const neg = v < 0n;
+  const abs = (neg ? -v : v).toString().padStart(STROOP_DECIMALS + 1, '0');
+  const whole = abs.slice(0, -STROOP_DECIMALS);
+  const frac = abs.slice(-STROOP_DECIMALS);
+  return `${neg ? '-' : ''}${whole}.${frac}`;
+}
 
 export class DealRepository {
   async create(input: {
@@ -31,8 +60,25 @@ export class DealRepository {
     bufferAmount?: string;
   }) {
     const fxMode = input.fundingCurrency === input.payoutCurrency ? 'NONE' : 'PATH_PAYMENT';
-    const [deal] = await db.insert(schema.deals).values({
+    // `deals` is scoped to its OWN id, and the id is bound into the AAD, so it
+    // has to exist before the encrypt — a database-side gen_random_uuid()
+    // default would only be known after the write.
+    const sealed = await sealRow(keys(), 'deals', {
+      id: randomUUID(),
       reference: input.reference,
+      assetDescription: input.assetDescription,
+      productType: input.productType,
+      destinationPort: input.destinationPort,
+      incoterm: input.incoterm,
+    });
+    const [deal] = await db.insert(schema.deals).values({
+      id: sealed.id,
+      reference: sealed.reference,
+      assetDescription: sealed.assetDescription,
+      productType: sealed.productType,
+      destinationPort: sealed.destinationPort,
+      incoterm: sealed.incoterm,
+      referenceBidx: await blindIndex(keys(), input.reference, 'ci'),
       buyerId: input.buyerId,
       sellerId: input.sellerId,
       fundingCurrency: input.fundingCurrency,
@@ -48,13 +94,9 @@ export class DealRepository {
       fundedAmount: input.fundedAmount,
       state: 'DRAFT',
       lcMode: input.lcMode ?? false,
-      assetDescription: input.assetDescription,
-      productType: input.productType,
-      destinationPort: input.destinationPort,
       buyerCountry: input.buyerCountry,
       sellerCountry: input.sellerCountry,
       governingLawCountry: input.governingLawCountry,
-      incoterm: input.incoterm,
       context: input.context,
       refundDeadline: input.refundDeadline,
     }).returning();
@@ -65,12 +107,12 @@ export class DealRepository {
       fundedAmount: input.fundedAmount,
       feePayer: input.feePayer ?? 'BUYER',
     });
-    return deal;
+    return (await openRow(keys(), 'deals', deal))!;
   }
 
   async get(id: string) {
     const [deal] = await db.select().from(schema.deals).where(eq(schema.deals.id, id));
-    return deal;
+    return (await openRow(keys(), 'deals', deal))!;
   }
 
   // Apply an event: validate via the state machine, persist, audit — atomically.
@@ -140,10 +182,16 @@ export class DealRepository {
     return context;
   }
 
+  /**
+   * Decrypts each payload. Chain verification therefore needs key access — it
+   * is an authorized operation now, not something anyone with database read can
+   * perform (docs/Confidentiality-Spec.md §R13).
+   */
   async getAudit(id: string) {
-    return db.select().from(schema.auditEvents)
+    const rows = await db.select().from(schema.auditEvents)
       .where(eq(schema.auditEvents.dealId, id))
       .orderBy(asc(schema.auditEvents.id));
+    return openRows(keys(), 'audit_events', rows);
   }
 
   private async writeAudit(dealId: string, actor: string, eventType: string, payload: unknown) {
@@ -152,8 +200,17 @@ export class DealRepository {
         .orderBy(desc(schema.auditEvents.id))   // newest first
         .limit(1);
     const prevHash = last?.thisHash ?? null;
+    // The chain is computed over the PLAINTEXT payload and the ciphertext is
+    // what gets stored — see docs/Confidentiality-Spec.md §R13. Hashing the
+    // ciphertext instead would make the chain unverifiable after a key
+    // rotation, and would bind randomness rather than content. The trade-off
+    // is that verifyChain becomes an authorized operation needing key access,
+    // rather than something anyone with database read can check.
     const thisHash = computeHash({ dealId, actor, eventType, payload, prevHash });
-    await db.insert(schema.auditEvents).values({ dealId, actor, eventType, payload, prevHash, thisHash });
+    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId, payload });
+    await db.insert(schema.auditEvents).values({
+      dealId, actor, eventType, payload: sealed.payload, prevHash, thisHash,
+    });
   }
 
   async setEscrowAddress(id: string, escrowAddress: string, sellerWallet: string) {
@@ -180,10 +237,17 @@ export class DealRepository {
     if (buyerId) conditions.push(eq(schema.deals.buyerId, buyerId));
     if (sellerId) conditions.push(eq(schema.deals.sellerId, sellerId));
     if (search) {
-      conditions.push(or(
-        ilike(schema.deals.reference, `%${search}%`),
-        ilike(schema.deals.assetDescription, `%${search}%`),
-      ));
+      // `assetDescription` is encrypted at rest, so it can no longer be reached
+      // by a SQL substring match — see docs/Confidentiality-Spec.md §R12. This
+      // is the deliberate cost of the requirement, not an oversight.
+      //
+      // `reference` is encrypted too, so even substring matching on it is gone.
+      // What remains is an EXACT reference hit via the blind index — indexed,
+      // and the common case, since people paste a reference rather than type a
+      // fragment of one. Free-text search across descriptions would require
+      // decrypting every candidate row, which does not paginate and would hand
+      // any authenticated user an expensive full scan.
+      conditions.push(eq(schema.deals.referenceBidx, await blindIndex(keys(), search, 'ci')));
     }
     const where = conditions.length ? and(...conditions) : undefined;
     const [items, countRows] = await Promise.all([
@@ -191,7 +255,7 @@ export class DealRepository {
         .orderBy(desc(schema.deals.createdAt)).limit(limit).offset(offset),
       db.select({ count: sql<number>`count(*)::int` }).from(schema.deals).where(where),
     ]);
-    return { items, total: countRows[0]?.count ?? 0 };
+    return { items: await openRows(keys(), 'deals', items), total: countRows[0]?.count ?? 0 };
   }
 
   // ---------------------------------------------------------------------
@@ -282,7 +346,7 @@ export class DealRepository {
   async getMilestone(dealId: string, seq: number) {
     const [m] = await db.select().from(schema.milestones)
       .where(and(eq(schema.milestones.dealId, dealId), eq(schema.milestones.seq, seq))).limit(1);
-    return m ?? null;
+    return openRow(keys(), 'milestones', m);
   }
 
   async setMilestoneState(milestoneId: string, patch: {
@@ -432,11 +496,15 @@ export class DealRepository {
     }
     const [row] = await db.insert(schema.bankTransferRequests)
       .values({
-        userId: input.userId, reference, amount: input.amount, currency: input.currency,
-        note: input.note ?? null, dealId: input.dealId ?? null, direction: input.direction ?? 'DEPOSIT',
-      })
+        ...(await sealRow(keys(), 'bank_transfer_requests', {
+          userId: input.userId, reference, note: input.note ?? null,
+        })),
+        referenceBidx: await blindIndex(keys(), reference, 'ci'),
+        amount: input.amount, currency: input.currency,
+        dealId: input.dealId ?? null, direction: input.direction ?? 'DEPOSIT',
+      } as any)
       .returning();
-    return row;
+    return openRow(keys(), 'bank_transfer_requests', row);
   }
 
   async listBankTransferRequestsForUser(userId: string) {
@@ -543,18 +611,30 @@ export class DealRepository {
     return rows;
   }
 
+  /**
+   * Lookup is by blind index only. There is deliberately no plaintext fallback:
+   * a fallback would mean a row written without an index still resolves, which
+   * quietly permits un-encrypted rows to keep working and defeats the point.
+   */
   async findOperatorByEmail(email: string) {
     const [op] = await db.select().from(schema.operators)
-      .where(eq(schema.operators.email, email.toLowerCase())).limit(1);
-    return op ?? null;
+      .where(eq(schema.operators.emailBidx, await blindIndex(keys(), email, 'ci'))).limit(1);
+    return openRow(keys(), 'operators', op);
   }
 
   async createOperator(email: string, passwordHash: string, institution: string, displayName?: string) {
+    const sealed = await sealRow(keys(), 'operators', {
+      email: email.toLowerCase(), displayName,
+    });
     const [op] = await db.insert(schema.operators)
-      .values({ email: email.toLowerCase(), passwordHash, institution, displayName })
+      .values({
+        ...sealed,
+        emailBidx: await blindIndex(keys(), email, 'ci'),
+        passwordHash, institution,
+      } as any)
       .onConflictDoNothing()
       .returning();
-    return op ?? null;
+    return op ? openRow(keys(), 'operators', op) : null;
   }
 
   async listContacts() {
@@ -564,8 +644,8 @@ export class DealRepository {
 
   async findContactByName(name: string) {
     const [c] = await db.select().from(schema.contacts)
-      .where(eq(schema.contacts.name, name)).limit(1);
-    return c ?? null;
+      .where(eq(schema.contacts.nameBidx, await blindIndex(keys(), name, 'ci'))).limit(1);
+    return openRow(keys(), 'contacts', c);
   }
 
   // Rolling buyer/seller reputation — rated by inspectors on mission submission.
@@ -581,10 +661,13 @@ export class DealRepository {
     userId: string; name: string; role: string; publicKey: string; country?: string;
   }) {
     const [c] = await db.insert(schema.contacts)
-      .values(input)
-      .onConflictDoNothing()   // idempotent on (name) / (user_id)
+      .values({
+        ...(await sealRow(keys(), 'contacts', { ...input })),
+        nameBidx: await blindIndex(keys(), input.name, 'ci'),
+      } as any)
+      .onConflictDoNothing()   // idempotent on (name_bidx) / (user_id)
       .returning();
-    return c ?? null;
+    return c ? openRow(keys(), 'contacts', c) : null;
   }
 
   async findCustomerByUserId(userId: string) {
@@ -595,15 +678,19 @@ export class DealRepository {
 
   async findCustomerByEmail(email: string) {
     const [c] = await db.select().from(schema.customers)
-      .where(eq(schema.customers.email, email.toLowerCase())).limit(1);
-    return c ?? null;
+      .where(eq(schema.customers.emailBidx, await blindIndex(keys(), email, 'ci'))).limit(1);
+    return openRow(keys(), 'customers', c);
   }
 
   async createCustomer(input: {
     email: string; passwordHash: string; userId: string; party: string; displayName?: string;
   }) {
     const [c] = await db.insert(schema.customers)
-      .values({ ...input, email: input.email.toLowerCase() })
+      .values({
+        ...(await sealRow(keys(), 'customers', { ...input })),
+        email: input.email.toLowerCase(),
+        emailBidx: await blindIndex(keys(), input.email, 'ci'),
+      } as any)
       .onConflictDoNothing()
       .returning();
     return c ?? null;
@@ -614,8 +701,15 @@ export class DealRepository {
   // (there's no real FK between them, see schema.ts comments).
   async listPeople() {
     const [contactsList, customersList] = await Promise.all([
-      db.select().from(schema.contacts).orderBy(asc(schema.contacts.name)),
-      db.select().from(schema.customers),
+      // Sorted AFTER decryption: `name` is encrypted with a random IV, so an
+      // ORDER BY in SQL would sort ciphertext — i.e. effectively at random.
+      // Ordering is one of the things field-level encryption costs
+      // (docs/Confidentiality-Spec.md §R12).
+      db.select().from(schema.contacts)
+        .then((rows) => openRows(keys(), 'contacts', rows))
+        .then((rows) => rows.sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? '')))),
+      db.select().from(schema.customers)
+        .then((rows) => openRows(keys(), 'customers', rows)),
     ]);
     const byUserId = new Map(customersList.map((c) => [c.userId, c]));
     return contactsList.map((c) => ({
@@ -640,8 +734,10 @@ export class DealRepository {
     const [proposals, milestones, missions, refundEvents] = await Promise.all([
       db.select().from(schema.releaseProposals)
         .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.status, 'EXECUTED'))),
-      db.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId)),
-      db.select().from(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId)),
+      db.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId))
+        .then((rows) => openRows(keys(), 'milestones', rows)),
+      db.select().from(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId))
+        .then((rows) => openRows(keys(), 'inspection_missions', rows)),
       db.select().from(schema.auditEvents)
         .where(and(eq(schema.auditEvents.dealId, dealId), inArray(schema.auditEvents.eventType, ['REFUNDED_ONCHAIN', 'BUFFER_REFUNDED']))),
     ]);
@@ -689,15 +785,19 @@ export class DealRepository {
   }
 
   async listMilestones(dealId: string) {
-    return db.select().from(schema.milestones)
+    const rows = await db.select().from(schema.milestones)
       .where(eq(schema.milestones.dealId, dealId))
       .orderBy(asc(schema.milestones.seq));
+    return openRows(keys(), 'milestones', rows);
   }
   // Cross-deal triage view for operators: every milestone currently stuck in
   // DISPUTED, joined with the deal it belongs to.
   async listDisputes() {
-    return db.select({
+    const rows = await db.select({
       milestoneId: schema.milestones.id,
+      // `id` is required for decryption: it is bound into the AAD, so a
+      // projection that omits it cannot be opened.
+      id: schema.milestones.id,
       dealId: schema.milestones.dealId,
       seq: schema.milestones.seq,
       title: schema.milestones.title,
@@ -713,6 +813,7 @@ export class DealRepository {
       .innerJoin(schema.deals, eq(schema.milestones.dealId, schema.deals.id))
       .where(eq(schema.milestones.state, 'DISPUTED'))
       .orderBy(desc(schema.milestones.disputedAt));
+    return openRows(keys(), 'milestones', rows);
   }
   async replaceMilestones(dealId: string, items: Array<{ seq: number; title: string; description?: string; pct: number }>) {
     const sum = items.reduce((a, b) => a + b.pct, 0);
@@ -720,7 +821,9 @@ export class DealRepository {
     return db.transaction(async (tx) => {
       await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
       for (const it of items) {
-        await tx.insert(schema.milestones).values({ dealId, ...it });
+        await tx.insert(schema.milestones).values(
+          (await sealRow(keys(), 'milestones', { dealId, ...it })) as any,
+        );
       }
     });
   }
@@ -769,10 +872,131 @@ export class DealRepository {
 
   // Ancillary-cost buffer bookkeeping — tracked purely in the DB (never
   // actually held in the escrow contract, see release.orchestrator.ts).
-  async addBufferUsage(dealId: string, amount: string) {
-    await db.update(schema.deals).set({
-      bufferUsed: sql`${schema.deals.bufferUsed} + ${amount}`,
-    }).where(eq(schema.deals.id, dealId));
+  //
+  // Because the buffer lives in ONE pooled account shared by every active deal,
+  // the DB is the only thing that says which deal owns what. An overspend here
+  // is not a per-deal error — it silently drains another deal's reserve. So the
+  // ceiling check and the debit MUST be one atomic step, taken BEFORE the money
+  // moves. `reserveBufferSpend` locks the deal row (`SELECT ... FOR UPDATE`,
+  // the same pattern addApproval uses to close the double-release race), so two
+  // concurrent callers serialize instead of both reading a stale `bufferUsed`.
+  async reserveBufferSpend(input: {
+    dealId: string;
+    missionId: string | null;
+    amountUsdc: string;
+    /** Ceiling in USDC for this deal, computed from the LOCKED deal row. */
+    ceilingUsdcFor: (deal: any) => string;
+  }): Promise<{ reservationId: string; remainingAfter: string }> {
+    const amount = toStroops(input.amountUsdc);
+    if (amount <= 0n) throw new Error('buffer spend must be a positive amount');
+
+    return db.transaction(async (tx) => {
+      const [deal] = await tx
+        .select()
+        .from(schema.deals)
+        .where(eq(schema.deals.id, input.dealId))
+        .for('update')
+        .limit(1);
+      if (!deal) throw new Error('deal not found');
+
+      // Integer stroop arithmetic throughout — comparing floats here would let
+      // a rounding error decide whether a payment is within its ceiling.
+      const ceiling = toStroops(input.ceilingUsdcFor(deal));
+      const used = toStroops((deal as any).bufferUsed ?? '0');
+      const remaining = ceiling - used;
+
+      if (amount > remaining) {
+        throw new Error(
+          `insufficient buffer remaining for this deal (${fromStroops(remaining)} USDC available, ${input.amountUsdc} requested)`,
+        );
+      }
+
+      // The partial unique index on (mission_id) WHERE status <> 'VOID' makes
+      // this insert the real duplicate guard: a retry of an already-paid
+      // mission fails here, in the database, rather than passing an
+      // application-level check that raced.
+      let reservationId: string;
+      try {
+        const [row] = await tx
+          .insert(schema.bufferLedger)
+          .values({
+            dealId: input.dealId,
+            missionId: input.missionId,
+            amount: input.amountUsdc,
+            status: 'RESERVED',
+          })
+          .returning({ id: schema.bufferLedger.id });
+        reservationId = row.id;
+      } catch (e: any) {
+        if (String(e?.code) === '23505' || /buffer_ledger_mission_live_uniq/.test(String(e?.message))) {
+          throw new Error('this mission has already been paid from the buffer');
+        }
+        throw e;
+      }
+
+      await tx
+        .update(schema.deals)
+        .set({ bufferUsed: sql`${schema.deals.bufferUsed} + ${input.amountUsdc}` })
+        .where(eq(schema.deals.id, input.dealId));
+
+      return { reservationId, remainingAfter: fromStroops(remaining - amount) };
+    });
+  }
+
+  async settleBufferSpend(reservationId: string, txHash: string) {
+    await db
+      .update(schema.bufferLedger)
+      .set({ status: 'SETTLED', txHash, settledAt: new Date() })
+      .where(eq(schema.bufferLedger.id, reservationId));
+  }
+
+  /**
+   * The transfer errored and we CANNOT prove it did not land (an RPC timeout
+   * looks identical to a rejection from here). The reservation is deliberately
+   * left consuming the ceiling: releasing it would let a retry pay a second
+   * time if the first transfer actually settled. Conservative by design —
+   * these rows need reconciliation against the chain.
+   */
+  async markBufferSpendUnconfirmed(reservationId: string, reason: string) {
+    await db
+      .update(schema.bufferLedger)
+      .set({ status: 'UNCONFIRMED', failureReason: reason.slice(0, 500) })
+      .where(eq(schema.bufferLedger.id, reservationId));
+  }
+
+  /**
+   * Only for failures proven to have occurred BEFORE submission. Returns the
+   * ceiling to the deal so the payment can be retried.
+   */
+  async voidBufferSpend(reservationId: string, reason: string) {
+    await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.bufferLedger)
+        .where(eq(schema.bufferLedger.id, reservationId))
+        .for('update')
+        .limit(1);
+      if (!row || row.status === 'VOID') return;
+
+      await tx
+        .update(schema.bufferLedger)
+        .set({ status: 'VOID', failureReason: reason.slice(0, 500) })
+        .where(eq(schema.bufferLedger.id, reservationId));
+
+      await tx
+        .update(schema.deals)
+        .set({ bufferUsed: sql`${schema.deals.bufferUsed} - ${row.amount}` })
+        .where(eq(schema.deals.id, row.dealId));
+    });
+  }
+
+  /** Every buffer movement for a deal, for reconciliation and display. */
+  async listBufferLedger(dealId: string) {
+    return db
+      .select()
+      .from(schema.bufferLedger)
+      .where(eq(schema.bufferLedger.dealId, dealId))
+      .orderBy(schema.bufferLedger.createdAt);
   }
 
   async recordBufferRefund(dealId: string, amount: string, txHash: string) {
@@ -780,6 +1004,15 @@ export class DealRepository {
       amount, txHash, recipient: 'BUYER',
       explorer: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
     });
+  }
+
+  /** Transparent pepper upgrade on successful legacy login — see crypto/password.ts. */
+  async updateOperatorPasswordHash(id: string, passwordHash: string) {
+    await db.update(schema.operators).set({ passwordHash }).where(eq(schema.operators.id, id));
+  }
+
+  async updateCustomerPasswordHash(id: string, passwordHash: string) {
+    await db.update(schema.customers).set({ passwordHash }).where(eq(schema.customers.id, id));
   }
 
   async inviteSeller(input: { email: string; name: string; invitedBy?: string }) {
@@ -792,23 +1025,36 @@ export class DealRepository {
 
     // 2. create the contact so the buyer can select them immediately
     await db.insert(schema.contacts).values({
-      userId, name, role: 'SELLER', publicKey,
-    }).onConflictDoNothing();
+      ...(await sealRow(keys(), 'contacts', { userId, name })),
+      nameBidx: await blindIndex(keys(), name, 'ci'),
+      role: 'SELLER', publicKey,
+    } as any).onConflictDoNothing();
 
     // 3. create the single-use invite token
+    //
+    // Only a one-way digest is stored. The token is a bearer credential that
+    // lets its holder claim this seller account and set its password — keeping
+    // the plaintext in the database meant anyone with read access (a dump, a
+    // replica, a support query) could claim any pending invite. The plaintext
+    // exists only in the returned value and the emailed link.
     const token = randomBytes(24).toString('base64url');
     const expiresAt = new Date(Date.now() + 7 * 86400 * 1000); // 7 days
     await db.insert(schema.sellerInvites).values({
-      token, email, name, userId, invitedBy: input.invitedBy, expiresAt,
-    });
+      ...(await sealRow(keys(), 'seller_invites', { userId, email, name })),
+      tokenDigest: await tokenDigest(keys(), token),
+      emailBidx: await blindIndex(keys(), email, 'ci'),
+      invitedBy: input.invitedBy, expiresAt,
+    } as any);
 
     return { token, userId, name, email, expiresAt };
   }
 
+  /** Looks up by digest — the plaintext token is never stored, so never compared. */
   async getInvite(token: string) {
-    const [inv] = await db.select().from(schema.sellerInvites)
-      .where(eq(schema.sellerInvites.token, token));
-    return inv ?? null;
+    const digest = await tokenDigest(keys(), token);
+    const [row] = await db.select().from(schema.sellerInvites)
+      .where(eq(schema.sellerInvites.tokenDigest, digest));
+    return openRow(keys(), 'seller_invites', row);
   }
 
   async acceptInvite(token: string, passwordHash: string) {
@@ -817,15 +1063,21 @@ export class DealRepository {
     if (inv.status !== 'PENDING') throw new Error('invite already used');
     if (new Date(inv.expiresAt) < new Date()) throw new Error('invite expired');
 
-    // create the customer login bound to the pre-provisioned userId
+    // create the customer login bound to the pre-provisioned userId.
+    // `inv` came back decrypted from getInvite, so these are plaintext values
+    // being re-sealed under the customer row's own scope and id.
     await db.insert(schema.customers).values({
-      email: inv.email, passwordHash, userId: inv.userId,
-      party: 'SELLER', displayName: inv.name,
-    }).onConflictDoNothing();
+      ...(await sealRow(keys(), 'customers', {
+        userId: inv.userId, email: inv.email, displayName: inv.name,
+      })),
+      emailBidx: await blindIndex(keys(), inv.email, 'ci'),
+      passwordHash, party: 'SELLER',
+    } as any).onConflictDoNothing();
 
+    // Keyed on the row id, not the token — the token may not be stored at all.
     await db.update(schema.sellerInvites)
       .set({ status: 'ACCEPTED' })
-      .where(eq(schema.sellerInvites.token, token));
+      .where(eq(schema.sellerInvites.id, inv.id));
 
     return { email: inv.email, userId: inv.userId, party: 'SELLER' as const };
   }

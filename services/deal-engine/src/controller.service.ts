@@ -1,5 +1,6 @@
 import { eq, and, desc } from 'drizzle-orm';
 import { db, schema } from './db/client';
+import { keys, sealRow, openRow, openRows } from './crypto';
 
 /**
  * Controller assignment — deterministic score over the controller pool.
@@ -118,25 +119,27 @@ export async function createMission(input: {
 export async function getMission(id: string) {
   const [m] = await db.select().from(schema.inspectionMissions)
     .where(eq(schema.inspectionMissions.id, id)).limit(1);
-  return m ?? null;
+  return openRow(keys(), 'inspection_missions', m);
 }
 
 export async function missionsForController(controllerId: string) {
-  return db.select().from(schema.inspectionMissions)
+  const rows = await db.select().from(schema.inspectionMissions)
     .where(eq(schema.inspectionMissions.controllerId, controllerId))
     .orderBy(desc(schema.inspectionMissions.assignedAt));
+  return openRows(keys(), 'inspection_missions', rows);
 }
 
 export async function missionsForDeal(dealId: string) {
-  return db.select().from(schema.inspectionMissions)
+  const rows = await db.select().from(schema.inspectionMissions)
     .where(eq(schema.inspectionMissions.dealId, dealId))
     .orderBy(desc(schema.inspectionMissions.assignedAt));
+  return openRows(keys(), 'inspection_missions', rows);
 }
 
 export async function missionForMilestone(milestoneId: string) {
   const [m] = await db.select().from(schema.inspectionMissions)
     .where(eq(schema.inspectionMissions.milestoneId, milestoneId)).limit(1);
-  return m ?? null;
+  return openRow(keys(), 'inspection_missions', m);
 }
 
 export async function updateMission(id: string, patch: Partial<{
@@ -148,7 +151,26 @@ export async function updateMission(id: string, patch: Partial<{
   buyerRating: number; sellerRating: number;
   assignedAt: Date; acceptedAt: Date; submittedAt: Date; paidAt: Date;
 }>) {
-  await db.update(schema.inspectionMissions).set(patch as any)
+  // `notes` and `photos` are encrypted under the deal's key and bound to this
+  // row, so a patch touching them needs the mission's dealId — which the patch
+  // itself does not carry. Reading the row first is the cost of that binding.
+  const needsSealing = 'notes' in patch || 'photos' in patch;
+  if (!needsSealing) {
+    await db.update(schema.inspectionMissions).set(patch as any)
+      .where(eq(schema.inspectionMissions.id, id));
+    return;
+  }
+
+  const [row] = await db.select({ dealId: schema.inspectionMissions.dealId })
+    .from(schema.inspectionMissions)
+    .where(eq(schema.inspectionMissions.id, id)).limit(1);
+  if (!row) throw new Error(`mission ${id} not found`);
+
+  const sealed = await sealRow(keys(), 'inspection_missions', { id, dealId: row.dealId, ...patch });
+  // Drop the scope/identity columns again — they are inputs to the encryption,
+  // not values to write back.
+  const { id: _id, dealId: _dealId, ...set } = sealed;
+  await db.update(schema.inspectionMissions).set(set as any)
     .where(eq(schema.inspectionMissions.id, id));
 }
 

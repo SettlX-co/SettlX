@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import bcrypt from 'bcryptjs';
+import { keys, hashPassword } from './crypto';
 import { randomUUID } from 'node:crypto';
 import { DealRepository } from './deal.repository';
 import { upsertProfile } from './controller.service';
@@ -43,7 +43,7 @@ async function main() {
     const userId = randomUUID();
     const publicKey = await repo.provisionWalletForUser(userId); // on-chain wallet + trustlines
     await repo.createContact({ userId, name: s.name, role: 'INSPECTOR', publicKey, country: s.country });
-    const passwordHash = await bcrypt.hash(s.password, 10);
+    const passwordHash = await hashPassword(keys(), s.password);
     await repo.createCustomer({
       email: s.email, passwordHash, userId, party: 'INSPECTOR', displayName: s.name,
     });
