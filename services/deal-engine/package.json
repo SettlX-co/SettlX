@@ -13,6 +13,7 @@
     "db:migrate": "dotenv -e .env -- drizzle-kit migrate",
     "db:status": "dotenv -e .env -- tsx src/db-status.ts",
     "db:reset": "dotenv -e .env -- tsx src/db-reset.ts",
+    "db:backfill": "dotenv -e .env -- tsx src/db-backfill-encryption.ts",
     "seed:operators": "dotenv -e .env -- tsx src/seed-operators.ts",
     "seed:customers": "dotenv -e .env -- tsx src/seed-customers.ts",
     "seed:controllers": "dotenv -e .env -- tsx src/seed-controllers.ts",

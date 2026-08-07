@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import postgres from 'postgres';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * Read-only diagnostic: what does the database actually contain, and does its
@@ -47,18 +49,59 @@ async function main() {
       for (const [t, n] of counts) console.log(`  ${t.padEnd(20)} ${n}`);
     }
 
-    // The encryption cutover cannot apply over rows that predate it.
-    const hasBidx = tables.some((t) => t.tablename === 'deals')
-      && (await sql`select 1 from information_schema.columns
-                    where table_name = 'deals' and column_name = 'reference_bidx'`).length > 0;
-    console.log(`\ndeals.reference_bidx present: ${hasBidx}`);
-    console.log(
-      recorded.length === 0 && tables.length > 0
-        ? '\n=> Schema exists but NO migrations are recorded: this database was built by\n' +
-          '   `drizzle-kit push`. `drizzle-kit migrate` will try to replay 0000 and fail.\n' +
-          '   With disposable data, drop and rebuild from migrations (see db:reset).'
-        : '\n=> Ledger and schema look consistent.',
-    );
+    // Compare the ledger against the migration files actually on disk, rather
+    // than just reporting a count — "3 recorded" looks fine until you know
+    // there are 7 files.
+    const journal = JSON.parse(
+      readFileSync(join(__dirname, '..', 'drizzle', 'meta', '_journal.json'), 'utf8'),
+    ) as { entries: Array<{ tag: string }> };
+    const pending = journal.entries.length - recorded.length;
+    console.log(`\nmigration files on disk: ${journal.entries.length}`);
+    if (pending > 0) {
+      console.log(`PENDING (${pending}):`);
+      for (const e of journal.entries.slice(recorded.length)) console.log(`  ${e.tag}`);
+    }
+
+    // Encryption rollout markers.
+    const col = async (table: string, column: string) =>
+      (await sql`select 1 from information_schema.columns
+                 where table_name = ${table} and column_name = ${column}`).length > 0;
+    const hasBidx = await col('deals', 'reference_bidx');
+    const hasLedger = tables.some((t) => t.tablename === 'buffer_ledger');
+    const hasToken = await col('seller_invites', 'token');
+
+    let unindexed = 0;
+    if (hasBidx) {
+      const [{ n }] = await sql<{ n: number }[]>`
+        select count(*)::int as n from deals where reference_bidx is null`;
+      unindexed = n;
+    }
+
+    console.log('\nencryption rollout:');
+    console.log(`  buffer_ledger table        ${hasLedger ? 'yes' : 'no  (0003 not applied)'}`);
+    console.log(`  deals.reference_bidx       ${hasBidx ? 'yes' : 'no  (0005 not applied)'}`);
+    console.log(`  deals lacking an index     ${hasBidx ? unindexed : 'n/a'}`);
+    console.log(`  plaintext invite token     ${hasToken ? 'STILL PRESENT (backfill not enforced)' : 'dropped'}`);
+
+    if (pending > 0) {
+      console.log(
+        '\n=> Migrations are pending. drizzle-kit applies them as ONE transaction,\n' +
+        '   so any failure rolls the whole batch back and the ledger stays put.\n' +
+        '   Order: pnpm db:migrate, then pnpm db:backfill.',
+      );
+    } else if (hasBidx && unindexed > 0) {
+      console.log(
+        `\n=> ${unindexed} deal(s) have no blind index and cannot be found by lookup.\n` +
+        '   Run: pnpm db:backfill',
+      );
+    } else if (recorded.length === 0 && tables.length > 0) {
+      console.log(
+        '\n=> Schema exists but NO migrations are recorded: built by `drizzle-kit push`.\n' +
+        '   `drizzle-kit migrate` will try to replay 0000 and fail.',
+      );
+    } else {
+      console.log('\n=> Ledger, schema and encryption rollout all look consistent.');
+    }
   } finally {
     await sql.end();
   }
