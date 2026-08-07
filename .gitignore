@@ -21,3 +21,11 @@ template-reference-files/
 # and stay tracked; this only blocks data dumps.
 *dump*.sql
 *.dump
+
+# Funding / grant application material — kept outside the repo entirely.
+# Drafts live in ../private/. These patterns are a backstop against a stray
+# copy being committed, not the primary control.
+SCF*
+*SCF-Submission*
+*grant-application*
+funding/

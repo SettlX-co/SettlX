@@ -237,16 +237,18 @@ Stated explicitly so it is not treated as a general remedy:
 
 ---
 
-## 6. Scope note for the SCF submission
+## 6. Delivery phasing
 
-Split across tranches so login MFA lands early and payload-bound approval follows
-with the custody work (see `SCF-Submission-Draft.md`):
+Split so that login MFA lands early and payload-bound approval follows alongside
+the custody work, which it depends on:
 
-- **Tranche 1 — $4,000:** WebAuthn and TOTP enrollment and verification, tiered
-  enforcement by account class, recovery codes, two-party operator reset,
-  login/MFA rate limiting and lockout, session policy, security-event
-  notifications.
-- **Tranche 2 — $2,500:** step-up authentication on all money-moving endpoints,
-  and WebAuthn-signed approval payloads bound to deal/amount/payee (A3).
-- **Tranche 3:** verified as part of the confidentiality and authentication
-  review line item.
+- **Phase 1 — authentication.** WebAuthn and TOTP enrollment and verification,
+  tiered enforcement by account class (A1), recovery codes and two-party
+  operator reset (A5), rate limiting and lockout on both login and MFA
+  verification, session policy, security-event notifications (A6).
+- **Phase 2 — authorization at the moment of action.** Step-up authentication on
+  every money-moving endpoint (A2), and WebAuthn-signed approval payloads bound
+  to deal, amount and payee (A3). Sequenced after phase 1 because it reuses the
+  credentials registered there.
+- **Phase 3 — verification.** Checked against the acceptance criteria in §5,
+  together with the confidentiality review.

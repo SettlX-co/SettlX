@@ -1,6 +1,6 @@
 # SettlX — MoSCoW Prioritisation
 
-Scope prioritisation for the MVP (SCF grant deliverable) and the immediate roadmap.
+Scope prioritisation for the MVP and the immediate roadmap.
 Status column reflects what is actually built and verified, so the document doubles as
 a progress tracker.
 

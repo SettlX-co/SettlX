@@ -714,26 +714,27 @@ The requirement is met when all of the following hold and are demonstrated:
 
 ---
 
-## 6. Scope note for the SCF submission
+## 6. Delivery phasing
 
-This work is added to the funded plan as follows (see `SCF-Submission-Draft.md`):
-
-- **Tranche 1 — $3,500:** envelope encryption with per-document DEKs, AAD
+- **Phase 1 — database.** ✅ *Done.* Field-level encryption across the whole
+  database per the §3c.3 classification: deal content under the per-deal key
+  (§R11), PII under the per-user key, blind indexes for columns that must stay
+  searchable or unique (§R12), audit-chain adaptation (§R13), invite-token
+  hashing and password peppering (§3c.3 D). See §3c.3b for coverage.
+- **Phase 2 — documents.** Envelope encryption with per-document DEKs, AAD
   binding, metadata hygiene, migration off public IPFS to private encrypted
   storage, and closing the §R8 authorization hole.
-- **Tranche 2 — $4,500:** KMS/HSM key custody with per-deal wrapping keys,
-  attributable per-operation unwrap with audit logging and bulk-access alerting,
-  and unlinkable per-deal addresses (§R10).
-- **Tranche 2 — $6,000:** field-level encryption across the **whole database**
-  per the §3c.3 classification — deal content under the per-deal key (§R11), PII
-  under the per-user key, blind indexes for the columns that must stay
-  searchable or unique (§R12), audit-chain adaptation (§R13), invite-token
-  hashing and password peppering (§3c.3 D), plus TDE and encrypted backups
+- **Phase 3 — key custody and unlinkability.** Move the root key out of the
+  environment file into a KMS/HSM with per-deal wrapping keys, attributable
+  per-operation unwrap with audit logging and bulk-access alerting, plus
+  unlinkable per-deal addresses (§R10). Also add TDE and encrypted backups
   underneath (§3c.1).
-- **Tranche 3 — $4,000 (shared with authentication):** verification against §5,
-  including the red-team exercise and the on-chain linkability analysis.
+- **Phase 4 — verification.** Against §5, including the red-team exercise and
+  the on-chain linkability analysis.
 
-**In the submission, claim only what this document supports.** Specifically:
+## 7. Claim only what this document supports
+
+Wording that matters for any external or customer-facing description:
 
 - ✅ "Trade documents are encrypted per-document and stored outside the public
   internet; no party outside SettlX and the deal's own participants can read
