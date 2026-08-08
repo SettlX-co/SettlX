@@ -1006,6 +1006,19 @@ export class DealRepository {
     });
   }
 
+  /** Re-resolve a subject by id when completing the second factor. */
+  async findOperatorById(id: string) {
+    const [op] = await db.select().from(schema.operators)
+      .where(eq(schema.operators.id, id)).limit(1);
+    return openRow(keys(), 'operators', op);
+  }
+
+  async findCustomerById(id: string) {
+    const [c] = await db.select().from(schema.customers)
+      .where(eq(schema.customers.id, id)).limit(1);
+    return openRow(keys(), 'customers', c);
+  }
+
   /** Transparent pepper upgrade on successful legacy login — see crypto/password.ts. */
   async updateOperatorPasswordHash(id: string, passwordHash: string) {
     await db.update(schema.operators).set({ passwordHash }).where(eq(schema.operators.id, id));

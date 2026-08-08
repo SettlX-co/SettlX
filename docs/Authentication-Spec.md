@@ -237,6 +237,47 @@ Stated explicitly so it is not treated as a general remedy:
 
 ---
 
+## 5b. Rollout — and how not to lock out the quorum
+
+`MFA_ENFORCEMENT` controls the cutover. It defaults to **`grace`**, and the
+default matters: setting `on` before anyone has enrolled locks out **both**
+SETTLX and DELUBAC simultaneously. They are the two institutions of the release
+quorum, so nothing could be approved afterwards — including the change that
+would undo it.
+
+| Mode | Behaviour |
+|---|---|
+| `off` | No second factor demanded. Development only. |
+| `grace` | **Default.** A registered factor is verified at login; an account without one can still sign in. `mfaEnrolled: false` is returned so the UI can prompt. |
+| `on` | Operators must hold a WebAuthn credential, and the *session* must have been established with it. |
+
+Order of operations:
+
+1. Deploy with the default (`grace`). Nothing changes for existing users.
+2. Each operator enrolls: `POST /v1/auth/mfa/totp/begin` → scan → `…/totp/complete`.
+   **Store the recovery codes returned there** — they are shown once and kept
+   only as keyed hashes.
+3. Confirm with `GET /v1/auth/mfa/status` that every operator reports
+   `meetsPolicy: true`.
+4. Only then set `MFA_ENFORCEMENT=on` and restart.
+
+Two properties worth knowing before step 4:
+
+- **Enforcement reads the session, not enrollment.** The `amr` claim records
+  which factors established the session, so registering a key mid-session does
+  not retroactively upgrade a password-only session — the operator must log in
+  again. This is deliberate: otherwise an attacker on a stolen password-only
+  session could enroll their own key and immediately gain operator authority.
+- **A recovery code does not grant operator access under `on`.** It issues a
+  session marked `recovery`, which is enough to re-enroll a factor but not to
+  reach `requireOperator`. A break-glass credential should restore access to
+  the account, not to the money.
+
+**WebAuthn registration and assertion routes are not implemented yet**, so
+`meetsPolicy` cannot currently be satisfied for an operator — `on` is not usable
+until they land. TOTP, recovery codes, step-up challenge issue/consume, login
+rate limiting and the pending-token split are all in place.
+
 ## 6. Delivery phasing
 
 Split so that login MFA lands early and payload-bound approval follows alongside

@@ -22,6 +22,7 @@ import { generateDocumentPdf, buildPreviewContext, DocType, Lang } from './docum
 import { PDFParse } from 'pdf-parse';
 import rateLimit from '@fastify/rate-limit';
 import { chatWithAssistant, autofillDealForm } from './assistant';
+import * as mfa from './mfa';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -70,16 +71,65 @@ app.register(jwt, {
 // are throttled (the assistant routes below); every other route is untouched.
 app.register(rateLimit, { global: false });
 
+/**
+ * MFA rollout mode. See docs/Authentication-Spec.md §A1.
+ *
+ *   off    — no second factor demanded. Development only.
+ *   grace  — DEFAULT. A registered factor is verified at login, but an account
+ *            without one can still sign in. Enrollment is prompted, not forced.
+ *   on     — operators without a WebAuthn credential are refused.
+ *
+ * `grace` is the default deliberately. Flipping straight to `on` while neither
+ * SETTLX nor DELUBAC has enrolled would lock out both institutions of the
+ * release quorum simultaneously — nobody could approve anything, including the
+ * fix. Enroll first, confirm with `GET /v1/auth/mfa/status`, then set
+ * MFA_ENFORCEMENT=on.
+ */
+const MFA_ENFORCEMENT = (process.env.MFA_ENFORCEMENT ?? 'grace') as 'off' | 'grace' | 'on';
+
+/** Short-lived token proving the password step passed, nothing more. */
+const MFA_PENDING_TTL = '5m';
+
 // ---- auth guards (declared before use) ----
 async function requireAuth(req: any, reply: any) {
-  try { await req.jwtVerify(); }
-  catch { return reply.code(401).send({ error: 'not authenticated' }); }
+  try {
+    await req.jwtVerify();
+    // A pending-MFA token carries no authority. Without this check the token
+    // issued between password and second factor would itself be a session,
+    // making the second factor optional for anyone who reads the API.
+    if ((req.user as any)?.mfa === 'pending') {
+      return reply.code(401).send({ error: 'multi-factor authentication not completed' });
+    }
+  } catch { return reply.code(401).send({ error: 'not authenticated' }); }
 }
+/**
+ * Which factors were actually used to establish this session, recorded as an
+ * `amr` claim at issue time. Checking the claim rather than re-querying the
+ * database keeps enforcement off the hot path, and it records what happened at
+ * login rather than what is enrolled now — enrolling a key mid-session must not
+ * retroactively upgrade a session established with a password alone.
+ */
+function sessionUsedWebAuthn(u: any): boolean {
+  return Array.isArray(u?.amr) && u.amr.includes('webauthn');
+}
+
 async function requireOperator(req: any, reply: any) {
   try {
     await req.jwtVerify();
+    if ((req.user as any)?.mfa === 'pending') {
+      return reply.code(401).send({ error: 'multi-factor authentication not completed' });
+    }
     if (req.user?.role !== 'OPERATOR') {
       return reply.code(403).send({ error: 'operator access required' });
+    }
+    // Operators are the two institutions of the release quorum: holding both is
+    // enough to propose AND cosign any release. A phishable factor is not
+    // sufficient here, so `on` demands WebAuthn specifically.
+    if (MFA_ENFORCEMENT === 'on' && !sessionUsedWebAuthn(req.user)) {
+      return reply.code(403).send({
+        error: 'this session was not established with a security key; operator actions require WebAuthn',
+        code: 'WEBAUTHN_REQUIRED',
+      });
     }
   } catch {
     return reply.code(401).send({ error: 'not authenticated' });
@@ -91,8 +141,17 @@ async function requireOperator(req: any, reply: any) {
 async function requireSettlx(req: any, reply: any) {
   try {
     await req.jwtVerify();
+    if ((req.user as any)?.mfa === 'pending') {
+      return reply.code(401).send({ error: 'multi-factor authentication not completed' });
+    }
     if (req.user?.role !== 'OPERATOR' || req.user?.institution !== 'SETTLX') {
       return reply.code(403).send({ error: 'SettlX operator access required' });
+    }
+    if (MFA_ENFORCEMENT === 'on' && !sessionUsedWebAuthn(req.user)) {
+      return reply.code(403).send({
+        error: 'this session was not established with a security key; operator actions require WebAuthn',
+        code: 'WEBAUTHN_REQUIRED',
+      });
     }
   } catch {
     return reply.code(401).send({ error: 'not authenticated' });
@@ -189,7 +248,58 @@ app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
 // AUTH
 // ===========================================================================
 
-app.post('/v1/auth/login', async (req, reply) => {
+/**
+ * Issues either a full session or a short-lived pending-MFA token.
+ *
+ * The pending token proves only that the password step passed; `requireAuth`
+ * and every operator guard reject it. It carries the subject so the second-
+ * factor call knows who is completing, without that being client-supplied.
+ */
+async function completeLogin(reply: any, subject: {
+  id: string; kind: 'OPERATOR' | 'CUSTOMER'; claims: Record<string, unknown>; userId: string;
+}) {
+  const enrolled = await mfa.hasFactor(subject.id);
+  const demandFactor = MFA_ENFORCEMENT !== 'off' && enrolled;
+
+  if (demandFactor) {
+    const pending = app.jwt.sign(
+      { sub: subject.id, kind: subject.kind, userId: subject.userId, mfa: 'pending' },
+      { expiresIn: MFA_PENDING_TTL },
+    );
+    const factors = await mfa.listFactors(subject.id);
+    return reply.send({
+      mfaRequired: true,
+      mfaToken: pending,
+      methods: [...new Set(factors.map((f) => f.kind))],
+    });
+  }
+
+  // `amr` records what actually established this session. Operator enforcement
+  // reads it rather than re-querying enrollment, so registering a key mid-
+  // session cannot retroactively upgrade a password-only session.
+  const token = app.jwt.sign({ ...subject.claims, amr: ['pwd'] }, { expiresIn: '12h' });
+  reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
+  return reply.send({
+    ...subject.claims,
+    // Surfaced so the UI can prompt enrollment during the grace period rather
+    // than the user discovering the requirement when it is switched on.
+    mfaEnrolled: enrolled,
+    mfaRequired: false,
+  });
+}
+
+// Rate limited per IP+email: bcrypt alone slows an attacker down, it does not
+// stop sustained credential stuffing, and this endpoint guards the two accounts
+// that make up the release quorum.
+const loginRateLimit = {
+  rateLimit: {
+    max: 10,
+    timeWindow: '15 minutes',
+    keyGenerator: (req: any) => `${req.ip}:${String((req.body as any)?.email ?? '').toLowerCase()}`,
+  },
+};
+
+app.post('/v1/auth/login', { config: loginRateLimit }, async (req, reply) => {
   const { email, password } = (req.body as any) ?? {};
   if (!email || !password) return reply.code(400).send({ error: 'email and password required' });
 
@@ -204,12 +314,15 @@ app.post('/v1/auth/login', async (req, reply) => {
         await repo.updateOperatorPasswordHash(op.id, await hashPassword(keys(), password))
           .catch((err) => app.log.error({ err, operatorId: op.id }, 'password pepper upgrade failed'));
       }
-      const token = app.jwt.sign(
-        { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email },
-        { expiresIn: '12h' },
-      );
-      reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
-      return reply.send({ role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName });
+      return completeLogin(reply, {
+        id: op.id,
+        kind: 'OPERATOR',
+        userId: op.id, // operators have no separate wallet user id
+        claims: {
+          sub: op.id, role: 'OPERATOR', institution: op.institution,
+          email: op.email, displayName: op.displayName,
+        },
+      });
     }
   }
 
@@ -221,16 +334,134 @@ app.post('/v1/auth/login', async (req, reply) => {
         await repo.updateCustomerPasswordHash(cust.id, await hashPassword(keys(), password))
           .catch((err) => app.log.error({ err, customerId: cust.id }, 'password pepper upgrade failed'));
       }
-      const token = app.jwt.sign(
-        { sub: cust.id, role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email },
-        { expiresIn: '12h' },
-      );
-      reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
-      return reply.send({ role: 'CUSTOMER', userId: cust.userId, party: cust.party, email: cust.email, displayName: cust.displayName });
+      return completeLogin(reply, {
+        id: cust.id,
+        kind: 'CUSTOMER',
+        userId: cust.userId,
+        claims: {
+          sub: cust.id, role: 'CUSTOMER', userId: cust.userId,
+          party: cust.party, email: cust.email, displayName: cust.displayName,
+        },
+      });
     }
   }
 
   return reply.code(401).send({ error: 'invalid credentials' });
+});
+
+// ---------------------------------------------------------------------------
+// MFA — see docs/Authentication-Spec.md
+// ---------------------------------------------------------------------------
+
+/** Resolves a pending-MFA token into its subject. Rejects a full session. */
+async function pendingSubject(req: any, reply: any): Promise<mfa.Subject | null> {
+  const token = (req.body as any)?.mfaToken;
+  if (!token) { reply.code(400).send({ error: 'mfaToken required' }); return null; }
+  try {
+    const claims: any = app.jwt.verify(token);
+    if (claims.mfa !== 'pending') { reply.code(400).send({ error: 'not a pending-MFA token' }); return null; }
+    return { id: claims.sub, kind: claims.kind, userId: claims.userId };
+  } catch {
+    reply.code(401).send({ error: 'pending-MFA token invalid or expired' });
+    return null;
+  }
+}
+
+/** Rebuilds the full session once a second factor has been satisfied. */
+async function issueSessionAfterMfa(reply: any, subject: mfa.Subject, method: string) {
+  const claims = subject.kind === 'OPERATOR'
+    ? await (async () => {
+        const op = await repo.findOperatorById(subject.id);
+        if (!op) return null;
+        return { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName };
+      })()
+    : await (async () => {
+        const c = await repo.findCustomerById(subject.id);
+        if (!c) return null;
+        return { sub: c.id, role: 'CUSTOMER', userId: c.userId, party: c.party, email: c.email, displayName: c.displayName };
+      })();
+
+  if (!claims) return reply.code(401).send({ error: 'subject no longer exists' });
+
+  const token = app.jwt.sign({ ...claims, amr: ['pwd', method] }, { expiresIn: '12h' });
+  reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
+  return reply.send({ ...claims, mfaRequired: false, mfaEnrolled: true });
+}
+
+// Rate limited: an unthrottled 6-digit check is brute-forceable inside the
+// validity window regardless of how strong the factor nominally is.
+const mfaRateLimit = {
+  rateLimit: {
+    max: 10,
+    timeWindow: '15 minutes',
+    keyGenerator: (req: any) => req.ip,
+  },
+};
+
+/** Second factor at login: TOTP code or a recovery code. */
+app.post('/v1/auth/mfa/verify', { config: mfaRateLimit }, async (req, reply) => {
+  const subject = await pendingSubject(req, reply);
+  if (!subject) return;
+  const { code, recoveryCode } = (req.body as any) ?? {};
+
+  if (recoveryCode) {
+    if (!(await mfa.consumeRecoveryCode(subject.id, String(recoveryCode)))) {
+      return reply.code(401).send({ error: 'invalid or already-used recovery code' });
+    }
+    // A recovery code is a break-glass credential, not a factor. It gets a
+    // session but NOT the webauthn marker, so under MFA_ENFORCEMENT=on it
+    // cannot be used to reach operator actions — only to re-enroll.
+    return issueSessionAfterMfa(reply, subject, 'recovery');
+  }
+
+  if (!code) return reply.code(400).send({ error: 'code or recoveryCode required' });
+  if (!(await mfa.verifyTotp(subject, String(code)))) {
+    return reply.code(401).send({ error: 'invalid code' });
+  }
+  return issueSessionAfterMfa(reply, subject, 'totp');
+});
+
+app.get('/v1/auth/mfa/status', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  return reply.send({
+    enforcement: MFA_ENFORCEMENT,
+    factors: await mfa.listFactors(subject.id),
+    recoveryCodesRemaining: await mfa.remainingRecoveryCodes(subject.id),
+    meetsPolicy: await mfa.meetsPolicy(subject),
+    sessionUsedWebAuthn: sessionUsedWebAuthn(u),
+  });
+});
+
+app.post('/v1/auth/mfa/totp/begin', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  // The secret is returned to the caller and echoed back on complete rather
+  // than stored half-enrolled: an unconfirmed row would be a factor nobody can
+  // satisfy, i.e. a lockout.
+  return reply.send(mfa.beginTotpEnrollment(String(u.email ?? u.sub)));
+});
+
+app.post('/v1/auth/mfa/totp/complete', { preHandler: requireAuth, config: mfaRateLimit }, async (req, reply) => {
+  const u = (req as any).user;
+  const { secret, code, label } = (req.body as any) ?? {};
+  if (!secret || !code) return reply.code(400).send({ error: 'secret and code required' });
+
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  if (!(await mfa.completeTotpEnrollment(subject, String(secret), String(code), label))) {
+    return reply.code(400).send({ error: 'code did not match the secret' });
+  }
+  const codes = await mfa.issueRecoveryCodes(subject.id);
+  // Shown exactly once — stored only as keyed hashes.
+  return reply.send({ enrolled: true, recoveryCodes: codes });
+});
+
+app.post('/v1/auth/mfa/recovery-codes', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  if (!(await mfa.hasFactor(subject.id))) {
+    return reply.code(409).send({ error: 'register a factor before issuing recovery codes' });
+  }
+  return reply.send({ recoveryCodes: await mfa.issueRecoveryCodes(subject.id) });
 });
 
 app.post('/v1/auth/logout', async (_req, reply) => {
