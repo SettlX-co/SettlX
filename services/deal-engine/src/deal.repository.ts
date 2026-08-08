@@ -1120,17 +1120,24 @@ export class DealRepository {
   }
 
   async addPresentedDocument(input: {
-    presentationId: string; requiredDocumentId?: string | null;
+    presentationId: string; dealId: string; requiredDocumentId?: string | null;
     filename: string; docType: string;
     cid: string; iv: string; authTag: string; sha256: string;
     signature?: string | null; signerSubjectId?: string | null;
   }) {
+    const sealed = await sealRow(keys(), 'lc_presented_documents', {
+      dealId: input.dealId,
+      filename: input.filename,
+      docType: input.docType,
+    });
     const [row] = await db.insert(schema.lcPresentedDocuments)
       .values({
+        id: sealed.id,
         presentationId: input.presentationId,
+        dealId: input.dealId,
         requiredDocumentId: input.requiredDocumentId ?? null,
-        filename: input.filename,
-        docType: input.docType,
+        filename: sealed.filename,
+        docType: sealed.docType,
         cid: input.cid, iv: input.iv, authTag: input.authTag, sha256: input.sha256,
         signature: input.signature ?? null,
         signerSubjectId: input.signerSubjectId ?? null,
@@ -1140,14 +1147,15 @@ export class DealRepository {
   }
 
   async getPresentedDocument(id: string) {
-    const [row] = await db.select().from(schema.lcPresentedDocuments)   // was this.db
+    const [row] = await db.select().from(schema.lcPresentedDocuments)
       .where(eq(schema.lcPresentedDocuments.id, id)).limit(1);
-    return row ?? null;
+    return openRow(keys(), 'lc_presented_documents', row);
   }
 
   async listPresentedDocuments(presentationId: string) {
-    return db.select().from(schema.lcPresentedDocuments)
+    const rows = await db.select().from(schema.lcPresentedDocuments)
       .where(eq(schema.lcPresentedDocuments.presentationId, presentationId));
+    return openRows(keys(), 'lc_presented_documents', rows);
   }
 
   async recordAudit(dealId: string, actor: string, eventType: string, payload: unknown) {

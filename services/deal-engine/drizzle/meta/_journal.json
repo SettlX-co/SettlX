@@ -50,6 +50,13 @@
       "when": 1786237200000,
       "tag": "0006_encryption_cutover",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1786244400000,
+      "tag": "0007_lc_docs_deal_scope",
+      "breakpoints": true
     }
   ]
 }

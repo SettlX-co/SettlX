@@ -373,6 +373,12 @@ export const inspectionMissions = pgTable('inspection_missions', {
 export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   id: uuid('id').primaryKey().defaultRandom(),
   presentationId: uuid('presentation_id').notNull(),
+  // Denormalised from the presentation. Needed for two things that were both
+  // impossible without it: authorising a read against the deal's parties, and
+  // deriving the per-deal encryption key. The presentations table this row
+  // points at is not declared in this schema, so `presentation_id` alone
+  // cannot reach a deal.
+  dealId: uuid('deal_id'),
   requiredDocumentId: uuid('required_document_id'),
   filename: text('filename').notNull(),
   docType: text('doc_type').notNull(),

@@ -307,7 +307,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   return reply.code(201).send(deal);
 });
 
-app.get('/v1/deals', { preHandler: requireAuth }, async (req) => {
+app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const q = req.query as any;
   const limit = Math.min(Number(q.limit ?? 50), 200);
@@ -317,16 +317,36 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req) => {
   // Buyers/sellers only ever see their own deals; operators see everything
   // and get the full filter set (this is what makes "my deals" meaningful —
   // the route used to be public and scope-free).
-  const scope = u.role === 'CUSTOMER' && u.party === 'BUYER' ? { buyerId: u.userId }
-    : u.role === 'CUSTOMER' && u.party === 'SELLER' ? { sellerId: u.userId }
-    : {};
-  return repo.list({ limit, offset, state, search, ...scope });
+  // Fails CLOSED. The previous form was a ternary chain ending in `: {}`, so
+  // any role that matched neither branch — notably party = 'INSPECTOR' — fell
+  // through to the unrestricted operator view and could enumerate every deal on
+  // the platform. That listing was the primitive that made the other IDOR
+  // findings practically exploitable, since deal ids are otherwise unguessable.
+  if (u.role === 'OPERATOR') {
+    return repo.list({ limit, offset, state, search });
+  }
+  if (u.role === 'CUSTOMER' && u.party === 'BUYER') {
+    return repo.list({ limit, offset, state, search, buyerId: u.userId });
+  }
+  if (u.role === 'CUSTOMER' && u.party === 'SELLER') {
+    return repo.list({ limit, offset, state, search, sellerId: u.userId });
+  }
+  // Inspectors see only the deals they are actually assigned to.
+  if (u.role === 'CUSTOMER' && u.userId) {
+    const missions = await ctrl.missionsForController(u.userId).catch(() => []);
+    const dealIds = [...new Set(missions.map((m: any) => m.dealId))];
+    if (!dealIds.length) return { items: [], total: 0 };
+    const all = await Promise.all(dealIds.map((d) => repo.get(String(d)).catch(() => null)));
+    const items = all.filter(Boolean).filter((d: any) => !state || d.state === state);
+    return { items: items.slice(offset, offset + limit), total: items.length };
+  }
+  return reply.code(403).send({ error: 'forbidden' });
 });
 
 app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const deal = await repo.get(id);
-  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
   const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
   const bufferAmount = deal.bufferAmount ?? computeFee(deal.totalAmount, BUFFER_BPS);
   return {
@@ -557,7 +577,7 @@ app.get('/v1/document-templates/:id/reference-file', { preHandler: requireOperat
   const path = join(TEMPLATE_FILES_ROOT, id);
   if (!existsSync(path)) return reply.code(404).send({ error: 'file missing on disk' });
   reply.header('Content-Type', 'application/octet-stream');
-  reply.header('Content-Disposition', `attachment; filename="${row.referenceFilename}"`);
+  reply.header('Content-Disposition', contentDisposition('attachment', String(row.referenceFilename ?? 'download')));
   return reply.send(readFileSync(path));
 });
 
@@ -578,9 +598,55 @@ async function resolvePartyName(userId?: string | null): Promise<string> {
   return userId.slice(0, 8);
 }
 
+/**
+ * RFC 5987 / RFC 6266 encoded Content-Disposition.
+ *
+ * Filenames here come from multipart uploads and were interpolated straight
+ * into the header, so a name containing a double quote broke out of the quoted
+ * string and let an uploader control what a later viewer saw as the download
+ * name. Emits an ASCII-sanitised `filename` for old clients plus a UTF-8
+ * `filename*`, and strips CR/LF outright.
+ */
+function contentDisposition(disposition: 'attachment' | 'inline', filename: string): string {
+  const clean = filename.replace(/[\r\n]/g, '').slice(0, 200);
+  const ascii = clean.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+}
+
 function isDealParty(u: any, deal: any): boolean {
   if (u.role === 'OPERATOR') return true;
   return u.role === 'CUSTOMER' && (u.userId === deal.buyerId || u.userId === deal.sellerId);
+}
+
+/**
+ * Resolve a deal and assert the caller may see it. Returns the deal, or null
+ * after having already sent the response.
+ *
+ * Every deal-scoped route must go through this. Previously most of them carried
+ * only `requireAuth`, so any authenticated account could read any deal by id —
+ * amounts, counterparties, milestone schedules, the audit trail — and in one
+ * case anchor documents into someone else's deal.
+ *
+ * Inspectors are included deliberately: they are not buyer or seller, but an
+ * inspector assigned to a milestone has to be able to load the deal they are
+ * inspecting. Scoping them by assignment rather than by role is what keeps the
+ * check from either breaking their workflow or opening the whole table to them.
+ *
+ * 404 rather than 403 on a non-party, so the endpoint does not confirm that a
+ * given deal id exists to someone with no business knowing.
+ */
+async function loadDealForCaller(req: any, reply: any, dealId: string): Promise<any | null> {
+  const u = req.user as any;
+  const deal = await repo.get(dealId);
+  if (!deal) { reply.code(404).send({ error: 'not_found' }); return null; }
+  if (isDealParty(u, deal)) return deal;
+
+  if (u.role === 'CUSTOMER' && u.userId) {
+    const missions = await ctrl.missionsForDeal(dealId).catch(() => []);
+    if (missions.some((m: any) => m.controllerId === u.userId)) return deal;
+  }
+  reply.code(404).send({ error: 'not_found' });
+  return null;
 }
 
 const DOC_TYPE_OWNER: Record<string, 'BUYER' | 'SELLER' | 'EITHER'> = {
@@ -780,7 +846,7 @@ app.get('/v1/deals/:id/documents/generated/:docId/download', { preHandler: requi
   if (!existsSync(path)) return reply.code(404).send({ error: 'file missing on disk' });
 
   reply.header('Content-Type', 'application/pdf');
-  reply.header('Content-Disposition', `attachment; filename="${row.filename}"`);
+  reply.header('Content-Disposition', contentDisposition('attachment', String(row.filename ?? 'download')));
   return reply.send(readFileSync(path));
 });
 
@@ -1251,9 +1317,12 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (
   });
 });
 
-// Anyone can read the live deadline — it's what decides whether the claim button below is usable.
+// Parties to the deal can read the live deadline — it decides whether the claim
+// button below is usable. Not public: the deadline is targeting information for
+// the timelock refund, so it is scoped like everything else deal-shaped.
 app.get('/v1/deals/:id/refund/deadline', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
+  if (!(await loadDealForCaller(req, reply, id))) return;
   const deadline = await orch.refundDeadline(id).catch(() => null);
   return reply.send({
     deadline: deadline ? deadline.toISOString() : null,
@@ -1263,8 +1332,20 @@ app.get('/v1/deals/:id/refund/deadline', { preHandler: requireAuth }, async (req
 
 app.post('/v1/deals/:id/refund/timelock', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const dealBefore = await repo.get(id);
-  if (!dealBefore) return reply.code(404).send({ error: 'not_found' });
+  const u = (req as any).user;
+  const dealBefore = await loadDealForCaller(req, reply, id);
+  if (!dealBefore) return;
+
+  // Only the buyer — whose funds are returned — or an operator may claim the
+  // timelock refund. This route previously carried `requireAuth` alone, so any
+  // authenticated account (including an inspector, or the seller) could pull
+  // the entire undistributed escrow balance out of any ACTIVE deal past its
+  // deadline and drive it to the terminal REFUNDED state. The buyer-only rule
+  // existed solely as a hidden button in the UI.
+  const isBuyer = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === dealBefore.buyerId;
+  if (!isBuyer && u.role !== 'OPERATOR') {
+    return reply.code(403).send({ error: 'only the buyer of this deal, or an operator, can claim the timelock refund' });
+  }
   if (dealBefore.state !== 'ACTIVE') {
     return reply.code(409).send({ error: `deal is ${dealBefore.state}, not ACTIVE` });
   }
@@ -1824,7 +1905,7 @@ app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async 
   const path = join(UPLOAD_ROOT, mid, photoId);
   if (!meta || !existsSync(path)) return reply.code(404).send({ error: 'photo not found' });
   reply.header('Content-Type', 'application/octet-stream');
-  reply.header('Content-Disposition', `inline; filename="${meta.filename}"`);
+  reply.header('Content-Disposition', contentDisposition('inline', String(meta.filename ?? 'download')));
   return reply.send(readFileSync(path));
 });
 
@@ -1958,6 +2039,10 @@ app.get('/v1/signing-keys/me', { preHandler: requireAuth }, async (req, reply) =
 app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id, pid } = req.params as any;
+  // Previously unguarded beyond `requireAuth`: any authenticated user could
+  // inject a forged document into another party's LC presentation and have it
+  // written into that deal's audit chain.
+  if (!(await loadDealForCaller(req, reply, id))) return;
   const file = await (req as any).file();
   if (!file) return reply.code(400).send({ error: 'no file' });
 
@@ -1986,6 +2071,7 @@ app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth
   // 4. persist
   const row = await repo.addPresentedDocument({
     presentationId: pid,
+    dealId: id,
     requiredDocumentId,
     filename: file.filename,
     docType,
@@ -2005,9 +2091,19 @@ app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, a
   const doc = await repo.getPresentedDocument(docId);
   if (!doc) return reply.code(404).send({ error: 'not found' });
 
-  // TODO: authorise — confirm req.user is the deal's buyer, seller, or an operator.
-  // const deal = await repo.getDealForPresentation(doc.presentationId);
-  // if (!isParty(req.user, deal)) return reply.code(403).send({ error: 'forbidden' });
+  // The authorisation this route was missing. It previously decrypted and
+  // returned an LC presentation — bill of lading, commercial invoice,
+  // certificate of origin — to ANY authenticated account, which defeated the
+  // at-rest encryption entirely: the server holds the key and was handing the
+  // plaintext to whoever asked.
+  //
+  // Fails closed on a row with no deal_id (rows written before migration 0007),
+  // because such a row cannot be authorised at all. Serving it would be the
+  // exact behaviour being fixed.
+  if (!doc.dealId) {
+    return reply.code(409).send({ error: 'document is not linked to a deal and cannot be authorised' });
+  }
+  if (!(await loadDealForCaller(req, reply, String(doc.dealId)))) return;
 
   const ciphertext = await fetchCiphertext(doc.cid);
   let plaintext: Buffer;
@@ -2018,7 +2114,7 @@ app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, a
   }
 
   reply.header('Content-Type', 'application/octet-stream');
-  reply.header('Content-Disposition', `attachment; filename="${doc.filename}"`);
+  reply.header('Content-Disposition', contentDisposition('attachment', String(doc.filename ?? 'download')));
   return reply.send(plaintext);
 });
 
