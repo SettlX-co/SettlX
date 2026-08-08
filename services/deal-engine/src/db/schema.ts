@@ -326,6 +326,66 @@ export const signingKeys = pgTable('signing_keys', {
 
 // Field controllers ("contrôleurs"): vetted third parties who physically verify
 // goods at the port. Assignment is score-based (port, product, zone, rating, trust).
+// Registered second factors. See docs/Authentication-Spec.md.
+//
+// One row per authenticator per subject. `subjectId` is the operator id or the
+// customer id — deliberately not a foreign key to either, because operators and
+// customers are separate tables and a single column cannot reference both;
+// `subjectKind` disambiguates.
+export const authenticators = pgTable('authenticators', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id').notNull(),
+  subjectKind: text('subject_kind').notNull(),   // 'OPERATOR' | 'CUSTOMER'
+  kind: text('kind').notNull(),                  // 'WEBAUTHN' | 'TOTP'
+  label: text('label'),
+
+  // WebAuthn: the credential id, base64url. Unique across the platform because
+  // a credential id must map to exactly one subject.
+  credentialId: text('credential_id'),
+  publicKey: text('public_key'),                 // base64url COSE key
+  // Replay defence: a hardware key's counter must never go backwards. A
+  // decrease means the credential has been cloned.
+  counter: integer('counter').notNull().default(0),
+  transports: jsonb('transports'),
+
+  // TOTP: the shared secret, ENCRYPTED at rest under the subject's user key —
+  // a plaintext secret column would make the whole second factor forgeable
+  // from a database dump.
+  secret: text('secret'),
+
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+}, (t) => ({
+  uniqCredential: uniqueIndex('authenticators_credential_id_key').on(t.credentialId),
+  bySubject: index('authenticators_subject_idx').on(t.subjectId),
+}));
+
+// Single-use recovery codes, stored only as hashes.
+export const recoveryCodes = pgTable('recovery_codes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id').notNull(),
+  codeHash: text('code_hash').notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  bySubject: index('recovery_codes_subject_idx').on(t.subjectId),
+}));
+
+// Server-issued challenges for WebAuthn registration/authentication and for
+// step-up. Single-use and short-lived: a challenge that can be replayed is not
+// a challenge. `action` binds a step-up challenge to what it authorises, so a
+// ceremony completed for one action cannot be presented for another.
+export const authChallenges = pgTable('auth_challenges', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id'),
+  challenge: text('challenge').notNull().unique(),
+  purpose: text('purpose').notNull(),            // 'REGISTER' | 'LOGIN' | 'STEP_UP'
+  action: text('action'),                        // canonical payload for STEP_UP
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const controllerProfiles = pgTable('controller_profiles', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().unique(),   // customers.userId (party = INSPECTOR)
