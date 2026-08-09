@@ -112,10 +112,16 @@ export class ReleaseOrchestrator {
     // Deploy and configure in one atomic step (constructor args on the
     // deploy op itself) — see the comment on deployEscrowInstance for why
     // this replaced the old separate deploy-then-init call pair.
-    // NOTE: deployed with a ZERO in-contract buffer for now, which reproduces
-    // exactly today's behaviour — the ancillary buffer is still collected in
-    // the pooled BUFFER_ACCOUNT and the platform fee still goes to FEE_ACCOUNT
-    // at funding time.
+    // Deploys the escrow v2 WASM (ESCROW_WASM_HASH must be the 11-argument
+    // contract — see contracts/escrow/src/lib.rs), but with a ZERO in-contract
+    // buffer for now: the ancillary buffer is still collected in the pooled
+    // BUFFER_ACCOUNT and the platform fee still goes to FEE_ACCOUNT at funding
+    // time. bufferTotal = 0 makes v2 behave exactly like v1 on the money paths.
+    //
+    // The WASM hash and this code must move together. Pointing the hash at the
+    // older 8-argument contract while sending 11 constructor args fails at
+    // simulation — the contract is not a version the deployer can choose
+    // independently of the arguments it sends.
     //
     // The contract itself now supports holding the buffer (see
     // contracts/escrow/src/lib.rs: buffer_total / platform_fee /
