@@ -20,7 +20,9 @@
     "seed:controllers": "dotenv -e .env -- tsx src/seed-controllers.ts",
     "seed:contacts": "dotenv -e .env -- tsx src/seed-contacts.ts",
     "seed:inspections": "dotenv -e .env -- tsx src/seed-inspections.ts",
-    "seed": "pnpm seed:operators && pnpm seed:customers && pnpm seed:controllers && pnpm seed:contacts"
+    "seed": "pnpm seed:operators && pnpm seed:customers && pnpm seed:controllers && pnpm seed:contacts",
+    "escrow:audit": "dotenv -e .env -- tsx src/escrow-audit.ts",
+    "keys:inventory": "dotenv -e .env -- tsx src/keys-inventory.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
