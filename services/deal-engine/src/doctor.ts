@@ -81,6 +81,27 @@ async function main() {
     }
   }
 
+  // ---- 2b. is the compiled settlement library in step with the contract? --
+  //
+  // @settlx/settlement resolves to services/settlement/dist, NOT src — and
+  // dist/ is gitignored, so `git pull` never updates it. A host that has not
+  // rebuilt the package keeps calling the old deployEscrowInstance, which
+  // sends 8 constructor arguments to a contract expecting 11. The failure is
+  // `Error(WasmVm, UnexpectedSize): Func(MismatchingParameterLen)` at
+  // provisioning, which reads like a wrong WASM hash but is a stale build.
+  section('compiled settlement library');
+  try {
+    const distPath = require.resolve('@settlx/settlement/dist/soroban-escrow.js');
+    const dist = readFileSync(distPath, 'utf8');
+    const v2 = dist.includes('bufferTotalDecimal') && dist.includes('platformFeeDecimal');
+    line(v2 ? OK : BAD, 'dist build', v2
+      ? 'sends 11 constructor args — matches the v2 contract'
+      : 'STALE — sends the old 8-argument constructor');
+    if (!v2) problems.push('services/settlement/dist is stale — run: pnpm --filter @settlx/settlement build');
+  } catch (e: any) {
+    line(WARN, 'dist build', 'could not inspect: ' + e.message);
+  }
+
   // ---- 3. the accounts this host actually signs with ----------------------
   section('accounts in use on this host (public keys only)');
   for (const [v, role] of [
