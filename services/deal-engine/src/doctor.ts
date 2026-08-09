@@ -7,6 +7,10 @@ import { join } from 'node:path';
 /**
  * One command that answers "what is THIS deployment actually using?".
  *
+ * Invoked as `pnpm checkup`, NOT `pnpm doctor`: pnpm ships a built-in `doctor`
+ * command, and built-ins take precedence over package scripts — so a script
+ * named `doctor` is silently never run, producing no output and no error.
+ *
  * Exists because configuration lives in a gitignored .env that differs per
  * host, so a workstation and the server can disagree silently — and the file
  * that matters is whichever one the running process loaded, not the one most
