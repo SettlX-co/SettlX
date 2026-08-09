@@ -1,0 +1,149 @@
+import 'dotenv/config';
+import postgres from 'postgres';
+import { Keypair } from '@stellar/stellar-sdk';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/**
+ * One command that answers "what is THIS deployment actually using?".
+ *
+ * Exists because configuration lives in a gitignored .env that differs per
+ * host, so a workstation and the server can disagree silently — and the file
+ * that matters is whichever one the running process loaded, not the one most
+ * recently edited. Run it on the host you care about; its output describes that
+ * host and nothing else.
+ *
+ * Read-only. Prints no secret values.
+ */
+
+const OK = 'ok  ';
+const WARN = 'WARN';
+const BAD = 'BAD ';
+
+const KNOWN_WASM: Record<string, { label: string; safe: boolean }> = {
+  ad92066b5014cf1aff5995e0a6241b4cf04f6d9532299db880266335694b9504: { label: 'v0 (2026-06-09) — VULNERABLE: duplicate approvers satisfy 2-of-3', safe: false },
+  '07740a2c90b37a5e862c419a35a293de8d235ceec582ded56235bed49a1ebc6b': { label: 'v1 — security fixes, 8 constructor args', safe: false },
+  '1c25d97d5235580a5bbcf7b3a1bb57ffce69b417cfb3fa515d617cc94bb3058b': { label: 'v2 — in-contract buffer, 11 constructor args (current)', safe: true },
+};
+
+const problems: string[] = [];
+const line = (status: string, label: string, detail = '') =>
+  console.log(`  ${status}  ${label.padEnd(30)} ${detail}`);
+
+function section(title: string) { console.log(`\n=== ${title} ===\n`); }
+
+function pub(varName: string): string | null {
+  const s = process.env[varName];
+  if (!s) return null;
+  try { return Keypair.fromSecret(s).publicKey(); } catch { return 'INVALID'; }
+}
+
+async function main() {
+  console.log(`\nSettlX deployment report — host: ${process.env.HOSTNAME ?? require('node:os').hostname()}`);
+  console.log(`network: ${process.env.STELLAR_NETWORK_PASSPHRASE ?? '(unset)'}`);
+  console.log(`NODE_ENV: ${process.env.NODE_ENV ?? '(unset)'}`);
+
+  // ---- 1. secrets that must exist for the service to boot at all ----------
+  section('required configuration');
+  for (const [v, why] of [
+    ['DATABASE_URL', 'database connection'],
+    ['JWT_SECRET', 'session signing — service refuses to boot without it'],
+    ['DATA_ROOT_KEY', 'field encryption — without it nothing decrypts'],
+    ['SOROBAN_RPC_URL', 'Stellar RPC'],
+    ['ESCROW_WASM_HASH', 'which escrow contract new deals get'],
+  ] as const) {
+    const set = !!process.env[v];
+    if (!set) problems.push(`${v} is not set — ${why}`);
+    line(set ? OK : BAD, v, set ? '' : `NOT SET (${why})`);
+  }
+
+  // ---- 2. which escrow contract new deals will use ------------------------
+  section('escrow contract for NEW deals');
+  const hash = process.env.ESCROW_WASM_HASH ?? '';
+  const known = KNOWN_WASM[hash];
+  if (!hash) {
+    line(BAD, 'ESCROW_WASM_HASH', 'not set');
+  } else if (!known) {
+    line(WARN, hash.slice(0, 16) + '…', 'unrecognised build');
+    problems.push('ESCROW_WASM_HASH is not one of the three known builds');
+  } else {
+    line(known.safe ? OK : BAD, hash.slice(0, 16) + '…', known.label);
+    if (!known.safe) {
+      problems.push(
+        hash.startsWith('ad92066b')
+          ? 'ESCROW_WASM_HASH points at the VULNERABLE v0 contract — new deals get it'
+          : 'ESCROW_WASM_HASH points at v1, but the code sends 11 constructor args: provisioning will FAIL',
+      );
+    }
+  }
+
+  // ---- 3. the accounts this host actually signs with ----------------------
+  section('accounts in use on this host (public keys only)');
+  for (const [v, role] of [
+    ['SPONSOR_SECRET', 'deploys contracts, pays fees'],
+    ['PLATFORM_SIGNER_SECRET', 'sole signer on every user wallet'],
+    ['ISSUER_SECRET', 'mints test assets'],
+    ['FEE_ACCOUNT_SECRET', 'collects platform fees'],
+    ['SETTLX_SECRET', 'quorum 1 of 3'],
+    ['DELUBAC_SECRET', 'quorum 2 of 3'],
+    ['ARBITRATION_SECRET', 'quorum 3 of 3'],
+    ['BUFFER_ACCOUNT_SECRET', 'pooled ancillary buffer'],
+  ] as const) {
+    const p = pub(v);
+    if (!p) { line(v === 'BUFFER_ACCOUNT_SECRET' ? WARN : BAD, v, 'NOT SET — ' + role); if (v !== 'BUFFER_ACCOUNT_SECRET') problems.push(`${v} is not set`); continue; }
+    line(p === 'INVALID' ? BAD : OK, v, `${p}  (${role})`);
+  }
+
+  // ---- 4. database ---------------------------------------------------------
+  section('database');
+  if (!process.env.DATABASE_URL) { line(BAD, 'connection', 'DATABASE_URL not set'); }
+  else {
+    const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+    try {
+      const tables = await sql<{ tablename: string }[]>`
+        select tablename from pg_tables where schemaname='public'`;
+      const recorded = await sql`select 1 from drizzle.__drizzle_migrations`.catch(() => []);
+      const journal = JSON.parse(
+        readFileSync(join(__dirname, '..', 'drizzle', 'meta', '_journal.json'), 'utf8'),
+      ) as { entries: unknown[] };
+      const pending = journal.entries.length - (recorded as unknown[]).length;
+
+      line(OK, 'tables', String(tables.length));
+      line(pending > 0 ? BAD : OK, 'migrations',
+        `${(recorded as unknown[]).length} applied of ${journal.entries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
+      if (pending > 0) problems.push(`${pending} migration(s) pending — run pnpm db:migrate`);
+
+      const [{ n: deals }] = await sql<{ n: number }[]>`select count(*)::int n from deals`;
+      const [{ n: unenc }] = await sql<{ n: number }[]>`
+        select count(*)::int n from deals where reference is not null and reference not like 'v1.%'`;
+      line(unenc > 0 ? BAD : OK, 'encryption', `${deals} deal(s), ${unenc} with plaintext reference`);
+      if (unenc > 0) problems.push(`${unenc} deal(s) not encrypted — run pnpm db:backfill`);
+
+      const [{ n: escrows }] = await sql<{ n: number }[]>`
+        select count(*)::int n from deals where escrow_contract_id is not null`;
+      line(OK, 'provisioned escrows', `${escrows} — run pnpm escrow:audit to see which WASM each runs`);
+    } catch (e: any) {
+      line(BAD, 'connection', e.message);
+      problems.push('cannot reach the database: ' + e.message);
+    } finally { await sql.end(); }
+  }
+
+  // ---- 5. MFA --------------------------------------------------------------
+  section('authentication');
+  const mode = process.env.MFA_ENFORCEMENT ?? 'grace';
+  line(mode === 'on' ? OK : WARN, 'MFA_ENFORCEMENT', mode === 'on'
+    ? 'operators must use WebAuthn'
+    : `${mode} — a second factor is not required yet`);
+
+  // ---- verdict -------------------------------------------------------------
+  section('verdict');
+  if (!problems.length) {
+    console.log('  Nothing to fix on this host.\n');
+  } else {
+    for (const p of problems) console.log(`  - ${p}`);
+    console.log('');
+    process.exitCode = 1;
+  }
+}
+
+main().catch((e) => { console.error(e.message); process.exit(1); });
