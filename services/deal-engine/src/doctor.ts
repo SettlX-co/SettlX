@@ -112,7 +112,9 @@ async function main() {
     ['SETTLX_SECRET', 'quorum 1 of 3'],
     ['DELUBAC_SECRET', 'quorum 2 of 3'],
     ['ARBITRATION_SECRET', 'quorum 3 of 3'],
-    ['BUFFER_ACCOUNT_SECRET', 'pooled ancillary buffer'],
+    // Legacy: only deals provisioned before the buffer moved into the escrow
+    // contract still draw on this pool. Reported against the live count below.
+    ['BUFFER_ACCOUNT_SECRET', 'pooled ancillary buffer (legacy deals only)'],
   ] as const) {
     const p = pub(v);
     if (!p) { line(v === 'BUFFER_ACCOUNT_SECRET' ? WARN : BAD, v, 'NOT SET — ' + role); if (v !== 'BUFFER_ACCOUNT_SECRET') problems.push(`${v} is not set`); continue; }
@@ -147,6 +149,29 @@ async function main() {
       const [{ n: escrows }] = await sql<{ n: number }[]>`
         select count(*)::int n from deals where escrow_contract_id is not null`;
       line(OK, 'provisioned escrows', `${escrows} — run pnpm escrow:audit to see which WASM each runs`);
+
+      // The ancillary buffer moved into the escrow contract. Deals provisioned
+      // before that keep drawing on the pooled BUFFER_ACCOUNT until they close,
+      // so the pool key is required exactly as long as one of them is open —
+      // and not a day longer. Reporting the live count is what tells an
+      // operator when the key can finally be retired.
+      const [{ n: pooled }] = await sql<{ n: number }[]>`
+        select count(*)::int n from deals
+        where escrow_contract_id is not null
+          and buffer_location = 'POOLED'
+          and completed_at is null`;
+      const poolKeySet = !!process.env.BUFFER_ACCOUNT_SECRET;
+      if (pooled === 0) {
+        line(OK, 'pooled-buffer deals', poolKeySet
+          ? 'none open — BUFFER_ACCOUNT_SECRET is no longer needed and can be retired'
+          : 'none open — the pooled buffer is fully retired');
+      } else {
+        line(poolKeySet ? WARN : BAD, 'pooled-buffer deals',
+          `${pooled} open on the legacy pooled buffer${poolKeySet ? '' : ' — BUFFER_ACCOUNT_SECRET NOT SET, their ancillary payments WILL FAIL'}`);
+        if (!poolKeySet) {
+          problems.push(`${pooled} open deal(s) still draw on BUFFER_ACCOUNT, but BUFFER_ACCOUNT_SECRET is not set`);
+        }
+      }
     } catch (e: any) {
       line(BAD, 'connection', e.message);
       problems.push('cannot reach the database: ' + e.message);

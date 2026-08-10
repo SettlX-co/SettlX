@@ -53,9 +53,17 @@ export const deals = pgTable('deals', {
   fundingMethod: text('funding_method').notNull().default('CRYPTO'), // CRYPTO | FIAT
   payoutMethod: text('payout_method').notNull().default('CRYPTO'),  // CRYPTO | FIAT
   // Ancillary-cost buffer: 10% of totalAmount, funded alongside the invoice,
-  // swept back to the buyer at COMPLETED if unused.
+  // returned to the buyer at COMPLETED if unused.
   bufferAmount: numeric('buffer_amount', { precision: 20, scale: 7 }),
   bufferUsed: numeric('buffer_used', { precision: 20, scale: 7 }).notNull().default('0'),
+  // Where this deal's buffer actually sits: 'ESCROW' (held by the deal's own
+  // contract under buffer_total) or 'POOLED' (the legacy shared
+  // BUFFER_ACCOUNT). Written by provisionEscrow in the same statement as the
+  // contract id, because the two must never disagree — a deal marked 'ESCROW'
+  // whose contract was constructed with buffer_total = 0 would panic on the
+  // first ancillary payment, and one marked 'POOLED' whose contract holds the
+  // money would pay out of a pool that was never funded for it.
+  bufferLocation: text('buffer_location').notNull().default('POOLED'),
 });
 
 // Line-item ledger for every debit against a deal's slice of the pooled
@@ -80,6 +88,17 @@ export const bufferLedger = pgTable('buffer_ledger', {
   // ledger should not assume missions are the only ancillary cost).
   missionId: uuid('mission_id'),
   amount: numeric('amount', { precision: 20, scale: 7 }).notNull(),
+  // The escrow contract's own idempotency key for this payout (u64). The
+  // contract refuses a ref it has already executed, so a retry after a lost
+  // confirmation cannot pay twice — provided the retry reuses the SAME ref,
+  // which is why it is persisted here rather than generated per attempt.
+  // Unused by pooled-buffer deals, which have no contract to deduplicate
+  // against; the sequence still assigns one, harmlessly.
+  payoutRef: bigserial('payout_ref', { mode: 'number' }).notNull().unique(),
+  // THIRD_PARTY (inspector or a milestone-declared payee, needs the buyer's
+  // signature on chain) | PLATFORM_FEE (destination and ceiling both fixed at
+  // construction, so signers alone suffice).
+  kind: text('kind').notNull().default('THIRD_PARTY'),
   // RESERVED    — ceiling consumed, transfer not yet confirmed
   // SETTLED     — transfer confirmed on chain, tx_hash set
   // UNCONFIRMED — transfer errored; we cannot prove it did not land, so the

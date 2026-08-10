@@ -1879,13 +1879,20 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOp
   await repo.recordSettlement(id, txHash);
   if (allReleased) {
     await repo.maybeComplete(id);
-    // Any ancillary-cost buffer left unused (e.g. no inspector fee incurred)
-    // goes straight back to the buyer now that the deal is fully settled.
-    const swept = await orch.sweepBuffer(id).catch((e: any) => {
-      app.log.warn({ dealId: id, err: e?.message }, 'buffer sweep skipped');
+    // Every milestone is paid, so close the escrow: the platform fee is drawn
+    // from the ancillary buffer and whatever is left (an unused buffer, e.g. no
+    // inspector fee incurred) goes back to the buyer.
+    //
+    // Note this runs on "all tranches released", not "contract settled" — the
+    // v2 contract deliberately stays open after the final release so the buffer
+    // is not stranded, and closing it is exactly what this call does.
+    const closed = await orch.closeEscrow(id).catch((e: any) => {
+      app.log.warn({ dealId: id, err: e?.message }, 'escrow close skipped');
       return null;
     });
-    if (swept) await repo.recordBufferRefund(id, swept.amount, swept.txHash);
+    if (closed && Number(closed.amount) > 0) {
+      await repo.recordBufferRefund(id, closed.amount, closed.txHash);
+    }
   }
   // Each validated milestone pushes the contract's rolling timelock forward —
   // refresh the display snapshot to match ("refund by" field, LC document).
@@ -2193,11 +2200,13 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
     sellerRating: validRating(sellerRating) ? sellerRating : undefined,
   });
 
-  // Pay the controller out of this deal's ancillary-cost buffer — a real
-  // transfer from the pooled BUFFER_ACCOUNT (see release.orchestrator.ts
-  // payFromBuffer), not a fresh mint, and the transfer itself enforces this
-  // deal's remaining buffer ceiling so one deal's inspector fees can never
-  // dip into another deal's reserve.
+  // Pay the controller out of this deal's ancillary-cost buffer — held by the
+  // deal's own escrow contract and released through pay_third_party, which
+  // requires the 2-of-3 quorum AND the buyer's authorization. Not a fresh mint,
+  // and the contract enforces its own buffer ceiling, so a bug here cannot pay
+  // out money the buyer never escrowed. (Deals provisioned before the buffer
+  // moved into the contract still transfer from the pooled BUFFER_ACCOUNT —
+  // see release.orchestrator.ts payFromBuffer.)
   let paidTxHash: string | undefined;
   let paymentError: string | undefined;
   try {

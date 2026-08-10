@@ -50,16 +50,26 @@ const mockMintToAccount = jest.fn(async () => 'tx-mint-account');
 const mockEnsureTrustline = jest.fn(async () => 'tx-trustline');
 const mockTokenBalance = jest.fn(async () => 0n);
 const mockIsSettled = jest.fn(async () => false);
+const mockPayThirdParty = jest.fn(async () => 'tx-third-party');
+const mockPayPlatformFee = jest.fn(async () => 'tx-platform-fee');
+const mockRefundEarly = jest.fn(async () => 'tx-refund');
+const mockDeployEscrowInstance = jest.fn(async () => 'CONTRACT_NEW');
+const mockReleasedStroops = jest.fn(async () => 0n);
+const mockTotalStroops = jest.fn(async () => 0n);
 
 jest.mock('@settlx/settlement', () => ({
   __esModule: true,
-  deployEscrowInstance: jest.fn(),
+  deployEscrowInstance: (...a: any[]) => mockDeployEscrowInstance(...a),
   mintToContract: (...a: any[]) => mockMintToContract(...a),
   transferToContract: (...a: any[]) => mockTransferToContract(...a),
-  releaseTranche: jest.fn(),
+  releaseTranche: jest.fn(async () => 'tx-release'),
   refundTimelock: jest.fn(),
-  refundEarly: jest.fn(),
+  refundEarly: (...a: any[]) => mockRefundEarly(...a),
+  payPlatformFee: (...a: any[]) => mockPayPlatformFee(...a),
+  payThirdParty: (...a: any[]) => mockPayThirdParty(...a),
   isSettled: (...a: any[]) => mockIsSettled(...a),
+  releasedStroops: (...a: any[]) => mockReleasedStroops(...a),
+  totalStroops: (...a: any[]) => mockTotalStroops(...a),
   tokenBalance: (...a: any[]) => mockTokenBalance(...a),
   ensureTrustline: (...a: any[]) => mockEnsureTrustline(...a),
   sacFor: (currency: string) => `SAC_${currency}`,
@@ -146,11 +156,18 @@ function fakeRepo(deal: Record<string, any>): DealRepository {
         );
       }
       const reservationId = `res-${++seq}`;
-      ledger.push({ id: reservationId, missionId: input.missionId, amount: input.amountUsdc, status: 'RESERVED' });
+      // The contract's idempotency key. Assigned by a sequence in the real
+      // repository so a retry reuses the ref its first attempt claimed.
+      const payoutRef = seq;
+      ledger.push({
+        id: reservationId, missionId: input.missionId, amount: input.amountUsdc,
+        status: 'RESERVED', payoutRef, kind: input.kind ?? 'THIRD_PARTY',
+      });
       deal.bufferUsed = ((used + amount) / 1e7).toFixed(7);
       // --- end atomic section ---
-      return { reservationId, remainingAfter: ((ceiling - used - amount) / 1e7).toFixed(7) };
+      return { reservationId, payoutRef, remainingAfter: ((ceiling - used - amount) / 1e7).toFixed(7) };
     }),
+    setEscrowContract: jest.fn(async () => undefined),
     settleBufferSpend: jest.fn(async (id: string, txHash: string) => {
       const row = ledger.find((r) => r.id === id);
       if (row) { row.status = 'SETTLED'; row.txHash = txHash; }
@@ -319,12 +336,12 @@ describe('paying an inspector out of the buffer (payFromBuffer)', () => {
   });
 });
 
-describe('returning unused buffer to the buyer at completion (sweepBuffer)', () => {
+describe('returning unused buffer to the buyer at completion — pooled deals (closeEscrow)', () => {
   it('transfers exactly the unused remainder to the buyer', async () => {
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '35' });
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
 
-    const result = await orch.sweepBuffer(deal.id);
+    const result = await orch.closeEscrow(deal.id);
 
     expect(result).toEqual({ txHash: 'tx-transfer', amount: '65.0000000' });
     expect(mockTransferToContract).toHaveBeenCalledWith(
@@ -336,7 +353,7 @@ describe('returning unused buffer to the buyer at completion (sweepBuffer)', () 
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '100' });
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
 
-    const result = await orch.sweepBuffer(deal.id);
+    const result = await orch.closeEscrow(deal.id);
 
     expect(result).toBeNull();
     expect(mockTransferToContract).not.toHaveBeenCalled();
@@ -344,12 +361,12 @@ describe('returning unused buffer to the buyer at completion (sweepBuffer)', () 
 
   it('degrades gracefully (no negative transfer) if bufferUsed ever overshoots bufferAmount', async () => {
     // Defensive case: should never happen once payFromBuffer's ceiling check
-    // is in place, but sweepBuffer must not attempt a negative-amount
+    // is in place, but the close must not attempt a negative-amount
     // transfer if it somehow does.
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '140' });
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
 
-    const result = await orch.sweepBuffer(deal.id);
+    const result = await orch.closeEscrow(deal.id);
 
     expect(result).toBeNull();
     expect(mockTransferToContract).not.toHaveBeenCalled();
@@ -359,11 +376,227 @@ describe('returning unused buffer to the buyer at completion (sweepBuffer)', () 
     const deal = baseDeal({ fundingCurrency: 'EURC', bufferAmount: '100', bufferUsed: '55' });
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
 
-    const result = await orch.sweepBuffer(deal.id);
+    const result = await orch.closeEscrow(deal.id);
 
     // ceiling in USDC = 100 * 1.10 = 110; used 55 (already USDC, inspector
     // fees are always USDC) -> remaining 55
     expect(result).toEqual({ txHash: 'tx-transfer', amount: '55.0000000' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The buffer held BY THE CONTRACT (bufferLocation = 'ESCROW').
+//
+// Deals above keep bufferLocation undefined, i.e. the 'POOLED' default, and
+// must go on behaving exactly as they did: their escrow instances were built
+// with buffer_total = 0, so any contract-side buffer call would panic. That
+// split is the whole reason the marker exists, so it is asserted here rather
+// than assumed.
+// ---------------------------------------------------------------------------
+function escrowDeal(overrides: Record<string, any> = {}) {
+  return baseDeal({ bufferLocation: 'ESCROW', ...overrides });
+}
+
+describe('provisioning a deal whose buffer lives in the contract', () => {
+  it('passes the real buffer and fee to the constructor and marks the deal ESCROW', async () => {
+    const deal = escrowDeal({ bufferLocation: 'POOLED' }); // pre-provisioning state
+    const repo = fakeRepo(deal);
+
+    await new ReleaseOrchestrator(repo).provisionEscrow(deal.id);
+
+    expect(mockDeployEscrowInstance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        totalDecimal: '1000.0000000',
+        bufferTotalDecimal: '100.0000000',
+        platformFeeDecimal: '20.0000000',
+      }),
+    );
+    // The marker is written in the same call as the contract id — a deal
+    // recorded as ESCROW against a buffer_total = 0 contract would panic on its
+    // first ancillary payment.
+    expect((repo as any).setEscrowContract).toHaveBeenCalledWith(
+      deal.id, 'CONTRACT_NEW', expect.any(Number), 'ESCROW',
+    );
+  });
+
+  it('refuses a deal whose platform fee is larger than its buffer, before any money moves', async () => {
+    // The fee is drawn FROM the buffer, so this deal could never be closed:
+    // the fee payment would panic and the surplus refund would never run.
+    const deal = escrowDeal({ bufferLocation: 'POOLED', bufferAmount: '10', feeAmount: '20' });
+
+    await expect(new ReleaseOrchestrator(fakeRepo(deal)).provisionEscrow(deal.id))
+      .rejects.toThrow(/exceeds the ancillary buffer/i);
+    expect(mockDeployEscrowInstance).not.toHaveBeenCalled();
+  });
+
+  it('converts both figures to the payout currency for a cross-currency deal', async () => {
+    const deal = escrowDeal({ bufferLocation: 'POOLED', fundingCurrency: 'EURC', payoutCurrency: 'USDC' });
+
+    await new ReleaseOrchestrator(fakeRepo(deal)).provisionEscrow(deal.id);
+
+    // The contract holds USDC, so a EURC-denominated buffer/fee convert at the
+    // same rate the invoice does: 100 * 1.10 and 20 * 1.10.
+    expect(mockDeployEscrowInstance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bufferTotalDecimal: '110.0000000',
+        platformFeeDecimal: '22.0000000',
+      }),
+    );
+  });
+});
+
+describe('funding a deal whose buffer lives in the contract', () => {
+  it('mints invoice + buffer together into the contract and collects no fee', async () => {
+    const deal = escrowDeal();
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    const result = await orch.fundEscrow(deal.id);
+
+    expect(mockMintToContract).toHaveBeenCalledWith('SAC_USDC', 'CONTRACT123', '1100.0000000');
+    expect(mockMintToContract).toHaveBeenCalledTimes(1);
+    // Nothing is minted to FEE_ACCOUNT or BUFFER_ACCOUNT any more: the fee now
+    // comes out of the escrowed buffer at completion, which is what makes
+    // "litigation accepted -> everything back to the buyer" true of it too.
+    expect(mockMintToAccount).not.toHaveBeenCalled();
+    expect(result.feeCollected).toBe('0');
+  });
+
+  it('still funds the pooled account for a deal provisioned before the switchover', async () => {
+    const deal = baseDeal(); // bufferLocation defaults to POOLED
+    await new ReleaseOrchestrator(fakeRepo(deal)).fundEscrow(deal.id);
+
+    expect(mockMintToContract).toHaveBeenCalledWith('SAC_USDC', 'CONTRACT123', '1000');
+    expect(mockMintToAccount).toHaveBeenCalledWith('SAC_USDC', BUFFER_KP.publicKey(), '100.0000000');
+  });
+});
+
+describe('paying a third party out of a contract-held buffer', () => {
+  it('goes through pay_third_party with the buyer authorising, not the pooled account', async () => {
+    const deal = escrowDeal({ bufferAmount: '100', bufferUsed: '0' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    const { txHash } = await orch.payFromBuffer(deal.id, 'mission-1', INSPECTOR_WALLET, '50');
+
+    expect(txHash).toBe('tx-third-party');
+    expect(mockPayThirdParty).toHaveBeenCalledWith(
+      'CONTRACT123',
+      expect.any(Array),
+      // Custodial buyer wallet: the authorising ADDRESS is the buyer's, the
+      // signing KEY is the platform's.
+      { address: BUYER_WALLET, signer: expect.anything() },
+      INSPECTOR_WALLET,
+      '50.0000000',
+      expect.any(Number),
+    );
+    expect(mockTransferToContract).not.toHaveBeenCalled();
+    expect(deal.bufferUsed).toBe('50.0000000');
+  });
+
+  it('reuses one payout ref per reservation so a resubmission cannot pay twice', async () => {
+    const deal = escrowDeal({ bufferAmount: '100' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    await orch.payFromBuffer(deal.id, 'mission-a', INSPECTOR_WALLET, '10');
+    await orch.payFromBuffer(deal.id, 'mission-b', INSPECTOR_WALLET, '10');
+
+    const refs = mockPayThirdParty.mock.calls.map((c: any[]) => c[5]);
+    expect(new Set(refs).size).toBe(2); // distinct payouts get distinct refs
+    expect(refs.every((r: any) => Number.isInteger(r))).toBe(true);
+  });
+
+  it('caps third-party spend at the buffer NET of the platform fee', async () => {
+    // buffer 100, fee 20 -> third parties may draw at most 80. Without this the
+    // fee could be starved and the escrow would never close.
+    const deal = escrowDeal({ bufferAmount: '100', feeAmount: '20', bufferUsed: '0' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    await orch.payFromBuffer(deal.id, 'mission-ok', INSPECTOR_WALLET, '80');
+    await expect(orch.payFromBuffer(deal.id, 'mission-too-much', INSPECTOR_WALLET, '0.0000001'))
+      .rejects.toThrow(/insufficient buffer/i);
+  });
+});
+
+describe('closing a deal whose buffer lives in the contract', () => {
+  it('pays the platform fee out of the buffer, then returns the rest to the buyer', async () => {
+    const deal = escrowDeal({ bufferAmount: '100', feeAmount: '20', bufferUsed: '30' });
+    mockTokenBalance.mockResolvedValueOnce(500_000_000n as never); // 50.0000000 left
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    const result = await orch.closeEscrow(deal.id);
+
+    expect(mockPayPlatformFee).toHaveBeenCalledWith(
+      'CONTRACT123', expect.any(Array), '20.0000000', expect.any(Number),
+    );
+    expect(mockRefundEarly).toHaveBeenCalledWith('CONTRACT123', expect.any(Array));
+    expect(result).toEqual({
+      txHash: 'tx-refund', amount: '50.0000000',
+      feeTxHash: 'tx-platform-fee', feePaid: '20.0000000',
+    });
+    // The fee is a buffer draw and is accounted for as one.
+    expect(deal.bufferUsed).toBe('50.0000000');
+  });
+
+  it('does not close the escrow if the fee payment fails, and keeps the reservation', async () => {
+    const deal = escrowDeal({ bufferAmount: '100', feeAmount: '20' });
+    const repo = fakeRepo(deal);
+    mockPayPlatformFee.mockRejectedValueOnce(new Error('rpc timeout') as never);
+
+    await expect(new ReleaseOrchestrator(repo).closeEscrow(deal.id)).rejects.toThrow(/rpc timeout/i);
+
+    // Closing anyway would refund the fee to the buyer while the fee payment
+    // may in fact have landed.
+    expect(mockRefundEarly).not.toHaveBeenCalled();
+    expect((repo as any).markBufferSpendUnconfirmed).toHaveBeenCalled();
+    expect(deal.bufferUsed).toBe('20.0000000');
+  });
+
+  it('still closes a zero-fee deal', async () => {
+    const deal = escrowDeal({ feeAmount: '0' });
+    mockTokenBalance.mockResolvedValueOnce(0n as never);
+
+    const result = await new ReleaseOrchestrator(fakeRepo(deal)).closeEscrow(deal.id);
+
+    expect(mockPayPlatformFee).not.toHaveBeenCalled();
+    expect(mockRefundEarly).toHaveBeenCalled();
+    expect(result).toMatchObject({ txHash: 'tx-refund', amount: '0.0000000' });
+  });
+});
+
+describe('detecting that every milestone has been released', () => {
+  function milestoneRepo(deal: Record<string, any>) {
+    const repo = fakeRepo(deal) as any;
+    repo.listMilestones = jest.fn(async () => [
+      { id: 'm1', seq: 1, pct: 50 },
+      { id: 'm2', seq: 2, pct: 50 },
+    ]);
+    return repo as DealRepository;
+  }
+
+  // Regression guard. This used to read `isSettled`, which was equivalent under
+  // v1 because releasing all of Total auto-settled the contract. v2 does not
+  // auto-settle — settling would strand the unspent buffer — so `isSettled`
+  // stays false after the final tranche. Left unchanged, the caller's
+  // completion branch would never fire: the deal would never be marked
+  // COMPLETED and the buyer's surplus would never come back.
+  it('reports allReleased from released >= total, not from the settled flag', async () => {
+    const deal = escrowDeal();
+    mockIsSettled.mockResolvedValue(false as never);
+    mockReleasedStroops.mockResolvedValueOnce(10_000_000_000n as never); // 1000
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);    // 1000
+
+    const { allReleased } = await new ReleaseOrchestrator(milestoneRepo(deal)).releaseMilestone(deal.id, 'm2');
+
+    expect(allReleased).toBe(true);
+  });
+
+  it('reports allReleased false while tranches remain', async () => {
+    const deal = escrowDeal();
+    mockReleasedStroops.mockResolvedValueOnce(5_000_000_000n as never);  // 500
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);    // 1000
+
+    const { allReleased } = await new ReleaseOrchestrator(milestoneRepo(deal)).releaseMilestone(deal.id, 'm1');
+
+    expect(allReleased).toBe(false);
   });
 });
 
@@ -390,7 +623,7 @@ describe('end-to-end buffer lifecycle for a single deal', () => {
       .rejects.toThrow(/insufficient buffer/i);
 
     // 4) at completion, exactly the untouched remainder (100 - 55 = 45) goes to the buyer
-    const swept = await orch.sweepBuffer(deal.id);
+    const swept = await orch.closeEscrow(deal.id);
     expect(swept).toEqual({ txHash: 'tx-transfer', amount: '45.0000000' });
   });
 });

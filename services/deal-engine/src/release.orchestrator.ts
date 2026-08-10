@@ -15,7 +15,11 @@ import {
   releaseTranche,
   refundTimelock,
   refundEarly,
+  payPlatformFee,
+  payThirdParty,
   isSettled,
+  releasedStroops,
+  totalStroops,
   tokenBalance,
   ensureTrustline,
   sacFor,
@@ -109,33 +113,38 @@ export class ReleaseOrchestrator {
 
     const timelockWindowSecs = deal.timelockWindowSecs ?? 60 * 24 * 3600;
 
-    // Deploy and configure in one atomic step (constructor args on the
-    // deploy op itself) — see the comment on deployEscrowInstance for why
-    // this replaced the old separate deploy-then-init call pair.
-    // Deploys the escrow v2 WASM (ESCROW_WASM_HASH must be the 11-argument
-    // contract — see contracts/escrow/src/lib.rs), but with a ZERO in-contract
-    // buffer for now: the ancillary buffer is still collected in the pooled
-    // BUFFER_ACCOUNT and the platform fee still goes to FEE_ACCOUNT at funding
-    // time. bufferTotal = 0 makes v2 behave exactly like v1 on the money paths.
+    // The ancillary-cost buffer is held BY THE CONTRACT, alongside the invoice
+    // (contracts/escrow/src/lib.rs: buffer_total). It is part of the deal
+    // amount the buyer funds, but it is spendable only through
+    // pay_platform_fee / pay_third_party — never by a seller release — and
+    // whatever is left returns to the buyer when the escrow closes.
+    //
+    // It used to sit in one pooled classic account shared by every deal, with
+    // ownership tracked only in the database. That was the compromise forced by
+    // the v1 contract auto-settling once Total was fully released, which would
+    // have stranded any leftover buffer inside a locked contract. v2 does not
+    // auto-settle, so the compromise is gone.
     //
     // The WASM hash and this code must move together. Pointing the hash at the
     // older 8-argument contract while sending 11 constructor args fails at
     // simulation — the contract is not a version the deployer can choose
     // independently of the arguments it sends.
-    //
-    // The contract itself now supports holding the buffer (see
-    // contracts/escrow/src/lib.rs: buffer_total / platform_fee /
-    // pay_platform_fee / pay_third_party). Switching it on is a THREE-part
-    // change that must land together, or money will be minted to one place and
-    // spent from another:
-    //   1. pass the real bufferTotalDecimal + platformFeeDecimal here;
-    //   2. fundEscrow mints total + buffer INTO the contract, and stops minting
-    //      to BUFFER_ACCOUNT and FEE_ACCOUNT;
-    //   3. payFromBuffer becomes payThirdParty/payPlatformFee against the
-    //      contract, and sweepBuffer disappears (refund already returns the
-    //      surplus to the buyer).
-    // In-flight deals keep their old instances and must stay on the pooled path
-    // until they close.
+    const bufferPayout = this.bufferAmountPayout(deal);
+    const platformFeePayout = this.platformFeePayout(deal);
+
+    // Refused at provisioning, before any money moves. The platform fee is
+    // drawn FROM the buffer (charge_buffer in pay_platform_fee), so a fee
+    // larger than the buffer is a deal that cannot be closed: the fee payment
+    // would panic and the surplus refund would never run. Better to reject the
+    // configuration here than to discover it at completion with the invoice
+    // already funded.
+    if (platformFeePayout > bufferPayout) {
+      throw new Error(
+        `platform fee (${dp7(platformFeePayout)}) exceeds the ancillary buffer (${dp7(bufferPayout)}); ` +
+          'the fee is paid out of the buffer, so it cannot be larger',
+      );
+    }
+
     const contractId = await deployEscrowInstance({
       buyer: await this.buyerAddress(deal),
       seller: await this.sellerAddress(deal),
@@ -145,13 +154,58 @@ export class ReleaseOrchestrator {
       threshold: 2,
       timelockWindowSecs,
       totalDecimal: dp7(totalPayout),
-      bufferTotalDecimal: '0',
-      platformFeeDecimal: '0',
+      bufferTotalDecimal: dp7(bufferPayout),
+      platformFeeDecimal: dp7(platformFeePayout),
     });
 
-    await this.repo.setEscrowContract(dealId, contractId, timelockWindowSecs);
+    // 'ESCROW' is written in the same statement as the contract id, because it
+    // describes how THIS instance was constructed. Deals provisioned before the
+    // switchover keep 'POOLED' (the column default) and stay on the pooled
+    // paths until they close — their contracts hold no buffer at all.
+    await this.repo.setEscrowContract(dealId, contractId, timelockWindowSecs, 'ESCROW');
 
     return { contractId, timelockWindowSecs };
+  }
+
+  /** True once this deal's buffer is held by its own escrow contract. */
+  private inEscrow(deal: any): boolean {
+    return deal.bufferLocation === 'ESCROW';
+  }
+
+  private isCrossCurrency(deal: any): boolean {
+    return ((deal.fundingCurrency as Currency) ?? 'USDC') !== ((deal.payoutCurrency as Currency) ?? 'USDC');
+  }
+
+  /**
+   * The buffer ceiling expressed in the deal's PAYOUT currency — the currency
+   * the escrow contract actually holds. `bufferAmount` is denominated in the
+   * funding currency (it is a percentage of `totalAmount`), so a cross-currency
+   * deal converts at the same rate the invoice itself does.
+   */
+  private bufferAmountPayout(deal: any): number {
+    const raw = Number(deal.bufferAmount ?? 0);
+    return this.isCrossCurrency(deal) ? raw * FX_RATE : raw;
+  }
+
+  /** The platform fee in the payout currency, for the same reason. */
+  private platformFeePayout(deal: any): number {
+    const raw =
+      deal.feeAmount != null
+        ? Number(deal.feeAmount)
+        : (Number(deal.totalAmount) * (deal.feeBps ?? 0)) / 10_000;
+    return this.isCrossCurrency(deal) ? raw * FX_RATE : raw;
+  }
+
+  /**
+   * Ancillary costs are quoted in USDC everywhere (inspector mission fees, the
+   * third-party amounts declared in a milestone), but an escrow-held buffer is
+   * denominated in the deal's payout currency. Converting here keeps the
+   * ceiling check and the on-chain transfer in the same unit — comparing a USDC
+   * amount against a EURC ceiling would silently authorise the wrong number.
+   */
+  private usdcToPayout(deal: any, amountUsdc: number): number {
+    const payout = (deal.payoutCurrency as Currency) ?? 'USDC';
+    return payout === 'USDC' ? amountUsdc : amountUsdc / FX_RATE;
   }
 
   async fundEscrow(dealId: string): Promise<{
@@ -182,17 +236,26 @@ export class ReleaseOrchestrator {
       () => undefined,
     );
 
-    // The ancillary-cost buffer is NOT funded into the escrow contract: once
-    // milestones cumulatively release 100% of Total, the contract sets
-    // Settled=true itself (lib.rs release_amount) and permanently locks out
-    // any further release_amount/refund call — a leftover buffer balance
-    // would be stuck forever. Instead it's minted into a dedicated pooled
-    // BUFFER_ACCOUNT (same pattern as FEE_ACCOUNT), with this deal's slice of
-    // that pool tracked in the DB (bufferAmount/bufferUsed) — inspector fees
-    // are then real transfers OUT of that pool (see payFromBuffer), and
-    // whatever's left is transferred back to the buyer at completion (see
-    // sweepBuffer), instead of both being separately-minted amounts that
-    // never actually passed through a held balance.
+    if (this.inEscrow(deal)) {
+      // ONE mint, for invoice + buffer together, into the contract that holds
+      // both. The platform fee is not collected here at all: it is drawn from
+      // the buffer at completion (closeEscrow), which is what makes "if
+      // litigation is accepted, everything goes back to the buyer" true of the
+      // fee as well. Under the pooled scheme the fee was minted to
+      // FEE_ACCOUNT at funding and was gone regardless of how the deal ended.
+      const buffer = this.bufferAmountPayout(deal);
+      const fundTxHash = await mintToContract(
+        tokenSac,
+        deal.escrowContractId,
+        dp7(Number(invoice) + buffer),
+      );
+      return { invoiceFunded: invoice, feeCollected: '0', fundTxHash };
+    }
+
+    // --- legacy pooled path, for deals provisioned before the switchover ---
+    // Their contracts were constructed with buffer_total = 0, so the buffer has
+    // nowhere to live on chain and must keep flowing through BUFFER_ACCOUNT
+    // until they close.
     const fundTxHash = await mintToContract(tokenSac, deal.escrowContractId, invoice);
 
     const feeTxHash = await mintToAccount(tokenSac, reqEnv('FEE_ACCOUNT_PUBKEY'), fee);
@@ -260,22 +323,56 @@ export class ReleaseOrchestrator {
       throw new Error(`buffer payment amount must be a positive number, got ${JSON.stringify(amountUsdc)}`);
     }
 
-    const { reservationId } = await this.repo.reserveBufferSpend({
+    const deal = await this.repo.get(dealId);
+    if (!deal) throw new Error('deal not found');
+    const escrow = this.inEscrow(deal);
+
+    // `bufferLocation` is immutable once provisionEscrow has written it, so
+    // reading it outside the reservation's lock cannot go stale.
+    //
+    // Ancillary costs are quoted in USDC; an escrow-held buffer is denominated
+    // in the payout currency. Convert BEFORE reserving so the ceiling check and
+    // the on-chain transfer agree on the unit.
+    const amount = escrow ? dp7(this.usdcToPayout(deal, amt)) : amountUsdc;
+
+    const { reservationId, payoutRef } = await this.repo.reserveBufferSpend({
       dealId,
       missionId,
-      amountUsdc,
-      ceilingUsdcFor: (deal) => dp7(this.bufferAmountUsdc(deal)),
+      amountUsdc: amount,
+      ceilingUsdcFor: (d) =>
+        dp7(escrow ? this.thirdPartyCeilingPayout(d) : this.bufferAmountUsdc(d)),
+      kind: 'THIRD_PARTY',
     });
 
     let txHash: string;
     try {
-      txHash = await transferToContract(
-        sacFor('USDC'),
-        reqEnv('BUFFER_ACCOUNT_PUBKEY'),
-        bufferAccountKeypair(),
-        toWallet,
-        amountUsdc,
-      );
+      txHash = escrow
+        ? // 2-of-3 AND the buyer's own signature. The payee is not fixed
+          // anywhere in the config, so the buyer signing is what makes
+          // "declared in the milestone and validated by the buyer" enforceable
+          // on chain rather than a convention the platform could ignore. Buyer
+          // wallets are custodial, so the signing key is PLATFORM_SIGNER while
+          // the authorising address stays the buyer's.
+          //
+          // `payoutRef` makes the call idempotent at the CONTRACT: a resubmitted
+          // reservation cannot pay twice. The mission-level unique index in
+          // reserveBufferSpend is still the primary guard — this backs it for
+          // the case where the same reservation is retried directly.
+          await payThirdParty(
+            deal.escrowContractId!,
+            [settlxKey(), delubacKey()],
+            { address: await this.buyerAddress(deal), signer: platformSigner() },
+            toWallet,
+            amount,
+            payoutRef,
+          )
+        : await transferToContract(
+            sacFor('USDC'),
+            reqEnv('BUFFER_ACCOUNT_PUBKEY'),
+            bufferAccountKeypair(),
+            toWallet,
+            amountUsdc,
+          );
     } catch (e: any) {
       // We cannot distinguish "rejected" from "submitted but the confirmation
       // was lost" here, so the reservation is NOT released — see
@@ -291,24 +388,105 @@ export class ReleaseOrchestrator {
   }
 
   /**
-   * Whatever's left of this deal's buffer slice, transferred back to the
-   * buyer from the pooled BUFFER_ACCOUNT (not minted fresh) once the deal
-   * completes with money unused.
+   * How much of an escrow-held buffer third parties may draw: the buffer NET of
+   * the platform fee.
+   *
+   * The fee is a first claim on the buffer and is paid last (at close), so
+   * without this a deal whose inspector fees consumed the whole buffer would
+   * reach completion unable to pay the fee — and since the fee payment precedes
+   * the surplus refund, the escrow would not close either. The contract would
+   * panic on the same condition; this just fails earlier, with a ceiling the
+   * buyer can see, instead of stranding a completed deal.
    */
-  async sweepBuffer(dealId: string): Promise<{ txHash: string; amount: string } | null> {
+  private thirdPartyCeilingPayout(deal: any): number {
+    return Math.max(0, this.bufferAmountPayout(deal) - this.platformFeePayout(deal));
+  }
+
+  /**
+   * Close a completed deal's escrow: pay the platform fee out of the buffer,
+   * then return everything left to the buyer.
+   *
+   * The fee is collected HERE rather than at funding, and that is the point.
+   * Under the pooled scheme the fee was minted to FEE_ACCOUNT the moment the
+   * deal was funded, so it was gone however the deal ended. Drawing it from the
+   * escrowed buffer at completion is what makes the stated rule true of the fee
+   * as well: if litigation is accepted, `refund` returns EVERYTHING — invoice,
+   * buffer and unpaid fee — to the buyer, and this method never runs.
+   *
+   * The contract's `refund` is the closing operation for both the surplus and
+   * the litigation-accepted case: same destination, same "whatever is left"
+   * amount, one code path (see lib.rs). Litigation-accepted therefore goes
+   * through `refund()` directly and deliberately skips the fee.
+   *
+   * Deals still on the pooled buffer transfer their unused slice out of
+   * BUFFER_ACCOUNT exactly as before — their contracts hold no buffer to close.
+   */
+  async closeEscrow(dealId: string): Promise<{
+    txHash: string;
+    amount: string;
+    feeTxHash?: string;
+    feePaid?: string;
+  } | null> {
     const deal = await this.repo.get(dealId);
     if (!deal) return null;
-    const remaining = (this.bufferAmountUsdc(deal) - Number(deal.bufferUsed ?? 0)).toFixed(7);
-    if (Number(remaining) <= 0) return null;
-    const buyerPub = await this.buyerAddress(deal);
-    const txHash = await transferToContract(
-      sacFor('USDC'),
-      reqEnv('BUFFER_ACCOUNT_PUBKEY'),
-      bufferAccountKeypair(),
-      buyerPub,
-      remaining,
-    );
-    return { txHash, amount: remaining };
+
+    if (!this.inEscrow(deal)) {
+      const remaining = (this.bufferAmountUsdc(deal) - Number(deal.bufferUsed ?? 0)).toFixed(7);
+      if (Number(remaining) <= 0) return null;
+      const buyerPub = await this.buyerAddress(deal);
+      const txHash = await transferToContract(
+        sacFor('USDC'),
+        reqEnv('BUFFER_ACCOUNT_PUBKEY'),
+        bufferAccountKeypair(),
+        buyerPub,
+        remaining,
+      );
+      return { txHash, amount: remaining };
+    }
+
+    if (!deal.escrowContractId) return null;
+    const approvers = [settlxKey(), delubacKey()];
+
+    // 1) The platform fee. Threshold signers only — both the destination and
+    //    the ceiling were fixed at construction, so there is nothing
+    //    per-payment for the buyer to validate. Reserved through the same
+    //    ledger as third-party payments so `bufferUsed` stays a complete
+    //    account of what the buffer paid for.
+    let feeTxHash: string | undefined;
+    let feePaid: string | undefined;
+    const fee = this.platformFeePayout(deal);
+    if (fee > 0) {
+      const { reservationId, payoutRef } = await this.repo.reserveBufferSpend({
+        dealId,
+        missionId: null,
+        amountUsdc: dp7(fee),
+        ceilingUsdcFor: (d) => dp7(this.bufferAmountPayout(d)),
+        kind: 'PLATFORM_FEE',
+      });
+      try {
+        feeTxHash = await payPlatformFee(deal.escrowContractId, approvers, dp7(fee), payoutRef);
+      } catch (e: any) {
+        // Same reasoning as payFromBuffer: an errored submission cannot be
+        // distinguished from one whose confirmation was lost, so the
+        // reservation stays consuming the ceiling rather than freeing a retry
+        // to pay twice.
+        await this.repo
+          .markBufferSpendUnconfirmed(reservationId, e?.message ?? 'platform fee payment failed')
+          .catch(() => undefined);
+        throw e;
+      }
+      await this.repo.settleBufferSpend(reservationId, feeTxHash);
+      feePaid = dp7(fee);
+    }
+
+    // 2) Everything left goes back to the buyer and the escrow closes. Read the
+    //    balance BEFORE refunding — afterwards the contract holds nothing and
+    //    there is no amount left to report.
+    const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
+    const balBefore = await tokenBalance(sacFor(payoutCurrency), deal.escrowContractId);
+    const txHash = await refundEarly(deal.escrowContractId, approvers);
+
+    return { txHash, amount: fromI128Stroops(balBefore), feeTxHash, feePaid };
   }
 
   private async fundEscrowCrossCurrency(dealId: string): Promise<{
@@ -424,7 +602,19 @@ export class ReleaseOrchestrator {
       dp7(tranche),
     );
 
-    const allReleased = await isSettled(deal.escrowContractId);
+    // "Every milestone is paid", NOT "the contract is closed".
+    //
+    // This used to read `isSettled`, which was the same thing under v1 because
+    // fully releasing Total auto-settled the contract. v2 deliberately does not
+    // auto-settle — the buffer may still hold unspent funds, and settling would
+    // strand them — so `isSettled` stays false after the final tranche. Left as
+    // it was, the caller's completion branch would never fire: the deal would
+    // never be marked COMPLETED and the buyer's surplus would never come back.
+    const [released, total] = await Promise.all([
+      releasedStroops(deal.escrowContractId),
+      totalStroops(deal.escrowContractId),
+    ]);
+    const allReleased = released >= total;
     return { txHash, payout: dp7(tranche), allReleased };
   }
 

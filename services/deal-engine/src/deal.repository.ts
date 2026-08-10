@@ -336,10 +336,22 @@ export class DealRepository {
     };
   }
 
-  async setEscrowContract(dealId: string, contractId: string, timelockWindowSecs: number) {
+  /**
+   * `bufferLocation` is written HERE, together with the contract id, and
+   * nowhere else. The marker describes how a specific contract instance was
+   * constructed — a deal recorded as 'ESCROW' against a contract built with
+   * buffer_total = 0 would panic on its first ancillary payment — so the two
+   * values are only ever safe to set in one statement.
+   */
+  async setEscrowContract(
+    dealId: string,
+    contractId: string,
+    timelockWindowSecs: number,
+    bufferLocation: 'ESCROW' | 'POOLED',
+  ) {
     await db
       .update(schema.deals)
-      .set({ escrowContractId: contractId, timelockWindowSecs, updatedAt: new Date() })
+      .set({ escrowContractId: contractId, timelockWindowSecs, bufferLocation, updatedAt: new Date() })
       .where(eq(schema.deals.id, dealId));
   }
 
@@ -906,7 +918,8 @@ export class DealRepository {
     amountUsdc: string;
     /** Ceiling in USDC for this deal, computed from the LOCKED deal row. */
     ceilingUsdcFor: (deal: any) => string;
-  }): Promise<{ reservationId: string; remainingAfter: string }> {
+    kind?: 'THIRD_PARTY' | 'PLATFORM_FEE';
+  }): Promise<{ reservationId: string; payoutRef: number; remainingAfter: string }> {
     const amount = toStroops(input.amountUsdc);
     if (amount <= 0n) throw new Error('buffer spend must be a positive amount');
 
@@ -936,6 +949,7 @@ export class DealRepository {
       // mission fails here, in the database, rather than passing an
       // application-level check that raced.
       let reservationId: string;
+      let payoutRef: number;
       try {
         const [row] = await tx
           .insert(schema.bufferLedger)
@@ -944,9 +958,13 @@ export class DealRepository {
             missionId: input.missionId,
             amount: input.amountUsdc,
             status: 'RESERVED',
+            kind: input.kind ?? 'THIRD_PARTY',
           })
-          .returning({ id: schema.bufferLedger.id });
+          .returning({ id: schema.bufferLedger.id, payoutRef: schema.bufferLedger.payoutRef });
         reservationId = row.id;
+        // Returned rather than derived later: the contract deduplicates on this
+        // value, so a retry MUST reuse the ref the first attempt claimed.
+        payoutRef = Number(row.payoutRef);
       } catch (e: any) {
         if (String(e?.code) === '23505' || /buffer_ledger_mission_live_uniq/.test(String(e?.message))) {
           throw new Error('this mission has already been paid from the buffer');
@@ -959,7 +977,7 @@ export class DealRepository {
         .set({ bufferUsed: sql`${schema.deals.bufferUsed} + ${input.amountUsdc}` })
         .where(eq(schema.deals.id, input.dealId));
 
-      return { reservationId, remainingAfter: fromStroops(remaining - amount) };
+      return { reservationId, payoutRef, remainingAfter: fromStroops(remaining - amount) };
     });
   }
 

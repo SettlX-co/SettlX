@@ -1,17 +1,23 @@
-# The 10% buffer: why it sits outside the escrow, and what that costs
+# The 10% buffer: how it is held, and why it moved into the escrow
 
 Reference note answering a direct question: *the X% overshoot lives outside the
 escrow contract — doesn't that defeat the purpose of the escrow?*
 
-Short answer: **it does not defeat the escrow's purpose for the invoice, but it
-does mean roughly 9% of the buyer's total outlay has none of the escrow's
-protections — and the pooling decision, not the off-chain decision, is what
-creates real risk.** Those are two separable choices and they deserve separate
-verdicts.
+Short answer at the time it was asked: **it did not defeat the escrow's purpose
+for the invoice, but it did mean roughly 9% of the buyer's total outlay had none
+of the escrow's protections — and the pooling decision, not the off-chain
+decision, was what created real risk.** Those were two separable choices and they
+deserved separate verdicts.
+
+**That answer is now historical.** §6 is the current design: the buffer is held
+by the deal's own escrow contract. §§1–5 record how it worked before and why it
+changed — they describe deals provisioned before the switchover, which stay on
+the pooled path until they close, and they are the reasoning the current design
+rests on. Read them as the argument, not as the status.
 
 ---
 
-## 1. What actually happens today
+## 1. What the pooled scheme did (and still does, for in-flight deals)
 
 A buyer funding a deal pays **110%** of the invoice, which splits into two very
 different places:
@@ -234,24 +240,53 @@ buffer cannot be used to top up the seller; combined payouts cannot exceed the
 allowance; a payout reference executes at most once; and the full lifecycle
 routes every unit to the right party exactly once.
 
-### Not yet switched on
+### Switched on
 
-The contract is deployed to testnet but the service still runs the **pooled**
-path. `provisionEscrow` deliberately passes `bufferTotalDecimal: '0'` and
-`platformFeeDecimal: '0'`, which reproduces today's behaviour exactly. Switching
-over is a three-part change that must land together, or money is minted to one
-place and spent from another:
+The service now runs the contract-held path for every newly provisioned deal.
+All three parts landed together, as they had to — money minted to one place and
+spent from another is the failure this ordering exists to prevent:
 
-1. `provisionEscrow` passes the real buffer and fee amounts.
-2. `fundEscrow` mints `total + buffer` **into the contract**, and stops minting
-   to `BUFFER_ACCOUNT` and `FEE_ACCOUNT`.
-3. `payFromBuffer` becomes `payThirdParty` / `payPlatformFee` against the
-   contract; `sweepBuffer` disappears, because `refund` already returns the
+1. `provisionEscrow` passes the real buffer and fee amounts, and refuses a deal
+   whose fee exceeds its buffer (the fee is drawn *from* the buffer, so such a
+   deal could never be closed).
+2. `fundEscrow` mints `total + buffer` **into the contract** in one operation,
+   and mints nothing to `BUFFER_ACCOUNT` or `FEE_ACCOUNT`.
+3. `payFromBuffer` calls `pay_third_party`; `closeEscrow` (formerly
+   `sweepBuffer`) calls `pay_platform_fee` and then `refund`, which returns the
    surplus.
 
-In-flight deals keep their existing instances and must stay on the pooled path
-until they close — contract instances are immutable and bound to the wasm hash
-they were created with.
+**The platform fee moved from funding time to completion time.** Under the
+pooled scheme it was minted to `FEE_ACCOUNT` the moment a deal was funded, so it
+was gone however the deal ended. Drawing it from the escrowed buffer at close is
+what makes the stated rule true of the fee as well: if litigation is accepted,
+`refund` returns *everything* — invoice, buffer and unpaid fee — to the buyer,
+and `closeEscrow` never runs. The buyer's outlay is correspondingly
+`total + buffer` rather than `total + fee`.
+
+Two consequences worth stating plainly:
+
+- **Third-party spend is capped at the buffer net of the fee.** The fee is a
+  first claim and is paid last, so without this an inspector-heavy deal could
+  reach completion unable to pay the fee — and since the fee payment precedes
+  the refund, the escrow would not close either.
+- **`allReleased` no longer means `is_settled`.** v2 deliberately does not
+  auto-settle when `Total` is fully released, because settling would strand the
+  unspent buffer. `releaseMilestone` therefore compares `released >= total`
+  directly. Reading `is_settled` here would leave every v2 deal permanently
+  short of completion, with the buyer's surplus never returned.
+
+**In-flight deals keep their existing instances and stay on the pooled path
+until they close** — contract instances are immutable and bound to the wasm hash
+they were created with, and those instances were constructed with
+`buffer_total = 0`. `deals.buffer_location` records which mechanism a deal uses;
+it is written by `provisionEscrow` in the same statement as the contract id,
+because the two must never disagree. Its default is `POOLED`, deliberately: a
+row reaching the database through a path we missed degrades to the mechanism
+that is already funded, not to one whose contract holds nothing.
+
+`pnpm checkup` reports how many open deals still draw on the pool. When that
+reaches zero, `BUFFER_ACCOUNT_SECRET` can be retired — it is the largest
+single-signature exposure on the platform and this is the path to removing it.
 
 One integration detail needing testnet verification: `pay_third_party` demands
 the buyer's authorization, and buyer wallets are custodial — the only signer on
@@ -263,12 +298,14 @@ not yet been exercised against a live custodial wallet.
 
 ## 7. Recommendation
 
-1. **Option 3 is built** (§6). Complete the three-part service switch-over, then
-   verify the custodial buyer-auth path on testnet with a real deal.
-2. **Until then**, in-flight deals stay pooled, so finish Option 1 for them: the
-   reservation fix closes the active double-spend, but `sweepBuffer` is still
+1. **Option 3 is built and switched on** (§6). What remains is to verify the
+   custodial buyer-auth path on testnet with a real deal — that is the one step
+   no unit test can stand in for.
+2. **In-flight deals stay pooled**, so finish Option 1 for them: the reservation
+   fix closes the active double-spend, but the pooled sweep is still
    non-idempotent and nothing reconciles the pool against the chain — those are
-   the remaining ways the DB and the chain silently diverge.
+   the remaining ways the DB and the chain silently diverge. This shrinks to
+   nothing as those deals close; `pnpm checkup` counts them.
 3. **While any deal is still pooled:** split `BUFFER_ACCOUNT_SECRET` out of the shared `.env` and put
    it behind at least the same threshold as the escrow quorum. A single key
    guarding the aggregate of every active deal's buffer is the largest
