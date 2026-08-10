@@ -185,6 +185,36 @@ async function main() {
     ? 'operators must use WebAuthn'
     : `${mode} — a second factor is not required yet`);
 
+  // WebAuthn credentials are bound to the RP ID they were registered against
+  // and the browser will not release them to any other, so an unset or wrong
+  // RP ID does not fail loudly — it produces credentials that stop working the
+  // moment the service is reached by its real hostname. Under `on` that is a
+  // lockout of both institutions of the release quorum at once.
+  const rp = process.env.WEBAUTHN_RP_ID
+    ?? (() => { try { return new URL(process.env.APP_ORIGIN ?? '').hostname; } catch { return ''; } })();
+  const origins = (process.env.ALLOWED_ORIGINS ?? process.env.APP_ORIGIN ?? '')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+
+  if (!rp || !origins.length) {
+    line(mode === 'on' ? BAD : WARN, 'WebAuthn RP', 'NOT CONFIGURED — set WEBAUTHN_RP_ID or APP_ORIGIN');
+    if (mode === 'on') {
+      problems.push('MFA_ENFORCEMENT=on but WebAuthn has no relying party configured — operators cannot log in');
+    }
+  } else {
+    // A credential only works if the RP ID is a registrable suffix of the
+    // origin the page was served from. Disagreement here is silent at
+    // registration and fatal at login.
+    const mismatched = origins.filter((o) => {
+      try { const h = new URL(o).hostname; return h !== rp && !h.endsWith(`.${rp}`); } catch { return true; }
+    });
+    line(mismatched.length ? BAD : OK, 'WebAuthn RP', mismatched.length
+      ? `${rp} — does not cover ${mismatched.join(', ')}`
+      : `${rp} — covers ${origins.length} origin(s)`);
+    if (mismatched.length) {
+      problems.push(`WEBAUTHN_RP_ID "${rp}" is not a suffix of ${mismatched.join(', ')} — assertions from those origins will be rejected`);
+    }
+  }
+
   // ---- verdict -------------------------------------------------------------
   section('verdict');
   if (!problems.length) {

@@ -1,5 +1,5 @@
 import { generateSync } from 'otplib';
-import { beginTotpEnrollment, actionId, constantTimeEquals } from './mfa';
+import { beginTotpEnrollment, actionId, constantTimeEquals, webAuthnConfigured } from './mfa';
 
 // These cover the parts of MFA that are pure logic. Enrollment, verification,
 // recovery codes and challenge consumption all touch the database and belong in
@@ -72,5 +72,50 @@ describe('constantTimeEquals', () => {
     // timingSafeEqual throws on length mismatch; the wrapper must not.
     expect(constantTimeEquals('abc', 'abcdef')).toBe(false);
     expect(constantTimeEquals('', 'a')).toBe(false);
+  });
+});
+
+describe('WebAuthn relying-party configuration', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env.WEBAUTHN_RP_ID = saved.WEBAUTHN_RP_ID;
+    process.env.APP_ORIGIN = saved.APP_ORIGIN;
+    process.env.ALLOWED_ORIGINS = saved.ALLOWED_ORIGINS;
+    if (saved.WEBAUTHN_RP_ID === undefined) delete process.env.WEBAUTHN_RP_ID;
+    if (saved.APP_ORIGIN === undefined) delete process.env.APP_ORIGIN;
+    if (saved.ALLOWED_ORIGINS === undefined) delete process.env.ALLOWED_ORIGINS;
+  });
+
+  // The RP ID has NO fallback on purpose. A credential is bound to the RP ID it
+  // was registered against and the browser will not release it to any other, so
+  // a default of 'localhost' would silently mint credentials that stop working
+  // the moment the service is reached by its real hostname — surfacing as an
+  // unexplained "no credential available" at login rather than as a
+  // configuration error. Reporting unconfigured lets the route answer 503.
+  it('reports unconfigured when neither the RP ID nor an origin is set', () => {
+    delete process.env.WEBAUTHN_RP_ID;
+    delete process.env.APP_ORIGIN;
+    delete process.env.ALLOWED_ORIGINS;
+    expect(webAuthnConfigured()).toBe(false);
+  });
+
+  it('is configured once APP_ORIGIN alone is set, deriving the RP ID from it', () => {
+    delete process.env.WEBAUTHN_RP_ID;
+    delete process.env.ALLOWED_ORIGINS;
+    process.env.APP_ORIGIN = 'https://app.settlx.co';
+    expect(webAuthnConfigured()).toBe(true);
+  });
+
+  it('rejects an APP_ORIGIN that is not a URL rather than treating it as a hostname', () => {
+    delete process.env.WEBAUTHN_RP_ID;
+    delete process.env.ALLOWED_ORIGINS;
+    process.env.APP_ORIGIN = 'app.settlx.co';   // no scheme
+    expect(webAuthnConfigured()).toBe(false);
+  });
+
+  it('accepts an explicit RP ID paired with a multi-origin allow list', () => {
+    process.env.WEBAUTHN_RP_ID = 'settlx.co';
+    process.env.ALLOWED_ORIGINS = 'https://app.settlx.co, https://ops.settlx.co';
+    expect(webAuthnConfigured()).toBe(true);
   });
 });

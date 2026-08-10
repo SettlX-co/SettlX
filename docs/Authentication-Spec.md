@@ -273,10 +273,42 @@ Two properties worth knowing before step 4:
   reach `requireOperator`. A break-glass credential should restore access to
   the account, not to the money.
 
-**WebAuthn registration and assertion routes are not implemented yet**, so
-`meetsPolicy` cannot currently be satisfied for an operator — `on` is not usable
-until they land. TOTP, recovery codes, step-up challenge issue/consume, login
-rate limiting and the pending-token split are all in place.
+**WebAuthn registration and assertion routes are implemented**, so `on` is
+usable once both institutions have enrolled a key:
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/auth/mfa/webauthn/register/begin` | Registration options. Session-authenticated, so an operator with a password-only session can still enroll under `on` — that is the escape hatch out of a lockout. |
+| `POST /v1/auth/mfa/webauthn/register/complete` | Verifies attestation, stores the credential; issues recovery codes on the FIRST factor only, so codes already written down are not silently invalidated. |
+| `POST /v1/auth/mfa/webauthn/login/begin` | Assertion options against a pending-MFA token. |
+| `POST /v1/auth/mfa/webauthn/login/complete` | Verifies the assertion and issues the session with `webauthn` in `amr`. Nothing else sets that marker. |
+| `DELETE /v1/auth/mfa/factors/:factorId` | Removes a factor; refuses to remove an operator's last security key while `on` is set. |
+
+Three details carry the security weight:
+
+- **Challenges come from `auth_challenges`, not from the library's generator.**
+  A challenge the server does not remember issuing cannot be checked for reuse.
+  Consumption is a conditional `UPDATE`, so two submissions of the same
+  challenge cannot both succeed.
+- **`userVerification: 'required'` on both ceremonies.** A factor that proves
+  only "a key was touched" is a possession check, not authentication; user
+  verification is what makes a stolen key useless.
+- **The counter advance is conditional on the counter that was verified.** The
+  library compares the response against the value handed to it, so two
+  assertions read from the same stored counter would both pass its check. The
+  `WHERE counter = <old>` clause makes the database the arbiter.
+
+The relying-party ID has **no fallback**. A credential is bound to the RP ID it
+was registered against and the browser will not release it to any other, so a
+default of `localhost` would mint credentials that stop working the moment the
+service is reached by its real hostname — surfacing as an unexplained "no
+credential available" at login rather than as a configuration error. Set
+`WEBAUTHN_RP_ID`, or `APP_ORIGIN` to derive it from; `pnpm checkup` verifies the
+RP ID actually covers every entry in `ALLOWED_ORIGINS`, since a mismatch is
+silent at registration and fatal at login.
+
+TOTP, recovery codes, step-up challenge issue/consume, login rate limiting and
+the pending-token split were already in place.
 
 ## 6. Delivery phasing
 

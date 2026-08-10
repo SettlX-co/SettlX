@@ -430,6 +430,10 @@ app.get('/v1/auth/mfa/status', { preHandler: requireAuth }, async (req, reply) =
     recoveryCodesRemaining: await mfa.remainingRecoveryCodes(subject.id),
     meetsPolicy: await mfa.meetsPolicy(subject),
     sessionUsedWebAuthn: sessionUsedWebAuthn(u),
+    // Surfaced so the UI can hide the security-key option rather than offering
+    // a ceremony that will 503 — and so `checkup` on a host with
+    // MFA_ENFORCEMENT=on but no RP ID is visibly misconfigured.
+    webAuthnConfigured: mfa.webAuthnConfigured(),
   });
 });
 
@@ -462,6 +466,95 @@ app.post('/v1/auth/mfa/recovery-codes', { preHandler: requireAuth }, async (req,
     return reply.code(409).send({ error: 'register a factor before issuing recovery codes' });
   }
   return reply.send({ recoveryCodes: await mfa.issueRecoveryCodes(subject.id) });
+});
+
+// --- WebAuthn -------------------------------------------------------------
+//
+// The only factor that resists phishing, and therefore the only one that
+// satisfies MFA_ENFORCEMENT=on. TOTP is a customer baseline and an operator
+// BACKUP: a convincing login page harvests a password and a 6-digit code
+// together and replays both inside the window. A WebAuthn assertion signs the
+// origin it was collected from, so the same attack produces a signature the
+// server rejects.
+//
+// Both ceremonies return the challenge inside the options object and expect it
+// echoed back on completion. It is not client state to be trusted: it was
+// issued by the server into `auth_challenges` and is consumed there by a
+// conditional UPDATE, so a replayed or expired challenge fails regardless of
+// what the client sends.
+
+app.post('/v1/auth/mfa/webauthn/register/begin', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (!mfa.webAuthnConfigured()) {
+    return reply.code(503).send({ error: 'WebAuthn is not configured on this deployment' });
+  }
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  return reply.send(await mfa.beginWebAuthnRegistration(subject, String(u.email ?? u.sub)));
+});
+
+app.post('/v1/auth/mfa/webauthn/register/complete', { preHandler: requireAuth, config: mfaRateLimit }, async (req, reply) => {
+  const u = (req as any).user;
+  const { response, challenge, label } = (req.body as any) ?? {};
+  if (!response || !challenge) return reply.code(400).send({ error: 'response and challenge required' });
+
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  const factor = await mfa.completeWebAuthnRegistration(subject, response, String(challenge), label);
+  if (!factor) return reply.code(400).send({ error: 'registration could not be verified' });
+
+  // Issued on the FIRST factor only. Re-issuing on every registration would
+  // silently invalidate codes the user has already written down.
+  const codes = (await mfa.listFactors(subject.id)).length === 1
+    ? await mfa.issueRecoveryCodes(subject.id)
+    : undefined;
+  return reply.send({ enrolled: true, factorId: factor.id, recoveryCodes: codes });
+});
+
+app.post('/v1/auth/mfa/webauthn/login/begin', { config: mfaRateLimit }, async (req, reply) => {
+  const subject = await pendingSubject(req, reply);
+  if (!subject) return;
+  if (!mfa.webAuthnConfigured()) {
+    return reply.code(503).send({ error: 'WebAuthn is not configured on this deployment' });
+  }
+  return reply.send(await mfa.beginWebAuthnAssertion(subject, 'LOGIN'));
+});
+
+app.post('/v1/auth/mfa/webauthn/login/complete', { config: mfaRateLimit }, async (req, reply) => {
+  const subject = await pendingSubject(req, reply);
+  if (!subject) return;
+  const { response, challenge } = (req.body as any) ?? {};
+  if (!response || !challenge) return reply.code(400).send({ error: 'response and challenge required' });
+
+  if (!(await mfa.completeWebAuthnAssertion(subject, response, String(challenge), 'LOGIN'))) {
+    return reply.code(401).send({ error: 'assertion could not be verified' });
+  }
+  // 'webauthn' in `amr` is what MFA_ENFORCEMENT=on checks for. Nothing else
+  // sets it — not TOTP, not a recovery code.
+  return issueSessionAfterMfa(reply, subject, 'webauthn');
+});
+
+app.delete('/v1/auth/mfa/factors/:factorId', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { factorId } = req.params as any;
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+
+  // Refuse the removal that locks the operator out of their own platform:
+  // under `on`, an operator with no WebAuthn credential cannot reach any
+  // operator route, including the one that would let them enroll a new key.
+  if (MFA_ENFORCEMENT === 'on' && subject.kind === 'OPERATOR') {
+    const factors = await mfa.listFactors(subject.id);
+    const target = factors.find((f) => f.id === factorId);
+    const remainingWebAuthn = factors.filter((f) => f.kind === 'WEBAUTHN' && f.id !== factorId).length;
+    if (target?.kind === 'WEBAUTHN' && remainingWebAuthn === 0) {
+      return reply.code(409).send({
+        error: 'this is your only security key and operator actions require one — register a replacement first',
+      });
+    }
+  }
+
+  if (!(await mfa.removeFactor(subject.id, String(factorId)))) {
+    return reply.code(404).send({ error: 'factor not found' });
+  }
+  return reply.send({ removed: true });
 });
 
 app.post('/v1/auth/logout', async (_req, reply) => {
