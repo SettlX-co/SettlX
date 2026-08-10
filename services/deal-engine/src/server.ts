@@ -1466,6 +1466,35 @@ app.post('/v1/wallets/provision', { preHandler: requireAuth }, async (req, reply
   return reply.code(201).send({ userId, publicKey });
 });
 
+/**
+ * Spendable balance across every address this user controls.
+ *
+ * Necessary once per-deal addresses are enabled (§R10): payouts land in
+ * per-deal addresses and are deliberately never swept into the account wallet,
+ * because a consolidating transfer would relink them. Reading only the account
+ * wallet would therefore show a seller who has just been paid a balance of
+ * zero — money that is theirs, visible on chain, and apparently missing.
+ */
+app.get('/v1/wallets/:userId/balances', { preHandler: requireAuth }, async (req, reply) => {
+  const { userId } = req.params as any;
+  if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
+
+  const { tokenBalance, sacFor, fromI128Stroops } = await import('@settlx/settlement');
+  const wallets = await repo.walletsForUser(userId);
+  const totals: Record<'USDC' | 'EURC', bigint> = { USDC: 0n, EURC: 0n };
+
+  for (const w of wallets) {
+    for (const currency of ['USDC', 'EURC'] as const) {
+      totals[currency] += await tokenBalance(sacFor(currency), w.publicKey).catch(() => 0n);
+    }
+  }
+  return reply.send({
+    userId,
+    addressCount: wallets.length,
+    balances: { USDC: fromI128Stroops(totals.USDC), EURC: fromI128Stroops(totals.EURC) },
+  });
+});
+
 app.post('/v1/wallets/:userId/destinations', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = req.params as any;
   if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });

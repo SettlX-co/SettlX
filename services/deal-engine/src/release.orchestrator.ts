@@ -709,30 +709,84 @@ export class ReleaseOrchestrator {
     return isSettled(deal.escrowContractId);
   }
 
+  /**
+   * Withdraw to an external destination, drawing across every address this user
+   * controls.
+   *
+   * Deliberately does NOT sweep into one wallet first. Payouts land in per-deal
+   * addresses (§R10), and a consolidating transfer would put all of a party's
+   * per-deal addresses into one transaction graph — undoing precisely the
+   * unlinkability those addresses exist to provide. For the same reason each
+   * source pays in its OWN transaction: a single transaction with several
+   * source accounts would link them just as effectively.
+   *
+   * The cost is that a withdrawal spanning several addresses is not atomic. If
+   * a later leg fails the earlier ones have already paid, so the result reports
+   * every leg that settled — the destination is the user's own registered
+   * address, so a partial withdrawal is an inconvenience, not a loss.
+   */
   async withdraw(
     userId: string,
     destination: string,
     currency: Currency,
     amount: string,
-  ): Promise<{ txHash: string; from: string; to: string; asset: Currency; amount: string }> {
-    const from = await this.repo.walletForUser(userId);
-    const txHash = await submitClassic(from, platformSigner(), [
-      Operation.payment({
-        destination,
-        asset: fxAsset(currency),
-        amount,
-      }),
-    ]);
-    return { txHash, from, to: destination, asset: currency, amount };
+  ): Promise<{
+    txHash: string;
+    from: string;
+    to: string;
+    asset: Currency;
+    amount: string;
+    legs: Array<{ from: string; amount: string; txHash: string }>;
+  }> {
+    const wallets = await this.repo.walletsForUser(userId);
+    if (!wallets.length) throw new Error(`no wallet provisioned for user ${userId}`);
+
+    const asset = fxAsset(currency);
+    const sac = sacFor(currency);
+    let remaining = toI128Stroops(amount);
+    const legs: Array<{ from: string; amount: string; txHash: string }> = [];
+
+    for (const w of wallets) {
+      if (remaining <= 0n) break;
+      const balance = await tokenBalance(sac, w.publicKey).catch(() => 0n);
+      if (balance <= 0n) continue;
+      const take = balance < remaining ? balance : remaining;
+      const takeDecimal = fromI128Stroops(take);
+
+      const txHash = await submitClassic(w.publicKey, platformSigner(), [
+        Operation.payment({ destination, asset, amount: takeDecimal }),
+      ]);
+      legs.push({ from: w.publicKey, amount: takeDecimal, txHash });
+      remaining -= take;
+    }
+
+    if (remaining > 0n) {
+      throw new Error(
+        `insufficient ${currency} balance: ${fromI128Stroops(remaining)} short across ${wallets.length} address(es)`,
+      );
+    }
+
+    // `txHash`/`from` describe the first leg, so a single-address withdrawal —
+    // still the common case — reports exactly what it always did.
+    return {
+      txHash: legs[0].txHash, from: legs[0].from,
+      to: destination, asset: currency, amount, legs,
+    };
   }
 
+  /**
+   * A party's address FOR THIS DEAL (§R10). `mayCreate` is true only before the
+   * escrow exists: once the contract is deployed its buyer and seller are
+   * immutable config, so minting a fresh address afterwards would have the
+   * service funding one address while the contract paid another.
+   */
   private async buyerAddress(deal: any): Promise<string> {
     if (!deal.buyerId) throw new Error('deal has no buyerId');
-    return this.repo.walletForUser(deal.buyerId);
+    return this.repo.walletForDeal(deal.buyerId, deal.id, { mayCreate: !deal.escrowContractId });
   }
   private async sellerAddress(deal: any): Promise<string> {
     if (!deal.sellerId) throw new Error('deal has no sellerId');
-    return this.repo.walletForUser(deal.sellerId);
+    return this.repo.walletForDeal(deal.sellerId, deal.id, { mayCreate: !deal.escrowContractId });
   }
 
   async releaseAll(dealId: string): Promise<{ txHash: string; payout: string }> {

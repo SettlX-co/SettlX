@@ -129,9 +129,20 @@ export const auditEvents = pgTable('audit_events', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+// Custodial Stellar accounts. One per user for identity and balances, plus one
+// per (user, deal) once per-deal addresses are enabled — see
+// docs/Confidentiality-Spec.md §R10. Reusing a single address across every deal
+// makes a trading house's entire book linkable on the public ledger, which no
+// amount of database encryption fixes.
 export const userWallets = pgTable('user_wallets', {
   id: uuid('id').primaryKey().defaultRandom(),
-  userId: uuid('user_id').notNull().unique(),
+  // NOT unique on its own any more: a user holds one account-level wallet plus
+  // one address per deal. Uniqueness is enforced by two partial indexes below,
+  // because a plain UNIQUE over (user_id, deal_id) would not constrain the
+  // account-level rows -- Postgres treats NULLs as distinct.
+  userId: uuid('user_id').notNull(),
+  // NULL = the account-level wallet. NOT NULL = used only for that one deal.
+  dealId: uuid('deal_id'),
   publicKey: text('public_key').notNull().unique(),
   usdcTrustline: boolean('usdc_trustline').notNull().default(false),
   eurcTrustline: boolean('eurc_trustline').notNull().default(false),
@@ -139,7 +150,11 @@ export const userWallets = pgTable('user_wallets', {
   status: text('status').notNull().default('PROVISIONING'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  accountUniq: uniqueIndex('user_wallets_account_uniq').on(t.userId).where(sql`deal_id is null`),
+  dealUniq: uniqueIndex('user_wallets_deal_uniq').on(t.userId, t.dealId).where(sql`deal_id is not null`),
+  byDeal: index('user_wallets_deal_idx').on(t.dealId),
+}));
 
 export const withdrawalDestinations = pgTable('withdrawal_destinations', {
   id: uuid('id').primaryKey().defaultRandom(),

@@ -200,6 +200,17 @@ async function main() {
         ? `${publicDocs} pinned before the move — encrypted, but permanently retrievable by CID`
         : 'none — all ciphertext is in the private store');
 
+      // Address reuse is a public-ledger leak that database encryption does
+      // nothing about: one address per party makes a trading house's whole book
+      // linkable. Only deals provisioned AFTER the flag is set get per-deal
+      // addresses — an existing contract's buyer and seller are immutable.
+      const perDeal = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase() === 'on';
+      const [{ n: dealAddrs }] = await sql<{ n: number }[]>`
+        select count(*)::int n from user_wallets where deal_id is not null`;
+      line(perDeal ? OK : WARN, 'PER_DEAL_ADDRESSES', perDeal
+        ? `on — ${dealAddrs} per-deal address(es) issued`
+        : `off — every party reuses one address, so their deals are linkable on chain (${dealAddrs} per-deal address(es) exist)`);
+
       const poolKeySet = !!process.env.BUFFER_ACCOUNT_SECRET;
       if (pooled === 0) {
         line(OK, 'pooled-buffer deals', poolKeySet

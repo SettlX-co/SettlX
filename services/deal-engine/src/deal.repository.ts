@@ -5,6 +5,15 @@ import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows } from './crypto';
 import { randomBytes, randomUUID } from 'node:crypto';
 
+/**
+ * Whether new deals get a fresh address per party (§R10).
+ *
+ * Off by default: turning it on changes where a deal's money lands, and that is
+ * an operator's decision. It only ever affects deals provisioned AFTER it is
+ * set — an existing contract's buyer and seller addresses are immutable.
+ */
+const PER_DEAL_ADDRESSES = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase() === 'on';
+
 // Stellar amounts are integers of 1e-7 ("stroops"). Money comparisons are done
 // in these integers rather than as JS floats: `0.1 + 0.2 > 0.3` is true in
 // binary floating point, and a ceiling check that can be off by one ulp is a
@@ -439,9 +448,10 @@ export class DealRepository {
   }
 
   async provisionWalletForUser(userId: string): Promise<string> {
-    // Idempotent: reuse an existing wallet for this user.
+    // Idempotent: reuse an existing account-level wallet for this user.
     const [existing] = await db.select().from(schema.userWallets)
-      .where(eq(schema.userWallets.userId, userId)).limit(1);
+      .where(and(eq(schema.userWallets.userId, userId), isNull(schema.userWallets.dealId)))
+      .limit(1);
     if (existing) return existing.publicKey;
 
     const { provisionUserWallet } = await import('@settlx/settlement');
@@ -456,6 +466,82 @@ export class DealRepository {
       status: 'ACTIVE',
     });
     return publicKey;
+  }
+
+  /**
+   * The address this party uses for THIS deal — see
+   * docs/Confidentiality-Spec.md §R10.
+   *
+   * One address reused across every deal makes a trading house's entire book
+   * readable on the public ledger: its deals are linkable to each other, its
+   * volume is a sum, its counterparty graph is a query. Encrypting the database
+   * does nothing about that, because the leak is on chain.
+   *
+   * A fresh address is minted only while the deal has NO escrow contract yet.
+   * Once the contract exists, the buyer and seller addresses are baked into its
+   * immutable config: `refund` pays `cfg.buyer` and `release_amount` pays
+   * `cfg.seller`, whatever this table says afterwards. Minting a new address for
+   * a provisioned deal would leave the service funding and reading one address
+   * while the contract paid another — so a deal that has a contract but no
+   * per-deal row (every deal from before this change) correctly falls back to
+   * the account-level wallet, which is what its contract was built with.
+   */
+  async walletForDeal(
+    userId: string,
+    dealId: string,
+    opts: { mayCreate: boolean },
+  ): Promise<string> {
+    const [existing] = await db.select().from(schema.userWallets)
+      .where(and(eq(schema.userWallets.userId, userId), eq(schema.userWallets.dealId, dealId)))
+      .limit(1);
+    if (existing) return existing.publicKey;
+
+    if (!opts.mayCreate || !PER_DEAL_ADDRESSES) return this.walletForUser(userId);
+
+    const { provisionUserWallet } = await import('@settlx/settlement');
+    const { publicKey } = await provisionUserWallet();
+    try {
+      await db.insert(schema.userWallets).values({
+        userId, dealId, publicKey,
+        usdcTrustline: true, eurcTrustline: true,
+        masterKeyDisabled: true, status: 'ACTIVE',
+      });
+    } catch (e: any) {
+      // Two concurrent provisioning attempts for one deal. The partial unique
+      // index decides; the loser's freshly funded account is simply abandoned,
+      // which costs a testnet base reserve and is the right trade against two
+      // addresses both believing they are this party's.
+      if (String(e?.code) !== '23505') throw e;
+      const [winner] = await db.select().from(schema.userWallets)
+        .where(and(eq(schema.userWallets.userId, userId), eq(schema.userWallets.dealId, dealId)))
+        .limit(1);
+      if (!winner) throw e;
+      return winner.publicKey;
+    }
+    return publicKey;
+  }
+
+  /**
+   * Every address this user controls: the account-level wallet first, then one
+   * per deal, oldest first.
+   *
+   * Payouts land in per-deal addresses and are deliberately NOT swept into a
+   * single wallet. A consolidating transfer would put every one of a party's
+   * per-deal addresses into one transaction graph and undo exactly what §R10
+   * buys. Balances are therefore summed here, and withdrawals spend each address
+   * in its own transaction (see ReleaseOrchestrator.withdraw).
+   */
+  async walletsForUser(userId: string): Promise<Array<{ publicKey: string; dealId: string | null }>> {
+    const rows = await db.select({
+      publicKey: schema.userWallets.publicKey,
+      dealId: schema.userWallets.dealId,
+      createdAt: schema.userWallets.createdAt,
+    }).from(schema.userWallets)
+      .where(eq(schema.userWallets.userId, userId))
+      .orderBy(asc(schema.userWallets.createdAt));
+    return rows
+      .sort((a, b) => Number(a.dealId != null) - Number(b.dealId != null))
+      .map(({ publicKey, dealId }) => ({ publicKey, dealId }));
   }
 
   async registerWithdrawalDestination(userId: string, address: string, label?: string): Promise<{ address: string }> {
@@ -487,9 +573,11 @@ export class DealRepository {
     return !!row;
   }
 
+  /** The account-level wallet: identity, balances, the address a customer sees. */
   async walletForUser(userId: string): Promise<string> {
     const [w] = await db.select().from(schema.userWallets)
-      .where(eq(schema.userWallets.userId, userId)).limit(1);
+      .where(and(eq(schema.userWallets.userId, userId), isNull(schema.userWallets.dealId)))
+      .limit(1);
     if (!w) throw new Error(`no wallet provisioned for user ${userId}`);
     return w.publicKey;
   }

@@ -78,6 +78,13 @@
       "when": 1786255200000,
       "tag": "0010_private_document_store",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1786258800000,
+      "tag": "0011_per_deal_addresses",
+      "breakpoints": true
     }
   ]
 }

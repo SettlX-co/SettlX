@@ -711,6 +711,42 @@ commodity-trade confidentiality concerns — who is trading with whom, what a gi
 house's book looks like — this is the material protection. It should be described
 that way and not as "confidential amounts."
 
+**Implemented, behind `PER_DEAL_ADDRESSES`.** `user_wallets` now carries a
+nullable `deal_id`: NULL is the account-level wallet (identity, the address a
+customer sees), NOT NULL is an address used for exactly one deal.
+
+Three parts of this are load-bearing and easy to get wrong:
+
+- **A fresh address is minted only while the deal has no escrow contract yet.**
+  Once deployed, the contract's buyer and seller are immutable config — `refund`
+  pays `cfg.buyer` and `release_amount` pays `cfg.seller` whatever the database
+  says later. Minting an address for a provisioned deal would leave the service
+  funding one address while the contract paid another. Deals from before this
+  change have no per-deal row and correctly fall back to the account wallet,
+  which is what their contract was built with.
+- **Payouts are never swept into one wallet.** A consolidating transfer is the
+  obvious implementation and destroys exactly what this buys: it puts every one
+  of a party's per-deal addresses into one transaction graph. Balances are
+  summed off-chain instead (`GET /v1/wallets/:userId/balances`), and withdrawals
+  draw from each address directly.
+- **Each withdrawal leg is its own transaction.** Stellar allows one transaction
+  with several source accounts, and the platform signer could sign for all of
+  them — but co-appearing in one transaction links the addresses just as
+  effectively as a sweep. The cost is that a multi-address withdrawal is not
+  atomic; the response reports every leg that settled, and since the destination
+  is the user's own registered address a partial withdrawal is an inconvenience
+  rather than a loss.
+
+Two partial unique indexes replace the old `UNIQUE(user_id)`. A plain
+`UNIQUE(user_id, deal_id)` would not constrain the account-level rows at all,
+because Postgres treats NULLs as distinct — a user could accumulate any number
+of "account-level" wallets and `walletForUser` would return whichever came back
+first.
+
+Off by default: turning it on changes where a deal's money lands, which is an
+operator's decision. `pnpm checkup` reports the flag and how many per-deal
+addresses exist.
+
 ### 4.4 What "protected against external review" can actually mean
 
 Restating the ceiling plainly, because this requirement is easy to over-promise:

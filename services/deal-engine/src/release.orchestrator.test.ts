@@ -75,7 +75,7 @@ jest.mock('@settlx/settlement', () => ({
   sacFor: (currency: string) => `SAC_${currency}`,
   sponsorKeypair: jest.fn(),
   issuerKeypair: jest.fn(),
-  toI128Stroops: jest.fn(),
+  toI128Stroops: (d: string) => BigInt(Math.round(Number(d) * 1e7)),
   fromI128Stroops: (v: bigint) => (Number(v) / 1e7).toFixed(7),
   platformFeeBalances: jest.fn(),
   escrowDeadline: jest.fn(),
@@ -136,6 +136,22 @@ function fakeRepo(deal: Record<string, any>): DealRepository {
       if (userId === deal.sellerId) return SELLER_WALLET;
       throw new Error(`no wallet stub for ${userId}`);
     }),
+    // Per-deal addresses (§R10). These tests exercise the money paths, not the
+    // address model, so the stub returns the same address either way — what
+    // matters here is that the orchestrator asks per DEAL, and that `mayCreate`
+    // is false once a contract exists, since the contract's buyer and seller
+    // are immutable after deployment.
+    walletForDeal: jest.fn(async (userId: string, _dealId: string, opts: any) => {
+      if (deal.escrowContractId && opts?.mayCreate) {
+        throw new Error('must not mint a new address for a deal that already has a contract');
+      }
+      if (userId === deal.buyerId) return BUYER_WALLET;
+      if (userId === deal.sellerId) return SELLER_WALLET;
+      throw new Error(`no wallet stub for ${userId}`);
+    }),
+    walletsForUser: jest.fn(async (userId: string) => [
+      { publicKey: userId === deal.buyerId ? BUYER_WALLET : SELLER_WALLET, dealId: null },
+    ]),
     bufferLedger: ledger,
     reserveBufferSpend: jest.fn(async (input: any) => {
       // --- atomic section: no await from here to the mutation ---
@@ -625,5 +641,94 @@ describe('end-to-end buffer lifecycle for a single deal', () => {
     // 4) at completion, exactly the untouched remainder (100 - 55 = 45) goes to the buyer
     const swept = await orch.closeEscrow(deal.id);
     expect(swept).toEqual({ txHash: 'tx-transfer', amount: '45.0000000' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Per-deal addresses (Confidentiality-Spec §R10).
+//
+// One address reused across every deal makes a trading house's whole book
+// readable on the public ledger. Payouts therefore land in per-deal addresses —
+// and the withdrawal path is where that either holds or quietly unravels.
+// ---------------------------------------------------------------------------
+describe('withdrawing across a party\'s per-deal addresses', () => {
+  const DEST = 'GEXTERNAL_DESTINATION';
+  const A = 'GADDR_ACCOUNT';
+  const B = 'GADDR_DEAL_1';
+  const C = 'GADDR_DEAL_2';
+
+  function walletRepo(wallets: Array<{ publicKey: string; dealId: string | null }>): DealRepository {
+    return {
+      walletsForUser: jest.fn(async () => wallets),
+      walletForUser: jest.fn(async () => wallets[0]?.publicKey),
+    } as unknown as DealRepository;
+  }
+
+  function balances(map: Record<string, string>) {
+    mockTokenBalance.mockImplementation(
+      (async (_sac: string, who: string) => BigInt(Math.round(Number(map[who] ?? '0') * 1e7))) as any,
+    );
+  }
+
+  it('pays each source in its OWN transaction, never linking the addresses', async () => {
+    // A single transaction with several source accounts would put every one of
+    // this party's per-deal addresses into one graph — exactly as linkable as
+    // the shared wallet the per-deal scheme replaced.
+    balances({ [A]: '10', [B]: '40', [C]: '100' });
+    const orch = new ReleaseOrchestrator(walletRepo([
+      { publicKey: A, dealId: null }, { publicKey: B, dealId: 'd1' }, { publicKey: C, dealId: 'd2' },
+    ]));
+
+    const r = await orch.withdraw('user-1', DEST, 'USDC', '60');
+
+    expect(r.legs.map((l) => [l.from, l.amount])).toEqual([
+      [A, '10.0000000'], [B, '40.0000000'], [C, '10.0000000'],
+    ]);
+    // One classic submission per source address.
+    expect(fakeHorizonServer.submitTransaction).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not sweep balances into one wallet first', async () => {
+    // A consolidating transfer is the obvious implementation and undoes the
+    // whole point: it links every per-deal address to the account wallet.
+    balances({ [A]: '0', [B]: '50' });
+    const orch = new ReleaseOrchestrator(walletRepo([
+      { publicKey: A, dealId: null }, { publicKey: B, dealId: 'd1' },
+    ]));
+
+    const r = await orch.withdraw('user-1', DEST, 'USDC', '50');
+
+    expect(r.legs).toEqual([{ from: B, amount: '50.0000000', txHash: 'tx-classic' }]);
+    expect(mockTransferToContract).not.toHaveBeenCalled();
+  });
+
+  it('reports the shortfall rather than paying out part of it silently', async () => {
+    balances({ [A]: '5', [B]: '5' });
+    const orch = new ReleaseOrchestrator(walletRepo([
+      { publicKey: A, dealId: null }, { publicKey: B, dealId: 'd1' },
+    ]));
+
+    await expect(orch.withdraw('user-1', DEST, 'USDC', '100'))
+      .rejects.toThrow(/insufficient USDC balance: 90\.0000000 short/);
+  });
+
+  it('still looks exactly like the old single-address withdrawal when there is one address', async () => {
+    balances({ [A]: '500' });
+    const orch = new ReleaseOrchestrator(walletRepo([{ publicKey: A, dealId: null }]));
+
+    const r = await orch.withdraw('user-1', DEST, 'USDC', '120');
+
+    expect(r).toMatchObject({ txHash: 'tx-classic', from: A, to: DEST, asset: 'USDC', amount: '120' });
+    expect(fakeHorizonServer.submitTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips empty addresses instead of submitting zero-amount payments', async () => {
+    balances({ [A]: '0', [B]: '0', [C]: '25' });
+    const orch = new ReleaseOrchestrator(walletRepo([
+      { publicKey: A, dealId: null }, { publicKey: B, dealId: 'd1' }, { publicKey: C, dealId: 'd2' },
+    ]));
+
+    await orch.withdraw('user-1', DEST, 'USDC', '25');
+    expect(fakeHorizonServer.submitTransaction).toHaveBeenCalledTimes(1);
   });
 });
