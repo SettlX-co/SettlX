@@ -23,6 +23,7 @@ import { PDFParse } from 'pdf-parse';
 import rateLimit from '@fastify/rate-limit';
 import { chatWithAssistant, autofillDealForm } from './assistant';
 import * as mfa from './mfa';
+import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -557,6 +558,104 @@ app.delete('/v1/auth/mfa/factors/:factorId', { preHandler: requireAuth }, async 
   return reply.send({ removed: true });
 });
 
+// --- step-up authentication on money movement (Authentication-Spec §A2/A3) --
+//
+// A session proves who logged in this morning. It does not prove who is at the
+// keyboard when a release executes — which is precisely the moment an attacker
+// on a stolen session, or malware in the operator's browser, wants to act.
+// Step-up demands a fresh authenticator assertion at that moment, bound to the
+// specific payment.
+//
+// The binding is what makes it more than a presence check. A ceremony
+// collected for "release deal A" cannot be presented for "release deal B", or
+// for a different amount or payee, because the challenge is stored against the
+// canonical action and `consumeChallenge` compares it. Without that, malware
+// could let the operator authorise a small payment and reuse the assertion for
+// a large one.
+const STEP_UP_ENFORCEMENT = (process.env.STEP_UP_ENFORCEMENT ?? 'grace') as 'off' | 'grace' | 'on';
+
+/**
+ * Enforces step-up before a money-moving action. Returns true to proceed; on
+ * false it has already sent the reply.
+ *
+ * `grace` is the default for the same reason it is for login MFA: demanding an
+ * assertion from an operator who has not enrolled a key would stop every
+ * release on the platform, including the ones needed to unwind whatever went
+ * wrong. Under `grace` the requirement applies to everyone who CAN satisfy it,
+ * so it becomes live for an operator the moment they enroll rather than waiting
+ * on a flag someone has to remember to flip.
+ */
+async function requireStepUp(req: any, reply: any, operation: StepUpOperation): Promise<boolean> {
+  if (STEP_UP_ENFORCEMENT === 'off') return true;
+
+  const u = req.user;
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  const action = stepUpAction(operation);
+
+  if (!(await mfa.hasFactor(subject.id, 'WEBAUTHN'))) {
+    if (STEP_UP_ENFORCEMENT === 'on') {
+      reply.code(403).send({
+        error: 'this action requires a security key; none is registered on your account',
+        code: 'STEP_UP_ENROLLMENT_REQUIRED',
+      });
+      return false;
+    }
+    // Recorded, not silent: "we skipped the control" must be visible in the
+    // audit trail, otherwise `grace` looks identical to `on` after the fact.
+    await repo.recordAudit(
+      (operation as any).dealId ?? null, subject.id, 'STEP_UP_SKIPPED',
+      { action, reason: 'no WebAuthn credential registered', enforcement: STEP_UP_ENFORCEMENT },
+    ).catch(() => undefined);
+    return true;
+  }
+
+  const stepUp = req.body?.stepUp;
+  if (!stepUp?.challenge || !stepUp?.response) {
+    // 401 with the action echoed back, so the client can run the ceremony
+    // against exactly what the server will check — rather than guessing at the
+    // canonical form and failing consume.
+    reply.code(401).send({
+      error: 'step-up authentication required for this action',
+      code: 'STEP_UP_REQUIRED',
+      operation,
+    });
+    return false;
+  }
+
+  const ok = await mfa.completeWebAuthnAssertion(
+    subject, stepUp.response, String(stepUp.challenge), 'STEP_UP', action,
+  );
+  if (!ok) {
+    await repo.recordAudit(
+      (operation as any).dealId ?? null, subject.id, 'STEP_UP_FAILED', { action },
+    ).catch(() => undefined);
+    reply.code(401).send({ error: 'step-up assertion could not be verified', code: 'STEP_UP_INVALID' });
+    return false;
+  }
+  return true;
+}
+
+app.post('/v1/auth/mfa/step-up/begin', { preHandler: requireAuth, config: mfaRateLimit }, async (req, reply) => {
+  const u = (req as any).user;
+  const operation = parseStepUpOperation((req.body as any)?.operation);
+  if (!operation) return reply.code(400).send({ error: 'a recognised operation is required' });
+  if (!mfa.webAuthnConfigured()) {
+    return reply.code(503).send({ error: 'WebAuthn is not configured on this deployment' });
+  }
+
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  if (!(await mfa.hasFactor(subject.id, 'WEBAUTHN'))) {
+    return reply.code(409).send({
+      error: 'register a security key before authorising money movement',
+      code: 'STEP_UP_ENROLLMENT_REQUIRED',
+    });
+  }
+  // The action is computed here from the SAME function the enforcement uses, so
+  // the challenge can never be bound to a description the check will not
+  // recognise.
+  return reply.send(await mfa.beginWebAuthnAssertion(subject, 'STEP_UP', stepUpAction(operation)));
+});
+
 app.post('/v1/auth/logout', async (_req, reply) => {
   reply.clearCookie('settlx_session', { path: '/' });
   return reply.send({ ok: true });
@@ -673,12 +772,21 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   if (!deal) return;
   const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
   const bufferAmount = deal.bufferAmount ?? computeFee(deal.totalAmount, BUFFER_BPS);
+  // The platform fee is drawn FROM the buffer once the buffer is held by the
+  // contract, so it is no longer added on top of it. Adding both would
+  // over-state what the buyer owes by the fee, and the surplus returned at
+  // close would quietly absorb the difference — a discrepancy nobody would
+  // trace back to this line.
+  const buyerTotalDue = deal.bufferLocation === 'ESCROW'
+    ? Number(deal.totalAmount) + Number(bufferAmount)
+    : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
   return {
     ...deal,
     feeAmount,
     bufferAmount,
     sellerPayout: Number(deal.totalAmount).toFixed(7),
-    buyerTotalDue: (Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount)).toFixed(7),
+    buyerTotalDue: buyerTotalDue.toFixed(7),
+    feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
   };
 });
@@ -1301,6 +1409,10 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async
   if (collected < p.threshold) {
     return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
   }
+  // For a crypto-funded deal this call goes on to mint the invoice and buffer
+  // into the contract, so it moves money despite reading as administrative.
+  if (!(await requireStepUp(req, reply, { op: 'deal-finalise', dealId: id }))) return;
+
   // threshold met -> provision escrow (always, regardless of funding method:
   // a fiat-funded deal still needs a contract to mint into once its wire lands)
   await repo.updateContext(id, { multisigThresholdMet: true });
@@ -1314,9 +1426,16 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async
   if (deal?.fundingMethod === 'FIAT') {
     // Funding deferred to a dealId-scoped bank transfer — see /v1/transfers/bank/:id/confirm.
     await repo.markProposalExecuted(id, 'FINALISE', '');
+    // The fee is no longer added on top. It is drawn FROM the buffer at
+    // completion (see release.orchestrator.ts closeEscrow), so a buyer wiring
+    // total + fee + buffer would be over-invoiced by the fee — and the surplus
+    // returned at close would silently absorb the difference.
+    const outlay = deal.bufferLocation === 'ESCROW'
+      ? Number(deal.totalAmount) + Number(deal.bufferAmount ?? 0)
+      : Number(deal.totalAmount) + Number(deal.feeAmount ?? 0) + Number(deal.bufferAmount ?? 0);
     return reply.send({
       status: 'AWAITING_FUNDING', state: deal.state, escrowContractId: contractId,
-      amountDue: (Number(deal.totalAmount) + Number(deal.feeAmount ?? 0) + Number(deal.bufferAmount ?? 0)).toFixed(2),
+      amountDue: outlay.toFixed(2),
     });
   }
 
@@ -1354,6 +1473,14 @@ app.post('/v1/wallets/:userId/destinations', { preHandler: requireAuth }, async 
   if (!/^G[A-Z2-7]{55}$/.test(address)) {
     return reply.code(400).send({ error: 'address must be a valid G... public key' });
   }
+  // `verified` defaults to true, so a destination is spendable the moment it is
+  // added. Guarding the withdrawal but not this would leave the step that
+  // chooses where the money goes wide open — an attacker on a live session
+  // would simply add their own address and withdraw to it.
+  const stepUpOk = await requireStepUp(req, reply, {
+    op: 'add-destination', userId: String(userId), address: String(address),
+  });
+  if (!stepUpOk) return;
   const r = await repo.registerWithdrawalDestination(userId, address, label);
   return reply.code(201).send({ userId, ...r });
 });
@@ -1376,6 +1503,14 @@ app.post('/v1/wallets/:userId/withdraw', { preHandler: requireAuth }, async (req
   }
   const allowed = await repo.isRegisteredDestination(userId, destination);
   if (!allowed) return reply.code(403).send({ error: 'destination not registered for this user' });
+  // Destination AND amount are bound: both are caller-chosen here, so a
+  // ceremony authorising a small withdrawal to a known address must not be
+  // replayable for a large one to a different address.
+  const stepUpOk = await requireStepUp(req, reply, {
+    op: 'withdraw', userId: String(userId), destination: String(destination),
+    currency: String(currency), amount: String(amount),
+  });
+  if (!stepUpOk) return;
   const r = await orch.withdraw(userId, destination, currency, amount);
   return reply.send({ ...r, explorer: `https://stellar.expert/explorer/testnet/tx/${r.txHash}` });
 });
@@ -1440,6 +1575,14 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   if (row.status !== 'PENDING') return reply.code(409).send({ error: `already ${row.status}` });
   const confirmedAmount = amount ? String(amount) : row.amount;
   if (Number(confirmedAmount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
+
+  // Confirming a DEPOSIT mints tokens against a wire the operator claims to
+  // have seen in the bank statement. Nothing on chain can contradict them, so
+  // this is the one endpoint where the operator's word IS the money — which
+  // makes a fresh assertion at the moment of confirmation worth more here than
+  // almost anywhere else. Bound to the request id rather than the amount: the
+  // amount minted is the deal's own fixed invoice, not the figure typed here.
+  if (!(await requireStepUp(req, reply, { op: 'bank-confirm', requestId: String(id) }))) return;
 
   // PAYOUT (seller fiat payout traceability): no mint, the on-chain release
   // already paid the seller — this just records the wire as sent.
@@ -1587,6 +1730,10 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async 
   if (collected < p.threshold) {
     return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
   }
+  // Checked on the signature that EXECUTES, not on every co-signature: it is
+  // this call that moves money, and demanding a ceremony for a signature that
+  // only records an intent would train operators to tap their key reflexively.
+  if (!(await requireStepUp(req, reply, { op: 'deal-release', dealId: id }))) return;
   const { txHash, payout } = await orch.executeRelease(id);
   await repo.markProposalExecuted(id, 'RELEASE', txHash);
   await repo.updateContext(id, { multisigThresholdMet: true });
@@ -1623,6 +1770,7 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (
   if (collected < p.threshold) {
     return reply.send({ status: 'PROPOSED', signaturesCollected: collected, threshold: p.threshold });
   }
+  if (!(await requireStepUp(req, reply, { op: 'deal-refund', dealId: id }))) return;
   const dealBefore = await repo.get(id);
   const { txHash, refunded } = await orch.executeRefund(id, true);
   await repo.markProposalExecuted(id, 'REFUND', txHash);
@@ -1965,6 +2113,8 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOp
   if ((p.approvals as any[]).length < p.threshold) {
     return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
   }
+
+  if (!(await requireStepUp(req, reply, { op: 'milestone-release', dealId: id, milestoneSeq: Number(seq) }))) return;
 
   const { txHash, allReleased } = await orch.releaseMilestone(id, m.id);
   await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });

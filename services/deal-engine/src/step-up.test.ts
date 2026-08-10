@@ -1,0 +1,77 @@
+import { stepUpAction, parseStepUpOperation } from './step-up';
+
+// The action string IS the control. If it is unstable the ceremony fails for
+// legitimate users; if it omits a field the caller chooses, an assertion
+// collected for one payment authorises another. Both failures are silent at the
+// route, so they are pinned here.
+
+describe('binding an action to what it authorises', () => {
+  it('distinguishes two different deals', () => {
+    expect(stepUpAction({ op: 'deal-release', dealId: 'a' }))
+      .not.toBe(stepUpAction({ op: 'deal-release', dealId: 'b' }));
+  });
+
+  it('distinguishes a release from a refund on the same deal', () => {
+    // Otherwise an operator authorising a payout to the seller would have
+    // authorised sending the same money back to the buyer.
+    expect(stepUpAction({ op: 'deal-release', dealId: 'a' }))
+      .not.toBe(stepUpAction({ op: 'deal-refund', dealId: 'a' }));
+  });
+
+  it('distinguishes two milestones of one deal', () => {
+    expect(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 1 }))
+      .not.toBe(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 2 }));
+  });
+
+  it('binds a withdrawal to its amount, so a small one cannot authorise a large one', () => {
+    const base = { op: 'withdraw' as const, userId: 'u', destination: 'GDEST', currency: 'USDC' };
+    expect(stepUpAction({ ...base, amount: '10' }))
+      .not.toBe(stepUpAction({ ...base, amount: '10000' }));
+  });
+
+  it('binds a withdrawal to its destination', () => {
+    const base = { op: 'withdraw' as const, userId: 'u', currency: 'USDC', amount: '10' };
+    expect(stepUpAction({ ...base, destination: 'GMINE' }))
+      .not.toBe(stepUpAction({ ...base, destination: 'GATTACKER' }));
+  });
+
+  it('is stable across calls, so the issued challenge matches the enforced one', () => {
+    const op = { op: 'withdraw' as const, userId: 'u', destination: 'G', currency: 'USDC', amount: '1' };
+    expect(stepUpAction(op)).toBe(stepUpAction({ ...op }));
+  });
+});
+
+describe('reconstructing an operation from request input', () => {
+  it('rejects an unknown operation rather than binding to an empty action', () => {
+    expect(parseStepUpOperation({ op: 'drain-treasury', dealId: 'a' })).toBeNull();
+    expect(parseStepUpOperation(null)).toBeNull();
+    expect(parseStepUpOperation('deal-release')).toBeNull();
+  });
+
+  it('rejects an operation missing a field the binding depends on', () => {
+    expect(parseStepUpOperation({ op: 'deal-release' })).toBeNull();
+    expect(parseStepUpOperation({ op: 'milestone-release', dealId: 'a' })).toBeNull();
+    expect(parseStepUpOperation({ op: 'withdraw', userId: 'u', destination: 'G', currency: 'USDC' })).toBeNull();
+  });
+
+  // Reconstruction, not validation. `actionId` sorts and includes every key it
+  // is handed, so an extra field riding along from the request body would
+  // produce a challenge bound to a longer string than the enforcement side
+  // computes.
+  it('drops fields that are not part of the shape', () => {
+    const smuggled = parseStepUpOperation({ op: 'deal-release', dealId: 'a', amount: '999999' });
+    expect(smuggled).toEqual({ op: 'deal-release', dealId: 'a' });
+    expect(stepUpAction(smuggled!)).toBe(stepUpAction({ op: 'deal-release', dealId: 'a' }));
+  });
+
+  it('normalises a numeric milestone sequence supplied as a string', () => {
+    // Route params arrive as strings; the issuing side may send a number. Both
+    // must reach the same action or every ceremony fails to consume.
+    expect(stepUpAction(parseStepUpOperation({ op: 'milestone-release', dealId: 'a', milestoneSeq: '2' })!))
+      .toBe(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 2 }));
+  });
+
+  it('rejects a non-numeric milestone sequence instead of binding to NaN', () => {
+    expect(parseStepUpOperation({ op: 'milestone-release', dealId: 'a', milestoneSeq: 'two' })).toBeNull();
+  });
+});

@@ -185,6 +185,16 @@ async function main() {
     ? 'operators must use WebAuthn'
     : `${mode} — a second factor is not required yet`);
 
+  // Step-up applies to whoever CAN satisfy it under `grace`, so it goes live
+  // for an operator the moment they enroll rather than waiting on a flag.
+  const stepUp = process.env.STEP_UP_ENFORCEMENT ?? 'grace';
+  line(stepUp === 'off' ? WARN : OK, 'STEP_UP_ENFORCEMENT', stepUp === 'on'
+    ? 'money movement always requires a fresh assertion'
+    : stepUp === 'grace'
+      ? 'grace — required of anyone holding a security key; skips are audited'
+      : 'off — money-moving endpoints demand no fresh assertion');
+  if (stepUp === 'off') problems.push('STEP_UP_ENFORCEMENT=off — releases, refunds and withdrawals need no fresh authentication');
+
   // WebAuthn credentials are bound to the RP ID they were registered against
   // and the browser will not release them to any other, so an unset or wrong
   // RP ID does not fail loudly — it produces credentials that stop working the

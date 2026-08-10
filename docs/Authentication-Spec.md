@@ -104,6 +104,46 @@ Require a **fresh authentication ceremony**, at the moment of action, for:
 Step-up must be non-replayable: a server-issued challenge, bound to the specific
 action, valid for a short window, single-use.
 
+**Implemented.** `POST /v1/auth/mfa/step-up/begin` issues an assertion challenge
+bound to a canonical action; `requireStepUp` in `server.ts` enforces it before
+the money moves. Covered today: `finalise/cosign` (which mints for crypto-funded
+deals), `release/cosign`, `milestones/:seq/release/cosign`, `refund/cosign`,
+`wallets/:userId/withdraw`, `wallets/:userId/destinations` and
+`transfers/bank/:id/confirm`.
+
+Three decisions worth recording:
+
+- **`STEP_UP_ENFORCEMENT` defaults to `grace`**, mirroring login MFA: the
+  requirement applies to everyone who *can* satisfy it, so it goes live for an
+  operator the moment they enroll rather than waiting on a flag someone has to
+  remember to flip. Under `grace` a subject with no security key proceeds, and
+  the skip is written to the audit log — otherwise `grace` and `on` would be
+  indistinguishable after the fact. Under `on` they are refused.
+- **Enforced on the signature that executes, not on every co-signature.** The
+  first signature records an intent; the threshold-meeting one moves the money.
+  Demanding a ceremony for both would train operators to tap their key
+  reflexively, which is the habit the control exists to break.
+- **The action is reconstructed from a closed union, not validated in place.**
+  `actionId` sorts and includes every key it is handed, so an extra field riding
+  along from the request body would bind the challenge to a longer string than
+  the enforcement side computes. `parseStepUpOperation` rebuilds the object from
+  known fields only.
+
+Amounts are bound only where the *caller* chooses them. A milestone tranche is
+determined by the deal and the milestone, so naming those pins the amount
+already; a withdrawal amount and destination are caller-chosen and are bound
+explicitly, so an assertion collected for a small withdrawal to a known address
+cannot be replayed for a large one to another.
+
+`refund/timelock` is deliberately excluded: the contract makes that path
+permissionless past the deadline with the destination hardcoded to the buyer, so
+authentication adds nothing an attacker could not already do — and requiring it
+would weaken the buyer's guaranteed exit.
+
+Enrollment changes remain outside step-up. Registering the *first* factor
+cannot require a ceremony there is no credential for, and `DELETE` already
+refuses to remove an operator's last key while `on` is set.
+
 ### A3. Bind the approval to what is being approved
 
 This is the strongest control in this document, and it costs little on top of A2.

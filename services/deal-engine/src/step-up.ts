@@ -1,0 +1,97 @@
+import { actionId } from './mfa';
+
+/**
+ * Step-up authentication on money movement — see docs/Authentication-Spec.md
+ * §A2/A3.
+ *
+ * A session proves who logged in this morning. It does not prove who is at the
+ * keyboard when a release executes, which is precisely the moment an attacker
+ * on a stolen session, or malware in the operator's browser, wants to act.
+ * Step-up demands a fresh authenticator assertion at that moment.
+ *
+ * The BINDING is what makes it more than a presence check. A ceremony collected
+ * for "release deal A" cannot be presented for "release deal B", or for a
+ * different amount or destination, because the challenge is stored against the
+ * canonical action and `consumeChallenge` compares it. Without that, malware
+ * could let the operator authorise a small payment and reuse the assertion for
+ * a large one.
+ *
+ * The action lives here rather than in server.ts so the derivation is testable
+ * on its own — an action string that is not stable, or that omits a field an
+ * attacker controls, is a control that looks present and is not.
+ */
+
+/**
+ * The operations that move money. Deliberately a closed union rather than a
+ * free-form string: the action is computed from THIS shape on both the issuing
+ * and the enforcing side, so the two cannot drift, and a client cannot smuggle
+ * extra fields into the binding.
+ */
+export type StepUpOperation =
+  | { op: 'deal-release'; dealId: string }
+  | { op: 'milestone-release'; dealId: string; milestoneSeq: number }
+  | { op: 'deal-refund'; dealId: string }
+  // Provisions the escrow and, for a crypto-funded deal, immediately mints the
+  // invoice and buffer into it. It looks administrative and is not.
+  | { op: 'deal-finalise'; dealId: string }
+  | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
+  // Registering a destination is a money-moving action in disguise:
+  // `withdrawal_destinations.verified` defaults to true, so a newly added
+  // address is immediately spendable. Guarding only the withdrawal would leave
+  // the step that chooses WHERE the money goes unguarded.
+  | { op: 'add-destination'; userId: string; address: string }
+  | { op: 'bank-confirm'; requestId: string };
+
+/**
+ * Canonical binding for an operation.
+ *
+ * Amounts appear only where the CALLER chooses them. A milestone tranche and a
+ * full release are determined by the deal and the milestone, so naming those
+ * pins the amount already; including a caller-supplied figure there would let a
+ * wrong one be signed for. A withdrawal amount is caller-chosen and must be
+ * bound explicitly.
+ */
+export function stepUpAction(o: StepUpOperation): string {
+  return actionId(o as unknown as Record<string, string | number>);
+}
+
+/**
+ * Rebuilds the union from request input, dropping anything not in the shape.
+ *
+ * Reconstruction rather than validation: passing the caller's object through
+ * would let an extra field ride along into `actionId`, which sorts and includes
+ * every key it is given. The challenge would then be bound to a longer string
+ * than the enforcement side computes, and every ceremony would fail — or, worse
+ * on a future edit, the reverse.
+ */
+export function parseStepUpOperation(raw: any): StepUpOperation | null {
+  if (!raw || typeof raw !== 'object') return null;
+  switch (raw.op) {
+    case 'deal-release':
+    case 'deal-refund':
+    case 'deal-finalise':
+      return raw.dealId ? { op: raw.op, dealId: String(raw.dealId) } : null;
+    case 'add-destination':
+      return raw.userId && raw.address
+        ? { op: 'add-destination', userId: String(raw.userId), address: String(raw.address) }
+        : null;
+    case 'milestone-release':
+      return raw.dealId && raw.milestoneSeq != null && Number.isFinite(Number(raw.milestoneSeq))
+        ? { op: 'milestone-release', dealId: String(raw.dealId), milestoneSeq: Number(raw.milestoneSeq) }
+        : null;
+    case 'withdraw':
+      return raw.userId && raw.destination && raw.currency && raw.amount
+        ? {
+            op: 'withdraw',
+            userId: String(raw.userId),
+            destination: String(raw.destination),
+            currency: String(raw.currency),
+            amount: String(raw.amount),
+          }
+        : null;
+    case 'bank-confirm':
+      return raw.requestId ? { op: 'bank-confirm', requestId: String(raw.requestId) } : null;
+    default:
+      return null;
+  }
+}
