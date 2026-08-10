@@ -1,0 +1,19 @@
+-- Encrypted documents move off public IPFS.
+--
+-- The ciphertext was pinned to IPFS. It was encrypted, so the content was not
+-- readable — but IPFS is a public network with no revocation: once a CID is
+-- published, anyone who learns it can fetch that blob from any gateway, forever,
+-- and keep a copy. Confidentiality of every LC presentation then rested entirely
+-- on DOC_ENCRYPTION_KEY never leaking, with no second line of defence and no way
+-- to withdraw a document afterwards.
+--
+-- New writes go to an access-controlled store (host filesystem, or a private
+-- S3-compatible bucket). The column now holds a reference of the form
+-- `<scheme>:<key>`; rows written before this change hold a bare CID and are
+-- still read through a gateway, because a CID cannot be unpublished and those
+-- documents have to remain retrievable.
+--
+-- Renamed rather than left as `cid`: a column called `cid` holding `file:ab/cd/…`
+-- invites the next reader to assume every value is an IPFS hash, which is
+-- exactly the assumption that decides whether a document is on a public network.
+ALTER TABLE "lc_presented_documents" RENAME COLUMN "cid" TO "storage_ref";

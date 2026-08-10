@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { Keypair } from '@stellar/stellar-sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { describeStorage } from './blob-store';
 
 /**
  * One command that answers "what is THIS deployment actually using?".
@@ -160,6 +161,18 @@ async function main() {
         where escrow_contract_id is not null
           and buffer_location = 'POOLED'
           and completed_at is null`;
+      // Documents pinned before the move are still retrievable by anyone who
+      // knows the CID, from any gateway, permanently. Nothing can undo that, so
+      // the count is reported rather than fixed — it tells an operator how much
+      // history is on a public network and whether re-issuing those documents
+      // under fresh keys is worth doing.
+      const [{ n: publicDocs }] = await sql<{ n: number }[]>`
+        select count(*)::int n from lc_presented_documents
+        where storage_ref not like 'file:%' and storage_ref not like 's3:%'`;
+      line(publicDocs > 0 ? WARN : OK, 'documents on public IPFS', publicDocs > 0
+        ? `${publicDocs} pinned before the move — encrypted, but permanently retrievable by CID`
+        : 'none — all ciphertext is in the private store');
+
       const poolKeySet = !!process.env.BUFFER_ACCOUNT_SECRET;
       if (pooled === 0) {
         line(OK, 'pooled-buffer deals', poolKeySet
@@ -177,6 +190,15 @@ async function main() {
       problems.push('cannot reach the database: ' + e.message);
     } finally { await sql.end(); }
   }
+
+  // ---- 4b. where encrypted documents are held -----------------------------
+  section('document storage');
+  const storage = describeStorage();
+  line(storage.ready ? OK : BAD, `DOC_STORAGE=${storage.backend}`, storage.detail);
+  if (!storage.ready) problems.push(`document storage is not usable: ${storage.detail}`);
+  const docKey = process.env.DOC_ENCRYPTION_KEY;
+  line(docKey ? OK : BAD, 'DOC_ENCRYPTION_KEY', docKey ? '' : 'NOT SET — documents cannot be read or written');
+  if (!docKey) problems.push('DOC_ENCRYPTION_KEY is not set');
 
   // ---- 5. MFA --------------------------------------------------------------
   section('authentication');

@@ -462,7 +462,13 @@ export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   filename: text('filename').notNull(),
   docType: text('doc_type').notNull(),
   // storage
-  cid: text('cid').notNull(),               // IPFS hash of ciphertext
+  //
+  // `<scheme>:<key>` — `file:` (host filesystem) or `s3:` (private bucket).
+  // A value with NO scheme is a legacy IPFS CID from before documents moved off
+  // the public network; those are still readable through a gateway because a
+  // CID cannot be unpublished, but nothing new is written there. See
+  // blob-store.ts.
+  storageRef: text('storage_ref').notNull(),
   iv: text('iv').notNull(),                 // base64
   authTag: text('auth_tag').notNull(),      // base64
   sha256: text('sha256').notNull(),         // hex, plaintext hash (signed)

@@ -1173,7 +1173,7 @@ export class DealRepository {
   async addPresentedDocument(input: {
     presentationId: string; dealId: string; requiredDocumentId?: string | null;
     filename: string; docType: string;
-    cid: string; iv: string; authTag: string; sha256: string;
+    storageRef: string; iv: string; authTag: string; sha256: string;
     signature?: string | null; signerSubjectId?: string | null;
   }) {
     const sealed = await sealRow(keys(), 'lc_presented_documents', {
@@ -1189,7 +1189,7 @@ export class DealRepository {
         requiredDocumentId: input.requiredDocumentId ?? null,
         filename: sealed.filename,
         docType: sealed.docType,
-        cid: input.cid, iv: input.iv, authTag: input.authTag, sha256: input.sha256,
+        storageRef: input.storageRef, iv: input.iv, authTag: input.authTag, sha256: input.sha256,
         signature: input.signature ?? null,
         signerSubjectId: input.signerSubjectId ?? null,
       })

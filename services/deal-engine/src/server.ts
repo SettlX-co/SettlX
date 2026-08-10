@@ -13,7 +13,7 @@ import { keys, hashPassword, verifyPassword } from './crypto';
 import { verifySignature } from './signing';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
-import { pinCiphertext, fetchCiphertext } from './ipfs';
+import { putBlob, getBlob } from './blob-store';
 import * as ctrl from './controller.service';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -2548,8 +2548,14 @@ app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth
     if (!ok) return reply.code(400).send({ error: 'signature verification failed' });
   }
 
-  // 3. pin ciphertext to IPFS
-  const cid = await pinCiphertext(blob.ciphertext, `${id}-${pid}-${docType}`);
+  // 3. store the ciphertext in the private blob store.
+  //
+  // Not IPFS. The blob is encrypted either way, but a CID cannot be
+  // unpublished: pinning made every LC presentation permanently retrievable by
+  // anyone who learned the hash, leaving AES-GCM and DOC_ENCRYPTION_KEY as the
+  // only thing between a leaked key and the whole document history. See
+  // blob-store.ts.
+  const storageRef = await putBlob(blob.ciphertext);
 
   // 4. persist
   const row = await repo.addPresentedDocument({
@@ -2558,15 +2564,15 @@ app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth
     requiredDocumentId,
     filename: file.filename,
     docType,
-    cid, iv: blob.iv, authTag: blob.authTag, sha256: blob.sha256,
+    storageRef, iv: blob.iv, authTag: blob.authTag, sha256: blob.sha256,
     signature, signerSubjectId: signature ? u.userId : null,
   });
 
   await repo.recordAudit(id, u.userId, 'LC_DOCUMENT_PRESENTED', {
-    presentationId: pid, docType, cid, sha256: blob.sha256, signed: !!signature,
+    presentationId: pid, docType, storageRef, sha256: blob.sha256, signed: !!signature,
   });
 
-  return reply.code(201).send({ id: row.id, cid, sha256: blob.sha256, signed: !!signature });
+  return reply.code(201).send({ id: row.id, storageRef, sha256: blob.sha256, signed: !!signature });
 });
 
 app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, async (req, reply) => {
@@ -2588,7 +2594,9 @@ app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, a
   }
   if (!(await loadDealForCaller(req, reply, String(doc.dealId)))) return;
 
-  const ciphertext = await fetchCiphertext(doc.cid);
+  // Resolves both the private store and the legacy IPFS CIDs written before
+  // the move — those documents still have to be retrievable.
+  const ciphertext = await getBlob(doc.storageRef);
   let plaintext: Buffer;
   try {
     plaintext = decryptDocument(ciphertext, doc.iv, doc.authTag);

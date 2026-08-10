@@ -16,8 +16,8 @@ constraint is designed around rather than discovered late.
 |---|---|---|
 | Document *content* on IPFS | No — AES-256-GCM ciphertext | ✅ Closable to everyone outside SettlX + deal parties (see §R2) |
 | **Milestone content in Postgres** | **Yes — plaintext** (titles, descriptions, inspector notes, dispute reasons, filenames, photo GPS) | ✅ Fully closable — see §3b |
-| Document *metadata* (filename) sent to Pinata | **Yes — plaintext** | ✅ Fully closable |
-| Document ciphertext *retrievability* | **Yes — public IPFS, permanent** | ✅ Closable by not using public IPFS |
+| Document *metadata* (filename) sent to Pinata | ✅ Closed — nothing is sent to Pinata any more (§R7) | Done |
+| Document ciphertext *retrievability* | ✅ Closed for new documents — private store (§R7). Documents pinned before the move stay public **permanently**; a CID cannot be unpublished | Done, with an irreducible residue |
 | Contract state: identities, descriptions | Addresses yes; no names/descriptions stored | ✅ Closable to unlinkable addresses |
 | Contract state: **amounts** | **Yes — public** | ❌ **Not closable on Stellar today** — see §4 |
 | Token transfer amounts on the ledger | **Yes — public** | ❌ **Not closable** — see §4 |
@@ -53,10 +53,20 @@ the pinning account — sees a list like `Bill of Lading - Cargo 4400t Wheat.enc
 Filenames in trade documents routinely carry counterparty, commodity, tonnage and
 vessel. This leaks much of what the encryption was protecting.
 
+> **Closed.** Nothing is sent to a pinning service any more, so no filename
+> leaves the platform. `lc_presented_documents.filename` is itself encrypted
+> under the deal's key (§3c.3), for the same reason.
+
 **(c) The ciphertext is permanently and globally retrievable.**
 IPFS is public content-addressed storage. Anyone holding a CID can fetch the
 ciphertext forever, from any gateway, with no access control and no revocation.
 Confidentiality rests entirely and permanently on key secrecy.
+
+> **Closed for new documents** — they go to an access-controlled store (§R7).
+> **Not closable for documents already pinned**: a CID cannot be unpublished, so
+> that ciphertext is retrievable forever by anyone who has the hash. `pnpm
+> checkup` counts those rows. If any of them matter, the only real remedy is to
+> treat them as disclosed and re-issue the underlying documents.
 
 This matters more than it first appears. Trade documents carry confidentiality
 obligations measured in **decades**. Ciphertext that an adversary can harvest
@@ -219,6 +229,37 @@ harvest-now-decrypt-later exposure entirely, which no choice of cipher can.
 If content-addressing is wanted for its own sake, run a **private IPFS cluster**
 with no public gateway — but plain private object storage is simpler and the
 security properties are the same.
+
+**Implemented** (`blob-store.ts`). Two backends behind one interface, selected by
+`DOC_STORAGE`:
+
+- `local` — the host filesystem, at `DOC_STORAGE_PATH`. For a single-server
+  deployment this is the strongest option available: nobody outside the host
+  holds the ciphertext at all. It does not survive loss of the host, so the
+  directory must be backed up alongside the database.
+- `s3` — any S3-compatible private bucket (MinIO, R2, Wasabi, Scaleway),
+  addressed with SigV4. Durable, and still access-controlled.
+
+Content-addressing is kept, but on the **ciphertext** hash rather than the
+plaintext hash. The plaintext hash is already on the row — it is what the
+presenter's signature covers — so keying by it would have cost nothing in the
+database and given anyone who could merely *list* the store the ability to
+confirm a guessed document by hashing a candidate. A ciphertext hash carries a
+random IV, so two encryptions of the same file do not even collide. The digest
+is re-checked on every read, which rejects a substituted object *before* the key
+is applied to attacker-chosen bytes and distinguishes "the store returned the
+wrong bytes" from "this was encrypted under a different key".
+
+`DOC_STORAGE_PATH` has no default, deliberately. A fallback such as `./data`
+would place confidential ciphertext inside the deployment directory, where a
+clean checkout wipes it and no database backup includes it — silently, at every
+step.
+
+**Documents pinned before this change remain on the public network and always
+will.** A CID cannot be unpublished. They are still read through a gateway,
+because they have to remain retrievable, and `pnpm checkup` counts them so the
+size of that residue is visible. Nothing new is written there: there is no
+IPFS write path left in the service.
 
 ### R8. Authorization is the primary control — fix it first
 

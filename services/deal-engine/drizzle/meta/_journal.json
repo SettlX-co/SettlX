@@ -71,6 +71,13 @@
       "when": 1786251600000,
       "tag": "0009_buffer_in_escrow",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1786255200000,
+      "tag": "0010_private_document_store",
+      "breakpoints": true
     }
   ]
 }
