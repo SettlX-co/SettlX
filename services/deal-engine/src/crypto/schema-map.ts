@@ -17,6 +17,25 @@ import { encryptField, decryptField, encryptJson, decryptJson } from './field-cr
  * primary and foreign keys, state and enum columns, timestamps, money columns,
  * booleans, and transaction hashes. They carry no confidential content, and the
  * database cannot function without comparing them.
+ *
+ * PARTY AND ENUM COLUMNS MUST NOT BE REGISTERED, even though they are `text`
+ * and look like content. Three were, and each failed differently:
+ *
+ *   deal_amendments.proposedBy  'BUYER' | 'SELLER', and COMPARED
+ *     (`responderParty === amendment.proposedBy`). Randomized ciphertext never
+ *     equals a plaintext party, so the guard stopping a party from responding
+ *     to its own amendment silently became a no-op. Worst case: a broken
+ *     control that still looks present in the code.
+ *
+ *   milestones.claimedBy        'BUYER' | 'SELLER' | 'INSPECTOR'. Three values;
+ *     encryption reveals nothing an observer could not guess.
+ *
+ *   bank_transfer_requests.reviewedBy  'SETTLX' | 'DELUBAC'. Two values.
+ *
+ * The test in schema-map.test.ts asserts these stay unregistered. Before adding
+ * a text column here, ask whether any code COMPARES it — if so it is an
+ * identifier, not content, and encrypting it will break that comparison without
+ * failing loudly.
  */
 
 export type ScopeSource =
@@ -49,7 +68,9 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
   milestones: {
     idColumn: 'id',
     scope: { kind: 'deal', column: 'dealId' },
-    text: ['title', 'description', 'disputeReason', 'claimedBy'],
+    // `claimedBy` is NOT here: it holds 'BUYER' | 'SELLER' | 'INSPECTOR'. See
+    // the note on party/enum columns below.
+    text: ['title', 'description', 'disputeReason'],
   },
   inspection_missions: {
     idColumn: 'id',
@@ -82,7 +103,12 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // The free-text column here is `description`. An earlier draft named
     // `rationale`/`responseNote`, which do not exist — they were silently
     // skipped by the "only columns that exist" filter rather than encrypted.
-    text: ['description', 'proposedBy'],
+    //
+    // `proposedBy` is NOT here: it holds 'BUYER' | 'SELLER' and is COMPARED at
+    // server.ts (`responderParty === amendment.proposedBy`) to stop a party
+    // responding to its own amendment. Encrypting it made that comparison
+    // always false and silently disabled the guard.
+    text: ['description'],
   },
   audit_events: {
     // Bound to `thisHash`, NOT `id`. The id is a bigserial assigned by the
@@ -105,7 +131,11 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
   bank_transfer_requests: {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },
-    text: ['note', 'reviewNote', 'reviewedBy', 'reference'],
+    // `reviewedBy` is NOT here: it holds the reviewing institution
+    // ('SETTLX' | 'DELUBAC'). Two possible values — randomized encryption over
+    // them protects nothing an observer could not infer, while making the
+    // column unusable for filtering or display grouping.
+    text: ['note', 'reviewNote', 'reference'],
   },
 
   // ---- identity / PII (per-user key) ----

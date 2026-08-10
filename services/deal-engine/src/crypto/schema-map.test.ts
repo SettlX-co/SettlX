@@ -59,6 +59,18 @@ describe('registry shape', () => {
     }
   });
 
+  // Regression guard. Each of these was registered once and broke something:
+  // proposedBy is compared, so encrypting it silently disabled the guard that
+  // stops a party responding to its own amendment; claimedBy and reviewedBy are
+  // two- or three-valued enums where randomized encryption protects nothing.
+  it.each([
+    ['deal_amendments', 'proposedBy', 'BUYER|SELLER — compared in server.ts'],
+    ['milestones', 'claimedBy', 'BUYER|SELLER|INSPECTOR — enum'],
+    ['bank_transfer_requests', 'reviewedBy', 'SETTLX|DELUBAC — enum'],
+  ])('never encrypts %s.%s (%s)', (table, column) => {
+    expect(ENCRYPTED_COLUMNS[table]?.text ?? []).not.toContain(column);
+  });
+
   it('covers the tables holding milestone and inspection content', () => {
     // Guards against a table being dropped from the registry by accident.
     for (const t of ['deals', 'milestones', 'inspection_missions', 'audit_events', 'deal_documents']) {

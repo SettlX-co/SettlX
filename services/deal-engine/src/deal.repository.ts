@@ -459,9 +459,10 @@ export class DealRepository {
   }
 
   async listWithdrawalDestinations(userId: string) {
-    return db.select().from(schema.withdrawalDestinations)
+    const rows = await db.select().from(schema.withdrawalDestinations)
       .where(eq(schema.withdrawalDestinations.userId, userId))
       .orderBy(asc(schema.withdrawalDestinations.createdAt));
+    return openRows(keys(), 'withdrawal_destinations', rows);
   }
 
   async isRegisteredDestination(userId: string, address: string): Promise<boolean> {
@@ -508,20 +509,22 @@ export class DealRepository {
   }
 
   async listBankTransferRequestsForUser(userId: string) {
-    return db.select().from(schema.bankTransferRequests)
+    const rows = await db.select().from(schema.bankTransferRequests)
       .where(eq(schema.bankTransferRequests.userId, userId))
       .orderBy(desc(schema.bankTransferRequests.createdAt));
+    return openRows(keys(), 'bank_transfer_requests', rows);
   }
 
   async listBankTransferRequests() {
-    return db.select().from(schema.bankTransferRequests)
+    const rows = await db.select().from(schema.bankTransferRequests)
       .orderBy(desc(schema.bankTransferRequests.createdAt));
+    return openRows(keys(), 'bank_transfer_requests', rows);
   }
 
   async getBankTransferRequest(id: string) {
     const [row] = await db.select().from(schema.bankTransferRequests)
       .where(eq(schema.bankTransferRequests.id, id)).limit(1);
-    return row ?? null;
+    return openRow(keys(), 'bank_transfer_requests', row);
   }
 
   async confirmBankTransferRequest(id: string, input: { reviewedBy: string; amount: string; mintTxHash?: string; reviewNote?: string }) {
@@ -549,7 +552,7 @@ export class DealRepository {
     const [p] = await db.select().from(schema.releaseProposals)
       .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, kind)))
       .limit(1);
-    return p ?? null;
+    return openRow(keys(), 'release_proposals', p);
   }
 
   async createProposal(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
@@ -557,17 +560,20 @@ export class DealRepository {
     const existing = await this.getProposal(dealId, kind);
     if (existing && existing.status === 'PROPOSED') return existing;
     const approvals = [{ approver, at: new Date().toISOString(), rationale: rationale || undefined }];
+    // Sealed on the way in — each entry carries an operator's free-text rationale.
+    const sealedNew = await sealRow(keys(), 'release_proposals', { dealId, approvals });
     const [p] = await db.insert(schema.releaseProposals)
-      .values({ dealId, kind, approvals, status: 'PROPOSED', threshold: 2 })
+      .values({ id: sealedNew.id, dealId, kind, approvals: sealedNew.approvals, status: 'PROPOSED', threshold: 2 })
       .onConflictDoUpdate({
         target: [schema.releaseProposals.dealId, schema.releaseProposals.kind],
         // Must match the partial unique index's predicate exactly (release_proposals_deal_id_kind_key),
         // otherwise Postgres can't infer which constraint this ON CONFLICT targets.
         targetWhere: isNull(schema.releaseProposals.milestoneId),
-        set: { approvals, status: 'PROPOSED', txHash: null, updatedAt: new Date() },
+        set: { approvals: sealedNew.approvals, status: 'PROPOSED', txHash: null, updatedAt: new Date() },
       })
       .returning();
-    return p;
+    // The insert/upsert always yields a row, so this is never null.
+    return (await openRow(keys(), 'release_proposals', p))!;
   }
 
   // Same TOCTOU concern as addMilestoneApproval above: row-locked inside a
@@ -582,15 +588,27 @@ export class DealRepository {
         .limit(1);
       if (!p) throw new Error('no open proposal to co-sign');
       if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
-      const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
+
+      // `approvals` is encrypted at rest (it carries each approver's free-text
+      // rationale), so it comes back as a ciphertext STRING, not an array.
+      // Reading it directly meant `approvals.some(...)` threw — which took the
+      // whole 2-of-3 cosign with it, including the duplicate-approver check
+      // that stops one institution approving twice. Decrypt, mutate, re-seal,
+      // all inside the same locked transaction.
+      const opened = await openRow(keys(), 'release_proposals', p as any);
+      const approvals = (opened?.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
       if (approvals.some((a) => a.approver === approver)) {
         throw new Error(`${approver} has already approved`);
       }
       approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
+
+      const sealed = await sealRow(keys(), 'release_proposals', {
+        id: p.id, dealId: p.dealId, approvals,
+      });
       await tx.update(schema.releaseProposals)
-        .set({ approvals, updatedAt: new Date() })
+        .set({ approvals: sealed.approvals, updatedAt: new Date() })
         .where(eq(schema.releaseProposals.id, p.id));
-      return { ...p, approvals };
+      return { ...(opened ?? p), approvals };
     });
   }
 
@@ -608,7 +626,7 @@ export class DealRepository {
     const rows = await db.select().from(schema.releaseProposals)
       .where(and(eq(schema.releaseProposals.status, 'PROPOSED'), isNull(schema.releaseProposals.milestoneId)))
       .orderBy(asc(schema.releaseProposals.createdAt));
-    return rows;
+    return openRows(keys(), 'release_proposals', rows);
   }
 
   /**
@@ -836,9 +854,10 @@ export class DealRepository {
     return row;
   }
   async listDocuments(dealId: string) {
-    return db.select().from(schema.dealDocuments)
+    const rows = await db.select().from(schema.dealDocuments)
       .where(eq(schema.dealDocuments.dealId, dealId))
       .orderBy(asc(schema.dealDocuments.uploadedAt));
+    return openRows(keys(), 'deal_documents', rows);
   }
 
   // --- handshake ---
@@ -1211,9 +1230,10 @@ export class DealRepository {
   }
 
   async listAmendments(dealId: string) {
-    return db.select().from(schema.dealAmendments)
+    const rows = await db.select().from(schema.dealAmendments)
       .where(eq(schema.dealAmendments.dealId, dealId))
       .orderBy(desc(schema.dealAmendments.seq));
+    return openRows(keys(), 'deal_amendments', rows);
   }
 
   async getAmendment(dealId: string, amendmentId: string) {

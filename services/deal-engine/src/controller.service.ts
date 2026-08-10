@@ -50,8 +50,15 @@ export async function rankControllers(
   deal: { destinationPort?: string | null; productType?: string | null },
   exclude: string[] = [],
 ): Promise<ControllerCandidate[]> {
-  const pool = (await db.select().from(schema.controllerProfiles)
-    .where(eq(schema.controllerProfiles.status, 'ACTIVE')))
+  // Decrypted BEFORE scoring. homePorts/zones/productTypes are encrypted jsonb,
+  // so an undecrypted row hands scoreController a ciphertext STRING where it
+  // expects an array — and `String.includes` does substring matching instead of
+  // throwing. Every port, product and zone score would silently be 0, and
+  // assignment would degrade to "whoever has the best rating" with no error
+  // anywhere.
+  const raw = await db.select().from(schema.controllerProfiles)
+    .where(eq(schema.controllerProfiles.status, 'ACTIVE'));
+  const pool = (await openRows(keys(), 'controller_profiles', raw))
     .filter((p) => !exclude.includes(p.userId));
 
   const ranked = pool.map((p) => {
@@ -71,24 +78,43 @@ export async function rankControllers(
 export async function getProfile(userId: string) {
   const [p] = await db.select().from(schema.controllerProfiles)
     .where(eq(schema.controllerProfiles.userId, userId)).limit(1);
-  return p ?? null;
+  return openRow(keys(), 'controller_profiles', p);
 }
 
 export async function upsertProfile(input: {
   userId: string; homePorts: string[]; zones: string[]; productTypes: string[];
   rating?: string; trustScore?: number; missionFee?: string;
 }) {
+  // An inspector's coverage map is commercially sensitive and identifying, so
+  // it is sealed on write too — otherwise newly created profiles would sit in
+  // plaintext alongside the backfilled ones, and rankControllers would see a
+  // mix of arrays and ciphertext.
+  //
+  // The AAD binds to the row id, so an upsert must seal against the id the row
+  // will ACTUALLY have. Generating a fresh one and then hitting the conflict
+  // branch would write ciphertext bound to an id the row never gets, and the
+  // value would be permanently undecryptable.
+  const [current] = await db.select({ id: schema.controllerProfiles.id })
+    .from(schema.controllerProfiles)
+    .where(eq(schema.controllerProfiles.userId, input.userId)).limit(1);
+
+  const sealed = await sealRow(keys(), 'controller_profiles', {
+    id: current?.id,
+    userId: input.userId,
+    homePorts: input.homePorts, zones: input.zones, productTypes: input.productTypes,
+  });
   const [row] = await db.insert(schema.controllerProfiles)
     .values({
+      id: sealed.id,
       userId: input.userId,
-      homePorts: input.homePorts, zones: input.zones, productTypes: input.productTypes,
+      homePorts: sealed.homePorts, zones: sealed.zones, productTypes: sealed.productTypes,
       rating: input.rating ?? '0', trustScore: input.trustScore ?? 50,
       missionFee: input.missionFee ?? '150',
-    })
+    } as any)
     .onConflictDoUpdate({
       target: [schema.controllerProfiles.userId],
       set: {
-        homePorts: input.homePorts, zones: input.zones, productTypes: input.productTypes,
+        homePorts: sealed.homePorts, zones: sealed.zones, productTypes: sealed.productTypes,
         ...(input.rating !== undefined ? { rating: input.rating } : {}),
         ...(input.trustScore !== undefined ? { trustScore: input.trustScore } : {}),
         ...(input.missionFee !== undefined ? { missionFee: input.missionFee } : {}),
@@ -96,7 +122,7 @@ export async function upsertProfile(input: {
       },
     })
     .returning();
-  return row;
+  return openRow(keys(), 'controller_profiles', row);
 }
 
 // --- missions ---
