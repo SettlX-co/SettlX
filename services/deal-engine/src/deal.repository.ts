@@ -638,8 +638,9 @@ export class DealRepository {
   }
 
   async listContacts() {
-    return db.select().from(schema.contacts)
+    const rows = await db.select().from(schema.contacts)
       .orderBy(asc(schema.contacts.name));
+    return openRows(keys(), 'contacts', rows);
   }
 
   async findContactByName(name: string) {

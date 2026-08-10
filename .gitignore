@@ -16,6 +16,10 @@ generated-documents/
 demo-transactions/
 template-reference-files/
 
+# simulation-engine's persisted background-simulation state (local only,
+# regenerated per environment — never anything the platform itself owns).
+services/simulation-engine/data/
+
 # Database dumps — never commit, they contain real signing keys/password
 # hashes/customer data. Schema migrations (services/*/drizzle/*.sql) are fine
 # and stay tracked; this only blocks data dumps.
