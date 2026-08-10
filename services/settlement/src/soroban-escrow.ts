@@ -14,6 +14,7 @@ import {
   rpc,
 } from '@stellar/stellar-sdk';
 import { randomBytes } from 'node:crypto';
+import { required as req } from './secret-source';
 
 const RPC_URL = process.env.SOROBAN_RPC_URL ?? 'https://soroban-testnet.stellar.org';
 const PASSPHRASE = process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
@@ -22,11 +23,6 @@ const BASE_FEE = '2000000';
 
 const server = new rpc.Server(RPC_URL, { allowHttp: RPC_URL.startsWith('http://') });
 
-function req(k: string): string {
-  const v = process.env[k];
-  if (!v) throw new Error(`Missing env var ${k}`);
-  return v;
-}
 function addr(s: string): xdr.ScVal {
   return new Address(s).toScVal();
 }

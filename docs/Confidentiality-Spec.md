@@ -163,6 +163,42 @@ Requirements on that key service:
   is normal; reading four hundred in an hour is exfiltration. This is the control
   that substitutes for the cryptographic impossibility Tier B would have given.
 
+**Partly implemented — custody at rest, not use inside a boundary.**
+
+`secrets.ts` is now the single place any secret is obtained, with three
+providers selected by `SECRET_PROVIDER`:
+
+| Provider | Where the secret lives | Integrates with |
+|---|---|---|
+| `env` (default) | the process environment, as before | nothing — status quo |
+| `file` | one file per secret under `SECRET_DIR` | Docker secrets, Kubernetes secrets, systemd `LoadCredential=` |
+| `command` | stdout of an external program, `{name}` substituted | `aws kms decrypt`, `vault kv get`, `op read`, `gcloud kms`, `sops -d` |
+
+`env` remains the default deliberately: changing where production reads its keys
+from is an operator's decision, not a side effect of deploying.
+
+What this buys is real but bounded. The environment of a process is readable at
+`/proc/<pid>/environ`, is inherited by every child process it spawns, and lands
+verbatim in core dumps and most crash reporters — none of which is true of a
+secret read once from a file the service opens itself. `@settlx/settlement`
+takes the resolver by injection (`setSecretResolver`), so the Stellar signing
+keys follow the same custody as the data keys rather than being the one category
+left behind.
+
+**What it is not.** A secret fetched from a KMS still ends up in application
+memory, so this is custody of the secret *at rest*, not use inside a boundary. A
+genuine HSM means the private key never leaves it and the application asks it to
+sign — which for Stellar requires replacing `tx.sign(keypair)` with
+`tx.addSignature(pubkey, sig)` and passing a callback to `authorizeEntry`
+throughout the settlement package. **That refactor is not done**, and its absence
+is the honest limit of what is claimed here. The seam now exists for it:
+resolution is already funnelled through one module, so the change is contained
+to that package rather than scattered across every call site.
+
+`pnpm checkup` reports the active provider and, under `file` or `command`, lists
+any platform secret still present in the environment — because a secret arriving
+through the fallback means the migration is not finished.
+
 Because the platform can decrypt, the **access-control layer becomes the primary
 confidentiality control**, not a secondary one. §R8 is therefore not optional
 hardening — it is load-bearing.

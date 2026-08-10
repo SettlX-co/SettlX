@@ -1,9 +1,13 @@
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
+import { secretOrUndefined } from './secrets';
 
 const ALGO = 'aes-256-gcm';
 
 function key(): Buffer {
-  const b64 = process.env.DOC_ENCRYPTION_KEY;
+  // Through the secret provider, not the environment directly — see
+  // secrets.ts. This key decrypts every document ever presented, so it is the
+  // one most worth getting out of `/proc/<pid>/environ` and core dumps.
+  const b64 = secretOrUndefined('DOC_ENCRYPTION_KEY');
   if (!b64) throw new Error('DOC_ENCRYPTION_KEY not set');
   const k = Buffer.from(b64, 'base64');
   if (k.length !== 32) throw new Error('DOC_ENCRYPTION_KEY must be 32 bytes (base64)');

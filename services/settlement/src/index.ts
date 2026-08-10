@@ -1,3 +1,4 @@
+export * from './secret-source';
 export * from './stellar';
 export * from './assets';
 export * from './pathpay';

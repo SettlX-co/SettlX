@@ -1,8 +1,9 @@
 import { Keypair } from '@stellar/stellar-sdk';
+import { lookup } from './secret-source';
 
 function load(name: string): Keypair {
-  const secret = process.env[name];
-  if (!secret) throw new Error(`Missing ${name} in environment (.env). Run keygen.ts first.`);
+  const secret = lookup(name);
+  if (!secret) throw new Error(`Missing ${name} (env, secrets file or vault — see SECRET_PROVIDER). Run keygen.ts first.`);
   return Keypair.fromSecret(secret);
 }
 

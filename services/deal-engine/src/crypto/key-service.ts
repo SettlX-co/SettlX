@@ -60,8 +60,18 @@ export class LocalKeyService implements KeyService {
    * deployment that forgot to set the variable shares one publicly-known key,
    * which is the failure mode that made DOC_ENCRYPTION_KEY dangerous.
    */
-  static fromEnv(varName = 'DATA_ROOT_KEY'): LocalKeyService {
-    const b64 = process.env[varName];
+  /**
+   * `resolve` defaults to the environment but is injected at boot with the
+   * configured secret provider (see secrets.ts), so the root key can come from
+   * a secrets file or a vault command rather than `process.env` — where it is
+   * readable at /proc/<pid>/environ, inherited by every child process, and
+   * present in any core dump.
+   */
+  static fromEnv(
+    varName = 'DATA_ROOT_KEY',
+    resolve: (name: string) => string | undefined = (n) => process.env[n],
+  ): LocalKeyService {
+    const b64 = resolve(varName);
     if (!b64) {
       throw new Error(
         `${varName} is not set. Generate one with: openssl rand -base64 32`,

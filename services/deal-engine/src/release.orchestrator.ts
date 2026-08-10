@@ -31,6 +31,7 @@ import {
   escrowDeadline,
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
+import { secretOrUndefined } from './secrets';
 
 function settlxKey(): Keypair {
   return Keypair.fromSecret(reqEnv('SETTLX_SECRET'));
@@ -44,8 +45,15 @@ function delubacKey(): Keypair {
 function arbitrationKey(): Keypair {
   return Keypair.fromSecret(reqEnv('ARBITRATION_SECRET'));
 }
+/**
+ * Signing keys and account addresses alike. `secretOrUndefined` serves whatever
+ * the configured provider resolved at boot and falls back to the environment,
+ * so a host using a secrets file keeps its keys out of `process.env` while
+ * plain public keys (FEE_ACCOUNT_PUBKEY and friends) continue to come from
+ * config as before.
+ */
 function reqEnv(k: string): string {
-  const v = process.env[k];
+  const v = secretOrUndefined(k);
   if (!v) throw new Error(`Missing env var ${k}`);
   return v;
 }

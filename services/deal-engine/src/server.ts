@@ -23,6 +23,7 @@ import { PDFParse } from 'pdf-parse';
 import rateLimit from '@fastify/rate-limit';
 import { chatWithAssistant, autofillDealForm } from './assistant';
 import * as mfa from './mfa';
+import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 
 const repo = new DealRepository();
@@ -2689,6 +2690,21 @@ function warnIfSignerKeysAreNotIndependent() {
 
 async function start() {
   try {
+    // Before anything signs or decrypts. Under SECRET_PROVIDER=env this is a
+    // no-op over the environment; under `file` or `command` it is the only
+    // point at which the keys are fetched, and every later read is served from
+    // memory rather than from the environment.
+    const { loaded, missing } = await initSecrets(PLATFORM_SECRETS);
+    // @settlx/settlement holds every Stellar signing path. Installing the
+    // resolver here is what makes those keys follow the same custody as the
+    // rest; without it they would still be read straight from the environment.
+    const { setSecretResolver } = await import('@settlx/settlement');
+    setSecretResolver(secretOrUndefined);
+    app.log.info(
+      { provider: secretProvider(), loaded: loaded.length, missing },
+      'secrets resolved',
+    );
+
     warnIfSignerKeysAreNotIndependent();
     await app.register(cors, {
       origin: ALLOWED_ORIGINS,

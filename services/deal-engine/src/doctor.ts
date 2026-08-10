@@ -4,6 +4,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describeStorage } from './blob-store';
+import { secretProvider, initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
 
 /**
  * One command that answers "what is THIS deployment actually using?".
@@ -38,12 +39,17 @@ const line = (status: string, label: string, detail = '') =>
 function section(title: string) { console.log(`\n=== ${title} ===\n`); }
 
 function pub(varName: string): string | null {
-  const s = process.env[varName];
+  // Through the resolver, so the report describes the keys the SERVICE would
+  // use rather than only those that happen to be in this shell's environment.
+  const s = secretOrUndefined(varName);
   if (!s) return null;
   try { return Keypair.fromSecret(s).publicKey(); } catch { return 'INVALID'; }
 }
 
 async function main() {
+  // Resolve through the configured provider first, so a host using a secrets
+  // file is not reported as missing every key it holds.
+  await initSecrets(PLATFORM_SECRETS).catch(() => undefined);
   console.log(`\nSettlX deployment report — host: ${process.env.HOSTNAME ?? require('node:os').hostname()}`);
   console.log(`network: ${process.env.STELLAR_NETWORK_PASSPHRASE ?? '(unset)'}`);
   console.log(`NODE_ENV: ${process.env.NODE_ENV ?? '(unset)'}`);
@@ -57,7 +63,7 @@ async function main() {
     ['SOROBAN_RPC_URL', 'Stellar RPC'],
     ['ESCROW_WASM_HASH', 'which escrow contract new deals get'],
   ] as const) {
-    const set = !!process.env[v];
+    const set = !!secretOrUndefined(v);
     if (!set) problems.push(`${v} is not set — ${why}`);
     line(set ? OK : BAD, v, set ? '' : `NOT SET (${why})`);
   }
@@ -101,6 +107,27 @@ async function main() {
     if (!v2) problems.push('services/settlement/dist is stale — run: pnpm --filter @settlx/settlement build');
   } catch (e: any) {
     line(WARN, 'dist build', 'could not inspect: ' + e.message);
+  }
+
+  // ---- 2c. where those secrets come from ----------------------------------
+  section('secret custody');
+  let provider: string;
+  try { provider = secretProvider(); } catch (e: any) { provider = 'INVALID'; problems.push(e.message); }
+  line(provider === 'env' ? WARN : provider === 'INVALID' ? BAD : OK, 'SECRET_PROVIDER', provider === 'env'
+    ? 'env — keys are in this process environment: readable at /proc/<pid>/environ, inherited by child processes, present in core dumps'
+    : provider === 'file'
+      ? `file — one file per secret under ${process.env.SECRET_DIR ?? '(SECRET_DIR unset)'}`
+      : provider === 'command'
+        ? `command — ${process.env.SECRET_COMMAND ?? '(SECRET_COMMAND unset)'}`
+        : 'unrecognised');
+
+  // Under a non-env provider, a secret still sitting in the environment means
+  // it is being served by the fallback and the migration is not finished.
+  if (provider === 'file' || provider === 'command') {
+    const stillInEnv = PLATFORM_SECRETS.filter((s) => process.env[s]);
+    line(stillInEnv.length ? WARN : OK, 'residue in environment', stillInEnv.length
+      ? `${stillInEnv.join(', ')} — still set in .env; remove once ${provider} serves them`
+      : 'none — no platform secret is in the environment');
   }
 
   // ---- 3. the accounts this host actually signs with ----------------------

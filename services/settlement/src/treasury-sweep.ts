@@ -2,6 +2,7 @@ import 'dotenv/config';
 import {
   Keypair, Asset, Operation, TransactionBuilder, Horizon, Networks, BASE_FEE,
 } from '@stellar/stellar-sdk';
+import { required as req } from './secret-source';
 
 const HORIZON = process.env.HORIZON_URL ?? 'https://horizon-testnet.stellar.org';
 const PASSPHRASE = process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
@@ -13,11 +14,6 @@ const SPONSOR_XLM_TARGET = Number(process.env.SPONSOR_XLM_TARGET ?? '8000'); // 
 const MIN_FEE_BALANCE = Number(process.env.SWEEP_MIN_FEE ?? '1');            // ignore dust
 const SLIP_BPS = Number(process.env.SWEEP_SLIPPAGE_BPS ?? '2500'); // 25% — dust liquidation isn't price-sensitive
 
-function req(k: string): string {
-  const v = process.env[k];
-  if (!v) throw new Error(`Missing env var ${k}`);
-  return v;
-}
 function dp7(n: number): string { return n.toFixed(7); }
 
 const feeKp = () => Keypair.fromSecret(req('FEE_ACCOUNT_SECRET'));

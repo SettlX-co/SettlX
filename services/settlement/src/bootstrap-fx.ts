@@ -2,16 +2,12 @@ import 'dotenv/config';
 import {
   Keypair, Asset, Operation, TransactionBuilder, Horizon, Networks, BASE_FEE,
 } from '@stellar/stellar-sdk';
+import { required as req } from './secret-source';
 
 const HORIZON = process.env.HORIZON_URL ?? 'https://horizon-testnet.stellar.org';
 const PASSPHRASE = process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
 const server = new Horizon.Server(HORIZON);
 
-function req(k: string): string {
-  const v = process.env[k];
-  if (!v) throw new Error(`Missing env var ${k}`);
-  return v;
-}
 
 // Rate: USDC per EURC. 1 EURC -> 1.10 USDC.
 const RATE = Number(process.env.FX_RATE_USDC_PER_EURC ?? '1.10');
