@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import postgres from 'postgres';
-import { keys, isEncrypted, decryptField, decryptJson, blindIndex, ENCRYPTED_COLUMNS, BLIND_INDEXED } from './crypto';
+import { keys, isEncrypted, decryptField, decryptJson, blindIndex, ENCRYPTED_COLUMNS, BLIND_INDEXED , resolveScope} from './crypto';
 import type { KeyScope } from './crypto';
 
 /**
@@ -104,13 +104,17 @@ async function main() {
       for (const row of rows) {
         const rowId = row[snake(spec.idColumn)];
         if (!rowId) continue;
-        const scopeId = spec.scope.kind === 'dealSelf' ? rowId
-          : spec.scope.kind === 'global' ? null
-          : row[snake(spec.scope.column)];
-        if (spec.scope.kind !== 'global' && !scopeId) continue;
-        const scope: KeyScope = spec.scope.kind === 'global'
-          ? { kind: 'global' }
-          : { kind: spec.scope.kind === 'dealSelf' ? 'deal' : spec.scope.kind, id: String(scopeId) };
+        // The registry's own derivation, so this verifies what seal/open does.
+        let scope: KeyScope;
+        try {
+          scope = resolveScope(spec, {
+            ...row,
+            [spec.idColumn]: rowId,
+            ...(spec.scope.kind !== 'dealSelf' && spec.scope.kind !== 'global'
+              ? { [spec.scope.column]: row[snake(spec.scope.column)] }
+              : {}),
+          });
+        } catch { continue; }
 
         const plain = await decryptField(
           k, { scope, table: e.table, column: e.column, rowId: String(rowId) }, row[col],

@@ -27,19 +27,49 @@ const QUICK = import.meta.env.DEV
   : [];
 
 export function Login() {
-  const { login } = useSession();
+  const { login, register } = useSession();
   const { t, i18n } = useTranslation();
   const { theme, toggle } = useTheme();
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [party, setParty] = useState<'BUYER' | 'SELLER'>('BUYER');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+
+  // Mirrors the server's MIN_PASSWORD_LENGTH. Checked here only to save a
+  // round trip and give the message next to the field — the server rejects a
+  // short password regardless, since nothing in the browser is a control.
+  const MIN_PASSWORD = 8;
 
   const doLogin = async (e: string, p: string, tag: string) => {
     setBusy(tag); setErr('');
     try { await login(e.trim(), p); }
     catch (ex: any) { setErr(ex.message || t('login.error')); }
     finally { setBusy(''); }
+  };
+
+  const doRegister = async () => {
+    setBusy('form'); setErr('');
+    try {
+      await register({
+        email: email.trim(),
+        password,
+        displayName: displayName.trim() || undefined,
+        party,
+      });
+    } catch (ex: any) {
+      // A 403 here means SIGNUP_MODE=off rather than anything the user did
+      // wrong, so it gets its own wording instead of a generic failure.
+      setErr(/closed/i.test(ex?.message ?? '') ? t('login.signupClosed') : (ex.message || t('login.signupError')));
+    } finally { setBusy(''); }
+  };
+
+  const switchMode = (next: 'signin' | 'signup') => {
+    setMode(next);
+    setErr('');
+    setPassword('');   // never carried across modes
   };
 
   return (
@@ -88,29 +118,77 @@ export function Login() {
             <p className="text-cream-dim text-sm mt-2">{t('login.title')}</p>
           </div>
           <div className="hidden lg:block">
-            <h2 className="text-xl">{t('login.submit')}</h2>
+            <h2 className="text-xl">{mode === 'signin' ? t('login.submit') : t('login.createAccount')}</h2>
             <p className="text-cream-dim text-xs font-sans mt-1">{t('login.email')} / {t('login.password')}</p>
           </div>
           <div className="hr-gold !mx-0 lg:hidden" />
 
-          <form onSubmit={(e) => { e.preventDefault(); doLogin(email, password, 'form'); }} className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              mode === 'signin' ? doLogin(email, password, 'form') : doRegister();
+            }}
+            className="space-y-4"
+          >
+            {/* Sign-up only. Optional — an account works without it, and asking
+                for a real name before someone has decided to trust the product
+                is the wrong order. */}
+            {mode === 'signup' && (
+              <div className="space-y-1.5">
+                <label className="label block">{t('login.displayName')}</label>
+                <input className="field w-full" type="text" value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)} autoFocus />
+              </div>
+            )}
             <div className="space-y-1.5">
               <label className="label block">{t('login.email')}</label>
               <input className="field w-full" type="email" value={email}
-                onChange={(e) => setEmail(e.target.value)} autoFocus />
+                onChange={(e) => setEmail(e.target.value)} autoFocus={mode === 'signin'} />
             </div>
             <div className="space-y-1.5">
               <label className="label block">{t('login.password')}</label>
               <input className="field w-full" type="password" value={password}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 onChange={(e) => setPassword(e.target.value)} />
+              {mode === 'signup' && (
+                <p className="text-cream-dim text-xs font-sans">{t('login.passwordHint')}</p>
+              )}
             </div>
+            {mode === 'signup' && (
+              <div className="space-y-1.5">
+                <label className="label block">{t('login.iAm')}</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['BUYER', 'SELLER'] as const).map((p) => (
+                    <button key={p} type="button" onClick={() => setParty(p)}
+                      aria-pressed={party === p}
+                      className={party === p ? 'btn-gold text-sm' : 'btn text-sm'}>
+                      {p === 'BUYER' ? t('login.buyer') : t('login.seller')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {err && <p className="text-red-600 dark:text-red-400 text-sm font-sans">{err}</p>}
-            <button type="submit" disabled={!!busy} className="btn-gold w-full inline-flex items-center justify-center gap-2">
-              {busy === 'form' && <Spinner size={14} />} {busy === 'form' ? t('login.signingIn') : t('login.submit')}
+            <button
+              type="submit"
+              disabled={!!busy || (mode === 'signup' && password.length < MIN_PASSWORD)}
+              className="btn-gold w-full inline-flex items-center justify-center gap-2"
+            >
+              {busy === 'form' && <Spinner size={14} />}
+              {busy === 'form'
+                ? (mode === 'signin' ? t('login.signingIn') : t('login.creating'))
+                : (mode === 'signin' ? t('login.submit') : t('login.signUp'))}
             </button>
           </form>
 
-          {QUICK.length > 0 && (
+          <div className="text-center">
+            <button type="button" onClick={() => switchMode(mode === 'signin' ? 'signup' : 'signin')}
+              className="text-cream-dim hover:text-cream text-sm font-sans underline underline-offset-4">
+              {mode === 'signin' ? t('login.noAccount') : t('login.haveAccount')}
+            </button>
+          </div>
+
+          {mode === 'signin' && QUICK.length > 0 && (
             <div className="pt-2">
               <p className="label mb-2">{t('login.quickLogin')}</p>
               <div className="grid grid-cols-2 gap-2">

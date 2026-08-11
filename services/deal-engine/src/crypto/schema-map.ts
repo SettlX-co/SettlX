@@ -41,6 +41,20 @@ import { encryptField, decryptField, encryptJson, decryptJson } from './field-cr
 export type ScopeSource =
   /** Deal content — scope key derives from the row's own `dealId`. */
   | { kind: 'deal'; column: string }
+  /**
+   * Deal content when the row has a deal, platform content when it does not.
+   *
+   * Only `audit_events` needs this, and it needs it for a real reason: the log
+   * must be able to record things that are not about a deal — an account being
+   * created, a key being rotated, a factor being removed. Under a plain `deal`
+   * scope those events cannot be written at all, because the key derivation has
+   * nothing to derive from, so the platform's most security-relevant actions
+   * were the ones it could not audit.
+   *
+   * A deal-scoped row is unaffected: it still derives that deal's key, so
+   * reading one deal's audit trail never unlocks another's.
+   */
+  | { kind: 'dealOrGlobal'; column: string }
   /** Deal content on the `deals` table itself — scope derives from `id`. */
   | { kind: 'dealSelf' }
   /** Identity / PII — scope key derives from the row's `userId`-like column. */
@@ -117,7 +131,10 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // is computed before the insert, is unique per event, and is stored on the
     // row, so it works as the binding identity for both directions.
     idColumn: 'thisHash',
-    scope: { kind: 'deal', column: 'dealId' },
+    // `dealOrGlobal`, not `deal`: the log has to be able to record events that
+    // are not about a deal — a self-service signup, a removed authenticator, a
+    // key rotation. Under a plain deal scope those could not be written at all.
+    scope: { kind: 'dealOrGlobal', column: 'dealId' },
     // The hash chain is computed over PLAINTEXT and the ciphertext is stored —
     // see docs/Confidentiality-Spec.md §R13. verifyChain therefore becomes an
     // authorized operation rather than a public one.
@@ -208,7 +225,14 @@ export const BLIND_INDEXED: Array<{
   { table: 'bank_transfer_requests', column: 'reference', indexColumn: 'referenceBidx', normalization: 'ci' },
 ];
 
-function resolveScope(spec: TableCrypto, row: Record<string, any>): KeyScope {
+/**
+ * Exported because the backfill and the verifier need the SAME derivation the
+ * seal/open path uses. Each of them used to reimplement it inline, so adding a
+ * scope kind here broke all three at once — and a divergence between them would
+ * be far worse than a compile error: rows written under one derivation and read
+ * under another are silently undecryptable.
+ */
+export function resolveScope(spec: TableCrypto, row: Record<string, any>): KeyScope {
   switch (spec.scope.kind) {
     case 'dealSelf': {
       const id = row[spec.idColumn];
@@ -219,6 +243,10 @@ function resolveScope(spec: TableCrypto, row: Record<string, any>): KeyScope {
       const id = row[spec.scope.column];
       if (!id) throw new Error(`cannot derive deal scope: row has no ${spec.scope.column}`);
       return { kind: 'deal', id: String(id) };
+    }
+    case 'dealOrGlobal': {
+      const id = row[spec.scope.column];
+      return id ? { kind: 'deal', id: String(id) } : { kind: 'global' };
     }
     case 'user': {
       const id = row[spec.scope.column];

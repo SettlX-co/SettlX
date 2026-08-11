@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import postgres from 'postgres';
-import { keys, blindIndex, tokenDigest, encryptField, encryptJson, isEncrypted, ENCRYPTED_COLUMNS, BLIND_INDEXED } from './crypto';
+import { keys, blindIndex, tokenDigest, encryptField, encryptJson, isEncrypted, ENCRYPTED_COLUMNS, BLIND_INDEXED , resolveScope} from './crypto';
 import type { KeyScope } from './crypto';
 
 /**
@@ -122,10 +122,8 @@ async function main() {
       let changed = 0;
       for (const row of rows) {
         const rowId = String(row[idCol]);
-        const scope: KeyScope =
-          spec.scope.kind === 'dealSelf' ? { kind: 'deal', id: rowId }
-          : spec.scope.kind === 'global' ? { kind: 'global' }
-          : { kind: spec.scope.kind, id: String(row[scopeCol!]) };
+        // The registry's own derivation, not a copy of it — see resolveScope.
+        const scope: KeyScope = resolveScope(spec, { ...row, [spec.idColumn]: rowId });
 
         // A row whose scope column is null cannot be keyed; leave it and report.
         if (spec.scope.kind !== 'global' && spec.scope.kind !== 'dealSelf' && !row[scopeCol!]) {

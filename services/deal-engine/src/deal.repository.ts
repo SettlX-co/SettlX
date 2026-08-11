@@ -203,9 +203,14 @@ export class DealRepository {
     return openRows(keys(), 'audit_events', rows);
   }
 
-  private async writeAudit(dealId: string, actor: string, eventType: string, payload: unknown) {
+  private async writeAudit(dealId: string | null, actor: string, eventType: string, payload: unknown) {
+    // `isNull` for platform-level events, not `eq(col, null)`. SQL `= NULL` is
+    // never true, so the latter would silently find no predecessor and make
+    // every platform event a chain root — leaving the log for signups, factor
+    // removals and key rotations with no tamper-evidence at all, while looking
+    // exactly like a working chain.
     const [last] = await db.select().from(schema.auditEvents)
-        .where(eq(schema.auditEvents.dealId, dealId))
+        .where(dealId === null ? isNull(schema.auditEvents.dealId) : eq(schema.auditEvents.dealId, dealId))
         .orderBy(desc(schema.auditEvents.id))   // newest first
         .limit(1);
     const prevHash = last?.thisHash ?? null;
@@ -1307,7 +1312,12 @@ export class DealRepository {
     return openRows(keys(), 'lc_presented_documents', rows);
   }
 
-  async recordAudit(dealId: string, actor: string, eventType: string, payload: unknown) {
+  /**
+   * `dealId` is nullable so platform-level events — a signup, a removed
+   * authenticator — can be recorded. Those derive the global scope; deal events
+   * still derive their own deal's key (see schema-map.ts `dealOrGlobal`).
+   */
+  async recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown) {
     return this.writeAudit(dealId, actor, eventType, payload);
   }
 

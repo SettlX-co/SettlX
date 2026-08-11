@@ -252,6 +252,10 @@ export const api = {
   // auth
   login: (email: string, password: string) =>
     req<Session>('POST', '/v1/auth/login', { email, password }),
+  // Returns a Session exactly as `login` does — the account is signed in on
+  // creation, so the caller needs no second round trip.
+  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) =>
+    req<Session>('POST', '/v1/auth/register', input),
   logout: () => req<{ ok: boolean }>('POST', '/v1/auth/logout'),
   me: () => req<Session>('GET', '/v1/auth/me'),
 

@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 
 export interface AuditInput {
-  dealId: string;
+  /**
+   * Null for platform-level events — a signup, a removed authenticator, a key
+   * rotation. Those have no deal, and refusing to hash them would mean the
+   * platform's most security-relevant actions were the ones it could not
+   * record. Existing hashes are unaffected: every stored row has a string here,
+   * and `canonicalize` already emits `null` distinctly from any string.
+   */
+  dealId: string | null;
   actor: string;
   eventType: string;
   payload: unknown;
@@ -30,7 +37,7 @@ export function computeHash(input: AuditInput): string {
 }
 
 export function verifyChain(
-  events: { prevHash: string | null; thisHash: string; dealId: string; actor: string; eventType: string; payload: unknown }[],
+  events: { prevHash: string | null; thisHash: string; dealId: string | null; actor: string; eventType: string; payload: unknown }[],
 ): boolean {
   let prev: string | null = null;
   for (const e of events) {

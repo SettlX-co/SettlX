@@ -36,12 +36,31 @@ const app = Fastify({ logger: true });
 const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
 const COOKIE_SAME_SITE: 'lax' | 'none' | 'strict' =
   (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict') ?? (COOKIE_SECURE ? 'none' : 'lax');
+/**
+ * How long a session lives in the browser, in seconds.
+ *
+ * One hour, not the twelve it used to be. A session is a bearer credential
+ * cached on someone else's machine: for as long as it is valid, anyone who
+ * obtains it — from a shared or stolen laptop, an XSS payload, a backup of the
+ * browser profile — is that user, and this service has no revocation list to
+ * cut it short. Twelve hours meant a token lifted in the morning still moved
+ * money that evening; it was called out as the session-riding exposure in
+ * docs/Authentication-Spec.md §A2.
+ *
+ * The JWT `exp` and the cookie `maxAge` are driven by the SAME value on
+ * purpose. If the cookie outlived the token the browser would keep presenting
+ * a credential the server rejects, which surfaces as random logouts; if the
+ * token outlived the cookie, a copied token would still work after the browser
+ * had apparently forgotten it.
+ */
+const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS ?? 3600);
+
 const SESSION_COOKIE_OPTS = {
   httpOnly: true,
   sameSite: COOKIE_SAME_SITE,
   secure: COOKIE_SECURE,
   path: '/',
-  maxAge: 60 * 60 * 12,
+  maxAge: SESSION_TTL_SECONDS,
 } as const;
 
 app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } }); // 25 MB cap
@@ -279,7 +298,7 @@ async function completeLogin(reply: any, subject: {
   // `amr` records what actually established this session. Operator enforcement
   // reads it rather than re-querying enrollment, so registering a key mid-
   // session cannot retroactively upgrade a password-only session.
-  const token = app.jwt.sign({ ...subject.claims, amr: ['pwd'] }, { expiresIn: '12h' });
+  const token = app.jwt.sign({ ...subject.claims, amr: ['pwd'] }, { expiresIn: SESSION_TTL_SECONDS });
   reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
   return reply.send({
     ...subject.claims,
@@ -351,6 +370,114 @@ app.post('/v1/auth/login', { config: loginRateLimit }, async (req, reply) => {
   return reply.code(401).send({ error: 'invalid credentials' });
 });
 
+/**
+ * Self-service signup.
+ *
+ * Three constraints hold regardless of configuration, because each of them is
+ * the difference between a signup form and a privilege-escalation route:
+ *
+ *  1. It creates a CUSTOMER and nothing else. `party` is taken from the body,
+ *     but role is not — there is no input that reaches `createOperator`. An
+ *     operator login is half of the 2-of-3 release quorum, enough to propose
+ *     and co-sign the movement of escrowed funds; it is granted deliberately
+ *     with `pnpm account:create`, never by filling in a form.
+ *  2. The email is checked against BOTH tables. Allowing a customer to register
+ *     an address that already belongs to an operator would let anyone shadow
+ *     `settlx@settlx.co` and make every later support conversation ambiguous.
+ *  3. It is rate limited per IP, and the limit is deliberately tighter than
+ *     login's: each signup provisions nothing yet, but it is a row an
+ *     unauthenticated caller creates.
+ *
+ * What a self-registered account can actually do is bounded, and worth stating
+ * because it is the question that decides whether `open` is safe here: it can
+ * author DRAFT deals and see its own. It cannot provision an escrow — that
+ * happens at `finalise/cosign`, behind `requireOperator` — so it cannot cause a
+ * contract deploy or spend the sponsor's XLM. Wallet provisioning funds via
+ * Friendbot, which costs the platform nothing.
+ *
+ * SIGNUP_MODE=off closes it entirely, for a deployment that wants accounts
+ * created only by invite or by hand.
+ */
+const SIGNUP_MODE = (process.env.SIGNUP_MODE ?? 'open').toLowerCase() as 'open' | 'off';
+
+// Tighter than login's limiter: this one creates rows.
+const signupRateLimit = {
+  rateLimit: { max: 5, timeWindow: '1 hour', keyGenerator: (req: any) => req.ip },
+};
+
+const MIN_PASSWORD_LENGTH = 8;
+
+app.post('/v1/auth/register', { config: signupRateLimit }, async (req, reply) => {
+  if (SIGNUP_MODE !== 'open') {
+    return reply.code(403).send({ error: 'self-service signup is closed on this deployment' });
+  }
+
+  const { email, password, displayName, party } = (req.body as any) ?? {};
+  if (!email || !password) return reply.code(400).send({ error: 'email and password required' });
+
+  const normalised = String(email).trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(normalised)) {
+    return reply.code(400).send({ error: 'that does not look like an email address' });
+  }
+  if (String(password).length < MIN_PASSWORD_LENGTH) {
+    return reply.code(400).send({ error: `password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  }
+  const chosenParty = String(party ?? 'BUYER').toUpperCase();
+  if (chosenParty !== 'BUYER' && chosenParty !== 'SELLER') {
+    return reply.code(400).send({ error: 'party must be BUYER or SELLER' });
+  }
+
+  // Both tables. See constraint 2 above.
+  if (await repo.findOperatorByEmail(normalised) || await repo.findCustomerByEmail(normalised)) {
+    // Deliberately the same wording a real conflict would produce. Signup is
+    // unauthenticated, so a distinct "that address is an operator" would let
+    // anyone enumerate staff accounts.
+    return reply.code(409).send({ error: 'an account already exists for that address' });
+  }
+
+  const name = typeof displayName === 'string' && displayName.trim()
+    ? displayName.trim().slice(0, 120)
+    : undefined;
+  const userId = randomUUID();
+
+  const customer = await repo.createCustomer({
+    email: normalised,
+    passwordHash: await hashPassword(keys(), String(password)),
+    // No contact record yet — the directory entry is created when this account
+    // first appears in a deal. `userId` is the join key for that, and for the
+    // wallet, so it is minted here and never changes.
+    userId,
+    party: chosenParty,
+    displayName: name,
+  });
+  if (!customer) {
+    // The unique index caught a signup that raced this one between the check
+    // above and the insert.
+    return reply.code(409).send({ error: 'an account already exists for that address' });
+  }
+
+  await repo.recordAudit(null, customer.id, 'CUSTOMER_SELF_REGISTERED', {
+    party: chosenParty, ip: req.ip,
+  }).catch(() => undefined);
+
+  // Signed in immediately: an account that exists but cannot be used until a
+  // second, separate login is a worse first impression for no security gain —
+  // the password was just proven to be theirs by being chosen.
+  // Claims carry the PLAINTEXT values held here, not the row that came back:
+  // `createCustomer` returns the sealed record, so `customer.email` and
+  // `customer.displayName` are ciphertext. Putting those in a JWT would show
+  // the user `v1.<iv>.<ct>` as their own name.
+  return completeLogin(reply, {
+    id: customer.id,
+    kind: 'CUSTOMER',
+    userId,
+    claims: {
+      sub: customer.id, role: 'CUSTOMER', userId,
+      party: chosenParty, email: normalised, displayName: name ?? null,
+    },
+  });
+});
+
 // ---------------------------------------------------------------------------
 // MFA — see docs/Authentication-Spec.md
 // ---------------------------------------------------------------------------
@@ -385,7 +512,7 @@ async function issueSessionAfterMfa(reply: any, subject: mfa.Subject, method: st
 
   if (!claims) return reply.code(401).send({ error: 'subject no longer exists' });
 
-  const token = app.jwt.sign({ ...claims, amr: ['pwd', method] }, { expiresIn: '12h' });
+  const token = app.jwt.sign({ ...claims, amr: ['pwd', method] }, { expiresIn: SESSION_TTL_SECONDS });
   reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
   return reply.send({ ...claims, mfaRequired: false, mfaEnrolled: true });
 }

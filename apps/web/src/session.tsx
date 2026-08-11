@@ -6,6 +6,7 @@ type Ctx = {
   session: Session | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
+  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => Promise<void>;
   logout: () => Promise<void>;
 };
 
@@ -27,12 +28,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(s);
   };
 
+  // Signup returns a session, so the new account is signed in without a second
+  // round trip — and without the caller having to hold the password to replay
+  // it against /login.
+  const register = async (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => {
+    setSession(await api.register(input));
+  };
+
   const logout = async () => {
     try { await api.logout(); } finally { setSession(null); }
   };
 
   return (
-    <SessionContext.Provider value={{ session, loading, login, logout }}>
+    <SessionContext.Provider value={{ session, loading, login, register, logout }}>
       {children}
     </SessionContext.Provider>
   );
