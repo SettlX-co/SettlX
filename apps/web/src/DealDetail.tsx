@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { PageLoader, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
+import { SelectModal } from './components/SelectModal';
 
 type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
@@ -776,15 +777,14 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 || ((docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN') && milestones.length > 0)) && (
                 <label className="block">
                   <span className="label block mb-1.5">{t('officialDocs.milestoneScope')}</span>
-                  <select className="field w-full" value={docModal.milestoneSeq}
-                    onChange={(e) => setDocModal({ ...docModal, milestoneSeq: e.target.value })}>
-                    {(docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN') && (
-                      <option value="">{t('officialDocs.wholeDeal')}</option>
-                    )}
-                    {milestones.map((m) => (
-                      <option key={m.seq} value={m.seq}>#{m.seq} — {m.title} ({m.pct}%)</option>
-                    ))}
-                  </select>
+                  <SelectModal value={docModal.milestoneSeq}
+                    options={[
+                      ...((docModal.docType === 'COMMERCIAL_INVOICE' || docModal.docType === 'CERTIFICATE_OF_ORIGIN')
+                        ? [{ value: '', label: t('officialDocs.wholeDeal') }] : []),
+                      ...milestones.map((m) => ({ value: String(m.seq), label: `#${m.seq} — ${m.title} (${m.pct}%)` })),
+                    ]}
+                    placeholder={t('officialDocs.milestoneScope')} title={t('officialDocs.milestoneScope')}
+                    onChange={(milestoneSeq) => setDocModal({ ...docModal, milestoneSeq })} />
                 </label>
               )}
 
@@ -808,13 +808,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 <>
                   <label className="block">
                     <span className="label block mb-1.5">{t('officialDocs.originCountry')}</span>
-                    <select className="field w-full" value={docModal.originCountry}
-                      onChange={(e) => setDocModal({ ...docModal, originCountry: e.target.value })}>
-                      <option value="">
-                        {deal.sellerCountry ? t('deals.governingLawDefault', { country: countryLabel(deal.sellerCountry) }) : t('officialDocs.originCountryDefault')}
-                      </option>
-                      {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
-                    </select>
+                    <SelectModal value={docModal.originCountry}
+                      options={COUNTRIES.map((c) => ({ value: c.code, label: i18n.language === 'fr' ? c.fr : c.en }))}
+                      placeholder={deal.sellerCountry ? t('deals.governingLawDefault', { country: countryLabel(deal.sellerCountry) }) : t('officialDocs.originCountryDefault')}
+                      title={t('officialDocs.originCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+                      onChange={(originCountry) => setDocModal({ ...docModal, originCountry })} />
                   </label>
                   <label className="block">
                     <span className="label block mb-1.5">{t('officialDocs.tradeAgreement')}</span>
@@ -853,13 +851,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               {docModal.docType === 'CONTRACT_AMENDMENT' && (
                 <label className="block">
                   <span className="label block mb-1.5">{t('officialDocs.amendment')}</span>
-                  <select className="field w-full" value={docModal.amendmentId}
-                    onChange={(e) => setDocModal({ ...docModal, amendmentId: e.target.value })}>
-                    <option value="">{t('officialDocs.selectAmendment')}</option>
-                    {amendments.filter((a) => a.status === 'ACCEPTED').map((a) => (
-                      <option key={a.id} value={a.id}>#{a.seq} — {a.description.slice(0, 40)}</option>
-                    ))}
-                  </select>
+                  <SelectModal value={docModal.amendmentId}
+                    options={amendments.filter((a) => a.status === 'ACCEPTED').map((a) => ({ value: a.id, label: `#${a.seq} — ${a.description.slice(0, 40)}` }))}
+                    placeholder={t('officialDocs.selectAmendment')} title={t('officialDocs.amendment')}
+                    onChange={(amendmentId) => setDocModal({ ...docModal, amendmentId })} />
                 </label>
               )}
 

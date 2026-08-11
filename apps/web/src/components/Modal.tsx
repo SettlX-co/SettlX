@@ -24,7 +24,7 @@ import { Spinner } from './Loading';
 export function Modal({ onClose, children, maxWidth = 'max-w-md' }: { onClose: () => void; children: ReactNode; maxWidth?: string }) {
   return createPortal(
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-6 animate-fade-up" onClick={onClose}>
-      <div className={`relative panel shadow-[var(--shadow-lg)] p-6 w-full ${maxWidth} space-y-4`} onClick={(e) => e.stopPropagation()}>
+      <div className={`relative modal-surface p-6 w-full ${maxWidth} space-y-4`} onClick={(e) => e.stopPropagation()}>
         <button onClick={onClose} className="icon-btn absolute top-3 right-3" aria-label="Close" title="Close">
           <X size={16} />
         </button>

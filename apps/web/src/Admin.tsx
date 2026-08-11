@@ -10,6 +10,7 @@ import { Spinner } from './components/Loading';
 import { useToast } from './toast';
 import { TONE_BAR_CLASS } from './components/StatusPill';
 import { PageHeader } from './components/PageHeader';
+import { SelectModal } from './components/SelectModal';
 
 type PartyRole = 'BUYER' | 'SELLER' | 'INSPECTOR';
 
@@ -130,6 +131,7 @@ export function Admin() {
 
   const countryLabel = (code?: string | null) =>
     code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : '—';
+  const countryOptions = COUNTRIES.map((c) => ({ value: c.code, label: i18n.language === 'fr' ? c.fr : c.en }));
 
   const create = async () => {
     if (!form.email.trim() || !form.name.trim()) return;
@@ -194,18 +196,20 @@ export function Admin() {
           </label>
           <label className="block">
             <span className="label block mb-1.5">{t('admin.role')}</span>
-            <select className="field w-full" value={form.party} onChange={(e) => setForm({ ...form, party: e.target.value as PartyRole })}>
-              <option value="BUYER">{t('admin.roleBuyer')}</option>
-              <option value="SELLER">{t('admin.roleSeller')}</option>
-              <option value="INSPECTOR">{t('admin.roleInspector')}</option>
-            </select>
+            <SelectModal value={form.party}
+              options={[
+                { value: 'BUYER', label: t('admin.roleBuyer') },
+                { value: 'SELLER', label: t('admin.roleSeller') },
+                { value: 'INSPECTOR', label: t('admin.roleInspector') },
+              ]}
+              placeholder={t('admin.role')} title={t('admin.role')}
+              onChange={(v) => setForm({ ...form, party: v as PartyRole })} />
           </label>
           <label className="block">
             <span className="label block mb-1.5">{t('admin.country')}</span>
-            <select className="field w-full" value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })}>
-              <option value="">{t('deals.selectCountry')}</option>
-              {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
-            </select>
+            <SelectModal value={form.country} options={countryOptions} placeholder={t('deals.selectCountry')}
+              title={t('admin.country')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+              onChange={(country) => setForm({ ...form, country })} />
           </label>
         </div>
 

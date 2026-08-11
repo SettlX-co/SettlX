@@ -4,6 +4,8 @@ import type { Currency, Contact, Incoterm, SettlementMethod } from '../api';
 import { useTranslation } from 'react-i18next';
 import { Modal } from './Modal';
 import { Checkbox } from './Checkbox';
+import { SellerPicker } from './SellerPicker';
+import { SelectModal } from './SelectModal';
 import { Spinner } from './Loading';
 import { Sparkles, ChevronDown, X, CheckCircle2 } from 'lucide-react';
 
@@ -13,6 +15,8 @@ const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days60', secs: 60 * 86400 },
   { labelKey: 'deals.days90', secs: 90 * 86400 },
 ];
+
+const PRODUCT_TYPES = ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'];
 
 type MilestoneRow = { title: string; pct: number };
 
@@ -74,6 +78,22 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
   const countryLabel = (code?: string) => COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code;
   const effectiveGoverningLaw = form.governingLawCountry || sellerCountry || '';
 
+  const countryOptions = COUNTRIES.map((c) => ({ value: c.code, label: i18n.language === 'fr' ? c.fr : c.en }));
+  const governingLawOptions = [
+    { value: '', label: sellerCountry ? t('deals.governingLawDefault', { country: countryLabel(sellerCountry) }) : t('deals.governingLawNoDefault') },
+    ...countryOptions,
+  ];
+  const productTypeOptions = PRODUCT_TYPES.map((p) => ({ value: p, label: t(`deals.product.${p}`) }));
+  const CURRENCY_OPTIONS = [{ value: 'EURC', label: 'EURC' }, { value: 'USDC', label: 'USDC' }];
+  const SETTLEMENT_METHOD_OPTIONS = [
+    { value: 'CRYPTO', label: t('deals.methodCrypto') },
+    { value: 'FIAT', label: t('deals.methodFiat') },
+  ];
+  const incotermOptions = [
+    { value: '', label: t('deals.incotermNone') },
+    ...INCOTERMS.map((i) => ({ value: i, label: `${i} — ${t(`deals.incotermLabel.${i}`)}` })),
+  ];
+
   const pctSum = milestones.reduce((s, m) => s + (Number(m.pct) || 0), 0);
   const pctOk = pctSum === 100;
   const milestonesNamed = milestones.every((m) => m.title.trim().length > 0);
@@ -120,11 +140,6 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
     } finally {
       setAiBusy(false);
     }
-  };
-
-  const invite = async () => {
-    const newSellerId = await onInviteSeller();
-    if (newSellerId) setForm((f) => ({ ...f, sellerId: newSellerId }));
   };
 
   const create = async () => {
@@ -190,19 +205,9 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label={t('deals.seller')}>
-            <div className="flex gap-2">
-              <select className="field flex-1" value={form.sellerId}
-                onChange={(e) => setForm({ ...form, sellerId: e.target.value })}>
-                <option value="">{t('deals.selectSeller')}</option>
-                {sellers.map((c) => (
-                  <option key={c.id} value={c.userId}>
-                    {c.name}{c.ratingCount > 0 ? ` — ★${(c.ratingSum / c.ratingCount).toFixed(1)} (${c.ratingCount})` : ''}
-                  </option>
-                ))}
-              </select>
-              <button type="button" onClick={invite}
-                className="text-gold hover:text-gold-soft text-sm whitespace-nowrap px-2">{t('deals.newSeller')}</button>
-            </div>
+            <SellerPicker sellers={sellers} value={form.sellerId}
+              onChange={(sellerId) => setForm({ ...form, sellerId })}
+              onInvite={onInviteSeller} />
           </Field>
           <Field label={t('deals.asset')}>
             <input className="field" value={form.assetDescription} placeholder={t('deals.assetPlaceholder')}
@@ -212,28 +217,21 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
             <input className="field" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
           </Field>
           <Field label={t('deals.productType')}>
-            <select className="field" value={form.productType} onChange={(e) => setForm({ ...form, productType: e.target.value })}>
-              {['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'].map((p) => (
-                <option key={p} value={p}>{t(`deals.product.${p}`)}</option>
-              ))}
-            </select>
+            <SelectModal value={form.productType} options={productTypeOptions} placeholder={t('deals.productType')}
+              title={t('deals.productType')} onChange={(productType) => setForm({ ...form, productType })} />
           </Field>
           <Field label={t('deals.funding')}>
-            <select className="field" value={form.fundingCurrency} onChange={(e) => setForm({ ...form, fundingCurrency: e.target.value as Currency })}>
-              <option>EURC</option><option>USDC</option>
-            </select>
+            <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}
+              title={t('deals.funding')} onChange={(v) => setForm({ ...form, fundingCurrency: v as Currency })} />
           </Field>
           <Field label={t('deals.payout')}>
-            <select className="field" value={form.payoutCurrency} onChange={(e) => setForm({ ...form, payoutCurrency: e.target.value as Currency })}>
-              <option>USDC</option><option>EURC</option>
-            </select>
+            <SelectModal value={form.payoutCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.payout')}
+              title={t('deals.payout')} onChange={(v) => setForm({ ...form, payoutCurrency: v as Currency })} />
           </Field>
           <Field label={t('deals.buyerCountry')}>
-            <select className="field" value={form.buyerCountry}
-              onChange={(e) => setForm({ ...form, buyerCountry: e.target.value })}>
-              <option value="">{t('deals.selectCountry')}</option>
-              {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
-            </select>
+            <SelectModal value={form.buyerCountry} options={countryOptions} placeholder={t('deals.selectCountry')}
+              title={t('deals.buyerCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+              onChange={(buyerCountry) => setForm({ ...form, buyerCountry })} />
           </Field>
         </div>
 
@@ -244,7 +242,7 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
         </button>
 
         {advancedOpen && (
-          <div className="space-y-4 border border-ink-600 rounded-xl p-4">
+          <div className="space-y-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl p-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label={t('deals.destinationPort')}>
                 <input className="field uppercase" value={form.destinationPort} placeholder="SNDKR"
@@ -252,44 +250,33 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
                   onChange={(e) => setForm({ ...form, destinationPort: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })} />
               </Field>
               <Field label={t('deals.refundWindow')}>
-                <select className="field" value={form.timelockWindowSecs}
-                  onChange={(e) => setForm({ ...form, timelockWindowSecs: Number(e.target.value) })}>
-                  {TIMELOCK_OPTIONS.map((o) => <option key={o.secs} value={o.secs}>{t(o.labelKey)}</option>)}
-                </select>
+                <SelectModal value={String(form.timelockWindowSecs)}
+                  options={TIMELOCK_OPTIONS.map((o) => ({ value: String(o.secs), label: t(o.labelKey) }))}
+                  placeholder={t('deals.refundWindow')} title={t('deals.refundWindow')}
+                  onChange={(v) => setForm({ ...form, timelockWindowSecs: Number(v) })} />
               </Field>
               <Field label={t('deals.fundingMethod')}>
-                <select className="field" value={form.fundingMethod}
-                  onChange={(e) => setForm({ ...form, fundingMethod: e.target.value as SettlementMethod })}>
-                  <option value="CRYPTO">{t('deals.methodCrypto')}</option>
-                  <option value="FIAT">{t('deals.methodFiat')}</option>
-                </select>
+                <SelectModal value={form.fundingMethod} options={SETTLEMENT_METHOD_OPTIONS}
+                  placeholder={t('deals.fundingMethod')} title={t('deals.fundingMethod')}
+                  onChange={(v) => setForm({ ...form, fundingMethod: v as SettlementMethod })} />
               </Field>
               <Field label={t('deals.payoutMethod')}>
-                <select className="field" value={form.payoutMethod}
-                  onChange={(e) => setForm({ ...form, payoutMethod: e.target.value as SettlementMethod })}>
-                  <option value="CRYPTO">{t('deals.methodCrypto')}</option>
-                  <option value="FIAT">{t('deals.methodFiat')}</option>
-                </select>
+                <SelectModal value={form.payoutMethod} options={SETTLEMENT_METHOD_OPTIONS}
+                  placeholder={t('deals.payoutMethod')} title={t('deals.payoutMethod')}
+                  onChange={(v) => setForm({ ...form, payoutMethod: v as SettlementMethod })} />
               </Field>
               <Field label={t('deals.sellerCountry')}>
                 <input className="field" readOnly disabled
                   value={sellerCountry ? countryLabel(sellerCountry) : t('deals.selectSellerFirst')} />
               </Field>
               <Field label={t('deals.governingLaw')}>
-                <select className="field" value={form.governingLawCountry}
-                  onChange={(e) => setForm({ ...form, governingLawCountry: e.target.value })}>
-                  <option value="">
-                    {sellerCountry ? t('deals.governingLawDefault', { country: countryLabel(sellerCountry) }) : t('deals.governingLawNoDefault')}
-                  </option>
-                  {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
-                </select>
+                <SelectModal value={form.governingLawCountry} options={governingLawOptions} placeholder={t('deals.selectCountry')}
+                  title={t('deals.governingLaw')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+                  onChange={(governingLawCountry) => setForm({ ...form, governingLawCountry })} />
               </Field>
               <Field label={t('deals.incoterm')}>
-                <select className="field" value={form.incoterm}
-                  onChange={(e) => setForm({ ...form, incoterm: e.target.value as Incoterm | '' })}>
-                  <option value="">{t('deals.incotermNone')}</option>
-                  {INCOTERMS.map((i) => <option key={i} value={i}>{i} — {t(`deals.incotermLabel.${i}`)}</option>)}
-                </select>
+                <SelectModal value={form.incoterm} options={incotermOptions} placeholder={t('deals.incotermNone')}
+                  title={t('deals.incoterm')} onChange={(incoterm) => setForm({ ...form, incoterm: incoterm as Incoterm | '' })} />
               </Field>
             </div>
             {effectiveGoverningLaw && (

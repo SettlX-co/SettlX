@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { X, FileStack, FileEdit } from 'lucide-react';
 import { ConfirmDialog } from './components/Modal';
 import { PageHeader } from './components/PageHeader';
+import { SelectModal } from './components/SelectModal';
 
 const DOC_TYPES: OfficialDocType[] = [
   'PURCHASE_CONTRACT', 'LETTER_OF_CREDIT', 'DEPOSIT_CERTIFICATE',
@@ -38,6 +39,8 @@ export function Templates() {
 
   const countryLabel = (code: string | null) =>
     code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : t('templates.defaultForType');
+  const countryOptions = COUNTRIES.map((c) => ({ value: c.code, label: i18n.language === 'fr' ? c.fr : c.en }));
+  const docTypeOptions = DOC_TYPES.map((d) => ({ value: d, label: t(`officialDocs.type.${d}`) }));
 
   const edit = (tpl: DocumentTemplate) => {
     setForm({
@@ -128,18 +131,14 @@ export function Templates() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="block">
             <span className="label block mb-1.5">{t('templates.docType')}</span>
-            <select className="field w-full" value={form.docType}
-              onChange={(e) => setForm({ ...form, docType: e.target.value as OfficialDocType })}>
-              {DOC_TYPES.map((d) => <option key={d} value={d}>{t(`officialDocs.type.${d}`)}</option>)}
-            </select>
+            <SelectModal value={form.docType} options={docTypeOptions} placeholder={t('templates.docType')}
+              title={t('templates.docType')} onChange={(docType) => setForm({ ...form, docType: docType as OfficialDocType })} />
           </label>
           <label className="block">
             <span className="label block mb-1.5">{t('templates.country')}</span>
-            <select className="field w-full" value={form.countryCode}
-              onChange={(e) => setForm({ ...form, countryCode: e.target.value })}>
-              <option value="">{t('templates.defaultForType')}</option>
-              {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{i18n.language === 'fr' ? c.fr : c.en}</option>)}
-            </select>
+            <SelectModal value={form.countryCode} options={countryOptions} placeholder={t('templates.defaultForType')}
+              title={t('templates.country')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+              onChange={(countryCode) => setForm({ ...form, countryCode })} />
           </label>
         </div>
 

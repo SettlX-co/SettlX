@@ -31,7 +31,9 @@
     "copy": "Copier",
     "copied": "Copié dans le presse-papiers.",
     "refresh": "Actualiser",
-    "close": "Fermer"
+    "close": "Fermer",
+    "search": "Rechercher…",
+    "noResults": "Aucun résultat."
   },
   "language": {
     "title": "Choisir une langue"
@@ -98,7 +100,11 @@
     "draftCreated": "Brouillon {{reference}} créé. Ouvrez-le pour le vérifier et le soumettre au vendeur.",
     "seller": "Vendeur",
     "selectSeller": "Sélectionner un vendeur…",
-    "newSeller": "+ Nouveau",
+    "newSeller": "Nouveau vendeur",
+    "pickSellerTitle": "Choisir un vendeur",
+    "searchSellerPlaceholder": "Rechercher par nom ou pays…",
+    "noSellersFound": "Aucun vendeur ne correspond à ta recherche.",
+    "searchCountryPlaceholder": "Rechercher un pays…",
     "amount": "Montant total",
     "asset": "Actif / description",
     "assetPlaceholder": "ex. 20t de noix de cajou brutes",
@@ -146,6 +152,7 @@
     "noDeals": "Aucune transaction pour le moment.",
     "searchPlaceholder": "Rechercher une référence ou un actif…",
     "allStates": "Tous les états",
+    "filterByState": "Filtrer par état",
     "pageSummary": "{{from}}–{{to}} sur {{total}}",
     "prevPage": "← Précédent",
     "nextPage": "Suivant →",

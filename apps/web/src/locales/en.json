@@ -31,7 +31,9 @@
     "copy": "Copy",
     "copied": "Copied to clipboard.",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "search": "Search…",
+    "noResults": "No results."
   },
   "language": {
     "title": "Choose a language"
@@ -98,7 +100,11 @@
     "draftCreated": "Draft {{reference}} created. Open it to review and submit to the seller.",
     "seller": "Seller",
     "selectSeller": "Select seller…",
-    "newSeller": "+ New",
+    "newSeller": "New seller",
+    "pickSellerTitle": "Select a seller",
+    "searchSellerPlaceholder": "Search by name or country…",
+    "noSellersFound": "No seller matches your search.",
+    "searchCountryPlaceholder": "Search a country…",
     "amount": "Total amount",
     "asset": "Asset / description",
     "assetPlaceholder": "e.g. 20t raw cashew nuts",
@@ -146,6 +152,7 @@
     "noDeals": "No deals yet.",
     "searchPlaceholder": "Search reference or asset…",
     "allStates": "All states",
+    "filterByState": "Filter by state",
     "pageSummary": "{{from}}–{{to}} of {{total}}",
     "prevPage": "← Previous",
     "nextPage": "Next →",

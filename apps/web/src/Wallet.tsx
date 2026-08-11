@@ -12,11 +12,13 @@ import { StatusPill, bankTransferStatusTone } from './components/StatusPill';
 import { Tabs } from './components/Tabs';
 import { useToast } from './toast';
 import { PageHeader } from './components/PageHeader';
+import { SelectModal } from './components/SelectModal';
 import QRCode from 'qrcode';
 
 type Deposit = { txHash: string; amount: string; asset: string; from: string; at: string };
 type InfoTab = 'overview' | 'deposits' | 'transfers' | 'destinations';
 type OpTab = 'crypto' | 'bank' | 'withdraw';
+const CURRENCY_OPTIONS = [{ value: 'USDC', label: 'USDC' }, { value: 'EURC', label: 'EURC' }];
 
 export function Wallet() {
   const { userId, wallet } = useUser();
@@ -244,9 +246,8 @@ export function Wallet() {
                   </label>
                   <label>
                     <span className="label block mb-1.5">{t('wallet.asset')}</span>
-                    <select className="field" value={bankForm.currency} onChange={(e) => setBankForm({ ...bankForm, currency: e.target.value as Currency })}>
-                      <option>USDC</option><option>EURC</option>
-                    </select>
+                    <SelectModal value={bankForm.currency} options={CURRENCY_OPTIONS} placeholder={t('wallet.asset')}
+                      title={t('wallet.asset')} onChange={(v) => setBankForm({ ...bankForm, currency: v as Currency })} />
                   </label>
                   <label className="flex-1 min-w-[160px]">
                     <span className="label block mb-1.5">{t('wallet.bankNote')}</span>
@@ -291,16 +292,15 @@ export function Wallet() {
               <div className="flex flex-wrap gap-3 items-end">
                 <label className="flex-1 min-w-[160px]">
                   <span className="label block mb-1.5">{t('wallet.to')}</span>
-                  <select className="field font-mono text-xs w-full" value={wd.destination} onChange={(e) => setWd({ ...wd, destination: e.target.value })}>
-                    <option value="">{t('wallet.selectRegistered')}</option>
-                    {dests.filter((d) => d.verified).map((d) => <option key={d.address} value={d.address}>{d.label || d.address.slice(0, 12)}…</option>)}
-                  </select>
+                  <SelectModal value={wd.destination}
+                    options={dests.filter((d) => d.verified).map((d) => ({ value: d.address, label: d.label || d.address, hint: d.label ? d.address : undefined }))}
+                    placeholder={t('wallet.selectRegistered')} title={t('wallet.to')}
+                    onChange={(destination) => setWd({ ...wd, destination })} />
                 </label>
                 <label>
                   <span className="label block mb-1.5">{t('wallet.asset')}</span>
-                  <select className="field" value={wd.currency} onChange={(e) => setWd({ ...wd, currency: e.target.value as Currency })}>
-                    <option>USDC</option><option>EURC</option>
-                  </select>
+                  <SelectModal value={wd.currency} options={CURRENCY_OPTIONS} placeholder={t('wallet.asset')}
+                    title={t('wallet.asset')} onChange={(v) => setWd({ ...wd, currency: v as Currency })} />
                 </label>
                 <label>
                   <span className="label block mb-1.5">{t('wallet.amount')}</span>

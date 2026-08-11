@@ -69,6 +69,7 @@ html {
        SVG itself, so the whole background-image is duplicated per theme here
        instead — same pattern as the shadows above. */
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%235A564E' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --chevron-gold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23966E1E' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   :root.dark {                 /* DARK (your original look) */
     --c-ink-900: 18 16 12;
@@ -87,6 +88,7 @@ html {
     --shadow-gold: 0 8px 28px -6px rgba(212, 175, 55, 0.28);
     --gradient-gold: linear-gradient(135deg, rgb(226 192 90), rgb(212 175 55));
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%239A9488' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --chevron-gold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23D4AF37' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   body {
     @apply text-cream font-sans antialiased;
@@ -126,6 +128,14 @@ html {
   .panel {
     @apply bg-ink-800/60 border border-ink-600 rounded-xl transition-shadow duration-300 ease-out;
     box-shadow: var(--shadow-panel);
+  }
+  /* Modals need a fully opaque surface, not `.panel`'s translucent one — a
+     see-through card over the backdrop-blurred overlay reads as foggy/washed
+     out, and it gets worse once a second modal (e.g. the seller picker)
+     stacks on top of a first one, each layer blurring through the last. */
+  .modal-surface {
+    @apply bg-ink-800 border border-ink-600 rounded-2xl;
+    box-shadow: var(--shadow-lg);
   }
   /* Only panels that are actually interactive (buttons/links wrapping a whole
      card) get a hover lift — plain display panels stay still, so hover never
@@ -170,17 +180,28 @@ html {
     box-shadow: var(--shadow-gold), 0 0 0 2px rgb(var(--c-ink-900)), 0 0 0 4px rgb(var(--c-gold) / 0.5);
   }
   .field {
-    @apply w-full bg-ink-900 border border-ink-600 rounded-md px-3 py-2 font-sans
-           text-cream placeholder-cream-dim/50 focus:border-gold/60
+    @apply w-full bg-ink-800 border border-ink-600 rounded-xl px-3.5 py-2.5 font-sans
+           text-cream placeholder-cream-dim/50 hover:border-ink-600/80 focus:border-gold/60
            focus:outline-none focus:ring-2 focus:ring-gold/20 transition-all duration-150 text-sm;
   }
   /* Native <select> keeps its OS-drawn arrow otherwise — inconsistent across
      browsers and can't be recolored. Swap it for our own chevron and drop the
-     browser's default affordance so every dropdown in the app looks the same. */
+     browser's default affordance so every dropdown in the app looks the same.
+     A visible hover/focus state on the chevron itself (not just the border)
+     is what makes a <select> read as clickable rather than a plain label —
+     the gold chevron on focus mirrors the gold focus ring already used
+     everywhere else. */
   select.field {
-    @apply appearance-none bg-no-repeat pr-9 cursor-pointer;
+    @apply appearance-none bg-no-repeat pr-9 cursor-pointer hover:bg-ink-700/40;
     background-image: var(--chevron);
-    background-position: right 0.85rem center;
+    background-position: right 0.9rem center;
+    background-size: 11px;
+  }
+  select.field:focus {
+    background-image: var(--chevron-gold);
+  }
+  select.field:disabled {
+    @apply cursor-not-allowed opacity-50 hover:bg-transparent;
   }
   /* Any small icon-only control (remove a row, dismiss a toast, close a
      panel) gets the same circular hover affordance and a real ≥28px hit

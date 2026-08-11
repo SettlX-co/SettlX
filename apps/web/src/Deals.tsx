@@ -9,6 +9,7 @@ import { X, Search, Inbox, Wand2, FileText, Plus } from 'lucide-react';
 import { Modal } from './components/Modal';
 import { PageHeader } from './components/PageHeader';
 import { CreateDealModal } from './components/CreateDealModal';
+import { SelectModal } from './components/SelectModal';
 
 const DEAL_STATES = [
   'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
@@ -172,11 +173,12 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           <input className="field text-sm !pl-8" placeholder={t('deals.searchPlaceholder')}
             value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <select className="field text-sm" value={stateFilter}
-          onChange={(e) => { setStateFilter(e.target.value); setOffset(0); }}>
-          <option value="">{t('deals.allStates')}</option>
-          {DEAL_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
+        <div className="w-44">
+          <SelectModal value={stateFilter}
+            options={[{ value: '', label: t('deals.allStates') }, ...DEAL_STATES.map((s) => ({ value: s, label: s }))]}
+            placeholder={t('deals.allStates')} title={t('deals.filterByState')}
+            onChange={(v) => { setStateFilter(v); setOffset(0); }} />
+        </div>
       </div>
 
       {/* Dashboard grid — one card per deal: reference/status up top, progress,
