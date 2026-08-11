@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import postgres from 'postgres';
 import { Keypair } from '@stellar/stellar-sdk';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describeStorage } from './blob-store';
 import { secretProvider, initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
@@ -107,6 +107,44 @@ async function main() {
     if (!v2) problems.push('services/settlement/dist is stale — run: pnpm --filter @settlx/settlement build');
   } catch (e: any) {
     line(WARN, 'dist build', 'could not inspect: ' + e.message);
+  }
+
+  // ---- 2b-bis. is THIS service's own compiled build in step with src? -----
+  //
+  // pm2 runs dist/server.js, and dist/ is gitignored — so `git pull` never
+  // updates the code that is actually serving traffic. Every diagnostic here
+  // runs from src via tsx, which means checkup can report a perfectly healthy
+  // deployment while the live process is months old.
+  //
+  // That is not hypothetical. A dist predating the encryption rollout queries
+  // `where email = '<plaintext>'` against a column holding ciphertext: no row
+  // ever matches, every login returns 401, and db:verify passes throughout
+  // because the DATA is fine and the CODE is stale.
+  //
+  // Compared by mtime rather than by probing for a marker string, so this keeps
+  // working for changes nobody thought to look for.
+  section('compiled deal-engine build');
+  try {
+    const distServer = join(__dirname, '..', 'dist', 'server.js');
+    const builtAt = statSync(distServer).mtimeMs;
+    const srcDir = join(__dirname);
+    let newestSrc = 0;
+    let newestName = '';
+    for (const f of readdirSync(srcDir, { recursive: true, encoding: 'utf8' }) as string[]) {
+      if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue;
+      const m = statSync(join(srcDir, f)).mtimeMs;
+      if (m > newestSrc) { newestSrc = m; newestName = f; }
+    }
+    const stale = newestSrc > builtAt;
+    const ageDays = Math.round((newestSrc - builtAt) / 86_400_000);
+    line(stale ? BAD : OK, 'dist/server.js', stale
+      ? `STALE by ~${ageDays}d — src/${newestName} is newer. pm2 is serving OLD code.`
+      : `built ${new Date(builtAt).toISOString().slice(0, 16).replace('T', ' ')} — newer than every source file`);
+    if (stale) {
+      problems.push('services/deal-engine/dist is stale — pm2 runs dist/server.js, so the live service is NOT the code in src. Run: pnpm build && pm2 restart settlx-deal-engine');
+    }
+  } catch (e: any) {
+    line(WARN, 'dist/server.js', 'could not inspect: ' + e.message);
   }
 
   // ---- 2c. where those secrets come from ----------------------------------
