@@ -92,6 +92,13 @@
       "when": 1786262400000,
       "tag": "0012_schema_drift_repair",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1786266000000,
+      "tag": "0013_bank_transfer_deal_scope",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,13 @@
+-- The last of the drift 0012 repaired: `bank_transfer_requests.deal_id`.
+--
+-- Missed by the offline check that produced 0012, which grepped for a quoted
+-- column name across ALL migration SQL rather than per table — and `"deal_id"`
+-- appears in several other CREATE TABLE statements, so it looked present. The
+-- runtime check added alongside 0012 compares Drizzle's own table definitions
+-- against information_schema table by table, and named this one on its first
+-- run. That is the difference between approximating the question and asking it.
+--
+-- NULL = an account-level top-up, which mints to the user's own wallet and is
+-- today's behaviour. A dealId scopes the transfer to that deal's escrow
+-- instead, so a fiat-funded deal can be activated by confirming the wire.
+ALTER TABLE "bank_transfer_requests" ADD COLUMN IF NOT EXISTS "deal_id" uuid;
