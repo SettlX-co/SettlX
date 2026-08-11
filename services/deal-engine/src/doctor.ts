@@ -3,6 +3,9 @@ import postgres from 'postgres';
 import { Keypair } from '@stellar/stellar-sdk';
 import { readFileSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { is, getTableName, getTableColumns } from 'drizzle-orm';
+import { PgTable } from 'drizzle-orm/pg-core';
+import { schema } from './db/client';
 import { describeStorage } from './blob-store';
 import { secretProvider, initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
 
@@ -214,6 +217,43 @@ async function main() {
       line(pending > 0 ? BAD : OK, 'migrations',
         `${(recorded as unknown[]).length} applied of ${journal.entries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
       if (pending > 0) problems.push(`${pending} migration(s) pending — run pnpm db:migrate`);
+
+      // Does the DATABASE actually have every column the CODE selects?
+      //
+      // `drizzle-kit push` mutates a database without writing a migration, so a
+      // column can exist in schema.ts, exist on a developer's machine, and
+      // exist in no migration at all — leaving any deployment built from
+      // migrations without it. Drizzle's `select()` names every column
+      // explicitly, so the first query against such a table fails outright with
+      // `column "..." does not exist`.
+      //
+      // "12 of 12 migrations applied" is no defence: every migration ran
+      // faithfully, and the missing columns were never in one. This compares
+      // the code's own table definitions against information_schema, which is
+      // the question that actually matters.
+      // Cast rather than a type predicate: each pgTable has its own literal
+      // generic type, so no single predicate is assignable to all of them.
+      const declared = Object.values(schema).filter((t) => is(t, PgTable)) as unknown as PgTable[];
+      const drift: string[] = [];
+      for (const table of declared) {
+        const name = getTableName(table);
+        if (!tables.some((t) => t.tablename === name)) { drift.push(`${name} (table missing)`); continue; }
+        const live = new Set(
+          (await sql<{ column_name: string }[]>`
+            select column_name from information_schema.columns where table_name = ${name}`)
+            .map((r) => r.column_name),
+        );
+        const absent = Object.values(getTableColumns(table))
+          .map((c) => c.name)
+          .filter((c) => !live.has(c));
+        if (absent.length) drift.push(`${name}.{${absent.join(', ')}}`);
+      }
+      line(drift.length ? BAD : OK, 'schema vs code', drift.length
+        ? `${drift.length} table(s) missing columns the code selects — ${drift.join('; ')}`
+        : `all ${declared.length} tables have every column the code selects`);
+      if (drift.length) {
+        problems.push(`schema drift: the database lacks columns declared in schema.ts (${drift.join('; ')}). Queries against those tables will 500. A migration adding them is missing — drizzle-kit push does not write one.`);
+      }
 
       const [{ n: deals }] = await sql<{ n: number }[]>`select count(*)::int n from deals`;
       const [{ n: unenc }] = await sql<{ n: number }[]>`

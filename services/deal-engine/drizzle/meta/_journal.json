@@ -85,6 +85,13 @@
       "when": 1786258800000,
       "tag": "0011_per_deal_addresses",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1786262400000,
+      "tag": "0012_schema_drift_repair",
+      "breakpoints": true
     }
   ]
 }
