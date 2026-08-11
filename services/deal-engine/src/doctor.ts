@@ -283,6 +283,22 @@ async function main() {
     ? 'operators must use WebAuthn'
     : `${mode} — a second factor is not required yet`);
 
+  // Every rate limiter keys on req.ip. Behind a reverse proxy without
+  // TRUST_PROXY_HOPS that is the proxy's address for every request on earth,
+  // so login, signup and MFA verification share ONE bucket globally — and a
+  // stranger can lock every user out of second-factor verification by burning
+  // ten attempts.
+  const hops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
+  const prod = process.env.NODE_ENV === 'production';
+  line(hops > 0 ? OK : prod ? BAD : WARN, 'TRUST_PROXY_HOPS', hops > 0
+    ? `${hops} — rate limits key on the client address the proxy observed`
+    : prod
+      ? '0 — if this service sits behind a proxy, EVERY rate limit is one global bucket'
+      : '0 — correct for a directly-reached service');
+  if (hops === 0 && prod) {
+    problems.push('TRUST_PROXY_HOPS=0 in production — if a reverse proxy fronts this service, all rate limiting is global and MFA verification can be locked out by anyone');
+  }
+
   // Step-up applies to whoever CAN satisfy it under `grace`, so it goes live
   // for an operator the moment they enroll rather than waiting on a flag.
   const stepUp = process.env.STEP_UP_ENFORCEMENT ?? 'grace';

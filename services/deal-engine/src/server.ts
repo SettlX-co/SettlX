@@ -28,7 +28,32 @@ import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
-const app = Fastify({ logger: true });
+/**
+ * How many reverse proxies sit in front of this service.
+ *
+ * Every rate limiter here keys on `req.ip`. Behind a proxy — Caddy, nginx, a
+ * load balancer — the socket address is the PROXY's, so without this setting
+ * `req.ip` is `127.0.0.1` for every request on earth and all those limiters
+ * collapse into ONE global bucket. The MFA limiter is the dangerous case: ten
+ * attempts per fifteen minutes shared by everyone means any stranger can lock
+ * every user out of second-factor verification by burning ten attempts.
+ *
+ * A COUNT, not `true`. `trustProxy: true` takes the leftmost X-Forwarded-For
+ * entry, which the client controls: Caddy appends the real address to whatever
+ * the caller sent, so a request carrying `X-Forwarded-For: 1.2.3.4` arrives as
+ * `1.2.3.4, <real>` and blind trust reads the forgery. Giving the number of
+ * hops makes Fastify count from the right and take the address the proxy
+ * actually observed — so an attacker cannot mint a fresh rate-limit bucket per
+ * request by inventing a header.
+ *
+ * Default 0: a service reached directly must not trust the header at all.
+ */
+const TRUST_PROXY_HOPS = Number(process.env.TRUST_PROXY_HOPS ?? 0);
+
+const app = Fastify({
+  logger: true,
+  ...(TRUST_PROXY_HOPS > 0 ? { trustProxy: TRUST_PROXY_HOPS } : {}),
+});
 
 // Cross-site deployments (frontend and API on different registrable domains, e.g.
 // Vercel + a bare API host) need sameSite:'none'+secure — which only works over HTTPS.
