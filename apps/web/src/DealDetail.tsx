@@ -96,6 +96,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [missions, setMissions] = useState<Mission[]>([]);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [docs, setDocs] = useState<DealDocument[]>([]);
+  const [docUploadBusy, setDocUploadBusy] = useState(false);
   const [genDocs, setGenDocs] = useState<GeneratedDocument[]>([]);
   const [genBusy, setGenBusy] = useState<OfficialDocType | ''>('');
   const [genErr, setGenErr] = useState('');
@@ -232,6 +233,28 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       await api.listAmendments(id).then(setAmendments);
     } catch (e: any) { setAmendErr(e.message); }
     finally { setAmendBusy(''); }
+  };
+
+  // Supporting documents: hashed client-side, only the filename + sha256 are
+  // anchored — no state gate on the backend, so this stays available for as
+  // long as the deal exists (this is the "add details once the seller has
+  // accepted" path for anything beyond the fixed terms/milestones).
+  const onSupportingDocs = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setDocUploadBusy(true);
+    try {
+      for (const f of Array.from(files)) {
+        const buf = await f.arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        const sha256 = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+        await api.addDocument(id, { filename: f.name, sha256 });
+      }
+      await api.getDocuments(id).then(setDocs);
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setDocUploadBusy(false);
+    }
   };
 
   if (!deal) return <PageLoader label={t('common.loading')} />;
@@ -600,6 +623,34 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
       {activeTab === 'documents' && (
       <>
+      {/* --- supporting documents: freeform uploads, hash-anchored, no state gate --- */}
+      {(isBuyer || isSeller) && (
+        <section className="panel p-6 lc-noprint">
+          <h3 className="text-lg mb-1">{t('dealDetail.supportingDocsHeading')}</h3>
+          <p className="text-cream-dim text-sm">{t('dealDetail.supportingDocsSubtitle')}</p>
+          <div className="hr-gold !mx-0 !my-4" />
+
+          <label className="btn-gold inline-block cursor-pointer">
+            {docUploadBusy ? t('templates.uploading') : t('deals.addDocuments')}
+            <input type="file" multiple className="hidden" disabled={docUploadBusy}
+              onChange={(e) => { onSupportingDocs(e.target.files); e.currentTarget.value = ''; }} />
+          </label>
+          {docs.length === 0 ? (
+            <p className="text-cream-dim/60 text-sm mt-3">{t('deals.noDocuments')}</p>
+          ) : (
+            <ul className="mt-4 space-y-2 text-sm">
+              {docs.map((d) => (
+                <li key={d.id} className="flex items-center gap-3 border-b border-ink-600/50 pb-2">
+                  <span className="text-cream">{d.filename}</span>
+                  <span className="font-mono text-[11px] text-cream-dim/70">{d.sha256.slice(0, 16)}…</span>
+                  <span className="text-cream-dim/60 text-xs ml-auto">{new Date(d.uploadedAt).toLocaleString()}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {/* --- official documents (contract, LC, deposit certificate) --- */}
       <section className="panel p-6 lc-noprint">
         <h3 className="text-lg mb-1">{t('officialDocs.heading')}</h3>
@@ -987,49 +1038,25 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           <p className="text-cream-dim/60 text-sm">{t('dealDetail.noMilestones')}</p>
         ) : (
           <>
-          {/* Desktop/tablet: table. A horizontally-scrolling table on a phone
-              is functional but never reads as "premium" — below sm, a
-              stacked card per milestone replaces it instead of shrinking. */}
-          <div className="overflow-x-auto hidden sm:block">
-          <table className="w-full text-sm min-w-[560px]">
-            <thead>
-              <tr className="border-b border-ink-600">
-                <th className="label text-left py-2 font-normal">#</th>
-                <th className="label text-left py-2 font-normal">{t('dealDetail.milestone')}</th>
-                <th className="label text-left py-2 font-normal">%</th>
-                <th className="label text-left py-2 font-normal">{t('dealDetail.amount')}</th>
-                <th className="label text-left py-2 font-normal">{t('dealDetail.state')}</th>
-                <th className="label text-right py-2 font-normal">{t('dealDetail.action')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {milestones.map((m) => (
-                <tr key={m.id} className="border-b border-ink-600/50">
-                  <td className="py-2 text-cream-dim">{m.seq}</td>
-                  <td className="py-2 text-cream">{m.title}</td>
-                  <td className="py-2 text-cream-dim">{m.pct}%</td>
-                  <td className="py-2 text-cream-dim">
-                    {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
-                  </td>
-                  <td className="py-2"><StatusPill label={m.state} tone={milestoneStateTone(m.state)} /></td>
-                  <td className="py-2 text-right">{rowActions(m)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-
-          <div className="space-y-3 sm:hidden">
+          {/* Horizontal milestone cards — number/title/state on the left, amount + actions on the right. */}
+          <div className="space-y-2.5">
             {milestones.map((m) => (
-              <div key={m.id} className="panel-flat p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-cream font-medium">#{m.seq} {m.title}</span>
+              <div key={m.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center text-xs font-semibold shrink-0">
+                    {m.seq}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-cream font-medium truncate">{m.title}</div>
+                    <div className="text-cream-dim text-xs mt-0.5">
+                      {m.pct}% · {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0 sm:justify-end">
                   <StatusPill label={m.state} tone={milestoneStateTone(m.state)} />
+                  {rowActions(m)}
                 </div>
-                <div className="text-cream-dim text-xs mt-1.5">
-                  {m.pct}% · {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
-                </div>
-                {rowActions(m) && <div className="mt-3">{rowActions(m)}</div>}
               </div>
             ))}
           </div>

@@ -3,9 +3,10 @@ import { api } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, proposalKindTone } from './components/StatusPill';
-import { CheckCircle2 } from 'lucide-react';
-import { Spinner, TableSkeleton } from './components/Loading';
+import { CheckCircle2, GitPullRequest } from 'lucide-react';
+import { Spinner } from './components/Loading';
 import { RefreshCw, Inbox } from 'lucide-react';
+import { PageHeader } from './components/PageHeader';
 
 const APPROVERS = ['SETTLX', 'DELUBAC'] as const;
 
@@ -51,25 +52,23 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
   };
 
   return (
-    <div className="space-y-6">
-      <section className="panel p-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-2xl">{t('approvals.consoleTitle')}</h2>
-            <p className="text-cream-dim text-sm mt-1">{t('approvals.subtitle')}</p>
-          </div>
+    <div>
+      <PageHeader
+        title={t('approvals.consoleTitle')}
+        subtitle={t('approvals.subtitle')}
+        action={
           <div className="flex items-center gap-2">
             <span className="label">{t('approvals.signedInAs')}</span>
             <span className="px-2.5 py-0.5 rounded-full border border-gold/40 text-gold text-[11px] tracking-wide">
               {me ?? '—'}
             </span>
           </div>
-        </div>
-        <div className="hr-gold !mx-0 !my-4" />
-
+        }
+      />
+      <section className="panel !rounded-2xl p-6">
         {loading && rows.length === 0 ? (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={3} cols={5} /></table>
+          <div className="space-y-2.5">
+            {Array.from({ length: 3 }).map((_, i) => <div key={i} className="panel-flat h-20 animate-pulse" />)}
           </div>
         ) : rows.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
@@ -77,79 +76,38 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
             <p>{t('approvals.noProposals')}</p>
           </div>
         ) : (
-          <>
-          <div className="overflow-x-auto hidden sm:block">
-          <table className="w-full text-sm min-w-[640px]">
-            <thead>
-              <tr className="border-y border-ink-600">
-                <th className="label text-left py-3 font-normal">{t('approvals.reference')}</th>
-                <th className="label text-left py-3 font-normal">{t('approvals.action')}</th>
-                <th className="label text-left py-3 font-normal">{t('approvals.amount')}</th>
-                <th className="label text-left py-3 font-normal">{t('approvals.signatures')}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => {
-                const signedBy = new Set(row.approvals.map((a) => a.approver));
-                const iSigned = me ? signedBy.has(me) : true; // disable if we can't tell who we are
-                const key = row.dealId + row.kind;
-                return (
-                  <tr key={key} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
-                    <td className="py-3 font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</td>
-                    <td><StatusPill label={row.kind} tone={proposalKindTone(row.kind)} /></td>
-                    <td className="text-cream">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</td>
-                    <td>
-                      <div className="flex gap-1.5">
+          <div className="space-y-2.5">
+            {rows.map((row) => {
+              const signedBy = new Set(row.approvals.map((a) => a.approver));
+              const iSigned = me ? signedBy.has(me) : true; // disable if we can't tell who we are
+              const key = row.dealId + row.kind;
+              return (
+                <div key={key} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                    <span className="w-11 h-11 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                      <GitPullRequest size={17} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</span>
+                        <StatusPill label={row.kind} tone={proposalKindTone(row.kind)} />
+                      </div>
+                      <div className="text-cream text-sm mt-1">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</div>
+                      <div className="flex gap-1.5 mt-1.5">
                         {APPROVERS.map((a) => (
                           <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${
                             signedBy.has(a) ? 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300' : 'border-ink-600 text-cream-dim/50'
                           }`}>{signedBy.has(a) && <CheckCircle2 size={11} />}{a}</span>
                         ))}
                       </div>
-                    </td>
-                    <td className="py-3 text-right whitespace-nowrap">
-                      <button onClick={() => onOpen(row.dealId)} className="text-gold hover:text-gold-soft mr-4 transition-colors">{t('common.open')}</button>
-                      <button
-                        onClick={() => cosign(row)}
-                        disabled={!!busy || iSigned}
-                        className="btn-gold"
-                        title={iSigned ? t('approvals.alreadySignedTitle', { me }) : ''}>
-                        {busy === key ? <Spinner size={13} /> : iSigned ? t('approvals.meSigned', { me }) : t('approvals.cosignAs', { me })}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          </div>
-
-          <div className="space-y-2 sm:hidden">
-            {rows.map((row) => {
-              const signedBy = new Set(row.approvals.map((a) => a.approver));
-              const iSigned = me ? signedBy.has(me) : true;
-              const key = row.dealId + row.kind;
-              return (
-                <div key={key} className="panel-flat p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</span>
-                    <StatusPill label={row.kind} tone={proposalKindTone(row.kind)} />
+                    </div>
                   </div>
-                  <div className="text-cream text-sm mt-1.5">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</div>
-                  <div className="flex gap-1.5 mt-2">
-                    {APPROVERS.map((a) => (
-                      <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${
-                        signedBy.has(a) ? 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300' : 'border-ink-600 text-cream-dim/50'
-                      }`}>{signedBy.has(a) && <CheckCircle2 size={11} />}{a}</span>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between mt-3">
+                  <div className="flex items-center gap-4 shrink-0 sm:justify-end">
                     <button onClick={() => onOpen(row.dealId)} className="text-gold hover:text-gold-soft text-sm transition-colors">{t('common.open')}</button>
                     <button
                       onClick={() => cosign(row)}
                       disabled={!!busy || iSigned}
-                      className="btn-gold !py-1 !px-3 text-xs"
+                      className="btn-gold text-sm"
                       title={iSigned ? t('approvals.alreadySignedTitle', { me }) : ''}>
                       {busy === key ? <Spinner size={13} /> : iSigned ? t('approvals.meSigned', { me }) : t('approvals.cosignAs', { me })}
                     </button>
@@ -158,7 +116,6 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
               );
             })}
           </div>
-          </>
         )}
 
         {msg && <p className="text-emerald-700 dark:text-emerald-300 text-sm mt-4">{msg}</p>}

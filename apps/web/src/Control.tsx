@@ -3,10 +3,11 @@ import { api } from './api';
 import type { Mission, ControllerProfile } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, missionStatusTone } from './components/StatusPill';
-import { ArrowLeft, Star, Anchor, PackageCheck } from 'lucide-react';
+import { ArrowLeft, Star, Anchor, PackageCheck, ClipboardCheck } from 'lucide-react';
 import { Spinner, CardSkeleton } from './components/Loading';
 import { PromptDialog } from './components/Modal';
 import { Checkbox } from './components/Checkbox';
+import { PageHeader } from './components/PageHeader';
 
 /**
  * Controller ("contrôleur") interface — mobile-first.
@@ -36,17 +37,18 @@ export function Control() {
     .reduce((s, m) => s + Number(m.feeAmount ?? 0), 0);
 
   return (
-    <div className="max-w-xl mx-auto space-y-6">
+    <div className="max-w-xl mx-auto">
+      <PageHeader title={t('control.title')} />
+      <div className="space-y-6">
       {/* profile strip */}
       <section className="panel p-5">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-2xl">{t('control.title')}</h2>
-          {profile && (
+        {profile && (
+          <div className="flex items-center justify-end mb-1">
             <span className="text-gold text-sm inline-flex items-center gap-1">
               <Star size={14} className="fill-gold" /> {Number(profile.rating).toFixed(2)}
             </span>
-          )}
-        </div>
+          </div>
+        )}
         {profile && (
           <div className="mt-3 grid grid-cols-3 gap-3 text-center">
             <Stat label={t('control.missions')} value={String(profile.missionsCompleted)} />
@@ -79,17 +81,22 @@ export function Control() {
           )}
           {missions.map((m) => (
             <button key={m.id} onClick={() => setOpenId(m.id)}
-              className="panel p-4 w-full text-left hover:border-gold/40 transition-colors">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-xs text-cream-dim">{m.deal?.reference}</span>
-                <StatusPill label={m.status} tone={missionStatusTone(m.status)} />
-              </div>
-              <div className="mt-2 text-cream text-sm">
-                {m.deal?.assetDescription || m.deal?.productType || '—'}
-              </div>
-              <div className="mt-1 flex items-center justify-between text-xs text-cream-dim">
-                <span className="inline-flex items-center gap-1"><Anchor size={12} /> {m.deal?.destinationPort ?? '—'} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}</span>
-                <span className="text-cream">{Number(m.feeAmount ?? 0).toFixed(0)} USDC</span>
+              className="flex items-start gap-3 p-4 w-full text-left bg-ink-900/40 border border-ink-600/60 rounded-2xl hover:border-gold/30 hover:shadow-md transition-all duration-200">
+              <span className="w-11 h-11 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                <ClipboardCheck size={17} />
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-cream-dim">{m.deal?.reference}</span>
+                  <StatusPill label={m.status} tone={missionStatusTone(m.status)} />
+                </div>
+                <div className="mt-1.5 text-cream text-sm truncate">
+                  {m.deal?.assetDescription || m.deal?.productType || '—'}
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-xs text-cream-dim">
+                  <span className="inline-flex items-center gap-1 truncate"><Anchor size={12} className="shrink-0" /> {m.deal?.destinationPort ?? '—'} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}</span>
+                  <span className="text-cream shrink-0">{Number(m.feeAmount ?? 0).toFixed(0)} USDC</span>
+                </div>
               </div>
             </button>
           ))}
@@ -97,6 +104,7 @@ export function Control() {
       )}
 
       {open && <MissionDetail mission={open} onBack={() => { setOpenId(null); load(); }} onChanged={load} />}
+      </div>
     </div>
   );
 }
@@ -122,6 +130,11 @@ function MissionDetail({ mission, onBack, onChanged }: {
   const editable = mission.status === 'ASSIGNED' || mission.status === 'ACCEPTED';
   const allChecked = checks.lcVerified && checks.deliveryNoteVerified && checks.contentsMatch;
   const canSubmit = editable && allChecked && mission.photos.length > 0 && !busy;
+
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const stepValid = { 1: allChecked, 2: mission.photos.length > 0, 3: true } as const;
+  const stepTitleKey = { 1: 'control.stepChecklistTitle', 2: 'control.stepPhotosTitle', 3: 'control.stepReviewTitle' } as const;
+  const stepHintKey = { 1: 'control.stepChecklistHint', 2: 'control.stepPhotosHint', 3: 'control.stepReviewHint' } as const;
 
   const accept = async () => {
     setBusy('accept'); setErr('');
@@ -206,73 +219,133 @@ function MissionDetail({ mission, onBack, onChanged }: {
         </div>
       )}
 
-      {/* checklist */}
-      <div className="space-y-2">
-        <h4 className="label">{t('control.checklist')}</h4>
-        <Check label={t('control.lcRespected')} checked={checks.lcVerified} disabled={!editable}
-          onChange={(v) => setChecks({ ...checks, lcVerified: v })} />
-        <Check label={t('control.deliveryNoteOk')} checked={checks.deliveryNoteVerified} disabled={!editable}
-          onChange={(v) => setChecks({ ...checks, deliveryNoteVerified: v })} />
-        <Check label={t('control.contentsMatch')} checked={checks.contentsMatch} disabled={!editable}
-          onChange={(v) => setChecks({ ...checks, contentsMatch: v })} />
-      </div>
+      {editable ? (
+        <>
+          {/* --- wizard progress --- */}
+          <div>
+            <div className="flex items-center justify-between text-xs text-cream-dim mb-1.5">
+              <span>{t('control.stepOf', { n: step, total: 3 })}</span>
+              <span>{Math.round((step / 3) * 100)}%</span>
+            </div>
+            <div className="w-full bg-ink-600 h-2 rounded-full overflow-hidden">
+              <div className="h-full bg-gold rounded-full transition-all duration-300 ease-out" style={{ width: `${(step / 3) * 100}%` }} />
+            </div>
+          </div>
 
-      {/* photos */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
-          <h4 className="label">{t('control.photos')} ({mission.photos.length})</h4>
-          {editable && (
-            <button onClick={() => fileRef.current?.click()} disabled={!!busy}
-              className="text-gold hover:text-gold-soft text-sm">
-              {busy === 'photo' ? t('control.uploading') : `+ ${t('control.addPhoto')}`}
-            </button>
-          )}
-        </div>
-        <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple
-          className="hidden" onChange={(e) => { onPhotos(e.target.files); e.currentTarget.value = ''; }} />
-        {mission.photos.length === 0 && (
-          <p className="text-cream-dim/60 text-sm">{t('control.noPhotos')}</p>
-        )}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {mission.photos.map((p) => (
-            <a key={p.id} href={api.missionPhotoUrl(mission.id, p.id)} target="_blank" rel="noreferrer"
-              className="block">
-              <img src={api.missionPhotoUrl(mission.id, p.id)} alt={p.filename}
-                className="w-full h-24 object-cover rounded-md border border-ink-600" />
-            </a>
-          ))}
-        </div>
-      </div>
+          <div className="border border-ink-600 rounded-2xl p-5 sm:p-6">
+            <h4 className="text-lg font-semibold text-cream">{t(stepTitleKey[step])}</h4>
+            <p className="text-cream-dim text-sm mt-1 mb-4">{t(stepHintKey[step])}</p>
 
-      {/* buyer/seller rating */}
-      <div className="space-y-2">
-        <h4 className="label">{t('control.rateParties')}</h4>
-        <div className="flex items-center justify-between panel !p-3">
-          <span className="text-sm text-cream">{t('control.rateBuyer')}</span>
-          <StarPicker value={buyerRating} disabled={!editable} onChange={setBuyerRating} />
-        </div>
-        <div className="flex items-center justify-between panel !p-3">
-          <span className="text-sm text-cream">{t('control.rateSeller')}</span>
-          <StarPicker value={sellerRating} disabled={!editable} onChange={setSellerRating} />
-        </div>
-      </div>
+            {step === 1 && (
+              <div className="space-y-2">
+                <Check label={t('control.lcRespected')} checked={checks.lcVerified}
+                  onChange={(v) => setChecks({ ...checks, lcVerified: v })} />
+                <Check label={t('control.deliveryNoteOk')} checked={checks.deliveryNoteVerified}
+                  onChange={(v) => setChecks({ ...checks, deliveryNoteVerified: v })} />
+                <Check label={t('control.contentsMatch')} checked={checks.contentsMatch}
+                  onChange={(v) => setChecks({ ...checks, contentsMatch: v })} />
+              </div>
+            )}
 
-      {/* notes */}
-      <div>
-        <h4 className="label mb-2">{t('control.notes')}</h4>
-        <textarea className="field w-full min-h-20" value={notes} disabled={!editable}
-          placeholder={t('control.notesPlaceholder')}
-          onChange={(e) => setNotes(e.target.value)} />
-      </div>
+            {step === 2 && (
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <h5 className="label">{t('control.photos')} ({mission.photos.length})</h5>
+                  <button onClick={() => fileRef.current?.click()} disabled={!!busy}
+                    className="text-gold hover:text-gold-soft text-sm">
+                    {busy === 'photo' ? t('control.uploading') : `+ ${t('control.addPhoto')}`}
+                  </button>
+                </div>
+                <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple
+                  className="hidden" onChange={(e) => { onPhotos(e.target.files); e.currentTarget.value = ''; }} />
+                {mission.photos.length === 0 && (
+                  <p className="text-cream-dim/60 text-sm">{t('control.noPhotos')}</p>
+                )}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {mission.photos.map((p) => (
+                    <a key={p.id} href={api.missionPhotoUrl(mission.id, p.id)} target="_blank" rel="noreferrer"
+                      className="block">
+                      <img src={api.missionPhotoUrl(mission.id, p.id)} alt={p.filename}
+                        className="w-full h-24 object-cover rounded-md border border-ink-600" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {editable && (
-        <div className="space-y-2">
-          <button onClick={submit} disabled={!canSubmit} className="btn-gold w-full">
-            {busy === 'submit' ? t('control.submitting') : t('control.validate')}
-          </button>
-          {!allChecked && <p className="text-cream-dim/70 text-xs text-center">{t('control.allChecksRequired')}</p>}
-          {allChecked && mission.photos.length === 0 && (
-            <p className="text-cream-dim/70 text-xs text-center">{t('control.photoRequired')}</p>
+            {step === 3 && (
+              <div className="space-y-5">
+                <div className="space-y-2">
+                  <h5 className="label">{t('control.rateParties')}</h5>
+                  <div className="flex items-center justify-between panel !p-3">
+                    <span className="text-sm text-cream">{t('control.rateBuyer')}</span>
+                    <StarPicker value={buyerRating} onChange={setBuyerRating} />
+                  </div>
+                  <div className="flex items-center justify-between panel !p-3">
+                    <span className="text-sm text-cream">{t('control.rateSeller')}</span>
+                    <StarPicker value={sellerRating} onChange={setSellerRating} />
+                  </div>
+                </div>
+                <div>
+                  <h5 className="label mb-2">{t('control.notes')}</h5>
+                  <textarea className="field w-full min-h-20" value={notes}
+                    placeholder={t('control.notesPlaceholder')}
+                    onChange={(e) => setNotes(e.target.value)} />
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-5 mt-5 border-t border-ink-600">
+              {step > 1 ? (
+                <button onClick={() => setStep((s) => (s - 1) as 1 | 2 | 3)}
+                  className="bg-ink-700/60 text-cream hover:bg-ink-700 rounded-full px-5 py-2 text-sm font-medium transition-colors">
+                  {t('common.back')}
+                </button>
+              ) : <span />}
+              {step < 3 ? (
+                <button onClick={() => setStep((s) => (s + 1) as 1 | 2 | 3)} disabled={!stepValid[step]}
+                  className="btn-gold rounded-full px-6">
+                  {t('control.continue')}
+                </button>
+              ) : (
+                <button onClick={submit} disabled={!canSubmit} className="btn-gold rounded-full px-6">
+                  {busy === 'submit' ? t('control.submitting') : t('control.validate')}
+                </button>
+              )}
+            </div>
+          </div>
+          {step === 1 && !allChecked && <p className="text-cream-dim/70 text-xs text-center">{t('control.allChecksRequired')}</p>}
+          {step === 2 && mission.photos.length === 0 && <p className="text-cream-dim/70 text-xs text-center">{t('control.photoRequired')}</p>}
+        </>
+      ) : (
+        <div className="space-y-5">
+          {/* --- read-only recap once the mission is no longer editable --- */}
+          <div className="space-y-2">
+            <h4 className="label">{t('control.checklist')}</h4>
+            <Check label={t('control.lcRespected')} checked={checks.lcVerified} disabled onChange={() => {}} />
+            <Check label={t('control.deliveryNoteOk')} checked={checks.deliveryNoteVerified} disabled onChange={() => {}} />
+            <Check label={t('control.contentsMatch')} checked={checks.contentsMatch} disabled onChange={() => {}} />
+          </div>
+          <div>
+            <h4 className="label mb-2">{t('control.photos')} ({mission.photos.length})</h4>
+            {mission.photos.length === 0 ? (
+              <p className="text-cream-dim/60 text-sm">{t('control.noPhotos')}</p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {mission.photos.map((p) => (
+                  <a key={p.id} href={api.missionPhotoUrl(mission.id, p.id)} target="_blank" rel="noreferrer" className="block">
+                    <img src={api.missionPhotoUrl(mission.id, p.id)} alt={p.filename}
+                      className="w-full h-24 object-cover rounded-md border border-ink-600" />
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+          {notes && (
+            <div>
+              <h4 className="label mb-1">{t('control.notes')}</h4>
+              <p className="text-cream-dim text-sm whitespace-pre-wrap">{notes}</p>
+            </div>
           )}
         </div>
       )}

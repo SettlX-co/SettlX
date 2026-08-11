@@ -4,12 +4,12 @@ import type { Person, CreatedPerson, ImportResult } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
-import { TableSkeleton } from './components/Loading';
 import { Modal } from './components/Modal';
 import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2 } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { useToast } from './toast';
 import { TONE_BAR_CLASS } from './components/StatusPill';
+import { PageHeader } from './components/PageHeader';
 
 type PartyRole = 'BUYER' | 'SELLER' | 'INSPECTOR';
 
@@ -176,10 +176,11 @@ export function Admin() {
     .map(([code, count]) => ({ label: countryLabel(code), count }));
 
   return (
-    <div className="space-y-6">
-      <section className="panel p-6">
-        <h2 className="text-2xl mb-1 inline-flex items-center gap-2"><Users size={22} className="text-gold" />{t('admin.heading')}</h2>
-        <p className="text-cream-dim text-sm">{t('admin.subtitle')}</p>
+    <div>
+      <PageHeader title={t('admin.heading')} subtitle={t('admin.subtitle')} />
+      <div className="space-y-6">
+      <section className="panel !rounded-2xl p-6">
+        <h3 className="text-lg mb-1 inline-flex items-center gap-2"><Users size={18} className="text-gold" />{t('admin.createSectionTitle')}</h3>
         <div className="hr-gold !mx-0 !my-4" />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -248,16 +249,16 @@ export function Admin() {
 
       {!loading && people.length > 0 && (
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="panel p-6 lg:col-span-2">
+          <div className="panel !rounded-2xl p-6 lg:col-span-2">
             <h3 className="label mb-4 inline-flex items-center gap-1.5"><TrendingUp size={13} />{t('admin.growthTitle')}</h3>
             <GrowthChart people={people} />
           </div>
-          <div className="panel p-6">
+          <div className="panel !rounded-2xl p-6">
             <h3 className="label mb-4 inline-flex items-center gap-1.5"><PieChart size={13} />{t('admin.byRole')}</h3>
             <BreakdownBars rows={roleRows} toneOf={(label) => roleToneByLabel.get(label) ?? 'neutral'} />
           </div>
           {countryRows.length > 0 && (
-            <div className="panel p-6 lg:col-span-3">
+            <div className="panel !rounded-2xl p-6 lg:col-span-3">
               <h3 className="label mb-4 inline-flex items-center gap-1.5"><Globe2 size={13} />{t('admin.byCountry')}</h3>
               <BreakdownBars rows={countryRows} toneOf={() => 'gold'} />
             </div>
@@ -265,11 +266,11 @@ export function Admin() {
         </section>
       )}
 
-      <section className="panel p-6">
+      <section className="panel !rounded-2xl p-6">
         <h3 className="text-lg mb-4">{t('admin.directory')}</h3>
         {loading && people.length === 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={4} cols={5} /></table>
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => <div key={i} className="panel-flat h-16 animate-pulse" />)}
           </div>
         ) : people.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
@@ -277,32 +278,30 @@ export function Admin() {
             <p className="text-sm">{t('admin.none')}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[640px]">
-              <thead>
-                <tr className="border-b border-ink-600">
-                  <th className="label text-left py-2 font-normal">{t('admin.name')}</th>
-                  <th className="label text-left py-2 font-normal">{t('admin.role')}</th>
-                  <th className="label text-left py-2 font-normal">{t('admin.email')}</th>
-                  <th className="label text-left py-2 font-normal">{t('admin.country')}</th>
-                  <th className="label text-left py-2 font-normal">{t('admin.rating')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {people.map((p) => (
-                  <tr key={p.userId} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
-                    <td className="py-2 text-cream">{p.name}</td>
-                    <td className="py-2"><StatusPill label={p.role} tone={roleTone(p.role)} /></td>
-                    <td className="py-2 text-cream-dim">{p.email ?? '—'}</td>
-                    <td className="py-2 text-cream-dim">{countryLabel(p.country)}</td>
-                    <td className="py-2 text-cream-dim">{p.ratingCount > 0 ? `★${(p.ratingSum / p.ratingCount).toFixed(1)} (${p.ratingCount})` : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="space-y-2">
+            {people.map((p) => (
+              <div key={p.userId} className="flex items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-full bg-gold/10 text-gold flex items-center justify-center text-xs font-semibold shrink-0 uppercase">
+                    {p.name.slice(0, 2)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-cream truncate">{p.name}</span>
+                      <StatusPill label={p.role} tone={roleTone(p.role)} />
+                    </div>
+                    <div className="text-cream-dim text-xs mt-0.5 truncate">{p.email ?? '—'} · {countryLabel(p.country)}</div>
+                  </div>
+                </div>
+                <span className="text-cream-dim text-xs shrink-0">
+                  {p.ratingCount > 0 ? `★${(p.ratingSum / p.ratingCount).toFixed(1)} (${p.ratingCount})` : '—'}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </section>
+      </div>
 
       {created && (
         <Modal onClose={() => setCreated(null)}>

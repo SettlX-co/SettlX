@@ -49,7 +49,7 @@ export function Register() {
           {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
         </button>
       </div>
-      <div className="panel p-8 w-full max-w-sm space-y-5">
+      <div className="panel !rounded-2xl p-8 w-full max-w-sm space-y-5">
         <div className="text-center">
           <span className="inline-flex items-center gap-2 text-2xl tracking-wide font-serif">
             <Logomark size={26} />

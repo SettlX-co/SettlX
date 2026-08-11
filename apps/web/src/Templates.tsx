@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { api, COUNTRIES } from './api';
 import type { DocumentTemplate, OfficialDocType } from './api';
 import { useTranslation } from 'react-i18next';
-import { X, FileStack } from 'lucide-react';
-import { TableSkeleton } from './components/Loading';
+import { X, FileStack, FileEdit } from 'lucide-react';
 import { ConfirmDialog } from './components/Modal';
+import { PageHeader } from './components/PageHeader';
 
 const DOC_TYPES: OfficialDocType[] = [
   'PURCHASE_CONTRACT', 'LETTER_OF_CREDIT', 'DEPOSIT_CERTIFICATE',
@@ -119,11 +119,11 @@ export function Templates() {
   const current = form.id ? templates.find((tp) => tp.id === form.id) : null;
 
   return (
-    <div className="space-y-6">
-      <section className="panel p-6">
-        <h2 className="text-2xl mb-1">{t('templates.heading')}</h2>
-        <p className="text-cream-dim text-sm">{t('templates.subtitle')}</p>
-        <div className="hr-gold !mx-0 !my-4" />
+    <div>
+      <PageHeader title={t('templates.heading')} subtitle={t('templates.subtitle')} />
+      <div className="space-y-6">
+      <section className="panel !rounded-2xl p-6">
+        <h3 className="text-lg mb-4 inline-flex items-center gap-2"><FileEdit size={18} className="text-gold" />{t('templates.newTemplate')}</h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="block">
@@ -220,11 +220,11 @@ export function Templates() {
         </div>
       </section>
 
-      <section className="panel p-6">
+      <section className="panel !rounded-2xl p-6">
         <h3 className="text-lg mb-4">{t('templates.existing')}</h3>
         {listLoading && templates.length === 0 ? (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[640px]"><TableSkeleton rows={3} cols={5} /></table>
+          <div className="space-y-2">
+            {Array.from({ length: 3 }).map((_, i) => <div key={i} className="panel-flat h-16 animate-pulse" />)}
           </div>
         ) : templates.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-10 text-cream-dim/60">
@@ -232,35 +232,30 @@ export function Templates() {
             <p className="text-sm">{t('templates.none')}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[640px]">
-            <thead>
-              <tr className="border-b border-ink-600">
-                <th className="label text-left py-2 font-normal">{t('templates.docType')}</th>
-                <th className="label text-left py-2 font-normal">{t('templates.country')}</th>
-                <th className="label text-left py-2 font-normal">{t('templates.label')}</th>
-                <th className="label text-left py-2 font-normal">{t('templates.updated')}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {templates.map((tp) => (
-                <tr key={tp.id} className="border-b border-ink-600/50 hover:bg-ink-700/40 transition-colors">
-                  <td className="py-2 text-cream">{t(`officialDocs.type.${tp.docType}`)}</td>
-                  <td className="py-2 text-cream-dim">{countryLabel(tp.countryCode)}</td>
-                  <td className="py-2 text-cream-dim">{tp.label}</td>
-                  <td className="py-2 text-cream-dim/70 text-xs">{new Date(tp.updatedAt).toLocaleDateString()}</td>
-                  <td className="py-2 text-right whitespace-nowrap">
-                    <button onClick={() => edit(tp)} className="text-gold hover:text-gold-soft mr-4">{t('common.open')}</button>
-                    <button onClick={() => setRemoving(tp)} className="text-cream-dim hover:text-red-400">{t('common.remove')}</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="space-y-2">
+            {templates.map((tp) => (
+              <div key={tp.id} className="flex items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                    <FileStack size={16} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-cream truncate">{tp.label}</div>
+                    <div className="text-cream-dim text-xs mt-0.5">
+                      {t(`officialDocs.type.${tp.docType}`)} · {countryLabel(tp.countryCode)} · {new Date(tp.updatedAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-4 shrink-0">
+                  <button onClick={() => edit(tp)} className="text-gold hover:text-gold-soft text-sm">{t('common.open')}</button>
+                  <button onClick={() => setRemoving(tp)} className="text-cream-dim hover:text-red-400 text-sm">{t('common.remove')}</button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>
+      </div>
 
       {removing && (
         <ConfirmDialog

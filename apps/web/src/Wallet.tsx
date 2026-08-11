@@ -5,12 +5,13 @@ import { fmtMoney } from './format';
 import { useUser } from './user';
 import { useTranslation } from 'react-i18next';
 import {
-  CheckCircle2, Clock, Coins, Send, RefreshCw, Wallet as WalletIcon, ShieldPlus,
+  CheckCircle2, Clock, Coins, Send, RefreshCw, ShieldPlus,
   Landmark, QrCode, Copy, SlidersHorizontal,
 } from 'lucide-react';
 import { StatusPill, bankTransferStatusTone } from './components/StatusPill';
 import { Tabs } from './components/Tabs';
 import { useToast } from './toast';
+import { PageHeader } from './components/PageHeader';
 import QRCode from 'qrcode';
 
 type Deposit = { txHash: string; amount: string; asset: string; from: string; at: string };
@@ -97,11 +98,11 @@ export function Wallet() {
   };
 
   return (
-    <div className="space-y-4 max-w-2xl mx-auto">
+    <div className="max-w-2xl mx-auto">
+      <PageHeader title={t('wallet.title')} subtitle={t('wallet.pageSubtitle')} />
+      <div className="space-y-4">
       {/* --- account card: identity, balances, history — one card, switchable views --- */}
-      <section className="panel p-5">
-        <h2 className="text-2xl mb-1 inline-flex items-center gap-2"><WalletIcon size={20} className="text-gold" />{t('wallet.title')}</h2>
-        <div className="hr-gold !mx-0 !my-3" />
+      <section className="panel !rounded-2xl p-6">
         {!wallet ? (
           <p className="text-cream-dim/60 text-sm">{t('wallet.loading')}</p>
         ) : (
@@ -122,9 +123,9 @@ export function Wallet() {
                 <p className="text-xs font-mono break-all text-cream-dim">{wallet}</p>
                 <div className="flex flex-wrap gap-6 mt-3">
                   {bal.map((b) => (
-                    <div key={b.code} className="text-sm inline-flex items-center gap-1.5">
-                      <Coins size={14} className="text-gold" />
-                      <span className="label">{b.code}</span> <span className="text-cream ml-1">{fmtMoney(b.balance)}</span>
+                    <div key={b.code} className="inline-flex items-center gap-2">
+                      <Coins size={16} className="text-gold" />
+                      <span className="label">{b.code}</span> <span className="text-cream ml-1 text-xl font-bold">{fmtMoney(b.balance)}</span>
                     </div>
                   ))}
                   {bal.length === 0 && <span className="text-cream-dim/60 text-sm">{t('wallet.noBalances')}</span>}
@@ -201,7 +202,7 @@ export function Wallet() {
 
       {/* --- operations card: deposit / bank / withdraw — one card, switchable actions --- */}
       {wallet && (
-        <section className="panel p-5">
+        <section className="panel !rounded-2xl p-6">
           <h3 className="text-lg mb-1 inline-flex items-center gap-2"><SlidersHorizontal size={18} className="text-gold" />{t('wallet.operationsTitle')}</h3>
           <p className="text-cream-dim text-sm mb-3">{t('wallet.operationsHint')}</p>
           <Tabs
@@ -311,6 +312,7 @@ export function Wallet() {
           )}
         </section>
       )}
+      </div>
     </div>
   );
 }

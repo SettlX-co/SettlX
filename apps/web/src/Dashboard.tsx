@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { dealStateTone, TONE_BAR_CLASS } from './components/StatusPill';
 import { TileSkeleton, Skeleton } from './components/Loading';
 import { TrendingUp, Users, AlertTriangle, Landmark, RefreshCw } from 'lucide-react';
+import { PageHeader } from './components/PageHeader';
 
 type Kpis = Awaited<ReturnType<typeof api.dashboardKpis>>;
 
@@ -73,17 +74,18 @@ export function Dashboard() {
     : null;
 
   return (
-    <div className="space-y-6">
-      <section className="panel p-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-2xl">{t('dashboard.heading')}</h2>
-            <p className="text-cream-dim text-sm font-sans mt-1">{t('dashboard.subtitle')}</p>
-          </div>
-          <button onClick={load} className="text-gold hover:text-gold-soft text-xs font-sans font-medium transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
-        </div>
-      </section>
+    <div>
+      <PageHeader
+        title={t('dashboard.heading')}
+        subtitle={t('dashboard.subtitle')}
+        action={
+          <button onClick={load} className="btn text-sm inline-flex items-center gap-2">
+            <RefreshCw size={14} />{t('common.refresh')}
+          </button>
+        }
+      />
 
+      <div className="space-y-6">
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
 
       {loading && !data && (
@@ -182,6 +184,7 @@ export function Dashboard() {
           </section>
         </>
       )}
+      </div>
     </div>
   );
 }

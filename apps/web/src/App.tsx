@@ -15,10 +15,10 @@ import { Templates } from './Templates';
 import { Admin } from './Admin';
 import { Register } from './Register';
 import { useTheme } from './theme';
-import { StatusPill } from './components/StatusPill';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
+  ShieldCheck, MoreVertical,
 } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -72,150 +72,144 @@ function Shell() {
 
   const { theme, toggle } = useTheme();
   const { i18n } = useTranslation();
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-  const navCls = (active: boolean) =>
-    `text-sm font-sans transition-all duration-200 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full ${
+  type NavName = Exclude<View['name'], 'deal'>;
+  type NavItem = { name: NavName; labelKey: string; icon: typeof LayoutDashboard; show: boolean };
+  const allNavItems: NavItem[] = [
+    { name: 'control', labelKey: 'nav.control', icon: ClipboardCheck, show: isController },
+    { name: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard, show: isOperator },
+    { name: 'deals', labelKey: 'nav.deals', icon: FileText, show: true },
+    { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator },
+    { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator },
+    { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
+    { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
+    { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
+    { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
+    { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: isCustomer },
+  ];
+  const navItems = allNavItems.filter((i) => i.show);
+
+  const isActive = (n: NavName) => n === view.name || (n === 'deals' && view.name === 'deal');
+  const goTo = (n: NavName) => setView({ name: n } as View);
+
+  const navBtnCls = (active: boolean) =>
+    `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium font-sans transition-all duration-200 w-full text-left ${
       active ? 'text-gold bg-gold/10' : 'text-cream-dim hover:text-cream hover:bg-ink-700/60'
     }`;
 
-  return (
-    <div className="min-h-screen bg-ink-900 text-cream font-sans">
-      <header className="sticky top-0 z-30 border-b border-ink-600 bg-ink-900/80 backdrop-blur-md px-4 sm:px-6 py-3.5">
-        <div className="flex items-center gap-4 sm:gap-6">
-          <span className="flex items-center gap-2.5">
-            <Logomark size={28} />
-            <span className="text-xl tracking-wide font-serif">Settl<span className="text-gold">X</span></span>
-          </span>
-          <nav className="hidden md:flex items-center gap-1">
-            {isController && (
-              <button onClick={() => setView({ name: 'control' })} className={navCls(view.name === 'control')}><ClipboardCheck size={15} />{t('nav.control')}</button>
-            )}
-            {isOperator && (
-              <button onClick={() => setView({ name: 'dashboard' })} className={navCls(view.name === 'dashboard')}><LayoutDashboard size={15} />{t('nav.dashboard')}</button>
-            )}
-            <button onClick={() => setView({ name: 'deals' })} className={navCls(view.name === 'deals' || view.name === 'deal')}><FileText size={15} />{t('nav.deals')}</button>
-            {isOperator && (
-              <button onClick={() => setView({ name: 'approvals' })} className={navCls(view.name === 'approvals')}><GitPullRequest size={15} />{t('nav.approvals')}</button>
-            )}
-            {isOperator && (
-              <button onClick={() => setView({ name: 'disputes' })} className={navCls(view.name === 'disputes')}><AlertTriangle size={15} />{t('nav.disputes')}</button>
-            )}
-            {isOperator && (
-              <button onClick={() => setView({ name: 'treasury' })} className={navCls(view.name === 'treasury')}><Landmark size={15} />{t('nav.treasury')}</button>
-            )}
-            {isOperator && (
-              <button onClick={() => setView({ name: 'bankTransfers' })} className={navCls(view.name === 'bankTransfers')}><Building2 size={15} />{t('nav.bankTransfers')}</button>
-            )}
-            {isSettlxOperator && (
-              <button onClick={() => setView({ name: 'templates' })} className={navCls(view.name === 'templates')}><FileEdit size={15} />{t('nav.templates')}</button>
-            )}
-            {isSettlxOperator && (
-              <button onClick={() => setView({ name: 'admin' })} className={navCls(view.name === 'admin')}><Users size={15} />{t('nav.admin')}</button>
-            )}
-            {isCustomer && (
-              <button onClick={() => setView({ name: 'wallet' })} className={navCls(view.name === 'wallet')}><WalletIcon size={15} />{t('nav.wallet')}</button>
-            )}
-          </nav>
-          <div className="hidden md:flex ml-auto items-center gap-4">
-            <LangSwitch value={i18n.language} onChange={(code) => {
-              i18n.changeLanguage(code);
-              localStorage.setItem('settlx-lang', code);
-            }} />
-            <button
-              onClick={toggle}
-              className="icon-btn"
-              title={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
-              aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
-            >
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-            </button>
-            <StatusPill label={badge ?? ''} tone="gold" />
-            <span className="text-cream-dim/60 text-xs">{session?.email}</span>
-            <button onClick={logout} className="text-cream-dim hover:text-cream text-sm transition-colors inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 hover:bg-ink-700/60" title={t('nav.signOut')}>
-              <LogOut size={15} />{t('nav.signOut')}
-            </button>
+  const initials = (session?.email ?? '?').slice(0, 2).toUpperCase();
+
+  const SidebarContent = ({ onNavigate }: { onNavigate?: () => void }) => (
+    <>
+      <div>
+        <div className="flex items-center gap-2.5 px-2 py-1.5">
+          <Logomark size={28} />
+          <div className="min-w-0">
+            <div className="text-lg tracking-wide font-serif leading-tight">Settl<span className="text-gold">X</span></div>
+            <div className="text-[10px] text-cream-dim/60 tracking-wide truncate">{t('nav.tagline')}</div>
           </div>
-          <button
-            onClick={() => setMobileOpen((o) => !o)}
-            className="icon-btn md:hidden ml-auto"
-            aria-label={t('nav.menu')}
-          >
-            {mobileOpen ? <X size={20} /> : <Menu size={20} />}
-          </button>
+        </div>
+        <nav className="mt-6 flex flex-col gap-1">
+          {navItems.map(({ name, labelKey, icon: Icon }) => (
+            <button key={name} onClick={() => { goTo(name); onNavigate?.(); }} className={navBtnCls(isActive(name))}>
+              <Icon size={16} className="shrink-0" />
+              <span className="truncate">{t(labelKey)}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <div className="space-y-3">
+        <div className="bg-ink-800/60 border border-ink-600/50 rounded-2xl p-4 text-xs">
+          <div className="flex items-center gap-2 text-gold mb-1.5">
+            <ShieldCheck size={14} className="shrink-0" />
+            <span className="font-medium font-sans">{t('nav.securityTitle')}</span>
+          </div>
+          <p className="text-cream-dim/80 leading-relaxed">{t('nav.securityBody')}</p>
         </div>
 
-        {mobileOpen && (
-          <div className="md:hidden mt-4 pt-4 border-t border-ink-600 space-y-4">
-            <nav className="flex flex-col gap-1">
-              {isController && (
-                <button onClick={() => { setView({ name: 'control' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'control')}`}><ClipboardCheck size={15} />{t('nav.control')}</button>
-              )}
-              {isOperator && (
-                <button onClick={() => { setView({ name: 'dashboard' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'dashboard')}`}><LayoutDashboard size={15} />{t('nav.dashboard')}</button>
-              )}
-              <button onClick={() => { setView({ name: 'deals' }); setMobileOpen(false); }}
-                className={`text-left py-1.5 ${navCls(view.name === 'deals' || view.name === 'deal')}`}><FileText size={15} />{t('nav.deals')}</button>
-              {isOperator && (
-                <button onClick={() => { setView({ name: 'approvals' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'approvals')}`}><GitPullRequest size={15} />{t('nav.approvals')}</button>
-              )}
-              {isOperator && (
-                <button onClick={() => { setView({ name: 'disputes' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'disputes')}`}><AlertTriangle size={15} />{t('nav.disputes')}</button>
-              )}
-              {isOperator && (
-                <button onClick={() => { setView({ name: 'treasury' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'treasury')}`}><Landmark size={15} />{t('nav.treasury')}</button>
-              )}
-              {isOperator && (
-                <button onClick={() => { setView({ name: 'bankTransfers' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'bankTransfers')}`}><Building2 size={15} />{t('nav.bankTransfers')}</button>
-              )}
-              {isSettlxOperator && (
-                <button onClick={() => { setView({ name: 'templates' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'templates')}`}><FileEdit size={15} />{t('nav.templates')}</button>
-              )}
-              {isSettlxOperator && (
-                <button onClick={() => { setView({ name: 'admin' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'admin')}`}><Users size={15} />{t('nav.admin')}</button>
-              )}
-              {isCustomer && (
-                <button onClick={() => { setView({ name: 'wallet' }); setMobileOpen(false); }}
-                  className={`text-left py-1.5 ${navCls(view.name === 'wallet')}`}><WalletIcon size={15} />{t('nav.wallet')}</button>
-              )}
-            </nav>
-            <div className="flex items-center flex-wrap gap-3 pt-3 border-t border-ink-600/50">
-              <LangSwitch value={i18n.language} onChange={(code) => {
-                i18n.changeLanguage(code);
-                localStorage.setItem('settlx-lang', code);
-              }} />
-              <button onClick={toggle} className="icon-btn" aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}>
-                {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-              </button>
-              <StatusPill label={badge ?? ''} tone="gold" />
-              <span className="text-cream-dim/60 text-xs">{session?.email}</span>
-              <button onClick={logout} className="icon-btn ml-auto" title={t('nav.signOut')} aria-label={t('nav.signOut')}>
-                <LogOut size={16} />
+        <div className="relative">
+          <button onClick={() => setProfileMenuOpen((o) => !o)}
+            className="flex items-center gap-2.5 w-full px-1 py-1.5 rounded-xl hover:bg-ink-700/60 transition-colors"
+            aria-label={t('nav.options')}>
+            <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 text-gold flex items-center justify-center text-xs font-semibold shrink-0">
+              {initials}
+            </span>
+            <span className="flex-1 min-w-0 text-left">
+              <span className="block text-xs text-cream truncate">{session?.email}</span>
+              <span className="block text-[10px] text-cream-dim/60 truncate">{badge}</span>
+            </span>
+            <MoreVertical size={15} className="text-cream-dim/60 shrink-0" />
+          </button>
+
+          {profileMenuOpen && (
+            <div className="absolute bottom-full left-0 right-0 mb-2 bg-ink-800 border border-ink-600 rounded-xl shadow-lg p-2 space-y-1 z-40">
+              <div className="flex items-center justify-between px-2 py-1.5">
+                <LangSwitch value={i18n.language} onChange={(code) => {
+                  i18n.changeLanguage(code);
+                  localStorage.setItem('settlx-lang', code);
+                }} />
+                <button onClick={toggle} className="icon-btn"
+                  title={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}
+                  aria-label={theme === 'dark' ? t('nav.switchLight') : t('nav.switchDark')}>
+                  {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+                </button>
+              </div>
+              <button onClick={logout}
+                className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
+                <LogOut size={15} />{t('nav.signOut')}
               </button>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen bg-ink-900 text-cream font-sans md:flex">
+      {/* --- Sidebar (desktop) --- */}
+      <aside className="hidden md:flex w-64 shrink-0 min-h-screen sticky top-0 self-start bg-ink-900 border-r border-ink-600 flex-col justify-between p-4">
+        <SidebarContent />
+      </aside>
+
+      {/* --- Mobile top bar --- */}
+      <header className="md:hidden sticky top-0 z-30 border-b border-ink-600 bg-ink-900/80 backdrop-blur-md px-4 py-3.5 flex items-center justify-between">
+        <span className="flex items-center gap-2.5">
+          <Logomark size={26} />
+          <span className="text-lg tracking-wide font-serif">Settl<span className="text-gold">X</span></span>
+        </span>
+        <button onClick={() => setMobileOpen((o) => !o)} className="icon-btn" aria-label={t('nav.menu')}>
+          {mobileOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
       </header>
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-10">
-        {view.name === 'dashboard' && isOperator && <Dashboard />}
-        {view.name === 'deals' && <Deals onOpen={(id) => setView({ name: 'deal', id })} />}
-        {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
-        {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
-        {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
-        {view.name === 'treasury' && isOperator && <Treasury />}
-        {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
-        {view.name === 'wallet' && isCustomer && <Wallet />}
-        {view.name === 'control' && isController && <Control />}
-        {view.name === 'templates' && isSettlxOperator && <Templates />}
-        {view.name === 'admin' && isSettlxOperator && <Admin />}
-      </main>
+
+      {/* --- Mobile drawer --- */}
+      {mobileOpen && (
+        <div className="md:hidden fixed inset-0 z-40 flex">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
+          <aside className="relative w-72 max-w-[85vw] min-h-screen bg-ink-900 border-r border-ink-600 flex flex-col justify-between p-4 overflow-y-auto">
+            <SidebarContent onNavigate={() => setMobileOpen(false)} />
+          </aside>
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0">
+        <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-10">
+          {view.name === 'dashboard' && isOperator && <Dashboard />}
+          {view.name === 'deals' && <Deals onOpen={(id) => setView({ name: 'deal', id })} />}
+          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
+          {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
+          {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
+          {view.name === 'treasury' && isOperator && <Treasury />}
+          {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
+          {view.name === 'wallet' && isCustomer && <Wallet />}
+          {view.name === 'control' && isController && <Control />}
+          {view.name === 'templates' && isSettlxOperator && <Templates />}
+          {view.name === 'admin' && isSettlxOperator && <Admin />}
+        </main>
+      </div>
       <AssistantChat />
     </div>
   );

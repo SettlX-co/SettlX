@@ -109,7 +109,7 @@ export function Login() {
       </div>
 
       <div className="flex-1 flex items-center justify-center px-6 py-14">
-        <div className="panel p-8 w-full max-w-sm space-y-5">
+        <div className="panel !rounded-2xl p-8 w-full max-w-sm space-y-5">
           <div className="text-center lg:hidden">
             <span className="inline-flex items-center gap-2 text-2xl tracking-wide font-serif">
               <Logomark size={26} />
