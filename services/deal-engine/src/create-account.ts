@@ -1,0 +1,101 @@
+import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
+import { keys, hashPassword } from './crypto';
+import { DealRepository } from './deal.repository';
+
+/**
+ * Create a login that the seeds do not cover.
+ *
+ * The seeds are fixed lists and skip anything that already exists, which is
+ * right for them — a seed that silently rewrote live accounts would be worse —
+ * but it leaves no way to add one account to a running deployment.
+ *
+ * ROLE IS EXPLICIT, and deliberately not inferred from the email domain. An
+ * operator is one of the two institutions in the release quorum: holding an
+ * operator login is a settlement authority, enough to propose and co-sign the
+ * movement of escrowed funds. That is not something to grant because an address
+ * ends in the company domain.
+ *
+ *   ACCOUNT_EMAIL=x@settlx.co ACCOUNT_PASSWORD='...' ACCOUNT_ROLE=CUSTOMER \
+ *     ACCOUNT_PARTY=BUYER pnpm account:create
+ *
+ *   ACCOUNT_EMAIL=x@settlx.co ACCOUNT_PASSWORD='...' ACCOUNT_ROLE=OPERATOR \
+ *     ACCOUNT_INSTITUTION=SETTLX pnpm account:create
+ *
+ * The password comes from the environment, never argv — a command line is
+ * visible in `ps`, in shell history, and in most CI audit trails.
+ */
+
+const repo = new DealRepository();
+
+function req(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`${name} must be set`);
+  return v;
+}
+
+async function main() {
+  const email = req('ACCOUNT_EMAIL').trim().toLowerCase();
+  const password = req('ACCOUNT_PASSWORD');
+  const role = req('ACCOUNT_ROLE').toUpperCase();
+  if (password.length < 12) {
+    throw new Error('ACCOUNT_PASSWORD must be at least 12 characters');
+  }
+
+  // Checked through the same blind-index lookup login uses, so "already exists"
+  // here means exactly "login would find it".
+  if (await repo.findOperatorByEmail(email)) throw new Error(`${email} already exists as an operator`);
+  if (await repo.findCustomerByEmail(email)) throw new Error(`${email} already exists as a customer`);
+
+  const passwordHash = await hashPassword(keys(), password);
+
+  if (role === 'OPERATOR') {
+    const institution = req('ACCOUNT_INSTITUTION').toUpperCase();
+    if (institution !== 'SETTLX' && institution !== 'DELUBAC') {
+      throw new Error("ACCOUNT_INSTITUTION must be SETTLX or DELUBAC");
+    }
+    const op = await repo.createOperator(email, passwordHash, institution, process.env.ACCOUNT_NAME);
+    console.log(`created operator ${email} (${institution}) id=${op?.id}`);
+    console.log(
+      '\nThis account is half of the 2-of-3 release quorum. It can propose and\n' +
+      'co-sign the movement of escrowed funds. Enroll a security key on it and\n' +
+      'move MFA_ENFORCEMENT to `on` once both institutions have one.',
+    );
+    process.exit(0);
+  }
+
+  if (role === 'CUSTOMER') {
+    const party = req('ACCOUNT_PARTY').toUpperCase();
+    if (!['BUYER', 'SELLER', 'INSPECTOR'].includes(party)) {
+      throw new Error('ACCOUNT_PARTY must be BUYER, SELLER or INSPECTOR');
+    }
+
+    // A customer's `userId` is the join to its contact record and to its
+    // wallet — there is no foreign key, it is a shared-id convention (see
+    // schema.ts). Reusing an existing contact's id keeps the directory and the
+    // login pointing at the same person; a fresh id creates a login with no
+    // directory entry, which is valid but will look orphaned in the admin view.
+    const contactName = process.env.ACCOUNT_CONTACT;
+    let userId: string;
+    if (contactName) {
+      const contact = await repo.findContactByName(contactName);
+      if (!contact) throw new Error(`no contact named ${JSON.stringify(contactName)} — check the admin directory`);
+      userId = contact.userId;
+      console.log(`linked to contact "${contactName}" (userId ${userId})`);
+    } else {
+      userId = randomUUID();
+      console.log(`no ACCOUNT_CONTACT given — new userId ${userId}, with no directory entry`);
+    }
+
+    const c = await repo.createCustomer({
+      email, passwordHash, userId, party, displayName: process.env.ACCOUNT_NAME,
+    });
+    if (!c) throw new Error('insert was skipped by a conflict — the account may already exist');
+    console.log(`created customer ${email} (${party}) id=${c.id}`);
+    process.exit(0);
+  }
+
+  throw new Error(`ACCOUNT_ROLE must be OPERATOR or CUSTOMER, got ${JSON.stringify(role)}`);
+}
+
+main().catch((e) => { console.error(e.message); process.exit(1); });

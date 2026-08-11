@@ -25,7 +25,8 @@
     "keys:inventory": "dotenv -e .env -- tsx src/keys-inventory.ts",
     "checkup": "dotenv -e .env -- tsx src/doctor.ts",
     "password:set": "dotenv -e .env -- tsx src/set-password.ts",
-    "buffer:provision": "dotenv -e .env -- tsx src/provision-buffer-account.ts"
+    "buffer:provision": "dotenv -e .env -- tsx src/provision-buffer-account.ts",
+    "account:create": "dotenv -e .env -- tsx src/create-account.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

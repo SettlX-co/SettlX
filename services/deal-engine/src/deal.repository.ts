@@ -804,10 +804,20 @@ export class DealRepository {
   async createCustomer(input: {
     email: string; passwordHash: string; userId: string; party: string; displayName?: string;
   }) {
+    // Normalise BEFORE sealing, not after. An `email:` key placed after the
+    // spread overwrites the sealed ciphertext with plaintext — which is what
+    // this used to do, so every customer created after the encryption rollout
+    // would have been written with a readable address. It never surfaced
+    // because no customer has been created since the backfill: the seeds all
+    // hit onConflictDoNothing. db:verify's `email like '%@%'` probe is what
+    // catches a regression here.
+    const sealed = await sealRow(keys(), 'customers', {
+      ...input,
+      email: input.email.trim().toLowerCase(),
+    });
     const [c] = await db.insert(schema.customers)
       .values({
-        ...(await sealRow(keys(), 'customers', { ...input })),
-        email: input.email.toLowerCase(),
+        ...sealed,
         emailBidx: await blindIndex(keys(), input.email, 'ci'),
       } as any)
       .onConflictDoNothing()
