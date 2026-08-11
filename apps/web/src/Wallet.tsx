@@ -13,6 +13,7 @@ import { Tabs } from './components/Tabs';
 import { useToast } from './toast';
 import { PageHeader } from './components/PageHeader';
 import { SelectModal } from './components/SelectModal';
+import { Skeleton } from './components/Loading';
 import QRCode from 'qrcode';
 
 type Deposit = { txHash: string; amount: string; asset: string; from: string; at: string };
@@ -106,7 +107,16 @@ export function Wallet() {
       {/* --- account card: identity, balances, history — one card, switchable views --- */}
       <section className="panel !rounded-2xl p-6">
         {!wallet ? (
-          <p className="text-cream-dim/60 text-sm">{t('wallet.loading')}</p>
+          <div className="space-y-4">
+            <div className="flex gap-2">
+              {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8 w-24 rounded-full" />)}
+            </div>
+            <Skeleton className="h-3 w-64" />
+            <div className="flex gap-6">
+              <Skeleton className="h-6 w-28" />
+              <Skeleton className="h-6 w-28" />
+            </div>
+          </div>
         ) : (
           <>
             <Tabs
@@ -143,7 +153,9 @@ export function Wallet() {
                   <button onClick={loadDeposits} className="text-gold hover:text-gold-soft text-xs inline-flex items-center gap-1"><RefreshCw size={11} />{t('common.refresh')}</button>
                 </div>
                 {depositsLoading ? (
-                  <p className="text-cream-dim/60 text-sm">{t('common.loading')}</p>
+                  <div className="space-y-1.5">
+                    {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-4 w-full" />)}
+                  </div>
                 ) : deposits.length === 0 ? (
                   <p className="text-cream-dim/60 text-sm">{t('wallet.noDeposits')}</p>
                 ) : (

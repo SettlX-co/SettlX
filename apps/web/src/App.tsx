@@ -20,7 +20,7 @@ import {
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
   ShieldCheck, MoreVertical,
 } from 'lucide-react';
-import { Spinner } from './components/Loading';
+import { AppShellSkeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { AssistantChat } from './components/AssistantChat';
@@ -217,16 +217,8 @@ function Shell() {
 
 function Gate() {
   const { session, loading } = useSession();
-  const { t } = useTranslation();
   if (window.location.pathname === '/register') return <Register />;
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-ink-900 text-cream-dim font-sans flex items-center justify-center gap-2">
-        <Spinner size={16} />
-        <span className="text-sm tracking-wide">{t('common.loading')}</span>
-      </div>
-    );
-  }
+  if (loading) return <AppShellSkeleton />;
   if (!session) return <Login />;
   return <Shell />;
 }

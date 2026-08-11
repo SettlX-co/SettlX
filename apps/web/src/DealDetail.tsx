@@ -16,7 +16,7 @@ import {
   AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
   KeyRound, FileText, FileCheck2, FileEdit, History, Landmark, Copy,
 } from 'lucide-react';
-import { PageLoader, Spinner } from './components/Loading';
+import { DealHeaderSkeleton, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
 import { SelectModal } from './components/SelectModal';
 
@@ -258,7 +258,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     }
   };
 
-  if (!deal) return <PageLoader label={t('common.loading')} />;
+  if (!deal) return <DealHeaderSkeleton />;
 
   const cross = deal.fundingCurrency !== deal.payoutCurrency;
   const state = deal.state;

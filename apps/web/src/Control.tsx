@@ -4,7 +4,7 @@ import type { Mission, ControllerProfile } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, missionStatusTone } from './components/StatusPill';
 import { ArrowLeft, Star, Anchor, PackageCheck, ClipboardCheck } from 'lucide-react';
-import { Spinner, CardSkeleton } from './components/Loading';
+import { Spinner, CardSkeleton, Skeleton } from './components/Loading';
 import { PromptDialog } from './components/Modal';
 import { Checkbox } from './components/Checkbox';
 import { PageHeader } from './components/PageHeader';
@@ -42,24 +42,35 @@ export function Control() {
       <div className="space-y-6">
       {/* profile strip */}
       <section className="panel p-5">
-        {profile && (
-          <div className="flex items-center justify-end mb-1">
-            <span className="text-gold text-sm inline-flex items-center gap-1">
-              <Star size={14} className="fill-gold" /> {Number(profile.rating).toFixed(2)}
-            </span>
+        {loading && !profile ? (
+          <div className="space-y-3">
+            <div className="flex justify-end"><Skeleton className="h-4 w-14" /></div>
+            <div className="grid grid-cols-3 gap-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="flex flex-col items-center gap-1.5">
+                  <Skeleton className="h-5 w-10" />
+                  <Skeleton className="h-2.5 w-14" />
+                </div>
+              ))}
+            </div>
+            <Skeleton className="h-3 w-48 mx-auto" />
           </div>
-        )}
-        {profile && (
-          <div className="mt-3 grid grid-cols-3 gap-3 text-center">
-            <Stat label={t('control.missions')} value={String(profile.missionsCompleted)} />
-            <Stat label={t('control.trust')} value={`${profile.trustScore}/100`} />
-            <Stat label={t('control.earned')} value={`${earned.toFixed(0)} USDC`} />
-          </div>
-        )}
-        {profile && (
-          <p className="text-cream-dim/70 text-xs mt-3">
-            {t('control.ports')}: {profile.homePorts.join(', ') || '—'} · {t('control.products')}: {profile.productTypes.join(', ') || '—'}
-          </p>
+        ) : profile && (
+          <>
+            <div className="flex items-center justify-end mb-1">
+              <span className="text-gold text-sm inline-flex items-center gap-1">
+                <Star size={14} className="fill-gold" /> {Number(profile.rating).toFixed(2)}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-3 text-center">
+              <Stat label={t('control.missions')} value={String(profile.missionsCompleted)} />
+              <Stat label={t('control.trust')} value={`${profile.trustScore}/100`} />
+              <Stat label={t('control.earned')} value={`${earned.toFixed(0)} USDC`} />
+            </div>
+            <p className="text-cream-dim/70 text-xs mt-3">
+              {t('control.ports')}: {profile.homePorts.join(', ') || '—'} · {t('control.products')}: {profile.productTypes.join(', ') || '—'}
+            </p>
+          </>
         )}
       </section>
 

@@ -4,36 +4,9 @@ export function Spinner({ size = 14, className = '' }: { size?: number; classNam
   return <Loader2 size={size} className={`animate-spin ${className}`} />;
 }
 
-/** Full section/page loading state: centered spinner + muted label. */
-export function PageLoader({ label }: { label: string }) {
-  return (
-    <div className="flex items-center justify-center gap-2 py-16 text-cream-dim/60 text-sm">
-      <Spinner size={16} />
-      <span>{label}</span>
-    </div>
-  );
-}
-
 /** A single pulsing placeholder bar — the building block for skeletons. */
 export function Skeleton({ className = '' }: { className?: string }) {
   return <div className={`animate-pulse rounded bg-ink-600/50 ${className}`} />;
-}
-
-/** Placeholder rows shaped like a data table, shown while the real rows load. */
-export function TableSkeleton({ rows = 4, cols = 4 }: { rows?: number; cols?: number }) {
-  return (
-    <tbody>
-      {Array.from({ length: rows }).map((_, r) => (
-        <tr key={r} className="border-b border-ink-600/50">
-          {Array.from({ length: cols }).map((_, c) => (
-            <td key={c} className="px-6 py-3">
-              <Skeleton className={`h-4 ${c === 0 ? 'w-24' : 'w-16'}`} />
-            </td>
-          ))}
-        </tr>
-      ))}
-    </tbody>
-  );
 }
 
 /** Placeholder shaped like the KPI `Tile` cards on Dashboard/Treasury. */
@@ -55,6 +28,71 @@ export function CardSkeleton() {
         <Skeleton className="h-4 w-14 rounded-full" />
       </div>
       <Skeleton className="h-4 w-40" />
+    </div>
+  );
+}
+
+/**
+ * Whole-app placeholder shown during the initial session check — mirrors the
+ * real sidebar + dashboard-grid shape so the transition into the actual
+ * Shell reads as a continuation, not a jarring swap. Replaces what used to
+ * be a bare centered spinner.
+ */
+export function AppShellSkeleton() {
+  return (
+    <div className="min-h-screen bg-ink-900 md:flex">
+      <div className="hidden md:flex w-64 shrink-0 min-h-screen bg-ink-900 border-r border-ink-600 flex-col justify-between p-4">
+        <div>
+          <div className="flex items-center gap-2.5 px-2 py-1.5">
+            <Skeleton className="w-7 h-7 rounded-full shrink-0" />
+            <Skeleton className="h-4 w-24" />
+          </div>
+          <div className="mt-6 flex flex-col gap-1.5">
+            {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-9 w-full rounded-xl" />)}
+          </div>
+        </div>
+        <Skeleton className="h-24 w-full rounded-2xl" />
+      </div>
+      <div className="flex-1 min-w-0">
+        <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-10 space-y-6">
+          <Skeleton className="h-7 w-40" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            {Array.from({ length: 6 }).map((_, i) => <div key={i} className="panel-flat h-40 animate-pulse" />)}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+/** Placeholder shaped like DealDetail's header card + tab strip, shown while the deal itself loads. */
+export function DealHeaderSkeleton() {
+  return (
+    <div className="space-y-6">
+      <Skeleton className="h-4 w-24" />
+      <div className="panel p-6 space-y-5">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-6 w-40" />
+          <Skeleton className="h-5 w-20 rounded-full" />
+        </div>
+        <div className="flex items-center gap-6">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="flex flex-col items-center gap-1.5">
+              <Skeleton className="w-[18px] h-[18px] rounded-full" />
+              <Skeleton className="h-2.5 w-12" />
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-9 w-full" />)}
+        </div>
+      </div>
+      <div className="flex gap-2">
+        {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-8 w-24 rounded-full" />)}
+      </div>
+      <div className="space-y-2.5">
+        {Array.from({ length: 3 }).map((_, i) => <div key={i} className="panel-flat h-16 animate-pulse" />)}
+      </div>
     </div>
   );
 }
