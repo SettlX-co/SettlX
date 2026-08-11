@@ -125,26 +125,35 @@ async function main() {
   // working for changes nobody thought to look for.
   section('compiled deal-engine build');
   try {
-    const distServer = join(__dirname, '..', 'dist', 'server.js');
-    const builtAt = statSync(distServer).mtimeMs;
-    const srcDir = join(__dirname);
-    let newestSrc = 0;
-    let newestName = '';
-    for (const f of readdirSync(srcDir, { recursive: true, encoding: 'utf8' }) as string[]) {
-      if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue;
-      const m = statSync(join(srcDir, f)).mtimeMs;
-      if (m > newestSrc) { newestSrc = m; newestName = f; }
-    }
-    const stale = newestSrc > builtAt;
-    const ageDays = Math.round((newestSrc - builtAt) / 86_400_000);
-    line(stale ? BAD : OK, 'dist/server.js', stale
-      ? `STALE by ~${ageDays}d — src/${newestName} is newer. pm2 is serving OLD code.`
-      : `built ${new Date(builtAt).toISOString().slice(0, 16).replace('T', ' ')} — newer than every source file`);
+    // NEWEST output vs NEWEST source, not dist/server.js vs newest source.
+    // `tsc -b` is incremental: a commit touching only one module recompiles
+    // that module and leaves every other output's mtime alone. Anchoring on
+    // server.js therefore reported STALE after any build that did not happen to
+    // touch server.ts — and a check that cries wolf is one people learn to
+    // ignore, which is precisely the failure it exists to catch.
+    const newest = (dir: string, keep: (f: string) => boolean) => {
+      let at = 0, name = '';
+      for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' }) as string[]) {
+        if (!keep(f)) continue;
+        const m = statSync(join(dir, f)).mtimeMs;
+        if (m > at) { at = m; name = f; }
+      }
+      return { at, name };
+    };
+
+    const src = newest(__dirname, (f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+    const dist = newest(join(__dirname, '..', 'dist'), (f) => f.endsWith('.js'));
+
+    const stale = src.at > dist.at;
+    const ageDays = Math.round((src.at - dist.at) / 86_400_000);
+    line(stale ? BAD : OK, 'dist build', stale
+      ? `STALE by ~${ageDays}d — src/${src.name} is newer than any output. pm2 is serving OLD code.`
+      : `newest output ${dist.name} at ${new Date(dist.at).toISOString().slice(0, 16).replace('T', ' ')} — ahead of every source file`);
     if (stale) {
       problems.push('services/deal-engine/dist is stale — pm2 runs dist/server.js, so the live service is NOT the code in src. Run: pnpm build && pm2 restart settlx-deal-engine');
     }
   } catch (e: any) {
-    line(WARN, 'dist/server.js', 'could not inspect: ' + e.message);
+    line(WARN, 'dist build', 'could not inspect: ' + e.message);
   }
 
   // ---- 2c. where those secrets come from ----------------------------------
