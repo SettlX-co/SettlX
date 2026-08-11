@@ -3,7 +3,7 @@ import { api } from './api';
 import type { Deal, Contact } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
-import { StatusPill, dealStateTone } from './components/StatusPill';
+import { StatusPill, dealStateTone, dealStateLabel } from './components/StatusPill';
 import { dealProgressRatio } from './components/DealTimeline';
 import { X, Search, Inbox, Wand2, FileText, Plus } from 'lucide-react';
 import { Modal } from './components/Modal';
@@ -188,9 +188,14 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
           {Array.from({ length: 6 }).map((_, i) => <div key={i} className="panel-flat h-40 animate-pulse" />)}
         </div>
       ) : deals.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 py-16 text-cream-dim/60">
+        <div className="flex flex-col items-center gap-3 py-16 text-cream-dim/60">
           <Inbox size={28} strokeWidth={1.5} />
           <span>{t('deals.noDeals')}</span>
+          {isBuyer && (
+            <button onClick={openCreate} className="btn-gold text-sm inline-flex items-center gap-1.5 mt-1">
+              <Plus size={15} />{t('deals.newDeal')}
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -211,7 +216,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                       {counterpart && <div className="text-cream text-sm truncate">{counterpart}</div>}
                     </div>
                   </div>
-                  <StatusPill label={d.state} tone={dealStateTone(d.state)} />
+                  <StatusPill label={dealStateLabel(t, d.state)} tone={dealStateTone(d.state)} />
                 </div>
 
                 {!NO_PROGRESS_STATES.has(d.state) && (

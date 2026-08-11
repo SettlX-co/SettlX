@@ -128,6 +128,7 @@ export function Admin() {
 
   const load = () => api.listPeople().then(setPeople).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
+  const roleLabel = (role: string) => t(`admin.role${role[0]}${role.slice(1).toLowerCase()}`);
 
   const countryLabel = (code?: string | null) =>
     code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : '—';
@@ -292,7 +293,7 @@ export function Admin() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-cream truncate">{p.name}</span>
-                      <StatusPill label={p.role} tone={roleTone(p.role)} />
+                      <StatusPill label={roleLabel(p.role)} tone={roleTone(p.role)} />
                     </div>
                     <div className="text-cream-dim text-xs mt-0.5 truncate">{p.email ?? '—'} · {countryLabel(p.country)}</div>
                   </div>

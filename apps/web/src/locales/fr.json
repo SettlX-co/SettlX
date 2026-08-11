@@ -59,7 +59,37 @@
     "completed": "Terminé",
     "cancelled": "Annulé",
     "disputed": "Contesté",
-    "refunded": "Remboursé"
+    "refunded": "Remboursé",
+    "released": "Libéré"
+  },
+  "milestoneState": {
+    "PENDING": "En attente",
+    "CLAIMED": "Livré — en attente de validation",
+    "ACCEPTED": "Validé",
+    "DISPUTED": "En litige",
+    "RELEASED": "Payé"
+  },
+  "missionStatus": {
+    "ASSIGNED": "Assignée",
+    "ACCEPTED": "Acceptée",
+    "SUBMITTED": "Rapport soumis",
+    "PAID": "Payée",
+    "DECLINED": "Refusée"
+  },
+  "amendmentStatus": {
+    "PROPOSED": "En attente d'approbation",
+    "ACCEPTED": "Accepté",
+    "REJECTED": "Rejeté"
+  },
+  "bankTransferStatus": {
+    "PENDING": "En attente de vérification",
+    "CONFIRMED": "Confirmé",
+    "REJECTED": "Rejeté"
+  },
+  "proposalKind": {
+    "RELEASE": "Libération des fonds",
+    "REFUND": "Remboursement",
+    "FINALISE": "Finalisation"
   },
   "login": {
     "title": "Connexion",
@@ -254,6 +284,25 @@
     "sellerAcceptedHint": "Vendeur a accepté — finalisez ci-dessous pour provisionner et financer l'entiercement.",
     "timelockExpiredHint": "Le délai de remboursement est dépassé sans déblocage.",
     "claimTimelockRefund": "Réclamer le remboursement",
+    "banner": {
+      "buyerCanSubmit": "Prêt à envoyer — vérifie les détails ci-dessous, puis envoie-le au vendeur.",
+      "sellerCanRespond": "Ce deal t'attend — accepte-le pour avancer, ou refuse-le.",
+      "buyerCanClaimTimelock": "Le délai de remboursement est dépassé sans déblocage — tu peux récupérer tes fonds maintenant.",
+      "buyerAwaitingFiatFunding": "Finance ce deal par virement bancaire ci-dessous pour activer l'entiercement.",
+      "operatorCanFinalise": "Le vendeur a accepté — finalise dans l'onglet Gouvernance pour provisionner et financer l'entiercement.",
+      "draft": "Brouillon — pas encore visible par le vendeur.",
+      "buyerAwaitingSeller": "Envoyé au vendeur — en attente de sa réponse (acceptation ou refus).",
+      "awaitingSeller": "En attente de la réponse du vendeur (acceptation ou refus).",
+      "sellerAwaitingFunding": "Tu as accepté — en attente que l'acheteur finance l'entiercement.",
+      "awaitingActivation": "Accepté — en attente de l'activation de l'entiercement.",
+      "disputedOperator": "Un jalon est en litige — consulte l'onglet Jalons pour arbitrer.",
+      "disputedParty": "Un jalon est en litige — l'opérateur va l'examiner et le résoudre.",
+      "active": "En cours — les fonds sont bloqués en entiercement jusqu'à validation des jalons.",
+      "completed": "Terminé — tous les fonds ont été réglés.",
+      "cancelled": "Ce deal a été annulé.",
+      "refunded": "Ce deal a été remboursé à l'acheteur.",
+      "default": "Aucune action requise pour le moment."
+    },
     "fundByWireHeading": "Financer ce deal par virement bancaire",
     "fundByWireSubtitle": "Ce deal est configuré pour un financement fiat — l'entiercement s'active une fois le virement confirmé.",
     "amountDueHint": "Total dû : {{amount}} {{currency}} (facture + frais + marge de 10%)",

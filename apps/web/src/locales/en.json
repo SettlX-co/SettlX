@@ -59,7 +59,37 @@
     "completed": "Completed",
     "cancelled": "Cancelled",
     "disputed": "Disputed",
-    "refunded": "Refunded"
+    "refunded": "Refunded",
+    "released": "Released"
+  },
+  "milestoneState": {
+    "PENDING": "Pending",
+    "CLAIMED": "Delivered — awaiting review",
+    "ACCEPTED": "Approved",
+    "DISPUTED": "Disputed",
+    "RELEASED": "Paid"
+  },
+  "missionStatus": {
+    "ASSIGNED": "Assigned",
+    "ACCEPTED": "Accepted",
+    "SUBMITTED": "Report submitted",
+    "PAID": "Paid",
+    "DECLINED": "Declined"
+  },
+  "amendmentStatus": {
+    "PROPOSED": "Pending approval",
+    "ACCEPTED": "Accepted",
+    "REJECTED": "Rejected"
+  },
+  "bankTransferStatus": {
+    "PENDING": "Pending review",
+    "CONFIRMED": "Confirmed",
+    "REJECTED": "Rejected"
+  },
+  "proposalKind": {
+    "RELEASE": "Release funds",
+    "REFUND": "Refund",
+    "FINALISE": "Finalise"
   },
   "login": {
     "title": "Sign in",
@@ -254,6 +284,25 @@
     "sellerAcceptedHint": "Seller accepted — finalise below to provision & fund escrow.",
     "timelockExpiredHint": "The refund window has passed with no release.",
     "claimTimelockRefund": "Claim refund",
+    "banner": {
+      "buyerCanSubmit": "Ready to send — review the details below, then submit to the seller.",
+      "sellerCanRespond": "This deal is waiting for you — accept it to move forward, or decline it.",
+      "buyerCanClaimTimelock": "The refund window passed with no release — you can claim your funds back now.",
+      "buyerAwaitingFiatFunding": "Fund this deal by bank wire below to activate the escrow.",
+      "operatorCanFinalise": "The seller has accepted — finalise in the Governance tab to provision and fund escrow.",
+      "draft": "Draft — not visible to the seller yet.",
+      "buyerAwaitingSeller": "Sent to the seller — waiting for them to accept or decline.",
+      "awaitingSeller": "Waiting for the seller to accept or decline.",
+      "sellerAwaitingFunding": "You've accepted — waiting for the buyer to fund the escrow.",
+      "awaitingActivation": "Accepted — waiting for the escrow to be activated.",
+      "disputedOperator": "A milestone is disputed — check the Milestones tab to arbitrate.",
+      "disputedParty": "A milestone is disputed — the operator will review and resolve it.",
+      "active": "In progress — funds are held in escrow until milestones are validated.",
+      "completed": "Complete — all funds have been settled.",
+      "cancelled": "This deal was cancelled.",
+      "refunded": "This deal was refunded to the buyer.",
+      "default": "No action needed right now."
+    },
     "fundByWireHeading": "Fund this deal by bank wire",
     "fundByWireSubtitle": "This deal is set up for fiat funding — the escrow activates once your wire is confirmed.",
     "amountDueHint": "Total due: {{amount}} {{currency}} (invoice + fee + 10% buffer)",

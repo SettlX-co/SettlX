@@ -8,7 +8,7 @@ import {
   CheckCircle2, Clock, Coins, Send, RefreshCw, ShieldPlus,
   Landmark, QrCode, Copy, SlidersHorizontal,
 } from 'lucide-react';
-import { StatusPill, bankTransferStatusTone } from './components/StatusPill';
+import { StatusPill, bankTransferStatusTone, bankTransferStatusLabel } from './components/StatusPill';
 import { Tabs } from './components/Tabs';
 import { useToast } from './toast';
 import { PageHeader } from './components/PageHeader';
@@ -184,7 +184,7 @@ export function Wallet() {
                         <span className="font-mono text-cream-dim">{r.reference}</span>
                         <span className="text-cream">{r.amount} {r.currency}</span>
                         <span className="text-cream-dim/60">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</span>
-                        <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
+                        <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
                       </li>
                     ))}
                   </ul>

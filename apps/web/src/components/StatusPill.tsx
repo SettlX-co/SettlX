@@ -96,3 +96,32 @@ export function proposalKindTone(kind: string): PillTone {
     default: return 'gold'; // RELEASE
   }
 }
+
+// Raw enum values (DRAFT, PROPOSED, DISPUTED…) are internal state names, not
+// something a first-time user should have to decode — these translate them
+// to plain language everywhere a StatusPill shows one. `defaultValue: state`
+// means an unmapped or legacy state (e.g. old data predating a status
+// rename) still renders instead of showing a missing-translation key.
+type T = (key: string, opts?: Record<string, unknown>) => string;
+
+export function dealStateLabel(t: T, state: string): string {
+  // Reuses the `timeline.*` keys already maintained for the lifecycle
+  // stepper (DealTimeline) so the pill and the stepper never say two
+  // different things for the same state.
+  return t(`timeline.${state.toLowerCase()}`, { defaultValue: state });
+}
+export function milestoneStateLabel(t: T, state: string): string {
+  return t(`milestoneState.${state}`, { defaultValue: state });
+}
+export function missionStatusLabel(t: T, status: string): string {
+  return t(`missionStatus.${status}`, { defaultValue: status });
+}
+export function amendmentStatusLabel(t: T, status: string): string {
+  return t(`amendmentStatus.${status}`, { defaultValue: status });
+}
+export function bankTransferStatusLabel(t: T, status: string): string {
+  return t(`bankTransferStatus.${status}`, { defaultValue: status });
+}
+export function proposalKindLabel(t: T, kind: string): string {
+  return t(`proposalKind.${kind}`, { defaultValue: kind });
+}

@@ -4,13 +4,16 @@ import { api, COUNTRIES } from './api';
 import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, BankTransferRequest, BankDetails, Currency } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
-import { StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone, bankTransferStatusTone } from './components/StatusPill';
+import {
+  StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone, bankTransferStatusTone,
+  dealStateLabel, milestoneStateLabel, missionStatusLabel, amendmentStatusLabel, bankTransferStatusLabel,
+} from './components/StatusPill';
 import { DealTimeline } from './components/DealTimeline';
 import { Tabs } from './components/Tabs';
 import type { TabItem } from './components/Tabs';
 import { useToast } from './toast';
 import {
-  ArrowLeft, CheckCircle2, XCircle, Loader2,
+  ArrowLeft, ArrowRight, CheckCircle2, XCircle, Loader2,
   Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
   ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, GitCommitHorizontal,
   AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
@@ -282,6 +285,43 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED'
     && deal.fundingMethod === 'FIAT' && !!deal.escrowContractId;
 
+  // --- "what's next" banner: one line, always present, telling whoever is
+  // looking at the deal exactly where things stand and (if it's their turn)
+  // what to do — instead of making them infer it from the raw state pill and
+  // a data-dense meta grid. Checked in priority order: an actionable state
+  // for the current role always wins over a merely informational one. ---
+  type BannerTone = 'action' | 'warn' | 'success' | 'info';
+  const banner: { tone: BannerTone; text: string } = (() => {
+    if (buyerCanSubmit) return { tone: 'action', text: t('dealDetail.banner.buyerCanSubmit') };
+    if (sellerCanRespond) return { tone: 'action', text: t('dealDetail.banner.sellerCanRespond') };
+    if (buyerCanClaimTimelock) return { tone: 'warn', text: t('dealDetail.banner.buyerCanClaimTimelock') };
+    if (buyerAwaitingFiatFunding) return { tone: 'action', text: t('dealDetail.banner.buyerAwaitingFiatFunding') };
+    if (operatorCanFinalise) return { tone: 'action', text: t('dealDetail.banner.operatorCanFinalise') };
+    if (state === 'DRAFT') return { tone: 'info', text: t('dealDetail.banner.draft') };
+    if (state === 'PROPOSED') return { tone: 'info', text: isBuyer ? t('dealDetail.banner.buyerAwaitingSeller') : t('dealDetail.banner.awaitingSeller') };
+    if (state === 'ACCEPTED') return { tone: 'info', text: isSeller ? t('dealDetail.banner.sellerAwaitingFunding') : t('dealDetail.banner.awaitingActivation') };
+    if (state === 'DISPUTED') return { tone: 'warn', text: isOperator ? t('dealDetail.banner.disputedOperator') : t('dealDetail.banner.disputedParty') };
+    if (state === 'ACTIVE') return { tone: 'info', text: t('dealDetail.banner.active') };
+    if (state === 'COMPLETED' || state === 'RELEASED') return { tone: 'success', text: t('dealDetail.banner.completed') };
+    if (state === 'CANCELLED') return { tone: 'info', text: t('dealDetail.banner.cancelled') };
+    if (state === 'REFUNDED') return { tone: 'info', text: t('dealDetail.banner.refunded') };
+    return { tone: 'info', text: t('dealDetail.banner.default') };
+  })();
+  const BANNER_CLASS: Record<BannerTone, string> = {
+    action: 'border-gold/40 bg-gold/10 text-cream',
+    warn: 'border-red-500/40 bg-red-500/10 text-cream',
+    success: 'border-emerald-500/40 bg-emerald-500/10 text-cream',
+    info: 'border-ink-600 bg-ink-700/30 text-cream-dim',
+  };
+  const BANNER_ICON: Record<BannerTone, ComponentType<{ size?: number; className?: string }>> = {
+    action: ArrowRight, warn: AlertTriangle, success: CheckCircle2, info: Clock,
+  };
+  const BANNER_ICON_CLASS: Record<BannerTone, string> = {
+    action: 'text-gold', warn: 'text-red-600 dark:text-red-400', success: 'text-emerald-600 dark:text-emerald-400', info: 'text-cream-dim',
+  };
+  const BannerIcon = BANNER_ICON[banner.tone];
+  const hasBannerAction = buyerCanSubmit || sellerCanRespond || buyerCanClaimTimelock;
+
   // --- tabbed content below the always-visible header/fund-by-wire zone ---
   const disputedCount = milestones.filter((m) => m.state === 'DISPUTED').length;
   const iSignedProposal = (p: Proposal | null) => !me || !p ? true : (p.approvals ?? []).some((a) => a.approver === me);
@@ -483,29 +523,17 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       <section className="panel p-6 lc-noprint">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-mono">{deal.reference}</h2>
-          <StatusPill label={state} tone={dealStateTone(state)} />
-        </div>
-        <div className="mt-4">
-          <DealTimeline deal={deal} />
-        </div>
-        <div className="hr-gold !mx-0 !my-5" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
-          <Meta icon={Coins} label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
-          <Meta icon={Coins} label={t('dealDetail.buffer')}
-            value={`${deal.bufferAmount ?? '—'} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: deal.bufferUsed })})` : ''}`} />
-          <Meta icon={Package} label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
-          <Meta icon={ArrowLeftRight} label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
-          <Meta icon={Link2} label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
-          <Meta icon={Clock} label={t('dealDetail.refundBy')} value={deal.refundDeadline ? new Date(deal.refundDeadline).toLocaleDateString() : '—'} />
-          <Meta icon={Scale} label={t('dealDetail.governingLaw')} value={countryLabel(deal.governingLawCountry)} />
-          <Meta icon={Truck} label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
+          <StatusPill label={dealStateLabel(t, state)} tone={dealStateTone(state)} />
         </div>
 
-        {(buyerCanSubmit || sellerCanRespond || operatorCanFinalise || buyerCanClaimTimelock) && (
-          <>
-            <div className="hr-gold !mx-0 !my-5" />
-            <div className="flex flex-wrap items-center gap-3">
+        {/* --- what's next: the single most important line on this page --- */}
+        <div className={`mt-4 rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${BANNER_CLASS[banner.tone]}`}>
+          <p className="text-sm flex items-center gap-2 min-w-0">
+            <BannerIcon size={16} className={`shrink-0 ${BANNER_ICON_CLASS[banner.tone]}`} />
+            <span>{banner.text}</span>
+          </p>
+          {hasBannerAction && (
+            <div className="flex items-center gap-3 shrink-0">
               {buyerCanSubmit && (
                 <button disabled={!!busy} className="btn-gold"
                   onClick={() => run('submit to seller', () => api.submitDeal(id), (r) => ({ detail: r.state }))}>
@@ -524,23 +552,32 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   </button>
                 </>
               )}
-              {operatorCanFinalise && (
-                <span className="text-cream-dim text-sm">{t('dealDetail.sellerAcceptedHint')}</span>
-              )}
               {buyerCanClaimTimelock && (
-                <>
-                  <span className="text-cream-dim text-sm inline-flex items-center gap-1.5">
-                    <Clock size={14} className="text-red-600 dark:text-red-400" />{t('dealDetail.timelockExpiredHint')}
-                  </span>
-                  <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
-                    onClick={() => run('claim timelock refund', () => api.refundTimelock(id), (r) => ({ detail: r.state, tx: r.txHash }))}>
-                    {busy === 'claim timelock refund' ? <Spinner size={13} /> : t('dealDetail.claimTimelockRefund')}
-                  </button>
-                </>
+                <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
+                  onClick={() => run('claim timelock refund', () => api.refundTimelock(id), (r) => ({ detail: r.state, tx: r.txHash }))}>
+                  {busy === 'claim timelock refund' ? <Spinner size={13} /> : t('dealDetail.claimTimelockRefund')}
+                </button>
               )}
             </div>
-          </>
-        )}
+          )}
+        </div>
+
+        <div className="mt-5">
+          <DealTimeline deal={deal} />
+        </div>
+        <div className="hr-gold !mx-0 !my-5" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.buffer')}
+            value={`${deal.bufferAmount ?? '—'} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: deal.bufferUsed })})` : ''}`} />
+          <Meta icon={Package} label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
+          <Meta icon={ArrowLeftRight} label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
+          <Meta icon={Link2} label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
+          <Meta icon={Clock} label={t('dealDetail.refundBy')} value={deal.refundDeadline ? new Date(deal.refundDeadline).toLocaleDateString() : '—'} />
+          <Meta icon={Scale} label={t('dealDetail.governingLaw')} value={countryLabel(deal.governingLawCountry)} />
+          <Meta icon={Truck} label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
+        </div>
       </section>
 
       {log.length > 0 && (
@@ -611,7 +648,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   <div key={r.id} className="flex items-center justify-between text-sm panel !p-3">
                     <span className="font-mono text-xs text-gold">{r.reference}</span>
                     <span className="text-cream-dim">{r.amount} {r.currency}</span>
-                    <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
+                    <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
                   </div>
                 ))}
               </div>
@@ -918,7 +955,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                     <span className="text-cream-dim/70 text-xs">
                       #{a.seq} · {t(`officialDocs.proposedBy.${a.proposedBy}`)} · {new Date(a.createdAt).toLocaleDateString()}
                     </span>
-                    <StatusPill label={a.status} tone={amendmentStatusTone(a.status)} />
+                    <StatusPill label={amendmentStatusLabel(t, a.status)} tone={amendmentStatusTone(a.status)} />
                   </div>
                   <p className="text-cream mt-1">{a.description}</p>
                   {canRespond && (
@@ -1049,7 +1086,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   </div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0 sm:justify-end">
-                  <StatusPill label={m.state} tone={milestoneStateTone(m.state)} />
+                  <StatusPill label={milestoneStateLabel(t, m.state)} tone={milestoneStateTone(m.state)} />
                   {rowActions(m)}
                 </div>
               </div>
@@ -1073,7 +1110,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                       {t('dealDetail.controlScore')} {m.assignmentScore} · {t('control.milestone')} {m.milestone?.seq}: {m.milestone?.title}
                     </span>
                   </div>
-                  <StatusPill label={m.status} tone={missionStatusTone(m.status)} />
+                  <StatusPill label={missionStatusLabel(t, m.status)} tone={missionStatusTone(m.status)} />
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-4 text-xs">

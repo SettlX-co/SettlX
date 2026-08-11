@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { api } from './api';
 import type { BankTransferRequest } from './api';
 import { useTranslation } from 'react-i18next';
-import { StatusPill, bankTransferStatusTone } from './components/StatusPill';
+import { StatusPill, bankTransferStatusTone, bankTransferStatusLabel } from './components/StatusPill';
 import { RefreshCw, Inbox, CheckCircle2, XCircle, Landmark } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { PromptDialog } from './components/Modal';
@@ -132,7 +132,7 @@ export function BankTransfers() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs text-cream-dim">{r.reference}</span>
-                    <StatusPill label={r.status} tone={bankTransferStatusTone(r.status)} />
+                    <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
                   </div>
                   <div className="text-cream text-sm mt-1">{r.requesterName}</div>
                   <div className="text-cream-dim text-xs mt-0.5 font-mono">{r.dealReference ?? '—'}</div>

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
-import { StatusPill, proposalKindTone } from './components/StatusPill';
+import { StatusPill, proposalKindTone, proposalKindLabel } from './components/StatusPill';
 import { CheckCircle2, GitPullRequest } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { RefreshCw, Inbox } from 'lucide-react';
@@ -90,7 +90,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</span>
-                        <StatusPill label={row.kind} tone={proposalKindTone(row.kind)} />
+                        <StatusPill label={proposalKindLabel(t, row.kind)} tone={proposalKindTone(row.kind)} />
                       </div>
                       <div className="text-cream text-sm mt-1">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</div>
                       <div className="flex gap-1.5 mt-1.5">

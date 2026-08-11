@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import type { Mission, ControllerProfile } from './api';
 import { useTranslation } from 'react-i18next';
-import { StatusPill, missionStatusTone } from './components/StatusPill';
+import { StatusPill, missionStatusTone, missionStatusLabel } from './components/StatusPill';
 import { ArrowLeft, Star, Anchor, PackageCheck, ClipboardCheck } from 'lucide-react';
 import { Spinner, CardSkeleton, Skeleton } from './components/Loading';
 import { PromptDialog } from './components/Modal';
@@ -99,7 +99,7 @@ export function Control() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs text-cream-dim">{m.deal?.reference}</span>
-                  <StatusPill label={m.status} tone={missionStatusTone(m.status)} />
+                  <StatusPill label={missionStatusLabel(t, m.status)} tone={missionStatusTone(m.status)} />
                 </div>
                 <div className="mt-1.5 text-cream text-sm truncate">
                   {m.deal?.assetDescription || m.deal?.productType || '—'}
@@ -202,7 +202,7 @@ function MissionDetail({ mission, onBack, onChanged }: {
         <button onClick={onBack} className="text-cream-dim hover:text-cream text-sm inline-flex items-center gap-1">
           <ArrowLeft size={14} /> {t('common.back')}
         </button>
-        <StatusPill label={mission.status} tone={missionStatusTone(mission.status)} />
+        <StatusPill label={missionStatusLabel(t, mission.status)} tone={missionStatusTone(mission.status)} />
       </div>
 
       <div>
