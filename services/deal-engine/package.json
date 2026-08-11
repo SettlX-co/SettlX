@@ -23,7 +23,8 @@
     "seed": "pnpm seed:operators && pnpm seed:customers && pnpm seed:controllers && pnpm seed:contacts",
     "escrow:audit": "dotenv -e .env -- tsx src/escrow-audit.ts",
     "keys:inventory": "dotenv -e .env -- tsx src/keys-inventory.ts",
-    "checkup": "dotenv -e .env -- tsx src/doctor.ts"
+    "checkup": "dotenv -e .env -- tsx src/doctor.ts",
+    "password:set": "dotenv -e .env -- tsx src/set-password.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
