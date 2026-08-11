@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import postgres from 'postgres';
-import { keys, isEncrypted, decryptField, decryptJson, ENCRYPTED_COLUMNS, BLIND_INDEXED } from './crypto';
+import { keys, isEncrypted, decryptField, decryptJson, blindIndex, ENCRYPTED_COLUMNS, BLIND_INDEXED } from './crypto';
 import type { KeyScope } from './crypto';
 
 /**
@@ -73,16 +73,65 @@ async function main() {
       else console.log('  ok   inspection_missions.photos — no readable coordinates');
     }
 
-    // ---- 3. blind indexes are populated and shaped correctly ---------------
+    // ---- 3. blind indexes actually FIND the row they index ------------------
+    //
+    // Shape alone is not enough, and assuming it was cost real debugging time:
+    // a 64-hex index computed under a DIFFERENT root key is perfectly shaped and
+    // completely useless. Every lookup by email silently returns nothing, so
+    // login answers 401 for every account while decryption keeps passing — the
+    // backfill re-encrypts fields, but an index built under the old key is not
+    // something a field re-encryption fixes.
+    //
+    // So the check recomputes the index from the row's own decrypted plaintext
+    // and compares. That is the property the application depends on.
     console.log('\nblind indexes:');
     for (const e of BLIND_INDEXED) {
       if (!present.has(e.table)) continue;
       const idx = snake(e.indexColumn);
+      const col = snake(e.column);
+
       const [{ n }] = await sql<{ n: number }[]>`
         select count(*)::int as n from ${sql(e.table)}
         where ${sql(idx)} is null or ${sql(idx)} !~ '^[0-9a-f]{64}$'`;
-      if (n > 0) fail(`${e.table}.${idx}: ${n} row(s) missing or malformed`);
-      else console.log(`  ok   ${e.table}.${idx}`);
+      if (n > 0) { fail(`${e.table}.${idx}: ${n} row(s) missing or malformed`); continue; }
+
+      const spec = ENCRYPTED_COLUMNS[e.table];
+      const rows = await sql<Record<string, any>[]>`
+        select * from ${sql(e.table)} limit 20`;
+
+      let checked = 0;
+      let mismatched = 0;
+      for (const row of rows) {
+        const rowId = row[snake(spec.idColumn)];
+        if (!rowId) continue;
+        const scopeId = spec.scope.kind === 'dealSelf' ? rowId
+          : spec.scope.kind === 'global' ? null
+          : row[snake(spec.scope.column)];
+        if (spec.scope.kind !== 'global' && !scopeId) continue;
+        const scope: KeyScope = spec.scope.kind === 'global'
+          ? { kind: 'global' }
+          : { kind: spec.scope.kind === 'dealSelf' ? 'deal' : spec.scope.kind, id: String(scopeId) };
+
+        const plain = await decryptField(
+          k, { scope, table: e.table, column: e.column, rowId: String(rowId) }, row[col],
+        ).catch(() => null);
+        if (!plain) continue;
+
+        checked++;
+        if (await blindIndex(k, plain, e.normalization) !== row[idx]) mismatched++;
+      }
+
+      if (mismatched > 0) {
+        fail(
+          `${e.table}.${idx}: ${mismatched} of ${checked} row(s) do NOT match an index recomputed ` +
+          `from their own plaintext — these rows cannot be found by lookup, which is what a login ` +
+          `returning 401 for every account looks like. The index was built under a different key.`,
+        );
+      } else if (checked === 0) {
+        console.log(`  ok   ${e.table}.${idx} (shape only — no decryptable rows to verify against)`);
+      } else {
+        console.log(`  ok   ${e.table}.${idx} — ${checked} row(s) found by recomputed lookup`);
+      }
     }
 
     // ---- 4. it is still readable by the application ------------------------
