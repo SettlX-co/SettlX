@@ -7,24 +7,53 @@ import { LangSwitch } from './components/LangSwitch';
 import { useTheme } from './theme';
 import { Sun, Moon } from 'lucide-react';
 
-// Quick-login shortcuts are a DEVELOPMENT convenience and must never reach a
-// production bundle. `import.meta.env.DEV` is statically false in `vite build`,
-// so this whole array — and every credential in it — is tree-shaken out of the
-// shipped JS rather than merely hidden at runtime.
-//
-// The SETTLX and DELUBAC operator accounts are deliberately NOT listed here at
-// all, even for dev. They are the two institutions that make up the 2-of-3
-// release quorum: holding both is sufficient to propose AND cosign any release
-// or refund single-handedly. Shipping them in the bundle previously handed full
-// settlement authority to anyone who loaded the login page. Operators type
-// their own credentials.
-const QUICK = import.meta.env.DEV
-  ? [
-      { label: 'Demo Buyer',  email: 'buyer@demo.settlx',  password: 'demo1234' },
-      { label: 'Demo Seller', email: 'seller@demo.settlx', password: 'demo1234' },
-      { label: 'Contrôleur',  email: 'controle.dakar@demo.settlx', password: 'demo1234' },
-    ]
-  : [];
+type QuickLogin = { label: string; email: string; password: string };
+
+/**
+ * Quick-login shortcuts.
+ *
+ * Anything here is COMPILED INTO THE PUBLIC BUNDLE. Whatever gates the site —
+ * basic auth, a private URL — the credentials are readable by everyone who gets
+ * past that gate, and they stay readable in any copy of the JS. So they are not
+ * committed: `VITE_DEMO_LOGINS` supplies them at build time, which keeps them
+ * out of git entirely and makes shipping them a deliberate act by whoever runs
+ * the build.
+ *
+ *   VITE_DEMO_LOGINS='[{"label":"Demo Buyer","email":"buyer@demo.settlx","password":"…"}]' pnpm --filter web build
+ *
+ * Unset — the default, including for production builds — means no buttons and
+ * nothing in the bundle.
+ *
+ * NEVER put the SETTLX or DELUBAC operator accounts here, in dev or anywhere
+ * else. They are the two institutions of the 2-of-3 release quorum: holding
+ * both is enough to propose AND co-sign any release or refund single-handedly.
+ * Shipping them in the bundle once handed full settlement authority to anyone
+ * who loaded the login page. Operators type their own credentials.
+ */
+const QUICK: QuickLogin[] = (() => {
+  const raw = import.meta.env.VITE_DEMO_LOGINS;
+  if (!raw) {
+    // Local convenience only: `import.meta.env.DEV` is statically false under
+    // `vite build`, so this branch and its contents are tree-shaken out.
+    return import.meta.env.DEV
+      ? [
+          { label: 'Demo Buyer',  email: 'buyer@demo.settlx',  password: 'demo1234' },
+          { label: 'Demo Seller', email: 'seller@demo.settlx', password: 'demo1234' },
+          { label: 'Contrôleur',  email: 'controle.dakar@demo.settlx', password: 'demo1234' },
+        ]
+      : [];
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    // A malformed value must not take the login page down with it — the form
+    // itself has to keep working, since it is the only way in.
+    return Array.isArray(parsed)
+      ? parsed.filter((q): q is QuickLogin => !!q?.label && !!q?.email && !!q?.password)
+      : [];
+  } catch {
+    return [];
+  }
+})();
 
 export function Login() {
   const { login, register } = useSession();
