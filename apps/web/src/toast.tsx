@@ -1,3 +1,10 @@
+// Convention (was previously an unwritten, page-by-page choice — see the
+// round-2 UX audit): use a toast for a transient, already-completed action
+// the user can just note and move on from (cosigned, refreshed, invited,
+// removed). Use inline red text under the form for anything that blocks the
+// user from proceeding — a rejected submission, a validation failure — since
+// that needs to stay visible next to the field/button it explains, not
+// disappear after 5 seconds.
 import { createContext, useCallback, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CheckCircle2, XCircle, X } from 'lucide-react';
