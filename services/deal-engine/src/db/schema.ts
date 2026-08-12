@@ -229,6 +229,11 @@ export const contacts = pgTable('contacts', {
   role: text('role').notNull().default('BOTH'),
   publicKey: text('public_key').notNull(),
   country: text('country'),
+  // Product categories this seller trades in, e.g. ["AGRI","TEXTILE"] — same
+  // codes as deals.product_type. Empty means "unspecified", not "none": a
+  // seller with no categories set still matches every category filter, so
+  // pre-existing sellers aren't hidden the moment this field was introduced.
+  productTypes: jsonb('product_types').notNull().default([]),
   // Buyer/seller reputation, rated by inspectors on mission submission (1-5 each).
   // Sum+count rather than a stored average so it never drifts from re-computation.
   ratingSum: integer('rating_sum').notNull().default(0),

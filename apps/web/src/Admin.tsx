@@ -143,6 +143,8 @@ export function Admin() {
         country: form.country || undefined,
         ...(form.party === 'INSPECTOR' ? {
           homePorts: form.homePorts, zones: form.zones, productTypes: form.productTypes, missionFee: form.missionFee,
+        } : form.party === 'SELLER' ? {
+          productTypes: form.productTypes,
         } : {}),
       });
       setCreated(person);
@@ -239,6 +241,17 @@ export function Admin() {
           </div>
         )}
 
+        {form.party === 'SELLER' && (
+          <div className="mt-4">
+            <label className="block">
+              <span className="label block mb-1.5">{t('admin.sellerProductTypes')}</span>
+              <input className="field w-full" placeholder="AGRI|TEXTILE" value={form.productTypes}
+                onChange={(e) => setForm({ ...form, productTypes: e.target.value })} />
+              <span className="text-cream-dim/60 text-xs mt-1 block">{t('admin.sellerProductTypesHint')}</span>
+            </label>
+          </div>
+        )}
+
         <div className="flex items-center gap-3 mt-5">
           <button disabled={busy || !form.email.trim() || !form.name.trim()} className="btn-gold" onClick={create}>
             {busy ? <Spinner size={13} /> : t('admin.create')}
@@ -295,7 +308,12 @@ export function Admin() {
                       <span className="text-cream truncate">{p.name}</span>
                       <StatusPill label={roleLabel(p.role)} tone={roleTone(p.role)} />
                     </div>
-                    <div className="text-cream-dim text-xs mt-0.5 truncate">{p.email ?? '—'} · {countryLabel(p.country)}</div>
+                    <div className="text-cream-dim text-xs mt-0.5 truncate">
+                      {p.email ?? '—'} · {countryLabel(p.country)}
+                      {p.role === 'SELLER' && p.productTypes.length > 0 && (
+                        <span> · {p.productTypes.map((pt) => t(`deals.product.${pt}`)).join(', ')}</span>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <span className="text-cream-dim text-xs shrink-0">

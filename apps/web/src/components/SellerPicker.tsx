@@ -11,11 +11,16 @@ import { Search, Star, CheckCircle2, ChevronDown, UserPlus } from 'lucide-react'
  * rating/country context) stops being usable. The trigger button mirrors
  * `.field` so it sits in a form exactly like any other input.
  */
-export function SellerPicker({ sellers, value, onChange, onInvite }: {
+export function SellerPicker({ sellers, value, onChange, onInvite, category, categoryLabel }: {
   sellers: Contact[];
   value: string;
   onChange: (userId: string) => void;
   onInvite: () => Promise<string | null>;
+  // sellers[] is expected to already be filtered to this category by the
+  // caller — category/categoryLabel are only used here to explain *why* the
+  // list looks the way it does (subtitle, empty state).
+  category?: string;
+  categoryLabel?: string;
 }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -56,6 +61,9 @@ export function SellerPicker({ sellers, value, onChange, onInvite }: {
       {open && (
         <Modal onClose={() => setOpen(false)} maxWidth="max-w-lg">
           <h3 className="text-lg pr-6">{t('deals.pickSellerTitle')}</h3>
+          {categoryLabel && (
+            <p className="text-cream-dim text-sm -mt-2">{t('deals.pickSellerForCategory', { category: categoryLabel })}</p>
+          )}
           <div className="relative">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-cream-dim/50 pointer-events-none" />
             <input autoFocus className="field !pl-9" placeholder={t('deals.searchSellerPlaceholder')}
@@ -64,10 +72,13 @@ export function SellerPicker({ sellers, value, onChange, onInvite }: {
 
           <div className="max-h-80 overflow-y-auto -mx-1 px-1 space-y-1.5">
             {filtered.length === 0 ? (
-              <p className="text-cream-dim/60 text-sm text-center py-8">{t('deals.noSellersFound')}</p>
+              <p className="text-cream-dim/60 text-sm text-center py-8">
+                {categoryLabel ? t('deals.noSellersForCategory', { category: categoryLabel }) : t('deals.noSellersFound')}
+              </p>
             ) : filtered.map((s) => {
               const isSelected = s.userId === value;
               const label = countryLabel(s.country);
+              const isSpecialist = category ? s.productTypes.includes(category) : false;
               return (
                 <button key={s.id} type="button" onClick={() => { onChange(s.userId); setOpen(false); }}
                   className={`flex items-center gap-3 w-full p-3 rounded-xl border text-left transition-colors ${
@@ -86,6 +97,9 @@ export function SellerPicker({ sellers, value, onChange, onInvite }: {
                           {(s.ratingSum / s.ratingCount).toFixed(1)} ({s.ratingCount})
                         </span>
                       )}
+                      {isSpecialist && (
+                        <span className="px-1.5 py-0.5 rounded-full border border-gold/35 text-gold text-[10px]">{categoryLabel}</span>
+                      )}
                     </div>
                   </div>
                   {isSelected && <CheckCircle2 size={16} className="text-gold shrink-0" />}
@@ -96,7 +110,7 @@ export function SellerPicker({ sellers, value, onChange, onInvite }: {
 
           <button type="button" onClick={invite}
             className="flex items-center justify-center gap-1.5 w-full text-gold hover:text-gold-soft text-sm pt-1">
-            <UserPlus size={14} />{t('deals.newSeller')}
+            <UserPlus size={14} />{categoryLabel ? t('deals.newSellerForCategory', { category: categoryLabel }) : t('deals.newSeller')}
           </button>
         </Modal>
       )}

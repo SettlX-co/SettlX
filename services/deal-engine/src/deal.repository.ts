@@ -781,8 +781,13 @@ export class DealRepository {
     }).where(eq(schema.contacts.userId, userId));
   }
 
+  async setContactProductTypes(userId: string, productTypes: string[]) {
+    await db.update(schema.contacts).set({ productTypes }).where(eq(schema.contacts.userId, userId));
+  }
+
   async createContact(input: {
     userId: string; name: string; role: string; publicKey: string; country?: string;
+    productTypes?: string[];
   }) {
     const [c] = await db.insert(schema.contacts)
       .values({
@@ -849,6 +854,7 @@ export class DealRepository {
     return contactsList.map((c) => ({
       userId: c.userId, name: c.name, role: c.role, country: c.country,
       publicKey: c.publicKey, ratingSum: c.ratingSum, ratingCount: c.ratingCount,
+      productTypes: c.productTypes ?? [],
       email: byUserId.get(c.userId)?.email ?? null,
       createdAt: c.createdAt,
     }));
@@ -1169,12 +1175,12 @@ export class DealRepository {
     await db.update(schema.customers).set({ passwordHash }).where(eq(schema.customers.id, id));
   }
 
-  async inviteSeller(input: { email: string; name: string; invitedBy?: string }) {
+  async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[] }) {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
 
     // 1. provision a wallet for the future seller now (idempotent)
-    const userId = randomUUID(); 
+    const userId = randomUUID();
     const publicKey = await this.provisionWalletForUser(userId);
 
     // 2. create the contact so the buyer can select them immediately
@@ -1182,6 +1188,7 @@ export class DealRepository {
       ...(await sealRow(keys(), 'contacts', { userId, name })),
       nameBidx: await blindIndex(keys(), name, 'ci'),
       role: 'SELLER', publicKey,
+      productTypes: input.productTypes ?? [],
     } as any).onConflictDoNothing();
 
     // 3. create the single-use invite token

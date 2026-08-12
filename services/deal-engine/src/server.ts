@@ -2067,10 +2067,13 @@ app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) =
   if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
     return reply.code(403).send({ error: 'only buyers can invite sellers' });
   }
-  const { email, name } = (req.body as any) ?? {};
+  const { email, name, productTypes } = (req.body as any) ?? {};
   if (!email || !name) return reply.code(400).send({ error: 'email and name required' });
 
-  const inv = await repo.inviteSeller({ email, name, invitedBy: u.userId });
+  const inv = await repo.inviteSeller({
+    email, name, invitedBy: u.userId,
+    productTypes: Array.isArray(productTypes) ? productTypes.filter((p: unknown) => typeof p === 'string') : undefined,
+  });
   const link = `${APP_ORIGIN}/register?token=${inv.token}`;
 
   // MAGIC LINK: log it instead of emailing. Swap this for a real send later.
@@ -2130,7 +2133,10 @@ async function createPerson(input: {
 
   const userId = randomUUID();
   const publicKey = await repo.provisionWalletForUser(userId);
-  await repo.createContact({ userId, name, role: input.party, publicKey, country: input.country });
+  await repo.createContact({
+    userId, name, role: input.party, publicKey, country: input.country,
+    productTypes: input.party === 'SELLER' ? (input.productTypes ?? []) : undefined,
+  });
   const password = generatePassword();
   const passwordHash = await hashPassword(keys(), password);
   await repo.createCustomer({ email, passwordHash, userId, party: input.party, displayName: name });
@@ -2166,7 +2172,8 @@ app.post('/v1/admin/people', { preHandler: requireSettlx }, async (req, reply) =
 });
 
 // CSV columns: email,name,party,country,homePorts,zones,productTypes,missionFee
-// (the last four are optional and only meaningful for party=INSPECTOR; list
+// (the last four are optional; homePorts/zones/missionFee only apply to
+// party=INSPECTOR, productTypes applies to both INSPECTOR and SELLER; list
 // columns are pipe-separated, e.g. "SNDKR|INNML").
 app.post('/v1/admin/people/import', { preHandler: requireSettlx }, async (req, reply) => {
   const file = await (req as any).file();

@@ -200,11 +200,16 @@ export interface Contact {
   country?: string;
   ratingSum: number;
   ratingCount: number;
+  // Product categories this seller trades in (same codes as Deal.productType,
+  // e.g. ["AGRI"]). Empty means unspecified — treat as matching any category,
+  // not as matching none.
+  productTypes: string[];
 }
 
 export interface Person {
   userId: string; name: string; role: string; country?: string | null;
   publicKey: string; ratingSum: number; ratingCount: number;
+  productTypes: string[];
   email: string | null; createdAt: string;
 }
 export interface CreatedPerson {
@@ -382,7 +387,7 @@ export const api = {
     if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
     return data as ImportResult;
   },
-  inviteSeller: (b: { email: string; name: string }) =>
+  inviteSeller: (b: { email: string; name: string; productTypes?: string[] }) =>
     req<{ userId: string; name: string; email: string; link: string }>('POST', '/v1/sellers/invite', b),
   inviteInfo: (token: string) =>
     req<{ email: string; name: string }>('GET', `/v1/sellers/invite/${token}`),

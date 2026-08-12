@@ -42,7 +42,9 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
   buyerEmail?: string;
   onClose: () => void;
   onCreated: (dealId: string) => void;
-  onInviteSeller: () => Promise<string | null>; // returns new seller's userId, or null if cancelled
+  // returns new seller's userId, or null if cancelled — the current category
+  // is passed through so an invited seller is tagged with it right away.
+  onInviteSeller: (productTypes?: string[]) => Promise<string | null>;
 }) {
   const { t, i18n } = useTranslation();
 
@@ -73,6 +75,9 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
+  // A seller with no categories set is "unspecified" — still shown for every
+  // category, rather than hidden until someone gets around to tagging them.
+  const sellersForCategory = sellers.filter((s) => s.productTypes.length === 0 || s.productTypes.includes(form.productType));
   const selectedSeller = sellers.find((c) => c.userId === form.sellerId);
   const sellerCountry = selectedSeller?.country;
   const countryLabel = (code?: string) => COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code;
@@ -204,10 +209,24 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label={t('deals.productType')}>
+            <SelectModal value={form.productType} options={productTypeOptions} placeholder={t('deals.productType')}
+              title={t('deals.productType')}
+              onChange={(productType) => setForm((f) => ({
+                ...f,
+                productType,
+                // The seller picked for the old category may not trade in
+                // the new one — dropping the selection forces a deliberate
+                // re-pick instead of silently keeping a mismatched seller.
+                sellerId: selectedSeller && (selectedSeller.productTypes.length === 0 || selectedSeller.productTypes.includes(productType))
+                  ? f.sellerId : '',
+              }))} />
+          </Field>
           <Field label={t('deals.seller')}>
-            <SellerPicker sellers={sellers} value={form.sellerId}
+            <SellerPicker sellers={sellersForCategory} value={form.sellerId}
+              category={form.productType} categoryLabel={t(`deals.product.${form.productType}`)}
               onChange={(sellerId) => setForm({ ...form, sellerId })}
-              onInvite={onInviteSeller} />
+              onInvite={() => onInviteSeller([form.productType])} />
           </Field>
           <Field label={t('deals.asset')}>
             <input className="field" value={form.assetDescription} placeholder={t('deals.assetPlaceholder')}
@@ -215,10 +234,6 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
           </Field>
           <Field label={t('deals.amount')}>
             <input className="field" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
-          </Field>
-          <Field label={t('deals.productType')}>
-            <SelectModal value={form.productType} options={productTypeOptions} placeholder={t('deals.productType')}
-              title={t('deals.productType')} onChange={(productType) => setForm({ ...form, productType })} />
           </Field>
           <Field label={t('deals.funding')}>
             <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}

@@ -74,19 +74,21 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   // with the new seller's id once the flow completes (or null if cancelled) ---
   const [showInvite, setShowInvite] = useState(false);
   const [inviteForm, setInviteForm] = useState({ name: '', email: '' });
+  const [inviteProductTypes, setInviteProductTypes] = useState<string[] | undefined>(undefined);
   const [inviteLink, setInviteLink] = useState('');
   const [inviteCreatedId, setInviteCreatedId] = useState('');
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteErr, setInviteErr] = useState('');
   const inviteResolveRef = useRef<((id: string | null) => void) | null>(null);
 
-  const openInviteFlow = () =>
+  const openInviteFlow = (productTypes?: string[]) =>
     new Promise<string | null>((resolve) => {
       inviteResolveRef.current = resolve;
       setInviteLink('');
       setInviteCreatedId('');
       setInviteErr('');
       setInviteForm({ name: '', email: '' });
+      setInviteProductTypes(productTypes);
       setShowInvite(true);
     });
 
@@ -99,7 +101,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const sendInvite = async () => {
     setInviteErr(''); setInviteBusy(true);
     try {
-      const r = await api.inviteSeller({ name: inviteForm.name.trim(), email: inviteForm.email.trim() });
+      const r = await api.inviteSeller({ name: inviteForm.name.trim(), email: inviteForm.email.trim(), productTypes: inviteProductTypes });
       await loadContacts();
       setInviteCreatedId(r.userId);
       setInviteLink(r.link);
@@ -309,6 +311,9 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         <Modal onClose={() => closeInvite(null)}>
           <h3 className="text-xl pr-6">{t('deals.inviteSeller')}</h3>
           <p className="text-cream-dim text-sm">{t('deals.inviteHint')}</p>
+          {inviteProductTypes && inviteProductTypes.length > 0 && (
+            <p className="text-gold text-xs">{t('deals.inviteCategoryHint', { category: t(`deals.product.${inviteProductTypes[0]}`) })}</p>
+          )}
           <Field label={t('deals.inviteName')}>
             <input className="field" value={inviteForm.name}
               onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })} />
