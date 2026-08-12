@@ -31,6 +31,7 @@
     "remove": "supprimer",
     "copy": "Copier",
     "copied": "Copié dans le presse-papiers.",
+    "sessionExpired": "Ta session a expiré — reconnecte-toi.",
     "refresh": "Actualiser",
     "close": "Fermer",
     "search": "Rechercher…",

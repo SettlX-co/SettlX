@@ -1,6 +1,8 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, isMfaChallenge, type MfaChallenge, type Session } from './api';
+import { api, isMfaChallenge, setSessionExpiredHandler, type MfaChallenge, type Session } from './api';
+import { useToast } from './toast';
+import { useTranslation } from 'react-i18next';
 
 type Ctx = {
   session: Session | null;
@@ -19,12 +21,32 @@ const SessionContext = createContext<Ctx | null>(null);
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const toast = useToast();
+  const { t } = useTranslation();
+
+  // Read synchronously inside the handler below, rather than closing over
+  // `session` from a stale render — and doubles as a guard so two requests
+  // that both 401 around the same moment (e.g. Deals + its 30s poll) don't
+  // fire the "session expired" toast twice.
+  const sessionRef = useRef<Session | null>(null);
+  sessionRef.current = session;
 
   useEffect(() => {
     api.me()
       .then(setSession)
       .catch(() => setSession(null)) // 401 = no active session, that's fine
       .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      if (!sessionRef.current) return; // already signed out — nothing to announce
+      sessionRef.current = null;
+      setSession(null);
+      toast.error(t('common.sessionExpired'));
+    });
+    return () => setSessionExpiredHandler(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const login = async (email: string, password: string) => {

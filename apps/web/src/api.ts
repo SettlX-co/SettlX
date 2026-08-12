@@ -2,6 +2,22 @@ const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export type Currency = 'USDC' | 'EURC';
 
+// A 401 from most endpoints means the session cookie died (expired, or the
+// server restarted) — every caller just did setErr(ex.message), so a stale
+// session showed as a raw "unauthorized" on whatever page happened to poll
+// or click next, with no path back to Login. session.tsx registers a
+// handler here that clears the session so the app falls back to the login
+// screen instead. Excluded: endpoints where a 401 is an expected, meaningful
+// outcome rather than a dead session — wrong credentials, or the boot-time
+// "am I logged in" check that is 401 for every signed-out visitor.
+const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
+  '/v1/auth/login', '/v1/auth/register', '/v1/auth/me', '/v1/auth/mfa/verify', '/v1/auth/logout',
+]);
+let onSessionExpired: (() => void) | null = null;
+export function setSessionExpiredHandler(fn: (() => void) | null) {
+  onSessionExpired = fn;
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -30,6 +46,9 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     throw new Error(`HTTP ${res.status}`);
   }
   if (!res.ok) {
+    if (res.status === 401 && !SESSION_EXPIRY_EXEMPT_PATHS.has(path)) {
+      onSessionExpired?.();
+    }
     const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     (err as any).status = res.status; // expose status so callers can detect 401

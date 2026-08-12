@@ -31,6 +31,7 @@
     "remove": "remove",
     "copy": "Copy",
     "copied": "Copied to clipboard.",
+    "sessionExpired": "Your session expired — please sign in again.",
     "refresh": "Refresh",
     "close": "Close",
     "search": "Search…",
