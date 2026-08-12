@@ -123,8 +123,11 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
 
   const pctSum = milestones.reduce((s, m) => s + (Number(m.pct) || 0), 0);
   const pctOk = pctSum === 100;
+  // Summing to 100 doesn't rule out {-50, 150} — each share needs its own
+  // bound, mirroring the server-side check in replaceMilestones().
+  const pctSharesOk = milestones.every((m) => m.pct > 0 && m.pct <= 100);
   const milestonesNamed = milestones.every((m) => m.title.trim().length > 0);
-  const milestonesValid = !customMilestones || (pctOk && milestonesNamed);
+  const milestonesValid = !customMilestones || (pctOk && pctSharesOk && milestonesNamed);
 
   const setMilestone = (i: number, patch: Partial<MilestoneRow>) =>
     setMilestones((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
@@ -342,17 +345,20 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                       {t('deals.total')}: {pctSum}% {pctOk ? <CheckCircle2 size={14} /> : t('deals.mustEqual100')}
                     </span>
                   </div>
-                  {milestones.map((m, i) => (
+                  {milestones.map((m, i) => {
+                    const shareOk = m.pct > 0 && m.pct <= 100;
+                    return (
                     <div key={i} className="flex gap-3 items-center">
                       <span className="text-cream-dim text-xs w-6">{i + 1}</span>
                       <input className="field flex-1" placeholder={t('deals.milestonePlaceholder')}
                         value={m.title} onChange={(e) => setMilestone(i, { title: e.target.value })} />
-                      <input type="number" min={0} max={100} className="field w-24" placeholder="%"
+                      <input type="number" min={0} max={100} className={`field w-24 ${shareOk ? '' : '!border-red-500/60'}`} placeholder="%"
                         value={m.pct} onChange={(e) => setMilestone(i, { pct: Number(e.target.value) })} />
                       <button onClick={() => removeMilestone(i)} disabled={milestones.length <= 1}
                         className="icon-btn hover:!text-red-400 disabled:opacity-30" aria-label={t('common.remove')}><X size={14} /></button>
                     </div>
-                  ))}
+                    );
+                  })}
                   <button onClick={addMilestone} type="button" className="text-gold hover:text-gold-soft text-sm">{t('deals.addMilestone')}</button>
                 </div>
               )}

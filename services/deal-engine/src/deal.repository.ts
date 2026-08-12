@@ -956,6 +956,16 @@ export class DealRepository {
     return openRows(keys(), 'milestones', rows);
   }
   async replaceMilestones(dealId: string, items: Array<{ seq: number; title: string; description?: string; pct: number }>) {
+    if (items.length === 0) throw new Error('at least one milestone is required');
+    // Summing to 100 does not imply each share is sane on its own — {-50, 150}
+    // sums to 100 and would have released 150% of the deal on one milestone
+    // and required a negative release on the other. Each pct drives a real
+    // on-chain release amount, so it gets the same bound as the total.
+    for (const it of items) {
+      if (!Number.isFinite(it.pct) || it.pct <= 0 || it.pct > 100) {
+        throw new Error(`milestone "${it.title}" has an invalid share (${it.pct}) — must be between 0 and 100`);
+      }
+    }
     const sum = items.reduce((a, b) => a + b.pct, 0);
     if (sum !== 100) throw new Error(`milestones must sum to 100% (got ${sum})`);
     return db.transaction(async (tx) => {
