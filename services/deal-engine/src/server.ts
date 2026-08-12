@@ -265,7 +265,12 @@ const createDealSchema = {
       sellerId: { type: 'string' },
       fundingCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
       payoutCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
-      totalAmount: { type: 'string' },
+      // Digits with an optional 2-decimal fraction — deliberately excludes
+      // sign, exponents, "NaN"/"Infinity" and anything non-numeric. Found by
+      // testing: without this, "not-a-number" reached the INSERT and failed
+      // as a raw, query-dumping 500, and "-500" was silently accepted,
+      // creating a negative-amount DRAFT deal.
+      totalAmount: { type: 'string', pattern: '^\\d+(\\.\\d{1,2})?$' },
       feeBps: { type: 'integer', minimum: 0, maximum: 10000 },
       lcMode: { type: 'boolean' },
       assetDescription: { type: 'string' },
@@ -855,6 +860,10 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   if (b.sellerId === buyerId) return reply.code(400).send({ error: 'buyer and seller must differ' });
 
   const totalAmount = String(b.totalAmount ?? '0');
+  // The schema pattern rejects non-numeric input but not zero — a deal for
+  // nothing isn't meaningful and would divide-by-zero-adjacent every % based
+  // milestone/buffer computation downstream.
+  if (Number(totalAmount) <= 0) return reply.code(400).send({ error: 'totalAmount must be greater than zero' });
   const feeBps = b.feeBps ?? 200;
   const feeAmount = computeFee(totalAmount, feeBps);
   const bufferAmount = computeFee(totalAmount, BUFFER_BPS);

@@ -149,6 +149,7 @@
     "noSellersFound": "No seller matches your search.",
     "searchCountryPlaceholder": "Search a country…",
     "amount": "Total amount",
+    "amountInvalid": "Enter a positive number, e.g. 100.00",
     "asset": "Asset / description",
     "assetPlaceholder": "e.g. 20t raw cashew nuts",
     "inspector": "Inspector (optional)",

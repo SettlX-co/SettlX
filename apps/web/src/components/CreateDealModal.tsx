@@ -132,7 +132,11 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const removeMilestone = (i: number) =>
     setMilestones((ms) => (ms.length > 1 ? ms.filter((_, j) => j !== i) : ms));
 
-  const ready = !!form.sellerId && !!form.buyerCountry && !!form.totalAmount && milestonesValid && !busy;
+  // Mirrors the server's totalAmount pattern (digits, optional 2-decimal
+  // fraction) plus a > 0 check — a mistyped or negative amount should fail
+  // right here with a plain "check the amount" hint, not a raw HTTP 400.
+  const amountValid = /^\d+(\.\d{1,2})?$/.test(form.totalAmount.trim()) && Number(form.totalAmount) > 0;
+  const ready = !!form.sellerId && !!form.buyerCountry && amountValid && milestonesValid && !busy;
 
   const runAutofill = async () => {
     if (!aiDescription.trim()) return;
@@ -256,6 +260,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
           </Field>
           <Field label={t('deals.amount')}>
             <input className="field" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
+            {form.totalAmount.trim().length > 0 && !amountValid && (
+              <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('deals.amountInvalid')}</p>
+            )}
           </Field>
           <Field label={t('deals.funding')}>
             <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}

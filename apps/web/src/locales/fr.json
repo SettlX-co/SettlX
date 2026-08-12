@@ -149,6 +149,7 @@
     "noSellersFound": "Aucun vendeur ne correspond à ta recherche.",
     "searchCountryPlaceholder": "Rechercher un pays…",
     "amount": "Montant total",
+    "amountInvalid": "Entre un nombre positif, ex. 100.00",
     "asset": "Actif / description",
     "assetPlaceholder": "ex. 20t de noix de cajou brutes",
     "inspector": "Inspecteur (facultatif)",
