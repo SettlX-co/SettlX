@@ -193,7 +193,8 @@
       "awaitingWireFunding": "En attente du virement",
       "awaitingActivation": "En attente d'activation",
       "inProgress": "En cours",
-      "disputed": "En litige"
+      "disputed": "En litige",
+      "claimRefund": "Remboursement disponible — le réclamer"
     },
     "lcMode": "Émettre comme lettre de crédit",
     "lcModeHint": "Génère un crédit documentaire formel pour cette transaction.",

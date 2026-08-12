@@ -193,7 +193,8 @@
       "awaitingWireFunding": "Awaiting wire funding",
       "awaitingActivation": "Awaiting activation",
       "inProgress": "In progress",
-      "disputed": "Disputed"
+      "disputed": "Disputed",
+      "claimRefund": "Refund available — claim it"
     },
     "lcMode": "Issue as Letter of Credit",
     "lcModeHint": "Generates a formal documentary credit for this deal.",

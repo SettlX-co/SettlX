@@ -5,7 +5,7 @@ import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone, dealStateLabel } from './components/StatusPill';
 import { dealProgressRatio } from './components/DealTimeline';
-import { X, Search, Inbox, Wand2, FileText, Plus } from 'lucide-react';
+import { X, Search, Inbox, Wand2, FileText, Plus, Bell } from 'lucide-react';
 import { Modal } from './components/Modal';
 import { PageHeader } from './components/PageHeader';
 import { CreateDealModal } from './components/CreateDealModal';
@@ -121,6 +121,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   };
 
   // --- "what's next" hint per card, scoped to the current user's role ---
+  const pastRefundDeadline = (d: Deal) => !!d.refundDeadline && new Date(d.refundDeadline) < new Date();
   const nextActionHint = (d: Deal): string | null => {
     switch (d.state) {
       case 'DRAFT':
@@ -131,12 +132,27 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         if (isBuyer && d.fundingMethod === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
         return t('deals.hint.awaitingActivation');
       case 'ACTIVE':
+        if (isBuyer && pastRefundDeadline(d)) return t('deals.hint.claimRefund');
         return t('deals.hint.inProgress');
       case 'DISPUTED':
         return t('deals.hint.disputed');
       default:
         return null;
     }
+  };
+
+  // --- cards the current user actually needs to act on — pulled to the
+  // front of the grid and given a stronger visual treatment, instead of
+  // making someone scan the whole list to notice one draft or pending
+  // response buried among a dozen already-settled deals. ---
+  const needsAction = (d: Deal): boolean => {
+    if (isBuyer) {
+      if (d.state === 'DRAFT') return true;
+      if (d.state === 'ACCEPTED' && d.fundingMethod === 'FIAT' && !!d.escrowContractId) return true;
+      if (d.state === 'ACTIVE' && pastRefundDeadline(d)) return true;
+    }
+    if (isSeller && d.state === 'PROPOSED') return true;
+    return false;
   };
 
   return (
@@ -199,13 +215,24 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {deals.map((d) => {
+          {[...deals].sort((a, b) => Number(needsAction(b)) - Number(needsAction(a))).map((d) => {
             const counterpartId = isBuyer ? d.sellerId : isSeller ? d.buyerId : null;
             const counterpart = counterpartId ? nameFor(counterpartId) : null;
             const hint = nextActionHint(d);
+            const actionable = needsAction(d);
             return (
               <button key={d.id} onClick={() => onOpen(d.id)}
-                className="flex flex-col gap-3 p-5 text-left bg-ink-900/40 border border-ink-600/60 rounded-2xl hover:border-gold/30 hover:shadow-md transition-all duration-200">
+                className={`relative flex flex-col gap-3 p-5 text-left rounded-2xl transition-all duration-200 ${
+                  actionable
+                    ? 'bg-gold/[0.06] border-2 border-gold/50 hover:border-gold/70'
+                    : 'bg-ink-900/40 border border-ink-600/60 hover:border-gold/30 hover:shadow-md'
+                }`}
+                style={actionable ? { boxShadow: 'var(--shadow-gold)' } : undefined}>
+                {actionable && (
+                  <span className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-gold text-ink-900 flex items-center justify-center">
+                    <Bell size={11} strokeWidth={2.5} />
+                  </span>
+                )}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
@@ -231,7 +258,13 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
                     <div className="text-cream-dim/70 text-xs">{d.fundingCurrency}→{d.payoutCurrency}</div>
                   </div>
                   {hint && (
-                    <span className="text-gold text-xs text-right max-w-[55%]">{hint}</span>
+                    actionable ? (
+                      <span className="inline-flex items-center gap-1 bg-gold text-ink-900 text-xs font-semibold rounded-full px-2.5 py-1 shrink-0 whitespace-nowrap">
+                        {hint}
+                      </span>
+                    ) : (
+                      <span className="text-gold text-xs text-right max-w-[55%]">{hint}</span>
+                    )
                   )}
                 </div>
               </button>
