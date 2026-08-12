@@ -90,9 +90,16 @@ export function Control() {
               <p className="text-sm">{t('control.noMissions')}</p>
             </div>
           )}
-          {missions.map((m) => (
+          {[...missions].sort((a, b) => Number(b.status === 'ASSIGNED') - Number(a.status === 'ASSIGNED')).map((m) => {
+            const needsResponse = m.status === 'ASSIGNED';
+            return (
             <button key={m.id} onClick={() => setOpenId(m.id)}
-              className="flex items-start gap-3 p-4 w-full text-left bg-ink-900/40 border border-ink-600/60 rounded-2xl hover:border-gold/30 hover:shadow-md transition-all duration-200">
+              className={`flex items-start gap-3 p-4 w-full text-left rounded-2xl transition-all duration-200 ${
+                needsResponse
+                  ? 'bg-gold/[0.06] border-2 border-gold/50 hover:border-gold/70'
+                  : 'bg-ink-900/40 border border-ink-600/60 hover:border-gold/30 hover:shadow-md'
+              }`}
+              style={needsResponse ? { boxShadow: 'var(--shadow-gold)' } : undefined}>
               <span className="w-11 h-11 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
                 <ClipboardCheck size={17} />
               </span>
@@ -110,7 +117,8 @@ export function Control() {
                 </div>
               </div>
             </button>
-          ))}
+            );
+          })}
         </section>
       )}
 

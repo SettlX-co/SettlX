@@ -77,12 +77,17 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {rows.map((row) => {
+            {[...rows].sort((a, b) => {
+              const unsigned = (r: Row) => (me ? !new Set(r.approvals.map((x) => x.approver)).has(me) : false);
+              return Number(unsigned(b)) - Number(unsigned(a));
+            }).map((row) => {
               const signedBy = new Set(row.approvals.map((a) => a.approver));
               const iSigned = me ? signedBy.has(me) : true; // disable if we can't tell who we are
               const key = row.dealId + row.kind;
               return (
-                <div key={key} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+                <div key={key} className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-2xl transition-colors ${
+                  iSigned ? 'bg-ink-900/40 border border-ink-600/60' : 'bg-gold/[0.06] border-2 border-gold/50'
+                }`} style={iSigned ? undefined : { boxShadow: 'var(--shadow-gold)' }}>
                   <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                     <span className="w-11 h-11 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
                       <GitPullRequest size={17} />

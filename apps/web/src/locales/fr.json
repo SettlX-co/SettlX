@@ -517,7 +517,8 @@
     "age": "Ancienneté",
     "amount": "Montant",
     "today": "aujourd'hui",
-    "daysAgo": "il y a {{days}} j"
+    "daysAgo": "il y a {{days}} j",
+    "stale": "En attente"
   },
   "register": {
     "title": "Inscription du vendeur",

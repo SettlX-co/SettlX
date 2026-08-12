@@ -44,8 +44,11 @@ export function BankTransfers() {
     finally { setBusy(''); setRejecting(null); }
   };
 
-  const pending = rows.filter((r) => r.status === 'PENDING');
+  const pending = rows.filter((r) => r.status === 'PENDING')
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
   const resolved = rows.filter((r) => r.status !== 'PENDING');
+  const STALE_HOURS = 24;
+  const isStale = (r: Row) => (Date.now() - new Date(r.createdAt).getTime()) / 3_600_000 >= STALE_HOURS;
 
   return (
     <div>
@@ -71,16 +74,25 @@ export function BankTransfers() {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {pending.map((r) => (
-              <div key={r.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+            {pending.map((r) => {
+              const stale = isStale(r);
+              return (
+              <div key={r.id} className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-2xl transition-colors ${
+                stale ? 'bg-red-500/[0.06] border-2 border-red-500/40' : 'bg-ink-900/40 border border-ink-600/60'
+              }`}>
                 <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                  <span className="w-11 h-11 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                  <span className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${stale ? 'bg-red-500/10 text-red-500' : 'bg-gold/10 text-gold'}`}>
                     <Landmark size={17} />
                   </span>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-xs text-gold">{r.reference}</span>
                       <span className="text-cream-dim/60 text-xs">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</span>
+                      {stale && (
+                        <span className="inline-flex items-center gap-1 bg-red-500 text-white text-[10px] font-semibold rounded-full px-2 py-0.5">
+                          {t('disputes.stale')}
+                        </span>
+                      )}
                     </div>
                     <div className="text-cream text-sm mt-1">{r.requesterName}</div>
                     <div className="text-cream-dim text-xs mt-0.5">
@@ -117,7 +129,8 @@ export function BankTransfers() {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
         {err && <p className="text-red-600 dark:text-red-400 text-sm mt-4">{err}</p>}

@@ -10,9 +10,15 @@ type Row = {
   reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
 };
 
+const STALE_DAYS = 3;
+
+function ageInDays(iso: string | null): number {
+  return iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86400_000) : 0;
+}
+
 function ageLabel(iso: string | null, t: (k: string, o?: any) => string): string {
   if (!iso) return '—';
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400_000);
+  const days = ageInDays(iso);
   return days <= 0 ? t('disputes.today') : t('disputes.daysAgo', { days });
 }
 
@@ -40,27 +46,39 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {rows.map((r) => (
-              <button key={r.milestoneId} onClick={() => onOpen(r.dealId)}
-                className="flex items-center justify-between gap-4 p-4 sm:p-5 w-full text-left bg-ink-900/40 border border-ink-600/60 rounded-2xl hover:border-gold/30 hover:shadow-md transition-all duration-200">
-                <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                  <span className="w-11 h-11 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center shrink-0">
-                    <AlertTriangle size={17} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-cream-dim">{r.reference}</span>
-                      <span className="text-cream-dim/60 text-xs">{ageLabel(r.disputedAt, t)}</span>
+            {[...rows].sort((a, b) => ageInDays(b.disputedAt) - ageInDays(a.disputedAt)).map((r) => {
+              const stale = ageInDays(r.disputedAt) >= STALE_DAYS;
+              return (
+                <button key={r.milestoneId} onClick={() => onOpen(r.dealId)}
+                  className={`flex items-center justify-between gap-4 p-4 sm:p-5 w-full text-left rounded-2xl transition-all duration-200 ${
+                    stale ? 'bg-red-500/[0.06] border-2 border-red-500/40 hover:border-red-500/60' : 'bg-ink-900/40 border border-ink-600/60 hover:border-gold/30 hover:shadow-md'
+                  }`}>
+                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                    <span className="w-11 h-11 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center shrink-0">
+                      <AlertTriangle size={17} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-cream-dim">{r.reference}</span>
+                        {stale ? (
+                          <span className="inline-flex items-center gap-1 bg-red-500 text-white text-[10px] font-semibold rounded-full px-2 py-0.5">
+                            {t('disputes.stale')}
+                          </span>
+                        ) : (
+                          <span className="text-cream-dim/60 text-xs">{ageLabel(r.disputedAt, t)}</span>
+                        )}
+                      </div>
+                      <div className="text-cream text-sm mt-1">#{r.seq} {r.title}</div>
+                      <div className="text-cream-dim text-xs mt-0.5 truncate max-w-xs" title={r.disputeReason ?? ''}>{r.disputeReason || '—'}</div>
                     </div>
-                    <div className="text-cream text-sm mt-1">#{r.seq} {r.title}</div>
-                    <div className="text-cream-dim text-xs mt-0.5 truncate max-w-xs" title={r.disputeReason ?? ''}>{r.disputeReason || '—'}</div>
                   </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="text-lg font-bold text-cream">{r.trancheAmount ?? r.totalAmount} <span className="text-sm font-normal text-cream-dim">{r.fundingCurrency}</span></div>
-                </div>
-              </button>
-            ))}
+                  <div className="text-right shrink-0">
+                    <div className="text-lg font-bold text-cream">{r.trancheAmount ?? r.totalAmount} <span className="text-sm font-normal text-cream-dim">{r.fundingCurrency}</span></div>
+                    {stale && <div className="text-red-500 text-xs mt-1">{ageLabel(r.disputedAt, t)}</div>}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
 

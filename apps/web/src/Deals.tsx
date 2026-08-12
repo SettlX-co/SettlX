@@ -186,8 +186,14 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <div className="relative">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-cream-dim/50 pointer-events-none" />
-          <input className="field text-sm !pl-8" placeholder={t('deals.searchPlaceholder')}
+          <input className="field text-sm !pl-8 !pr-8" placeholder={t('deals.searchPlaceholder')}
             value={q} onChange={(e) => setQ(e.target.value)} />
+          {q && (
+            <button onClick={() => setQ('')} aria-label={t('common.close')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-cream-dim/50 hover:text-cream transition-colors">
+              <X size={14} />
+            </button>
+          )}
         </div>
         <div className="w-44">
           <SelectModal value={stateFilter}

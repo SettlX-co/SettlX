@@ -517,7 +517,8 @@
     "age": "Age",
     "amount": "Amount",
     "today": "today",
-    "daysAgo": "{{days}}d ago"
+    "daysAgo": "{{days}}d ago",
+    "stale": "Stale"
   },
   "register": {
     "title": "Seller registration",
