@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { Spinner } from './Loading';
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 // Same overlay/panel shape already used ad hoc in Deals.tsx and DealDetail.tsx
 // (invite-seller modal, document-generation modal) — factored out so new
@@ -22,9 +25,54 @@ import { Spinner } from './Loading';
 // on the screen. Portaling guarantees `fixed inset-0` always means the
 // actual viewport, no matter where in the tree the trigger sits.
 export function Modal({ onClose, children, maxWidth = 'max-w-md' }: { onClose: () => void; children: ReactNode; maxWidth?: string }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // Keyboard users get trapped in the page behind the overlay without this:
+  // Escape closes like every native dialog, Tab/Shift+Tab stay inside the
+  // panel instead of walking back out into the (visually hidden) page, and
+  // focus returns to whatever opened the modal once it's gone.
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const panel = panelRef.current;
+    const focusable = () => panel ? Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) : [];
+    (focusable()[0] ?? panel)?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = focusable();
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [onClose]);
+
   return createPortal(
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-6 animate-fade-up" onClick={onClose}>
-      <div className={`relative modal-surface p-6 w-full ${maxWidth} space-y-4`} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        className={`relative modal-surface p-6 w-full ${maxWidth} space-y-4 outline-none`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <button onClick={onClose} className="icon-btn absolute top-3 right-3" aria-label="Close" title="Close">
           <X size={16} />
         </button>
