@@ -3,14 +3,32 @@ const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 export type Currency = 'USDC' | 'EURC';
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    method,
-    credentials: 'include', // <-- send/receive the settlx_session cookie
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method,
+      credentials: 'include', // <-- send/receive the settlx_session cookie
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    // fetch() itself throws on a dropped connection/offline/CORS failure —
+    // left uncaught, that surfaces as the raw "Failed to fetch" browser
+    // string in whatever form's error line called this. Every caller in the
+    // app just does setErr(ex.message), so this is the one place to make it
+    // readable instead of fixing it in 30 places.
+    throw new Error('Network error — check your connection and try again.');
+  }
   const text = await res.text();
-  const data = text ? JSON.parse(text) : undefined;
+  let data: any;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    // A non-JSON body (a proxy's HTML error page, an empty 502) shouldn't
+    // surface as "Unexpected token < in JSON" — the status code is at least
+    // an honest, readable summary of what happened.
+    throw new Error(`HTTP ${res.status}`);
+  }
   if (!res.ok) {
     const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
