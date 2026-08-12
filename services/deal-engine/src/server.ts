@@ -1716,6 +1716,9 @@ app.post('/v1/wallets/:userId/withdraw', { preHandler: requireAuth }, async (req
   if (!destination || !currency || !amount) {
     return reply.code(400).send({ error: 'destination, currency, amount required' });
   }
+  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+    return reply.code(400).send({ error: 'amount must be a positive number' });
+  }
   if (currency !== 'USDC' && currency !== 'EURC') {
     return reply.code(400).send({ error: 'currency must be USDC or EURC' });
   }
@@ -1752,7 +1755,12 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
   const u = (req as any).user;
   if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
   const { amount, currency, note, dealId } = (req.body as any) ?? {};
-  if (!amount || Number(amount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
+  // Number(amount) <= 0 alone lets non-numeric input through: NaN <= 0 is
+  // false, so "not-a-number" passed this check and reached the numeric
+  // `amount` column's INSERT, which failed as a raw query-dumping 500.
+  if (!amount || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+    return reply.code(400).send({ error: 'amount must be a positive number' });
+  }
   if (currency !== 'USDC' && currency !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
   if (dealId) {
     const deal = await repo.get(dealId);
@@ -1792,7 +1800,9 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   if (!row) return reply.code(404).send({ error: 'not_found' });
   if (row.status !== 'PENDING') return reply.code(409).send({ error: `already ${row.status}` });
   const confirmedAmount = amount ? String(amount) : row.amount;
-  if (Number(confirmedAmount) <= 0) return reply.code(400).send({ error: 'amount must be a positive number' });
+  if (!Number.isFinite(Number(confirmedAmount)) || Number(confirmedAmount) <= 0) {
+    return reply.code(400).send({ error: 'amount must be a positive number' });
+  }
 
   // Confirming a DEPOSIT mints tokens against a wire the operator claims to
   // have seen in the bank statement. Nothing on chain can contradict them, so
