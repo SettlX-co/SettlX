@@ -46,7 +46,7 @@ export function AssistantChat() {
   return (
     <div className="fixed bottom-5 right-5 z-50">
       {open && (
-        <div className="mb-3 w-[min(92vw,360px)] h-[min(70vh,480px)] panel flex flex-col overflow-hidden animate-fade-up">
+        <div className="mb-3 w-[min(92vw,360px)] h-[min(70vh,480px)] modal-surface flex flex-col overflow-hidden animate-fade-up">
           <div className="flex items-center justify-between px-4 py-3 border-b border-ink-600">
             <span className="text-sm font-serif text-cream inline-flex items-center gap-1.5">
               <MessageCircle size={15} className="text-gold" />{t('assistant.title')}
