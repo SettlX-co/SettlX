@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import { api } from './api';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
@@ -15,19 +15,23 @@ import { Control } from './Control';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
 import { Register } from './Register';
-import { Security } from './Security';
 import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
   ShieldCheck, MoreVertical,
 } from 'lucide-react';
-import { AppShellSkeleton } from './components/Loading';
+import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { AssistantChat } from './components/AssistantChat';
 import { ToastProvider } from './toast';
 import { useTranslation } from 'react-i18next';
+
+// The `qrcode` library only ever benefits this one settings page, so it's
+// worth the split — otherwise it ships in every user's initial bundle for a
+// page most people never open.
+const Security = lazy(() => import('./Security').then((m) => ({ default: m.Security })));
 
 type View =
   | { name: 'dashboard' }
@@ -270,7 +274,11 @@ function Shell() {
           {view.name === 'control' && isController && <Control />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
-          {view.name === 'security' && <Security />}
+          {view.name === 'security' && (
+            <Suspense fallback={<div className="space-y-4 max-w-2xl"><Skeleton className="h-7 w-32" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
+              <Security />
+            </Suspense>
+          )}
         </main>
       </div>
       <AssistantChat />

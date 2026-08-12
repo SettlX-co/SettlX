@@ -1254,7 +1254,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             }))}
           onCosign={() =>
             run(`co-sign release (${me})`, () => api.cosignRelease(id), (r) => ({
-              detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${r.sellerPayout}` : `${r.signaturesCollected}/${r.threshold}`,
+              detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${fmtMoney(r.sellerPayout)}` : `${r.signaturesCollected}/${r.threshold}`,
               tx: r.txHash,
             }))}
         />
@@ -1274,7 +1274,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             }))}
           onCosign={() =>
             run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
-              detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${r.refundedAmount}` : `${r.signaturesCollected}/${r.threshold}`,
+              detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${fmtMoney(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
               tx: r.txHash,
             }))}
         />

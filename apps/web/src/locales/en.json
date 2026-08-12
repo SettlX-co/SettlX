@@ -277,7 +277,10 @@
     "savedContinue": "I've saved these",
     "recoveryHeading": "Recovery codes",
     "recoveryRemaining": "{{count}} unused code(s) remaining.",
-    "regenerate": "Generate new codes"
+    "recoveryNone": "No recovery codes left — generate a new set so you're not locked out if you lose your authenticator.",
+    "regenerate": "Generate new codes",
+    "regenConfirmTitle": "Generate new recovery codes?",
+    "regenConfirmBody": "Your existing recovery codes will stop working immediately — only the new set will be valid. Make sure you save the new codes before closing this page."
   },
   "control": {
     "title": "Inspector workspace",

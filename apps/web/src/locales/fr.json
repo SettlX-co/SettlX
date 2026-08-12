@@ -277,7 +277,10 @@
     "savedContinue": "Je les ai enregistrés",
     "recoveryHeading": "Codes de récupération",
     "recoveryRemaining": "{{count}} code(s) non utilisé(s) restant(s).",
-    "regenerate": "Générer de nouveaux codes"
+    "recoveryNone": "Plus aucun code de récupération — génère un nouveau jeu pour ne pas rester bloqué si tu perds ton authentificateur.",
+    "regenerate": "Générer de nouveaux codes",
+    "regenConfirmTitle": "Générer de nouveaux codes de récupération ?",
+    "regenConfirmBody": "Tes codes de récupération actuels cesseront de fonctionner immédiatement — seul le nouveau jeu sera valide. Assure-toi d'enregistrer les nouveaux codes avant de quitter cette page."
   },
   "control": {
     "title": "Espace inspecteur",

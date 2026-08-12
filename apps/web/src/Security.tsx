@@ -162,6 +162,7 @@ export function Security() {
   const [removing, setRemoving] = useState<MfaFactor | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [regenBusy, setRegenBusy] = useState(false);
+  const [confirmingRegen, setConfirmingRegen] = useState(false);
 
   const load = () => api.mfaStatus().then(setStatus).catch(() => {}).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
@@ -190,6 +191,7 @@ export function Security() {
   };
 
   const regenerate = async () => {
+    setConfirmingRegen(false);
     setRegenBusy(true);
     try {
       const r = await api.mfaRecoveryCodes();
@@ -243,11 +245,13 @@ export function Security() {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h3 className="text-cream font-medium">{t('security.recoveryHeading')}</h3>
-                      <p className="text-cream-dim text-sm mt-1">
-                        {t('security.recoveryRemaining', { count: status.recoveryCodesRemaining })}
+                      <p className={`text-sm mt-1 ${status.recoveryCodesRemaining === 0 ? 'text-red-600 dark:text-red-400' : 'text-cream-dim'}`}>
+                        {status.recoveryCodesRemaining === 0
+                          ? t('security.recoveryNone')
+                          : t('security.recoveryRemaining', { count: status.recoveryCodesRemaining })}
                       </p>
                     </div>
-                    <button onClick={regenerate} disabled={regenBusy} className="btn text-sm inline-flex items-center gap-1.5 shrink-0">
+                    <button onClick={() => setConfirmingRegen(true)} disabled={regenBusy} className="btn text-sm inline-flex items-center gap-1.5 shrink-0">
                       {regenBusy ? <Spinner size={13} /> : <RefreshCw size={14} />}{t('security.regenerate')}
                     </button>
                   </div>
@@ -256,6 +260,18 @@ export function Security() {
             </>
           )}
         </div>
+      )}
+
+      {confirmingRegen && (
+        <ConfirmDialog
+          title={t('security.regenConfirmTitle')}
+          message={t('security.regenConfirmBody')}
+          confirmLabel={t('security.regenerate')}
+          cancelLabel={t('common.cancel')}
+          busy={regenBusy}
+          onConfirm={regenerate}
+          onCancel={() => setConfirmingRegen(false)}
+        />
       )}
 
       {removing && (
