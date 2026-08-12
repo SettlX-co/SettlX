@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { api } from './api';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
 import { Login } from './Login';
@@ -70,6 +71,37 @@ function Shell() {
   const isCustomer = session?.role === 'CUSTOMER';
   const badge = isOperator ? session?.institution : session?.party;
 
+  // Sidebar counts of what's actually waiting on this person — the cards on
+  // Approvals/Control/Disputes already highlight actionable rows once you're
+  // on the page, but nothing signaled that before you clicked in. Reusing
+  // each page's own (unpaginated) list endpoint keeps this cheap; re-fetched
+  // on every navigation so cosigning/resolving something updates the count
+  // without needing a dedicated polling loop.
+  const [navCounts, setNavCounts] = useState<{ approvals: number; control: number; disputes: number }>(
+    { approvals: 0, control: 0, disputes: 0 },
+  );
+  useEffect(() => {
+    let cancelled = false;
+    if (isOperator) {
+      const me = session?.institution;
+      Promise.all([
+        api.openProposals().catch(() => []),
+        api.listDisputes().catch(() => []),
+      ]).then(([proposals, disputes]) => {
+        if (cancelled) return;
+        const unsigned = proposals.filter((r) => !me || !r.approvals.some((a) => a.approver === me)).length;
+        const stale = disputes.filter((d) => d.disputedAt && Date.now() - new Date(d.disputedAt).getTime() > 3 * 86400_000).length;
+        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale }));
+      });
+    } else if (isController) {
+      api.missionsMine().catch(() => []).then((missions) => {
+        if (cancelled) return;
+        setNavCounts((c) => ({ ...c, control: missions.filter((m) => m.status === 'ASSIGNED').length }));
+      });
+    }
+    return () => { cancelled = true; };
+  }, [isOperator, isController, session?.institution, view]);
+
   const { theme, toggle } = useTheme();
   const { i18n } = useTranslation();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -92,13 +124,13 @@ function Shell() {
   }, [profileMenuOpen]);
 
   type NavName = Exclude<View['name'], 'deal'>;
-  type NavItem = { name: NavName; labelKey: string; icon: typeof LayoutDashboard; show: boolean };
+  type NavItem = { name: NavName; labelKey: string; icon: typeof LayoutDashboard; show: boolean; count?: number };
   const allNavItems: NavItem[] = [
-    { name: 'control', labelKey: 'nav.control', icon: ClipboardCheck, show: isController },
+    { name: 'control', labelKey: 'nav.control', icon: ClipboardCheck, show: isController, count: navCounts.control },
     { name: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard, show: isOperator },
     { name: 'deals', labelKey: 'nav.deals', icon: FileText, show: true },
-    { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator },
-    { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator },
+    { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator, count: navCounts.approvals },
+    { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
@@ -128,10 +160,15 @@ function Shell() {
           </div>
         </div>
         <nav className="mt-6 flex flex-col gap-1">
-          {navItems.map(({ name, labelKey, icon: Icon }) => (
+          {navItems.map(({ name, labelKey, icon: Icon, count }) => (
             <button key={name} onClick={() => { goTo(name); onNavigate?.(); }} className={navBtnCls(isActive(name))}>
               <Icon size={16} className="shrink-0" />
-              <span className="truncate">{t(labelKey)}</span>
+              <span className="truncate flex-1">{t(labelKey)}</span>
+              {!!count && (
+                <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-ink-900 text-[10px] font-semibold flex items-center justify-center">
+                  {count > 99 ? '99+' : count}
+                </span>
+              )}
             </button>
           ))}
         </nav>

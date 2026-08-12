@@ -374,6 +374,7 @@
     "tabGovernance": "Governance",
     "tabHistory": "History",
     "governanceNone": "Nothing needs a signature right now.",
+    "governanceHint": "These 2-of-3 approvals also show up in Approvals.",
     "approvalsOf": "{{collected}} of {{threshold}} approvals",
     "executed": "executed ✓",
     "executedMsg": "{{title}} executed.",
@@ -435,8 +436,8 @@
     "myTransfers": "Your transfer requests"
   },
   "approvals": {
-    "consoleTitle": "Approver console",
-    "subtitle": "Deals awaiting a second signature in the 2-of-3 set.",
+    "consoleTitle": "Approvals",
+    "subtitle": "Deals awaiting a second governance signature — the same 2-of-3 approvals shown on each deal's Governance tab.",
     "signedInAs": "Signed in as",
     "noProposals": "No proposals awaiting co-sign.",
     "reference": "Reference",

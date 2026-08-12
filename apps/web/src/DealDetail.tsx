@@ -1175,6 +1175,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
       {activeTab === 'governance' && isOperator && (
       <>
+      <p className="text-cream-dim/60 text-xs">{t('dealDetail.governanceHint')}</p>
       {!showFinaliseGov && !showReleaseGov && !showRefundGov && (
         <section className="panel p-6 lc-noprint">
           <p className="text-cream-dim/60 text-sm">{t('dealDetail.governanceNone')}</p>

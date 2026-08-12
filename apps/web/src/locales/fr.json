@@ -374,6 +374,7 @@
     "tabGovernance": "Gouvernance",
     "tabHistory": "Historique",
     "governanceNone": "Rien n'attend de signature pour le moment.",
+    "governanceHint": "Ces approbations 2-sur-3 apparaissent aussi dans Approbations.",
     "approvalsOf": "{{collected}} approbations sur {{threshold}}",
     "executed": "exécuté ✓",
     "executedMsg": "{{title}} exécuté.",
@@ -435,8 +436,8 @@
     "myTransfers": "Vos demandes de virement"
   },
   "approvals": {
-    "consoleTitle": "Console d'approbation",
-    "subtitle": "Transactions en attente d'une seconde signature dans l'ensemble 2-sur-3.",
+    "consoleTitle": "Approbations",
+    "subtitle": "Transactions en attente d'une seconde signature de gouvernance — les mêmes approbations 2-sur-3 que dans l'onglet Gouvernance de chaque deal.",
     "signedInAs": "Connecté en tant que",
     "noProposals": "Aucune proposition en attente de co-signature.",
     "reference": "Référence",
