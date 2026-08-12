@@ -831,6 +831,18 @@ app.get('/v1/auth/me', async (req, reply) => {
 // DEALS — creation + authoring (Phase 1)
 // ===========================================================================
 
+// Short, speakable reference — `SX-260812-K7J2` reads over the phone in a way
+// a 13-digit timestamp (`DEAL-1786315613723`) never will. Not globally
+// sequential (no counter table to contend on); the day prefix plus a 4-char
+// base36 suffix gives ~1.7M combinations per day, so a same-day collision is
+// caught by `referenceBidx`'s unique constraint and retried rather than
+// prevented up front.
+function generateDealReference(): string {
+  const day = new Date().toISOString().slice(2, 10).replace(/-/g, ''); // YYMMDD
+  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `SX-${day}-${suffix}`;
+}
+
 // Create a bare DRAFT deal (buyer only; milestones/docs/terms added after).
 app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -862,24 +874,39 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // may override this explicitly at creation.
   const governingLawCountry: string | undefined = b.governingLawCountry ?? sellerCountry ?? undefined;
 
-  const deal = await repo.create({
-    reference: b.reference ?? `DEAL-${Date.now()}`,
-    buyerId,
-    sellerId: b.sellerId,
-    fundingCurrency: b.fundingCurrency ?? 'USDC',
-    payoutCurrency: b.payoutCurrency ?? 'USDC',
-    totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
-    bufferAmount,
-    fundingMethod: b.fundingMethod ?? 'CRYPTO',
-    payoutMethod: b.payoutMethod ?? 'CRYPTO',
-    fundedAmount, context: emptyContext,
-    lcMode: b.lcMode ?? false,
-    assetDescription: b.assetDescription,
-    productType: b.productType,
-    destinationPort: b.destinationPort,
-    buyerCountry, sellerCountry, governingLawCountry,
-    incoterm: b.incoterm,
-  });
+  // A user-supplied reference collides at most once in practice, and any
+  // retry there would silently rewrite something the caller chose on
+  // purpose — only the auto-generated form is worth retrying under the hood.
+  const userSuppliedReference = typeof b.reference === 'string' && b.reference.trim().length > 0;
+  const MAX_REFERENCE_ATTEMPTS = 5;
+  let deal;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      deal = await repo.create({
+        reference: userSuppliedReference ? b.reference : generateDealReference(),
+        buyerId,
+        sellerId: b.sellerId,
+        fundingCurrency: b.fundingCurrency ?? 'USDC',
+        payoutCurrency: b.payoutCurrency ?? 'USDC',
+        totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
+        bufferAmount,
+        fundingMethod: b.fundingMethod ?? 'CRYPTO',
+        payoutMethod: b.payoutMethod ?? 'CRYPTO',
+        fundedAmount, context: emptyContext,
+        lcMode: b.lcMode ?? false,
+        assetDescription: b.assetDescription,
+        productType: b.productType,
+        destinationPort: b.destinationPort,
+        buyerCountry, sellerCountry, governingLawCountry,
+        incoterm: b.incoterm,
+      });
+      break;
+    } catch (e: any) {
+      const isUniqueViolation = String(e?.code) === '23505';
+      if (!isUniqueViolation || userSuppliedReference || attempt >= MAX_REFERENCE_ATTEMPTS) throw e;
+      // else: same-day suffix collision — loop and try a fresh one.
+    }
+  }
   return reply.code(201).send(deal);
 });
 

@@ -17,11 +17,13 @@ import {
   Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
   ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, GitCommitHorizontal,
   AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
-  KeyRound, FileText, FileCheck2, FileEdit, History, Landmark, Copy,
+  KeyRound, FileText, FileCheck2, FileEdit, History, Landmark, Copy, CopyPlus,
 } from 'lucide-react';
 import { DealHeaderSkeleton, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
 import { SelectModal } from './components/SelectModal';
+import { fmtMoney } from './format';
+import { usePolling } from './usePolling';
 
 type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
@@ -172,6 +174,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     }
   };
   useEffect(() => { reload(); }, [id]);
+  // Same reasoning as Deals.tsx: no websocket, so this is what notices a
+  // counterparty accepting, a controller submitting, or a co-signature
+  // landing while this page is just sitting open.
+  usePolling(reload, 30_000);
   useEffect(() => {
     if (deal?.reference) document.title = `${deal.reference} — SettlX`;
     return () => { document.title = 'SettlX'; };
@@ -514,11 +520,41 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     return null;
   };
 
+  // Stashes this deal's terms for CreateDealModal to pick up once we're back
+  // on Deals — cross-component because App.tsx fully unmounts this page
+  // before Deals.tsx remounts, so there's no direct prop path between them.
+  // Amount is deliberately left out: re-typing it is the one field a repeat
+  // order actually changes.
+  const duplicateDeal = () => {
+    sessionStorage.setItem('settlx.deals.duplicateFrom', JSON.stringify({
+      sellerId: deal.sellerId,
+      assetDescription: deal.assetDescription ?? '',
+      fundingCurrency: deal.fundingCurrency,
+      payoutCurrency: deal.payoutCurrency,
+      fundingMethod: deal.fundingMethod,
+      payoutMethod: deal.payoutMethod,
+      productType: deal.productType ?? 'AGRI',
+      destinationPort: deal.destinationPort ?? '',
+      lcMode: deal.lcMode ?? false,
+      buyerCountry: deal.buyerCountry ?? '',
+      governingLawCountry: deal.governingLawCountry ?? '',
+      incoterm: deal.incoterm ?? '',
+    }));
+    onBack();
+  };
+
   return (
     <div className="space-y-6">
-      <button onClick={onBack} className="text-gold hover:text-gold-soft text-sm transition-colors lc-noprint inline-flex items-center gap-1">
-        <ArrowLeft size={14} /> {t('deals.title')}
-      </button>
+      <div className="flex items-center justify-between lc-noprint">
+        <button onClick={onBack} className="text-gold hover:text-gold-soft text-sm transition-colors inline-flex items-center gap-1">
+          <ArrowLeft size={14} /> {t('deals.title')}
+        </button>
+        {isBuyer && (
+          <button onClick={duplicateDeal} className="btn text-sm inline-flex items-center gap-1.5">
+            <CopyPlus size={14} />{t('dealDetail.duplicate')}
+          </button>
+        )}
+      </div>
 
       <section className="panel p-6 lc-noprint">
         <div className="flex items-center justify-between">
@@ -567,10 +603,12 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
         <div className="hr-gold !mx-0 !my-5" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${deal.totalAmount} ${deal.fundingCurrency}`} />
-          <Meta icon={Coins} label={t('dealDetail.fee')} value={`${deal.feeAmount ?? '—'} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${fmtMoney(deal.totalAmount)} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.fee')} value={deal.feeAmount != null ? `${fmtMoney(deal.feeAmount)} ${deal.fundingCurrency}` : '—'} />
           <Meta icon={Coins} label={t('dealDetail.buffer')}
-            value={`${deal.bufferAmount ?? '—'} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: deal.bufferUsed })})` : ''}`} />
+            value={deal.bufferAmount != null
+              ? `${fmtMoney(deal.bufferAmount)} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: fmtMoney(deal.bufferUsed!) })})` : ''}`
+              : '—'} />
           <Meta icon={Package} label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
           <Meta icon={ArrowLeftRight} label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
           <Meta icon={Link2} label={t('dealDetail.escrow')} value={deal.escrowContractId ?? '—'} mono />
@@ -647,7 +685,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 {dealTransfers.map((r) => (
                   <div key={r.id} className="flex items-center justify-between text-sm panel !p-3">
                     <span className="font-mono text-xs text-gold">{r.reference}</span>
-                    <span className="text-cream-dim">{r.amount} {r.currency}</span>
+                    <span className="text-cream-dim">{fmtMoney(r.amount)} {r.currency}</span>
                     <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
                   </div>
                 ))}
@@ -1011,7 +1049,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 <ol className="list-decimal ml-5 space-y-1">
                   {milestones.map((m) => (
                     <li key={m.id}>
-                      {m.title} — {m.pct}% ({((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency})
+                      {m.title} — {m.pct}% ({fmtMoney(((m.pct / 100) * Number(deal.totalAmount)).toFixed(2))} {deal.fundingCurrency})
                     </li>
                   ))}
                 </ol>
@@ -1081,7 +1119,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   <div className="min-w-0">
                     <div className="text-cream font-medium truncate">{m.title}</div>
                     <div className="text-cream-dim text-xs mt-0.5">
-                      {m.pct}% · {((m.pct / 100) * Number(deal.totalAmount)).toFixed(2)} {deal.fundingCurrency}
+                      {m.pct}% · {fmtMoney(((m.pct / 100) * Number(deal.totalAmount)).toFixed(2))} {deal.fundingCurrency}
                     </div>
                   </div>
                 </div>
@@ -1280,7 +1318,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               {txs.map((tx, i) => (
                 <tr key={i} className="border-b border-ink-600/50">
                   <td className="py-2 text-cream">{tx.label}</td>
-                  <td className="py-2 text-cream-dim">{tx.amount ? `${tx.amount} ${tx.currency}` : '—'}</td>
+                  <td className="py-2 text-cream-dim">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</td>
                   <td className="py-2 text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</td>
                   <td className="py-2 text-right">
                     <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
@@ -1301,7 +1339,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                     href={`https://stellar.expert/explorer/testnet/tx/${tx.txHash}`}>{t('dealDetail.tx')}</a>
                 </div>
                 <div className="flex items-center justify-between mt-1">
-                  <span className="text-cream-dim text-sm">{tx.amount ? `${tx.amount} ${tx.currency}` : '—'}</span>
+                  <span className="text-cream-dim text-sm">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</span>
                   <span className="text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</span>
                 </div>
               </div>

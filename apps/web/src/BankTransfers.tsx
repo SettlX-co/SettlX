@@ -8,6 +8,7 @@ import { Spinner } from './components/Loading';
 import { PromptDialog } from './components/Modal';
 import { useToast } from './toast';
 import { PageHeader } from './components/PageHeader';
+import { fmtMoney } from './format';
 
 type Row = BankTransferRequest & { requesterName: string };
 
@@ -111,7 +112,7 @@ export function BankTransfers() {
                 </div>
                 <div className="flex items-center gap-3 shrink-0 sm:justify-end">
                   {r.direction === 'PAYOUT' ? (
-                    <span className="text-cream text-sm font-medium">{r.amount} {r.currency}</span>
+                    <span className="text-cream text-sm font-medium">{fmtMoney(r.amount)} {r.currency}</span>
                   ) : (
                     <div className="flex items-center gap-1.5">
                       <input className="field w-24 text-xs" value={amountDrafts[r.id] ?? r.amount}
@@ -151,7 +152,7 @@ export function BankTransfers() {
                   <div className="text-cream-dim text-xs mt-0.5 font-mono">{r.dealReference ?? '—'}</div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0 sm:justify-end">
-                  <span className="text-cream text-sm">{r.amount} {r.currency}</span>
+                  <span className="text-cream text-sm">{fmtMoney(r.amount)} {r.currency}</span>
                   <span className="text-cream-dim/60 text-xs">{r.reviewedBy ?? '—'}</span>
                   {r.mintTxHash && (
                     <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"

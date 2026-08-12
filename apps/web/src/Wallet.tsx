@@ -162,7 +162,7 @@ export function Wallet() {
                   <ul className="text-sm space-y-1.5">
                     {deposits.map((d) => (
                       <li key={d.txHash} className="flex items-center justify-between text-xs">
-                        <span className="text-cream">+{d.amount} {d.asset}</span>
+                        <span className="text-cream">+{fmtMoney(d.amount)} {d.asset}</span>
                         <span className="text-cream-dim/60 font-mono">{d.from.slice(0, 6)}…{d.from.slice(-4)}</span>
                         <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer"
                           href={`https://stellar.expert/explorer/testnet/tx/${d.txHash}`}>{t('dealDetail.tx')}</a>
@@ -182,7 +182,7 @@ export function Wallet() {
                     {myTransfers.map((r) => (
                       <li key={r.id} className="flex items-center justify-between text-xs gap-2">
                         <span className="font-mono text-cream-dim">{r.reference}</span>
-                        <span className="text-cream">{r.amount} {r.currency}</span>
+                        <span className="text-cream">{fmtMoney(r.amount)} {r.currency}</span>
                         <span className="text-cream-dim/60">{new Date(r.createdAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}</span>
                         <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
                       </li>

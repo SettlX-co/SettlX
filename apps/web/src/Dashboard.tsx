@@ -5,8 +5,10 @@ import { fmtMoney } from './format';
 import { useTranslation } from 'react-i18next';
 import { dealStateTone, dealStateLabel, TONE_BAR_CLASS } from './components/StatusPill';
 import { TileSkeleton, Skeleton } from './components/Loading';
-import { TrendingUp, Users, AlertTriangle, Landmark, RefreshCw } from 'lucide-react';
+import { TrendingUp, Users, AlertTriangle, Landmark, RefreshCw, Wand2, X } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
+import { useSession } from './session';
+import { useOnboarding } from './useOnboarding';
 
 type Kpis = Awaited<ReturnType<typeof api.dashboardKpis>>;
 
@@ -53,6 +55,9 @@ type NavTarget = 'deals' | 'disputes' | 'treasury' | 'control';
 
 export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => void }) {
   const { t } = useTranslation();
+  const { session } = useSession();
+  const onboardingKey = session?.email ? `settlx.onboarding.dashboard.${session.email}` : null;
+  const { show: showOnboarding, dismiss: dismissOnboarding } = useOnboarding(onboardingKey);
   const [data, setData] = useState<Kpis | null>(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
@@ -92,6 +97,21 @@ export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => vo
       />
 
       <div className="space-y-6">
+      {showOnboarding && (
+        <section className="panel p-5 border-gold/30 relative">
+          <button onClick={dismissOnboarding} aria-label={t('common.close')}
+            className="icon-btn absolute top-3 right-3"><X size={14} /></button>
+          <div className="flex items-start gap-3 pr-8">
+            <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 flex items-center justify-center shrink-0 text-gold">
+              <Wand2 size={16} />
+            </span>
+            <div>
+              <h3 className="text-cream font-medium">{t('dashboard.onboardingTitle')}</h3>
+              <p className="text-cream-dim text-sm mt-1">{t('dashboard.onboardingBody')}</p>
+            </div>
+          </div>
+        </section>
+      )}
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
 
       {loading && !data && (

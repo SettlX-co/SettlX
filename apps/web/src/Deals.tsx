@@ -10,6 +10,9 @@ import { Modal } from './components/Modal';
 import { PageHeader } from './components/PageHeader';
 import { CreateDealModal } from './components/CreateDealModal';
 import { SelectModal } from './components/SelectModal';
+import { fmtMoney } from './format';
+import { useOnboarding } from './useOnboarding';
+import { usePolling } from './usePolling';
 
 const DEAL_STATES = [
   'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
@@ -32,14 +35,41 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
   const isSeller = session?.role === 'CUSTOMER' && session?.party === 'SELLER';
 
+  // Search/filter/page are restored from sessionStorage on mount — App.tsx
+  // fully unmounts this component when a deal is opened, so without this an
+  // operator filtering on "ACTIVE" loses that filter every time they open a
+  // deal and come back.
+  const FILTER_KEY = 'settlx.deals.filters';
+  const initialFilters = (() => {
+    try {
+      const raw = sessionStorage.getItem(FILTER_KEY);
+      return raw ? JSON.parse(raw) as { q: string; stateFilter: string; offset: number } : null;
+    } catch { return null; }
+  })();
+
   const [deals, setDeals] = useState<Deal[]>([]);
   const [total, setTotal] = useState(0);
-  const [offset, setOffset] = useState(0);
-  const [q, setQ] = useState('');
-  const [stateFilter, setStateFilter] = useState('');
+  const [offset, setOffset] = useState(initialFilters?.offset ?? 0);
+  const [q, setQ] = useState(initialFilters?.q ?? '');
+  const [stateFilter, setStateFilter] = useState(initialFilters?.stateFilter ?? '');
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+
+  // "Duplicate this deal" on DealDetail can't reach into Deals.tsx directly —
+  // it stashes the fields to prefill here, then navigates back. Read once on
+  // mount and clear immediately so a plain "New deal" afterwards starts blank.
+  const DUPLICATE_KEY = 'settlx.deals.duplicateFrom';
+  const [duplicatePrefill, setDuplicatePrefill] = useState<any>(undefined);
+  useEffect(() => {
+    const raw = sessionStorage.getItem(DUPLICATE_KEY);
+    if (!raw) return;
+    sessionStorage.removeItem(DUPLICATE_KEY);
+    try {
+      setDuplicatePrefill(JSON.parse(raw));
+      setShowCreate(true);
+    } catch { /* ignore malformed stash */ }
+  }, []);
 
   const load = () =>
     api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE })
@@ -49,8 +79,18 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const loadContacts = () => api.contacts().then(setContacts).catch(() => {});
   useEffect(() => { load(); }, [offset, stateFilter]);
   useEffect(() => { loadContacts(); }, []);
-  // debounce free-text search — reset to page 1 and reload after the user pauses typing
+  // Silent — load() never flips listLoading back to true, so this can't
+  // flash the skeleton mid-session, only quietly refresh counts/states.
+  usePolling(load, 30_000);
   useEffect(() => {
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify({ q, stateFilter, offset }));
+  }, [q, stateFilter, offset]);
+  // debounce free-text search — reset to page 1 and reload after the user pauses
+  // typing. Skipped on the very first run: q there is a restored filter, not a
+  // fresh keystroke, and resetting offset would throw away a restored page.
+  const qMounted = useRef(false);
+  useEffect(() => {
+    if (!qMounted.current) { qMounted.current = true; return; }
     const timer = setTimeout(() => { setOffset(0); load(); }, 300);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -59,16 +99,10 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const sellers = contacts.filter((c) => c.role === 'SELLER' || c.role === 'BOTH');
   const nameFor = (userId: string) => contacts.find((c) => c.userId === userId)?.name;
 
-  // --- first-run onboarding banner (buyer's create-deal screen) ---
+  // --- first-run onboarding banner — buyer and seller get different copy,
+  // since "hit New deal" means nothing to a seller who only ever receives them ---
   const onboardingKey = session?.userId ? `settlx.onboarding.deals.${session.userId}` : null;
-  const [showOnboarding, setShowOnboarding] = useState(false);
-  useEffect(() => {
-    if (onboardingKey) setShowOnboarding(localStorage.getItem(onboardingKey) !== '1');
-  }, [onboardingKey]);
-  const dismissOnboarding = () => {
-    setShowOnboarding(false);
-    if (onboardingKey) localStorage.setItem(onboardingKey, '1');
-  };
+  const { show: showOnboarding, dismiss: dismissOnboarding } = useOnboarding(onboardingKey);
 
   // --- invite a new seller — opened from inside CreateDealModal, resolves
   // with the new seller's id once the flow completes (or null if cancelled) ---
@@ -113,7 +147,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   };
 
   const openCreate = () => {
-    setShowOnboarding(false);
+    dismissOnboarding();
     setShowCreate(true);
   };
   const onDealCreated = (id: string) => {
@@ -169,7 +203,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         )}
       />
 
-      {isBuyer && showOnboarding && (
+      {(isBuyer || isSeller) && showOnboarding && (
         <section className="panel p-5 border-gold/30 relative mb-6">
           <button onClick={dismissOnboarding} aria-label={t('common.close')}
             className="icon-btn absolute top-3 right-3"><X size={14} /></button>
@@ -178,8 +212,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
               <Wand2 size={16} />
             </span>
             <div>
-              <h3 className="text-cream font-medium">{t('deals.onboardingTitle')}</h3>
-              <p className="text-cream-dim text-sm mt-1">{t('deals.onboardingBody')}</p>
+              <h3 className="text-cream font-medium">{t(isBuyer ? 'deals.onboardingTitle' : 'deals.onboardingTitleSeller')}</h3>
+              <p className="text-cream-dim text-sm mt-1">{t(isBuyer ? 'deals.onboardingBody' : 'deals.onboardingBodySeller')}</p>
             </div>
           </div>
         </section>
@@ -262,7 +296,7 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
 
                 <div className="flex items-end justify-between gap-2 mt-auto">
                   <div>
-                    <div className="text-xl font-bold text-cream">{d.totalAmount} <span className="text-sm font-normal text-cream-dim">{d.fundingCurrency}</span></div>
+                    <div className="text-xl font-bold text-cream">{fmtMoney(d.totalAmount)} <span className="text-sm font-normal text-cream-dim">{d.fundingCurrency}</span></div>
                     <div className="text-cream-dim/70 text-xs">{d.fundingCurrency}→{d.payoutCurrency}</div>
                   </div>
                   {hint && (
@@ -301,7 +335,8 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
         <CreateDealModal
           sellers={sellers}
           buyerEmail={session?.email}
-          onClose={() => setShowCreate(false)}
+          initial={duplicatePrefill}
+          onClose={() => { setShowCreate(false); setDuplicatePrefill(undefined); }}
           onCreated={onDealCreated}
           onInviteSeller={openInviteFlow}
         />

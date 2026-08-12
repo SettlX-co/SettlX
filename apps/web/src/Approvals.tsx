@@ -7,6 +7,8 @@ import { CheckCircle2, GitPullRequest } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { RefreshCw, Inbox } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
+import { fmtMoney } from './format';
+import { usePolling } from './usePolling';
 
 const APPROVERS = ['SETTLX', 'DELUBAC'] as const;
 
@@ -31,6 +33,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
 
   const load = () => api.openProposals().then(setRows).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
+  usePolling(load, 30_000);
 
   const cosignFn: Record<Kind, (id: string) => Promise<any>> = {
     RELEASE: api.cosignRelease,
@@ -97,7 +100,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                         <span className="font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</span>
                         <StatusPill label={proposalKindLabel(t, row.kind)} tone={proposalKindTone(row.kind)} />
                       </div>
-                      <div className="text-cream text-sm mt-1">{row.totalAmount} {row.fundingCurrency}→{row.payoutCurrency}</div>
+                      <div className="text-cream text-sm mt-1">{row.totalAmount ? fmtMoney(row.totalAmount) : '—'} {row.fundingCurrency}→{row.payoutCurrency}</div>
                       <div className="flex gap-1.5 mt-1.5">
                         {APPROVERS.map((a) => (
                           <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${

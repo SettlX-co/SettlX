@@ -3,6 +3,7 @@ import { api } from './api';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
+import { usePolling } from './usePolling';
 
 type Row = {
   milestoneId: string; dealId: string; seq: number; title: string;
@@ -30,6 +31,7 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
 
   const load = () => api.listDisputes().then(setRows).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
+  usePolling(load, 30_000);
 
   return (
     <div>

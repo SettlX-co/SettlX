@@ -37,9 +37,30 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  * so unlike documents there's no "add it later" path for those — a single
  * 100% milestone is created automatically when the advanced split isn't used.
  */
-export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInviteSeller }: {
+type DealForm = {
+  sellerId: string;
+  assetDescription: string;
+  totalAmount: string;
+  fundingCurrency: Currency;
+  payoutCurrency: Currency;
+  fundingMethod: SettlementMethod;
+  payoutMethod: SettlementMethod;
+  timelockWindowSecs: number;
+  productType: string;
+  destinationPort: string;
+  lcMode: boolean;
+  buyerCountry: string;
+  governingLawCountry: string;
+  incoterm: Incoterm | '';
+};
+
+export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreated, onInviteSeller }: {
   sellers: Contact[];
   buyerEmail?: string;
+  // Pre-fills the form — used by "Duplicate this deal" on DealDetail. Only
+  // the amount is deliberately left for the user to re-type, everything else
+  // (seller, terms) carries over as-is.
+  initial?: Partial<DealForm>;
   onClose: () => void;
   onCreated: (dealId: string) => void;
   // returns new seller's userId, or null if cancelled — the current category
@@ -48,22 +69,23 @@ export function CreateDealModal({ sellers, buyerEmail, onClose, onCreated, onInv
 }) {
   const { t, i18n } = useTranslation();
 
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<DealForm>(() => ({
     sellerId: '',
     assetDescription: '',
     totalAmount: '100.00',
-    fundingCurrency: 'EURC' as Currency,
-    payoutCurrency: 'USDC' as Currency,
-    fundingMethod: 'CRYPTO' as SettlementMethod,
-    payoutMethod: 'CRYPTO' as SettlementMethod,
+    fundingCurrency: 'EURC',
+    payoutCurrency: 'USDC',
+    fundingMethod: 'CRYPTO',
+    payoutMethod: 'CRYPTO',
     timelockWindowSecs: TIMELOCK_OPTIONS[2].secs,
     productType: 'AGRI',
     destinationPort: '',
     lcMode: false,
     buyerCountry: '',
     governingLawCountry: '',
-    incoterm: '' as Incoterm | '',
-  });
+    incoterm: '',
+    ...initial,
+  }));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [customMilestones, setCustomMilestones] = useState(false);
   const [milestones, setMilestones] = useState<MilestoneRow[]>([{ title: '', pct: 100 }]);
