@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useSession } from './session';
+import { isMfaChallenge, type MfaChallenge } from './api';
 import { useTranslation } from 'react-i18next';
 import { Spinner } from './components/Loading';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { useTheme } from './theme';
-import { Sun, Moon } from 'lucide-react';
+import { Sun, Moon, ShieldCheck, ArrowLeft } from 'lucide-react';
 
 type QuickLogin = { label: string; email: string; password: string };
 
@@ -56,7 +57,7 @@ const QUICK: QuickLogin[] = (() => {
 })();
 
 export function Login() {
-  const { login, register } = useSession();
+  const { login, verifyMfa, register } = useSession();
   const { t, i18n } = useTranslation();
   const { theme, toggle } = useTheme();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -72,11 +73,38 @@ export function Login() {
   // short password regardless, since nothing in the browser is a control.
   const MIN_PASSWORD = 8;
 
+  // Second factor, once the server tells us the password alone isn't enough.
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallenge | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [useRecovery, setUseRecovery] = useState(false);
+
   const doLogin = async (e: string, p: string, tag: string) => {
     setBusy(tag); setErr('');
-    try { await login(e.trim(), p); }
+    try {
+      const result = await login(e.trim(), p);
+      if (isMfaChallenge(result)) setMfaChallenge(result);
+    }
     catch (ex: any) { setErr(ex.message || t('login.error')); }
     finally { setBusy(''); }
+  };
+
+  const submitMfa = async () => {
+    if (!mfaChallenge || !mfaCode.trim()) return;
+    setBusy('mfa'); setErr('');
+    try {
+      await verifyMfa(mfaChallenge.mfaToken, useRecovery ? { recoveryCode: mfaCode.trim() } : { code: mfaCode.trim() });
+    } catch (ex: any) {
+      setErr(ex.message || t('login.mfaError'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const cancelMfa = () => {
+    setMfaChallenge(null);
+    setMfaCode('');
+    setUseRecovery(false);
+    setPassword('');
   };
 
   const doRegister = async () => {
@@ -139,6 +167,47 @@ export function Login() {
 
       <div className="flex-1 flex items-center justify-center px-6 py-14">
         <div className="panel p-8 w-full max-w-sm space-y-5">
+          {mfaChallenge ? (
+            <>
+              <button type="button" onClick={cancelMfa}
+                className="text-cream-dim hover:text-cream text-sm font-sans inline-flex items-center gap-1">
+                <ArrowLeft size={14} />{t('login.mfaBack')}
+              </button>
+              <div className="text-center">
+                <span className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-gold/10 border border-gold/30 text-gold mb-2">
+                  <ShieldCheck size={20} />
+                </span>
+                <h2 className="text-xl">{t('login.mfaTitle')}</h2>
+                <p className="text-cream-dim text-sm mt-1">
+                  {useRecovery ? t('login.mfaRecoveryHint') : t('login.mfaCodeHint')}
+                </p>
+              </div>
+              <form onSubmit={(e) => { e.preventDefault(); submitMfa(); }} className="space-y-4">
+                <input
+                  className="field w-full text-center text-lg tracking-[0.3em] font-mono"
+                  autoFocus
+                  inputMode={useRecovery ? 'text' : 'numeric'}
+                  maxLength={useRecovery ? 11 : 6}
+                  placeholder={useRecovery ? 'XXXXX-XXXXX' : '------'}
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(useRecovery ? e.target.value : e.target.value.replace(/\D/g, ''))}
+                />
+                {err && <p className="text-red-600 dark:text-red-400 text-sm font-sans">{err}</p>}
+                <button type="submit" disabled={!!busy || !mfaCode.trim()}
+                  className="btn-gold w-full inline-flex items-center justify-center gap-2">
+                  {busy === 'mfa' && <Spinner size={14} />}
+                  {t('login.mfaSubmit')}
+                </button>
+              </form>
+              <div className="text-center">
+                <button type="button" onClick={() => { setUseRecovery((v) => !v); setMfaCode(''); setErr(''); }}
+                  className="text-cream-dim hover:text-cream text-sm font-sans underline underline-offset-4">
+                  {useRecovery ? t('login.mfaUseCodeInstead') : t('login.mfaUseRecoveryInstead')}
+                </button>
+              </div>
+            </>
+          ) : (
+          <>
           <div className="text-center lg:hidden">
             <span className="inline-flex items-center gap-2 text-2xl tracking-wide font-serif">
               <Logomark size={26} />
@@ -230,6 +299,8 @@ export function Login() {
                 ))}
               </div>
             </div>
+          )}
+          </>
           )}
         </div>
       </div>

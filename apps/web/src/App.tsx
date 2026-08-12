@@ -15,6 +15,7 @@ import { Control } from './Control';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
 import { Register } from './Register';
+import { Security } from './Security';
 import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
@@ -39,7 +40,8 @@ type View =
   | { name: 'bankTransfers' }
   | { name: 'control' }
   | { name: 'templates' }
-  | { name: 'admin' };
+  | { name: 'admin' }
+  | { name: 'security' };
 
 function Shell() {
   const { session, logout } = useSession();
@@ -62,7 +64,7 @@ function Shell() {
       dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
       bankTransfers: 'nav.bankTransfers', control: 'nav.control',
-      templates: 'nav.templates', admin: 'nav.admin',
+      templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -210,6 +212,10 @@ function Shell() {
                   {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
                 </button>
               </div>
+              <button onClick={() => { goTo('security'); setProfileMenuOpen(false); onNavigate?.(); }}
+                className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
+                <ShieldCheck size={15} />{t('nav.security')}
+              </button>
               <button onClick={logout}
                 className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
                 <LogOut size={15} />{t('nav.signOut')}
@@ -264,6 +270,7 @@ function Shell() {
           {view.name === 'control' && isController && <Control />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
+          {view.name === 'security' && <Security />}
         </main>
       </div>
       <AssistantChat />

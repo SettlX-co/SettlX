@@ -31,6 +31,37 @@ export interface Session {
   // customer
   userId?: string;
   party?: 'BUYER' | 'SELLER' | 'INSPECTOR';
+  // Surfaced so the UI can nudge enrollment during the MFA grace period,
+  // before it becomes mandatory.
+  mfaEnrolled?: boolean;
+}
+
+/** What `login()` returns when a password alone isn't enough to sign in. */
+export interface MfaChallenge {
+  mfaRequired: true;
+  mfaToken: string;
+  methods: string[];
+}
+
+export function isMfaChallenge(x: Session | MfaChallenge): x is MfaChallenge {
+  return (x as MfaChallenge).mfaRequired === true;
+}
+
+export interface MfaFactor {
+  id: string;
+  kind: 'TOTP' | 'WEBAUTHN';
+  label: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface MfaStatus {
+  enforcement: 'off' | 'grace' | 'on';
+  factors: MfaFactor[];
+  recoveryCodesRemaining: number;
+  meetsPolicy: boolean;
+  sessionUsedWebAuthn: boolean;
+  webAuthnConfigured: boolean;
 }
 
 export type SettlementMethod = 'CRYPTO' | 'FIAT';
@@ -256,7 +287,20 @@ export type Role = 'OPERATOR' | 'CUSTOMER';
 export const api = {
   // auth
   login: (email: string, password: string) =>
-    req<Session>('POST', '/v1/auth/login', { email, password }),
+    req<Session | MfaChallenge>('POST', '/v1/auth/login', { email, password }),
+  // Second factor at login — either a TOTP code or a break-glass recovery
+  // code, never both. Returns a full Session once satisfied.
+  mfaVerify: (mfaToken: string, codeOrRecovery: { code: string } | { recoveryCode: string }) =>
+    req<Session>('POST', '/v1/auth/mfa/verify', { mfaToken, ...codeOrRecovery }),
+  mfaStatus: () => req<MfaStatus>('GET', '/v1/auth/mfa/status'),
+  // Secret is round-tripped by the caller (begin → complete) rather than
+  // stored server-side mid-enrollment — see mfa.ts: an unconfirmed factor
+  // would be a lockout nobody can satisfy.
+  mfaTotpBegin: () => req<{ secret: string; otpauthUrl: string }>('POST', '/v1/auth/mfa/totp/begin', {}),
+  mfaTotpComplete: (secret: string, code: string, label?: string) =>
+    req<{ enrolled: boolean; recoveryCodes: string[] }>('POST', '/v1/auth/mfa/totp/complete', { secret, code, label }),
+  mfaRecoveryCodes: () => req<{ recoveryCodes: string[] }>('POST', '/v1/auth/mfa/recovery-codes', {}),
+  mfaRemoveFactor: (factorId: string) => req<{ removed: boolean }>('DELETE', `/v1/auth/mfa/factors/${factorId}`),
   // Returns a Session exactly as `login` does — the account is signed in on
   // creation, so the caller needs no second round trip.
   register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) =>
