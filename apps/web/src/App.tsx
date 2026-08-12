@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
 import { Login } from './Login';
@@ -73,6 +73,23 @@ function Shell() {
   const { theme, toggle } = useTheme();
   const { i18n } = useTranslation();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onClickOutside = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') setProfileMenuOpen(false); };
+    document.addEventListener('mousedown', onClickOutside);
+    document.addEventListener('keydown', onEscape);
+    return () => {
+      document.removeEventListener('mousedown', onClickOutside);
+      document.removeEventListener('keydown', onEscape);
+    };
+  }, [profileMenuOpen]);
 
   type NavName = Exclude<View['name'], 'deal'>;
   type NavItem = { name: NavName; labelKey: string; icon: typeof LayoutDashboard; show: boolean };
@@ -129,7 +146,7 @@ function Shell() {
           <p className="text-cream-dim/80 leading-relaxed">{t('nav.securityBody')}</p>
         </div>
 
-        <div className="relative">
+        <div className="relative" ref={profileMenuRef}>
           <button onClick={() => setProfileMenuOpen((o) => !o)}
             className="flex items-center gap-2.5 w-full px-1 py-1.5 rounded-xl hover:bg-ink-700/60 transition-colors"
             aria-label={t('nav.options')}>
@@ -197,7 +214,9 @@ function Shell() {
 
       <div className="flex-1 min-w-0">
         <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-10">
-          {view.name === 'dashboard' && isOperator && <Dashboard />}
+          {view.name === 'dashboard' && isOperator && (
+            <Dashboard onNavigate={(n) => setView({ name: n } as View)} />
+          )}
           {view.name === 'deals' && <Deals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
           {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}

@@ -105,7 +105,7 @@ export function Wallet() {
       <PageHeader title={t('wallet.title')} subtitle={t('wallet.pageSubtitle')} />
       <div className="space-y-4">
       {/* --- account card: identity, balances, history — one card, switchable views --- */}
-      <section className="panel !rounded-2xl p-6">
+      <section className="panel p-6">
         {!wallet ? (
           <div className="space-y-4">
             <div className="flex gap-2">
@@ -216,7 +216,7 @@ export function Wallet() {
 
       {/* --- operations card: deposit / bank / withdraw — one card, switchable actions --- */}
       {wallet && (
-        <section className="panel !rounded-2xl p-6">
+        <section className="panel p-6">
           <h3 className="text-lg mb-1 inline-flex items-center gap-2"><SlidersHorizontal size={18} className="text-gold" />{t('wallet.operationsTitle')}</h3>
           <p className="text-cream-dim text-sm mb-3">{t('wallet.operationsHint')}</p>
           <Tabs

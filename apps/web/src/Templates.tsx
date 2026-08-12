@@ -125,7 +125,7 @@ export function Templates() {
     <div>
       <PageHeader title={t('templates.heading')} subtitle={t('templates.subtitle')} />
       <div className="space-y-6">
-      <section className="panel !rounded-2xl p-6">
+      <section className="panel p-6">
         <h3 className="text-lg mb-4 inline-flex items-center gap-2"><FileEdit size={18} className="text-gold" />{t('templates.newTemplate')}</h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -219,7 +219,7 @@ export function Templates() {
         </div>
       </section>
 
-      <section className="panel !rounded-2xl p-6">
+      <section className="panel p-6">
         <h3 className="text-lg mb-4">{t('templates.existing')}</h3>
         {listLoading && templates.length === 0 ? (
           <div className="space-y-2">

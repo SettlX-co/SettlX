@@ -184,7 +184,7 @@ export function Admin() {
     <div>
       <PageHeader title={t('admin.heading')} subtitle={t('admin.subtitle')} />
       <div className="space-y-6">
-      <section className="panel !rounded-2xl p-6">
+      <section className="panel p-6">
         <h3 className="text-lg mb-1 inline-flex items-center gap-2"><Users size={18} className="text-gold" />{t('admin.createSectionTitle')}</h3>
         <div className="hr-gold !mx-0 !my-4" />
 
@@ -267,16 +267,16 @@ export function Admin() {
 
       {!loading && people.length > 0 && (
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="panel !rounded-2xl p-6 lg:col-span-2">
+          <div className="panel p-6 lg:col-span-2">
             <h3 className="label mb-4 inline-flex items-center gap-1.5"><TrendingUp size={13} />{t('admin.growthTitle')}</h3>
             <GrowthChart people={people} />
           </div>
-          <div className="panel !rounded-2xl p-6">
+          <div className="panel p-6">
             <h3 className="label mb-4 inline-flex items-center gap-1.5"><PieChart size={13} />{t('admin.byRole')}</h3>
             <BreakdownBars rows={roleRows} toneOf={(label) => roleToneByLabel.get(label) ?? 'neutral'} />
           </div>
           {countryRows.length > 0 && (
-            <div className="panel !rounded-2xl p-6 lg:col-span-3">
+            <div className="panel p-6 lg:col-span-3">
               <h3 className="label mb-4 inline-flex items-center gap-1.5"><Globe2 size={13} />{t('admin.byCountry')}</h3>
               <BreakdownBars rows={countryRows} toneOf={() => 'gold'} />
             </div>
@@ -284,7 +284,7 @@ export function Admin() {
         </section>
       )}
 
-      <section className="panel !rounded-2xl p-6">
+      <section className="panel p-6">
         <h3 className="text-lg mb-4">{t('admin.directory')}</h3>
         {loading && people.length === 0 ? (
           <div className="space-y-2">

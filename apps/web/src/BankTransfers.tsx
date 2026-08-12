@@ -62,7 +62,7 @@ export function BankTransfers() {
         }
       />
       <div className="space-y-6">
-      <section className="panel !rounded-2xl p-6">
+      <section className="panel p-6">
         {loading && rows.length === 0 ? (
           <div className="space-y-2.5">
             {Array.from({ length: 3 }).map((_, i) => <div key={i} className="panel-flat h-24 animate-pulse" />)}
@@ -137,7 +137,7 @@ export function BankTransfers() {
       </section>
 
       {resolved.length > 0 && (
-        <section className="panel !rounded-2xl p-6">
+        <section className="panel p-6">
           <h3 className="text-lg mb-4">{t('bankTransfers.history')}</h3>
           <div className="space-y-2">
             {resolved.map((r) => (

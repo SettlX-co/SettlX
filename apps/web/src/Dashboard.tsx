@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { api } from './api';
 import { fmtMoney } from './format';
 import { useTranslation } from 'react-i18next';
-import { dealStateTone, TONE_BAR_CLASS } from './components/StatusPill';
+import { dealStateTone, dealStateLabel, TONE_BAR_CLASS } from './components/StatusPill';
 import { TileSkeleton, Skeleton } from './components/Loading';
 import { TrendingUp, Users, AlertTriangle, Landmark, RefreshCw } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
@@ -15,13 +15,17 @@ type Kpis = Awaited<ReturnType<typeof api.dashboardKpis>>;
 // order, not cycled).
 const STATE_ORDER = ['DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED'];
 
-function Tile({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+function Tile({ label, value, hint, onClick }: { label: string; value: ReactNode; hint?: string; onClick?: () => void }) {
+  const Tag = onClick ? 'button' : 'div';
   return (
-    <div className="panel p-6 min-w-0">
+    <Tag
+      onClick={onClick}
+      className={`panel p-6 min-w-0 text-left w-full ${onClick ? 'hover:border-gold/40 hover:-translate-y-0.5 transition-transform cursor-pointer' : ''}`}
+    >
       <div className="label mb-2.5">{label}</div>
       <div className="text-2xl font-semibold text-gold tracking-tight break-words leading-tight">{value}</div>
       {hint && <div className="text-cream-dim/60 text-xs mt-1.5">{hint}</div>}
-    </div>
+    </Tag>
   );
 }
 
@@ -45,7 +49,9 @@ function fmtPct(n: number, total: number): string {
   return total > 0 ? `${((n / total) * 100).toFixed(0)}%` : '—';
 }
 
-export function Dashboard() {
+type NavTarget = 'deals' | 'disputes' | 'treasury' | 'control';
+
+export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => void }) {
   const { t } = useTranslation();
   const [data, setData] = useState<Kpis | null>(null);
   const [err, setErr] = useState('');
@@ -111,8 +117,9 @@ export function Dashboard() {
           <section className="space-y-4">
             <h3 className="label inline-flex items-center gap-1.5"><TrendingUp size={13} />{t('dashboard.volumeHeading')}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <Tile label={t('dashboard.totalDeals')} value={String(totalDeals)} />
-              <Tile label={t('dashboard.totalVolume')} value={`${totalUsdcVolume.toLocaleString(undefined, { maximumFractionDigits: 0 })}`} hint={t('dashboard.totalVolumeHint')} />
+              <Tile label={t('dashboard.totalDeals')} value={String(totalDeals)}
+                onClick={onNavigate ? () => onNavigate('deals') : undefined} />
+              <Tile label={t('dashboard.totalVolume')} value={fmtMoney(String(totalUsdcVolume))} hint={t('dashboard.totalVolumeHint')} />
               <Tile label={t('dashboard.avgDraftToProposed')} value={fmtDuration(data.volume.avgSecsDraftToProposed, t)} />
               <Tile label={t('dashboard.avgProposedToAccepted')} value={fmtDuration(data.volume.avgSecsProposedToAccepted, t)} />
             </div>
@@ -130,7 +137,7 @@ export function Dashboard() {
                 const tone = dealStateTone(s);
                 return (
                   <div key={s} className="flex items-center gap-3 text-sm">
-                    <span className="w-24 text-cream-dim text-xs font-sans">{s}</span>
+                    <span className="w-24 text-cream-dim text-xs font-sans truncate" title={dealStateLabel(t, s)}>{dealStateLabel(t, s)}</span>
                     <div className="flex-1 h-2 rounded-full bg-ink-600 overflow-hidden">
                       <div className={`h-full rounded-full transition-all duration-500 ease-out ${TONE_BAR_CLASS[tone]}`} style={{ width: `${(row.count / maxCount) * 100}%` }} />
                     </div>
@@ -161,9 +168,11 @@ export function Dashboard() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile label={t('dashboard.disputeRate')} value={fmtPct(data.disputes.everDisputed, data.disputes.totalMilestones)}
                 hint={t('dashboard.disputeRateHint', { count: data.disputes.everDisputed, total: data.disputes.totalMilestones })} />
-              <Tile label={t('dashboard.currentlyDisputed')} value={String(data.disputes.currentlyDisputed)} />
+              <Tile label={t('dashboard.currentlyDisputed')} value={String(data.disputes.currentlyDisputed)}
+                onClick={onNavigate ? () => onNavigate('disputes') : undefined} />
               <Tile label={t('dashboard.avgResolutionTime')} value={fmtDuration(data.disputes.avgResolutionSecs, t)} />
-              <Tile label={t('dashboard.staleDisputes')} value={String(data.disputes.staleDisputes)} hint={t('dashboard.staleDisputesHint')} />
+              <Tile label={t('dashboard.staleDisputes')} value={String(data.disputes.staleDisputes)} hint={t('dashboard.staleDisputesHint')}
+                onClick={onNavigate ? () => onNavigate('disputes') : undefined} />
             </div>
           </section>
 
@@ -173,7 +182,8 @@ export function Dashboard() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile label={t('treasury.escrowTvlUsdc')} value={<Money amount={data.treasury.escrowTvl.USDC} ccy="USDC" />} />
               <Tile label={t('treasury.escrowTvlEurc')} value={<Money amount={data.treasury.escrowTvl.EURC} ccy="EURC" />} />
-              <Tile label={t('treasury.activeDeals')} value={String(data.treasury.activeDealCount)} />
+              <Tile label={t('treasury.activeDeals')} value={String(data.treasury.activeDealCount)}
+                onClick={onNavigate ? () => onNavigate('treasury') : undefined} />
               <Tile label={t('treasury.feeAccount')} value={
                 <div className="space-y-0.5">
                   <div><Money amount={data.treasury.feeAccount.USDC} ccy="USDC" /></div>
