@@ -2075,6 +2075,7 @@ app.post('/v1/deals/:id/refund/timelock', { preHandler: requireAuth }, async (re
 // Read current proposal state (RELEASE | REFUND | FINALISE).
 app.get('/v1/deals/:id/proposal', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
+  if (!(await loadDealForCaller(req, reply, id))) return;
   const kind = (((req.query as any).kind ?? 'RELEASE') as string).toUpperCase() as 'RELEASE' | 'REFUND' | 'FINALISE';
   const p = await repo.getProposal(id, kind);
   if (!p) return reply.send({ kind, status: 'NONE', approvals: [], threshold: 2, signaturesCollected: 0 });
@@ -2097,6 +2098,10 @@ app.get('/v1/proposals', { preHandler: requireOperator }, async () => {
 
 app.get('/v1/deals/:id/audit', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
+  // requireAuth alone only proves the caller is logged in — the audit trail
+  // is the full hash-chained history of a deal (amounts, actors, every
+  // event), so it needs the same ownership check as the deal itself.
+  if (!(await loadDealForCaller(req, reply, id))) return;
   const trail = await repo.getAudit(id);
   const intact = verifyChain(trail.map((t) => ({
     prevHash: t.prevHash, thisHash: t.thisHash, dealId: t.dealId!,
@@ -2461,8 +2466,8 @@ app.post('/v1/deals/:id/milestones/:seq/mission/assign', { preHandler: requireOp
 // Ranking preview (why this controller was picked) — for the console/demo.
 app.get('/v1/deals/:id/controllers/ranking', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const deal = await repo.get(id);
-  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
   const ranked = await ctrl.rankControllers(deal);
   const contacts = await repo.listContacts();
   return ranked.map((r) => ({
@@ -2508,8 +2513,9 @@ app.get('/v1/missions/mine', { preHandler: requireAuth }, async (req, reply) => 
 });
 
 // Parties/operators: missions of a deal (enriched with controller + milestone).
-app.get('/v1/deals/:id/missions', { preHandler: requireAuth }, async (req) => {
+app.get('/v1/deals/:id/missions', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
+  if (!(await loadDealForCaller(req, reply, id))) return;
   const missions = await ctrl.missionsForDeal(id);
   const contacts = await repo.listContacts();
   const milestones = await repo.listMilestones(id);
@@ -2614,9 +2620,15 @@ app.post('/v1/missions/:mid/photos', { preHandler: requireAuth }, async (req, re
 });
 
 app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
   const { mid, photoId } = req.params as any;
   const m = await ctrl.getMission(mid);
   if (!m) return reply.code(404).send({ error: 'mission not found' });
+  // Same gap as the deal/mission listing routes: `requireAuth` alone only
+  // proves the caller is logged in, not that this inspection photo is theirs
+  // to see. Allow the assigned controller directly (cheap, no deal fetch) and
+  // fall back to deal-party authorisation for buyer/seller/operator.
+  if (m.controllerId !== u.userId && !(await loadDealForCaller(req, reply, m.dealId))) return;
   const meta = ((m.photos as any[]) ?? []).find((p) => p.id === photoId);
   const path = join(UPLOAD_ROOT, mid, photoId);
   if (!meta || !existsSync(path)) return reply.code(404).send({ error: 'photo not found' });
@@ -2900,6 +2912,35 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? APP_ORIGIN)
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
+
+/**
+ * Origin check on every state-changing request (defense in depth against CSRF).
+ *
+ * The `text/plain` content-type parser above already neutralises the classic
+ * CORS-simple-request trick for JSON-shaped bodies. It does not cover
+ * `multipart/form-data` — also a CORS-simple content type — which the photo,
+ * document and CSV-import upload routes accept. A plain cross-site
+ * `<form enctype="multipart/form-data">` targeting one of those routes is
+ * never preflighted, so it would ride the victim's session cookie with
+ * `COOKIE_SAMESITE=none` (required for cross-origin frontend/API deployments)
+ * unless something else stops it.
+ *
+ * Browsers attach `Origin` on every cross-origin fetch/XHR/form POST, so
+ * requiring it to match `ALLOWED_ORIGINS` whenever it is present closes that
+ * gap without depending on which content-type parser handled the body. Only
+ * mutating methods are checked — GETs cannot change state. Requests with no
+ * `Origin` header (same-origin navigations in older browsers, and
+ * non-browser callers such as simulation-engine hitting the API directly)
+ * are left alone, since CSRF is a browser/cookie phenomenon.
+ */
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+app.addHook('onRequest', async (req, reply) => {
+  if (!MUTATING_METHODS.has(req.method)) return;
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return reply.code(403).send({ error: 'origin not allowed' });
+  }
+});
 
 // Audit finding: the escrow contract's 2-of-3 governance (SettlX / Delubac /
 // arbitration) is only a real security boundary if those three keys are held
