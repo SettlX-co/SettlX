@@ -81,7 +81,11 @@ export async function decryptField(
   const key = await keys.dataKey(ctx.scope);
   const iv = Buffer.from(ivB64, 'base64url');
   const payload = Buffer.from(payloadB64, 'base64url');
-  if (payload.length < 17) throw new Error('malformed encrypted field: payload too short');
+  // Exactly 16 bytes is valid: an empty-string plaintext produces a 0-byte
+  // ciphertext plus the 16-byte GCM tag, and `encryptField` writes that form
+  // for '' (only null/undefined short-circuit to a NULL column). Rejecting it
+  // here treated every legitimately-encrypted empty field as corrupt.
+  if (payload.length < 16) throw new Error('malformed encrypted field: payload too short');
 
   const body = payload.subarray(0, payload.length - 16);
   const tag = payload.subarray(payload.length - 16);

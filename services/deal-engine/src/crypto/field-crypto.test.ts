@@ -84,6 +84,18 @@ describe('field encryption', () => {
     expect(await decryptField(keys, ctx(), null)).toBeNull();
   });
 
+  it('round-trips an empty string, distinct from null', async () => {
+    // AES-GCM of '' is a 0-byte ciphertext plus the 16-byte tag — the shortest
+    // payload decryptField will ever legitimately see. A minimum-length check
+    // off by one here rejects every empty-but-set field (e.g. a bank transfer
+    // note left blank) as corrupt.
+    const c = ctx();
+    const enc = await encryptField(keys, c, '');
+    expect(enc).not.toBeNull();
+    expect(isEncrypted(enc)).toBe(true);
+    expect(await decryptField(keys, c, enc)).toBe('');
+  });
+
   it('produces different ciphertext each time for the same plaintext', async () => {
     const c = ctx();
     const a = await encryptField(keys, c, 'same');
