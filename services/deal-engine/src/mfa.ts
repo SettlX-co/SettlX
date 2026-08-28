@@ -139,6 +139,7 @@ export async function completeTotpEnrollment(
 }
 
 export async function verifyTotp(subject: Subject, code: string): Promise<boolean> {
+  const trimmed = code.trim();
   const rows = await db.select().from(schema.authenticators)
     .where(and(
       eq(schema.authenticators.subjectId, subject.id),
@@ -146,15 +147,27 @@ export async function verifyTotp(subject: Subject, code: string): Promise<boolea
     ));
 
   for (const row of rows) {
+    // Reject before touching the secret: a code equal to the one this
+    // authenticator last accepted is a replay, even though otplib's tolerance
+    // window would otherwise still call it valid.
+    if (row.lastCode && constantTimeEquals(row.lastCode, trimmed)) continue;
     const secret = await decryptField(
       keys(),
       { scope: { kind: 'user', id: subject.userId }, table: 'authenticators', column: 'secret', rowId: row.id },
       row.secret,
     );
-    if (secret && totpMatches(code, secret)) {
-      await db.update(schema.authenticators)
-        .set({ lastUsedAt: new Date() })
-        .where(eq(schema.authenticators.id, row.id));
+    if (secret && totpMatches(trimmed, secret)) {
+      // Conditional on lastCode still matching what was just read, so two
+      // requests racing the same valid code cannot both pass: the loser's
+      // UPDATE affects zero rows and its login fails.
+      const result = await db.update(schema.authenticators)
+        .set({ lastUsedAt: new Date(), lastCode: trimmed })
+        .where(and(
+          eq(schema.authenticators.id, row.id),
+          row.lastCode ? eq(schema.authenticators.lastCode, row.lastCode) : isNull(schema.authenticators.lastCode),
+        ))
+        .returning({ id: schema.authenticators.id });
+      if (result.length === 0) return false;
       return true;
     }
   }

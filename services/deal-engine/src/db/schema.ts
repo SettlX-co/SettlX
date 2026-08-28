@@ -394,6 +394,13 @@ export const authenticators = pgTable('authenticators', {
 
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  // TOTP replay defence: the last code this authenticator was verified with.
+  // otplib's tolerance window accepts a code for up to ~90s (previous/current/
+  // next 30s step); without this, the SAME code stays valid for every login
+  // attempt in that window, not just the first — so a code captured after
+  // legitimate use (shoulder-surfing, a log line, a compromised proxy) can
+  // open a second session before it naturally expires.
+  lastCode: text('last_code'),
 }, (t) => ({
   uniqCredential: uniqueIndex('authenticators_credential_id_key').on(t.credentialId),
   bySubject: index('authenticators_subject_idx').on(t.subjectId),
