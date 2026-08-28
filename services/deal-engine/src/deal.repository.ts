@@ -14,6 +14,24 @@ import { randomBytes, randomUUID } from 'node:crypto';
  */
 const PER_DEAL_ADDRESSES = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase() === 'on';
 
+/**
+ * The Postgres error code (e.g. '23505' for a unique violation) from a
+ * failed query, wherever drizzle-orm put it.
+ *
+ * drizzle-orm 0.45 wraps every driver error in `DrizzleQueryError`, whose own
+ * `.code` is undefined — the original `PostgresError`, the one that actually
+ * carries `.code`, is set as `.cause` (see drizzle-orm/errors.ts). Reading
+ * `e.code` directly (as every unique-violation catch in this file did before
+ * this helper existed) silently never matches, so the race-loser branch never
+ * ran and a benign "someone else already inserted this" collapsed into a raw
+ * 500. Checking both keeps working whichever shape a given drizzle/driver
+ * version hands back.
+ */
+function pgErrorCode(e: unknown): string | undefined {
+  const err = e as { code?: unknown; cause?: { code?: unknown } } | undefined;
+  return (err?.code as string | undefined) ?? (err?.cause?.code as string | undefined);
+}
+
 // Stellar amounts are integers of 1e-7 ("stroops"). Money comparisons are done
 // in these integers rather than as JS floats: `0.1 + 0.2 > 0.3` is true in
 // binary floating point, and a ceiling check that can be off by one ulp is a
@@ -462,14 +480,29 @@ export class DealRepository {
     const { provisionUserWallet } = await import('@settlx/settlement');
     const { publicKey } = await provisionUserWallet();
 
-    await db.insert(schema.userWallets).values({
-      userId,
-      publicKey,
-      usdcTrustline: true,
-      eurcTrustline: true,
-      masterKeyDisabled: true,
-      status: 'ACTIVE',
-    });
+    try {
+      await db.insert(schema.userWallets).values({
+        userId,
+        publicKey,
+        usdcTrustline: true,
+        eurcTrustline: true,
+        masterKeyDisabled: true,
+        status: 'ACTIVE',
+      });
+    } catch (e: any) {
+      // Same race as walletForDeal below, for the account-level wallet: two
+      // concurrent calls (two tabs, a retried request) can both pass the
+      // `existing` check before either inserts. Without this, the loser threw
+      // a raw unique-violation past the caller instead of returning the
+      // winner's address; the freshly funded account it provisioned is simply
+      // abandoned, same trade-off as the per-deal case.
+      if (pgErrorCode(e) !== '23505') throw e;
+      const [winner] = await db.select().from(schema.userWallets)
+        .where(and(eq(schema.userWallets.userId, userId), isNull(schema.userWallets.dealId)))
+        .limit(1);
+      if (!winner) throw e;
+      return winner.publicKey;
+    }
     return publicKey;
   }
 
@@ -516,7 +549,7 @@ export class DealRepository {
       // index decides; the loser's freshly funded account is simply abandoned,
       // which costs a testnet base reserve and is the right trade against two
       // addresses both believing they are this party's.
-      if (String(e?.code) !== '23505') throw e;
+      if (pgErrorCode(e) !== '23505') throw e;
       const [winner] = await db.select().from(schema.userWallets)
         .where(and(eq(schema.userWallets.userId, userId), eq(schema.userWallets.dealId, dealId)))
         .limit(1);
@@ -1085,7 +1118,7 @@ export class DealRepository {
         // value, so a retry MUST reuse the ref the first attempt claimed.
         payoutRef = Number(row.payoutRef);
       } catch (e: any) {
-        if (String(e?.code) === '23505' || /buffer_ledger_mission_live_uniq/.test(String(e?.message))) {
+        if (pgErrorCode(e) === '23505' || /buffer_ledger_mission_live_uniq/.test(String((e as any)?.cause?.message ?? e?.message))) {
           throw new Error('this mission has already been paid from the buffer');
         }
         throw e;
