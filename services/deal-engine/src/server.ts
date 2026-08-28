@@ -1394,14 +1394,19 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     governingLawCountry: deal.governingLawCountry ?? undefined,
     incoterm: deal.incoterm ?? undefined,
     milestoneScope,
-    hsCode: typeof hsCode === 'string' && hsCode.trim() ? hsCode.trim() : undefined,
-    logisticsDetails: typeof logisticsDetails === 'string' && logisticsDetails.trim() ? logisticsDetails.trim() : undefined,
-    originCountry: typeof originCountry === 'string' && originCountry.trim() ? originCountry.trim().toUpperCase() : undefined,
-    tradeAgreement: typeof tradeAgreement === 'string' && tradeAgreement.trim() ? tradeAgreement.trim() : undefined,
-    insurer: typeof insurer === 'string' && insurer.trim() ? insurer.trim() : undefined,
-    policyNumber: typeof policyNumber === 'string' && policyNumber.trim() ? policyNumber.trim() : undefined,
-    insuredValue: typeof insuredValue === 'string' && insuredValue.trim() ? insuredValue.trim() : undefined,
-    coverageType: typeof coverageType === 'string' && coverageType.trim() ? coverageType.trim() : undefined,
+    // Free text a party types straight into a document that gets rendered
+    // page by page — nothing upstream bounds it (no route `schema`, unlike
+    // /v1/deals), so an accidental huge paste or a hostile one turns into a
+    // PDF proportional to the input instead of failing fast. Same idea as the
+    // bank-transfer note's slice(0, 300) elsewhere in this file.
+    hsCode: typeof hsCode === 'string' && hsCode.trim() ? hsCode.trim().slice(0, 50) : undefined,
+    logisticsDetails: typeof logisticsDetails === 'string' && logisticsDetails.trim() ? logisticsDetails.trim().slice(0, 2000) : undefined,
+    originCountry: typeof originCountry === 'string' && originCountry.trim() ? originCountry.trim().toUpperCase().slice(0, 2) : undefined,
+    tradeAgreement: typeof tradeAgreement === 'string' && tradeAgreement.trim() ? tradeAgreement.trim().slice(0, 200) : undefined,
+    insurer: typeof insurer === 'string' && insurer.trim() ? insurer.trim().slice(0, 200) : undefined,
+    policyNumber: typeof policyNumber === 'string' && policyNumber.trim() ? policyNumber.trim().slice(0, 100) : undefined,
+    insuredValue: typeof insuredValue === 'string' && insuredValue.trim() ? insuredValue.trim().slice(0, 30) : undefined,
+    coverageType: typeof coverageType === 'string' && coverageType.trim() ? coverageType.trim().slice(0, 200) : undefined,
     amendmentSeq: amendment?.seq,
     amendmentDescription: amendment?.description,
     amendmentDate: amendment?.respondedAt ?? undefined,
