@@ -911,7 +911,13 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
       });
       break;
     } catch (e: any) {
-      const isUniqueViolation = String(e?.code) === '23505';
+      // drizzle-orm wraps the driver error in DrizzleQueryError, whose own
+      // .code is undefined — the underlying PostgresError that actually
+      // carries .code sits on .cause. Checking e.code alone always missed
+      // this, so a same-day reference collision never actually retried; it
+      // just threw on the first collision (see the identical bug fixed in
+      // deal.repository.ts's wallet provisioners and buffer-ledger guard).
+      const isUniqueViolation = String(e?.code ?? e?.cause?.code) === '23505';
       if (!isUniqueViolation || userSuppliedReference || attempt >= MAX_REFERENCE_ATTEMPTS) throw e;
       // else: same-day suffix collision — loop and try a fresh one.
     }
