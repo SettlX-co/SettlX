@@ -2440,6 +2440,18 @@ async function assignController(dealId: string, milestoneSeq: number) {
     dealId, milestoneId: m.id, controllerId: best.userId,
     assignmentScore: best.score, feeAmount: best.missionFee,
   });
+  // `createMission` uses onConflictDoNothing on the milestone's unique
+  // constraint, so `mission` is null exactly when another request won the
+  // same race between the `existing` check above and this insert (e.g. an
+  // operator double-clicking "assign"). Without this check the code fell
+  // through and (a) overwrote deal.inspectorId with the LOSING candidate,
+  // pointing it at a controller who has no mission row, and (b) wrote a
+  // CONTROLLER_ASSIGNED audit event for an assignment that never happened.
+  if (!mission) {
+    const real = await ctrl.missionForMilestone(m.id);
+    if (!real) throw new Error('mission assignment conflict could not be resolved');
+    return { mission: real, controllerId: real.controllerId, alreadyAssigned: true as const };
+  }
   await db.update(schema.deals)
     .set({ inspectorId: best.userId, updatedAt: new Date() })
     .where(eq(schema.deals.id, dealId));
