@@ -7,7 +7,8 @@ import { Checkbox } from './Checkbox';
 import { SellerPicker } from './SellerPicker';
 import { SelectModal } from './SelectModal';
 import { Spinner } from './Loading';
-import { Sparkles, ChevronDown, X, CheckCircle2 } from 'lucide-react';
+import { StepperProgress } from './Stepper';
+import { Sparkles, X, CheckCircle2 } from 'lucide-react';
 
 const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days14', secs: 14 * 86400 },
@@ -86,7 +87,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     incoterm: '',
     ...initial,
   }));
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [customMilestones, setCustomMilestones] = useState(false);
   const [milestones, setMilestones] = useState<MilestoneRow[]>([{ title: '', pct: 100 }]);
 
@@ -139,7 +140,11 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // fraction) plus a > 0 check — a mistyped or negative amount should fail
   // right here with a plain "check the amount" hint, not a raw HTTP 400.
   const amountValid = /^\d+(\.\d{1,2})?$/.test(form.totalAmount.trim()) && Number(form.totalAmount) > 0;
-  const ready = !!form.sellerId && !!form.buyerCountry && amountValid && milestonesValid && !busy;
+  const step1Valid = !!form.sellerId && !!form.buyerCountry && amountValid;
+  const stepValid = { 1: step1Valid, 2: milestonesValid, 3: true } as const;
+  const stepTitleKey = { 1: 'deals.step1Title', 2: 'deals.step2Title', 3: 'deals.step3Title' } as const;
+  const stepHintKey = { 1: 'deals.step1Hint', 2: 'deals.step2Hint', 3: 'deals.step3Hint' } as const;
+  const ready = step1Valid && amountValid && milestonesValid && !busy;
 
   const runAutofill = async () => {
     if (!aiDescription.trim()) return;
@@ -164,7 +169,6 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       }));
       if (fields.milestones?.length) {
         setCustomMilestones(true);
-        setAdvancedOpen(true);
         setMilestones(fields.milestones.map((m) => ({ title: m.title, pct: m.pct })));
       }
       setShowAi(false);
@@ -210,86 +214,96 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     }
   };
 
+  const fundingMethodLabel = SETTLEMENT_METHOD_OPTIONS.find((o) => o.value === form.fundingMethod)?.label ?? form.fundingMethod;
+  const payoutMethodLabel = SETTLEMENT_METHOD_OPTIONS.find((o) => o.value === form.payoutMethod)?.label ?? form.payoutMethod;
+  const refundWindowLabel = TIMELOCK_OPTIONS.find((o) => o.secs === form.timelockWindowSecs);
+  const incotermLabel = form.incoterm ? incotermOptions.find((o) => o.value === form.incoterm)?.label : t('deals.incotermNone');
+
   return (
     <Modal onClose={onClose} maxWidth="max-w-2xl">
       <h3 className="text-xl pr-6">{t('deals.createTitle')}</h3>
       {buyerEmail && <p className="text-cream-dim text-sm">{t('deals.youAreBuyer')} · {buyerEmail}</p>}
       <div className="hr-gold !mx-0 !my-1" />
 
-      <div className="max-h-[65vh] overflow-y-auto pr-1 -mr-1 space-y-4">
-        <div className="flex justify-end">
-          <button type="button" onClick={() => setShowAi((s) => !s)}
-            className="btn text-sm inline-flex items-center gap-1.5">
-            <Sparkles size={14} className="text-gold" />{t('assistant.autofillButton')}
-          </button>
+      <StepperProgress label={t('deals.stepOf', { n: step, total: 3 })} step={step} total={3} />
+
+      <div className="max-h-[55vh] overflow-y-auto pr-1 -mr-1 space-y-4">
+        <div>
+          <h4 className="text-lg font-semibold text-cream">{t(stepTitleKey[step])}</h4>
+          <p className="text-cream-dim text-sm mt-1">{t(stepHintKey[step])}</p>
         </div>
-        {showAi && (
-          <div className="panel-flat p-4 space-y-2">
-            <textarea className="field w-full min-h-20" placeholder={t('assistant.autofillPlaceholder')}
-              value={aiDescription} onChange={(e) => setAiDescription(e.target.value)} disabled={aiBusy} />
-            <div className="flex items-center justify-between">
-              <span className="text-cream-dim/60 text-xs">{t('assistant.autofillHint')}</span>
-              <button type="button" onClick={runAutofill} disabled={aiBusy || !aiDescription.trim()}
-                className="btn-gold text-sm inline-flex items-center gap-1.5">
-                {aiBusy && <Spinner size={13} />}{t('assistant.autofillSubmit')}
+
+        {step === 1 && (
+          <>
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setShowAi((s) => !s)}
+                className="btn text-sm inline-flex items-center gap-1.5">
+                <Sparkles size={14} className="text-gold" />{t('assistant.autofillButton')}
               </button>
             </div>
-          </div>
+            {showAi && (
+              <div className="panel-flat p-4 space-y-2">
+                <textarea className="field w-full min-h-20" placeholder={t('assistant.autofillPlaceholder')}
+                  value={aiDescription} onChange={(e) => setAiDescription(e.target.value)} disabled={aiBusy} />
+                <div className="flex items-center justify-between">
+                  <span className="text-cream-dim/60 text-xs">{t('assistant.autofillHint')}</span>
+                  <button type="button" onClick={runAutofill} disabled={aiBusy || !aiDescription.trim()}
+                    className="btn-gold text-sm inline-flex items-center gap-1.5">
+                    {aiBusy && <Spinner size={13} />}{t('assistant.autofillSubmit')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label={t('deals.productType')}>
+                <SelectModal value={form.productType} options={productTypeOptions} placeholder={t('deals.productType')}
+                  title={t('deals.productType')}
+                  onChange={(productType) => setForm((f) => ({
+                    ...f,
+                    productType,
+                    // The seller picked for the old category may not trade in
+                    // the new one — dropping the selection forces a deliberate
+                    // re-pick instead of silently keeping a mismatched seller.
+                    sellerId: selectedSeller && (selectedSeller.productTypes.length === 0 || selectedSeller.productTypes.includes(productType))
+                      ? f.sellerId : '',
+                  }))} />
+              </Field>
+              <Field label={t('deals.seller')}>
+                <SellerPicker sellers={sellersForCategory} value={form.sellerId}
+                  category={form.productType} categoryLabel={t(`deals.product.${form.productType}`)}
+                  onChange={(sellerId) => setForm({ ...form, sellerId })}
+                  onInvite={() => onInviteSeller([form.productType])} />
+              </Field>
+              <Field label={t('deals.asset')}>
+                <input className="field" value={form.assetDescription} placeholder={t('deals.assetPlaceholder')}
+                  onChange={(e) => setForm({ ...form, assetDescription: e.target.value })} />
+              </Field>
+              <Field label={t('deals.amount')}>
+                <input className="field" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
+                {form.totalAmount.trim().length > 0 && !amountValid && (
+                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('deals.amountInvalid')}</p>
+                )}
+              </Field>
+              <Field label={t('deals.funding')}>
+                <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}
+                  title={t('deals.funding')} onChange={(v) => setForm({ ...form, fundingCurrency: v as Currency })} />
+              </Field>
+              <Field label={t('deals.payout')}>
+                <SelectModal value={form.payoutCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.payout')}
+                  title={t('deals.payout')} onChange={(v) => setForm({ ...form, payoutCurrency: v as Currency })} />
+              </Field>
+              <Field label={t('deals.buyerCountry')}>
+                <SelectModal value={form.buyerCountry} options={countryOptions} placeholder={t('deals.selectCountry')}
+                  title={t('deals.buyerCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+                  onChange={(buyerCountry) => setForm({ ...form, buyerCountry })} />
+              </Field>
+            </div>
+          </>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Field label={t('deals.productType')}>
-            <SelectModal value={form.productType} options={productTypeOptions} placeholder={t('deals.productType')}
-              title={t('deals.productType')}
-              onChange={(productType) => setForm((f) => ({
-                ...f,
-                productType,
-                // The seller picked for the old category may not trade in
-                // the new one — dropping the selection forces a deliberate
-                // re-pick instead of silently keeping a mismatched seller.
-                sellerId: selectedSeller && (selectedSeller.productTypes.length === 0 || selectedSeller.productTypes.includes(productType))
-                  ? f.sellerId : '',
-              }))} />
-          </Field>
-          <Field label={t('deals.seller')}>
-            <SellerPicker sellers={sellersForCategory} value={form.sellerId}
-              category={form.productType} categoryLabel={t(`deals.product.${form.productType}`)}
-              onChange={(sellerId) => setForm({ ...form, sellerId })}
-              onInvite={() => onInviteSeller([form.productType])} />
-          </Field>
-          <Field label={t('deals.asset')}>
-            <input className="field" value={form.assetDescription} placeholder={t('deals.assetPlaceholder')}
-              onChange={(e) => setForm({ ...form, assetDescription: e.target.value })} />
-          </Field>
-          <Field label={t('deals.amount')}>
-            <input className="field" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
-            {form.totalAmount.trim().length > 0 && !amountValid && (
-              <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('deals.amountInvalid')}</p>
-            )}
-          </Field>
-          <Field label={t('deals.funding')}>
-            <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}
-              title={t('deals.funding')} onChange={(v) => setForm({ ...form, fundingCurrency: v as Currency })} />
-          </Field>
-          <Field label={t('deals.payout')}>
-            <SelectModal value={form.payoutCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.payout')}
-              title={t('deals.payout')} onChange={(v) => setForm({ ...form, payoutCurrency: v as Currency })} />
-          </Field>
-          <Field label={t('deals.buyerCountry')}>
-            <SelectModal value={form.buyerCountry} options={countryOptions} placeholder={t('deals.selectCountry')}
-              title={t('deals.buyerCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
-              onChange={(buyerCountry) => setForm({ ...form, buyerCountry })} />
-          </Field>
-        </div>
-
-        <button type="button" onClick={() => setAdvancedOpen((o) => !o)}
-          className="w-full flex items-center justify-between px-4 py-2.5 rounded-xl border border-ink-600 text-sm text-cream-dim hover:text-cream hover:bg-ink-700/30 transition-colors">
-          {t('deals.advancedDetails')}
-          <ChevronDown size={16} className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
-        </button>
-
-        {advancedOpen && (
-          <div className="space-y-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl p-4">
+        {step === 2 && (
+          <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label={t('deals.destinationPort')}>
                 <input className="field uppercase" value={form.destinationPort} placeholder="SNDKR"
@@ -365,16 +379,69 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
             </div>
           </div>
         )}
+
+        {step === 3 && (
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 panel-flat p-4">
+              <ReviewRow label={t('deals.productType')} value={t(`deals.product.${form.productType}`)} />
+              <ReviewRow label={t('deals.seller')} value={selectedSeller?.name ?? t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.asset')} value={form.assetDescription || t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.amount')} value={`${form.totalAmount} ${form.fundingCurrency}`} />
+              <ReviewRow label={t('deals.funding')} value={form.fundingCurrency} />
+              <ReviewRow label={t('deals.payout')} value={form.payoutCurrency} />
+              <ReviewRow label={t('deals.buyerCountry')} value={form.buyerCountry ? (countryLabel(form.buyerCountry) ?? form.buyerCountry) : t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.destinationPort')} value={form.destinationPort || t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.refundWindow')} value={refundWindowLabel ? t(refundWindowLabel.labelKey) : t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.fundingMethod')} value={fundingMethodLabel} />
+              <ReviewRow label={t('deals.payoutMethod')} value={payoutMethodLabel} />
+              <ReviewRow label={t('deals.governingLaw')} value={effectiveGoverningLaw ? countryLabel(effectiveGoverningLaw) : t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.incoterm')} value={incotermLabel ?? t('deals.incotermNone')} />
+              <ReviewRow label={t('deals.lcMode')} value={form.lcMode ? t('deals.reviewYes') : t('deals.reviewNo')} />
+            </div>
+            <div className="panel-flat p-4">
+              <span className="label block mb-2">{t('deals.milestonesHeading')}</span>
+              <ul className="text-sm text-cream space-y-1">
+                {(customMilestones ? milestones : [{ title: t('deals.defaultMilestoneTitle'), pct: 100 }]).map((m, i) => (
+                  <li key={i} className="flex justify-between">
+                    <span className="text-cream-dim">{i + 1}. {m.title || t('deals.reviewNotSet')}</span>
+                    <span>{m.pct}%</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
       </div>
 
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
 
       <div className="flex items-center justify-between pt-3 border-t border-ink-600">
-        <button onClick={onClose} className="text-cream-dim hover:text-cream text-sm px-2">{t('common.cancel')}</button>
-        <button onClick={create} disabled={!ready} className="btn-gold inline-flex items-center gap-2">
-          {busy && <Spinner size={14} />}{busy ? t('deals.creating') : t('deals.createAndSend')}
-        </button>
+        {step > 1 ? (
+          <button onClick={() => setStep((s) => (s - 1) as 1 | 2 | 3)} className="text-cream-dim hover:text-cream text-sm px-2">
+            {t('common.back')}
+          </button>
+        ) : (
+          <button onClick={onClose} className="text-cream-dim hover:text-cream text-sm px-2">{t('common.cancel')}</button>
+        )}
+        {step < 3 ? (
+          <button onClick={() => setStep((s) => (s + 1) as 1 | 2 | 3)} disabled={!stepValid[step]} className="btn-gold">
+            {t('common.continue')}
+          </button>
+        ) : (
+          <button onClick={create} disabled={!ready} className="btn-gold inline-flex items-center gap-2">
+            {busy && <Spinner size={14} />}{busy ? t('deals.creating') : t('deals.createAndSend')}
+          </button>
+        )}
       </div>
     </Modal>
+  );
+}
+
+function ReviewRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <span className="block text-[11px] uppercase tracking-wide text-cream-dim/70">{label}</span>
+      <span className="block text-sm text-cream truncate">{value}</span>
+    </div>
   );
 }

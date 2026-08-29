@@ -8,6 +8,7 @@ import { Spinner, CardSkeleton, Skeleton } from './components/Loading';
 import { PromptDialog } from './components/Modal';
 import { Checkbox } from './components/Checkbox';
 import { PageHeader } from './components/PageHeader';
+import { StepperProgress } from './components/Stepper';
 import { useSession } from './session';
 import { useOnboarding } from './useOnboarding';
 import { usePolling } from './usePolling';
@@ -262,16 +263,7 @@ function MissionDetail({ mission, onBack, onChanged }: {
 
       {editable ? (
         <>
-          {/* --- wizard progress --- */}
-          <div>
-            <div className="flex items-center justify-between text-xs text-cream-dim mb-1.5">
-              <span>{t('control.stepOf', { n: step, total: 3 })}</span>
-              <span>{Math.round((step / 3) * 100)}%</span>
-            </div>
-            <div className="w-full bg-ink-600 h-2 rounded-full overflow-hidden">
-              <div className="h-full bg-gold rounded-full transition-all duration-300 ease-out" style={{ width: `${(step / 3) * 100}%` }} />
-            </div>
-          </div>
+          <StepperProgress label={t('control.stepOf', { n: step, total: 3 })} step={step} total={3} />
 
           <div className="border border-ink-600 rounded-2xl p-5 sm:p-6">
             <h4 className="text-lg font-semibold text-cream">{t(stepTitleKey[step])}</h4>
