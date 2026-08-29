@@ -398,6 +398,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     run(`propose refund (${me})`, () => api.proposeRefund(id, rationale), (r) => ({
       detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
     }));
+  const cosignDealRefund = () =>
+    run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
+      detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${fmtMoney(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
+      tx: r.txHash,
+    }));
   const proposeMs = (m: Milestone) =>
     run(`propose release #${m.seq} (${me})`, () => api.proposeMilestoneRelease(id, m.seq), (r) => ({
       detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
@@ -484,13 +489,24 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingValidators')}</span>;
     }
     if (m.state === 'DISPUTED') {
+      // Arbitration has two independent tracks — a milestone-scoped RELEASE
+      // proposal (`p`, above) and a deal-wide REFUND proposal (`refund`,
+      // component state) — and only one is ever open at a time in practice,
+      // but each needs its own signature progress: reusing `p`/`proposed` for
+      // both meant proposing a refund left this card showing the original
+      // "propose" buttons forever, as if the click had done nothing, while
+      // the Governance tab correctly showed "1/2, awaiting co-sign" the
+      // whole time.
+      const refundProposed = refund?.status === 'PROPOSED';
+      const refundSignedBy = new Set((refund?.approvals ?? []).map((a) => a.approver));
+      const iSignedRefund = me ? refundSignedBy.has(me) : false;
       return (
         <div className="text-xs space-y-1.5 max-w-xs">
           <div className="text-red-700/90 dark:text-red-300/80">
             {t('dealDetail.disputedResolve')}
             {m.disputeReason && <span className="text-cream-dim block mt-0.5">"{m.disputeReason}"</span>}
           </div>
-          {isOperator && !proposed && (
+          {isOperator && !proposed && !refundProposed && (
             <div className="space-y-1.5">
               <textarea className="field w-full text-[11px]" rows={2}
                 placeholder={t('dealDetail.rationalePlaceholder')}
@@ -516,6 +532,18 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 <span className="text-cream-dim/60">{t('dealDetail.signedNeedsOther', { me })}</span>
               ) : (
                 <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={() => cosignMs(m)}>
+                  {t('dealDetail.cosignAs', { me })}
+                </button>
+              )}
+            </div>
+          )}
+          {isOperator && refundProposed && (
+            <div className="flex items-center gap-2">
+              <span className="text-cream-dim/70">{(refund?.approvals ?? []).length}/{refund?.threshold ?? 2}</span>
+              {iSignedRefund ? (
+                <span className="text-cream-dim/60">{t('dealDetail.signedNeedsOther', { me })}</span>
+              ) : (
+                <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={cosignDealRefund}>
                   {t('dealDetail.cosignAs', { me })}
                 </button>
               )}
