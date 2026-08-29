@@ -13,12 +13,25 @@ import { Tabs } from './components/Tabs';
 import type { TabItem } from './components/Tabs';
 import { useToast } from './toast';
 import {
-  ArrowLeft, ArrowRight, CheckCircle2, XCircle, Loader2,
+  ArrowLeft, ArrowRight, ArrowUpRight, ArrowDownLeft, CheckCircle2, XCircle, Loader2,
   Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
   ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, GitCommitHorizontal,
   AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
   KeyRound, FileText, FileCheck2, FileEdit, History, Landmark, Copy, CopyPlus,
 } from 'lucide-react';
+
+// One icon per ledger-row type (see deal.repository.ts::listTransactions for
+// the full set) — purely visual grouping, the color stays the brand's gold
+// like every other card icon circle in the app (Deals.tsx), not a per-type
+// color, so a new transaction type never needs a color decision to render.
+const TX_ICON: Record<string, ComponentType<{ size?: number; className?: string }>> = {
+  FINALISE: ShieldCheck,
+  RELEASE: ArrowUpRight,
+  MILESTONE_RELEASE: ArrowUpRight,
+  CONTROLLER_PAYMENT: ClipboardList,
+  REFUND: ArrowDownLeft,
+  BUFFER_REFUND: ArrowDownLeft,
+};
 import { DealHeaderSkeleton, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
 import { SelectModal } from './components/SelectModal';
@@ -1304,46 +1317,26 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       {txs.length > 0 && (
         <section className="panel p-6 lc-noprint">
           <h3 className="text-lg mb-3">{t('dealDetail.transactions')}</h3>
-          <div className="overflow-x-auto hidden sm:block">
-          <table className="w-full text-sm min-w-[560px]">
-            <thead>
-              <tr className="border-b border-ink-600">
-                <th className="label text-left py-2 font-normal">{t('dealDetail.txType')}</th>
-                <th className="label text-left py-2 font-normal">{t('dealDetail.amount')}</th>
-                <th className="label text-left py-2 font-normal">{t('dealDetail.txDate')}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {txs.map((tx, i) => (
-                <tr key={i} className="border-b border-ink-600/50">
-                  <td className="py-2 text-cream">{tx.label}</td>
-                  <td className="py-2 text-cream-dim">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</td>
-                  <td className="py-2 text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</td>
-                  <td className="py-2 text-right">
+          <div className="space-y-2">
+            {txs.map((tx, i) => {
+              const Icon = TX_ICON[tx.type] ?? Coins;
+              return (
+                <div key={i} className="flex items-center gap-3 p-3 sm:p-4 panel-flat">
+                  <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                    <Icon size={15} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-cream text-sm truncate">{tx.label}</p>
+                    <p className="text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-cream-dim text-sm">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</p>
                     <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
                       href={`https://stellar.expert/explorer/testnet/tx/${tx.txHash}`}>{t('dealDetail.tx')}</a>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-
-          <div className="space-y-2 sm:hidden">
-            {txs.map((tx, i) => (
-              <div key={i} className="panel-flat p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-cream text-sm">{tx.label}</span>
-                  <a className="text-gold hover:text-gold-soft text-xs whitespace-nowrap" target="_blank" rel="noreferrer"
-                    href={`https://stellar.expert/explorer/testnet/tx/${tx.txHash}`}>{t('dealDetail.tx')}</a>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between mt-1">
-                  <span className="text-cream-dim text-sm">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</span>
-                  <span className="text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
