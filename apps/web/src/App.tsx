@@ -19,7 +19,7 @@ import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, MoreVertical, PanelLeftClose, PanelLeftOpen,
+  ShieldCheck, MoreVertical, ChevronLeft,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -262,12 +262,14 @@ function Shell() {
         <SidebarContent collapsed={collapsed} />
         <button
           onClick={() => setCollapsed((v) => !v)}
-          className="absolute top-7 -right-3 w-6 h-6 rounded-full bg-ink-700 border border-ink-500 text-cream-dim
-                     flex items-center justify-center shadow-md hover:text-gold hover:border-gold/50 hover:bg-ink-600
-                     transition-colors z-10"
+          className="absolute top-8 -right-3.5 w-7 h-7 rounded-full bg-ink-800 border border-ink-600 text-cream-dim
+                     flex items-center justify-center z-10 active:scale-90
+                     hover:border-gold/60 hover:text-gold
+                     shadow-[0_2px_8px_rgb(0,0,0,0.35)] hover:shadow-[0_2px_10px_rgb(0,0,0,0.4),0_0_0_3px_rgb(var(--c-gold)/0.14)]
+                     transition-[transform,color,border-color,box-shadow] duration-200"
           title={collapsed ? t('nav.expand') : t('nav.collapse')}
           aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}>
-          {collapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
+          <ChevronLeft size={15} strokeWidth={2.25} className={`transition-transform duration-300 ease-out ${collapsed ? 'rotate-180' : ''}`} />
         </button>
       </aside>
 
