@@ -3,6 +3,7 @@ import { useSession } from './session';
 import { isMfaChallenge, type MfaChallenge } from './api';
 import { useTranslation } from 'react-i18next';
 import { Spinner } from './components/Loading';
+import { PasswordField } from './components/PasswordField';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { useTheme } from './theme';
@@ -245,9 +246,8 @@ export function Login() {
             </div>
             <div className="space-y-1.5">
               <label className="label block">{t('login.password')}</label>
-              <input className="field w-full" type="password" value={password}
-                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                onChange={(e) => setPassword(e.target.value)} />
+              <PasswordField value={password} onChange={setPassword}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
               {mode === 'signup' && (
                 <p className="text-cream-dim text-xs font-sans">{t('login.passwordHint')}</p>
               )}

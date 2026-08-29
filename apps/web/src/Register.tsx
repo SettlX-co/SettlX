@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { useTranslation, Trans } from 'react-i18next';
 import { Logomark } from './components/Logomark';
+import { PasswordField } from './components/PasswordField';
 import { LangSwitch } from './components/LangSwitch';
 import { useTheme } from './theme';
 import { Sun, Moon } from 'lucide-react';
@@ -76,13 +77,11 @@ export function Register() {
             )}
             <div className="space-y-1.5">
               <label className="label block">{t('register.password')}</label>
-              <input className="field w-full" type="password" value={password}
-                onChange={(e) => setPassword(e.target.value)} required minLength={8} />
+              <PasswordField value={password} onChange={setPassword} autoComplete="new-password" required minLength={8} />
             </div>
             <div className="space-y-1.5">
               <label className="label block">{t('register.confirmPassword')}</label>
-              <input className="field w-full" type="password" value={confirm}
-                onChange={(e) => setConfirm(e.target.value)} required />
+              <PasswordField value={confirm} onChange={setConfirm} autoComplete="new-password" required />
             </div>
             {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
             <button type="submit" disabled={busy || !info} className="btn-gold w-full">
