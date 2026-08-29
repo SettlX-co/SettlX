@@ -12,6 +12,7 @@ import {
   scValToNative,
   authorizeEntry,
   rpc,
+  type Account,
 } from '@stellar/stellar-sdk';
 import { randomBytes } from 'node:crypto';
 import { required as req } from './secret-source';
@@ -106,9 +107,16 @@ export async function ensureTrustline(account: Keypair, currency: 'USDC' | 'EURC
 }
 
 // --- balances ---
-export async function tokenBalance(sac: string, who: string): Promise<bigint> {
+/**
+ * `sponsorAccount`, when supplied, skips the `getAccount` round trip — this
+ * is a read-only simulation, never submitted, so the exact sequence number
+ * doesn't matter and one fetched account can safely back many parallel
+ * balance queries (a caller checking N addresses would otherwise pay for N
+ * identical fetches of the same sponsor account).
+ */
+export async function tokenBalance(sac: string, who: string, sponsorAccount?: Account): Promise<bigint> {
   const c = new Contract(sac);
-  const account = await server.getAccount(sponsorKeypair().publicKey());
+  const account = sponsorAccount ?? await server.getAccount(sponsorKeypair().publicKey());
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: PASSPHRASE })
     .addOperation(c.call('balance', addr(who)))
     .setTimeout(30)
@@ -116,6 +124,11 @@ export async function tokenBalance(sac: string, who: string): Promise<bigint> {
   const sim = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) throw new Error(`balance sim failed: ${sim.error}`);
   return BigInt(scValToNative(sim.result!.retval) as any);
+}
+
+/** Fetches the sponsor account once, for callers about to make several `tokenBalance` calls. */
+export async function loadSponsorAccount(): Promise<Account> {
+  return server.getAccount(sponsorKeypair().publicKey());
 }
 
 // --- deploy + configure, atomically ---

@@ -21,6 +21,7 @@ import {
   releasedStroops,
   totalStroops,
   tokenBalance,
+  loadSponsorAccount,
   ensureTrustline,
   sacFor,
   sponsorKeypair,
@@ -93,6 +94,14 @@ async function submitClassic(
 
 export class ReleaseOrchestrator {
   constructor(private repo: DealRepository) {}
+
+  // treasuryOverview() prices every active escrow live off Stellar testnet —
+  // real network latency that only gets worse as more deals go ACTIVE. A
+  // dashboard tile doesn't need per-request accuracy, so short-lived callers
+  // (the KPI dashboard, repeated refresh clicks) share one in-flight/cached
+  // result instead of each paying for their own round trip.
+  private treasuryCache: { promise: Promise<Awaited<ReturnType<ReleaseOrchestrator['treasuryOverviewLive']>>>; expiresAt: number } | null = null;
+  private static readonly TREASURY_CACHE_MS = 10_000;
 
   /**
    * Provision a fresh per-deal escrow contract (tranche-aware):
@@ -675,7 +684,7 @@ export class ReleaseOrchestrator {
    * platform fee account's balance. One RPC round-trip per active escrow —
    * fine at current demo volume, would need batching/caching at scale.
    */
-  async treasuryOverview(): Promise<{
+  async treasuryOverviewLive(): Promise<{
     escrowTvl: { USDC: string; EURC: string };
     activeDealCount: number;
     feeAccount: { USDC: string; EURC: string };
@@ -683,10 +692,18 @@ export class ReleaseOrchestrator {
     const { items: activeDeals } = await this.repo.list({ state: 'ACTIVE', limit: 1000 });
     const withEscrow = activeDeals.filter((d) => d.escrowContractId);
 
+    // Every deal's balance check is its own simulated (never submitted) call,
+    // so they can all share one fetched sponsor account instead of each
+    // re-fetching it — halves the network round trips for this fan-out.
+    const [sponsorAccount, feeAccount] = await Promise.all([
+      loadSponsorAccount(),
+      platformFeeBalances().catch(() => ({ USDC: '0', EURC: '0' })),
+    ]);
+
     const balances = await Promise.all(
       withEscrow.map(async (d) => {
         const currency = (d.payoutCurrency as Currency) ?? 'USDC';
-        const bal = await tokenBalance(sacFor(currency), d.escrowContractId!).catch(() => 0n);
+        const bal = await tokenBalance(sacFor(currency), d.escrowContractId!, sponsorAccount).catch(() => 0n);
         return { currency, amount: fromI128Stroops(bal) };
       }),
     );
@@ -694,13 +711,24 @@ export class ReleaseOrchestrator {
     const escrowTvl = { USDC: 0, EURC: 0 };
     for (const b of balances) escrowTvl[b.currency] += Number(b.amount);
 
-    const feeAccount = await platformFeeBalances().catch(() => ({ USDC: '0', EURC: '0' }));
-
     return {
       escrowTvl: { USDC: escrowTvl.USDC.toFixed(7), EURC: escrowTvl.EURC.toFixed(7) },
       activeDealCount: withEscrow.length,
       feeAccount,
     };
+  }
+
+  /** Cached view of {@link treasuryOverviewLive} — see `treasuryCache` for why. */
+  treasuryOverview(): Promise<Awaited<ReturnType<ReleaseOrchestrator['treasuryOverviewLive']>>> {
+    const now = Date.now();
+    if (!this.treasuryCache || this.treasuryCache.expiresAt < now) {
+      const promise = this.treasuryOverviewLive().catch((e) => {
+        this.treasuryCache = null; // don't cache a failure
+        throw e;
+      });
+      this.treasuryCache = { promise, expiresAt: now + ReleaseOrchestrator.TREASURY_CACHE_MS };
+    }
+    return this.treasuryCache.promise;
   }
 
   async settled(dealId: string): Promise<boolean> {

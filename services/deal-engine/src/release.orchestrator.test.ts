@@ -71,6 +71,7 @@ jest.mock('@settlx/settlement', () => ({
   releasedStroops: (...a: any[]) => mockReleasedStroops(...a),
   totalStroops: (...a: any[]) => mockTotalStroops(...a),
   tokenBalance: (...a: any[]) => mockTokenBalance(...a),
+  loadSponsorAccount: jest.fn(async () => ({})),
   ensureTrustline: (...a: any[]) => mockEnsureTrustline(...a),
   sacFor: (currency: string) => `SAC_${currency}`,
   sponsorKeypair: jest.fn(),
