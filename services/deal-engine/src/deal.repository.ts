@@ -417,7 +417,13 @@ export class DealRepository {
         eq(schema.releaseProposals.dealId, dealId),
         eq(schema.releaseProposals.milestoneId, milestoneId),
       )).limit(1);
-    return p ?? null;
+    // `approvals` is encrypted at rest (same reasoning as addApproval below) —
+    // this sibling read of the same column was missed when that one was
+    // fixed, so it came back as a ciphertext string instead of an array.
+    // Every caller does `p.approvals.map(...)`, which threw and took down
+    // the whole deal detail page (via the top-level ErrorBoundary) the
+    // instant an operator opened a deal with a milestone release proposed.
+    return openRow(keys(), 'release_proposals', p);
   }
 
   async createMilestoneProposal(dealId: string, milestoneId: string, approver: string, rationale?: string) {
@@ -835,7 +841,13 @@ export class DealRepository {
   async findCustomerByUserId(userId: string) {
     const [c] = await db.select().from(schema.customers)
       .where(eq(schema.customers.userId, userId)).limit(1);
-    return c ?? null;
+    // `displayName`/`email` are encrypted at rest (same as findCustomerByEmail
+    // below, which already opens the row) — this sibling lookup skipped it,
+    // so a customer with no `contacts` entry under their own name (the usual
+    // case for the requester of their own bank transfer) surfaced as raw
+    // ciphertext anywhere resolvePartyName() fell through to this lookup —
+    // e.g. the operator's Bank Transfers list.
+    return openRow(keys(), 'customers', c);
   }
 
   async findCustomerByEmail(email: string) {
@@ -986,7 +998,17 @@ export class DealRepository {
       .innerJoin(schema.deals, eq(schema.milestones.dealId, schema.deals.id))
       .where(eq(schema.milestones.state, 'DISPUTED'))
       .orderBy(desc(schema.milestones.disputedAt));
-    return openRows(keys(), 'milestones', rows);
+    // The row is a join across two tables, each encrypted under its own key
+    // scope — `openRows(..., 'milestones', ...)` only opens the milestone's
+    // own columns (title, disputeReason), so `reference` (a `deals` column,
+    // scoped to the deal's own id) came back as ciphertext. Opened separately
+    // here under the `deals` spec, keyed by `dealId` — `openRow` only touches
+    // columns present on the object, so this touches `reference` alone.
+    const opened = await openRows(keys(), 'milestones', rows);
+    return Promise.all(opened.map(async (r) => ({
+      ...r,
+      reference: (await openRow(keys(), 'deals', { id: r.dealId, reference: r.reference }))!.reference,
+    })));
   }
   async replaceMilestones(dealId: string, items: Array<{ seq: number; title: string; description?: string; pct: number }>) {
     if (items.length === 0) throw new Error('at least one milestone is required');
