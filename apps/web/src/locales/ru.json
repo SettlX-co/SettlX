@@ -17,7 +17,7 @@
     "switchDark": "Переключить на тёмную",
     "menu": "Меню"
   },
-  "common": { "loading": "Загрузка…", "back": "Назад", "open": "Открыть", "cancel": "Отмена", "save": "Сохранить", "remove": "удалить", "copy": "Копировать", "copied": "Скопировано в буфер обмена.", "refresh": "Обновить", "close": "Закрыть" },
+  "common": { "loading": "Загрузка…", "back": "Назад", "open": "Открыть", "cancel": "Отмена", "save": "Сохранить", "remove": "удалить", "copy": "Копировать", "copied": "Скопировано в буфер обмена.", "refresh": "Обновить", "close": "Закрыть", "showPassword": "Показать пароль", "hidePassword": "Скрыть пароль" },
   "language": { "title": "Выберите язык" },
   "assistant": {
     "title": "Ассистент SettlX",
@@ -356,7 +356,8 @@
     "avgResolutionTime": "Ср. время разрешения",
     "staleDisputes": "Застарелые споры (3+ дня)",
     "staleDisputesHint": "Спорные вехи без разрешения.",
-    "treasuryHeading": "Казначейство"
+    "treasuryHeading": "Казначейство",
+    "escrowTvl": "TVL эскроу"
   },
   "disputes": {
     "heading": "Споры",

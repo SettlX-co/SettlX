@@ -38,7 +38,9 @@
     "refresh": "Actualiser",
     "close": "Fermer",
     "search": "Rechercher…",
-    "noResults": "Aucun résultat."
+    "noResults": "Aucun résultat.",
+    "showPassword": "Afficher le mot de passe",
+    "hidePassword": "Masquer le mot de passe"
   },
   "language": {
     "title": "Choisir une langue"
@@ -567,7 +569,8 @@
     "avgResolutionTime": "Délai moyen de résolution",
     "staleDisputes": "Litiges en souffrance (3+ jours)",
     "staleDisputesHint": "Jalons contestés sans résolution à ce jour.",
-    "treasuryHeading": "Trésorerie"
+    "treasuryHeading": "Trésorerie",
+    "escrowTvl": "TVL escrow"
   },
   "disputes": {
     "heading": "Litiges",

@@ -38,7 +38,9 @@
     "refresh": "Refresh",
     "close": "Close",
     "search": "Search…",
-    "noResults": "No results."
+    "noResults": "No results.",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password"
   },
   "language": {
     "title": "Choose a language"
@@ -567,7 +569,8 @@
     "avgResolutionTime": "Avg. resolution time",
     "staleDisputes": "Stale disputes (3+ days)",
     "staleDisputesHint": "Disputed milestones with no resolution yet.",
-    "treasuryHeading": "Treasury"
+    "treasuryHeading": "Treasury",
+    "escrowTvl": "Escrow TVL"
   },
   "disputes": {
     "heading": "Disputes",

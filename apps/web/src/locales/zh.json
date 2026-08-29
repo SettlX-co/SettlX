@@ -17,7 +17,7 @@
     "switchDark": "切换到深色",
     "menu": "菜单"
   },
-  "common": { "loading": "加载中…", "back": "返回", "open": "打开", "cancel": "取消", "save": "保存", "remove": "删除", "copy": "复制", "copied": "已复制到剪贴板。", "refresh": "刷新", "close": "关闭" },
+  "common": { "loading": "加载中…", "back": "返回", "open": "打开", "cancel": "取消", "save": "保存", "remove": "删除", "copy": "复制", "copied": "已复制到剪贴板。", "refresh": "刷新", "close": "关闭", "showPassword": "显示密码", "hidePassword": "隐藏密码" },
   "language": { "title": "选择语言" },
   "assistant": {
     "title": "SettlX 助手",
@@ -356,7 +356,8 @@
     "avgResolutionTime": "平均解决时间",
     "staleDisputes": "长期未决争议（3天以上）",
     "staleDisputesHint": "尚未解决的争议里程碑。",
-    "treasuryHeading": "资金库"
+    "treasuryHeading": "资金库",
+    "escrowTvl": "托管锁仓总值"
   },
   "disputes": {
     "heading": "争议",

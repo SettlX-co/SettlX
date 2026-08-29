@@ -17,7 +17,7 @@
     "switchDark": "Перемкнути на темну",
     "menu": "Меню"
   },
-  "common": { "loading": "Завантаження…", "back": "Назад", "open": "Відкрити", "cancel": "Скасувати", "save": "Зберегти", "remove": "видалити", "copy": "Копіювати", "copied": "Скопійовано в буфер обміну.", "refresh": "Оновити", "close": "Закрити" },
+  "common": { "loading": "Завантаження…", "back": "Назад", "open": "Відкрити", "cancel": "Скасувати", "save": "Зберегти", "remove": "видалити", "copy": "Копіювати", "copied": "Скопійовано в буфер обміну.", "refresh": "Оновити", "close": "Закрити", "showPassword": "Показати пароль", "hidePassword": "Приховати пароль" },
   "language": { "title": "Оберіть мову" },
   "assistant": {
     "title": "Асистент SettlX",
@@ -356,7 +356,8 @@
     "avgResolutionTime": "Сер. час вирішення",
     "staleDisputes": "Застарілі спори (3+ дні)",
     "staleDisputesHint": "Спірні віхи без вирішення.",
-    "treasuryHeading": "Скарбниця"
+    "treasuryHeading": "Скарбниця",
+    "escrowTvl": "TVL ескроу"
   },
   "disputes": {
     "heading": "Спори",
