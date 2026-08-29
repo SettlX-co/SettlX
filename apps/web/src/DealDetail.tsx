@@ -727,15 +727,20 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           {docs.length === 0 ? (
             <p className="text-cream-dim/60 text-sm mt-3">{t('deals.noDocuments')}</p>
           ) : (
-            <ul className="mt-4 space-y-2 text-sm">
+            <div className="mt-4 space-y-2">
               {docs.map((d) => (
-                <li key={d.id} className="flex items-center gap-3 border-b border-ink-600/50 pb-2">
-                  <span className="text-cream">{d.filename}</span>
-                  <span className="font-mono text-[11px] text-cream-dim/70">{d.sha256.slice(0, 16)}…</span>
-                  <span className="text-cream-dim/60 text-xs ml-auto">{new Date(d.uploadedAt).toLocaleString()}</span>
-                </li>
+                <div key={d.id} className="flex items-center gap-3 p-3 sm:p-4 panel-flat">
+                  <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                    <FileText size={15} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-cream text-sm truncate">{d.filename}</p>
+                    <p className="font-mono text-[11px] text-cream-dim/60">{d.sha256.slice(0, 16)}…</p>
+                  </div>
+                  <p className="text-cream-dim/70 text-xs shrink-0">{new Date(d.uploadedAt).toLocaleString()}</p>
+                </div>
               ))}
-            </ul>
+            </div>
           )}
         </section>
       )}
@@ -838,23 +843,29 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         {genDocs.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('officialDocs.none')}</p>
         ) : (
-          <ul className="space-y-2 text-sm">
+          <div className="space-y-2">
             {genDocs.map((d) => (
-              <li key={d.id} className="flex items-center justify-between border-b border-ink-600/50 pb-2">
-                <div>
-                  <span className="text-cream">{t(`officialDocs.type.${d.docType}`)}</span>
-                  <span className="text-cream-dim/70 text-xs ml-2">
-                    {d.lang.toUpperCase()} · {new Date(d.createdAt).toLocaleString()}
-                  </span>
-                  <div className="font-mono text-[11px] text-cream-dim/60">{d.sha256.slice(0, 24)}…</div>
+              <div key={d.id} className="flex items-center gap-3 p-3 sm:p-4 panel-flat">
+                <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                  <FileCheck2 size={15} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-cream text-sm truncate">
+                    {t(`officialDocs.type.${d.docType}`)}
+                    <span className="text-cream-dim/70 text-xs ml-2">{d.lang.toUpperCase()}</span>
+                  </p>
+                  <p className="font-mono text-[11px] text-cream-dim/60">{d.sha256.slice(0, 24)}…</p>
                 </div>
-                <a className="text-gold hover:text-gold-soft text-sm whitespace-nowrap ml-4"
-                  href={api.generatedDocumentUrl(id, d.id)} target="_blank" rel="noreferrer">
-                  {t('officialDocs.download')}
-                </a>
-              </li>
+                <div className="text-right shrink-0">
+                  <p className="text-cream-dim/70 text-xs">{new Date(d.createdAt).toLocaleString()}</p>
+                  <a className="text-gold hover:text-gold-soft text-sm whitespace-nowrap"
+                    href={api.generatedDocumentUrl(id, d.id)} target="_blank" rel="noreferrer">
+                    {t('officialDocs.download')}
+                  </a>
+                </div>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
 
         {docModal && (
@@ -996,31 +1007,36 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         {amendments.length === 0 ? (
           <p className="text-cream-dim/60 text-sm">{t('officialDocs.noAmendments')}</p>
         ) : (
-          <ul className="space-y-2 text-sm">
+          <div className="space-y-2">
             {amendments.map((a) => {
               const myParty = isBuyer ? 'BUYER' : isSeller ? 'SELLER' : null;
               const canRespond = a.status === 'PROPOSED' && myParty && myParty !== a.proposedBy;
               return (
-                <li key={a.id} className="border-b border-ink-600/50 pb-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-cream-dim/70 text-xs">
-                      #{a.seq} · {t(`officialDocs.proposedBy.${a.proposedBy}`)} · {new Date(a.createdAt).toLocaleDateString()}
-                    </span>
-                    <StatusPill label={amendmentStatusLabel(t, a.status)} tone={amendmentStatusTone(a.status)} />
-                  </div>
-                  <p className="text-cream mt-1">{a.description}</p>
-                  {canRespond && (
-                    <div className="flex gap-2 mt-2">
-                      <button disabled={amendBusy === a.id} className="btn-gold !py-1 !px-3 text-xs"
-                        onClick={() => respondAmendment(a.id, true)}>{t('officialDocs.acceptAmendment')}</button>
-                      <button disabled={amendBusy === a.id} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300"
-                        onClick={() => respondAmendment(a.id, false)}>{t('officialDocs.rejectAmendment')}</button>
+                <div key={a.id} className="flex items-start gap-3 p-3 sm:p-4 panel-flat">
+                  <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
+                    <FileEdit size={15} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-cream-dim/70 text-xs">
+                        #{a.seq} · {t(`officialDocs.proposedBy.${a.proposedBy}`)} · {new Date(a.createdAt).toLocaleDateString()}
+                      </span>
+                      <StatusPill label={amendmentStatusLabel(t, a.status)} tone={amendmentStatusTone(a.status)} />
                     </div>
-                  )}
-                </li>
+                    <p className="text-cream text-sm mt-1">{a.description}</p>
+                    {canRespond && (
+                      <div className="flex gap-2 mt-2">
+                        <button disabled={amendBusy === a.id} className="btn-gold !py-1 !px-3 text-xs"
+                          onClick={() => respondAmendment(a.id, true)}>{t('officialDocs.acceptAmendment')}</button>
+                        <button disabled={amendBusy === a.id} className="btn !py-1 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300"
+                          onClick={() => respondAmendment(a.id, false)}>{t('officialDocs.rejectAmendment')}</button>
+                      </div>
+                    )}
+                  </div>
+                </div>
               );
             })}
-          </ul>
+          </div>
         )}
       </section>
 
