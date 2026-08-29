@@ -20,7 +20,9 @@
     "securityTitle": "Escrow non-custodial",
     "securityBody": "Les fonds sont verrouillés dans un contrat Soroban multisig 2-sur-3 — SettlX ne détient jamais seul la garde.",
     "security": "Sécurité",
-    "options": "Options"
+    "options": "Options",
+    "collapse": "Réduire la barre latérale",
+    "expand": "Déplier la barre latérale"
   },
   "common": {
     "loading": "Chargement…",

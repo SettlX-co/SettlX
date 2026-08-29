@@ -19,7 +19,7 @@ import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, MoreVertical,
+  ShieldCheck, MoreVertical, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -56,6 +56,12 @@ function Shell() {
     isController ? { name: 'control' } : isOperator ? { name: 'dashboard' } : { name: 'deals' },
   );
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Desktop only — the mobile drawer is already an open/closed affordance of
+  // its own, collapsing it too would be a toggle on top of a toggle.
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('settlx-sidebar-collapsed') === '1');
+  useEffect(() => {
+    localStorage.setItem('settlx-sidebar-collapsed', collapsed ? '1' : '0');
+  }, [collapsed]);
 
   // A browser tab titled "SettlX" for every single page is useless once
   // someone (an operator especially) has several open at once — Deals vs
@@ -148,32 +154,44 @@ function Shell() {
   const isActive = (n: NavName) => n === view.name || (n === 'deals' && view.name === 'deal');
   const goTo = (n: NavName) => setView({ name: n } as View);
 
-  const navBtnCls = (active: boolean) =>
-    `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium font-sans transition-all duration-200 w-full text-left ${
+  const navBtnCls = (active: boolean, collapsed: boolean) =>
+    `flex items-center rounded-xl text-sm font-medium font-sans transition-all duration-200 w-full text-left ${
+      collapsed ? 'justify-center px-0 py-2.5' : 'gap-3 px-3 py-2.5'
+    } ${
       active ? 'text-gold bg-gold/10' : 'text-cream-dim hover:text-cream hover:bg-ink-700/60'
     }`;
 
   const initials = (session?.email ?? '?').slice(0, 2).toUpperCase();
 
-  const SidebarContent = ({ onNavigate }: { onNavigate?: () => void }) => (
+  const SidebarContent = ({ onNavigate, collapsed: c = false }: {
+    onNavigate?: () => void; collapsed?: boolean;
+  }) => (
     <>
       <div>
-        <div className="flex items-center gap-2.5 px-2 py-1.5">
+        <div className={`flex items-center gap-2.5 px-2 py-1.5 ${c ? 'justify-center' : ''}`}>
           <Logomark size={28} />
-          <div className="min-w-0">
-            <div className="text-lg tracking-wide font-serif leading-tight">Settl<span className="text-gold">X</span></div>
-            <div className="text-[10px] text-cream-dim/60 tracking-wide truncate">{t('nav.tagline')}</div>
-          </div>
+          {!c && (
+            <div className="min-w-0">
+              <div className="text-lg tracking-wide font-serif leading-tight">Settl<span className="text-gold">X</span></div>
+              <div className="text-[10px] text-cream-dim/60 tracking-wide truncate">{t('nav.tagline')}</div>
+            </div>
+          )}
         </div>
         <nav className="mt-6 flex flex-col gap-1">
           {navItems.map(({ name, labelKey, icon: Icon, count }) => (
-            <button key={name} onClick={() => { goTo(name); onNavigate?.(); }} className={navBtnCls(isActive(name))}>
+            <button key={name} onClick={() => { goTo(name); onNavigate?.(); }}
+              className={`relative ${navBtnCls(isActive(name), c)}`}
+              title={c ? t(labelKey) : undefined}>
               <Icon size={16} className="shrink-0" />
-              <span className="truncate flex-1">{t(labelKey)}</span>
+              {!c && <span className="truncate flex-1">{t(labelKey)}</span>}
               {!!count && (
-                <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-ink-900 text-[10px] font-semibold flex items-center justify-center">
-                  {count > 99 ? '99+' : count}
-                </span>
+                c ? (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-gold ring-2 ring-ink-900" />
+                ) : (
+                  <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-ink-900 text-[10px] font-semibold flex items-center justify-center">
+                    {count > 99 ? '99+' : count}
+                  </span>
+                )
               )}
             </button>
           ))}
@@ -181,30 +199,36 @@ function Shell() {
       </div>
 
       <div className="space-y-3">
-        <div className="bg-ink-800/60 border border-ink-600/50 rounded-2xl p-4 text-xs">
-          <div className="flex items-center gap-2 text-gold mb-1.5">
-            <ShieldCheck size={14} className="shrink-0" />
-            <span className="font-medium font-sans">{t('nav.securityTitle')}</span>
+        {!c && (
+          <div className="bg-ink-800/60 border border-ink-600/50 rounded-2xl p-4 text-xs">
+            <div className="flex items-center gap-2 text-gold mb-1.5">
+              <ShieldCheck size={14} className="shrink-0" />
+              <span className="font-medium font-sans">{t('nav.securityTitle')}</span>
+            </div>
+            <p className="text-cream-dim/80 leading-relaxed">{t('nav.securityBody')}</p>
           </div>
-          <p className="text-cream-dim/80 leading-relaxed">{t('nav.securityBody')}</p>
-        </div>
+        )}
 
         <div className="relative" ref={profileMenuRef}>
           <button onClick={() => setProfileMenuOpen((o) => !o)}
-            className="flex items-center gap-2.5 w-full px-1 py-1.5 rounded-xl hover:bg-ink-700/60 transition-colors"
+            className={`flex items-center gap-2.5 w-full px-1 py-1.5 rounded-xl hover:bg-ink-700/60 transition-colors ${c ? 'justify-center' : ''}`}
             aria-label={t('nav.options')}>
             <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 text-gold flex items-center justify-center text-xs font-semibold shrink-0">
               {initials}
             </span>
-            <span className="flex-1 min-w-0 text-left">
-              <span className="block text-xs text-cream truncate">{session?.email}</span>
-              <span className="block text-[10px] text-cream-dim/60 truncate">{badge}</span>
-            </span>
-            <MoreVertical size={15} className="text-cream-dim/60 shrink-0" />
+            {!c && (
+              <>
+                <span className="flex-1 min-w-0 text-left">
+                  <span className="block text-xs text-cream truncate">{session?.email}</span>
+                  <span className="block text-[10px] text-cream-dim/60 truncate">{badge}</span>
+                </span>
+                <MoreVertical size={15} className="text-cream-dim/60 shrink-0" />
+              </>
+            )}
           </button>
 
           {profileMenuOpen && (
-            <div className="absolute bottom-full left-0 right-0 mb-2 bg-ink-800 border border-ink-600 rounded-xl shadow-lg p-2 space-y-1 z-40">
+            <div className={`absolute bottom-full mb-2 w-60 bg-ink-800 border border-ink-600 rounded-xl shadow-lg p-2 space-y-1 z-40 ${c ? 'left-0' : 'left-0 right-0'}`}>
               <div className="flex items-center justify-between px-2 py-1.5">
                 <LangSwitch value={i18n.language} onChange={(code) => {
                   i18n.changeLanguage(code);
@@ -234,8 +258,17 @@ function Shell() {
   return (
     <div className="min-h-screen bg-ink-900 text-cream font-sans md:flex">
       {/* --- Sidebar (desktop) --- */}
-      <aside className="hidden md:flex w-64 shrink-0 min-h-screen sticky top-0 self-start bg-ink-900 border-r border-ink-600 flex-col justify-between p-4">
-        <SidebarContent />
+      <aside className={`hidden md:flex relative shrink-0 min-h-screen sticky top-0 self-start bg-ink-900 border-r border-ink-600 flex-col justify-between p-4 transition-[width] duration-200 ${collapsed ? 'w-20' : 'w-64'}`}>
+        <SidebarContent collapsed={collapsed} />
+        <button
+          onClick={() => setCollapsed((v) => !v)}
+          className="absolute top-7 -right-3 w-6 h-6 rounded-full bg-ink-700 border border-ink-500 text-cream-dim
+                     flex items-center justify-center shadow-md hover:text-gold hover:border-gold/50 hover:bg-ink-600
+                     transition-colors z-10"
+          title={collapsed ? t('nav.expand') : t('nav.collapse')}
+          aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}>
+          {collapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
+        </button>
       </aside>
 
       {/* --- Mobile top bar --- */}

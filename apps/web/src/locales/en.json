@@ -20,7 +20,9 @@
     "securityTitle": "Non-custodial escrow",
     "securityBody": "Funds are locked in a 2-of-3 multisig Soroban contract — SettlX never holds sole custody.",
     "security": "Security",
-    "options": "Options"
+    "options": "Options",
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
   },
   "common": {
     "loading": "Loading…",
