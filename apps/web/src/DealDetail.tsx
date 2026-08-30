@@ -48,7 +48,30 @@ type Proposal = {
   txHash?: string;
 };
 
-const APPROVERS = ['SETTLX', 'DELUBAC'] as const;
+/**
+ * Who is expected to approve each kind of proposal.
+ *
+ * Not one fixed pair any more: Banque Delubac custodies fiat and no longer
+ * votes, so RELEASE and FINALISE are SettlX plus the buyer. REFUND still takes
+ * Delubac, because letting the buyer approve the return of their own escrowed
+ * funds would let buyer and platform claw money back from a seller who has
+ * delivered, with the seller holding no vote.
+ */
+const EXPECTED_APPROVERS: Record<'RELEASE' | 'REFUND' | 'FINALISE', readonly string[]> = {
+  RELEASE: ['SETTLX', 'BUYER'],
+  FINALISE: ['SETTLX', 'BUYER'],
+  REFUND: ['SETTLX', 'DELUBAC'],
+};
+
+/**
+ * Chips to show: who is expected, plus anyone who actually signed and is not on
+ * that list. Proposals raised before Delubac lost its vote carry a real DELUBAC
+ * approval, and hiding it would misreport history — the signature happened.
+ */
+function approverChips(kind: 'RELEASE' | 'REFUND' | 'FINALISE', signed: Set<string>): string[] {
+  const expected = EXPECTED_APPROVERS[kind];
+  return [...expected, ...[...signed].filter((a) => !expected.includes(a))];
+}
 const MILESTONE_REQUIRED = new Set<OfficialDocType>(['DELIVERY_NOTE', 'PACKING_LIST']);
 
 function emptyDocModal(docType: OfficialDocType, milestoneSeq = '') {
@@ -1477,6 +1500,11 @@ function Governance({
   const signedBy = new Set((p?.approvals ?? []).map((a) => a.approver));
   const executed = status === 'EXECUTED';
   const iSigned = me ? signedBy.has(me) : true;
+  // Enough approvals collected but not executed — the on-chain step failed or
+  // has not run. Offering "co-sign" here is worse than useless: the proposal
+  // does not need another signature, and the click 409s on a duplicate
+  // approver. That is what "2 of 2 approvals · Awaiting co-sign" was.
+  const thresholdMet = collected >= threshold;
   const btnCls = variant === 'gold' ? 'btn-gold' : 'btn border-red-500/40 hover:border-red-400 hover:text-red-300';
 
   return (
@@ -1488,7 +1516,7 @@ function Governance({
       <div className="hr-gold !mx-0 !my-4" />
 
       <div className="flex gap-2 mb-4">
-        {APPROVERS.map((a) => {
+        {approverChips(kind, signedBy).map((a) => {
           const has = signedBy.has(a);
           return (
             <span key={a}
@@ -1512,6 +1540,8 @@ function Governance({
             {busy.startsWith(`propose ${kind.toLowerCase()}`) ? <Spinner size={13} /> : t('dealDetail.proposeAs', { me: me ?? '—' })}
           </button>
         </div>
+      ) : thresholdMet ? (
+        <p className="text-cream-dim text-sm">{t('dealDetail.thresholdMetNotExecuted')}</p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-cream-dim text-sm mr-1">{t('dealDetail.awaitingCosign')}</span>
@@ -1522,7 +1552,7 @@ function Governance({
               {busy.startsWith(`co-sign ${kind.toLowerCase()}`) ? <Spinner size={13} /> : t('dealDetail.cosignAsFull', { me: me ?? '—' })}
             </button>
           )}
-          {APPROVERS.every((a) => signedBy.has(a)) && (
+          {thresholdMet && (
             <span className="text-cream-dim/60 text-sm">{t('dealDetail.allSigned')}</span>
           )}
         </div>

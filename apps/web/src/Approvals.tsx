@@ -10,7 +10,22 @@ import { PageHeader } from './components/PageHeader';
 import { fmtMoney } from './format';
 import { usePolling } from './usePolling';
 
-const APPROVERS = ['SETTLX', 'DELUBAC'] as const;
+// Mirrors EXPECTED_APPROVERS in DealDetail.tsx: Delubac custodies fiat and no
+// longer votes, so releases and finalisations are SettlX plus the buyer.
+// Refunds still take Delubac — see approvers.ts for why the buyer must not
+// approve the return of their own escrowed funds.
+const EXPECTED_APPROVERS: Record<string, readonly string[]> = {
+  RELEASE: ['SETTLX', 'BUYER'],
+  FINALISE: ['SETTLX', 'BUYER'],
+  REFUND: ['SETTLX', 'DELUBAC'],
+};
+// Expected, plus anyone who actually signed and is not expected: proposals
+// raised before the change carry a real DELUBAC approval, and dropping it from
+// the display would misreport what happened.
+const chipsFor = (kind: string, signed: Set<string>) => {
+  const expected = EXPECTED_APPROVERS[kind] ?? ['SETTLX', 'BUYER'];
+  return [...expected, ...[...signed].filter((a) => !expected.includes(a))];
+};
 
 type Kind = 'RELEASE' | 'REFUND' | 'FINALISE';
 
@@ -102,7 +117,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                       </div>
                       <div className="text-cream text-sm mt-1">{row.totalAmount ? fmtMoney(row.totalAmount) : '—'} {row.fundingCurrency}→{row.payoutCurrency}</div>
                       <div className="flex gap-1.5 mt-1.5">
-                        {APPROVERS.map((a) => (
+                        {chipsFor(row.kind, signedBy).map((a) => (
                           <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${
                             signedBy.has(a) ? 'border-emerald-600/50 text-emerald-700 dark:border-emerald-400/40 dark:text-emerald-300' : 'border-ink-600 text-cream-dim/50'
                           }`}>{signedBy.has(a) && <CheckCircle2 size={11} />}{a}</span>

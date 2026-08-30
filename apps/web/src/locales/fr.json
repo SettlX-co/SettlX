@@ -445,7 +445,8 @@
     "controlLc": "Lettre de crédit",
     "controlDeliveryNote": "Bon de livraison",
     "controlContents": "Contenu du conteneur",
-    "controllerPaid": "Inspecteur payé {{amount}} USDC"
+    "controllerPaid": "Inspecteur payé {{amount}} USDC",
+    "thresholdMetNotExecuted": "Les approbations sont complètes mais l’exécution on-chain n’a pas eu lieu. SettlX doit la relancer."
   },
   "wallet": {
     "title": "Portefeuille",

@@ -445,7 +445,8 @@
     "controlLc": "Letter of Credit",
     "controlDeliveryNote": "Delivery note",
     "controlContents": "Container contents",
-    "controllerPaid": "Inspector paid {{amount}} USDC"
+    "controllerPaid": "Inspector paid {{amount}} USDC",
+    "thresholdMetNotExecuted": "Approvals are complete but the on-chain step has not executed. It needs to be retried by SettlX."
   },
   "wallet": {
     "title": "Wallet",
