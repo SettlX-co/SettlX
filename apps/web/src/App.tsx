@@ -122,6 +122,12 @@ function Shell() {
   useEffect(() => {
     if (!profileMenuOpen) return;
     const onClickOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      // A modal opened FROM this menu is portaled to document.body, so it is
+      // never `contains`ed by the menu — without this, clicking inside it
+      // counted as clicking outside, closed the menu, and unmounted the modal
+      // mid-click. The language switcher's selection never fired.
+      if (target?.closest?.('[data-portal-layer]')) return;
       if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
         setProfileMenuOpen(false);
       }

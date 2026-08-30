@@ -64,7 +64,14 @@ export function Modal({ onClose, children, maxWidth = 'max-w-md' }: { onClose: (
   }, [onClose]);
 
   return createPortal(
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-6 animate-fade-up" onClick={onClose}>
+    // `data-portal-layer` marks this subtree as "inside the UI, outside the
+    // DOM". Menus that dismiss on outside-click test `ref.contains(target)`,
+    // and a portaled modal is never contained by the trigger's menu — so a
+    // click on this overlay read as "outside", closed the menu, unmounted the
+    // trigger and took this modal with it before the click could land. That is
+    // what stopped the language switcher working once it moved inside the
+    // profile menu. Dismissal handlers skip anything carrying this attribute.
+    <div data-portal-layer className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-6 animate-fade-up" onClick={onClose}>
       <div
         ref={panelRef}
         role="dialog"
