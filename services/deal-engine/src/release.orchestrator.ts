@@ -121,6 +121,23 @@ export class ReleaseOrchestrator {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
 
+    // IDEMPOTENT. A deal that already has a contract must never get a second
+    // one: the existing instance is the one the buyer's deposit certificate
+    // names, it may already hold funds, and its buyer/seller/signers are
+    // immutable. Deploying again would strand it and repoint the database at a
+    // fresh empty contract.
+    //
+    // This is reachable. finalise/cosign provisions and then does more work; if
+    // a later step throws, the proposal is left un-executed with the contract
+    // already deployed, and the obvious recovery — co-sign again — came back
+    // through here.
+    if (deal.escrowContractId) {
+      return {
+        contractId: deal.escrowContractId,
+        timelockWindowSecs: deal.timelockWindowSecs ?? 60 * 24 * 3600,
+      };
+    }
+
     const fundingCurrency = (deal.fundingCurrency as Currency) ?? 'USDC';
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
     const tokenSac = sacFor(payoutCurrency);

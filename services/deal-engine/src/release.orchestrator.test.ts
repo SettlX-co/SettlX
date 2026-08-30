@@ -416,7 +416,10 @@ function escrowDeal(overrides: Record<string, any> = {}) {
 
 describe('provisioning a deal whose buffer lives in the contract', () => {
   it('passes the real buffer and fee to the constructor and marks the deal ESCROW', async () => {
-    const deal = escrowDeal({ bufferLocation: 'POOLED' }); // pre-provisioning state
+    // Pre-provisioning: no contract yet. Leaving escrowContractId set here made
+    // the fixture describe a state that cannot exist, which the idempotency
+    // guard then correctly refused to provision.
+    const deal = escrowDeal({ bufferLocation: 'POOLED', escrowContractId: null });
     const repo = fakeRepo(deal);
 
     await new ReleaseOrchestrator(repo).provisionEscrow(deal.id);
@@ -439,7 +442,7 @@ describe('provisioning a deal whose buffer lives in the contract', () => {
   it('refuses a deal whose platform fee is larger than its buffer, before any money moves', async () => {
     // The fee is drawn FROM the buffer, so this deal could never be closed:
     // the fee payment would panic and the surplus refund would never run.
-    const deal = escrowDeal({ bufferLocation: 'POOLED', bufferAmount: '10', feeAmount: '20' });
+    const deal = escrowDeal({ bufferLocation: 'POOLED', escrowContractId: null, bufferAmount: '10', feeAmount: '20' });
 
     await expect(new ReleaseOrchestrator(fakeRepo(deal)).provisionEscrow(deal.id))
       .rejects.toThrow(/exceeds the ancillary buffer/i);
@@ -447,7 +450,7 @@ describe('provisioning a deal whose buffer lives in the contract', () => {
   });
 
   it('converts both figures to the payout currency for a cross-currency deal', async () => {
-    const deal = escrowDeal({ bufferLocation: 'POOLED', fundingCurrency: 'EURC', payoutCurrency: 'USDC' });
+    const deal = escrowDeal({ bufferLocation: 'POOLED', escrowContractId: null, fundingCurrency: 'EURC', payoutCurrency: 'USDC' });
 
     await new ReleaseOrchestrator(fakeRepo(deal)).provisionEscrow(deal.id);
 
@@ -731,5 +734,32 @@ describe('withdrawing across a party\'s per-deal addresses', () => {
 
     await orch.withdraw('user-1', DEST, 'USDC', '25');
     expect(fakeHorizonServer.submitTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('provisioning is idempotent', () => {
+  // Reachable in production: finalise/cosign provisions and then does more
+  // work, so a later failure leaves the proposal un-executed with the contract
+  // already deployed — and the obvious recovery, co-signing again, comes back
+  // through provisionEscrow. Deploying a second contract would strand the
+  // first (which may hold funds, and is the one the buyer's deposit
+  // certificate names) and repoint the database at an empty one.
+  it('returns the existing contract instead of deploying a second one', async () => {
+    const deal = baseDeal({ escrowContractId: 'CONTRACT_ALREADY_THERE', timelockWindowSecs: 1234 });
+    const repo = fakeRepo(deal);
+
+    const r = await new ReleaseOrchestrator(repo).provisionEscrow(deal.id);
+
+    expect(r).toEqual({ contractId: 'CONTRACT_ALREADY_THERE', timelockWindowSecs: 1234 });
+    expect(mockDeployEscrowInstance).not.toHaveBeenCalled();
+    // And must not rewrite the marker: the existing contract's construction is
+    // what buffer_location describes.
+    expect((repo as any).setEscrowContract).not.toHaveBeenCalled();
+  });
+
+  it('still deploys when the deal has no contract yet', async () => {
+    const deal = baseDeal({ escrowContractId: null, bufferLocation: 'POOLED' });
+    await new ReleaseOrchestrator(fakeRepo(deal)).provisionEscrow(deal.id);
+    expect(mockDeployEscrowInstance).toHaveBeenCalledTimes(1);
   });
 });
