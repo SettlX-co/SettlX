@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { DealRepository } from './deal.repository';
 import * as ctrl from './controller.service';
+import { keys, openRows } from './crypto';
 
 const repo = new DealRepository();
 
@@ -21,8 +22,13 @@ function daysAgo(n: number): Date {
 }
 
 async function main() {
-  const pool = await db.select().from(schema.controllerProfiles)
+  // `homePorts`/`productTypes` are encrypted jsonb — read raw and indexed
+  // below, ((ciphertext string) as string[])[0] silently returns the
+  // string's first CHARACTER instead of throwing, so a deal's
+  // destinationPort/productType got seeded with one garbage letter.
+  const rawPool = await db.select().from(schema.controllerProfiles)
     .where(eq(schema.controllerProfiles.status, 'ACTIVE'));
+  const pool = await openRows(keys(), 'controller_profiles', rawPool);
   if (pool.length === 0) {
     console.error('no active controller profiles — run seed-controllers.ts first');
     process.exit(1);
