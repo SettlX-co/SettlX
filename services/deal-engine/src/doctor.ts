@@ -218,6 +218,23 @@ async function main() {
         `${(recorded as unknown[]).length} applied of ${journal.entries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
       if (pending > 0) problems.push(`${pending} migration(s) pending — run pnpm db:migrate`);
 
+      // `drizzle-kit migrate` applies only entries NEWER than the last one it
+      // applied, so a journal entry whose `when` is lower than an earlier
+      // entry's is skipped — silently, while the command still reports
+      // "migrations applied successfully". Hand-written journal entries make
+      // this easy to hit: pick a timestamp from a sequence rather than a clock
+      // and one parallel branch is enough to put you behind.
+      const entries = journal.entries as Array<{ when: number; tag: string }>;
+      const outOfOrder = entries.filter((e, i) => i > 0 && e.when <= entries[i - 1].when);
+      if (outOfOrder.length) {
+        line(BAD, 'migration order', `${outOfOrder.map((e) => e.tag).join(', ')} — timestamp not after the previous entry`);
+        problems.push(
+          `migration journal is out of order (${outOfOrder.map((e) => e.tag).join(', ')}). drizzle-kit applies only entries newer than the last applied, so these are SKIPPED while db:migrate still reports success. Raise their "when" above every earlier entry.`,
+        );
+      } else {
+        line(OK, 'migration order', 'journal timestamps strictly increasing');
+      }
+
       // Does the DATABASE actually have every column the CODE selects?
       //
       // `drizzle-kit push` mutates a database without writing a migration, so a
