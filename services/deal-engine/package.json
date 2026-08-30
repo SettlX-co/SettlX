@@ -26,7 +26,8 @@
     "checkup": "dotenv -e .env -- tsx src/doctor.ts",
     "password:set": "dotenv -e .env -- tsx src/set-password.ts",
     "buffer:provision": "dotenv -e .env -- tsx src/provision-buffer-account.ts",
-    "account:create": "dotenv -e .env -- tsx src/create-account.ts"
+    "account:create": "dotenv -e .env -- tsx src/create-account.ts",
+    "proposals:strip-delubac": "dotenv -e .env -- tsx src/strip-delubac-approvals.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
