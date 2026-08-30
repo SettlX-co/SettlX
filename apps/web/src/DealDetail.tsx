@@ -1283,7 +1283,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       </>
       )}
 
-      {activeTab === 'governance' && isOperator && (
+      {/* Buyers reach this tab too: they cast the second approval on releases
+          and finalisation now that Delubac only custodies fiat. Left as
+          `isOperator`, the tab appeared in the tab bar and rendered nothing. */}
+      {activeTab === 'governance' && (isOperator || canApproveSettlement) && (
       <>
       <p className="text-cream-dim/60 text-xs">{t('dealDetail.governanceHint')}</p>
       {!showFinaliseGov && !showReleaseGov && !showRefundGov && (
@@ -1291,7 +1294,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           <p className="text-cream-dim/60 text-sm">{t('dealDetail.governanceNone')}</p>
         </section>
       )}
-      {/* --- finalise (2-of-3) — operators only --- */}
+      {/* --- finalise: SettlX + the buyer --- */}
       {showFinaliseGov && (
         <Governance
           title={t('dealDetail.finaliseTitle')}
