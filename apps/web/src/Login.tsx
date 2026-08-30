@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSession } from './session';
 import { isMfaChallenge, type MfaChallenge } from './api';
 import { useTranslation } from 'react-i18next';
@@ -10,6 +10,10 @@ import { useTheme } from './theme';
 import { Sun, Moon, ShieldCheck, ArrowLeft } from 'lucide-react';
 
 type QuickLogin = { label: string; email: string; password: string };
+
+/** URL-safe handle for a quick-login, so it can be shared as ?demo=<slug>. */
+const slugify = (label: string) =>
+  label.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 /**
  * Quick-login shortcuts.
@@ -78,6 +82,29 @@ export function Login() {
   const [mfaChallenge, setMfaChallenge] = useState<MfaChallenge | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [useRecovery, setUseRecovery] = useState(false);
+
+  /**
+   * `?demo=<slug>` signs straight in as one of the quick-login accounts, so a
+   * demo can be handed over as a link rather than a list of credentials to
+   * retype. It can only ever select an account ALREADY in this bundle via
+   * VITE_DEMO_LOGINS — the URL carries a name, never a password — so it grants
+   * nothing that clicking the button on this page would not.
+   *
+   * With VITE_DEMO_LOGINS unset there are no quick-logins, and the parameter
+   * does nothing at all.
+   */
+  const autoRan = useRef(false);
+  useEffect(() => {
+    if (autoRan.current) return;
+    const wanted = new URLSearchParams(window.location.search).get('demo');
+    if (!wanted) return;
+    const match = QUICK.find((q) => slugify(q.label) === slugify(wanted));
+    autoRan.current = true;   // one attempt only: a failed login must not loop
+    // Drop the parameter either way, so a shared link does not sit in the
+    // address bar re-triggering on every refresh — including after a logout.
+    window.history.replaceState({}, '', window.location.pathname);
+    if (match) doLogin(match.email, match.password, match.label);
+  }, []);
 
   const doLogin = async (e: string, p: string, tag: string) => {
     setBusy(tag); setErr('');
