@@ -25,6 +25,7 @@ import { chatWithAssistant, autofillDealForm } from './assistant';
 import * as mfa from './mfa';
 import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
+import { permittedApprover, type ApproverIdentity } from './approvers';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -202,6 +203,34 @@ async function requireSettlx(req: any, reply: any) {
   } catch {
     return reply.code(401).send({ error: 'not authenticated' });
   }
+}
+
+/**
+ * HTTP wrapper around the approver policy in approvers.ts. The policy itself
+ * is pure and tested there; this only turns a verdict into a reply.
+ */
+async function resolveApprover(
+  req: any,
+  reply: any,
+  deal: any,
+  allowed: readonly ApproverIdentity[],
+): Promise<ApproverIdentity | null> {
+  const verdict = permittedApprover(req.user, deal, allowed, {
+    requireWebAuthnForOperators: MFA_ENFORCEMENT === 'on',
+  });
+  if (verdict.ok) return verdict.approver;
+  reply.code(verdict.status).send({ error: verdict.error, code: verdict.code });
+  return null;
+}
+
+/**
+ * Audit actor for an executed proposal: who actually approved it, rather than
+ * a hardcoded 'settlx+delubac' that stopped being true when Delubac lost its
+ * vote. An audit line naming approvers who did not approve is worse than none.
+ */
+function approverActor(p: any): string {
+  const names = ((p?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver);
+  return names.length ? names.join('+').toLowerCase() : 'settlx';
 }
 
 function summarise(p: any) {
@@ -1587,11 +1616,13 @@ async function activateDeal(dealId: string): Promise<{ state: string; controller
   return { ...r, fundTxHash: funding.fundTxHash };
 }
 
-app.post('/v1/deals/:id/finalise/propose', { preHandler: requireOperator }, async (req, reply) => {
+app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
   const deal = await repo.get(id);
   if (deal?.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
+  // The buyer funds this step, so the buyer is one of the two who authorise it.
+  const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER']);
+  if (!approver) return;
   const p = await repo.createProposal(id, 'FINALISE', approver);
   return reply.code(201).send({
     kind: 'FINALISE', status: p.status, approvals: p.approvals,
@@ -1599,9 +1630,12 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireOperator }, asyn
   });
 });
 
-app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireOperator }, async (req, reply) => {
+app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const dealForApproval = await repo.get(id);
+  if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  if (!approver) return;
   let p;
   try { p = await repo.addApproval(id, 'FINALISE', approver); }
   catch (e: any) { return reply.code(409).send({ error: e.message }); }
@@ -1945,12 +1979,13 @@ app.post('/v1/deals/:id/conditions', { preHandler: requireOperator }, async (req
 // RELEASE / REFUND — two-step 2-of-3 governance (operator-authenticated)
 // ===========================================================================
 
-app.post('/v1/deals/:id/release/propose', { preHandler: requireOperator }, async (req, reply) => {
+app.post('/v1/deals/:id/release/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
   const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
+  const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER']);
+  if (!approver) return;
   const p = await repo.createProposal(id, 'RELEASE', approver, rationale);
   return reply.code(201).send({
     kind: 'RELEASE', status: p.status, approvals: p.approvals,
@@ -1958,10 +1993,13 @@ app.post('/v1/deals/:id/release/propose', { preHandler: requireOperator }, async
   });
 });
 
-app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async (req, reply) => {
+app.post('/v1/deals/:id/release/cosign', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
   const { rationale } = (req.body as any) ?? {};
+  const dealForApproval = await repo.get(id);
+  if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  if (!approver) return;
   let p;
   try { p = await repo.addApproval(id, 'RELEASE', approver, rationale); }
   catch (e: any) { return reply.code(409).send({ error: e.message }); }
@@ -1976,7 +2014,7 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async 
   const { txHash, payout } = await orch.executeRelease(id);
   await repo.markProposalExecuted(id, 'RELEASE', txHash);
   await repo.updateContext(id, { multisigThresholdMet: true });
-  await repo.apply(id, 'RELEASE_SUBMITTED', 'settlx+delubac');
+  await repo.apply(id, 'RELEASE_SUBMITTED', approverActor(p));
   const deal = await repo.get(id);
   return reply.send({
     status: 'EXECUTED', state: deal!.state, sellerPayout: payout, feePayer: 'BUYER',
@@ -1985,6 +2023,16 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireOperator }, async 
   });
 });
 
+// REFUND deliberately does NOT accept the buyer, and is the one decision where
+// Delubac still counts. A refund returns undistributed escrow funds to the
+// buyer — so letting the buyer cast one of the two approvals would let buyer
+// plus platform claw money back from a seller who has delivered and is waiting
+// on release, with the seller holding no vote at all. That is a worse control
+// than the one being replaced, not a better one.
+//
+// Removing Delubac here needs an independent arbiter to take the seat
+// (ARBITRATION_SECRET is already a contract signer; no operator account exists
+// for it yet). Until that account exists, this is where Delubac still votes.
 app.post('/v1/deals/:id/refund/propose', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
@@ -2339,8 +2387,7 @@ app.get('/v1/disputes', { preHandler: requireOperator }, async () => {
 
 // validators propose release of an ACCEPTED (or DISPUTED, as arbitration
 // resolution in the seller's favor) milestone (2-of-3)
-app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireOperator }, async (req, reply) => {
-  const u = (req as any).user;
+app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id, seq } = req.params as any;
   const { rationale } = (req.body as any) ?? {};
   const m = await repo.getMilestone(id, Number(seq));
@@ -2348,19 +2395,25 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireO
   if (m.state !== 'ACCEPTED' && m.state !== 'DISPUTED') {
     return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
-  const p = await repo.createMilestoneProposal(id, m.id, u.institution, rationale);
+  const dealForApproval = await repo.get(id);
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  if (!approver) return;
+  const p = await repo.createMilestoneProposal(id, m.id, approver, rationale);
   return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
 });
 
 // validators co-sign -> on the second signature, release the tranche on-chain
-app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireOperator }, async (req, reply) => {
-  const u = (req as any).user;
+app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAuth }, async (req, reply) => {
   const { id, seq } = req.params as any;
   const { rationale } = (req.body as any) ?? {};
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
 
-  const p = await repo.addMilestoneApproval(id, m.id, u.institution, rationale);
+  const dealForApproval = await repo.get(id);
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  if (!approver) return;
+
+  const p = await repo.addMilestoneApproval(id, m.id, approver, rationale);
   if ((p.approvals as any[]).length < p.threshold) {
     return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
   }

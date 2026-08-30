@@ -105,9 +105,17 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const { session } = useSession();
   const { t, i18n } = useTranslation();
   const toast = useToast();
-  const me = session?.institution;                  // operator: 'SETTLX' | 'DELUBAC'
   const isOperator = session?.role === 'OPERATOR';
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
+  // The approval identity this session casts. Banque Delubac is the fiat
+  // custodian now — it views deals and executes transfer orders, it does not
+  // vote — so the buyer fills the second seat on releases and finalisation.
+  // Approvals are counted per identity, so this string IS the vote.
+  const me = isOperator ? session?.institution : (isBuyer ? 'BUYER' : undefined);
+  // Refunds are the exception and stay institutional: letting the buyer cast
+  // one of the two would let buyer plus platform claw funds back from a seller
+  // who has delivered, with the seller holding no vote. See approvers.ts.
+  const canApproveSettlement = (isOperator && session?.institution !== 'DELUBAC') || isBuyer;
   const isSeller = session?.role === 'CUSTOMER' && session?.party === 'SELLER';
   const isInspector = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
 
@@ -298,7 +306,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
   const buyerCanSubmit = isBuyer && state === 'DRAFT';
   const sellerCanRespond = isSeller && state === 'PROPOSED';
-  const operatorCanFinalise = isOperator && state === 'ACCEPTED';
+  const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED';
   const active = state === 'ACTIVE';
   const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
   const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED'
@@ -344,19 +352,19 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   // --- tabbed content below the always-visible header/fund-by-wire zone ---
   const disputedCount = milestones.filter((m) => m.state === 'DISPUTED').length;
   const iSignedProposal = (p: Proposal | null) => !me || !p ? true : (p.approvals ?? []).some((a) => a.approver === me);
-  const governanceNeedsMe = isOperator && [finalise, release, refund].some(
+  const governanceNeedsMe = (canApproveSettlement || isOperator) && [finalise, release, refund].some(
     (p) => p?.status === 'PROPOSED' && !iSignedProposal(p),
   );
   // Governance panels only surface when they're actually actionable for the
   // current state, instead of always showing all four (finalise/legacy
   // lifecycle/release/refund) regardless of relevance.
-  const showFinaliseGov = isOperator && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED');
-  const showReleaseGov = isOperator && (active || release?.status === 'PROPOSED');
+  const showFinaliseGov = canApproveSettlement && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED');
+  const showReleaseGov = canApproveSettlement && (active || release?.status === 'PROPOSED');
   const showRefundGov = isOperator && (active || state === 'DISPUTED' || refund?.status === 'PROPOSED');
   const tabs: TabItem[] = [
     { key: 'documents', label: t('dealDetail.tabDocuments'), badge: genDocs.length || undefined },
     { key: 'milestones', label: t('dealDetail.tabMilestones'), dot: disputedCount > 0 },
-    ...(isOperator ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
+    ...(isOperator || canApproveSettlement ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
     { key: 'history', label: t('dealDetail.tabHistory') },
   ];
 
@@ -463,7 +471,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     if (m.state === 'CLAIMED' && (isSeller || isInspector)) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingBuyer')}</span>;
     }
-    if (m.state === 'ACCEPTED' && isOperator) {
+    if (m.state === 'ACCEPTED' && canApproveSettlement) {
       if (!proposed) {
         return (
           <button disabled={!!busy || !me} className="btn-gold !py-1 !px-3 text-xs" onClick={() => proposeMs(m)}>
@@ -485,7 +493,9 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
       );
     }
-    if (m.state === 'ACCEPTED' && (isSeller || isInspector || isBuyer)) {
+    // Delubac lands here too: it can see a milestone awaiting release, and has
+    // nothing to press.
+    if (m.state === 'ACCEPTED' && (isSeller || isInspector || isOperator)) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingValidators')}</span>;
     }
     if (m.state === 'DISPUTED') {
@@ -513,9 +523,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 value={resolutionDrafts[m.seq] ?? ''}
                 onChange={(e) => setResolutionDrafts((d) => ({ ...d, [m.seq]: e.target.value }))} />
               <div className="flex flex-wrap gap-2">
-                <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={() => resolveRelease(m)}>
-                  {busy === `propose release #${m.seq} (${me})` ? <Spinner size={13} /> : t('dealDetail.resolveRelease')}
-                </button>
+                {canApproveSettlement && (
+                  <button disabled={!!busy} className="btn-gold !py-1 !px-2 text-[11px]" onClick={() => resolveRelease(m)}>
+                    {busy === `propose release #${m.seq} (${me})` ? <Spinner size={13} /> : t('dealDetail.resolveRelease')}
+                  </button>
+                )}
                 <button disabled={!!busy}
                   className="btn !py-1 !px-2 text-[11px] border-red-500/40 hover:border-red-400 hover:text-red-300"
                   onClick={() => resolveRefund(resolutionDrafts[m.seq])}>
@@ -525,7 +537,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <p className="text-cream-dim/50 text-[10px]">{t('dealDetail.resolveRefundHint')}</p>
             </div>
           )}
-          {isOperator && proposed && (
+          {canApproveSettlement && proposed && (
             <div className="flex items-center gap-2">
               <span className="text-cream-dim/70">{(p?.approvals ?? []).length}/{p?.threshold ?? 2}</span>
               {iSigned ? (

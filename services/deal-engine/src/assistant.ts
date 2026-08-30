@@ -17,7 +17,7 @@ Fonctionnement de la plateforme :
   totaliser 100%). Chaque jalon est libéré séparément après validation (ex: par une mission
   d'inspection physique).
 - Rôles : BUYER (acheteur, crée le deal), SELLER (vendeur, accepte les conditions), INSPECTOR
-  (contrôleur, valide les jalons via une inspection physique), OPERATOR (SettlX ou Delubac, supervise
+  (contrôleur, valide les jalons via une inspection physique), OPERATOR (SettlX approuve les libérations ; Banque Delubac est dépositaire des fonds fiat et n'approuve rien, supervise
   et arbitre les litiges).
 - Financement/paiement : crypto (dépôt/retrait automatique en USDC/EURC via wallet Stellar) ou fiat
   (virement bancaire suivi manuellement par l'opérateur).

@@ -377,8 +377,8 @@ function renderDepositCertificate(doc: PDFKit.PDFDocument, c: DocContext) {
   labelValue(doc,
     fr ? 'Gouvernance de la libération' : 'Release governance',
     fr
-      ? 'La libération des fonds requiert deux signatures sur trois parmi SettlX, Banque Delubac et l\'autorité d\'arbitrage — SettlX seule ne peut jamais mouvementer les fonds.'
-      : 'Release of funds requires two of three signatures among SettlX, Banque Delubac, and the arbitration authority — SettlX alone can never move the funds.');
+      ? "La libération de chaque jalon requiert l’approbation de l’acheteur et celle de SettlX — SettlX seule ne peut jamais mouvementer les fonds. Banque Delubac intervient comme dépositaire des fonds fiat et n’approuve pas les libérations."
+      : "Release of each milestone requires the buyer’s approval and SettlX’s — SettlX alone can never move the funds. Banque Delubac acts as custodian for fiat funds and does not approve releases.");
 
   labelValue(doc,
     fr ? 'Remboursement automatique' : 'Automatic refund',

@@ -188,7 +188,7 @@ async function main() {
     ['ISSUER_SECRET', 'mints test assets'],
     ['FEE_ACCOUNT_SECRET', 'collects platform fees'],
     ['SETTLX_SECRET', 'quorum 1 of 3'],
-    ['DELUBAC_SECRET', 'quorum 2 of 3'],
+    ['DELUBAC_SECRET', 'co-signs on chain; does NOT approve — fiat custodian'],
     ['ARBITRATION_SECRET', 'quorum 3 of 3'],
     // Legacy: only deals provisioned before the buffer moved into the escrow
     // contract still draw on this pool. Reported against the live count below.

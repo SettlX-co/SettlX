@@ -10,11 +10,10 @@ import { DealRepository } from './deal.repository';
  * right for them — a seed that silently rewrote live accounts would be worse —
  * but it leaves no way to add one account to a running deployment.
  *
- * ROLE IS EXPLICIT, and deliberately not inferred from the email domain. An
- * operator is one of the two institutions in the release quorum: holding an
- * operator login is a settlement authority, enough to propose and co-sign the
- * movement of escrowed funds. That is not something to grant because an address
- * ends in the company domain.
+ * ROLE IS EXPLICIT, and deliberately not inferred from the email domain. A
+ * SETTLX operator casts one of the two approvals required before escrowed funds
+ * move — a settlement authority, not a staff account with a nicer view. That is
+ * not something to grant because an address ends in the company domain.
  *
  *   ACCOUNT_EMAIL=x@settlx.co ACCOUNT_PASSWORD='...' ACCOUNT_ROLE=CUSTOMER \
  *     ACCOUNT_PARTY=BUYER pnpm account:create
@@ -51,6 +50,9 @@ async function main() {
 
   if (role === 'OPERATOR') {
     const institution = req('ACCOUNT_INSTITUTION').toUpperCase();
+    // DELUBAC remains a valid operator: it views deals and executes the fiat
+    // transfer orders the platform sends it. It no longer approves settlement
+    // decisions — see approvers.ts.
     if (institution !== 'SETTLX' && institution !== 'DELUBAC') {
       throw new Error("ACCOUNT_INSTITUTION must be SETTLX or DELUBAC");
     }
