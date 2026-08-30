@@ -83,10 +83,15 @@ async function main() {
     for (const [table, spec] of Object.entries(ENCRYPTED_COLUMNS)) {
       if (!present.has(table)) continue;
 
-      const scopeCol =
-        spec.scope.kind === 'deal' ? snake(spec.scope.column)
-        : spec.scope.kind === 'user' ? snake(spec.scope.column)
-        : null;
+      // `dealOrGlobal` (audit_events) needs its scope column selected too —
+      // omitting it here meant every row resolved to `global` scope
+      // regardless of its actual dealId, which would have sealed every
+      // deal-scoped audit event under the wrong key.
+      const scopeColKey: string | null =
+        spec.scope.kind === 'deal' || spec.scope.kind === 'user' || spec.scope.kind === 'dealOrGlobal'
+          ? spec.scope.column
+          : null;
+      const scopeCol = scopeColKey ? snake(scopeColKey) : null;
       const idCol = snake(spec.idColumn);
       const cols = [...(spec.text ?? []), ...(spec.json ?? [])];
 
@@ -122,11 +127,22 @@ async function main() {
       let changed = 0;
       for (const row of rows) {
         const rowId = String(row[idCol]);
-        // The registry's own derivation, not a copy of it — see resolveScope.
-        const scope: KeyScope = resolveScope(spec, { ...row, [spec.idColumn]: rowId });
+        // `row` is keyed by the raw (snake_case) SQL column names postgres.js
+        // returns, but resolveScope — and the registry's ScopeSource.column —
+        // expect the camelCase field name. Reading `row.dealId` off a row that
+        // only has `row.deal_id` silently returned undefined, which
+        // resolveScope's 'deal' case treats as "row has no dealId" and
+        // throws — aborting the whole run on the first deal-scoped table with
+        // any rows. Built explicitly here instead of spreading `row` as-is.
+        const scopeRow: Record<string, unknown> = { [spec.idColumn]: rowId };
+        if (scopeColKey && scopeCol) scopeRow[scopeColKey] = row[scopeCol];
+        const scope: KeyScope = resolveScope(spec, scopeRow);
 
-        // A row whose scope column is null cannot be keyed; leave it and report.
-        if (spec.scope.kind !== 'global' && spec.scope.kind !== 'dealSelf' && !row[scopeCol!]) {
+        // A row whose scope column is null cannot be keyed; leave it and
+        // report — except `dealOrGlobal`, where a null scope column is a
+        // legitimate value (a platform-level event with no deal), not an
+        // error: resolveScope already maps it to the `global` scope above.
+        if (spec.scope.kind !== 'global' && spec.scope.kind !== 'dealSelf' && spec.scope.kind !== 'dealOrGlobal' && !row[scopeCol!]) {
           console.warn(`  ! ${table} ${rowId}: no ${scopeCol}, skipped`);
           continue;
         }
