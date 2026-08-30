@@ -103,7 +103,12 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const sellersForCategory = sellers.filter((s) => s.productTypes.length === 0 || s.productTypes.includes(form.productType));
   const selectedSeller = sellers.find((c) => c.userId === form.sellerId);
   const sellerCountry = selectedSeller?.country;
-  const countryLabel = (code?: string) => COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code;
+  // Always a string. Returning `string | undefined` forced every call site to
+  // append its own `?? code` fallback, and the one place that forgot broke the
+  // production build — TypeScript cannot narrow `code` through the call, so a
+  // guarded caller still sees `undefined`.
+  const countryLabel = (code?: string): string =>
+    COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code ?? '';
   const effectiveGoverningLaw = form.governingLawCountry || sellerCountry || '';
 
   const countryOptions = COUNTRIES.map((c) => ({ value: c.code, label: i18n.language === 'fr' ? c.fr : c.en }));
