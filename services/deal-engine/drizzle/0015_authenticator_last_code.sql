@@ -1,0 +1,16 @@
+-- `authenticators.last_code` — TOTP replay prevention, declared in schema.ts
+-- with no migration behind it.
+--
+-- Third instance of the same pattern: a column added to the schema and applied
+-- to a development database with `drizzle-kit push`, which writes no migration.
+-- Any deployment built from migrations lacks it, and Drizzle names every column
+-- explicitly, so `verifyTotp` fails outright rather than degrading — second
+-- factor login stops working for every account holding a TOTP secret.
+--
+-- Deliberately NOT encrypted, and not in the crypto registry. The value is
+-- compared with a constant-time equality check on the next verification;
+-- randomized AES-GCM would make every comparison false and silently disable the
+-- replay guard, exactly as encrypting `proposedBy` disabled the amendment
+-- self-response guard. What it holds is a six-digit code that has already been
+-- spent, so there is nothing left to protect.
+ALTER TABLE "authenticators" ADD COLUMN IF NOT EXISTS "last_code" text;
