@@ -2471,8 +2471,12 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   });
 });
 
-app.get('/v1/deals/:id/milestones/:seq/proposal', { preHandler: requireOperator }, async (req, reply) => {
+// Party-readable, not operator-only. The buyer now casts one of the two
+// approvals, so without this the buyer's UI cannot see that SettlX has already
+// proposed — it offers "propose" instead of "co-sign" and the click 409s.
+app.get('/v1/deals/:id/milestones/:seq/proposal', { preHandler: requireAuth }, async (req, reply) => {
   const { id, seq } = req.params as any;
+  if (!(await loadDealForCaller(req, reply, id))) return;
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.send({ status: 'NONE', approvals: [], threshold: 2, signaturesCollected: 0 });
   const p = await repo.getMilestoneProposal(id, m.id);

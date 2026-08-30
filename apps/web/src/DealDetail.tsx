@@ -181,8 +181,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       await api.myBankTransfers().then((rows) => setDealTransfers(rows.filter((r) => r.dealId === id))).catch(() => {});
     }
     await refreshAudit();
-    // load a proposal per milestone (operators need the signature progress)
-    if (isOperator && ms.length) {
+    // Signature progress per milestone, for anyone who can cast one of the two
+    // approvals — the buyer included, now that it holds the second seat.
+    // Gated on isOperator, a buyer saw no progress and was offered "propose" on
+    // a milestone SettlX had already proposed, which 409s.
+    if ((isOperator || isBuyer) && ms.length) {
       const entries = await Promise.all(
         ms.map(async (m) => {
           const p = await api.milestoneProposal(id, m.seq).catch(() => null);
