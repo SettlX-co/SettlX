@@ -131,15 +131,22 @@ export async function createMission(input: {
   dealId: string; milestoneId: string; controllerId: string;
   assignmentScore: number; feeAmount: string;
 }) {
+  // The column default ([]) is a plain jsonb literal, not sealed — every
+  // mission was created with `photos` sitting unencrypted until its first
+  // photo upload went through updateMission()'s (correct) sealing path.
+  // Sealing the empty array here too means every row is in the same
+  // encrypted-at-rest form from creation, not just after first use.
+  const sealed = await sealRow(keys(), 'inspection_missions', { dealId: input.dealId, photos: [] });
   const [m] = await db.insert(schema.inspectionMissions)
     .values({
-      dealId: input.dealId, milestoneId: input.milestoneId,
+      id: sealed.id, dealId: input.dealId, milestoneId: input.milestoneId,
       controllerId: input.controllerId,
       assignmentScore: input.assignmentScore, feeAmount: input.feeAmount,
+      photos: sealed.photos,
     })
     .onConflictDoNothing()   // one mission per milestone
     .returning();
-  return m ?? null;
+  return m ? openRow(keys(), 'inspection_missions', m) : null;
 }
 
 export async function getMission(id: string) {

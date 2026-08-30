@@ -162,8 +162,14 @@ export class DealRepository {
       const prevHash = last?.thisHash ?? null;
       const payload = { event, from: deal.state, to: next };
       const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
+      // Every deal's every state transition goes through here — by far the
+      // highest-frequency audit write in the system — and it inserted
+      // `payload` raw instead of sealing it like writeAudit() does. db:verify
+      // flagged the result: audit_events.payload sitting unencrypted for most
+      // of the table.
+      const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
       await tx.insert(schema.auditEvents).values({
-        dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash, thisHash,
+        dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
       });
 
       return { ...deal, state: next };
@@ -430,10 +436,14 @@ export class DealRepository {
     const existing = await this.getMilestoneProposal(dealId, milestoneId);
     if (existing && existing.status === 'PROPOSED') return existing;
     const approvals = [{ approver, at: new Date().toISOString(), rationale: rationale || undefined }];
+    // Same encrypted-jsonb column as the deal-wide createProposal() below,
+    // which seals it — this sibling didn't, so every milestone-scoped
+    // release proposal was written to the database in plaintext.
+    const sealedNew = await sealRow(keys(), 'release_proposals', { dealId, approvals });
     const [p] = await db.insert(schema.releaseProposals)
-      .values({ dealId, milestoneId, kind: 'RELEASE', approvals, status: 'PROPOSED', threshold: 2 })
+      .values({ id: sealedNew.id, dealId, milestoneId, kind: 'RELEASE', approvals: sealedNew.approvals, status: 'PROPOSED', threshold: 2 })
       .returning();
-    return p;
+    return p ? openRow(keys(), 'release_proposals', p) : null;
   }
 
   // `SELECT ... FOR UPDATE` inside a transaction: without this, two
@@ -458,12 +468,18 @@ export class DealRepository {
         .limit(1);
       if (!p) throw new Error('no open milestone proposal');
       if (p.status !== 'PROPOSED') throw new Error(`proposal already ${p.status}`);
-      const approvals = (p.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
+      // Same fix as addApproval() below: `approvals` is encrypted at rest, so
+      // reading it raw hands `approvals.some(...)` a ciphertext string instead
+      // of an array. Decrypt, mutate, re-seal, inside the same locked
+      // transaction the double-payout guard depends on.
+      const opened = await openRow(keys(), 'release_proposals', p as any);
+      const approvals = (opened?.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
       if (approvals.some((a) => a.approver === approver)) throw new Error(`${approver} already approved`);
       approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
-      await tx.update(schema.releaseProposals).set({ approvals, updatedAt: new Date() })
+      const sealed = await sealRow(keys(), 'release_proposals', { id: p.id, dealId: p.dealId, approvals });
+      await tx.update(schema.releaseProposals).set({ approvals: sealed.approvals, updatedAt: new Date() })
         .where(eq(schema.releaseProposals.id, p.id));
-      return { ...p, approvals };
+      return { ...(opened ?? p), approvals };
     });
   }
 
@@ -924,7 +940,8 @@ export class DealRepository {
       db.select().from(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId))
         .then((rows) => openRows(keys(), 'inspection_missions', rows)),
       db.select().from(schema.auditEvents)
-        .where(and(eq(schema.auditEvents.dealId, dealId), inArray(schema.auditEvents.eventType, ['REFUNDED_ONCHAIN', 'BUFFER_REFUNDED']))),
+        .where(and(eq(schema.auditEvents.dealId, dealId), inArray(schema.auditEvents.eventType, ['REFUNDED_ONCHAIN', 'BUFFER_REFUNDED'])))
+        .then((rows) => openRows(keys(), 'audit_events', rows)),
     ]);
 
     const rows: Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }> = [];
@@ -1035,9 +1052,13 @@ export class DealRepository {
 
   // --- documents (hash-anchored) ---
   async addDocument(dealId: string, d: { filename: string; sha256: string; uploadedBy: string }) {
-    const [row] = await db.insert(schema.dealDocuments).values({ dealId, ...d }).returning();
+    // `filename` is registered as encrypted (deal_documents.text) — this
+    // insert wrote it straight through, so every supporting document
+    // uploaded via this path sat in the database in plaintext instead.
+    const sealed = await sealRow(keys(), 'deal_documents', { dealId, ...d });
+    const [row] = await db.insert(schema.dealDocuments).values(sealed as any).returning();
     await this.writeAudit(dealId, d.uploadedBy, 'DOCUMENT_ANCHORED', { filename: d.filename, sha256: d.sha256 });
-    return row;
+    return row ? openRow(keys(), 'deal_documents', row) : null;
   }
   async listDocuments(dealId: string) {
     const rows = await db.select().from(schema.dealDocuments)
@@ -1420,11 +1441,15 @@ export class DealRepository {
   async proposeAmendment(dealId: string, proposedBy: 'BUYER' | 'SELLER', description: string, actorUserId: string) {
     const existing = await db.select().from(schema.dealAmendments).where(eq(schema.dealAmendments.dealId, dealId));
     const seq = existing.reduce((max, a) => Math.max(max, a.seq), 0) + 1;
+    // `description` is the encrypted column here (proposedBy/status are
+    // deliberately not, see ENCRYPTED_COLUMNS' notes on party/enum columns) —
+    // this insert wrote it straight through instead.
+    const sealed = await sealRow(keys(), 'deal_amendments', { dealId, description });
     const [row] = await db.insert(schema.dealAmendments)
-      .values({ dealId, seq, description, proposedBy, status: 'PROPOSED' })
+      .values({ id: sealed.id, dealId, seq, description: sealed.description, proposedBy, status: 'PROPOSED' })
       .returning();
     await this.writeAudit(dealId, actorUserId, 'AMENDMENT_PROPOSED', { amendmentId: row.id, seq, proposedBy, description });
-    return row;
+    return openRow(keys(), 'deal_amendments', row);
   }
 
   async listAmendments(dealId: string) {
@@ -1437,7 +1462,11 @@ export class DealRepository {
   async getAmendment(dealId: string, amendmentId: string) {
     const [row] = await db.select().from(schema.dealAmendments)
       .where(and(eq(schema.dealAmendments.dealId, dealId), eq(schema.dealAmendments.id, amendmentId))).limit(1);
-    return row ?? null;
+    // `description` is encrypted — this sibling of listAmendments() (which
+    // already opens the row) returned it raw. Fed straight into the
+    // CONTRACT_AMENDMENT document template as `amendmentDescription`, so the
+    // generated PDF embedded ciphertext instead of the actual amendment text.
+    return openRow(keys(), 'deal_amendments', row);
   }
 
   async respondAmendment(dealId: string, amendmentId: string, status: 'ACCEPTED' | 'REJECTED', actorUserId: string) {
