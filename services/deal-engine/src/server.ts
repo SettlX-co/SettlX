@@ -25,7 +25,7 @@ import { chatWithAssistant, autofillDealForm } from './assistant';
 import * as mfa from './mfa';
 import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
-import { permittedApprover, type ApproverIdentity } from './approvers';
+import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -169,6 +169,24 @@ async function requireOperator(req: any, reply: any) {
     if (req.user?.role !== 'OPERATOR') {
       return reply.code(403).send({ error: 'operator access required' });
     }
+
+    // Banque Delubac is the fiat custodian: it sees everything an operator
+    // sees, and changes nothing except the fiat transfers it is there to
+    // execute. Enforced here rather than route by route because "read-only"
+    // has to mean every route, including ones added later — a per-route
+    // allowlist is a list somebody eventually forgets to extend.
+    //
+    // GET is the read surface. The two exceptions are the bank-transfer
+    // decisions, which ARE the custodian's job: confirming a wire it has seen
+    // land, or rejecting one it has not.
+    if (req.user?.institution === 'DELUBAC'
+        && !custodianMayPerform(req.method, req.routeOptions?.url ?? req.url ?? '')) {
+      return reply.code(403).send({
+        error: 'Banque Delubac has read access and executes fiat transfers; it does not change deal state',
+        code: 'CUSTODIAN_READ_ONLY',
+      });
+    }
+
     // Operators are the two institutions of the release quorum: holding both is
     // enough to propose AND cosign any release. A phishable factor is not
     // sufficient here, so `on` demands WebAuthn specifically.

@@ -1,4 +1,4 @@
-import { permittedApprover, usedWebAuthn } from './approvers';
+import { permittedApprover, usedWebAuthn, custodianMayPerform } from './approvers';
 
 const DEAL = { buyerId: 'buyer-1' };
 const RELEASE = ['SETTLX', 'BUYER'] as const;
@@ -82,5 +82,40 @@ describe('operator WebAuthn is not lost by widening the route', () => {
     expect(usedWebAuthn({ amr: undefined })).toBe(false);
     expect(usedWebAuthn({ amr: 'webauthn' as any })).toBe(false);
     expect(usedWebAuthn({ amr: ['recovery'] })).toBe(false);
+  });
+});
+
+describe('Delubac is read-only apart from its own custodial work', () => {
+  const may = (m: string, u: string) => custodianMayPerform(m, u);
+
+  it('can read anything an operator can read', () => {
+    expect(may('GET', '/v1/deals')).toBe(true);
+    expect(may('GET', '/v1/dashboard/kpis')).toBe(true);
+    expect(may('GET', '/v1/deals/:id/proposal')).toBe(true);
+  });
+
+  it('can confirm and reject bank transfers — that IS the custodian job', () => {
+    expect(may('POST', '/v1/transfers/bank/:id/confirm')).toBe(true);
+    expect(may('POST', '/v1/transfers/bank/:id/reject')).toBe(true);
+  });
+
+  it('cannot change deal state', () => {
+    expect(may('POST', '/v1/deals/:id/escrow')).toBe(false);
+    expect(may('POST', '/v1/deals/:id/compliance')).toBe(false);
+    expect(may('POST', '/v1/deals/:id/milestones/:seq/mission/assign')).toBe(false);
+    expect(may('DELETE', '/v1/document-templates/:id')).toBe(false);
+  });
+
+  // Default-deny is the point: a route added next month is refused until
+  // someone decides otherwise. An allowlist of forbidden routes would fail open
+  // for exactly the routes nobody remembered to add.
+  it('refuses a write route nobody has written yet', () => {
+    expect(may('POST', '/v1/some/future/route')).toBe(false);
+    expect(may('PATCH', '/v1/deals/:id/anything')).toBe(false);
+  });
+
+  it('is not fooled by a path that merely contains the custodian route', () => {
+    expect(may('POST', '/v1/transfers/bank/:id/confirm/../../deals')).toBe(false);
+    expect(may('POST', '/v1/evil/v1/transfers/bank/x/confirm')).toBe(false);
   });
 });

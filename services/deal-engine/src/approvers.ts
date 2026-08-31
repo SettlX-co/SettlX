@@ -82,3 +82,19 @@ export function permittedApprover(
     error: 'you are not permitted to approve this action',
   };
 }
+
+/**
+ * May Banque Delubac perform this request?
+ *
+ * It is the fiat custodian: it sees everything an operator sees and changes
+ * nothing, except the fiat transfers it exists to execute. Expressed as one
+ * predicate over method and route rather than a per-route allowlist, because
+ * "read-only" has to hold for routes nobody has written yet — an allowlist is a
+ * list somebody eventually forgets to extend, and forgetting fails open.
+ */
+export function custodianMayPerform(method: string, routeUrl: string): boolean {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  // Confirming a wire it has seen land, or rejecting one it has not, IS the
+  // custodian's job.
+  return /^\/v1\/transfers\/bank\/[^/]+\/(confirm|reject)$/.test(routeUrl);
+}
