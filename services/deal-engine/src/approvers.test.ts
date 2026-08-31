@@ -2,7 +2,7 @@ import { permittedApprover, usedWebAuthn, custodianMayPerform } from './approver
 
 const DEAL = { buyerId: 'buyer-1' };
 const RELEASE = ['SETTLX', 'BUYER'] as const;
-const REFUND = ['SETTLX', 'DELUBAC'] as const;
+const REFUND = ['SETTLX', 'BUYER'] as const;
 const noWebAuthn = { requireWebAuthnForOperators: false };
 
 const settlx = { role: 'OPERATOR', institution: 'SETTLX' };
@@ -18,17 +18,15 @@ describe('Delubac no longer validates', () => {
     expect((v as any).error).toMatch(/fiat custodian/i);
   });
 
-  // The one decision Delubac still counts on. A refund returns escrowed funds
-  // to the buyer, so buyer + platform would be able to claw money back from a
-  // seller who delivered and is waiting on release — with the seller holding no
-  // vote. Removing Delubac here needs an independent arbiter first.
-  it('still accepts Delubac on a refund', () => {
-    expect(permittedApprover(delubac, DEAL, REFUND, noWebAuthn)).toEqual({ ok: true, approver: 'DELUBAC' });
+  // Delubac approves NOTHING. Keeping it in the refund seat left this policy
+  // saying it could while the read-only guard said it could not — and the guard
+  // won, which made refunds unapprovable by anyone at all.
+  it('refuses Delubac on a refund too', () => {
+    expect(permittedApprover(delubac, DEAL, REFUND, noWebAuthn).ok).toBe(false);
   });
 
-  it('refuses the buyer on a refund', () => {
-    const v = permittedApprover(buyer, DEAL, REFUND, noWebAuthn);
-    expect(v.ok).toBe(false);
+  it('accepts the buyer on a refund, so refunds remain approvable', () => {
+    expect(permittedApprover(buyer, DEAL, REFUND, noWebAuthn)).toEqual({ ok: true, approver: 'BUYER' });
   });
 });
 

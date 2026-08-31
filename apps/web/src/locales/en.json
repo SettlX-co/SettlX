@@ -813,6 +813,7 @@
     "doc": {
       "passport": "Passport",
       "national_id": "National ID"
-    }
+    },
+    "awaitingSettlx": "Awaiting review by SettlX."
   }
 }

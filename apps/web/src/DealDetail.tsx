@@ -138,7 +138,12 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   // Refunds are the exception and stay institutional: letting the buyer cast
   // one of the two would let buyer plus platform claw funds back from a seller
   // who has delivered, with the seller holding no vote. See approvers.ts.
-  const canApproveSettlement = (isOperator && session?.institution !== 'DELUBAC') || isBuyer;
+  // Delubac approves nothing at all — not releases, not refunds, not disputes.
+  // Every write from it is refused by the server, so showing it a control is
+  // showing it a guaranteed 403 dressed as authority.
+  const isCustodian = isOperator && session?.institution === 'DELUBAC';
+  const canApprove = (isOperator && !isCustodian) || isBuyer;
+  const canApproveSettlement = canApprove;
   const isSeller = session?.role === 'CUSTOMER' && session?.party === 'SELLER';
   const isInspector = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
 
@@ -378,7 +383,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   // --- tabbed content below the always-visible header/fund-by-wire zone ---
   const disputedCount = milestones.filter((m) => m.state === 'DISPUTED').length;
   const iSignedProposal = (p: Proposal | null) => !me || !p ? true : (p.approvals ?? []).some((a) => a.approver === me);
-  const governanceNeedsMe = (canApproveSettlement || isOperator) && [finalise, release, refund].some(
+  const governanceNeedsMe = canApprove && [finalise, release, refund].some(
     (p) => p?.status === 'PROPOSED' && !iSignedProposal(p),
   );
   // Governance panels only surface when they're actually actionable for the
@@ -386,11 +391,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   // lifecycle/release/refund) regardless of relevance.
   const showFinaliseGov = canApproveSettlement && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED');
   const showReleaseGov = canApproveSettlement && (active || release?.status === 'PROPOSED');
-  const showRefundGov = isOperator && (active || state === 'DISPUTED' || refund?.status === 'PROPOSED');
+  const showRefundGov = canApprove && (active || state === 'DISPUTED' || refund?.status === 'PROPOSED');
   const tabs: TabItem[] = [
     { key: 'documents', label: t('dealDetail.tabDocuments'), badge: genDocs.length || undefined },
     { key: 'milestones', label: t('dealDetail.tabMilestones'), dot: disputedCount > 0 },
-    ...(isOperator || canApproveSettlement ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
+    ...(canApprove ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
     { key: 'history', label: t('dealDetail.tabHistory') },
   ];
 
@@ -542,7 +547,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
             {t('dealDetail.disputedResolve')}
             {m.disputeReason && <span className="text-cream-dim block mt-0.5">"{m.disputeReason}"</span>}
           </div>
-          {isOperator && !proposed && !refundProposed && (
+          {canApprove && !proposed && !refundProposed && (
             <div className="space-y-1.5">
               <textarea className="field w-full text-[11px]" rows={2}
                 placeholder={t('dealDetail.rationalePlaceholder')}
@@ -575,7 +580,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               )}
             </div>
           )}
-          {isOperator && refundProposed && (
+          {canApprove && refundProposed && (
             <div className="flex items-center gap-2">
               <span className="text-cream-dim/70">{(refund?.approvals ?? []).length}/{refund?.threshold ?? 2}</span>
               {iSignedRefund ? (
@@ -1309,7 +1314,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       {/* Buyers reach this tab too: they cast the second approval on releases
           and finalisation now that Delubac only custodies fiat. Left as
           `isOperator`, the tab appeared in the tab bar and rendered nothing. */}
-      {activeTab === 'governance' && (isOperator || canApproveSettlement) && (
+      {activeTab === 'governance' && canApprove && (
       <>
       <p className="text-cream-dim/60 text-xs">{t('dealDetail.governanceHint')}</p>
       {!showFinaliseGov && !showReleaseGov && !showRefundGov && (

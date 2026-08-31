@@ -813,6 +813,7 @@
     "doc": {
       "passport": "Passeport",
       "national_id": "Carte d'identité"
-    }
+    },
+    "awaitingSettlx": "En attente d’examen par SettlX."
   }
 }

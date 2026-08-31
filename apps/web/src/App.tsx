@@ -85,6 +85,11 @@ function Shell() {
   }, [view, t]);
 
   const isSettlxOperator = isOperator && session?.institution === 'SETTLX';
+  // Banque Delubac is the fiat custodian: it sees deals and executes transfer
+  // orders, and approves nothing. The server refuses every write from it, so
+  // any control shown to it is a button that can only produce a 403 — worse
+  // than absent, because it implies an authority it does not have.
+  const isCustodian = isOperator && session?.institution === 'DELUBAC';
   const isCustomer = session?.role === 'CUSTOMER';
   const badge = isOperator ? session?.institution : session?.party;
 
@@ -153,7 +158,7 @@ function Shell() {
     { name: 'control', labelKey: 'nav.control', icon: ClipboardCheck, show: isController, count: navCounts.control },
     { name: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard, show: isOperator },
     { name: 'deals', labelKey: 'nav.deals', icon: FileText, show: true },
-    { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator, count: navCounts.approvals },
+    { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator && !isCustodian, count: navCounts.approvals },
     { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
@@ -164,7 +169,7 @@ function Shell() {
     // account, verify, then deal — so it is a primary nav item, not something
     // buried in settings that a party finds only after being refused.
     { name: 'verification', labelKey: 'nav.verification', icon: ShieldCheck, show: isCustomer },
-    { name: 'kyc', labelKey: 'nav.kyc', icon: ShieldCheck, show: isOperator, count: navCounts.kyc },
+    { name: 'kyc', labelKey: 'nav.kyc', icon: ShieldCheck, show: isOperator, count: isCustodian ? undefined : navCounts.kyc },
   ];
   const navItems = allNavItems.filter((i) => i.show);
 
@@ -323,13 +328,13 @@ function Shell() {
             />
           )}
           {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
-          {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
+          {view.name === 'approvals' && isOperator && !isCustodian && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}
           {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
           {view.name === 'wallet' && isCustomer && <Wallet />}
           {view.name === 'verification' && isCustomer && <Verification />}
-          {view.name === 'kyc' && isOperator && <KycQueue />}
+          {view.name === 'kyc' && isOperator && <KycQueue readOnly={isCustodian} />}
           {view.name === 'control' && isController && <Control />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}

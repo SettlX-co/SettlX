@@ -9,11 +9,10 @@ import { ShieldCheck } from 'lucide-react';
 /**
  * Operator review of identity submissions.
  *
- * Delubac reaches this page and can read it — the custodian seeing who it is
- * holding funds for is the point — but every decision here is a non-GET, which
- * requireOperator refuses for DELUBAC. The buttons still render for it and the
- * server answers 403; that is deliberate, because hiding them would suggest the
- * queue is not reviewable when it is.
+ * Delubac reaches this page and can READ it — the custodian seeing who it is
+ * holding funds for is the point — but it decides nothing, so `readOnly` hides
+ * every control. A button that can only ever return 403 is worse than no
+ * button: it implies an authority the account does not have.
  */
 type Submission = {
   id: string;
@@ -33,7 +32,7 @@ type Submission = {
 
 const tone = (s: string) => (s === 'APPROVED' ? 'ok' : s === 'REJECTED' ? 'bad' : 'warn');
 
-export function KycQueue() {
+export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   const { t, i18n } = useTranslation();
   const toast = useToast();
   const [rows, setRows] = useState<Submission[] | null>(null);
@@ -110,7 +109,7 @@ export function KycQueue() {
             <StatusPill label={r.status} tone={tone(r.status) as any} />
           </div>
 
-          {r.status === 'PENDING' ? (
+          {r.status === 'PENDING' && !readOnly ? (
             <div className="space-y-2">
               <textarea className="field w-full text-sm" rows={2}
                 placeholder={t('kycQueue.notePlaceholder')}
@@ -126,6 +125,8 @@ export function KycQueue() {
                 </button>
               </div>
             </div>
+          ) : r.status === 'PENDING' ? (
+            <p className="text-cream-dim/60 text-sm">{t('kycQueue.awaitingSettlx')}</p>
           ) : (
             <p className="text-cream-dim text-sm">
               {t('kycQueue.decidedBy', { who: r.reviewedBy ?? '—' })}

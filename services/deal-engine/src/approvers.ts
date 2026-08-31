@@ -15,10 +15,19 @@
  * Both of the old institutional keys live in one .env on one host, so that
  * quorum was never two independent parties.
  *
- * REFUND deliberately does not accept the buyer — see the call site in
- * server.ts. Returning escrowed funds to the buyer is exactly the decision a
- * buyer should not be able to make with the platform alone, because the seller
- * holds no vote.
+ * REFUND is SettlX plus the buyer as well. An earlier version kept Delubac in
+ * that seat, on the reasoning that a buyer should not approve the return of
+ * their own escrowed funds. That reasoning is now moot: Delubac approves
+ * nothing, so leaving it listed here meant this policy said one thing while
+ * the read-only guard said another — and the guard won, which made refunds
+ * unapprovable by anyone. Two rules disagreeing is worse than either.
+ *
+ * The residual risk is real and worth naming: buyer plus platform can return
+ * undistributed escrow. It is bounded by what a refund can reach — funds not
+ * yet released — and the contract already lets ANYONE trigger that refund to
+ * the buyer once the rolling timelock lapses, so this is a shortening of a
+ * path that exists, not a new one. An independent arbitration operator is what
+ * would properly hold that seat.
  *
  * Delubac's key still co-signs the on-chain transaction: the deployed escrow
  * contracts demand 2-of-3 from a signer set fixed at construction and cannot be

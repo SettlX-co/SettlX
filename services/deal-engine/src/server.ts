@@ -2237,19 +2237,15 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireAuth }, async (req
   });
 });
 
-// REFUND deliberately does NOT accept the buyer, and is the one decision where
-// Delubac still counts. A refund returns undistributed escrow funds to the
-// buyer — so letting the buyer cast one of the two approvals would let buyer
-// plus platform claw money back from a seller who has delivered and is waiting
-// on release, with the seller holding no vote at all. That is a worse control
-// than the one being replaced, not a better one.
-//
-// Removing Delubac here needs an independent arbiter to take the seat
-// (ARBITRATION_SECRET is already a contract signer; no operator account exists
-// for it yet). Until that account exists, this is where Delubac still votes.
-app.post('/v1/deals/:id/refund/propose', { preHandler: requireOperator }, async (req, reply) => {
+// REFUND is SettlX plus the buyer, like the rest. Delubac approves nothing —
+// see approvers.ts for why keeping it in this one seat left the policy and the
+// read-only guard contradicting each other.
+app.post('/v1/deals/:id/refund/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const dealForApproval = await repo.get(id);
+  if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  if (!approver) return;
   const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
@@ -2260,9 +2256,12 @@ app.post('/v1/deals/:id/refund/propose', { preHandler: requireOperator }, async 
   });
 });
 
-app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (req, reply) => {
+app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
-  const approver = (req as any).user.institution as 'SETTLX' | 'DELUBAC';
+  const dealForRefund = await repo.get(id);
+  if (!dealForRefund) return reply.code(404).send({ error: 'not_found' });
+  const approver = await resolveApprover(req, reply, dealForRefund, ['SETTLX', 'BUYER']);
+  if (!approver) return;
   const { rationale } = (req.body as any) ?? {};
   let p;
   try { p = await repo.addApproval(id, 'REFUND', approver, rationale); }
@@ -2277,7 +2276,7 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireOperator }, async (
   await repo.markProposalExecuted(id, 'REFUND', txHash);
   await repo.updateContext(id, { multisigThresholdMet: true });
   await repo.apply(id, 'RAISE_DISPUTE', 'system');
-  await repo.apply(id, 'ARBITRATE_REFUND', 'settlx+delubac');
+  await repo.apply(id, 'ARBITRATE_REFUND', approverActor(p));
   await repo.recordRefund(id, {
     txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
     mode: 'DISPUTE', recipient: 'BUYER',
