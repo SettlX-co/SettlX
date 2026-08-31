@@ -113,6 +113,13 @@
       "when": 1786456800000,
       "tag": "0015_authenticator_last_code",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1786460400000,
+      "tag": "0016_kyc_submissions",
+      "breakpoints": true
     }
   ]
 }

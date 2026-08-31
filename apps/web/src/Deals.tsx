@@ -29,7 +29,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
+export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVerify?: () => void }) {
   const { session } = useSession();
   const { t } = useTranslation();
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
@@ -55,6 +55,15 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  // The server refuses deal creation without an approved KYC, so the UI asks
+  // first. Sending a buyer through the whole form only to be rejected on submit
+  // is the version of this that wastes their time.
+  const [kycStatus, setKycStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isBuyer) return;
+    api.kycMe().then((k: any) => setKycStatus(k?.status ?? 'NONE')).catch(() => setKycStatus(null));
+  }, [isBuyer]);
+  const kycBlocks = isBuyer && kycStatus !== null && kycStatus !== 'APPROVED';
 
   // "Duplicate this deal" on DealDetail can't reach into Deals.tsx directly —
   // it stashes the fields to prefill here, then navigates back. Read once on
@@ -147,6 +156,12 @@ export function Deals({ onOpen }: { onOpen: (id: string) => void }) {
   };
 
   const openCreate = () => {
+    if (kycBlocks) {
+      // Not an error state — it is the next step. Say what to do, and take them
+      // there rather than leaving them to find the page.
+      onVerify?.();
+      return;
+    }
     dismissOnboarding();
     setShowCreate(true);
   };

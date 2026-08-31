@@ -794,6 +794,102 @@ export class DealRepository {
    * a fallback would mean a row written without an index still resolves, which
    * quietly permits un-encrypted rows to keep working and defeats the point.
    */
+  // --- KYC ---------------------------------------------------------------
+
+  /** The caller's own submission, decrypted. Null when they have never applied. */
+  async kycForUser(userId: string) {
+    const [row] = await db.select().from(schema.kycSubmissions)
+      .where(eq(schema.kycSubmissions.userId, userId)).limit(1);
+    return openRow(keys(), 'kyc_submissions', row);
+  }
+
+  /**
+   * Create or replace the caller's submission.
+   *
+   * Upsert rather than insert: a rejected applicant fixes what was wrong and
+   * resubmits, and a second row would leave `kycForUser` picking arbitrarily
+   * between them. The decision history lives in the audit log, which is
+   * append-only and cannot be overwritten this way.
+   *
+   * Any resubmission returns to PENDING. An applicant must never be able to
+   * edit the identity behind an approval that has already been granted.
+   */
+  async upsertKyc(input: {
+    userId: string;
+    legalName: string; companyName?: string; registrationNumber?: string;
+    dateOfBirth?: string; countryCode: string;
+    documentType: string; documentNumber?: string;
+  }) {
+    const [existing] = await db.select({ id: schema.kycSubmissions.id })
+      .from(schema.kycSubmissions).where(eq(schema.kycSubmissions.userId, input.userId)).limit(1);
+
+    // Sealed against the id the row will ACTUALLY have — the AAD binds to it,
+    // so sealing against a fresh id and then hitting the conflict branch would
+    // write ciphertext bound to an id the row never gets.
+    const sealed = await sealRow(keys(), 'kyc_submissions', { id: existing?.id, ...input });
+    const values = {
+      id: sealed.id, userId: input.userId,
+      status: 'PENDING', tier: 1,
+      countryCode: input.countryCode, documentType: input.documentType,
+      legalName: sealed.legalName, companyName: sealed.companyName,
+      registrationNumber: sealed.registrationNumber, dateOfBirth: sealed.dateOfBirth,
+      documentNumber: sealed.documentNumber,
+      // A resubmission clears the previous decision rather than leaving a
+      // rejection note attached to a pending application.
+      reviewedBy: null, reviewNote: null, reviewedAt: null,
+      submittedAt: new Date(), updatedAt: new Date(),
+    };
+    const [row] = await db.insert(schema.kycSubmissions).values(values as any)
+      .onConflictDoUpdate({ target: schema.kycSubmissions.userId, set: values as any })
+      .returning();
+    return openRow(keys(), 'kyc_submissions', row);
+  }
+
+  async attachKycDocument(userId: string, documentRef: string, sha256: string) {
+    await db.update(schema.kycSubmissions)
+      .set({ documentRef, documentSha256: sha256, updatedAt: new Date() })
+      .where(eq(schema.kycSubmissions.userId, userId));
+  }
+
+  async listKyc(status?: string) {
+    const rows = status
+      ? await db.select().from(schema.kycSubmissions)
+          .where(eq(schema.kycSubmissions.status, status))
+          .orderBy(asc(schema.kycSubmissions.submittedAt))
+      : await db.select().from(schema.kycSubmissions)
+          .orderBy(asc(schema.kycSubmissions.submittedAt));
+    return openRows(keys(), 'kyc_submissions', rows);
+  }
+
+  async decideKyc(id: string, input: { status: 'APPROVED' | 'REJECTED'; reviewedBy: string; note?: string }) {
+    const [row] = await db.select().from(schema.kycSubmissions)
+      .where(eq(schema.kycSubmissions.id, id)).limit(1);
+    if (!row) return null;
+    const sealed = await sealRow(keys(), 'kyc_submissions', {
+      id: row.id, userId: row.userId, reviewNote: input.note ?? null,
+    });
+    const [updated] = await db.update(schema.kycSubmissions)
+      .set({
+        status: input.status,
+        // Tier 0 on rejection: `tier` is what any later "how verified is this
+        // party" question reads, and leaving it at 1 would answer that a
+        // rejected applicant is Bronze-verified.
+        tier: input.status === 'APPROVED' ? 1 : 0,
+        reviewedBy: input.reviewedBy, reviewNote: sealed.reviewNote,
+        reviewedAt: new Date(), updatedAt: new Date(),
+      })
+      .where(eq(schema.kycSubmissions.id, id))
+      .returning();
+    return openRow(keys(), 'kyc_submissions', updated);
+  }
+
+  /** The gate. Plain boolean so call sites cannot get the comparison wrong. */
+  async isKycApproved(userId: string): Promise<boolean> {
+    const [row] = await db.select({ status: schema.kycSubmissions.status })
+      .from(schema.kycSubmissions).where(eq(schema.kycSubmissions.userId, userId)).limit(1);
+    return row?.status === 'APPROVED';
+  }
+
   async findOperatorByEmail(email: string) {
     const [op] = await db.select().from(schema.operators)
       .where(eq(schema.operators.emailBidx, await blindIndex(keys(), email, 'ci'))).limit(1);

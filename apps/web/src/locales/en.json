@@ -22,7 +22,9 @@
     "security": "Security",
     "options": "Options",
     "collapse": "Collapse sidebar",
-    "expand": "Expand sidebar"
+    "expand": "Expand sidebar",
+    "verification": "Verification",
+    "kyc": "Verification queue"
   },
   "common": {
     "loading": "Loading…",
@@ -751,5 +753,66 @@
     "sigApplicant": "Applicant (Buyer)",
     "sigBeneficiary": "Beneficiary (Seller)",
     "sigDate": "Date"
+  },
+  "kyc": {
+    "title": "Identity verification",
+    "formTitle": "Your details",
+    "submit": "Submit for review",
+    "submitted": "Submitted for review.",
+    "submitFailed": "Could not submit",
+    "legalName": "Legal name",
+    "companyName": "Company",
+    "registrationNumber": "Registration number",
+    "country": "Country (ISO code)",
+    "dateOfBirth": "Date of birth",
+    "documentType": "Document type",
+    "documentNumber": "Document number",
+    "documentTitle": "Identity document",
+    "documentHint": "A passport or national ID. Stored encrypted and readable only by SettlX.",
+    "documentOnFile": "Document received",
+    "chooseFile": "Choose file",
+    "documentUploaded": "Document uploaded.",
+    "uploadFailed": "Upload failed",
+    "approvedFor": "Verified as {{name}}",
+    "doc": {
+      "passport": "Passport",
+      "national_id": "National ID"
+    },
+    "status": {
+      "NONE": "Not started",
+      "PENDING": "Under review",
+      "APPROVED": "Verified",
+      "REJECTED": "Rejected",
+      "NOT_APPLICABLE": "—"
+    },
+    "explain": {
+      "NONE": "Verify your identity to create deals. It takes a minute and SettlX reviews it.",
+      "PENDING": "Your details are with SettlX for review. You can still browse; deal creation unlocks once approved.",
+      "APPROVED": "You are verified and can create deals.",
+      "REJECTED": "Your submission was not accepted. Correct the details below and submit again.",
+      "NOT_APPLICABLE": ""
+    }
+  },
+  "kycQueue": {
+    "title": "Verification queue",
+    "empty": "Nothing to review.",
+    "approve": "Approve",
+    "reject": "Reject",
+    "approved": "Approved.",
+    "rejected": "Rejected.",
+    "failed": "Could not record the decision",
+    "reasonRequired": "A reason is required when rejecting.",
+    "notePlaceholder": "Reason (required to reject)",
+    "documentOnFile": "document on file",
+    "noDocument": "no document",
+    "decidedBy": "Decided by {{who}}",
+    "filter": {
+      "PENDING": "Pending",
+      "ALL": "All"
+    },
+    "doc": {
+      "passport": "Passport",
+      "national_id": "National ID"
+    }
   }
 }

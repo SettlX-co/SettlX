@@ -345,6 +345,25 @@ export const api = {
   logout: () => req<{ ok: boolean }>('POST', '/v1/auth/logout'),
   me: () => req<Session>('GET', '/v1/auth/me'),
 
+  // --- KYC ---
+  kycMe: () => req<any>('GET', '/v1/kyc/me'),
+  submitKyc: (input: {
+    legalName: string; companyName?: string; registrationNumber?: string;
+    dateOfBirth?: string; countryCode: string; documentType: string; documentNumber?: string;
+  }) => req<{ status: string; tier: number }>('POST', '/v1/kyc', input),
+  listKyc: (status?: string) =>
+    req<any[]>('GET', `/v1/kyc${status ? `?status=${status}` : ''}`),
+  decideKyc: (id: string, decision: 'APPROVE' | 'REJECT', note?: string) =>
+    req<{ status: string; tier: number }>('POST', `/v1/kyc/${id}/decision`, { decision, note }),
+  uploadKycDocument: async (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${BASE}/v1/kyc/document`, { method: 'POST', credentials: 'include', body: fd });
+    const data = await res.json().catch(() => undefined);
+    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+    return data as { uploaded: boolean; sha256: string };
+  },
+
   // wallets
   provisionWallet: (userId: string) =>
     req<{ userId: string; publicKey: string }>('POST', '/v1/wallets/provision', { userId }),

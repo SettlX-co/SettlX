@@ -22,7 +22,9 @@
     "security": "Sécurité",
     "options": "Options",
     "collapse": "Réduire la barre latérale",
-    "expand": "Déplier la barre latérale"
+    "expand": "Déplier la barre latérale",
+    "verification": "Vérification",
+    "kyc": "File de vérification"
   },
   "common": {
     "loading": "Chargement…",
@@ -751,5 +753,66 @@
     "sigApplicant": "Donneur d'ordre (Acheteur)",
     "sigBeneficiary": "Bénéficiaire (Vendeur)",
     "sigDate": "Date"
+  },
+  "kyc": {
+    "title": "Vérification d'identité",
+    "formTitle": "Vos informations",
+    "submit": "Soumettre pour examen",
+    "submitted": "Soumis pour examen.",
+    "submitFailed": "Envoi impossible",
+    "legalName": "Nom légal",
+    "companyName": "Société",
+    "registrationNumber": "Numéro d'immatriculation",
+    "country": "Pays (code ISO)",
+    "dateOfBirth": "Date de naissance",
+    "documentType": "Type de document",
+    "documentNumber": "Numéro du document",
+    "documentTitle": "Pièce d'identité",
+    "documentHint": "Passeport ou carte d'identité. Stocké chiffré, lisible uniquement par SettlX.",
+    "documentOnFile": "Document reçu",
+    "chooseFile": "Choisir un fichier",
+    "documentUploaded": "Document envoyé.",
+    "uploadFailed": "Échec de l'envoi",
+    "approvedFor": "Vérifié en tant que {{name}}",
+    "doc": {
+      "passport": "Passeport",
+      "national_id": "Carte d'identité"
+    },
+    "status": {
+      "NONE": "Non commencé",
+      "PENDING": "En cours d'examen",
+      "APPROVED": "Vérifié",
+      "REJECTED": "Refusé",
+      "NOT_APPLICABLE": "—"
+    },
+    "explain": {
+      "NONE": "Vérifiez votre identité pour créer des transactions. Cela prend une minute et SettlX examine le dossier.",
+      "PENDING": "Vos informations sont en cours d'examen par SettlX. La création de transactions sera débloquée après validation.",
+      "APPROVED": "Vous êtes vérifié et pouvez créer des transactions.",
+      "REJECTED": "Votre dossier a été refusé. Corrigez les informations ci-dessous et soumettez à nouveau.",
+      "NOT_APPLICABLE": ""
+    }
+  },
+  "kycQueue": {
+    "title": "File de vérification",
+    "empty": "Rien à examiner.",
+    "approve": "Valider",
+    "reject": "Refuser",
+    "approved": "Validé.",
+    "rejected": "Refusé.",
+    "failed": "Impossible d'enregistrer la décision",
+    "reasonRequired": "Un motif est requis pour refuser.",
+    "notePlaceholder": "Motif (requis pour refuser)",
+    "documentOnFile": "document reçu",
+    "noDocument": "aucun document",
+    "decidedBy": "Décidé par {{who}}",
+    "filter": {
+      "PENDING": "En attente",
+      "ALL": "Tous"
+    },
+    "doc": {
+      "passport": "Passeport",
+      "national_id": "Carte d'identité"
+    }
   }
 }

@@ -6,6 +6,8 @@ import { Login } from './Login';
 import { Deals } from './Deals';
 import { DealDetail } from './DealDetail';
 import { Wallet } from './Wallet';
+import { Verification } from './Verification';
+import { KycQueue } from './KycQueue';
 import { Approvals } from './Approvals';
 import { Disputes } from './Disputes';
 import { Treasury } from './Treasury';
@@ -45,6 +47,8 @@ type View =
   | { name: 'control' }
   | { name: 'templates' }
   | { name: 'admin' }
+  | { name: 'verification' }
+  | { name: 'kyc' }
   | { name: 'security' };
 
 function Shell() {
@@ -75,6 +79,7 @@ function Shell() {
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
       bankTransfers: 'nav.bankTransfers', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
+      verification: 'nav.verification', kyc: 'nav.kyc',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -89,8 +94,8 @@ function Shell() {
   // each page's own (unpaginated) list endpoint keeps this cheap; re-fetched
   // on every navigation so cosigning/resolving something updates the count
   // without needing a dedicated polling loop.
-  const [navCounts, setNavCounts] = useState<{ approvals: number; control: number; disputes: number }>(
-    { approvals: 0, control: 0, disputes: 0 },
+  const [navCounts, setNavCounts] = useState<{ approvals: number; control: number; disputes: number; kyc: number }>(
+    { approvals: 0, control: 0, disputes: 0, kyc: 0 },
   );
   useEffect(() => {
     let cancelled = false;
@@ -99,11 +104,12 @@ function Shell() {
       Promise.all([
         api.openProposals().catch(() => []),
         api.listDisputes().catch(() => []),
-      ]).then(([proposals, disputes]) => {
+        api.listKyc('PENDING').catch(() => []),
+      ]).then(([proposals, disputes, pendingKyc]) => {
         if (cancelled) return;
         const unsigned = proposals.filter((r) => !me || !r.approvals.some((a) => a.approver === me)).length;
         const stale = disputes.filter((d) => d.disputedAt && Date.now() - new Date(d.disputedAt).getTime() > 3 * 86400_000).length;
-        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale }));
+        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale, kyc: pendingKyc.length }));
       });
     } else if (isController) {
       api.missionsMine().catch(() => []).then((missions) => {
@@ -154,6 +160,11 @@ function Shell() {
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
     { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: isCustomer },
+    // Verification comes before trading in the product's own order — create an
+    // account, verify, then deal — so it is a primary nav item, not something
+    // buried in settings that a party finds only after being refused.
+    { name: 'verification', labelKey: 'nav.verification', icon: ShieldCheck, show: isCustomer },
+    { name: 'kyc', labelKey: 'nav.kyc', icon: ShieldCheck, show: isOperator, count: navCounts.kyc },
   ];
   const navItems = allNavItems.filter((i) => i.show);
 
@@ -305,13 +316,20 @@ function Shell() {
           {view.name === 'dashboard' && isOperator && (
             <Dashboard onNavigate={(n) => setView({ name: n } as View)} />
           )}
-          {view.name === 'deals' && <Deals onOpen={(id) => setView({ name: 'deal', id })} />}
+          {view.name === 'deals' && (
+            <Deals
+              onOpen={(id) => setView({ name: 'deal', id })}
+              onVerify={() => setView({ name: 'verification' })}
+            />
+          )}
           {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
           {view.name === 'approvals' && isOperator && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}
           {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
           {view.name === 'wallet' && isCustomer && <Wallet />}
+          {view.name === 'verification' && isCustomer && <Verification />}
+          {view.name === 'kyc' && isOperator && <KycQueue />}
           {view.name === 'control' && isController && <Control />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}

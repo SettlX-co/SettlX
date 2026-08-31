@@ -508,3 +508,47 @@ export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+
+// KYC. A party must be verified before it can create deals — see server.ts
+// requireVerified. Field model mirrors the RWA-Experts implementation so the
+// two stay compatible; the automation around it (OCR, liveness) is not carried
+// over, because those guess at a decision an operator records here.
+export const kycSubmissions = pgTable('kyc_submissions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  // One live submission per user: a rejected applicant resubmits by updating
+  // this row, so history lives in the audit log rather than in duplicate rows a
+  // status query would have to disambiguate.
+  userId: uuid('user_id').notNull().unique(),
+
+  // NOT encrypted, deliberately — every one of these is compared or filtered.
+  // `status` drives the deal-creation gate and the operator queue, `country_code`
+  // is what a sanctions screen reads, and the rest are small enums randomized
+  // encryption would hide nothing from. See crypto/schema-map.ts.
+  status: text('status').notNull().default('PENDING'),   // PENDING | APPROVED | REJECTED
+  tier: integer('tier').notNull().default(0),
+  countryCode: text('country_code'),
+  documentType: text('document_type'),
+
+  // Encrypted under the subject's own user key: the most identifying data the
+  // platform holds, and the reason KYC records are worth stealing.
+  legalName: text('legal_name'),
+  companyName: text('company_name'),
+  registrationNumber: text('registration_number'),
+  dateOfBirth: text('date_of_birth'),
+  documentNumber: text('document_number'),
+  reviewNote: text('review_note'),
+
+  // The document itself lives in the private blob store, encrypted, as LC
+  // documents do. Never IPFS — a passport scan is the last thing that should be
+  // permanently retrievable by anyone who learns a hash.
+  documentRef: text('document_ref'),
+  documentSha256: text('document_sha256'),
+
+  reviewedBy: text('reviewed_by'),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byStatus: index('kyc_submissions_status_idx').on(t.status),
+}));

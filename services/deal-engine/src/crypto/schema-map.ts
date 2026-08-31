@@ -184,6 +184,16 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // An inspector's coverage map is commercially sensitive and identifying.
     json: ['homePorts', 'zones', 'productTypes'],
   },
+  kyc_submissions: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'userId' },
+    // `status`, `tier`, `countryCode`, `documentType` and `reviewedBy` are NOT
+    // here. Every one is compared or filtered — the gate reads status, the
+    // operator queue filters on it, a sanctions screen reads the country — and
+    // randomized ciphertext would break each of those silently, exactly as it
+    // did for deal_amendments.proposedBy.
+    text: ['legalName', 'companyName', 'registrationNumber', 'dateOfBirth', 'documentNumber', 'reviewNote'],
+  },
   seller_invites: {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },

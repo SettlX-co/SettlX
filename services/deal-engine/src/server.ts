@@ -901,6 +901,17 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
     return reply.code(403).send({ error: 'only a buyer can create a deal' });
   }
+  // KYC gate. A verified counterparty is the whole premise of an escrow that a
+  // bank will custody for: create an account, verify, then trade. Enforced on
+  // creation rather than at funding so an unverified party never gets far
+  // enough to put a counterparty's time into a deal that cannot settle.
+  if (!(await repo.isKycApproved(u.userId))) {
+    return reply.code(403).send({
+      error: 'identity verification is required before creating a deal',
+      code: 'KYC_REQUIRED',
+    });
+  }
+
   const b = req.body as any;
   const buyerId = u.userId;
   if (!b.sellerId) return reply.code(400).send({ error: 'sellerId required' });
@@ -1708,6 +1719,133 @@ function ownsWallet(req: any, userId: string): boolean {
   const u = req.user;
   return u?.role === 'CUSTOMER' && u?.userId === userId;
 }
+
+// ===========================================================================
+// KYC — verify a party before it can trade
+//
+// Field model mirrors the RWA-Experts implementation (tiers, statuses, document
+// types) so the two stay compatible. What is NOT carried over is the automation
+// around it: OCR extraction and liveness detection guess at a decision that an
+// operator records here explicitly, and a demo to a prospective custodian needs
+// the decision and its audit trail, not the robot.
+// ===========================================================================
+
+app.get('/v1/kyc/me', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.send({ status: 'NOT_APPLICABLE' });
+  const row = await repo.kycForUser(u.userId);
+  // No row is a state, not an error: it is what every new account looks like,
+  // and the UI needs to tell those apart from a rejection.
+  if (!row) return reply.send({ status: 'NONE', tier: 0 });
+  // documentNumber is deliberately NOT returned. The applicant already knows
+  // it, and echoing it back puts a passport number in every browser cache and
+  // proxy log between here and them for no gain.
+  const { documentNumber, documentRef, ...safe } = row as any;
+  return reply.send({ ...safe, documentOnFile: !!documentRef });
+});
+
+app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
+
+  const b = (req.body as any) ?? {};
+  const legalName = String(b.legalName ?? '').trim();
+  const countryCode = String(b.countryCode ?? '').trim().toUpperCase();
+  const documentType = String(b.documentType ?? '').trim();
+
+  if (legalName.length < 2) return reply.code(400).send({ error: 'legal name is required' });
+  if (!/^[A-Z]{2}$/.test(countryCode)) return reply.code(400).send({ error: 'country must be an ISO-3166 alpha-2 code' });
+  if (documentType !== 'national_id' && documentType !== 'passport') {
+    return reply.code(400).send({ error: 'documentType must be national_id or passport' });
+  }
+
+  const existing = await repo.kycForUser(u.userId);
+  // An approved party cannot quietly rewrite the identity behind its approval.
+  // Changing it is a new decision, and only an operator can unmake the old one.
+  if (existing?.status === 'APPROVED') {
+    return reply.code(409).send({
+      error: 'this account is already verified; contact SettlX to change the details on file',
+      code: 'ALREADY_VERIFIED',
+    });
+  }
+
+  const row = await repo.upsertKyc({
+    userId: u.userId,
+    legalName,
+    companyName: b.companyName ? String(b.companyName).trim().slice(0, 200) : undefined,
+    registrationNumber: b.registrationNumber ? String(b.registrationNumber).trim().slice(0, 100) : undefined,
+    dateOfBirth: b.dateOfBirth ? String(b.dateOfBirth).slice(0, 40) : undefined,
+    countryCode,
+    documentType,
+    documentNumber: b.documentNumber ? String(b.documentNumber).trim().slice(0, 100) : undefined,
+  });
+
+  await repo.recordAudit(null, u.userId, 'KYC_SUBMITTED', {
+    countryCode, documentType, resubmission: !!existing,
+  }).catch(() => undefined);
+
+  return reply.code(201).send({ status: row?.status ?? 'PENDING', tier: row?.tier ?? 0 });
+});
+
+app.post('/v1/kyc/document', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
+  const submission = await repo.kycForUser(u.userId);
+  if (!submission) return reply.code(409).send({ error: 'submit your details before uploading a document' });
+
+  const file = await (req as any).file();
+  if (!file) return reply.code(400).send({ error: 'no file' });
+  const plaintext = await file.toBuffer();
+
+  // Same treatment as an LC document: encrypted, then into the private blob
+  // store. An identity document is the single worst thing to put somewhere
+  // permanently retrievable, which is why nothing here can reach IPFS.
+  const blob = encryptDocument(plaintext);
+  const storageRef = await putBlob(blob.ciphertext);
+  await repo.attachKycDocument(u.userId, `${storageRef}|${blob.iv}|${blob.authTag}`, blob.sha256);
+
+  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: blob.sha256 })
+    .catch(() => undefined);
+
+  return reply.code(201).send({ uploaded: true, sha256: blob.sha256 });
+});
+
+// Operator queue. requireOperator already refuses Delubac every non-GET, so
+// the custodian can review the queue and cannot decide it.
+app.get('/v1/kyc', { preHandler: requireOperator }, async (req, reply) => {
+  const status = (req.query as any)?.status as string | undefined;
+  const rows = await repo.listKyc(status);
+  return reply.send(rows.map(({ documentNumber, documentRef, ...safe }: any) => ({
+    ...safe, documentOnFile: !!documentRef,
+  })));
+});
+
+app.post('/v1/kyc/:id/decision', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const { decision, note } = (req.body as any) ?? {};
+  if (decision !== 'APPROVE' && decision !== 'REJECT') {
+    return reply.code(400).send({ error: 'decision must be APPROVE or REJECT' });
+  }
+  // A rejection the applicant cannot act on is a dead end, so the reason is
+  // required rather than optional.
+  if (decision === 'REJECT' && !String(note ?? '').trim()) {
+    return reply.code(400).send({ error: 'a reason is required when rejecting' });
+  }
+
+  const row = await repo.decideKyc(id, {
+    status: decision === 'APPROVE' ? 'APPROVED' : 'REJECTED',
+    reviewedBy: u.institution,
+    note: note ? String(note).slice(0, 1000) : undefined,
+  });
+  if (!row) return reply.code(404).send({ error: 'not found' });
+
+  await repo.recordAudit(null, u.sub, 'KYC_DECIDED', {
+    submissionId: id, subject: row.userId, decision, reviewedBy: u.institution,
+  }).catch(() => undefined);
+
+  return reply.send({ status: row.status, tier: row.tier });
+});
 
 app.post('/v1/wallets/provision', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = (req.body as any) ?? {};
