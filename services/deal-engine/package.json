@@ -28,7 +28,8 @@
     "buffer:provision": "dotenv -e .env -- tsx src/provision-buffer-account.ts",
     "account:create": "dotenv -e .env -- tsx src/create-account.ts",
     "proposals:strip-delubac": "dotenv -e .env -- tsx src/strip-delubac-approvals.ts",
-    "mint": "dotenv -e .env -- tsx src/mint.ts"
+    "mint": "dotenv -e .env -- tsx src/mint.ts",
+    "kyc:approve": "dotenv -e .env -- tsx src/kyc-approve.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
