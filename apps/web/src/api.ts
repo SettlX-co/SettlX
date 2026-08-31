@@ -350,6 +350,11 @@ export const api = {
     req<{ userId: string; publicKey: string }>('POST', '/v1/wallets/provision', { userId }),
   listDestinations: (userId: string) =>
     req<Array<{ address: string; label?: string; verified: boolean }>>('GET', `/v1/wallets/${userId}/destinations`),
+  // Test currency only: the server refuses on any non-testnet network, so this
+  // cannot mint something real regardless of what the UI does.
+  demoMint: (userId: string, amount: string, currency: 'USDC' | 'EURC') =>
+    req<{ minted: string; currency: string; txHash: string; explorer: string }>(
+      'POST', `/v1/wallets/${userId}/demo-mint`, { amount, currency }),
   registerDestination: (userId: string, address: string, label?: string) =>
     req<{ userId: string; address: string }>('POST', `/v1/wallets/${userId}/destinations`, { address, label }),
   withdraw: (userId: string, destination: string, currency: Currency, amount: string) =>

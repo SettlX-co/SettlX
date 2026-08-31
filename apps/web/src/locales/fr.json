@@ -491,7 +491,10 @@
     "bankReferenceHint": "Vous devez inclure cette référence dans votre virement, sinon il ne pourra pas être rapproché de votre compte.",
     "bankDemoNotice": "Fonctionnalité démo/testnet — aucun virement bancaire réel n'est exécuté. Un opérateur confirme manuellement la réception sur le relevé bancaire (simulé).",
     "bankNewRequest": "+ Nouvelle demande",
-    "myTransfers": "Vos demandes de virement"
+    "myTransfers": "Vos demandes de virement",
+    "topUpLabel": "Fonds de test :",
+    "topUpDone": "{{amount}} {{currency}} émis vers votre portefeuille.",
+    "topUpFailed": "Impossible d’émettre les fonds de test"
   },
   "approvals": {
     "consoleTitle": "Approbations",

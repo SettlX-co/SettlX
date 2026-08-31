@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { StatusPill, bankTransferStatusTone, bankTransferStatusLabel } from './components/StatusPill';
 import { Tabs } from './components/Tabs';
+import { Spinner } from './components/Loading';
 import { useToast } from './toast';
 import { PageHeader } from './components/PageHeader';
 import { SelectModal } from './components/SelectModal';
@@ -40,10 +41,31 @@ export function Wallet() {
   const [bankErr, setBankErr] = useState('');
   const [lastRequest, setLastRequest] = useState<(BankTransferRequest & { bankDetails: import('./api').BankDetails }) | null>(null);
   const [myTransfers, setMyTransfers] = useState<BankTransferRequest[]>([]);
+  // Demo top-up. Hidden entirely once the server says no — on mainnet the
+  // endpoint refuses, so showing a button would only ever produce an error.
+  const [mintBusy, setMintBusy] = useState('');
+  const [mintUnavailable, setMintUnavailable] = useState(false);
 
   const refresh = async () => {
     if (wallet) setBal(await api.balance(wallet));
     if (userId) setDests(await api.listDestinations(userId).catch(() => []));
+  };
+
+  const topUp = async (currency: Currency) => {
+    if (!userId) return;
+    setMintBusy(currency);
+    try {
+      const r = await api.demoMint(userId, '5000', currency);
+      toast.success(t('wallet.topUpDone', { amount: fmtMoney(r.minted), currency: r.currency }));
+      await refresh();
+    } catch (e: any) {
+      // A 403 here means the deployment has it switched off rather than
+      // anything the user did — stop offering it instead of repeating an error.
+      if (/not available/i.test(e?.message ?? '')) setMintUnavailable(true);
+      else toast.error(e?.message ?? t('wallet.topUpFailed'));
+    } finally {
+      setMintBusy('');
+    }
   };
   useEffect(() => { refresh(); }, [wallet, userId]);
 
@@ -142,7 +164,21 @@ export function Wallet() {
                   ))}
                   {bal.length === 0 && <span className="text-cream-dim/60 text-sm">{t('wallet.noBalances')}</span>}
                 </div>
-                <button onClick={refresh} className="text-gold hover:text-gold-soft text-xs mt-3 transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
+                <div className="flex flex-wrap items-center gap-3 mt-3">
+                  <button onClick={refresh} className="text-gold hover:text-gold-soft text-xs transition-colors inline-flex items-center gap-1"><RefreshCw size={12} />{t('common.refresh')}</button>
+                  {!mintUnavailable && (
+                    <>
+                      <span className="text-cream-dim/40 text-xs">·</span>
+                      <span className="text-cream-dim/60 text-xs">{t('wallet.topUpLabel')}</span>
+                      {(['USDC', 'EURC'] as const).map((c) => (
+                        <button key={c} disabled={!!mintBusy} onClick={() => topUp(c)}
+                          className="btn !py-0.5 !px-2 text-xs">
+                          {mintBusy === c ? <Spinner size={11} /> : `+5 000 ${c}`}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
               </div>
             )}
 

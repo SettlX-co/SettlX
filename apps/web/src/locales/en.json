@@ -491,7 +491,10 @@
     "bankReferenceHint": "You must include this reference in your transfer, otherwise it cannot be matched to your account.",
     "bankDemoNotice": "Demo/testnet feature — no real bank transfer is executed. An operator manually confirms receipt against the (simulated) bank statement.",
     "bankNewRequest": "+ New request",
-    "myTransfers": "Your transfer requests"
+    "myTransfers": "Your transfer requests",
+    "topUpLabel": "Test funds:",
+    "topUpDone": "Minted {{amount}} {{currency}} to your wallet.",
+    "topUpFailed": "Could not mint test funds"
   },
   "approvals": {
     "consoleTitle": "Approvals",

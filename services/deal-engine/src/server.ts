@@ -1728,6 +1728,64 @@ app.get('/v1/wallets/:userId/balances', { preHandler: requireAuth }, async (req,
   });
 });
 
+/**
+ * Top up a demo wallet with test currency.
+ *
+ * This is ISSUER authority reached from a browser: it mints an asset rather
+ * than moving one. Three things keep that bounded, and the first is the only
+ * one that is structural.
+ *
+ *  1. It refuses any network whose passphrase is not testnet. On mainnet the
+ *     route cannot mint no matter how it is configured, because there the
+ *     asset is something a person might treat as real. DEMO_MINT=off disables
+ *     it on testnet too.
+ *  2. It mints only to the CALLER's own account-level wallet. There is no
+ *     destination parameter, so it cannot be aimed at anyone else — and not at
+ *     a per-deal address either, since a top-up tied to one deal would undo the
+ *     unlinkability those addresses exist for (§R10).
+ *  3. Capped per call and rate limited. Not because play money is precious,
+ *     but because each mint is a Soroban submission and an unbounded button is
+ *     a way to hammer the RPC.
+ */
+const DEMO_MINT_ENABLED =
+  (process.env.STELLAR_NETWORK_PASSPHRASE ?? '').includes('Test') &&
+  (process.env.DEMO_MINT ?? 'on').toLowerCase() !== 'off';
+
+const DEMO_MINT_MAX = 100_000;
+
+const demoMintRateLimit = {
+  rateLimit: { max: 10, timeWindow: '10 minutes', keyGenerator: (req: any) => req.ip },
+};
+
+app.post('/v1/wallets/:userId/demo-mint', { preHandler: requireAuth, config: demoMintRateLimit }, async (req, reply) => {
+  if (!DEMO_MINT_ENABLED) {
+    return reply.code(403).send({ error: 'test-currency top-up is not available on this deployment' });
+  }
+  const { userId } = req.params as any;
+  if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
+
+  const { amount, currency } = (req.body as any) ?? {};
+  const ccy = String(currency ?? 'USDC').toUpperCase();
+  if (ccy !== 'USDC' && ccy !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
+
+  const amt = Number(amount);
+  if (!Number.isFinite(amt) || amt <= 0 || amt > DEMO_MINT_MAX) {
+    return reply.code(400).send({ error: `amount must be between 0 and ${DEMO_MINT_MAX}` });
+  }
+
+  const { mintToAccount, sacFor } = await import('@settlx/settlement');
+  const to = await repo.walletForUser(userId);
+  const txHash = await mintToAccount(sacFor(ccy), to, amt.toFixed(7));
+
+  await repo.recordAudit(null, userId, 'DEMO_FUNDS_MINTED', { amount: amt.toFixed(7), currency: ccy, txHash })
+    .catch(() => undefined);
+
+  return reply.send({
+    minted: amt.toFixed(7), currency: ccy, to, txHash,
+    explorer: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+  });
+});
+
 app.post('/v1/wallets/:userId/destinations', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = req.params as any;
   if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });

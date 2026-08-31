@@ -342,6 +342,12 @@ async function main() {
   line(docKey ? OK : BAD, 'DOC_ENCRYPTION_KEY', docKey ? '' : 'NOT SET — documents cannot be read or written');
   if (!docKey) problems.push('DOC_ENCRYPTION_KEY is not set');
 
+  const demoMint = (process.env.STELLAR_NETWORK_PASSPHRASE ?? '').includes('Test')
+    && (process.env.DEMO_MINT ?? 'on').toLowerCase() !== 'off';
+  line(demoMint ? WARN : OK, 'DEMO_MINT', demoMint
+    ? 'on — any logged-in customer can mint test currency to their own wallet'
+    : 'off — no browser-reachable minting');
+
   // ---- 5. MFA --------------------------------------------------------------
   section('authentication');
   const mode = process.env.MFA_ENFORCEMENT ?? 'grace';
