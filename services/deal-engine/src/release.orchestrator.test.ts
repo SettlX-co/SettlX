@@ -429,8 +429,14 @@ describe('provisioning a deal whose buffer lives in the contract', () => {
         totalDecimal: '1000.0000000',
         bufferTotalDecimal: '100.0000000',
         platformFeeDecimal: '20.0000000',
+        // Delubac is the fiat custodian and holds no escrow key. Deploying it
+        // into the signer set would contradict what the platform tells its
+        // banking partner, and the signer set is immutable once deployed.
+        signers: [SETTLX_KP.publicKey(), ARBITRATION_KP.publicKey()],
+        threshold: 2,
       }),
     );
+    expect(mockDeployEscrowInstance.mock.calls[0][0].signers).not.toContain(DELUBAC_KP.publicKey());
     // The marker is written in the same call as the contract id — a deal
     // recorded as ESCROW against a buffer_total = 0 contract would panic on its
     // first ancillary payment.

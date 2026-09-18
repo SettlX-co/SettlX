@@ -3243,15 +3243,24 @@ app.addHook('onRequest', async (req, reply) => {
 // of silently running with a degraded security model, e.g. two "distinct"
 // institutions accidentally sharing one secret.
 function warnIfSignerKeysAreNotIndependent() {
-  const keys = ['SETTLX_SECRET', 'DELUBAC_SECRET', 'ARBITRATION_SECRET'] as const;
+  const keys = ['SETTLX_SECRET', 'ARBITRATION_SECRET'] as const;
   const values = keys.map((k) => process.env[k]).filter(Boolean) as string[];
   const distinct = new Set(values);
   if (values.length > 1 && distinct.size < values.length) {
     app.log.warn(
-      '⚠ SETTLX_SECRET / DELUBAC_SECRET / ARBITRATION_SECRET are not all distinct — ' +
-      'the on-chain 2-of-3 escrow threshold provides no real protection beyond a single ' +
-      'compromised key in this configuration. Fine for a shared testnet demo; must be fixed ' +
-      '(separate signing services/HSMs per institution) before handling real funds.',
+      '⚠ SETTLX_SECRET and ARBITRATION_SECRET are identical — the escrow threshold is ' +
+      'satisfied by one key, so it provides no protection at all.',
+    );
+  } else if (values.length > 1) {
+    // Distinct keys, same operator, same host. Worth saying out loud rather
+    // than letting "2-of-2 threshold signature" imply two independent parties:
+    // the only approval a release needs from outside SettlX is the buyer's,
+    // and that is enforced by the platform, not by the chain.
+    app.log.warn(
+      'escrow quorum is SettlX + arbitration, both operated by SettlX on this host. ' +
+      'A release needs a party other than SettlX only because the buyer must approve it, ' +
+      'and that is enforced in the application rather than on chain. Independent custody ' +
+      'of the arbitration key is required before handling real funds.',
     );
   }
 }

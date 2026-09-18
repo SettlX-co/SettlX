@@ -188,7 +188,10 @@ async function main() {
     ['ISSUER_SECRET', 'mints test assets'],
     ['FEE_ACCOUNT_SECRET', 'collects platform fees'],
     ['SETTLX_SECRET', 'quorum 1 of 3'],
-    ['DELUBAC_SECRET', 'co-signs on chain; does NOT approve — fiat custodian'],
+    // Delubac holds NO escrow key: it is the fiat custodian. This entry stays
+    // only because 15 escrows deployed before the change still list its address
+    // in their immutable signer set — the key is not used to sign anything.
+    ['DELUBAC_SECRET', 'legacy — listed in old contracts’ signer sets; never used to sign'],
     ['ARBITRATION_SECRET', 'quorum 3 of 3'],
     // Legacy: only deals provisioned before the buffer moved into the escrow
     // contract still draw on this pool. Reported against the live count below.

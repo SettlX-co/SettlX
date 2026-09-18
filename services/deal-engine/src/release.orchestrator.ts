@@ -40,9 +40,6 @@ function settlxKey(): Keypair {
 function bufferAccountKeypair(): Keypair {
   return Keypair.fromSecret(reqEnv('BUFFER_ACCOUNT_SECRET'));
 }
-function delubacKey(): Keypair {
-  return Keypair.fromSecret(reqEnv('DELUBAC_SECRET'));
-}
 function arbitrationKey(): Keypair {
   return Keypair.fromSecret(reqEnv('ARBITRATION_SECRET'));
 }
@@ -184,7 +181,17 @@ export class ReleaseOrchestrator {
       seller: await this.sellerAddress(deal),
       platform: reqEnv('FEE_ACCOUNT_PUBKEY'),
       tokenSac,
-      signers: [settlxKey().publicKey(), delubacKey().publicKey(), arbitrationKey().publicKey()],
+      // SettlX and an independent arbitration key. Banque Delubac is the fiat
+      // custodian and holds NO key here — it executes the payment instructions
+      // SettlX sends it and signs nothing on chain.
+      //
+      // Note what this quorum is and is not. Both keys are operated by SettlX
+      // today, so 2-of-2 is not two independent parties; the control that makes
+      // a release require someone other than SettlX is the BUYER's approval,
+      // enforced by the platform (approvers.ts). Putting that requirement on
+      // chain means a v3 contract in which release_amount demands
+      // cfg.buyer.require_auth(), which this contract does not.
+      signers: [settlxKey().publicKey(), arbitrationKey().publicKey()],
       threshold: 2,
       timelockWindowSecs,
       totalDecimal: dp7(totalPayout),
@@ -394,7 +401,7 @@ export class ReleaseOrchestrator {
           // the case where the same reservation is retried directly.
           await payThirdParty(
             deal.escrowContractId!,
-            [settlxKey(), delubacKey()],
+            [settlxKey(), arbitrationKey()],
             { address: await this.buyerAddress(deal), signer: platformSigner() },
             toWallet,
             amount,
@@ -479,7 +486,7 @@ export class ReleaseOrchestrator {
     }
 
     if (!deal.escrowContractId) return null;
-    const approvers = [settlxKey(), delubacKey()];
+    const approvers = [settlxKey(), arbitrationKey()];
 
     // 1) The platform fee. Threshold signers only — both the destination and
     //    the ceiling were fixed at construction, so there is nothing
@@ -632,7 +639,7 @@ export class ReleaseOrchestrator {
 
     const txHash = await releaseTranche(
       deal.escrowContractId,
-      [settlxKey(), delubacKey()],
+      [settlxKey(), arbitrationKey()],
       dp7(tranche),
     );
 
@@ -671,9 +678,9 @@ export class ReleaseOrchestrator {
     // try the no-signer timelock path first when forced=false, else 2-of-3.
     const txHash = !opts?.force
       ? await refundTimelock(deal.escrowContractId).catch(() =>
-          refundEarly(deal.escrowContractId!, [settlxKey(), delubacKey()]),
+          refundEarly(deal.escrowContractId!, [settlxKey(), arbitrationKey()]),
         )
-      : await refundEarly(deal.escrowContractId, [settlxKey(), delubacKey()]);
+      : await refundEarly(deal.escrowContractId, [settlxKey(), arbitrationKey()]);
 
     return { txHash, refunded: fromI128Stroops(balBefore) };
   }
@@ -840,7 +847,7 @@ export class ReleaseOrchestrator {
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
     const bal = await tokenBalance(sacFor(payoutCurrency), deal.escrowContractId);
     const remaining = fromI128Stroops(bal);
-    const txHash = await releaseTranche(deal.escrowContractId, [settlxKey(), delubacKey()], remaining);
+    const txHash = await releaseTranche(deal.escrowContractId, [settlxKey(), arbitrationKey()], remaining);
     return { txHash, payout: remaining };
   }
 

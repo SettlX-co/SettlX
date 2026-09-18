@@ -24,7 +24,7 @@ const SECRET_VARS = [
   ['BUFFER_ACCOUNT_SECRET', 'Buffer pool — holds every active deal 10% ancillary slice'],
   ['MAKER_SECRET', 'Market maker — seeds DEX liquidity for cross-currency path payments'],
   ['SETTLX_SECRET', 'Escrow quorum signer 1 of 3 (SettlX)'],
-  ['DELUBAC_SECRET', 'Escrow co-signer (Delubac) — signs on chain, does not approve'],
+  ['DELUBAC_SECRET', 'Legacy — in pre-2026-09 contracts’ signer sets; not used to sign'],
   ['ARBITRATION_SECRET', 'Escrow quorum signer 3 of 3 (arbitration)'],
   ['ESCROW_SECRET', 'Legacy escrow account (pre-Soroban native multisig design)'],
   ['SELLER_SECRET', 'Demo seller account'],
