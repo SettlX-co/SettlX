@@ -669,7 +669,7 @@ export class ReleaseOrchestrator {
   }
 
   /**
-   * Release a single milestone's tranche: 2-of-3 (SettlX + Delubac).
+   * Release a single milestone's tranche: any two of buyer, seller, SettlX.
    * Escrow holds the payout currency; transfers pct% of total to the seller.
    * The contract enforces cumulative released <= total and resets the rolling
    * timelock on each release. The final milestone absorbs the rounding remainder.
@@ -728,7 +728,8 @@ export class ReleaseOrchestrator {
 
   /**
    * Refund. After the rolling window lapses -> timelock (no approvers).
-   * Otherwise -> requires 2-of-3 (dispute / mutual cancel). Refunds the
+   * Otherwise -> any two of buyer, seller, SettlX (dispute / mutual cancel).
+   * Refunds the
    * remaining (undistributed) balance in the payout currency to the buyer.
    */
   async refund(

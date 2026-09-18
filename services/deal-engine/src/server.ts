@@ -2242,9 +2242,10 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireAuth }, async (req
   });
 });
 
-// REFUND is SettlX plus the buyer, like the rest. Delubac approves nothing —
-// see approvers.ts for why keeping it in this one seat left the policy and the
-// read-only guard contradicting each other.
+// REFUND takes any two of buyer, seller, SettlX — the escrow quorum itself.
+// Delubac approves nothing: see approvers.ts for why leaving it a seat here
+// left the policy and the read-only guard contradicting each other, which in
+// practice meant refunds nobody could approve.
 app.post('/v1/deals/:id/refund/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
@@ -3240,32 +3241,35 @@ app.addHook('onRequest', async (req, reply) => {
   }
 });
 
-// Audit finding: the escrow contract's 2-of-3 governance (SettlX / Delubac /
-// arbitration) is only a real security boundary if those three keys are held
-// independently. Today this same process reads and signs with all three —
-// a code-level check can't fix that (it needs separate signing
-// infrastructure per institution), but it can at least fail loudly instead
-// of silently running with a degraded security model, e.g. two "distinct"
-// institutions accidentally sharing one secret.
+// The escrow is 2-of-3 between the buyer, the seller and SettlX. Two of those
+// three seats are custodial wallets whose signature is produced by
+// PLATFORM_SIGNER, so the key that matters is no longer the arbitration key: if
+// PLATFORM_SIGNER_SECRET and SETTLX_SECRET are the same secret, one key fills
+// the SettlX seat AND a party seat and satisfies the threshold alone. Distinct
+// keys on one host are still not independent custody, but they are at least not
+// a single point of total failure. A code-level check cannot fix either — that
+// needs self-custodied party wallets — but it can say so out loud instead of
+// letting "2-of-3" imply three independent parties.
+//
+// Reads through secretOrUndefined rather than process.env: under
+// SECRET_PROVIDER=file or command the secrets never reach the environment, and
+// the old env-only version of this check silently passed.
 function warnIfSignerKeysAreNotIndependent() {
-  const keys = ['SETTLX_SECRET', 'ARBITRATION_SECRET'] as const;
-  const values = keys.map((k) => process.env[k]).filter(Boolean) as string[];
-  const distinct = new Set(values);
-  if (values.length > 1 && distinct.size < values.length) {
+  const settlx = secretOrUndefined('SETTLX_SECRET');
+  const platform = secretOrUndefined('PLATFORM_SIGNER_SECRET');
+  if (!settlx || !platform) return;
+  if (settlx === platform) {
     app.log.warn(
-      '⚠ SETTLX_SECRET and ARBITRATION_SECRET are identical — the escrow threshold is ' +
-      'satisfied by one key, so it provides no protection at all.',
+      '⚠ SETTLX_SECRET and PLATFORM_SIGNER_SECRET are identical — that one key holds ' +
+      'the SettlX seat and also signs for the buyer and seller addresses, so it meets ' +
+      'the 2-of-3 threshold alone and the escrow protects nobody.',
     );
-  } else if (values.length > 1) {
-    // Distinct keys, same operator, same host. Worth saying out loud rather
-    // than letting "2-of-2 threshold signature" imply two independent parties:
-    // the only approval a release needs from outside SettlX is the buyer's,
-    // and that is enforced by the platform, not by the chain.
+  } else {
     app.log.warn(
-      'escrow quorum is SettlX + arbitration, both operated by SettlX on this host. ' +
-      'A release needs a party other than SettlX only because the buyer must approve it, ' +
-      'and that is enforced in the application rather than on chain. Independent custody ' +
-      'of the arbitration key is required before handling real funds.',
+      'escrow quorum is buyer + seller + SettlX, but party wallets are custodial: ' +
+      'PLATFORM_SIGNER signs for the buyer and the seller, and both keys live on this ' +
+      'host. The separation is structural, not cryptographic, until party wallets are ' +
+      'self-custodied — required before handling real funds.',
     );
   }
 }

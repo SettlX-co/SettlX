@@ -275,8 +275,8 @@ function renderPurchaseContract(doc: PDFKit.PDFDocument, c: DocContext) {
   doc.moveDown(0.4);
   doc.font('Times-Roman').fontSize(10).fillColor('#333').text(
     fr
-      ? `Tout litige est arbitré par un mécanisme de signature à seuil (2 sur 3) impliquant SettlX, Banque Delubac et une autorité d'arbitrage indépendante. À défaut de déblocage, les fonds non distribués sont automatiquement remboursés à l'acheteur après une fenêtre glissante de ${c.timelockWindowDays} jours sans activité validée.`
-      : `Any dispute is arbitrated through a 2-of-3 threshold-signature mechanism involving SettlX, Banque Delubac, and an independent arbitration authority. Absent a release, undistributed funds are automatically refunded to the buyer after a rolling ${c.timelockWindowDays}-day window with no validated activity.`,
+      ? `Tout litige est réglé par un mécanisme de signature à seuil (2 sur 3) entre l'acheteur, le vendeur et SettlX : deux signatures quelconques débloquent les fonds, aucune partie ne pouvant agir seule. L'acheteur et le vendeur peuvent donc régler entre eux, et SettlX ne peut que dénouer un blocage. À défaut de déblocage, les fonds non distribués sont automatiquement remboursés à l'acheteur après une fenêtre glissante de ${c.timelockWindowDays} jours sans activité validée.`
+      : `Any dispute is resolved through a 2-of-3 threshold-signature mechanism between the buyer, the seller and SettlX: any two signatures release the funds and no party can act alone. Buyer and seller may therefore settle between themselves, and SettlX can only break a deadlock. Absent a release, undistributed funds are automatically refunded to the buyer after a rolling ${c.timelockWindowDays}-day window with no validated activity.`,
   );
 
   doc.moveDown(1.2);
@@ -355,8 +355,8 @@ function renderDepositCertificate(doc: PDFKit.PDFDocument, c: DocContext) {
 
   doc.font('Times-Roman').fontSize(10).fillColor('#333').text(
     fr
-      ? `SettlX certifie que les fonds relatifs à la transaction n° ${c.reference} ont été déposés sur le compte d'entiercement dédié, gouverné par un mécanisme natif de signature à seuil 2 sur 3 (SettlX, Banque Delubac, autorité d'arbitrage), le maître de compte étant désactivé.`
-      : `SettlX certifies that the funds relating to transaction No. ${c.reference} have been deposited into the dedicated escrow account, governed by a native 2-of-3 threshold-signature mechanism (SettlX, Banque Delubac, arbitration authority), with the master key disabled.`,
+      ? `SettlX certifie que les fonds relatifs à la transaction n° ${c.reference} ont été déposés sur le compte d'entiercement dédié, gouverné par un mécanisme natif de signature à seuil 2 sur 3 (acheteur, vendeur, SettlX), le maître de compte étant désactivé.`
+      : `SettlX certifies that the funds relating to transaction No. ${c.reference} have been deposited into the dedicated escrow account, governed by a native 2-of-3 threshold-signature mechanism (buyer, seller, SettlX), with the master key disabled.`,
   );
   doc.moveDown(1);
 
@@ -377,8 +377,8 @@ function renderDepositCertificate(doc: PDFKit.PDFDocument, c: DocContext) {
   labelValue(doc,
     fr ? 'Gouvernance de la libération' : 'Release governance',
     fr
-      ? "La libération de chaque jalon requiert l’approbation de l’acheteur et celle de SettlX — SettlX seule ne peut jamais mouvementer les fonds. Banque Delubac intervient comme dépositaire des fonds fiat et n’approuve pas les libérations."
-      : "Release of each milestone requires the buyer’s approval and SettlX’s — SettlX alone can never move the funds. Banque Delubac acts as custodian for fiat funds and does not approve releases.");
+      ? "La libération de chaque jalon requiert deux approbations parmi trois : l’acheteur, le vendeur et SettlX. L’acheteur et le vendeur peuvent donc libérer entre eux, et SettlX seule ne peut jamais mouvementer les fonds. Banque Delubac intervient comme dépositaire des fonds fiat et n’approuve pas les libérations."
+      : "Release of each milestone requires two approvals out of three: the buyer, the seller and SettlX. Buyer and seller can therefore release between themselves, and SettlX alone can never move the funds. Banque Delubac acts as custodian for fiat funds and does not approve releases.");
 
   labelValue(doc,
     fr ? 'Remboursement automatique' : 'Automatic refund',

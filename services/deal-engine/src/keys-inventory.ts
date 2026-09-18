@@ -23,9 +23,9 @@ const SECRET_VARS = [
   ['FEE_ACCOUNT_SECRET', 'Fee account — collects the platform fee'],
   ['BUFFER_ACCOUNT_SECRET', 'Buffer pool — holds every active deal 10% ancillary slice'],
   ['MAKER_SECRET', 'Market maker — seeds DEX liquidity for cross-currency path payments'],
-  ['SETTLX_SECRET', 'Escrow quorum signer 1 of 3 (SettlX)'],
+  ['SETTLX_SECRET', 'SettlX seat in the 2-of-3 quorum (buyer, seller, SettlX)'],
   ['DELUBAC_SECRET', 'Legacy — in pre-2026-09 contracts’ signer sets; not used to sign'],
-  ['ARBITRATION_SECRET', 'Escrow quorum signer 3 of 3 (arbitration)'],
+  ['ARBITRATION_SECRET', 'Legacy — signs only for pre-2026-09-18 escrows; not in new ones'],
   ['ESCROW_SECRET', 'Legacy escrow account (pre-Soroban native multisig design)'],
   ['SELLER_SECRET', 'Demo seller account'],
 ] as const;

@@ -34,9 +34,9 @@ const ROLES = [
   'FEE_ACCOUNT',      // collects platform fees
   'BUFFER_ACCOUNT',   // pools every deal's 10% ancillary-cost buffer
   'MAKER',            // SDEX market maker for EURC<->USDC path payments
-  'SETTLX',           // 2-of-3 signer 1
-  'DELUBAC',          // 2-of-3 signer 2
-  'ARBITRATION',      // 2-of-3 signer 3 (cold storage in prod)
+  'SETTLX',           // SettlX seat in the 2-of-3 (buyer, seller, SettlX)
+  'DELUBAC',          // legacy — in pre-2026-09 signer sets, never signs now
+  'ARBITRATION',      // legacy — signs only for escrows deployed before 2026-09-18
   'ESCROW',           // legacy classic-escrow account (kept for back-compat)
   'SELLER',           // demo seller payout account
 ] as const;

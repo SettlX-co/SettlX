@@ -59,9 +59,14 @@ async function main() {
     const op = await repo.createOperator(email, passwordHash, institution, process.env.ACCOUNT_NAME);
     console.log(`created operator ${email} (${institution}) id=${op?.id}`);
     console.log(
-      '\nThis account is half of the 2-of-3 release quorum. It can propose and\n' +
-      'co-sign the movement of escrowed funds. Enroll a security key on it and\n' +
-      'move MFA_ENFORCEMENT to `on` once both institutions have one.',
+      institution === 'SETTLX'
+        ? '\nThis account holds SettlX\'s seat in the 2-of-3 escrow quorum (buyer,\n' +
+          'seller, SettlX). It co-signs a release the parties have approved, or\n' +
+          'breaks a deadlock together with either of them — never alone. Enroll a\n' +
+          'security key on it and move MFA_ENFORCEMENT to `on`.'
+        : '\nThis account is read-only. Delubac holds no escrow key and approves\n' +
+          'nothing: it views deals as fiat custodian and confirms or rejects bank\n' +
+          'transfers. Enroll a security key on it and move MFA_ENFORCEMENT to `on`.',
     );
     process.exit(0);
   }
