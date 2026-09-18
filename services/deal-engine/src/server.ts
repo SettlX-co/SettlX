@@ -246,6 +246,11 @@ async function resolveApprover(
  * a hardcoded 'settlx+delubac' that stopped being true when Delubac lost its
  * vote. An audit line naming approvers who did not approve is worse than none.
  */
+/** The approver labels on a proposal, in order, for the on-chain signature. */
+function approverNames(p: any): string[] {
+  return ((p?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver);
+}
+
 function approverActor(p: any): string {
   const names = ((p?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver);
   return names.length ? names.join('+').toLowerCase() : 'settlx';
@@ -2198,7 +2203,7 @@ app.post('/v1/deals/:id/release/propose', { preHandler: requireAuth }, async (re
   const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
-  const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER']);
+  const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const p = await repo.createProposal(id, 'RELEASE', approver, rationale);
   return reply.code(201).send({
@@ -2212,7 +2217,7 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireAuth }, async (req
   const { rationale } = (req.body as any) ?? {};
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
-  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   let p;
   try { p = await repo.addApproval(id, 'RELEASE', approver, rationale); }
@@ -2225,7 +2230,7 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireAuth }, async (req
   // this call that moves money, and demanding a ceremony for a signature that
   // only records an intent would train operators to tap their key reflexively.
   if (!(await requireStepUp(req, reply, { op: 'deal-release', dealId: id }))) return;
-  const { txHash, payout } = await orch.executeRelease(id);
+  const { txHash, payout } = await orch.executeRelease(id, approverNames(p));
   await repo.markProposalExecuted(id, 'RELEASE', txHash);
   await repo.updateContext(id, { multisigThresholdMet: true });
   await repo.apply(id, 'RELEASE_SUBMITTED', approverActor(p));
@@ -2244,7 +2249,7 @@ app.post('/v1/deals/:id/refund/propose', { preHandler: requireAuth }, async (req
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
-  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
@@ -2260,7 +2265,7 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   const { id } = req.params as any;
   const dealForRefund = await repo.get(id);
   if (!dealForRefund) return reply.code(404).send({ error: 'not_found' });
-  const approver = await resolveApprover(req, reply, dealForRefund, ['SETTLX', 'BUYER']);
+  const approver = await resolveApprover(req, reply, dealForRefund, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const { rationale } = (req.body as any) ?? {};
   let p;
@@ -2272,7 +2277,7 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   }
   if (!(await requireStepUp(req, reply, { op: 'deal-refund', dealId: id }))) return;
   const dealBefore = await repo.get(id);
-  const { txHash, refunded } = await orch.executeRefund(id, true);
+  const { txHash, refunded } = await orch.executeRefund(id, true, approverNames(p));
   await repo.markProposalExecuted(id, 'REFUND', txHash);
   await repo.updateContext(id, { multisigThresholdMet: true });
   await repo.apply(id, 'RAISE_DISPUTE', 'system');
@@ -2609,7 +2614,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
     return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
   const dealForApproval = await repo.get(id);
-  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const p = await repo.createMilestoneProposal(id, m.id, approver, rationale);
   return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
@@ -2623,7 +2628,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
 
   const dealForApproval = await repo.get(id);
-  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
+  const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
 
   const p = await repo.addMilestoneApproval(id, m.id, approver, rationale);
@@ -2633,7 +2638,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
 
   if (!(await requireStepUp(req, reply, { op: 'milestone-release', dealId: id, milestoneSeq: Number(seq) }))) return;
 
-  const { txHash, allReleased } = await orch.releaseMilestone(id, m.id);
+  const { txHash, allReleased } = await orch.releaseMilestone(id, m.id, approverNames(p));
   await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
   await repo.markMilestoneProposalExecuted(id, m.id, txHash);
   await repo.recordSettlement(id, txHash);

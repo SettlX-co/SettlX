@@ -221,23 +221,29 @@ export async function mintToContract(tokenSac: string, toContractId: string, amo
  * embed the signing key's own public key, which is what the host checks against
  * the account's signer set.
  */
-type AuthSigner = { address: string; key: Keypair };
+export type AuthSigner = { address: string; key: Keypair };
 
 // --- multi-party invoke (release / early refund / buffer payouts) ---
 async function invokeWithApprovers(
   contractId: string,
   fn: 'release_amount' | 'refund' | 'pay_platform_fee' | 'pay_third_party',
-  approverKeys: Keypair[],
+  // The escrow's signers are the BUYER, the SELLER and SettlX, and any two of
+  // them can move funds: the parties can settle between themselves without the
+  // platform, and SettlX is the tie-breaker when one side stalls. So an
+  // approver is an ADDRESS plus whatever key signs for it — not a keypair. For
+  // SettlX those coincide; for a buyer or seller on a custodial wallet the
+  // address is theirs and the signing key is PLATFORM_SIGNER.
+  approvers: AuthSigner[],
   extraArgs: xdr.ScVal[] = [],          // e.g. [amount] for release_amount
-  // Addresses beyond the approver set whose authorization the contract also
-  // demands — today just the buyer, for pay_third_party.
+  // Addresses the contract demands beyond the approver set — cfg.buyer for
+  // pay_third_party, which is required whether or not the buyer also approved.
   extraAuth: AuthSigner[] = [],
 ): Promise<string> {
   const submitter = sponsorKeypair();
   const c = new Contract(contractId);
   const op = c.call(
     fn,
-    nativeToScVal(approverKeys.map((k) => new Address(k.publicKey()))),
+    nativeToScVal(approvers.map((a) => new Address(a.address))),
     ...extraArgs,
   );
 
@@ -258,20 +264,14 @@ async function invokeWithApprovers(
       continue;
     }
     const required = Address.fromScAddress(entry.credentials().address().address()).toString();
-    const approver = approverKeys.find((k) => k.publicKey() === required);
-    if (approver) {
-      const signed = await authorizeEntry(entry, async (preimage) => approver.sign(hash(preimage.toXDR())), validUntil, PASSPHRASE);
-      signedAuth.push(signed);
-      continue;
-    }
-    // Not one of the escrow signers — an address authorized by a different key
-    // (a custodial buyer wallet signed by PLATFORM_SIGNER). Hand the Keypair
-    // itself to authorizeEntry so the entry carries the SIGNING key's public
-    // key; a bare callback would leave the required address's own public key in
-    // the signature struct and the host would reject it.
-    const extra = extraAuth.find((s) => s.address === required);
-    if (!extra) throw new Error(`no key for required auth address ${required}`);
-    signedAuth.push(await authorizeEntry(entry, extra.key, validUntil, PASSPHRASE));
+    const signer = [...approvers, ...extraAuth].find((a) => a.address === required);
+    if (!signer) throw new Error(`no key for required auth address ${required}`);
+    // The Keypair is handed to authorizeEntry rather than a bare sign callback
+    // so the entry carries the SIGNING key's public key. For a custodial wallet
+    // that is PLATFORM_SIGNER, not the account's own address — a callback would
+    // leave the required address in the signature struct and the host would
+    // reject it. For a key that signs for itself the two are the same.
+    signedAuth.push(await authorizeEntry(entry, signer.key, validUntil, PASSPHRASE));
   }
 
   const freshAccount = await server.getAccount(submitter.publicKey());
@@ -289,15 +289,15 @@ async function invokeWithApprovers(
 
 export async function releaseTranche(
   contractId: string,
-  approverKeys: Keypair[],
+  approvers: AuthSigner[],
   amountDecimal: string,
 ): Promise<string> {
   const amount = nativeToScVal(toI128Stroops(amountDecimal), { type: 'i128' });
-  return invokeWithApprovers(contractId, 'release_amount', approverKeys, [amount]);
+  return invokeWithApprovers(contractId, 'release_amount', approvers, [amount]);
 }
 
-export async function refundEarly(contractId: string, approverKeys: Keypair[]): Promise<string> {
-  return invokeWithApprovers(contractId, 'refund', approverKeys);
+export async function refundEarly(contractId: string, approvers: AuthSigner[]): Promise<string> {
+  return invokeWithApprovers(contractId, 'refund', approvers);
 }
 
 /**
@@ -311,11 +311,11 @@ export async function refundEarly(contractId: string, approverKeys: Keypair[]): 
  */
 export async function payPlatformFee(
   contractId: string,
-  approverKeys: Keypair[],
+  approvers: AuthSigner[],
   amountDecimal: string,
   payoutRef: bigint | number,
 ): Promise<string> {
-  return invokeWithApprovers(contractId, 'pay_platform_fee', approverKeys, [
+  return invokeWithApprovers(contractId, 'pay_platform_fee', approvers, [
     nativeToScVal(toI128Stroops(amountDecimal), { type: 'i128' }),
     nativeToScVal(BigInt(payoutRef), { type: 'u64' }),
   ]);
@@ -335,7 +335,7 @@ export async function payPlatformFee(
  */
 export async function payThirdParty(
   contractId: string,
-  approverKeys: Keypair[],
+  approvers: AuthSigner[],
   buyer: { address: string; signer: Keypair },
   payee: string,
   amountDecimal: string,
@@ -344,7 +344,7 @@ export async function payThirdParty(
   return invokeWithApprovers(
     contractId,
     'pay_third_party',
-    approverKeys,
+    approvers,
     [
       addr(payee),
       nativeToScVal(toI128Stroops(amountDecimal), { type: 'i128' }),
@@ -419,4 +419,19 @@ export async function transferToContract(
   );
   const res = await invokeSimple(signer, op, fromPublicKey);
   return res.txHash;
+}
+
+/**
+ * The addresses in a deployed escrow's signer set.
+ *
+ * Read from the contract rather than assumed, because the set is fixed at
+ * deployment and this platform has changed it: escrows created before
+ * 2026-09-18 list SettlX, Banque Delubac and an arbitration key, while those
+ * created after list the buyer, the seller and SettlX. Signing the wrong pair
+ * fails the threshold check, so the caller has to know which era it is dealing
+ * with — and the contract is the only source that cannot drift.
+ */
+export async function escrowSigners(contractId: string): Promise<string[]> {
+  const cfg = await readScalar<{ signers: string[] }>(contractId, 'config');
+  return (cfg?.signers ?? []).map(String);
 }

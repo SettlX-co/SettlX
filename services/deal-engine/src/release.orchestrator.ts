@@ -30,6 +30,8 @@ import {
   fromI128Stroops,
   platformFeeBalances,
   escrowDeadline,
+  escrowSigners,
+  type AuthSigner,
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
 import { secretOrUndefined } from './secrets';
@@ -181,17 +183,23 @@ export class ReleaseOrchestrator {
       seller: await this.sellerAddress(deal),
       platform: reqEnv('FEE_ACCOUNT_PUBKEY'),
       tokenSac,
-      // SettlX and an independent arbitration key. Banque Delubac is the fiat
-      // custodian and holds NO key here — it executes the payment instructions
-      // SettlX sends it and signs nothing on chain.
+      // The three parties to the trade: buyer, seller and SettlX. Any two of
+      // them move funds.
       //
-      // Note what this quorum is and is not. Both keys are operated by SettlX
-      // today, so 2-of-2 is not two independent parties; the control that makes
-      // a release require someone other than SettlX is the BUYER's approval,
-      // enforced by the platform (approvers.ts). Putting that requirement on
-      // chain means a v3 contract in which release_amount demands
-      // cfg.buyer.require_auth(), which this contract does not.
-      signers: [settlxKey().publicKey(), arbitrationKey().publicKey()],
+      // That is what makes this an escrow rather than a platform wallet. Buyer
+      // and seller can settle between themselves with no involvement from
+      // SettlX at all; SettlX is the tie-breaker that unlocks a deal when one
+      // side stalls or a dispute is resolved. No single party can move
+      // anything, and the platform is not on the critical path for a
+      // cooperative settlement.
+      //
+      // Banque Delubac holds no key: it is the fiat custodian and executes the
+      // payment instructions SettlX sends it.
+      signers: [
+        await this.buyerAddress(deal),
+        await this.sellerAddress(deal),
+        settlxKey().publicKey(),
+      ],
       threshold: 2,
       timelockWindowSecs,
       totalDecimal: dp7(totalPayout),
@@ -206,6 +214,62 @@ export class ReleaseOrchestrator {
     await this.repo.setEscrowContract(dealId, contractId, timelockWindowSecs, 'ESCROW');
 
     return { contractId, timelockWindowSecs };
+  }
+
+
+  /**
+   * The two signers that will authorise an on-chain action for this deal.
+   *
+   * `approved` is who agreed in the platform — 'BUYER', 'SELLER' or 'SETTLX'.
+   * Any two of the three can move funds, so the signature set must reflect the
+   * two that actually approved rather than a fixed pair: a release the buyer
+   * and seller agreed between themselves should be signed by them, not by the
+   * platform on their behalf.
+   *
+   * Buyer and seller wallets are custodial, so the signing key for those
+   * addresses is PLATFORM_SIGNER while the authorising address stays theirs.
+   * That is the honest limit of the current arrangement — the separation is
+   * structural, not cryptographic, until wallets become non-custodial — and it
+   * is the same limit pay_third_party already has.
+   *
+   * ESCROWS DEPLOYED BEFORE 2026-09-18 have a different signer set: SettlX,
+   * Banque Delubac and an arbitration key, fixed at deployment and unchangeable.
+   * Their buyer and seller cannot satisfy the threshold at all, so those fall
+   * back to the platform keys. Read from the contract rather than inferred from
+   * a column, because the contract is the only source that cannot drift.
+   */
+  private async approverSigners(deal: any, approved?: string[]): Promise<AuthSigner[]> {
+    const buyer = await this.buyerAddress(deal);
+    const seller = await this.sellerAddress(deal);
+    const settlx = settlxKey();
+
+    const signers = await escrowSigners(deal.escrowContractId).catch(() => [] as string[]);
+    const partyEra = signers.includes(buyer);
+
+    if (!partyEra) {
+      // Legacy instance: the parties are not signers on it. SettlX plus the
+      // arbitration key satisfies its 2-of-3 exactly as SettlX plus Delubac
+      // did, and needs no migration.
+      return [
+        { address: settlx.publicKey(), key: settlx },
+        { address: arbitrationKey().publicKey(), key: arbitrationKey() },
+      ];
+    }
+
+    const byIdentity: Record<string, AuthSigner> = {
+      BUYER: { address: buyer, key: platformSigner() },
+      SELLER: { address: seller, key: platformSigner() },
+      SETTLX: { address: settlx.publicKey(), key: settlx },
+    };
+    const chosen = (approved ?? [])
+      .map((a) => byIdentity[a])
+      .filter(Boolean)
+      .slice(0, 2);
+    // Falling back to buyer + SettlX rather than throwing: an older proposal
+    // may carry approver labels this mapping does not know, and refusing to
+    // release money the parties have already agreed to release would be the
+    // worse failure.
+    return chosen.length === 2 ? chosen : [byIdentity.BUYER, byIdentity.SETTLX];
   }
 
   /** True once this deal's buffer is held by its own escrow contract. */
@@ -401,7 +465,7 @@ export class ReleaseOrchestrator {
           // the case where the same reservation is retried directly.
           await payThirdParty(
             deal.escrowContractId!,
-            [settlxKey(), arbitrationKey()],
+            await this.approverSigners(deal, ['SETTLX', 'BUYER']),
             { address: await this.buyerAddress(deal), signer: platformSigner() },
             toWallet,
             amount,
@@ -486,7 +550,7 @@ export class ReleaseOrchestrator {
     }
 
     if (!deal.escrowContractId) return null;
-    const approvers = [settlxKey(), arbitrationKey()];
+    const approvers = await this.approverSigners(deal, ['SETTLX', 'BUYER']);
 
     // 1) The platform fee. Threshold signers only — both the destination and
     //    the ceiling were fixed at construction, so there is nothing
@@ -613,6 +677,9 @@ export class ReleaseOrchestrator {
   async releaseMilestone(
     dealId: string,
     milestoneId: string,
+    // Who approved, so the on-chain signature is cast by the two parties that
+    // actually agreed rather than by a fixed pair.
+    approved?: string[],
   ): Promise<{ txHash: string; payout: string; allReleased: boolean }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
@@ -639,7 +706,7 @@ export class ReleaseOrchestrator {
 
     const txHash = await releaseTranche(
       deal.escrowContractId,
-      [settlxKey(), arbitrationKey()],
+      await this.approverSigners(deal, approved),
       dp7(tranche),
     );
 
@@ -667,6 +734,7 @@ export class ReleaseOrchestrator {
   async refund(
     dealId: string,
     opts?: { force?: boolean },
+    approved?: string[],
   ): Promise<{ txHash: string; refunded: string }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
@@ -676,11 +744,12 @@ export class ReleaseOrchestrator {
 
     // With the rolling timelock the contract enforces the deadline itself; we
     // try the no-signer timelock path first when forced=false, else 2-of-3.
+    const signers = await this.approverSigners(deal, approved);
     const txHash = !opts?.force
       ? await refundTimelock(deal.escrowContractId).catch(() =>
-          refundEarly(deal.escrowContractId!, [settlxKey(), arbitrationKey()]),
+          refundEarly(deal.escrowContractId!, signers),
         )
-      : await refundEarly(deal.escrowContractId, [settlxKey(), arbitrationKey()]);
+      : await refundEarly(deal.escrowContractId, signers);
 
     return { txHash, refunded: fromI128Stroops(balBefore) };
   }
@@ -696,8 +765,8 @@ export class ReleaseOrchestrator {
     return escrowDeadline(deal.escrowContractId);
   }
 
-  async executeRefund(dealId: string, force: boolean) {
-    return this.refund(dealId, { force });
+  async executeRefund(dealId: string, force: boolean, approved?: string[]) {
+    return this.refund(dealId, { force }, approved);
   }
 
   /**
@@ -841,17 +910,17 @@ export class ReleaseOrchestrator {
     return this.repo.walletForDeal(deal.sellerId, deal.id, { mayCreate: !deal.escrowContractId });
   }
 
-  async releaseAll(dealId: string): Promise<{ txHash: string; payout: string }> {
+  async releaseAll(dealId: string, approved?: string[]): Promise<{ txHash: string; payout: string }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
     const bal = await tokenBalance(sacFor(payoutCurrency), deal.escrowContractId);
     const remaining = fromI128Stroops(bal);
-    const txHash = await releaseTranche(deal.escrowContractId, [settlxKey(), arbitrationKey()], remaining);
+    const txHash = await releaseTranche(deal.escrowContractId, await this.approverSigners(deal, approved), remaining);
     return { txHash, payout: remaining };
   }
 
-  async executeRelease(dealId: string) {
-    return this.releaseAll(dealId);
+  async executeRelease(dealId: string, approved?: string[]) {
+    return this.releaseAll(dealId, approved);
   }
 }

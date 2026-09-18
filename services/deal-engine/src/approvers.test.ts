@@ -1,8 +1,9 @@
 import { permittedApprover, usedWebAuthn, custodianMayPerform } from './approvers';
 
-const DEAL = { buyerId: 'buyer-1' };
-const RELEASE = ['SETTLX', 'BUYER'] as const;
-const REFUND = ['SETTLX', 'BUYER'] as const;
+const DEAL = { buyerId: 'buyer-1', sellerId: 'seller-1' };
+const RELEASE = ['SETTLX', 'BUYER', 'SELLER'] as const;
+const REFUND = ['SETTLX', 'BUYER', 'SELLER'] as const;
+const FINALISE = ['SETTLX', 'BUYER'] as const;
 const noWebAuthn = { requireWebAuthnForOperators: false };
 
 const settlx = { role: 'OPERATOR', institution: 'SETTLX' };
@@ -30,20 +31,40 @@ describe('Delubac no longer validates', () => {
   });
 });
 
-describe('the buyer takes the second seat on a release', () => {
-  it('accepts the deal\'s own buyer', () => {
-    expect(permittedApprover(buyer, DEAL, RELEASE, noWebAuthn)).toEqual({ ok: true, approver: 'BUYER' });
+describe('the escrow is 2-of-3 between buyer, seller and SettlX', () => {
+  // Any two of the three move funds. Buyer and seller settling between
+  // themselves is the case that makes this an escrow rather than a platform
+  // wallet — it must not require SettlX at all.
+  it('accepts the seller, so buyer and seller can settle without SettlX', () => {
+    expect(permittedApprover(seller, DEAL, RELEASE, noWebAuthn)).toEqual({ ok: true, approver: 'SELLER' });
   });
 
-  it('refuses the seller', () => {
-    expect(permittedApprover(seller, DEAL, RELEASE, noWebAuthn).ok).toBe(false);
+  it('accepts all three on a refund', () => {
+    for (const [who, id] of [[settlx, 'SETTLX'], [buyer, 'BUYER'], [seller, 'SELLER']] as const) {
+      expect(permittedApprover(who, DEAL, REFUND, noWebAuthn)).toEqual({ ok: true, approver: id });
+    }
+  });
+
+  // FINALISE commits the BUYER's money — it deploys the contract and mints the
+  // invoice and buffer into it. Seller plus SettlX must not be able to put up
+  // funds the buyer has not agreed to.
+  it('refuses the seller on finalise, which commits buyer funds', () => {
+    expect(permittedApprover(seller, DEAL, FINALISE, noWebAuthn).ok).toBe(false);
+    expect(permittedApprover(buyer, DEAL, FINALISE, noWebAuthn)).toEqual({ ok: true, approver: 'BUYER' });
+  });
+});
+
+describe('party identity is matched per deal', () => {
+  it('accepts the deal\'s own buyer', () => {
+    expect(permittedApprover(buyer, DEAL, RELEASE, noWebAuthn)).toEqual({ ok: true, approver: 'BUYER' });
   });
 
   // Identity is by userId. Matching on email or display name would compare
   // ciphertext on any path that skipped the decrypt, which fails open or closed
   // depending on the path — neither acceptable for an approval.
-  it('refuses a customer who is the buyer of some OTHER deal', () => {
+  it('refuses a customer who is a party to some OTHER deal', () => {
     expect(permittedApprover(buyer, { buyerId: 'someone-else' }, RELEASE, noWebAuthn).ok).toBe(false);
+    expect(permittedApprover(seller, { sellerId: 'someone-else' }, RELEASE, noWebAuthn).ok).toBe(false);
   });
 
   it('refuses when the deal could not be loaded', () => {

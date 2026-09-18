@@ -58,9 +58,13 @@ type Proposal = {
  * delivered, with the seller holding no vote.
  */
 const EXPECTED_APPROVERS: Record<'RELEASE' | 'REFUND' | 'FINALISE', readonly string[]> = {
-  RELEASE: ['SETTLX', 'BUYER'],
-  FINALISE: ['SETTLX', 'BUYER'],
-  REFUND: ['SETTLX', 'DELUBAC'],
+  // 2-of-3 between the parties to the trade. Any two move funds: buyer and
+  // seller can settle without SettlX, and SettlX unlocks a stalled deal.
+  RELEASE: ['BUYER', 'SELLER', 'SETTLX'],
+  REFUND: ['BUYER', 'SELLER', 'SETTLX'],
+  // Finalise commits the BUYER's money — it deploys the escrow and mints the
+  // invoice into it — so seller plus SettlX must not be able to do it.
+  FINALISE: ['BUYER', 'SETTLX'],
 };
 
 /**
@@ -130,22 +134,18 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const toast = useToast();
   const isOperator = session?.role === 'OPERATOR';
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
-  // The approval identity this session casts. Banque Delubac is the fiat
-  // custodian now — it views deals and executes transfer orders, it does not
-  // vote — so the buyer fills the second seat on releases and finalisation.
-  // Approvals are counted per identity, so this string IS the vote.
-  const me = isOperator ? session?.institution : (isBuyer ? 'BUYER' : undefined);
-  // Refunds are the exception and stay institutional: letting the buyer cast
-  // one of the two would let buyer plus platform claw funds back from a seller
-  // who has delivered, with the seller holding no vote. See approvers.ts.
-  // Delubac approves nothing at all — not releases, not refunds, not disputes.
-  // Every write from it is refused by the server, so showing it a control is
-  // showing it a guaranteed 403 dressed as authority.
-  const isCustodian = isOperator && session?.institution === 'DELUBAC';
-  const canApprove = (isOperator && !isCustodian) || isBuyer;
-  const canApproveSettlement = canApprove;
   const isSeller = session?.role === 'CUSTOMER' && session?.party === 'SELLER';
   const isInspector = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
+  // The approval identity this session casts. The escrow is 2-of-3 between the
+  // buyer, the seller and SettlX, and approvals are counted per identity — so
+  // this string IS the vote.
+  const me = isOperator ? session?.institution : (isBuyer ? 'BUYER' : isSeller ? 'SELLER' : undefined);
+  // Banque Delubac is the fiat custodian: it holds no key in the escrow and
+  // approves nothing. Every write from it is refused by the server, so showing
+  // it a control would be showing it a guaranteed 403 dressed as authority.
+  const isCustodian = isOperator && session?.institution === 'DELUBAC';
+  const canApprove = (isOperator && !isCustodian) || isBuyer || isSeller;
+  const canApproveSettlement = canApprove;
 
   const [deal, setDeal] = useState<Deal | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
@@ -524,9 +524,9 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
       );
     }
-    // Delubac lands here too: it can see a milestone awaiting release, and has
-    // nothing to press.
-    if (m.state === 'ACCEPTED' && (isSeller || isInspector || isOperator)) {
+    // Whoever cannot act on it: the inspector, and Delubac. The seller reaches
+    // the branch above now — it holds one of the three escrow seats.
+    if (m.state === 'ACCEPTED' && (isInspector || isCustodian)) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingValidators')}</span>;
     }
     if (m.state === 'DISPUTED') {

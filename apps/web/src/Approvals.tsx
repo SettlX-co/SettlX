@@ -15,15 +15,15 @@ import { usePolling } from './usePolling';
 // Refunds still take Delubac — see approvers.ts for why the buyer must not
 // approve the return of their own escrowed funds.
 const EXPECTED_APPROVERS: Record<string, readonly string[]> = {
-  RELEASE: ['SETTLX', 'BUYER'],
-  FINALISE: ['SETTLX', 'BUYER'],
-  REFUND: ['SETTLX', 'DELUBAC'],
+  RELEASE: ['BUYER', 'SELLER', 'SETTLX'],
+  REFUND: ['BUYER', 'SELLER', 'SETTLX'],
+  FINALISE: ['BUYER', 'SETTLX'],
 };
 // Expected, plus anyone who actually signed and is not expected: proposals
 // raised before the change carry a real DELUBAC approval, and dropping it from
 // the display would misreport what happened.
 const chipsFor = (kind: string, signed: Set<string>) => {
-  const expected = EXPECTED_APPROVERS[kind] ?? ['SETTLX', 'BUYER'];
+  const expected = EXPECTED_APPROVERS[kind] ?? ['BUYER', 'SELLER', 'SETTLX'];
   return [...expected, ...[...signed].filter((a) => !expected.includes(a))];
 };
 

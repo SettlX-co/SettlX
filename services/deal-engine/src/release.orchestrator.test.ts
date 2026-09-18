@@ -53,16 +53,20 @@ const mockIsSettled = jest.fn(async () => false);
 const mockPayThirdParty = jest.fn(async () => 'tx-third-party');
 const mockPayPlatformFee = jest.fn(async () => 'tx-platform-fee');
 const mockRefundEarly = jest.fn(async () => 'tx-refund');
+const mockReleaseTranche = jest.fn(async () => 'tx-release');
 const mockDeployEscrowInstance = jest.fn(async () => 'CONTRACT_NEW');
 const mockReleasedStroops = jest.fn(async () => 0n);
 const mockTotalStroops = jest.fn(async () => 0n);
+// Default: a party-era escrow, whose signer set is buyer + seller + SettlX.
+// Tests that need the legacy set (SettlX + Delubac + arbitration) override it.
+const mockEscrowSigners = jest.fn(async () => [] as string[]);
 
 jest.mock('@settlx/settlement', () => ({
   __esModule: true,
   deployEscrowInstance: (...a: any[]) => mockDeployEscrowInstance(...a),
   mintToContract: (...a: any[]) => mockMintToContract(...a),
   transferToContract: (...a: any[]) => mockTransferToContract(...a),
-  releaseTranche: jest.fn(async () => 'tx-release'),
+  releaseTranche: (...a: any[]) => mockReleaseTranche(...a),
   refundTimelock: jest.fn(),
   refundEarly: (...a: any[]) => mockRefundEarly(...a),
   payPlatformFee: (...a: any[]) => mockPayPlatformFee(...a),
@@ -80,6 +84,7 @@ jest.mock('@settlx/settlement', () => ({
   fromI128Stroops: (v: bigint) => (Number(v) / 1e7).toFixed(7),
   platformFeeBalances: jest.fn(),
   escrowDeadline: jest.fn(),
+  escrowSigners: (...a: any[]) => mockEscrowSigners(...a),
   mintToAccount: (...a: any[]) => mockMintToAccount(...a),
 }));
 
@@ -110,6 +115,9 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Party-era by default: the buyer is in the signer set, so releases are
+  // signed by whichever two parties approved.
+  mockEscrowSigners.mockResolvedValue([BUYER_WALLET, SELLER_WALLET, SETTLX_KP.publicKey()] as never);
 });
 
 // Local stroop helper — the real one lives in deal.repository.ts, but importing
@@ -429,14 +437,16 @@ describe('provisioning a deal whose buffer lives in the contract', () => {
         totalDecimal: '1000.0000000',
         bufferTotalDecimal: '100.0000000',
         platformFeeDecimal: '20.0000000',
-        // Delubac is the fiat custodian and holds no escrow key. Deploying it
-        // into the signer set would contradict what the platform tells its
-        // banking partner, and the signer set is immutable once deployed.
-        signers: [SETTLX_KP.publicKey(), ARBITRATION_KP.publicKey()],
+        // The three parties to the trade. Any two move funds, so buyer and
+        // seller can settle without SettlX and SettlX can unlock a stalled
+        // deal — neither of which works if the platform holds two of three.
+        signers: [BUYER_WALLET, SELLER_WALLET, SETTLX_KP.publicKey()],
         threshold: 2,
       }),
     );
-    expect(mockDeployEscrowInstance.mock.calls[0][0].signers).not.toContain(DELUBAC_KP.publicKey());
+    const deployed = mockDeployEscrowInstance.mock.calls[0][0] as any;
+    expect(deployed.signers).not.toContain(DELUBAC_KP.publicKey());
+    expect(deployed.signers).not.toContain(ARBITRATION_KP.publicKey());
     // The marker is written in the same call as the contract id — a deal
     // recorded as ESCROW against a buffer_total = 0 contract would panic on its
     // first ancillary payment.
@@ -767,5 +777,94 @@ describe('provisioning is idempotent', () => {
     const deal = baseDeal({ escrowContractId: null, bufferLocation: 'POOLED' });
     await new ReleaseOrchestrator(fakeRepo(deal)).provisionEscrow(deal.id);
     expect(mockDeployEscrowInstance).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The escrow is 2-of-3 between buyer, seller and SettlX. The pair that SIGNS
+// on chain must be the pair that APPROVED in the platform — otherwise the
+// threshold is satisfied by parties who never agreed, and "any two of three"
+// is decoration.
+// ---------------------------------------------------------------------------
+describe('the approvers who agreed are the ones who sign', () => {
+  const addrs = (calls: any[], i = 1) => (calls[0][i] as Array<{ address: string }>).map((a) => a.address);
+
+  it('signs with buyer and seller when they settled between themselves', async () => {
+    const deal = escrowDeal();
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+    mockReleasedStroops.mockResolvedValueOnce(0n as never);
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);
+
+    const repo = fakeRepo(deal) as any;
+    repo.listMilestones = jest.fn(async () => [{ id: 'm1', seq: 1, pct: 100 }]);
+    await new ReleaseOrchestrator(repo).releaseMilestone(deal.id, 'm1', ['BUYER', 'SELLER']);
+
+    // SettlX is not on the critical path for a cooperative settlement.
+    expect(addrs(mockReleaseTranche.mock.calls)).toEqual([BUYER_WALLET, SELLER_WALLET]);
+    expect(addrs(mockReleaseTranche.mock.calls)).not.toContain(SETTLX_KP.publicKey());
+  });
+
+  it('signs with SettlX and the seller when SettlX unlocks a stalled buyer', async () => {
+    const deal = escrowDeal();
+    const repo = fakeRepo(deal) as any;
+    repo.listMilestones = jest.fn(async () => [{ id: 'm1', seq: 1, pct: 100 }]);
+    mockReleasedStroops.mockResolvedValueOnce(0n as never);
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);
+
+    await new ReleaseOrchestrator(repo).releaseMilestone(deal.id, 'm1', ['SETTLX', 'SELLER']);
+
+    expect(addrs(mockReleaseTranche.mock.calls)).toEqual([SETTLX_KP.publicKey(), SELLER_WALLET]);
+  });
+
+  // Buyer and seller wallets are custodial, so PLATFORM_SIGNER signs for those
+  // addresses while the authorising address stays theirs. The separation is
+  // structural, not cryptographic, until wallets are non-custodial — worth
+  // pinning so nobody later reads it as three independent keys.
+  it('authorises party addresses with the platform signing key', async () => {
+    const deal = escrowDeal();
+    const repo = fakeRepo(deal) as any;
+    repo.listMilestones = jest.fn(async () => [{ id: 'm1', seq: 1, pct: 100 }]);
+    mockReleasedStroops.mockResolvedValueOnce(0n as never);
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);
+
+    await new ReleaseOrchestrator(repo).releaseMilestone(deal.id, 'm1', ['BUYER', 'SELLER']);
+
+    const signers = mockReleaseTranche.mock.calls[0][1] as Array<{ address: string; key: any }>;
+    for (const s of signers) expect(s.key).toBeDefined();
+    expect(signers.map((s) => s.address)).toEqual([BUYER_WALLET, SELLER_WALLET]);
+  });
+
+  // Escrows deployed before the signer set changed list SettlX, Delubac and an
+  // arbitration key, fixed at deployment. Their buyer and seller cannot satisfy
+  // the threshold at all, so signing with them would fail — read the contract
+  // rather than assume the current model.
+  it('falls back to the platform keys on a legacy escrow', async () => {
+    mockEscrowSigners.mockResolvedValue(
+      [SETTLX_KP.publicKey(), DELUBAC_KP.publicKey(), ARBITRATION_KP.publicKey()] as never,
+    );
+    const deal = escrowDeal();
+    const repo = fakeRepo(deal) as any;
+    repo.listMilestones = jest.fn(async () => [{ id: 'm1', seq: 1, pct: 100 }]);
+    mockReleasedStroops.mockResolvedValueOnce(0n as never);
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);
+
+    await new ReleaseOrchestrator(repo).releaseMilestone(deal.id, 'm1', ['BUYER', 'SELLER']);
+
+    expect(addrs(mockReleaseTranche.mock.calls)).toEqual([SETTLX_KP.publicKey(), ARBITRATION_KP.publicKey()]);
+  });
+
+  it('falls back to buyer + SettlX when the approver labels are unrecognised', async () => {
+    // An older proposal may carry labels this mapping does not know. Refusing
+    // to release money the parties already agreed to release is the worse
+    // failure, so it proceeds rather than throwing.
+    const deal = escrowDeal();
+    const repo = fakeRepo(deal) as any;
+    repo.listMilestones = jest.fn(async () => [{ id: 'm1', seq: 1, pct: 100 }]);
+    mockReleasedStroops.mockResolvedValueOnce(0n as never);
+    mockTotalStroops.mockResolvedValueOnce(10_000_000_000n as never);
+
+    await new ReleaseOrchestrator(repo).releaseMilestone(deal.id, 'm1', ['DELUBAC', 'MYSTERY']);
+
+    expect(addrs(mockReleaseTranche.mock.calls)).toEqual([BUYER_WALLET, SETTLX_KP.publicKey()]);
   });
 });
