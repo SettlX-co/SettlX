@@ -1,0 +1,318 @@
+import { ethers } from 'ethers';
+import { ERC20_ABI, ESCROW_ABI } from './abi';
+import { GAS_CALL, GAS_CREATE, makeProvider } from './provider';
+import { activatePayload, releasePayload, type TypedPayload } from './typed-data';
+
+/**
+ * The order in `contracts/DealEscrow.sol:28`. Index-mapped, so the order here
+ * is load-bearing: a wrong order reports a plausible state for the wrong
+ * number and nothing throws.
+ */
+/**
+ * How long to wait for a receipt before giving up and saying so.
+ *
+ * A block is produced within about two seconds of a transaction arriving, and
+ * a healthy send is mined in roughly four. This is far above that on purpose.
+ *
+ * The devnet validator runs under `cpus: 1.0` and a 1.2GB heap -- the
+ * "lightest chain that works" the deployment deliberately asks for -- and
+ * under a burst of signature-verifying transactions it occasionally takes tens
+ * of seconds to mine one that it accepted immediately. A deadline tight enough
+ * to catch a genuinely lost transaction quickly is therefore also tight enough
+ * to call a merely slow one lost, and calling a slow transaction lost is the
+ * more expensive mistake: the deal did settle, and the caller has been told it
+ * did not.
+ *
+ * So this is a ceiling on hanging, not a liveness expectation.
+ */
+const DEFAULT_RECEIPT_TIMEOUT_MS = 150_000;
+
+const STATES = [
+  'None', 'Created', 'Funded', 'Active',
+  'Disputed', 'Settled', 'Refunded', 'Shredded',
+] as const;
+
+export type DealStateName = (typeof STATES)[number];
+
+export interface DealState {
+  buyer: string;
+  seller: string;
+  platform: string;
+  token: string;
+  total: bigint;
+  released: bigint;
+  deadline: bigint;
+  state: DealStateName;
+  contentHash: string;
+}
+
+export interface CreateArgs {
+  dealId: string;
+  buyer: string;
+  seller: string;
+  platform: string;
+  total: bigint;
+  deadline: bigint;
+  contentHash: string;
+  commitments: [string, string, string];
+  content: Uint8Array;
+}
+
+export interface SecurexConfig {
+  rpcUrl: string;
+  escrow: string;
+  token: string;
+  /**
+   * The platform's relaying key. It holds `REGISTRAR_ROLE` and it is the ONLY
+   * account that sends a transaction in this package.
+   *
+   * That is the product property, not an implementation detail: counterparties
+   * sign typed data and never send anything, so they never hold gas, never see
+   * a wallet prompt, and never need a funded account.
+   */
+  registrarKey: string;
+  chainId?: number;
+  /**
+   * Reuse an existing provider instead of creating one.
+   *
+   * Every live `JsonRpcProvider` polls on a timer whether or not anybody is
+   * waiting on it, so a process that builds several is several times the
+   * request rate against one node for no benefit. A host that already has one
+   * -- `deal-engine`, or a test suite -- should hand it over. `rpcUrl` is
+   * ignored when this is set.
+   */
+  provider?: ethers.JsonRpcProvider;
+  /** Override the receipt deadline. See DEFAULT_RECEIPT_TIMEOUT_MS. */
+  receiptTimeoutMs?: number;
+}
+
+export interface Securex {
+  readonly escrowAddress: string;
+  readonly tokenAddress: string;
+  chainId(): Promise<bigint>;
+
+  createDeal(a: CreateArgs): Promise<{ txHash: string }>;
+  fundFrom(dealId: string, funder: ethers.Signer): Promise<{ txHash: string }>;
+  activateDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
+  releaseTo(
+    dealId: string, to: string, amount: bigint, nonce: bigint, sigs: string[],
+  ): Promise<{ txHash: string }>;
+
+  readDeal(dealId: string): Promise<DealState>;
+  tokenBalance(who: string): Promise<bigint>;
+  tokenDecimals(): Promise<number>;
+
+  /** The payload a counterparty signs to activate. Never hand-build this. */
+  activateDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
+  /** The payload a counterparty signs to release. Never hand-build this. */
+  releaseDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+}
+
+export function connect(cfg: SecurexConfig): Securex {
+  const provider = cfg.provider ?? makeProvider(cfg.rpcUrl, cfg.chainId);
+
+  /**
+   * The registrar is wrapped in a `NonceManager`, and that is not optional.
+   *
+   * A plain `Wallet` asks the node for its next nonce on every send. This
+   * account signs `create`, `activate` and `release` in one flow with other
+   * parties' transactions interleaved, and the node's answer lags what has
+   * been sent but not yet mined -- so two get signed with the same nonce, the
+   * second is below the account's nonce by the time it arrives, and it sits in
+   * the pool forever while the caller waits on a receipt that cannot come.
+   * Observed on this chain: nonce 72 stranded behind an account already at 73.
+   */
+  const registrar = new ethers.NonceManager(new ethers.Wallet(cfg.registrarKey, provider));
+  const RECEIPT_TIMEOUT_MS = cfg.receiptTimeoutMs ?? DEFAULT_RECEIPT_TIMEOUT_MS;
+
+  const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI as unknown as string[], registrar);
+  const token = new ethers.Contract(cfg.token, ERC20_ABI as unknown as string[], provider);
+
+  let cachedChainId: bigint | undefined;
+  let cachedDecimals: number | undefined;
+
+  const chainId = async (): Promise<bigint> => {
+    if (cachedChainId === undefined) cachedChainId = (await provider.getNetwork()).chainId;
+    return cachedChainId;
+  };
+
+  /**
+   * Send, wait, and RESYNC THE NONCE IF ANYTHING GOES WRONG.
+   *
+   * The reset is the whole point of this wrapper and it is not defensive
+   * tidying. `NonceManager` increments a local counter when it hands out a
+   * nonce, and it does not put it back if the send fails -- so after one
+   * rejected transaction the counter is permanently one ahead of the chain,
+   * and every later send from this account is refused by the node with
+   * "Transaction nonce is too distant from current sender nonce".
+   *
+   * This account is the platform's relay. Every deal on the platform goes
+   * through it. So without the reset, a single reverted call -- a deal created
+   * twice, a release below quorum, anything a caller can trigger -- wedges
+   * settlement for every user until the process restarts, and the error
+   * blames the nonce rather than whatever actually failed.
+   *
+   * Found by an integration test whose second case inherited the first's
+   * poisoned counter; `refuses a release carrying only one signature` now
+   * pins it, because that test deliberately fails a send and then requires
+   * the next one to work.
+   */
+  /**
+   * Send, wait with a DEADLINE, and resync the nonce on failure.
+   *
+   * **The nonce reset.** `NonceManager` increments a local counter when it
+   * hands out a nonce and does not put it back when the send fails, so one
+   * rejected transaction leaves the counter permanently ahead of the chain
+   * and every later send is refused with "Transaction nonce is too distant
+   * from current sender nonce". This account is the platform's relay -- every
+   * deal goes through it -- so without the reset a single caller-triggerable
+   * revert wedges settlement for every user.
+   *
+   * **The deadline.** `tx.wait()` with no timeout polls forever. This chain
+   * accepts a transaction and then sometimes takes far longer than a block to
+   * mine it, and an unbounded wait leaves the caller with no error to report
+   * and nothing in the logs. A relay that can hang indefinitely is worse than
+   * one that fails: the deal is stuck and nobody can tell whether it went
+   * through.
+   *
+   * **And deliberately NO automatic resend.** An earlier version resent once
+   * on a timeout, reasoning that a dropped transaction consumed no nonce. That
+   * reasoning is wrong whenever the transaction was merely slow rather than
+   * lost: the original landed, and the resend arrived at an escrow whose deal
+   * nonce was already spent, reverting -- so a flow that would have succeeded
+   * failed *because* of the retry. It reverted with status 0 and 27,898 gas,
+   * which is how that was caught.
+   *
+   * A timeout here means "unknown", not "failed", and the error says so and
+   * carries the hash. Deciding to retry needs the deal's state, which is the
+   * caller's to read, not this function's to guess at.
+   */
+  const send = async (
+    call: () => Promise<ethers.ContractTransactionResponse>,
+  ): Promise<{ txHash: string }> => {
+    let tx: ethers.ContractTransactionResponse;
+    try {
+      tx = await call();
+    } catch (err) {
+      registrar.reset();
+      throw err;
+    }
+    try {
+      await tx.wait(1, RECEIPT_TIMEOUT_MS);
+      return { txHash: tx.hash };
+    } catch (err) {
+      registrar.reset();
+      if ((err as { code?: string }).code === 'TIMEOUT') {
+        throw new Error(
+          `no receipt for ${tx.hash} within ${RECEIPT_TIMEOUT_MS}ms. It may still ` +
+            `be mined: read the deal's state before deciding anything. Do NOT ` +
+            `resend blindly -- if the original lands, the retry meets a spent ` +
+            `deal nonce and reverts.`,
+          { cause: err },
+        );
+      }
+      throw err;
+    }
+  };
+
+  return {
+    escrowAddress: cfg.escrow,
+    tokenAddress: cfg.token,
+    chainId,
+
+    createDeal: (a) =>
+      send(() =>
+        escrow.create(
+          a.dealId, a.buyer, a.seller, a.platform, cfg.token,
+          a.total, a.deadline, a.contentHash, a.commitments, a.content,
+          GAS_CREATE,
+        ) as Promise<ethers.ContractTransactionResponse>,
+      ),
+
+    /**
+     * `fund` moves the buyer's tokens, so it must be sent by whoever holds
+     * them -- the escrow pulls with `transferFrom` and the allowance has to be
+     * the funder's. This is the one call the platform cannot relay, and the
+     * signer is a parameter rather than the registrar to make that visible.
+     */
+    fundFrom: async (dealId, funder) => {
+      // TWO transactions from one account, and the second one's nonce is read
+      // from MINED state rather than from a cache or the node's pending view.
+      //
+      // Both shortcuts were tried and both stall. A plain `Wallet` re-asks the
+      // node for `eth_getTransactionCount(pending)` before each send, and
+      // Besu's answer can still be the pre-receipt value even though the
+      // receipt for `approve` is already in hand -- so `fund` is signed with
+      // the nonce `approve` used. A `NonceManager` caches instead, which moves
+      // the same problem rather than removing it. Either way the duplicate is
+      // dropped by the pool rather than rejected, and the caller waits on a
+      // receipt that cannot come: an indefinite hang with no error, which is
+      // exactly how this surfaced.
+      //
+      // `latest` is the fix, not `pending`. `approve` has been mined -- its
+      // receipt was awaited on the line above -- so the mined count already
+      // includes it and cannot include anything that is merely queued.
+      const address = await funder.getAddress();
+      const asFunder = escrow.connect(funder) as ethers.Contract;
+      const erc20 = token.connect(funder) as ethers.Contract;
+      const deal = await readDealVia(escrow, dealId);
+
+      const approveTx = (await erc20.approve(
+        cfg.escrow, deal.total, GAS_CALL,
+      )) as ethers.ContractTransactionResponse;
+      await approveTx.wait(1, RECEIPT_TIMEOUT_MS);
+
+      const nonce = await provider.getTransactionCount(address, 'latest');
+      const tx = (await asFunder.fund(dealId, {
+        ...GAS_CALL, nonce,
+      })) as ethers.ContractTransactionResponse;
+      await tx.wait(1, RECEIPT_TIMEOUT_MS);
+      return { txHash: tx.hash };
+    },
+
+    activateDeal: (dealId, nonce, sigs) =>
+      send(() => escrow.activate(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    releaseTo: (dealId, to, amount, nonce, sigs) =>
+      send(() =>
+        escrow.release(dealId, to, amount, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      ),
+
+    readDeal: (dealId) => readDealVia(escrow, dealId),
+
+    tokenBalance: async (who) => (await token.balanceOf(who)) as bigint,
+
+    tokenDecimals: async () => {
+      // Read, never assumed. Stellar's seven decimals are baked into
+      // @settlx/settlement; MirrorToken carries its own and this must follow it.
+      if (cachedDecimals === undefined) cachedDecimals = Number(await token.decimals());
+      return cachedDecimals;
+    },
+
+    activateDigest: async (dealId, nonce) =>
+      activatePayload(await chainId(), cfg.escrow, dealId, nonce),
+
+    releaseDigest: async (dealId, to, amount, nonce) =>
+      releasePayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+  };
+}
+
+async function readDealVia(escrow: ethers.Contract, dealId: string): Promise<DealState> {
+  const d = await escrow.getDeal(dealId);
+  const index = Number(d.state);
+  const name = STATES[index];
+  if (name === undefined) {
+    // A state the contract knows and this package does not. Reporting it as
+    // "None" would say the deal does not exist, which is the most misleading
+    // answer available.
+    throw new Error(
+      `DealEscrow returned state ${index}, which this adapter does not know. ` +
+        `The deployed contract is ahead of services/securex/src/escrow.ts.`,
+    );
+  }
+  return {
+    buyer: d.buyer, seller: d.seller, platform: d.platform, token: d.token,
+    total: d.total, released: d.released, deadline: d.deadline,
+    state: name, contentHash: d.contentHash,
+  };
+}

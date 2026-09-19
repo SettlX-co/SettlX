@@ -1,91 +1,144 @@
-// Deterministic Ed25519 keypair derived from a passphrase.
-// Private key never leaves the browser; only the public JWK is registered.
+/**
+ * Per-deal signing keys, in the browser.
+ *
+ * ## What this replaces
+ *
+ * The previous version of this file derived **Ed25519** keys and **had no
+ * importers at all** — nothing in `apps/web` ever called `deriveKeyPair`, so no
+ * key was ever derived or registered by any client. That is why the curve could
+ * change without a migration: there is nothing deployed to migrate.
+ *
+ * It also could not have worked as written. Two of its own comments contradict
+ * each other about how to obtain the public key from a PKCS#8-imported private
+ * key, and the surviving path imported the key as *extractable* purely to read
+ * the public half back out — which makes the private scalar exportable from the
+ * browser, the one thing the file's header promised it would not be.
+ *
+ * ## What it is now
+ *
+ * The same model: a keypair per `(user, deal)`, derived deterministically from
+ * a passphrase plus `settlx:deal:<dealId>`, private half never leaving the
+ * browser, only the public half registered. The curve is **secp256k1**, because
+ * `DealEscrow.sol` recovers signers with `ECDSA.recover` and an Ed25519
+ * signature cannot be recovered to an Ethereum address.
+ *
+ * The derivation itself lives in `@settlx/shared` so that `deal-engine`
+ * verifies against exactly what this produces. In particular `canonical()` —
+ * the bytes that get signed — must be one implementation, not two.
+ *
+ * ## The passphrase is not the login password
+ *
+ * Every deal key of a user follows from this one string, so the server must
+ * never see it. `deal-engine` sees the login password on every sign-in; if the
+ * two were the same secret, the platform could derive every key of every user
+ * and the escrow's 2-of-3 would be decoration.
+ *
+ * `unlock()` is the only entry point, it is the only place the passphrase is
+ * accepted, and it keeps it in a module-local variable that is cleared on
+ * `lock()` and never written to `localStorage`, `sessionStorage`, a cookie, or
+ * any request body. Nothing here can enforce that a user does not *type* their
+ * login password into it; what it can enforce is that this module never sends
+ * what it is given anywhere.
+ *
+ * MPC is not in this path. The 2-of-3 threshold scheme is how a forgotten
+ * passphrase is recovered, not how a deal is signed.
+ */
 
-const PBKDF2_ITERS = 210_000;
+import {
+  dealSalt,
+  accountSalt,
+  deriveDealIdentity,
+  signPayload as signWith,
+  toRegisteredKey,
+  type DealIdentity,
+  type RegisteredKey,
+} from '@settlx/shared';
+import type { ethers } from 'ethers';
 
-function b64(buf: ArrayBuffer): string {
-  return btoa(String.fromCharCode(...new Uint8Array(buf)));
+/**
+ * The passphrase, for as long as the tab is unlocked.
+ *
+ * Module-local and not React state on purpose: state gets serialised into
+ * devtools, into error reports, and into whatever a future developer passes to
+ * a logging hook. This is reachable only through the functions below.
+ */
+let passphrase: string | null = null;
+
+/** Derived wallets, keyed by salt, so a second action on a deal is instant. */
+const cache = new Map<string, { wallet: ethers.Wallet; identity: DealIdentity }>();
+
+export class LockedError extends Error {
+  constructor() {
+    super('no passphrase: call unlock() before signing');
+    this.name = 'LockedError';
+  }
 }
-function b64ToBytes(s: string): Uint8Array {
-  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+/** Provide the signing passphrase for this tab. Never sent anywhere. */
+export function unlock(value: string): void {
+  if (!value) throw new Error('an empty passphrase derives a key anyone else can derive');
+  if (value !== passphrase) cache.clear();
+  passphrase = value;
 }
 
-// PKCS#8 prefix for an Ed25519 private key (RFC 8410).
-// SEQUENCE { version=0, AlgId { 1.3.101.112 }, OCTET STRING { OCTET STRING seed(32) } }
-const PKCS8_ED25519_PREFIX = new Uint8Array([
-  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
-  0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-]);
+/** Forget the passphrase and every key derived from it. */
+export function lock(): void {
+  passphrase = null;
+  cache.clear();
+}
 
-function seedToPkcs8(seed: Uint8Array): Uint8Array<ArrayBuffer> {
-  if (seed.length !== 32) throw new Error('Ed25519 seed must be 32 bytes');
-  const out = new Uint8Array(PKCS8_ED25519_PREFIX.length + 32);
-  out.set(PKCS8_ED25519_PREFIX, 0);
-  out.set(seed, PKCS8_ED25519_PREFIX.length);
-  return out;
+export function isUnlocked(): boolean {
+  return passphrase !== null;
+}
+
+async function identityFor(salt: string) {
+  if (passphrase === null) throw new LockedError();
+  const hit = cache.get(salt);
+  if (hit) return hit;
+  // ~210k PBKDF2 iterations: a few hundred milliseconds, once per deal per
+  // unlock. Callers should show that rather than appear to hang.
+  const derived = await deriveDealIdentity(passphrase, salt);
+  cache.set(salt, derived);
+  return derived;
+}
+
+/** The identity for one deal — what gets registered, with no private half in it. */
+export async function dealIdentity(dealId: string): Promise<DealIdentity> {
+  return (await identityFor(dealSalt(dealId))).identity;
+}
+
+/** The identity not scoped to any deal. */
+export async function userIdentity(userId: string): Promise<DealIdentity> {
+  return (await identityFor(accountSalt(userId))).identity;
+}
+
+/** The body for `POST /v1/signing-keys`. */
+export async function registrationFor(dealId: string): Promise<RegisteredKey> {
+  return toRegisteredKey(await dealIdentity(dealId));
+}
+
+/** Sign an application payload with a deal's key. EIP-191, canonical JSON. */
+export async function signForDeal(dealId: string, payload: unknown): Promise<string> {
+  const { wallet } = await identityFor(dealSalt(dealId));
+  return signWith(wallet, payload);
 }
 
 /**
- * Derive a deterministic Ed25519 keypair from a passphrase + salt.
- * salt should be deal-scoped, e.g. `settlx:deal:${dealId}` or `settlx:account:${userId}`.
+ * Sign EIP-712 typed data with a deal's key — the escrow surface.
+ *
+ * Separate from `signForDeal` because the two are different signing surfaces
+ * with different domain separation, and collapsing them is how an "approve
+ * this document" prompt becomes a `Release`. See `@settlx/shared`'s
+ * `deal-identity.ts` for why EIP-191's prefix is what keeps them apart.
  */
-export async function deriveKeyPair(passphrase: string, salt: string) {
-  const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey(
-    'raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveBits'],
-  );
-  const seedBits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: enc.encode(salt), iterations: PBKDF2_ITERS, hash: 'SHA-256' },
-    baseKey, 256,
-  );
-  const seed = new Uint8Array(seedBits);
-
-  const privateKey = await crypto.subtle.importKey(
-    'pkcs8', seedToPkcs8(seed), { name: 'Ed25519' }, false, ['sign'],
-  );
-
-  // Derive the public key by signing a probe is unreliable; instead re-derive
-  // the public JWK by importing the same seed and exporting. WebCrypto gives us
-  // the public key only via the keypair, so we extract it from the private import:
-  // simplest path is to keep both via generateKey-style export of the public part.
-  // We export the public JWK by importing the seed as a CryptoKeyPair is not
-  // possible, so we compute it from the private key's matching public key:
-  const publicJwk = await derivePublicJwk(seed);
-
-  return { privateKey, publicJwk, salt };
+export async function signTypedDataForDeal(
+  dealId: string,
+  domain: ethers.TypedDataDomain,
+  types: Record<string, Array<{ name: string; type: string }>>,
+  value: Record<string, unknown>,
+): Promise<string> {
+  const { wallet } = await identityFor(dealSalt(dealId));
+  return wallet.signTypedData(domain, types, value);
 }
 
-// Compute the public JWK from the seed. WebCrypto can't expose the public key
-// from a pkcs8-imported private key, so we use a one-shot generateKey trick:
-// import seed, sign a known message, but that doesn't yield the pubkey either.
-// The reliable route is to derive the Ed25519 public point. Since WebCrypto
-// lacks scalar mult, we import the pkcs8 key as extractable and read 'd'+'x'.
-async function derivePublicJwk(seed: Uint8Array) {
-  const priv = await crypto.subtle.importKey(
-    'pkcs8', seedToPkcs8(seed), { name: 'Ed25519' }, true, ['sign'],
-  );
-  const jwk = await crypto.subtle.exportKey('jwk', priv);
-  // Strip private scalar 'd', keep only the public material.
-  return { kty: jwk.kty, crv: jwk.crv, x: jwk.x };
-}
-
-export function canonical(payload: unknown): string {
-  return JSON.stringify(sortKeys(payload));
-}
-function sortKeys(v: any): any {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (v && typeof v === 'object') {
-    return Object.keys(v).sort().reduce((acc: any, k) => {
-      acc[k] = sortKeys(v[k]); return acc;
-    }, {});
-  }
-  return v;
-}
-
-export async function signPayload(privateKey: CryptoKey, payload: unknown): Promise<string> {
-  const data = new TextEncoder().encode(canonical(payload));
-  const sig = await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, data);
-  return b64(sig);
-}
-
-export { b64, b64ToBytes };
+export type { DealIdentity, RegisteredKey };

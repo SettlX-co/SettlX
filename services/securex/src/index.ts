@@ -1,0 +1,42 @@
+/**
+ * `@settlx/securex` — the chain adapter, against `DealEscrow.sol` on SecureX.
+ *
+ * This is the sibling of `@settlx/settlement` and replaces it for deals that
+ * settle on SecureX. It is deliberately **much smaller**.
+ *
+ * `@settlx/settlement` exports 23 names. Several are Stellar concepts with no
+ * SecureX meaning, and porting them as no-ops would carry Stellar's
+ * constraints into a chain that does not have them:
+ *
+ *   - `ensureTrustline` — an ERC-20 balance needs no setup. Stellar requires a
+ *     recipient to establish a trustline before it can hold an asset, which is
+ *     the entire reason `provision-buffer-account.ts` exists. That path
+ *     deletes; it does not port.
+ *   - `loadSponsorAccount`, `sponsorKeypair` — nothing is sponsored. Gas is
+ *     zero on SecureX and accounts need no base reserve, so there is no
+ *     funding step for any account, ever.
+ *   - `toI128Stroops` / `fromI128Stroops` — Stellar's fixed seven decimals.
+ *     `MirrorToken` carries its own `decimals()`, which is read, not assumed.
+ *
+ * ## What has no equivalent, stated rather than discovered
+ *
+ * `payThirdParty` pays an arbitrary address out of the escrow, and
+ * `payPlatformFee` pays the platform. **`DealEscrow.release` refuses both**:
+ * it requires `to == d.buyer || to == d.seller`, deliberately. Nothing here
+ * implements them. Whether SecureX grows a third-party payout path or SettlX
+ * stops needing one is a product decision, and adding a method to the deployed
+ * contract is not this package's call to make.
+ */
+
+export { connect, type Securex, type SecurexConfig } from './escrow';
+export type { CreateArgs, DealState, DealStateName } from './escrow';
+export { makeProvider, ZERO_GAS } from './provider';
+export { ESCROW_ABI, ERC20_ABI } from './abi';
+export {
+  escrowDomain,
+  activatePayload,
+  releasePayload,
+  ACTIVATE_TYPES,
+  RELEASE_TYPES,
+  type TypedPayload,
+} from './typed-data';

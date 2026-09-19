@@ -10,7 +10,7 @@ import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import cookie from '@fastify/cookie';
 import { keys, hashPassword, verifyPassword } from './crypto';
-import { verifySignature } from './signing';
+import { verifySignature, assertRegisteredKey } from './signing';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob } from './blob-store';
@@ -3040,13 +3040,25 @@ app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, re
 app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { publicKeyJwk, dealId, label } = (req.body as any) ?? {};
-  if (!publicKeyJwk?.x || publicKeyJwk.crv !== 'Ed25519') {
-    return reply.code(400).send({ error: 'invalid Ed25519 public JWK' });
+  // secp256k1, not Ed25519. The curve is not a preference: DealEscrow.sol
+  // recovers a signer with `ECDSA.recover`, and an Ed25519 key can never be
+  // recovered to an Ethereum address -- so a deal approved with one would be
+  // approved in this application and unreleasable on chain. assertRegisteredKey
+  // also refuses a record whose address is not the address of its own public
+  // key, which is the only way the two stored halves can disagree.
+  let key;
+  try {
+    key = assertRegisteredKey(publicKeyJwk);
+  } catch (e) {
+    return reply.code(400).send({ error: (e as Error).message });
   }
   const subjectId = u.userId;
   const subjectKind = u.kind ?? 'CUSTOMER';
   const row = await repo.registerSigningKey({
-    subjectId, subjectKind, dealId: dealId ?? null, publicKeyJwk, label,
+    // The validated, checksummed record -- never the caller's object. Storing
+    // what arrived would persist any extra field it carried, and the address
+    // in its original casing, which then fails an === against the chain.
+    subjectId, subjectKind, dealId: dealId ?? null, publicKeyJwk: key, label,
   });
   if (dealId) await repo.recordAudit(dealId, subjectId, 'SIGNING_KEY_REGISTERED', { keyId: row.id });
   return reply.code(201).send({ id: row.id, dealId: row.dealId, registeredAt: row.createdAt });

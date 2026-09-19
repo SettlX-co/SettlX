@@ -1,0 +1,124 @@
+import { ethers } from 'ethers';
+
+/**
+ * The EIP-712 payloads a counterparty signs.
+ *
+ * ## Why these are built in one place and not at each call site
+ *
+ * `DealEscrow` recomputes the digest on chain and recovers a signer from it.
+ * If the struct definition here differs from the contract's by so much as a
+ * field name, the digest differs, the recovered address is a random one, and
+ * the call reverts with "not a party" — which reads like an authorisation bug
+ * and is actually a typo. Building them here means one definition to check
+ * against the contract, and the integration test checks it against the
+ * deployed bytecode rather than against a copy of the source.
+ *
+ * ## Why these are duplicated from `src/eip712.ts` in the chain repo
+ *
+ * They are not, in the sense that matters: `@securex/core` exports the same
+ * constants and is the source. They are re-stated here **only** as a literal
+ * the type checker can see, because the chain repo's package is consumed as a
+ * file dependency during development and a build of this package must not
+ * depend on that link being present.
+ *
+ * `assertMatchesCore()` is what keeps that honest: it compares these literals
+ * to `@securex/core`'s and throws if they have drifted. It is called by the
+ * test suite, so drift fails a build rather than a settlement.
+ */
+
+export type TypedField = { name: string; type: string };
+export type TypedTypes = Record<string, TypedField[]>;
+
+export const ESCROW_DOMAIN_NAME = 'DealEscrow';
+export const ESCROW_DOMAIN_VERSION = '1';
+
+export const ACTIVATE_TYPES: TypedTypes = {
+  Activate: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+export const RELEASE_TYPES: TypedTypes = {
+  Release: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'to', type: 'address' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+export interface TypedPayload {
+  domain: ethers.TypedDataDomain;
+  types: TypedTypes;
+  value: Record<string, unknown>;
+}
+
+export function escrowDomain(chainId: bigint | number, escrow: string): ethers.TypedDataDomain {
+  return {
+    name: ESCROW_DOMAIN_NAME,
+    version: ESCROW_DOMAIN_VERSION,
+    chainId,
+    verifyingContract: escrow,
+  };
+}
+
+export function activatePayload(
+  chainId: bigint | number,
+  escrow: string,
+  dealId: string,
+  nonce: bigint,
+): TypedPayload {
+  return {
+    domain: escrowDomain(chainId, escrow),
+    types: ACTIVATE_TYPES,
+    value: { dealId, nonce },
+  };
+}
+
+export function releasePayload(
+  chainId: bigint | number,
+  escrow: string,
+  dealId: string,
+  to: string,
+  amount: bigint,
+  nonce: bigint,
+): TypedPayload {
+  return {
+    domain: escrowDomain(chainId, escrow),
+    types: RELEASE_TYPES,
+    value: { dealId, to, amount, nonce },
+  };
+}
+
+/**
+ * Compare these literals against `@securex/core`, the source of truth.
+ *
+ * Takes the core module as an argument rather than importing it, so this file
+ * builds whether or not the file dependency is linked, and the test that calls
+ * it is where the link is required.
+ */
+export function assertMatchesCore(core: {
+  ESCROW_DOMAIN_NAME: string;
+  ESCROW_DOMAIN_VERSION: string;
+  ACTIVATE_TYPES: unknown;
+  RELEASE_TYPES: unknown;
+}): void {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  if (core.ESCROW_DOMAIN_NAME !== ESCROW_DOMAIN_NAME) {
+    throw new Error(`domain name drifted: core says ${core.ESCROW_DOMAIN_NAME}`);
+  }
+  if (core.ESCROW_DOMAIN_VERSION !== ESCROW_DOMAIN_VERSION) {
+    throw new Error(`domain version drifted: core says ${core.ESCROW_DOMAIN_VERSION}`);
+  }
+  if (!same(core.ACTIVATE_TYPES, ACTIVATE_TYPES)) {
+    throw new Error(
+      `Activate struct drifted from @securex/core: ${JSON.stringify(core.ACTIVATE_TYPES)}`,
+    );
+  }
+  if (!same(core.RELEASE_TYPES, RELEASE_TYPES)) {
+    throw new Error(
+      `Release struct drifted from @securex/core: ${JSON.stringify(core.RELEASE_TYPES)}`,
+    );
+  }
+}

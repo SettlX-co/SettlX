@@ -1,0 +1,176 @@
+/**
+ * The end-to-end settlement check: one deal, created, funded, activated and
+ * released against the live SecureX devnet.
+ *
+ * A script rather than a jest test because it talks to a shared live chain and
+ * takes half a minute; `test/` keeps the checks that need no chain. Run it:
+ *
+ *   SECUREX_REGISTRAR_KEY=0x... pnpm --filter @settlx/securex e2e
+ *
+ * It exits non-zero on any failed check, so CI can call it directly.
+ *
+ * ## The stall this flow used to have, and what it actually was
+ *
+ * Written down because three plausible explanations were wrong, each was
+ * measured, and the next person to see a hang here should not re-derive them.
+ *
+ *   - **Not the node.** During a stall the validator sat under 1% CPU with
+ *     ZERO pending transactions, producing a block per transaction in two to
+ *     eight seconds. Nothing was stuck in the pool because nothing reached it.
+ *   - **Not the RPC rate limiter.** Disabling `limit_req` on `/rpc` entirely
+ *     reproduced the stall unchanged.
+ *   - **Not jest.** An earlier version of this comment blamed jest's
+ *     environment. It reproduced in a plain `tsx` process, so that was wrong.
+ *
+ * It was ethers v6's HTTP layer reusing a dead connection. `fetch` on modern
+ * Node is undici, undici keeps connections alive, and a reused connection the
+ * other end has quietly dropped does not fail fast -- it hangs. One run finally
+ * surfaced `UND_ERR_CONNECT_TIMEOUT` instead of hanging, which named it. The
+ * fix is in `src/provider.ts`: the RPC request sets `Connection: close` and a
+ * per-request timeout, trading a handshake per call for a relay that cannot
+ * hang. Four consecutive green runs followed, where one in three had failed.
+ */
+
+import { ethers } from 'ethers';
+import { connect, makeProvider } from '../src/index';
+import { assertMatchesCore } from '../src/typed-data';
+import { dealSalt, deriveDealIdentity } from '@settlx/shared';
+
+const RPC = process.env.SECUREX_RPC ?? 'https://secure.qwilon.com/rpc';
+const MANIFEST = process.env.SECUREX_MANIFEST ?? 'https://secure.qwilon.com/devnet.json';
+const PASS = 'correct horse battery staple';
+
+const t0 = Date.now();
+const step = (m: string) => console.log(`  [${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
+
+let failures = 0;
+function check(what: string, ok: boolean, detail = '') {
+  if (ok) {
+    console.log(`  ok   ${what}`);
+  } else {
+    failures++;
+    console.error(`  FAIL ${what}${detail ? ` -- ${detail}` : ''}`);
+  }
+}
+
+async function main() {
+  const res = await fetch(MANIFEST);
+  if (!res.ok) throw new Error(`devnet manifest unreachable at ${MANIFEST}`);
+  const manifest = (await res.json()) as {
+    chainId: number;
+    contracts: { escrow: string; token: string; dispenser: string };
+  };
+  const registrarKey = process.env.SECUREX_REGISTRAR_KEY;
+  if (!registrarKey) throw new Error('set SECUREX_REGISTRAR_KEY');
+
+  // The typed-data structs must equal @securex/core's. If they ever do not,
+  // every counterparty signature recovers to a random address and the escrow
+  // reverts with "not a party" -- which reads like an authorisation bug and
+  // is a typo in a struct.
+  assertMatchesCore(require('@securex/core'));
+  check('EIP-712 structs match @securex/core', true);
+
+  // Through the package's own helper, so the script exercises the connection
+  // handling the platform will actually use rather than a second version of it.
+  const provider = makeProvider(RPC, manifest.chainId);
+
+  const sx = connect({
+    rpcUrl: RPC, provider, escrow: manifest.contracts.escrow,
+    token: manifest.contracts.token, registrarKey, chainId: manifest.chainId,
+  });
+
+  check('chain id matches the manifest', Number(await sx.chainId()) === manifest.chainId);
+
+  // Fresh identities. Gas is zero, so a new account costs nothing, and
+  // sharing one across runs is how three earlier e2e runs collided on nonces.
+  const stamp = Date.now();
+  const buyerId = await deriveDealIdentity(PASS, dealSalt(`e2e-b-${stamp}`));
+  const sellerId = await deriveDealIdentity(PASS, dealSalt(`e2e-s-${stamp}`));
+  const platform = ethers.Wallet.createRandom();
+  const buyer = buyerId.wallet.connect(provider);
+
+  const decimals = await sx.tokenDecimals();
+  const total = ethers.parseUnits('10', decimals);
+  const dealId = ethers.hexlify(ethers.randomBytes(32));
+
+  const dispenser = new ethers.Contract(
+    manifest.contracts.dispenser, ['function drip(address to)'],
+    ethers.Wallet.createRandom().connect(provider),
+  );
+  await (await dispenser.drip(buyer.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
+  step('buyer funded from the faucet');
+
+  const content = Buffer.from(JSON.stringify({ note: 'e2e' }));
+  await sx.createDeal({
+    dealId, buyer: buyer.address, seller: sellerId.identity.address,
+    platform: platform.address, total,
+    deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+    contentHash: ethers.keccak256(content),
+    commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
+    content,
+  });
+  check('deal is Created', (await sx.readDeal(dealId)).state === 'Created');
+
+  await sx.fundFrom(dealId, buyer);
+  check('deal is Funded', (await sx.readDeal(dealId)).state === 'Funded');
+
+  const act = await sx.activateDigest(dealId, 1n);
+  await sx.activateDeal(dealId, 1n, [
+    await buyerId.wallet.signTypedData(act.domain, act.types, act.value),
+    await sellerId.wallet.signTypedData(act.domain, act.types, act.value),
+  ]);
+  check('deal is Active after two typed-data signatures', (await sx.readDeal(dealId)).state === 'Active');
+
+  const before = await sx.tokenBalance(sellerId.identity.address);
+  const rel = await sx.releaseDigest(dealId, sellerId.identity.address, total, 2n);
+  const sellerSig = await sellerId.wallet.signTypedData(rel.domain, rel.types, rel.value);
+  const platformSig = await platform.signTypedData(rel.domain, rel.types, rel.value);
+
+  // One signature refused, then two accepted, on the SAME deal with the SAME
+  // seller signature. That pairing is what makes the refusal mean "quorum"
+  // rather than "state", "deadline" or "destination" -- all of which are
+  // identical when the release succeeds a moment later.
+  const escrowRead = new ethers.Contract(
+    sx.escrowAddress,
+    ['function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)'],
+    provider,
+  );
+  let refused = false;
+  try {
+    await escrowRead.release.staticCall(dealId, sellerId.identity.address, total, 2n, [sellerSig]);
+  } catch {
+    refused = true;
+  }
+  check('one signature is refused', refused);
+
+  await sx.releaseTo(dealId, sellerId.identity.address, total, 2n, [platformSig, sellerSig]);
+  const after = await sx.readDeal(dealId);
+  check('deal is Settled', after.state === 'Settled', `state=${after.state}`);
+
+  const paid = (await sx.tokenBalance(sellerId.identity.address)) - before;
+  check('seller received the full amount', paid === total, `${paid} != ${total}`);
+
+  // The product claim, as a number. A wallet that never sent a transaction
+  // has nonce 0: the seller was paid ten tokens without ever touching the
+  // network, holding gas, or approving a prompt.
+  check(
+    'seller never sent a transaction',
+    (await provider.getTransactionCount(sellerId.identity.address)) === 0,
+  );
+  check(
+    'platform signer never sent a transaction',
+    (await provider.getTransactionCount(platform.address)) === 0,
+  );
+
+  provider.destroy();
+}
+
+main()
+  .then(() => {
+    console.log(failures === 0 ? '\nPASS' : `\nFAIL: ${failures} check(s)`);
+    process.exit(failures === 0 ? 0 : 1);
+  })
+  .catch((e) => {
+    console.error('\nERROR', e);
+    process.exit(1);
+  });
