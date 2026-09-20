@@ -6,7 +6,14 @@
 #   POSTGRES_PASSWORD=<strong password> docker compose -f docker-compose.postgres.yml up -d
 #
 # Then set DATABASE_URL in .env to:
-#   postgres://settlx:<strong password>@127.0.0.1:5433/settlx
+#   postgres://settlx:<strong password>@127.0.0.1:<POSTGRES_PORT>/settlx
+#
+# POSTGRES_PORT defaults to 5433 and exists because 5433 is itself not safe to
+# assume. This file already moved off 5432 to dodge other infra on a shared
+# host; on the box this actually deploys to, 5433 was taken too -- by another
+# project's Supabase pooler -- and docker failed with "port is already
+# allocated" only at `up` time. A second hardcoded guess would be the same bet
+# again, so the port is an input.
 services:
   postgres:
     image: postgres:16
@@ -17,7 +24,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD before running}
       POSTGRES_DB: settlx
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - settlx_deal_engine_pgdata:/var/lib/postgresql/data
 volumes:

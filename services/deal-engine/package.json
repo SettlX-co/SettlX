@@ -50,7 +50,9 @@
     "otplib": "^13.4.1",
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.19.1",
-    "postgres": "^3.4.9"
+    "postgres": "^3.4.9",
+    "ethers": "^6.17.0",
+    "@settlx/securex": "workspace:*"
   },
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",

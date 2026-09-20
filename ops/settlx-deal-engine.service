@@ -1,0 +1,52 @@
+# deal-engine, as a service on the shared host.
+#
+# Its own slice, not the chain's. `chain.slice` fences the blockchain from the
+# three unrelated websites on this box; SettlX is a fourth thing again, and
+# putting it in the chain's slice would mean an application bug could starve
+# the validator of the CPU it was given. Separate tenants, separate slices --
+# that is the whole point of the arrangement.
+#
+# Install:
+#   sudo cp settlx-deal-engine.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now settlx-deal-engine
+
+[Unit]
+Description=SettlX deal-engine API
+After=network-online.target docker.service
+Wants=network-online.target
+# The database is a container on this host. Without this the service starts
+# first after a reboot, fails its first query, and restarts until Docker is up
+# -- which works, but fills the journal with a failure that is not one.
+After=docker.service
+
+[Service]
+Type=simple
+User=usecert
+WorkingDirectory=/home/usecert/settlx/services/deal-engine
+ExecStart=/home/usecert/settlx/services/deal-engine/node_modules/.bin/dotenv -e .env -- /home/usecert/settlx/services/deal-engine/node_modules/.bin/tsx src/server.ts
+Restart=always
+RestartSec=5
+
+Slice=settlx.slice
+CPUQuota=100%
+MemoryMax=1G
+MemoryHigh=768M
+TasksMax=512
+
+# It binds 127.0.0.1 and nginx is the only thing in front of it, so it has no
+# business reaching the rest of the filesystem.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/usecert/settlx/blobs
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=settlx-deal-engine
+
+[Install]
+WantedBy=multi-user.target

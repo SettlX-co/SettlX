@@ -4,6 +4,7 @@ import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows } from './crypto';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { provisionAddress } from './chain-wallets';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -499,17 +500,20 @@ export class DealRepository {
       .limit(1);
     if (existing) return existing.publicKey;
 
-    const { provisionUserWallet } = await import('@settlx/settlement');
-    const { publicKey } = await provisionUserWallet();
+    // Chain-aware: Stellar creates and funds an account, SecureX has nothing
+    // to create. See chain-wallets.ts for why the SecureX address is one
+    // nobody can sign with.
+    const w = await provisionAddress();
+    const publicKey = w.publicKey;
 
     try {
       await db.insert(schema.userWallets).values({
         userId,
         publicKey,
-        usdcTrustline: true,
-        eurcTrustline: true,
-        masterKeyDisabled: true,
-        status: 'ACTIVE',
+        usdcTrustline: w.usdcTrustline,
+        eurcTrustline: w.eurcTrustline,
+        masterKeyDisabled: w.masterKeyDisabled,
+        status: w.status,
       });
     } catch (e: any) {
       // Same race as walletForDeal below, for the account-level wallet: two
@@ -558,13 +562,13 @@ export class DealRepository {
 
     if (!opts.mayCreate || !PER_DEAL_ADDRESSES) return this.walletForUser(userId);
 
-    const { provisionUserWallet } = await import('@settlx/settlement');
-    const { publicKey } = await provisionUserWallet();
+    const w = await provisionAddress();
+    const publicKey = w.publicKey;
     try {
       await db.insert(schema.userWallets).values({
         userId, dealId, publicKey,
-        usdcTrustline: true, eurcTrustline: true,
-        masterKeyDisabled: true, status: 'ACTIVE',
+        usdcTrustline: w.usdcTrustline, eurcTrustline: w.eurcTrustline,
+        masterKeyDisabled: w.masterKeyDisabled, status: w.status,
       });
     } catch (e: any) {
       // Two concurrent provisioning attempts for one deal. The partial unique
