@@ -117,6 +117,27 @@ export async function registrationFor(dealId: string): Promise<RegisteredKey> {
   return toRegisteredKey(await dealIdentity(dealId));
 }
 
+/**
+ * The wallet for a deal, for the ONE transaction a counterparty sends itself.
+ *
+ * Everything a counterparty approves is typed data that the platform relays --
+ * activation, release, disputes -- so no prompt, no gas, no funded account.
+ * Funding is the exception and cannot be otherwise: `DealEscrow.fund` pulls
+ * with `transferFrom(msg.sender, ...)`, so the transaction has to come from
+ * the account that holds the tokens. The platform cannot relay it without
+ * holding the buyer's funds, which is the thing the escrow exists to avoid.
+ *
+ * It still costs nothing and asks nothing: gas is zero and the key is already
+ * derived, so the client submits it without the user seeing a wallet.
+ *
+ * Deliberately separate from `dealIdentity`, which has no private half at all.
+ * A caller that wants to register a key gets something it cannot sign with;
+ * a caller that needs to send must ask for this by name.
+ */
+export async function dealWallet(dealId: string): Promise<ethers.Wallet> {
+  return (await identityFor(dealSalt(dealId))).wallet;
+}
+
 /** Sign an application payload with a deal's key. EIP-191, canonical JSON. */
 export async function signForDeal(dealId: string, payload: unknown): Promise<string> {
   const { wallet } = await identityFor(dealSalt(dealId));

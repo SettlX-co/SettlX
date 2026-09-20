@@ -54,6 +54,15 @@ importers:
 
   apps/web:
     dependencies:
+      '@settlx/securex':
+        specifier: workspace:*
+        version: link:../../services/securex
+      '@settlx/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      ethers:
+        specifier: ^6.17.0
+        version: 6.17.0
       i18next:
         specifier: ^26.3.1
         version: 26.3.1(typescript@6.0.3)
