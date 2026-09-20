@@ -1,0 +1,129 @@
+import { webcrypto } from 'crypto';
+import {
+  dealKeyFromVault, newVaultSecret, rewrapVault, toHex, unwrapVault, wrapVault,
+  type WrappedVault,
+} from './vault';
+import { dealSalt } from './deal-key';
+
+// Node exposes WebCrypto but not the browser globals this module uses.
+if (!globalThis.crypto) (globalThis as { crypto?: Crypto }).crypto = webcrypto as unknown as Crypto;
+if (typeof globalThis.btoa !== 'function') {
+  globalThis.btoa = (s: string) => Buffer.from(s, 'binary').toString('base64');
+  globalThis.atob = (s: string) => Buffer.from(s, 'base64').toString('binary');
+}
+
+const PASS = 'correct horse battery staple';
+
+describe('wrapping a vault under a passphrase', () => {
+  it('round-trips', async () => {
+    const vault = newVaultSecret();
+    const copy = Uint8Array.from(vault);
+    const blob = await wrapVault(vault, PASS);
+    expect(toHex(await unwrapVault(blob, PASS))).toBe(toHex(copy));
+  });
+
+  it('refuses the wrong passphrase rather than returning rubbish', async () => {
+    // AES-GCM's tag is the check. If this ever resolved, a wrong passphrase
+    // would silently produce a different vault and therefore a different set
+    // of addresses -- and the user would be told their deals do not exist.
+    const blob = await wrapVault(newVaultSecret(), PASS);
+    await expect(unwrapVault(blob, 'not the passphrase')).rejects.toThrow();
+  });
+
+  it('gives two users with the SAME passphrase different ciphertext', async () => {
+    // The salt is per-blob and random. Without that, identical passphrases
+    // would produce identical wrapping keys, and the server -- which stores
+    // these -- could see which of its users share one.
+    const a = await wrapVault(newVaultSecret(), PASS);
+    const b = await wrapVault(newVaultSecret(), PASS);
+    expect(a.salt).not.toBe(b.salt);
+    expect(a.sealed).not.toBe(b.sealed);
+  });
+
+  it('never puts the passphrase or the secret in the stored blob', async () => {
+    // This blob goes to the server. If it carried either, the indirection
+    // would be decoration.
+    const vault = newVaultSecret();
+    const hex = toHex(vault);
+    const blob = await wrapVault(Uint8Array.from(vault), PASS);
+    const json = JSON.stringify(blob);
+    expect(json).not.toContain(PASS);
+    expect(json).not.toContain(hex.slice(2));
+    expect(Object.keys(blob).sort()).toEqual(['iv', 'salt', 'sealed', 'v']);
+  });
+
+  it('refuses a blob whose version it does not know', async () => {
+    const blob = { ...(await wrapVault(newVaultSecret(), PASS)), v: 2 } as unknown as WrappedVault;
+    await expect(unwrapVault(blob, PASS)).rejects.toThrow(/version/);
+  });
+
+  it('refuses a vault secret of the wrong length', async () => {
+    await expect(wrapVault(new Uint8Array(16), PASS)).rejects.toThrow(/32 bytes/);
+  });
+});
+
+describe('changing the passphrase', () => {
+  it('leaves every deal key exactly as it was', async () => {
+    // The entire reason the vault exists. Before this indirection, changing a
+    // passphrase changed every key and orphaned every deal already on chain.
+    const vault = newVaultSecret();
+    const before = toHex(await dealKeyFromVault(vault, dealSalt('deal-1')));
+
+    const blob = await wrapVault(Uint8Array.from(vault), PASS);
+    const rewrapped = await rewrapVault(blob, PASS, 'a completely different passphrase');
+
+    const recovered = await unwrapVault(rewrapped, 'a completely different passphrase');
+    expect(toHex(await dealKeyFromVault(recovered, dealSalt('deal-1')))).toBe(before);
+  });
+
+  it('will not rewrap under the wrong old passphrase', async () => {
+    const blob = await wrapVault(newVaultSecret(), PASS);
+    await expect(rewrapVault(blob, 'wrong', 'new')).rejects.toThrow();
+  });
+
+  it('makes the old passphrase stop working', async () => {
+    const blob = await wrapVault(newVaultSecret(), PASS);
+    const rewrapped = await rewrapVault(blob, PASS, 'new passphrase');
+    await expect(unwrapVault(rewrapped, PASS)).rejects.toThrow();
+  });
+});
+
+describe('deriving deal keys from the vault', () => {
+  it('is deterministic', async () => {
+    const vault = newVaultSecret();
+    const a = await dealKeyFromVault(vault, dealSalt('deal-1'));
+    const b = await dealKeyFromVault(vault, dealSalt('deal-1'));
+    expect(toHex(a)).toBe(toHex(b));
+  });
+
+  it('gives each deal its own key', async () => {
+    const vault = newVaultSecret();
+    const one = await dealKeyFromVault(vault, dealSalt('deal-1'));
+    const two = await dealKeyFromVault(vault, dealSalt('deal-2'));
+    expect(toHex(one)).not.toBe(toHex(two));
+  });
+
+  it('gives different vaults different keys for the same deal', async () => {
+    const one = await dealKeyFromVault(newVaultSecret(), dealSalt('deal-1'));
+    const two = await dealKeyFromVault(newVaultSecret(), dealSalt('deal-1'));
+    expect(toHex(one)).not.toBe(toHex(two));
+  });
+
+  it('always produces a valid secp256k1 scalar', async () => {
+    // Not a formality: an out-of-range scalar is rejected by ethers, so a
+    // derivation that can produce one fails for one user, once, with nothing
+    // to reproduce.
+    const vault = newVaultSecret();
+    for (let i = 0; i < 50; i++) {
+      const k = await dealKeyFromVault(vault, dealSalt(`d-${i}`));
+      expect(k.length).toBe(32);
+      const v = BigInt(toHex(k));
+      expect(v > 0n).toBe(true);
+      expect(v < BigInt('0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141')).toBe(true);
+    }
+  });
+
+  it('refuses a vault of the wrong length instead of deriving from it', async () => {
+    await expect(dealKeyFromVault(new Uint8Array(31), dealSalt('d'))).rejects.toThrow(/32 bytes/);
+  });
+});

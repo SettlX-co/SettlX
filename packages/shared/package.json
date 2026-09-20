@@ -15,6 +15,7 @@
     "typescript": "^5.5.0"
   },
   "dependencies": {
-    "ethers": "^6.17.0"
+    "ethers": "^6.17.0",
+    "@securex/core": "link:../../../private blockchain/packages/core"
   }
 }

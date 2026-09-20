@@ -133,6 +133,9 @@ importers:
 
   packages/shared:
     dependencies:
+      '@securex/core':
+        specifier: link:../../../private blockchain/packages/core
+        version: link:../../../private blockchain/packages/core
       ethers:
         specifier: ^6.17.0
         version: 6.17.0
