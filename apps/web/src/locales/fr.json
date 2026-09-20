@@ -24,7 +24,8 @@
     "collapse": "Réduire la barre latérale",
     "expand": "Déplier la barre latérale",
     "verification": "Vérification",
-    "kyc": "File de vérification"
+    "kyc": "File de vérification",
+    "securex": "SecureX"
   },
   "common": {
     "loading": "Chargement…",
@@ -116,7 +117,7 @@
     "mfaUseRecoveryInstead": "Utiliser un code de récupération",
     "mfaUseCodeInstead": "Utiliser ton application d'authentification",
     "quickLogin": "Connexion rapide (démo)",
-    "brandSubtitle": "Infrastructure d'escrow non-custodial pour le commerce international, réglée sur Stellar.",
+    "brandSubtitle": "Infrastructure d'entiercement non dépositaire pour le commerce international, réglée sur SecureX.",
     "createAccount": "Créer un compte",
     "haveAccount": "Vous avez déjà un compte ?",
     "noAccount": "Nouveau sur SettlX ?",

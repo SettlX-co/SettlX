@@ -158,7 +158,56 @@ export function connect(cfg: SecurexConfig): Securex {
    * the next one to work.
    */
   /**
-   * Send, wait with a DEADLINE, and resync the nonce on failure.
+   * Wait for a receipt by ASKING FOR IT, not by waiting to be told.
+   *
+   * `tx.wait()` subscribes to new blocks and re-checks on each one. That is
+   * correct on a chain that produces blocks on a schedule and WRONG here:
+   * SecureX runs `xemptyblockperiodseconds: 86400`, so it mines a block when
+   * a transaction arrives and then nothing for a day.
+   *
+   * The race that follows is nasty because it is invisible. If the block
+   * carrying the transaction is produced before `wait()` has subscribed, the
+   * next block event never comes -- and `wait()` sits forever on a receipt
+   * that is already sitting on the chain. Intermittent, roughly one run in
+   * three, and every diagnostic points somewhere else: the transaction did
+   * land, the node is idle and healthy, the RPC returns 200 to everything.
+   * Confirmed by reading a "stuck" deal straight off the contract and finding
+   * it in state Created while the caller was still waiting to be told.
+   *
+   * Polling for the receipt on our own timer has no such dependency. It costs
+   * one `eth_getTransactionReceipt` every interval and it cannot miss an
+   * event, because it is not listening for one.
+   */
+  const awaitReceipt = async (
+    tx: ethers.ContractTransactionResponse,
+  ): Promise<ethers.TransactionReceipt> => {
+    const deadline = Date.now() + RECEIPT_TIMEOUT_MS;
+    for (;;) {
+      const rc = await provider.getTransactionReceipt(tx.hash);
+      if (rc) {
+        if (rc.status === 0) {
+          // Mined and reverted. Surface it as ethers would, so callers that
+          // match on CALL_EXCEPTION keep working.
+          throw Object.assign(new Error(`transaction reverted: ${tx.hash}`), {
+            code: 'CALL_EXCEPTION', receipt: rc,
+          });
+        }
+        return rc;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `no receipt for ${tx.hash} within ${RECEIPT_TIMEOUT_MS}ms. It may still ` +
+            `be mined: read the deal's state before deciding anything. Do NOT ` +
+            `resend blindly -- if the original lands, the retry meets a spent ` +
+            `deal nonce and reverts.`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  };
+
+  /**
+   * Send, wait, and resync the nonce on failure.
    *
    * **The nonce reset.** `NonceManager` increments a local counter when it
    * hands out a nonce and does not put it back when the send fails, so one
@@ -168,24 +217,14 @@ export function connect(cfg: SecurexConfig): Securex {
    * deal goes through it -- so without the reset a single caller-triggerable
    * revert wedges settlement for every user.
    *
-   * **The deadline.** `tx.wait()` with no timeout polls forever. This chain
-   * accepts a transaction and then sometimes takes far longer than a block to
-   * mine it, and an unbounded wait leaves the caller with no error to report
-   * and nothing in the logs. A relay that can hang indefinitely is worse than
-   * one that fails: the deal is stuck and nobody can tell whether it went
-   * through.
-   *
    * **And deliberately NO automatic resend.** An earlier version resent once
    * on a timeout, reasoning that a dropped transaction consumed no nonce. That
    * reasoning is wrong whenever the transaction was merely slow rather than
    * lost: the original landed, and the resend arrived at an escrow whose deal
    * nonce was already spent, reverting -- so a flow that would have succeeded
-   * failed *because* of the retry. It reverted with status 0 and 27,898 gas,
-   * which is how that was caught.
-   *
-   * A timeout here means "unknown", not "failed", and the error says so and
-   * carries the hash. Deciding to retry needs the deal's state, which is the
-   * caller's to read, not this function's to guess at.
+   * failed *because* of the retry. A timeout here means "unknown", not
+   * "failed", and deciding to retry needs the deal's state, which is the
+   * caller's to read.
    */
   const send = async (
     call: () => Promise<ethers.ContractTransactionResponse>,
@@ -198,19 +237,10 @@ export function connect(cfg: SecurexConfig): Securex {
       throw err;
     }
     try {
-      await tx.wait(1, RECEIPT_TIMEOUT_MS);
+      await awaitReceipt(tx);
       return { txHash: tx.hash };
     } catch (err) {
       registrar.reset();
-      if ((err as { code?: string }).code === 'TIMEOUT') {
-        throw new Error(
-          `no receipt for ${tx.hash} within ${RECEIPT_TIMEOUT_MS}ms. It may still ` +
-            `be mined: read the deal's state before deciding anything. Do NOT ` +
-            `resend blindly -- if the original lands, the retry meets a spent ` +
-            `deal nonce and reverts.`,
-          { cause: err },
-        );
-      }
       throw err;
     }
   };
@@ -260,13 +290,13 @@ export function connect(cfg: SecurexConfig): Securex {
       const approveTx = (await erc20.approve(
         cfg.escrow, deal.total, GAS_CALL,
       )) as ethers.ContractTransactionResponse;
-      await approveTx.wait(1, RECEIPT_TIMEOUT_MS);
+      await awaitReceipt(approveTx);
 
       const nonce = await provider.getTransactionCount(address, 'latest');
       const tx = (await asFunder.fund(dealId, {
         ...GAS_CALL, nonce,
       })) as ethers.ContractTransactionResponse;
-      await tx.wait(1, RECEIPT_TIMEOUT_MS);
+      await awaitReceipt(tx);
       return { txHash: tx.hash };
     },
 

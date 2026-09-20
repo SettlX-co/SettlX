@@ -34,6 +34,10 @@ import { useTranslation } from 'react-i18next';
 // worth the split — otherwise it ships in every user's initial bundle for a
 // page most people never open.
 const Security = lazy(() => import('./Security').then((m) => ({ default: m.Security })));
+// Lazy: it pulls in ethers, which is most of a megabyte, and only this one
+// screen needs it. Loading it with the shell would slow every other page
+// down for a view most sessions never open.
+const SecurexSettlement = lazy(() => import('./SecurexSettlement'));
 
 type View =
   | { name: 'dashboard' }
@@ -49,7 +53,8 @@ type View =
   | { name: 'admin' }
   | { name: 'verification' }
   | { name: 'kyc' }
-  | { name: 'security' };
+  | { name: 'security' }
+  | { name: 'securex' };
 
 function Shell() {
   const { session, logout } = useSession();
@@ -79,7 +84,7 @@ function Shell() {
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
       bankTransfers: 'nav.bankTransfers', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
-      verification: 'nav.verification', kyc: 'nav.kyc',
+      verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -165,6 +170,7 @@ function Shell() {
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
     { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: isCustomer },
+    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: true },
     // Verification comes before trading in the product's own order — create an
     // account, verify, then deal — so it is a primary nav item, not something
     // buried in settings that a party finds only after being refused.
@@ -338,6 +344,7 @@ function Shell() {
           {view.name === 'control' && isController && <Control />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
+          {view.name === 'securex' && <SecurexSettlement />}
           {view.name === 'security' && (
             <Suspense fallback={<div className="space-y-4 max-w-2xl"><Skeleton className="h-7 w-32" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
               <Security />

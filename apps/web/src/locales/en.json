@@ -24,7 +24,8 @@
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar",
     "verification": "Verification",
-    "kyc": "Verification queue"
+    "kyc": "Verification queue",
+    "securex": "SecureX"
   },
   "common": {
     "loading": "Loading…",
@@ -116,7 +117,7 @@
     "mfaUseRecoveryInstead": "Use a recovery code instead",
     "mfaUseCodeInstead": "Use your authenticator app instead",
     "quickLogin": "Demo quick-login",
-    "brandSubtitle": "Non-custodial escrow infrastructure for international trade, settling on Stellar.",
+    "brandSubtitle": "Non-custodial escrow infrastructure for international trade, settling on SecureX.",
     "createAccount": "Create an account",
     "haveAccount": "Already have an account?",
     "noAccount": "New to SettlX?",

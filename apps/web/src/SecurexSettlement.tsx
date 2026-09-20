@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { connect, type Securex } from '@settlx/securex';
+import { connect, makeProvider, type Securex } from '@settlx/securex';
 import { ethers } from 'ethers';
 import {
   dealIdentity, dealWallet, isUnlocked, lock, unlock, signTypedDataForDeal,
@@ -142,9 +142,11 @@ export default function SecurexSettlement() {
     reset();
     setError(undefined);
     try {
-      const provider = new ethers.JsonRpcProvider(
-        RPC_URL, { chainId: manifest.chainId, name: 'securex' }, { staticNetwork: true },
-      );
+      // The package's own helper, not a second provider built here. It
+      // carries the connection handling the platform uses, and building a
+      // parallel one is how a page ends up with different behaviour from the
+      // service it is demonstrating.
+      const provider = makeProvider(RPC_URL, manifest.chainId);
       const sx: Securex = connect({
         rpcUrl: RPC_URL, provider,
         escrow: manifest.contracts.escrow, token: manifest.contracts.token,
