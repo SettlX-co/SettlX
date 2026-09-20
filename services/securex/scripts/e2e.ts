@@ -9,26 +9,36 @@
  *
  * It exits non-zero on any failed check, so CI can call it directly.
  *
- * ## The stall this flow used to have, and what it actually was
+ * ## The stall this flow used to have
  *
- * Written down because three plausible explanations were wrong, each was
- * measured, and the next person to see a hang here should not re-derive them.
+ * Worth reading before debugging a hang here, because FOUR explanations were
+ * wrong before the right one, and three of them are still plausible enough to
+ * waste an afternoon on again:
  *
  *   - **Not the node.** During a stall the validator sat under 1% CPU with
  *     ZERO pending transactions, producing a block per transaction in two to
- *     eight seconds. Nothing was stuck in the pool because nothing reached it.
+ *     eight seconds.
  *   - **Not the RPC rate limiter.** Disabling `limit_req` on `/rpc` entirely
  *     reproduced the stall unchanged.
- *   - **Not jest.** An earlier version of this comment blamed jest's
- *     environment. It reproduced in a plain `tsx` process, so that was wrong.
+ *   - **Not jest.** It reproduced in a plain `tsx` process.
+ *   - **Not ethers reusing a dead HTTP connection**, which an earlier version
+ *     of this comment asserted as the answer. That change -- `Connection:
+ *     close` in `src/provider.ts` -- is still there and is defensible on its
+ *     own, but it was not the cause: the stall came back with it in place, in
+ *     a browser, where `fetch` is not undici at all.
  *
- * It was ethers v6's HTTP layer reusing a dead connection. `fetch` on modern
- * Node is undici, undici keeps connections alive, and a reused connection the
- * other end has quietly dropped does not fail fast -- it hangs. One run finally
- * surfaced `UND_ERR_CONNECT_TIMEOUT` instead of hanging, which named it. The
- * fix is in `src/provider.ts`: the RPC request sets `Connection: close` and a
- * per-request timeout, trading a handshake per call for a relay that cannot
- * hang. Four consecutive green runs followed, where one in three had failed.
+ * **It was `tx.wait()` waiting for a block that this chain had no reason to
+ * produce.** `wait()` subscribes to new blocks and re-checks the receipt on
+ * each one, which is correct on a chain with a block schedule. SecureX runs
+ * `xemptyblockperiodseconds: 86400`: a block when a transaction arrives, then
+ * nothing for a day. If the block carrying the transaction is produced before
+ * `wait()` has subscribed, no further block ever comes and the caller sits
+ * forever on a receipt that is already on the chain.
+ *
+ * What finally named it was reading a "stuck" deal straight off the contract
+ * mid-hang and finding it in state `Created` while the caller was still
+ * waiting to be told. The fix is `awaitReceipt` in `src/escrow.ts`: poll
+ * `eth_getTransactionReceipt` on a timer, so there is no event to miss.
  */
 
 import { ethers } from 'ethers';

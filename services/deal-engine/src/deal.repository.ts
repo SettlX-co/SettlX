@@ -4,7 +4,8 @@ import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows } from './crypto';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { provisionAddress } from './chain-wallets';
+import { provisionAddress, activeChain } from './chain-wallets';
+import { assertRegisteredKey } from './signing';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -1446,7 +1447,69 @@ export class DealRepository {
         set: { publicKeyJwk: input.publicKeyJwk as any, label: input.label },
       })
       .returning();
+
+    // RECONCILE user_wallets WITH WHAT THE CLIENT ACTUALLY HOLDS.
+    //
+    // On SecureX a party's address IS its registered key: the client derives
+    // it in the browser from a passphrase the platform never sees, so until
+    // this call the platform could not know it. `user_wallets` meanwhile holds
+    // a placeholder minted at contact creation -- an address NOBODY can sign
+    // with, on purpose, so it fails closed (see chain-wallets.ts).
+    //
+    // Leaving the two tables disagreeing is the dangerous state: the escrow
+    // would be handed the placeholder as the party address, the counterparty
+    // would sign with the key they actually hold, `ECDSA.recover` would return
+    // a third thing, and the deal would be unreleasable with nothing in the
+    // error to say why. So the registration that teaches the platform the real
+    // address writes it to both places, in one call, and the placeholder stops
+    // being anything's answer.
+    //
+    // Stellar is untouched: there an address is provisioned, funded and
+    // trustlined by the platform, and the client's signing key is a separate
+    // credential that says nothing about where funds go.
+    if (activeChain() === 'securex') {
+      await this.adoptRegisteredAddress(input.subjectId, input.dealId ?? null, input.publicKeyJwk);
+    }
     return row;
+  }
+
+  /**
+   * Point this user's wallet row for a deal at the address they registered.
+   *
+   * Idempotent, and deliberately tolerant: a malformed key is the registration
+   * endpoint's problem to refuse, not this method's to guess at. If the key
+   * does not parse, the wallet row is left on its unsignable placeholder --
+   * which fails closed, which is the outcome to prefer over adopting an
+   * address nobody validated.
+   */
+  private async adoptRegisteredAddress(
+    subjectId: string, dealId: string | null, key: unknown,
+  ): Promise<void> {
+    let address: string;
+    try {
+      address = assertRegisteredKey(key).address;
+    } catch {
+      return;
+    }
+
+    const scope = dealId === null
+      ? and(eq(schema.userWallets.userId, subjectId), isNull(schema.userWallets.dealId))
+      : and(eq(schema.userWallets.userId, subjectId), eq(schema.userWallets.dealId, dealId));
+
+    const [current] = await db.select().from(schema.userWallets).where(scope).limit(1);
+    if (current?.publicKey === address) return;
+
+    if (current) {
+      await db.update(schema.userWallets)
+        .set({ publicKey: address, status: 'ACTIVE', updatedAt: new Date() })
+        .where(eq(schema.userWallets.id, current.id));
+      return;
+    }
+    // No row yet -- a per-deal address registered before anything asked for
+    // one. Insert rather than leave the deal to mint a placeholder later.
+    await db.insert(schema.userWallets)
+      .values({ userId: subjectId, dealId, publicKey: address, status: 'ACTIVE' })
+      .onConflictDoNothing();
   }
 
   async getSigningKey(subjectId: string, dealId?: string | null) {

@@ -24,26 +24,22 @@ export function makeProvider(rpcUrl: string, chainId = SECUREX_CHAIN_ID): ethers
 }
 
 /**
- * An HTTP request that does not reuse connections, and says when it has failed.
+ * An HTTP request that does not reuse connections, and says when it failed.
  *
  * ethers v6 sends JSON-RPC through `fetch`, which on modern Node is undici,
- * which keeps connections alive and reuses them. A reused connection that the
- * other end has quietly dropped does not fail fast: the request sits until
- * something times out, and with no timeout configured, "something" was the
- * caller's patience. That is what an intermittent settlement stall turned out
- * to be -- one run in three, reproducible with the reverse proxy removed
- * entirely, and diagnosed only when a run finally surfaced the underlying
- * `UND_ERR_CONNECT_TIMEOUT` instead of hanging.
+ * which keeps connections alive and reuses them. A reused connection the far
+ * end has quietly dropped does not fail fast, and with no timeout configured
+ * it does not fail at all -- one run in this package surfaced
+ * `UND_ERR_CONNECT_TIMEOUT` where the others simply hung.
  *
- * It is worth being clear about what this is NOT, because two plausible
- * suspects were measured and cleared. It is not the node: during a stall the
- * validator sat under 1% CPU with ZERO pending transactions, producing a block
- * per transaction. It is not the RPC rate limiter: disabling it reproduced the
- * stall unchanged.
+ * **This is NOT the fix for the intermittent settlement stall**, though it was
+ * believed to be for a while. That was `tx.wait()` waiting on a block this
+ * chain had no reason to produce; see `awaitReceipt` in `escrow.ts`. This
+ * change stands on its own smaller merit: a relay should get an error rather
+ * than silence when a connection has gone stale.
  *
- * `Connection: close` costs a TCP and TLS handshake per request. A settlement
- * flow makes tens of requests, not thousands, and a handshake is worth
- * paying for a relay that never hangs.
+ * `Connection: close` costs a handshake per request. A settlement flow makes
+ * tens of requests, not thousands.
  */
 function request(rpcUrl: string): ethers.FetchRequest {
   const req = new ethers.FetchRequest(rpcUrl);
