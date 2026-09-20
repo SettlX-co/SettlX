@@ -120,6 +120,13 @@
       "when": 1786460400000,
       "tag": "0016_kyc_submissions",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1786546800000,
+      "tag": "0017_user_vaults",
+      "breakpoints": true
     }
   ]
 }

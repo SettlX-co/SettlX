@@ -54,12 +54,18 @@ importers:
 
   apps/web:
     dependencies:
+      '@securex/core':
+        specifier: link:../../../private blockchain/packages/core
+        version: link:../../../private blockchain/packages/core
       '@settlx/securex':
         specifier: workspace:*
         version: link:../../services/securex
       '@settlx/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      buffer:
+        specifier: ^6.0.3
+        version: 6.0.3
       ethers:
         specifier: ^6.17.0
         version: 6.17.0

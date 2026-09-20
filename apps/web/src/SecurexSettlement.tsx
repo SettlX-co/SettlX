@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { connect, makeProvider, type Securex } from '@settlx/securex';
 import { ethers } from 'ethers';
-import {
-  dealIdentity, dealWallet, isUnlocked, lock, unlock, signTypedDataForDeal,
-} from './signing';
+import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
 /**
  * A settlement on SecureX, shown from all three sides at once.
@@ -22,8 +20,8 @@ import {
  * The chain is. Deals are created, funded, activated and released against the
  * deployed `DealEscrow` on the SecureX devnet, and the transaction hashes are
  * the ones you can look up. The per-deal keys are the real derivation from
- * `signing.ts` — PBKDF2 over a passphrase plus `settlx:deal:<id>`, secp256k1,
- * private half never leaving this tab.
+ * `signing.ts` — HKDF over the user's vault secret plus `settlx:deal:<id>`,
+ * secp256k1, private half never leaving this tab.
  *
  * ## What is NOT real, said plainly because the screen is persuasive
  *
@@ -35,8 +33,8 @@ import {
  * banner says so — it is the one thing on this screen that must not be
  * mistaken for the design.
  *
- * **Both counterparties share one passphrase.** Two people would each have
- * their own; one tab cannot. The keys are still separately derived and
+ * **Both counterparties share one vault.** Two people would each have their
+ * own; one tab cannot hold two. The keys are still separately derived and
  * separately held, which is the property being shown.
  */
 
@@ -99,7 +97,6 @@ const PHASE_LABEL: Record<Phase, string> = {
 export default function SecurexSettlement() {
   const [manifest, setManifest] = useState<Manifest>();
   const [loadErr, setLoadErr] = useState<string>();
-  const [passphrase, setPassphrase] = useState('');
   const [unlocked, setUnlocked] = useState(isUnlocked());
 
   const [commodity, setCommodity] = useState('Milling wheat');
@@ -122,15 +119,14 @@ export default function SecurexSettlement() {
     setLog((l) => [...l, { at: Date.now(), actor, text, detail, tx }]);
   }, []);
 
-  const doUnlock = () => {
-    try {
-      unlock(passphrase);
-      setUnlocked(true);
-      setPassphrase('');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+  // The vault's lifecycle lives on the Key vault screen. This one only ever
+  // asks whether it is open, and re-checks when the tab regains focus so a
+  // user who unlocked in another tab is not told to go and do it again.
+  useEffect(() => {
+    const check = () => setUnlocked(isUnlocked());
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, []);
 
   const reset = () => {
     setPhase('idle'); setLog([]); setDealId(undefined);
@@ -165,7 +161,7 @@ export default function SecurexSettlement() {
       setAddresses({
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
       });
-      note('buyer', 'Derived a key for this deal', 'From a passphrase, in this browser. Nothing was stored and nothing was sent.');
+      note('buyer', 'Derived a key for this deal', 'Derived from the vault secret in this browser. Nothing was stored and nothing was sent.');
       note('seller', 'Derived a key for this deal', 'A different key, for the same deal. Neither side can derive the other’s.');
 
       // The buyer needs the asset to escrow it. On a devnet that comes from
@@ -295,27 +291,13 @@ export default function SecurexSettlement() {
       )}
 
       {!unlocked && (
-        <div className="panel p-4 space-y-3">
-          <div>
-            <label className="label block">Signing passphrase</label>
-            <p className="text-cream-dim text-xs mt-1 mb-2 max-w-xl">
-              Every deal key follows from this string, so it is <strong>not</strong> your account
-              password and it is never sent anywhere. It stays in this tab and is forgotten when you
-              lock or close it.
-            </p>
-            <div className="flex gap-2">
-              <input
-                className="field flex-1"
-                type="password"
-                autoComplete="off"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') doUnlock(); }}
-                placeholder="a passphrase you have not used elsewhere"
-              />
-              <button className="btn-gold" onClick={doUnlock} disabled={!passphrase}>Unlock</button>
-            </div>
-          </div>
+        <div className="panel p-4 space-y-2">
+          <h2 className="text-cream font-medium">Your key vault is locked</h2>
+          <p className="text-cream-dim text-sm max-w-xl">
+            Deal keys derive from your vault secret, so this screen needs it open. Unlock it
+            on the <strong className="text-cream">Key vault</strong> screen — that is also
+            where you set one up, change the passphrase, and keep your recovery share.
+          </p>
         </div>
       )}
 
@@ -342,9 +324,6 @@ export default function SecurexSettlement() {
             {phase !== 'idle' && !busy && (
               <button className="btn" onClick={reset}>Clear</button>
             )}
-            <button className="btn" onClick={() => { lock(); setUnlocked(false); reset(); }}>
-              Lock
-            </button>
             <span className="text-cream-dim text-sm">{PHASE_LABEL[phase]}</span>
           </div>
           {error && <p className="text-sm" style={{ color: 'rgb(var(--c-gold))' }}>{error}</p>}

@@ -552,3 +552,40 @@ export const kycSubmissions = pgTable('kyc_submissions', {
 }, (t) => ({
   byStatus: index('kyc_submissions_status_idx').on(t.status),
 }));
+
+/**
+ * One key vault per user: the passphrase-wrapped vault secret, plus the three
+ * recovery shares.
+ *
+ * **Nothing here is secret on its own, and that is the design rather than a
+ * happy accident.** `wrapped` is AES-GCM under a key derived from a passphrase
+ * the server never sees. Each share is ECIES-wrapped to one holder's public
+ * key, and no holder's private key is in this database. A full dump of this
+ * table opens nothing.
+ *
+ * The shares sit in one row deliberately. What keeps them apart is the keys,
+ * not the storage: splitting the rows across tables or databases would look
+ * like defence in depth and provide none, because a reader of any of it still
+ * cannot decrypt a single share.
+ *
+ * `user_id` is unique: a second vault for one user would silently orphan every
+ * deal key derived from the first.
+ */
+export const userVaults = pgTable('user_vaults', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().unique(),
+  /** The WrappedVault blob from @settlx/shared: { v, salt, iv, sealed }. */
+  wrapped: jsonb('wrapped').notNull(),
+  /** base64 ECIES-wrapped Shamir shares, keyed by holder. */
+  shares: jsonb('shares').notNull(),
+  /** Commitment per share, in VAULT_HOLDERS order. Checked before combining. */
+  commitments: jsonb('commitments').notNull(),
+  /**
+   * Bumped on every passphrase change. A client holding a stale `wrapped`
+   * blob would keep trying an old passphrase and be told it is wrong; this
+   * lets it notice the vault moved instead.
+   */
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

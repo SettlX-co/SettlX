@@ -3064,6 +3064,108 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
   return reply.code(201).send({ id: row.id, dealId: row.dealId, registeredAt: row.createdAt });
 });
 
+// ===========================================================================
+// KEY VAULT
+//
+// The client derives every deal key from a random vault secret and encrypts
+// that secret under a passphrase this service never sees. What lives here is
+// the ciphertext and the recovery shares -- none of which opens anything
+// without a key held elsewhere.
+//
+// So these endpoints are deliberately dumb. They store and return opaque
+// blobs and validate only shape. A server that understood the contents would
+// be a server that could decrypt them.
+// ===========================================================================
+
+/**
+ * The public keys the recovery shares are wrapped to.
+ *
+ * Public by definition, but behind auth anyway: they identify which admins a
+ * deployment uses, and there is no reason to publish that to anyone who asks.
+ *
+ * The user's own holder key is the SIGNING key of their account-level
+ * identity, which their browser derives from the vault it is about to create.
+ * So the client supplies it rather than reading it here -- the server has
+ * never seen it and must not be the one to choose it.
+ */
+app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) => {
+  const a = process.env.VAULT_HOLDER_A_PUBKEY;
+  const b = process.env.VAULT_HOLDER_B_PUBKEY;
+  if (!a || !b) {
+    // Refusing beats returning a partial set: a client that wrapped only two
+    // of three shares would produce a vault that cannot be recovered, and
+    // would not find out until someone tried.
+    return reply.code(503).send({
+      error: 'recovery holders are not configured on this deployment ' +
+        '(VAULT_HOLDER_A_PUBKEY, VAULT_HOLDER_B_PUBKEY). Refusing to let a ' +
+        'client create a vault that could never be recovered.',
+    });
+  }
+  return reply.send({ 'admin-a': a, 'admin-b': b });
+});
+
+app.get('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const row = await repo.getVault(u.userId);
+  if (!row) return reply.code(404).send({ error: 'no vault' });
+  return reply.send({
+    wrapped: row.wrapped,
+    commitments: row.commitments,
+    version: row.version,
+    createdAt: row.createdAt,
+    // The user's OWN share, and no other. admin-a's and admin-b's stay here:
+    // a client that could fetch two shares could recover its own vault
+    // unaided, which would make the passphrase pointless and hand an attacker
+    // with a stolen session everything.
+    share: (row.shares as Record<string, string>)?.user ?? null,
+  });
+});
+
+app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { wrapped, shares, commitments } = (req.body as any) ?? {};
+
+  if (!wrapped || wrapped.v !== 1 || typeof wrapped.salt !== 'string'
+      || typeof wrapped.iv !== 'string' || typeof wrapped.sealed !== 'string') {
+    return reply.code(400).send({ error: 'wrapped must be a v1 WrappedVault' });
+  }
+  const holders = ['user', 'admin-a', 'admin-b'];
+  if (!shares || holders.some((h) => typeof shares[h] !== 'string' || !shares[h])) {
+    return reply.code(400).send({ error: `shares must carry all of: ${holders.join(', ')}` });
+  }
+  if (!Array.isArray(commitments) || commitments.length !== 3
+      || commitments.some((c: unknown) => typeof c !== 'string')) {
+    return reply.code(400).send({ error: 'commitments must be three strings' });
+  }
+
+  try {
+    const row = await repo.createVault({ userId: u.userId, wrapped, shares, commitments });
+    await repo.recordAudit(null, u.userId, 'VAULT_CREATED', { version: row.version });
+    return reply.code(201).send({ version: row.version, createdAt: row.createdAt });
+  } catch (e) {
+    // Already has one. A 409 rather than a 500: the client's move is to
+    // change the passphrase, not to retry.
+    return reply.code(409).send({ error: (e as Error).message });
+  }
+});
+
+app.put('/v1/vault/passphrase', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { wrapped } = (req.body as any) ?? {};
+  if (!wrapped || wrapped.v !== 1 || typeof wrapped.sealed !== 'string') {
+    return reply.code(400).send({ error: 'wrapped must be a v1 WrappedVault' });
+  }
+  // Only the wrapping changes. The vault secret and its shares are unchanged,
+  // so every deal key the user has ever derived still derives.
+  try {
+    const row = await repo.rewrapVault(u.userId, wrapped);
+    await repo.recordAudit(null, u.userId, 'VAULT_PASSPHRASE_CHANGED', { version: row.version });
+    return reply.send({ version: row.version });
+  } catch (e) {
+    return reply.code(404).send({ error: (e as Error).message });
+  }
+});
+
 app.get('/v1/signing-keys/me', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const subjectId = u.userId;

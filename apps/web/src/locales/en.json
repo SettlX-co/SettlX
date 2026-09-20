@@ -25,7 +25,8 @@
     "expand": "Expand sidebar",
     "verification": "Verification",
     "kyc": "Verification queue",
-    "securex": "SecureX"
+    "securex": "SecureX",
+    "vault": "Key vault"
   },
   "common": {
     "loading": "Loading…",

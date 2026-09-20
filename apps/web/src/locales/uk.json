@@ -16,7 +16,8 @@
     "switchLight": "Перемкнути на світлу",
     "switchDark": "Перемкнути на темну",
     "menu": "Меню",
-    "securex": "SecureX"
+    "securex": "SecureX",
+    "vault": "Сховище ключів"
   },
   "common": {
     "loading": "Завантаження…",

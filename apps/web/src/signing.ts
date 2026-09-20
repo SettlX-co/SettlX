@@ -1,108 +1,125 @@
 /**
  * Per-deal signing keys, in the browser.
  *
- * ## What this replaces
+ * ## The shape
  *
- * The previous version of this file derived **Ed25519** keys and **had no
- * importers at all** — nothing in `apps/web` ever called `deriveKeyPair`, so no
- * key was ever derived or registered by any client. That is why the curve could
- * change without a migration: there is nothing deployed to migrate.
+ * One random **vault secret** per user. Every deal key derives from it by
+ * HKDF; the passphrase only ever decrypts it. The server stores the encrypted
+ * vault and never sees the passphrase.
  *
- * It also could not have worked as written. Two of its own comments contradict
- * each other about how to obtain the public key from a PKCS#8-imported private
- * key, and the surviving path imported the key as *extractable* purely to read
- * the public half back out — which makes the private scalar exportable from the
- * browser, the one thing the file's header promised it would not be.
+ * That indirection is what makes two things possible that a passphrase-derived
+ * key cannot do. A passphrase can be **changed** without moving a single deal
+ * key, so a user who suspects compromise has a move that does not abandon
+ * their trades. And a forgotten passphrase is **recoverable**, because two of
+ * three share-holders restore the vault secret rather than the passphrase —
+ * which matters, since whoever recovered a passphrase would hold every key
+ * the user will ever derive, including for deals that do not exist yet.
  *
- * ## What it is now
+ * ## What this replaced
  *
- * The same model: a keypair per `(user, deal)`, derived deterministically from
- * a passphrase plus `settlx:deal:<dealId>`, private half never leaving the
- * browser, only the public half registered. The curve is **secp256k1**, because
- * `DealEscrow.sol` recovers signers with `ECDSA.recover` and an Ed25519
- * signature cannot be recovered to an Ethereum address.
+ * The original file derived Ed25519 keys and had **no importers at all**, so
+ * no key of that shape was ever registered by any client and there was nothing
+ * to migrate. It also imported the private key as *extractable* purely to read
+ * the public half back out, which made the private scalar exportable from the
+ * browser — the one thing its own header promised it would not be.
  *
- * The derivation itself lives in `@settlx/shared` so that `deal-engine`
- * verifies against exactly what this produces. In particular `canonical()` —
- * the bytes that get signed — must be one implementation, not two.
+ * The curve is secp256k1 because `DealEscrow` recovers signers with
+ * `ECDSA.recover`, and an Ed25519 signature cannot be recovered to an
+ * Ethereum address: a deal approved with one could be approved in the app and
+ * never released on chain.
  *
  * ## The passphrase is not the login password
  *
- * Every deal key of a user follows from this one string, so the server must
- * never see it. `deal-engine` sees the login password on every sign-in; if the
- * two were the same secret, the platform could derive every key of every user
- * and the escrow's 2-of-3 would be decoration.
+ * `deal-engine` sees the login password on every sign-in. If the two were one
+ * secret, the platform could open every user's vault and the escrow's 2-of-3
+ * would be decoration. Nothing here can stop a user *typing* their login
+ * password in; what it enforces is that this module never sends what it is
+ * given anywhere. The passphrase lives in a module-local variable, is cleared
+ * on `lock()`, and is never written to storage, a cookie, or a request body.
  *
- * `unlock()` is the only entry point, it is the only place the passphrase is
- * accepted, and it keeps it in a module-local variable that is cleared on
- * `lock()` and never written to `localStorage`, `sessionStorage`, a cookie, or
- * any request body. Nothing here can enforce that a user does not *type* their
- * login password into it; what it can enforce is that this module never sends
- * what it is given anywhere.
+ * ## MPC is recovery, not signing
  *
- * MPC is not in this path. The 2-of-3 threshold scheme is how a forgotten
- * passphrase is recovered, not how a deal is signed.
+ * Signing a deal is a plain secp256k1 key, in this tab, in microseconds. The
+ * 2-of-3 threshold scheme exists so a forgotten passphrase is survivable.
  */
 
+import { ethers } from 'ethers';
 import {
-  dealSalt,
-  accountSalt,
-  deriveDealIdentity,
-  signPayload as signWith,
-  toRegisteredKey,
-  type DealIdentity,
-  type RegisteredKey,
+  accountSalt, dealKeyFromVault, dealSalt, signPayload as signWith, toHex,
+  toRegisteredKey, type DealIdentity, type RegisteredKey,
 } from '@settlx/shared';
-import type { ethers } from 'ethers';
 
 /**
- * The passphrase, for as long as the tab is unlocked.
+ * The vault secret, for as long as the tab is unlocked.
  *
- * Module-local and not React state on purpose: state gets serialised into
- * devtools, into error reports, and into whatever a future developer passes to
+ * Module-local rather than React state on purpose: state is serialised into
+ * devtools, into error reports, and into whatever a future developer hands to
  * a logging hook. This is reachable only through the functions below.
  */
-let passphrase: string | null = null;
+let vault: Uint8Array | null = null;
 
-/** Derived wallets, keyed by salt, so a second action on a deal is instant. */
+/** Derived wallets by salt, so a second action on a deal is instant. */
 const cache = new Map<string, { wallet: ethers.Wallet; identity: DealIdentity }>();
 
 export class LockedError extends Error {
   constructor() {
-    super('no passphrase: call unlock() before signing');
+    super('no vault is open: unlock before signing');
     this.name = 'LockedError';
   }
 }
 
-/** Provide the signing passphrase for this tab. Never sent anywhere. */
-export function unlock(value: string): void {
-  if (!value) throw new Error('an empty passphrase derives a key anyone else can derive');
-  if (value !== passphrase) cache.clear();
-  passphrase = value;
+/**
+ * Hold an opened vault secret for this tab.
+ *
+ * Takes the secret rather than the passphrase because opening the vault needs
+ * the stored blob, which is the caller's to fetch. Keeping the passphrase out
+ * of this module entirely means there is nothing here to leak.
+ */
+export function useVault(secret: Uint8Array): void {
+  if (secret.length !== 32) {
+    throw new Error(`a vault secret is 32 bytes, got ${secret.length}`);
+  }
+  if (vault) vault.fill(0);
+  cache.clear();
+  vault = Uint8Array.from(secret);
 }
 
-/** Forget the passphrase and every key derived from it. */
+/** Forget the vault and every key derived from it. */
 export function lock(): void {
-  passphrase = null;
+  if (vault) vault.fill(0);
+  vault = null;
   cache.clear();
 }
 
 export function isUnlocked(): boolean {
-  return passphrase !== null;
+  return vault !== null;
 }
 
 async function identityFor(salt: string) {
-  if (passphrase === null) throw new LockedError();
+  if (vault === null) throw new LockedError();
   const hit = cache.get(salt);
   if (hit) return hit;
-  // ~210k PBKDF2 iterations: a few hundred milliseconds, once per deal per
-  // unlock. Callers should show that rather than appear to hang.
-  const derived = await deriveDealIdentity(passphrase, salt);
+
+  // HKDF, not PBKDF2: the vault secret is 32 random bytes and cannot be
+  // guessed, so iterating over it buys nothing and costs a few hundred
+  // milliseconds per deal. This is effectively instant.
+  const priv = await dealKeyFromVault(vault, salt);
+  const wallet = new ethers.Wallet(toHex(priv));
+  priv.fill(0);
+
+  const derived = {
+    wallet,
+    identity: {
+      address: wallet.address,
+      publicKey: wallet.signingKey.compressedPublicKey,
+      salt,
+    } as DealIdentity,
+  };
   cache.set(salt, derived);
   return derived;
 }
 
-/** The identity for one deal — what gets registered, with no private half in it. */
+/** The identity for one deal — registrable, with no private half in it. */
 export async function dealIdentity(dealId: string): Promise<DealIdentity> {
   return (await identityFor(dealSalt(dealId))).identity;
 }
@@ -110,6 +127,20 @@ export async function dealIdentity(dealId: string): Promise<DealIdentity> {
 /** The identity not scoped to any deal. */
 export async function userIdentity(userId: string): Promise<DealIdentity> {
   return (await identityFor(accountSalt(userId))).identity;
+}
+
+/**
+ * The account-level key, as a vault-recovery holder.
+ *
+ * The user's own recovery share is wrapped to this public key, and unwrapped
+ * with its private half. That is circular only at first glance: recovery is
+ * for when the PASSPHRASE is lost, and this key comes from the vault, so the
+ * user's share is exported at vault creation and kept by them — on paper, in
+ * a password manager, wherever — not re-derived at recovery time.
+ */
+export async function recoveryHolderKey(userId: string): Promise<{ publicKey: string; privateKey: string }> {
+  const { wallet } = await identityFor(accountSalt(userId));
+  return { publicKey: wallet.signingKey.compressedPublicKey, privateKey: wallet.privateKey };
 }
 
 /** The body for `POST /v1/signing-keys`. */
@@ -120,19 +151,15 @@ export async function registrationFor(dealId: string): Promise<RegisteredKey> {
 /**
  * The wallet for a deal, for the ONE transaction a counterparty sends itself.
  *
- * Everything a counterparty approves is typed data that the platform relays --
- * activation, release, disputes -- so no prompt, no gas, no funded account.
- * Funding is the exception and cannot be otherwise: `DealEscrow.fund` pulls
- * with `transferFrom(msg.sender, ...)`, so the transaction has to come from
- * the account that holds the tokens. The platform cannot relay it without
- * holding the buyer's funds, which is the thing the escrow exists to avoid.
+ * Everything a counterparty approves is typed data the platform relays. Funding
+ * is the exception and cannot be otherwise: `DealEscrow.fund` pulls with
+ * `transferFrom(msg.sender, ...)`, so it must come from the account holding
+ * the tokens, and the platform cannot relay it without holding the buyer's
+ * funds — the thing the escrow exists to avoid. Gas is zero and the key is
+ * already derived, so the client submits it without the user seeing a wallet.
  *
- * It still costs nothing and asks nothing: gas is zero and the key is already
- * derived, so the client submits it without the user seeing a wallet.
- *
- * Deliberately separate from `dealIdentity`, which has no private half at all.
- * A caller that wants to register a key gets something it cannot sign with;
- * a caller that needs to send must ask for this by name.
+ * Separate from `dealIdentity`, which has no private half: a caller that only
+ * needs to register a key gets something it cannot sign with.
  */
 export async function dealWallet(dealId: string): Promise<ethers.Wallet> {
   return (await identityFor(dealSalt(dealId))).wallet;
@@ -149,8 +176,8 @@ export async function signForDeal(dealId: string, payload: unknown): Promise<str
  *
  * Separate from `signForDeal` because the two are different signing surfaces
  * with different domain separation, and collapsing them is how an "approve
- * this document" prompt becomes a `Release`. See `@settlx/shared`'s
- * `deal-identity.ts` for why EIP-191's prefix is what keeps them apart.
+ * this document" prompt becomes a `Release`. EIP-191's prefix is what keeps
+ * them apart; see `deal-identity.ts` in `@settlx/shared`.
  */
 export async function signTypedDataForDeal(
   dealId: string,

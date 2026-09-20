@@ -21,7 +21,7 @@ import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, MoreVertical, ChevronLeft,
+  ShieldCheck, KeyRound, MoreVertical, ChevronLeft,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -38,6 +38,7 @@ const Security = lazy(() => import('./Security').then((m) => ({ default: m.Secur
 // screen needs it. Loading it with the shell would slow every other page
 // down for a view most sessions never open.
 const SecurexSettlement = lazy(() => import('./SecurexSettlement'));
+const VaultPanel = lazy(() => import('./VaultPanel'));
 
 type View =
   | { name: 'dashboard' }
@@ -54,7 +55,8 @@ type View =
   | { name: 'verification' }
   | { name: 'kyc' }
   | { name: 'security' }
-  | { name: 'securex' };
+  | { name: 'securex' }
+  | { name: 'vault' };
 
 function Shell() {
   const { session, logout } = useSession();
@@ -84,7 +86,7 @@ function Shell() {
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
       bankTransfers: 'nav.bankTransfers', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
-      verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex',
+      verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -171,6 +173,7 @@ function Shell() {
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
     { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: isCustomer },
     { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: true },
+    { name: 'vault', labelKey: 'nav.vault', icon: KeyRound, show: isCustomer },
     // Verification comes before trading in the product's own order — create an
     // account, verify, then deal — so it is a primary nav item, not something
     // buried in settings that a party finds only after being refused.
@@ -345,6 +348,7 @@ function Shell() {
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
           {view.name === 'securex' && <SecurexSettlement />}
+          {view.name === 'vault' && isCustomer && <VaultPanel userId={session?.userId ?? ''} />}
           {view.name === 'security' && (
             <Suspense fallback={<div className="space-y-4 max-w-2xl"><Skeleton className="h-7 w-32" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
               <Security />

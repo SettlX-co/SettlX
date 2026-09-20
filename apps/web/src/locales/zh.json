@@ -16,7 +16,8 @@
     "switchLight": "切换到浅色",
     "switchDark": "切换到深色",
     "menu": "菜单",
-    "securex": "SecureX"
+    "securex": "SecureX",
+    "vault": "密钥保险库"
   },
   "common": {
     "loading": "加载中…",

@@ -1512,6 +1512,66 @@ export class DealRepository {
       .onConflictDoNothing();
   }
 
+  /**
+   * The user's vault, or null if they have never set a passphrase.
+   *
+   * Returned whole, because every field is needed together and none of it is
+   * secret without a key this service does not hold.
+   */
+  async getVault(userId: string) {
+    const [row] = await db.select().from(schema.userVaults)
+      .where(eq(schema.userVaults.userId, userId)).limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * Create a user's vault. **Refuses to replace one.**
+   *
+   * Overwriting is the single most destructive thing this table supports:
+   * every deal key derives from the vault secret, so a second vault silently
+   * orphans every address the user has ever registered and every deal already
+   * on chain. A passphrase change goes through `rewrapVault`, which keeps the
+   * secret and replaces only its wrapping.
+   */
+  async createVault(input: {
+    userId: string; wrapped: unknown; shares: unknown; commitments: unknown;
+  }) {
+    const existing = await this.getVault(input.userId);
+    if (existing) {
+      throw new Error(
+        `a vault already exists for this user. Replacing it would orphan every ` +
+          `deal key derived from the current secret; change the passphrase instead.`,
+      );
+    }
+    const [row] = await db.insert(schema.userVaults).values({
+      userId: input.userId,
+      wrapped: input.wrapped as any,
+      shares: input.shares as any,
+      commitments: input.commitments as any,
+    }).returning();
+    return row;
+  }
+
+  /**
+   * Replace only the passphrase wrapping.
+   *
+   * The shares are untouched: they protect the vault SECRET, which has not
+   * changed, so re-splitting would invalidate every holder's copy for no
+   * reason and leave recovery broken until all three were redistributed.
+   */
+  async rewrapVault(userId: string, wrapped: unknown) {
+    const [row] = await db.update(schema.userVaults)
+      .set({
+        wrapped: wrapped as any,
+        version: sql`${schema.userVaults.version} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.userVaults.userId, userId))
+      .returning();
+    if (!row) throw new Error('no vault to rewrap for this user');
+    return row;
+  }
+
   async getSigningKey(subjectId: string, dealId?: string | null) {
     if (dealId) {
       const [perDeal] = await db.select().from(schema.signingKeys)

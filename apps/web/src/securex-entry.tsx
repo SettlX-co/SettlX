@@ -10,6 +10,7 @@
  * wired into the authenticated shell, this entry keeps working and there is
  * nothing to keep in step.
  */
+import './node-globals';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import SecurexSettlement from './SecurexSettlement';

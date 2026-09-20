@@ -25,7 +25,8 @@
     "expand": "Déplier la barre latérale",
     "verification": "Vérification",
     "kyc": "File de vérification",
-    "securex": "SecureX"
+    "securex": "SecureX",
+    "vault": "Coffre de clés"
   },
   "common": {
     "loading": "Chargement…",
