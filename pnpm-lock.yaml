@@ -179,6 +179,9 @@ importers:
       '@fastify/rate-limit':
         specifier: ^10.3.0
         version: 10.3.0
+      '@securex/core':
+        specifier: link:../../../private blockchain/packages/core
+        version: link:../../../private blockchain/packages/core
       '@settlx/securex':
         specifier: workspace:*
         version: link:../securex

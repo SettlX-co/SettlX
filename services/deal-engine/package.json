@@ -29,7 +29,8 @@
     "account:create": "dotenv -e .env -- tsx src/create-account.ts",
     "proposals:strip-delubac": "dotenv -e .env -- tsx src/strip-delubac-approvals.ts",
     "mint": "dotenv -e .env -- tsx src/mint.ts",
-    "kyc:approve": "dotenv -e .env -- tsx src/kyc-approve.ts"
+    "kyc:approve": "dotenv -e .env -- tsx src/kyc-approve.ts",
+    "vault:recover": "dotenv -e .env -- tsx src/vault-recover.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
@@ -52,7 +53,8 @@
     "pdfkit": "^0.19.1",
     "postgres": "^3.4.9",
     "ethers": "^6.17.0",
-    "@settlx/securex": "workspace:*"
+    "@settlx/securex": "workspace:*",
+    "@securex/core": "link:../../../private blockchain/packages/core"
   },
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",
