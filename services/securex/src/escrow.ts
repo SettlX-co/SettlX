@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
-import { GAS_CALL, GAS_CREATE, makeProvider } from './provider';
+import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import { activatePayload, releasePayload, type TypedPayload } from './typed-data';
 
 /**
@@ -178,33 +178,9 @@ export function connect(cfg: SecurexConfig): Securex {
    * one `eth_getTransactionReceipt` every interval and it cannot miss an
    * event, because it is not listening for one.
    */
-  const awaitReceipt = async (
-    tx: ethers.ContractTransactionResponse,
-  ): Promise<ethers.TransactionReceipt> => {
-    const deadline = Date.now() + RECEIPT_TIMEOUT_MS;
-    for (;;) {
-      const rc = await provider.getTransactionReceipt(tx.hash);
-      if (rc) {
-        if (rc.status === 0) {
-          // Mined and reverted. Surface it as ethers would, so callers that
-          // match on CALL_EXCEPTION keep working.
-          throw Object.assign(new Error(`transaction reverted: ${tx.hash}`), {
-            code: 'CALL_EXCEPTION', receipt: rc,
-          });
-        }
-        return rc;
-      }
-      if (Date.now() > deadline) {
-        throw new Error(
-          `no receipt for ${tx.hash} within ${RECEIPT_TIMEOUT_MS}ms. It may still ` +
-            `be mined: read the deal's state before deciding anything. Do NOT ` +
-            `resend blindly -- if the original lands, the retry meets a spent ` +
-            `deal nonce and reverts.`,
-        );
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  };
+  // The shared implementation, so this package and its callers cannot drift.
+  const awaitReceipt = (tx: ethers.ContractTransactionResponse) =>
+    sharedAwaitReceipt(provider, tx.hash, RECEIPT_TIMEOUT_MS);
 
   /**
    * Send, wait, and resync the nonce on failure.

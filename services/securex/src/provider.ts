@@ -59,3 +59,47 @@ function request(rpcUrl: string): ethers.FetchRequest {
 export const ZERO_GAS = { gasPrice: 0 } as const;
 export const GAS_CREATE = { ...ZERO_GAS, gasLimit: 900_000 };
 export const GAS_CALL = { ...ZERO_GAS, gasLimit: 250_000 };
+
+
+/**
+ * Wait for a receipt by ASKING for it, not by waiting to be told.
+ *
+ * Exported because anything talking to this chain needs it, not just this
+ * package. `tx.wait()` subscribes to new blocks and re-checks on each one,
+ * which is correct on a chain with a block schedule and wrong on SecureX:
+ * `xemptyblockperiodseconds: 86400` means a block when a transaction arrives
+ * and then nothing for a day. If the block carrying the transaction is
+ * produced before `wait()` has subscribed, no further block ever comes and
+ * the caller sits forever on a receipt that is already on the chain.
+ *
+ * Intermittent, invisible, and it has now been hit twice -- once inside this
+ * package and once in a browser that built its own contract calls and used
+ * `tx.wait()` directly. Hence an export rather than a private helper: the
+ * second occurrence was a copy of the mistake, not a new one.
+ */
+export async function awaitReceipt(
+  provider: ethers.Provider,
+  txHash: string,
+  timeoutMs = 150_000,
+  pollMs = 1000,
+): Promise<ethers.TransactionReceipt> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const rc = await provider.getTransactionReceipt(txHash);
+    if (rc) {
+      if (rc.status === 0) {
+        throw Object.assign(new Error(`transaction reverted: ${txHash}`), {
+          code: 'CALL_EXCEPTION', receipt: rc,
+        });
+      }
+      return rc;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `no receipt for ${txHash} within ${timeoutMs}ms. It may still be mined: ` +
+          `read the state before deciding anything, and do not resend blindly.`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}

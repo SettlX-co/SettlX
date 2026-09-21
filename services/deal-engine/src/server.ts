@@ -11,6 +11,7 @@ import jwt from '@fastify/jwt';
 import cookie from '@fastify/cookie';
 import { keys, hashPassword, verifyPassword } from './crypto';
 import { verifySignature, assertRegisteredKey } from './signing';
+import { securex } from './securex.service';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob } from './blob-store';
@@ -3062,6 +3063,136 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
   });
   if (dealId) await repo.recordAudit(dealId, subjectId, 'SIGNING_KEY_REGISTERED', { keyId: row.id });
   return reply.code(201).send({ id: row.id, dealId: row.dealId, registeredAt: row.createdAt });
+});
+
+// ===========================================================================
+// SECUREX RELAY
+//
+// The platform puts counterparties' signatures on chain. It cannot produce
+// them: DealEscrow recovers each signer with ECDSA.recover, so activate and
+// release are gated by the counterparties' own keys whatever this service
+// does. What the relay provides is that a counterparty needs no wallet, no
+// gas and no prompt.
+//
+// Funding is absent from these routes on purpose. `fund` pulls with
+// `transferFrom(msg.sender, ...)`, so it must come from the account holding
+// the tokens -- the platform cannot relay it without first holding the
+// buyer's funds, which is the thing the escrow exists to prevent.
+// ===========================================================================
+
+/** 503 with the reason, rather than a crash, when SecureX is not configured. */
+function securexOr503(reply: any) {
+  let cfg;
+  try {
+    cfg = securex();
+  } catch (e) {
+    reply.code(503).send({ error: (e as Error).message });
+    return null;
+  }
+  if (!cfg) {
+    reply.code(503).send({ error: 'this deployment does not settle on SecureX' });
+    return null;
+  }
+  return cfg;
+}
+
+/** Chain id and contract addresses, so a client can build typed data itself. */
+app.get('/v1/securex/config', { preHandler: requireAuth }, async (_req, reply) => {
+  const cfg = securexOr503(reply);
+  if (!cfg) return;
+  // No keys. A client needs the domain separator's inputs and nothing else.
+  return reply.send({ chainId: cfg.chainId, escrow: cfg.escrow, token: cfg.token });
+});
+
+app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) => {
+  const cfg = securexOr503(reply);
+  if (!cfg) return;
+  const u = (req as any).user;
+  const b = (req.body as any) ?? {};
+
+  for (const f of ['dealId', 'buyer', 'seller', 'platform', 'total', 'deadline', 'contentHash']) {
+    if (!b[f]) return reply.code(400).send({ error: `${f} is required` });
+  }
+  if (!Array.isArray(b.commitments) || b.commitments.length !== 3) {
+    return reply.code(400).send({ error: 'commitments must be three bytes32' });
+  }
+
+  try {
+    const { txHash } = await cfg.sx.createDeal({
+      dealId: b.dealId, buyer: b.buyer, seller: b.seller, platform: b.platform,
+      total: BigInt(b.total), deadline: BigInt(b.deadline),
+      contentHash: b.contentHash,
+      commitments: b.commitments as [string, string, string],
+      // Content is opaque ciphertext to this service. It is written to the
+      // chain as given and never inspected: the platform is not a key holder
+      // for a deal's contents and must not become one by reading them here.
+      content: Uint8Array.from(Buffer.from(String(b.content ?? ''), 'base64')),
+    });
+    await repo.recordAudit(null, u.userId, 'SECUREX_DEAL_CREATED', { dealId: b.dealId, txHash });
+    return reply.code(201).send({ txHash });
+  } catch (e) {
+    return reply.code(502).send({ error: (e as Error).message });
+  }
+});
+
+app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, async (req, reply) => {
+  const cfg = securexOr503(reply);
+  if (!cfg) return;
+  const u = (req as any).user;
+  const { dealId } = req.params as any;
+  const { nonce, sigs } = (req.body as any) ?? {};
+
+  // Two, because the contract needs two. Rejecting here costs a round trip
+  // instead of a reverted transaction, and says which is which.
+  if (!Array.isArray(sigs) || sigs.length < 2) {
+    return reply.code(400).send({
+      error: "activate needs both counterparties' signatures; the escrow refuses one",
+    });
+  }
+  try {
+    const { txHash } = await cfg.sx.activateDeal(dealId, BigInt(nonce ?? 1), sigs);
+    await repo.recordAudit(null, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });
+    return reply.send({ txHash });
+  } catch (e) {
+    return reply.code(502).send({ error: (e as Error).message });
+  }
+});
+
+app.post('/v1/securex/deals/:dealId/release', { preHandler: requireAuth }, async (req, reply) => {
+  const cfg = securexOr503(reply);
+  if (!cfg) return;
+  const u = (req as any).user;
+  const { dealId } = req.params as any;
+  const { to, amount, nonce, sigs } = (req.body as any) ?? {};
+
+  if (!to || !amount) return reply.code(400).send({ error: 'to and amount are required' });
+  if (!Array.isArray(sigs) || sigs.length < 2) {
+    return reply.code(400).send({ error: 'release needs a quorum; the escrow refuses one signature' });
+  }
+  try {
+    const { txHash } = await cfg.sx.releaseTo(dealId, to, BigInt(amount), BigInt(nonce ?? 2), sigs);
+    await repo.recordAudit(null, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, to, amount, txHash });
+    return reply.send({ txHash });
+  } catch (e) {
+    return reply.code(502).send({ error: (e as Error).message });
+  }
+});
+
+app.get('/v1/securex/deals/:dealId', { preHandler: requireAuth }, async (req, reply) => {
+  const cfg = securexOr503(reply);
+  if (!cfg) return;
+  const { dealId } = req.params as any;
+  try {
+    const d = await cfg.sx.readDeal(dealId);
+    return reply.send({
+      ...d,
+      total: d.total.toString(),
+      released: d.released.toString(),
+      deadline: d.deadline.toString(),
+    });
+  } catch (e) {
+    return reply.code(502).send({ error: (e as Error).message });
+  }
 });
 
 // ===========================================================================

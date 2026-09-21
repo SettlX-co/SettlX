@@ -30,7 +30,7 @@
 
 export { connect, type Securex, type SecurexConfig } from './escrow';
 export type { CreateArgs, DealState, DealStateName } from './escrow';
-export { makeProvider, ZERO_GAS } from './provider';
+export { makeProvider, awaitReceipt, ZERO_GAS } from './provider';
 export { ESCROW_ABI, ERC20_ABI } from './abi';
 export {
   escrowDomain,

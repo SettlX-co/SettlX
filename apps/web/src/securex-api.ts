@@ -1,0 +1,73 @@
+/**
+ * The SecureX relay, over the API.
+ *
+ * The platform holds `REGISTRAR_ROLE` and pays for the transactions; a
+ * counterparty's browser holds only its own signing key. So creating,
+ * activating and releasing all go through `deal-engine`, and the only thing
+ * that crosses this boundary in the signing direction is a signature the
+ * escrow will check on chain anyway.
+ *
+ * Funding is deliberately absent. `DealEscrow.fund` pulls with
+ * `transferFrom(msg.sender, ...)`, so it must be sent by the account holding
+ * the tokens -- the buyer's own client, with its own key. A relay for it
+ * would mean the platform holding the buyer's funds first, which is the thing
+ * the escrow exists to prevent.
+ */
+
+const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    credentials: 'include',
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw Object.assign(new Error(body || `${res.status} from ${path}`), { status: res.status });
+  }
+  return res.json() as Promise<T>;
+}
+
+export interface SecurexConfig { chainId: number; escrow: string; token: string }
+
+/** Chain id and addresses. Enough to build typed data; no keys. */
+export function securexConfig(): Promise<SecurexConfig> {
+  return api<SecurexConfig>('/v1/securex/config');
+}
+
+export interface CreateDealBody {
+  dealId: string; buyer: string; seller: string; platform: string;
+  total: string; deadline: string; contentHash: string;
+  commitments: [string, string, string];
+  /** base64. Opaque to the platform, which is not a holder of the deal key. */
+  content: string;
+}
+
+export function relayCreate(body: CreateDealBody): Promise<{ txHash: string }> {
+  return api('/v1/securex/deals', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function relayActivate(dealId: string, nonce: string, sigs: string[]): Promise<{ txHash: string }> {
+  return api(`/v1/securex/deals/${dealId}/activate`, {
+    method: 'POST', body: JSON.stringify({ nonce, sigs }),
+  });
+}
+
+export function relayRelease(
+  dealId: string, to: string, amount: string, nonce: string, sigs: string[],
+): Promise<{ txHash: string }> {
+  return api(`/v1/securex/deals/${dealId}/release`, {
+    method: 'POST', body: JSON.stringify({ to, amount, nonce, sigs }),
+  });
+}
+
+export interface DealView {
+  buyer: string; seller: string; platform: string; token: string;
+  total: string; released: string; deadline: string;
+  state: string; contentHash: string;
+}
+
+export function readDeal(dealId: string): Promise<DealView> {
+  return api<DealView>(`/v1/securex/deals/${dealId}`);
+}

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { connect, makeProvider, type Securex } from '@settlx/securex';
+import { awaitReceipt, makeProvider } from '@settlx/securex';
+import {
+  readDeal, relayActivate, relayCreate, relayRelease, securexConfig,
+} from './securex-api';
 import { ethers } from 'ethers';
 import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
@@ -23,19 +26,20 @@ import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './si
  * `signing.ts` — HKDF over the user's vault secret plus `settlx:deal:<id>`,
  * secp256k1, private half never leaving this tab.
  *
- * ## What is NOT real, said plainly because the screen is persuasive
+ * ## What is still not production, said plainly
  *
- * **The platform relay key lives in this page.** In production it belongs to
- * `deal-engine`, server-side, and a browser never sees it; a counterparty's
- * client sends typed-data signatures to the platform and the platform relays.
- * Here the page plays the platform so the flow can be watched end to end
- * without the backend running. That is a demonstration convenience and the
- * banner says so — it is the one thing on this screen that must not be
- * mistaken for the design.
+ * **The faucet.** The buyer is given tokens by the devnet dispenser. In
+ * production a mirror token is minted against a real deposit, which is a
+ * different design entirely and is not modelled here.
  *
- * **Both counterparties share one vault.** Two people would each have their
- * own; one tab cannot hold two. The keys are still separately derived and
- * separately held, which is the property being shown.
+ * **Both counterparties are one person.** Two parties would each have their
+ * own vault in their own browser; one tab cannot. The keys are still
+ * separately derived and separately held, which is the property being shown.
+ *
+ * What is NO LONGER pretend: the platform relay. Creating, activating and
+ * releasing all go through `deal-engine`, which holds `REGISTRAR_ROLE` and
+ * pays for the transactions. This page has no registrar key and could not
+ * create a deal on its own.
  */
 
 const MANIFEST_URL = import.meta.env.VITE_SECUREX_MANIFEST ?? '/devnet.json';
@@ -54,11 +58,6 @@ const RPC_URL = new URL(
   import.meta.env.VITE_SECUREX_RPC ?? '/rpc',
   window.location.origin,
 ).toString();
-
-/** The devnet relay key. A published Besu development account, worthless. */
-const DEVNET_RELAY_KEY =
-  import.meta.env.VITE_SECUREX_RELAY_KEY ??
-  '0x8f2a55949038a9610f50fb23b5883af3b4ecb3c3bb792cbcefbd1542c692be63';
 
 interface Manifest {
   chainId: number;
@@ -138,23 +137,13 @@ export default function SecurexSettlement() {
     reset();
     setError(undefined);
     try {
-      // The package's own helper, not a second provider built here. It
-      // carries the connection handling the platform uses, and building a
-      // parallel one is how a page ends up with different behaviour from the
-      // service it is demonstrating.
-      const provider = makeProvider(RPC_URL, manifest.chainId);
-      const sx: Securex = connect({
-        rpcUrl: RPC_URL, provider,
-        escrow: manifest.contracts.escrow, token: manifest.contracts.token,
-        registrarKey: DEVNET_RELAY_KEY, chainId: manifest.chainId,
-      });
+      const cfg = await securexConfig();
+      const provider = makeProvider(RPC_URL, cfg.chainId);
 
       // ---- 1. a wallet minted for this deal, on each side ----------------
       setPhase('keys');
       const id = ethers.hexlify(ethers.randomBytes(32));
       setDealId(id);
-      // Each side derives its own key for THIS deal and no other. Same
-      // passphrase here only because one tab cannot hold two people.
       const buyerId = await dealIdentity(`${id}:buyer`);
       const sellerId = await dealIdentity(`${id}:seller`);
       const platform = ethers.Wallet.createRandom();
@@ -162,75 +151,95 @@ export default function SecurexSettlement() {
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
       });
       note('buyer', 'Derived a key for this deal', 'Derived from the vault secret in this browser. Nothing was stored and nothing was sent.');
-      note('seller', 'Derived a key for this deal', 'A different key, for the same deal. Neither side can derive the other’s.');
+      note('seller', 'Derived a key for this deal', 'A different key, for the same deal. Neither side can derive the other\u2019s.');
 
-      // The buyer needs the asset to escrow it. On a devnet that comes from
-      // the faucet; in production it is a mirror token minted against a real
-      // deposit, which is a different design entirely.
-      const funder = new ethers.Wallet(DEVNET_RELAY_KEY, provider);
+      // The buyer needs the asset before they can escrow it. On a devnet that
+      // is the faucet; in production it is a mirror token minted against a
+      // real deposit, which is a different design entirely.
+      const buyerWallet = (await dealWallet(`${id}:buyer`)).connect(provider);
       const dispenser = new ethers.Contract(
-        manifest.contracts.dispenser, ['function drip(address to)'], funder,
+        manifest.contracts.dispenser, ['function drip(address to)'], buyerWallet,
       );
-      await (await dispenser.drip(buyerId.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
+      // awaitReceipt, not the ethers default: this chain produces a block
+      // when a transaction arrives and then nothing for a day, so a waiter
+      // that subscribes after that block hangs forever on a receipt already
+      // on chain. The helper polls. See @settlx/securex/src/provider.ts.
+      const dripTx = await dispenser.drip(buyerId.address, { gasPrice: 0, gasLimit: 250_000 });
+      await awaitReceipt(provider, dripTx.hash);
       note('settlx', 'Buyer funded from the devnet faucet', 'Devnet only. Real funds arrive as a deposit, not a faucet.');
 
-      // ---- 2. open the settlement ----------------------------------------
+      // ---- 2. open the settlement, RELAYED BY THE PLATFORM ---------------
       setPhase('creating');
-      const decimals = await sx.tokenDecimals();
+      const decimals = manifest.token.decimals;
       const total = ethers.parseUnits(amount.replace(/[^\d.]/g, '') || '0', decimals);
-      // ethers.toUtf8Bytes, not Node's Buffer. Buffer does not exist in a
-      // browser unless something polyfills it, and this page is the browser
-      // half of the product -- so reaching for it fails at runtime rather
-      // than at build time, which is exactly where this was found.
       const content = ethers.toUtf8Bytes(JSON.stringify({ commodity }));
-      const created = await sx.createDeal({
+      const created = await relayCreate({
         dealId: id,
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
-        total,
-        deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+        total: total.toString(),
+        deadline: String(Math.floor(Date.now() / 1000) + 86_400),
         contentHash: ethers.keccak256(content),
         commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
-        content,
+        content: btoa(String.fromCharCode(...content)),
       });
-      note('settlx', 'Settlement opened on chain', 'SettlX relays. It is a party to the record, not a holder of the funds.', created.txHash);
+      note('settlx', 'Settlement opened on chain', 'Relayed by deal-engine. The registrar key is on the server; this browser never had it.', created.txHash);
 
-      // ---- 3. fund --------------------------------------------------------
+      // ---- 3. fund -- the one call the platform cannot relay --------------
       setPhase('funding');
-      // The one transaction a counterparty sends itself. `DealEscrow.fund`
-      // pulls with `transferFrom(msg.sender, ...)`, so it has to come from the
-      // account holding the tokens -- the platform cannot relay it without
-      // first holding the buyer's funds, which is the thing the escrow exists
-      // to prevent. Zero gas and an already-derived key mean the client just
-      // submits it; there is no prompt and no funded account to arrange.
-      const buyerWallet = (await dealWallet(`${id}:buyer`)).connect(provider);
-      const funded = await sx.fundFrom(id, buyerWallet);
-      note('buyer', `${amount} ${manifest.token.symbol} placed in escrow`, 'The only transaction a counterparty sends: the escrow pulls from the holder, so it must come from the buyer. Zero gas, no prompt.', funded.txHash);
+      const erc20 = new ethers.Contract(
+        manifest.contracts.token,
+        ['function approve(address,uint256) returns (bool)'],
+        buyerWallet,
+      );
+      const approveTx = await erc20.approve(cfg.escrow, total, { gasPrice: 0, gasLimit: 120_000 });
+      await awaitReceipt(provider, approveTx.hash);
+      const escrowAsBuyer = new ethers.Contract(
+        cfg.escrow, ['function fund(bytes32 dealId)'], buyerWallet,
+      );
+      const fundTx = await escrowAsBuyer.fund(id, {
+        gasPrice: 0, gasLimit: 250_000,
+        // `latest`, not `pending`: `approve` is already mined and Besu's
+        // pending count can still lag the receipt it just returned, which
+        // makes `fund` reuse approve's nonce. The duplicate is dropped rather
+        // than rejected, and the caller waits on a receipt that cannot come.
+        nonce: await provider.getTransactionCount(buyerId.address, 'latest'),
+      });
+      await awaitReceipt(provider, fundTx.hash);
+      note('buyer', `${amount} ${manifest.token.symbol} placed in escrow`, 'The only transaction a counterparty sends: the escrow pulls from the holder, so it must come from the buyer. Zero gas, no prompt.', fundTx.hash);
 
       // ---- 4. both approve, and neither sends anything --------------------
+      const domain = {
+        name: 'DealEscrow', version: '1', chainId: cfg.chainId, verifyingContract: cfg.escrow,
+      };
+      const ACTIVATE = { Activate: [{ name: 'dealId', type: 'bytes32' }, { name: 'nonce', type: 'uint256' }] };
+
       setPhase('awaiting-buyer');
-      const act = await sx.activateDigest(id, 1n);
-      const buyerSig = await signTypedDataForDeal(`${id}:buyer`, act.domain, act.types as never, act.value as never);
-      note('buyer', 'Approved', 'A typed-data signature. No transaction, no fee, no wallet prompt.');
+      const buyerSig = await signTypedDataForDeal(`${id}:buyer`, domain, ACTIVATE, { dealId: id, nonce: 1n });
+      note('buyer', 'Approved', 'A typed-data signature, sent to the platform. No transaction, no fee, no wallet prompt.');
 
       setPhase('awaiting-seller');
-      const sellerSig = await signTypedDataForDeal(`${id}:seller`, act.domain, act.types as never, act.value as never);
-      note('seller', 'Approved', 'The same, from the seller’s own key.');
+      const sellerSig = await signTypedDataForDeal(`${id}:seller`, domain, ACTIVATE, { dealId: id, nonce: 1n });
+      note('seller', 'Approved', 'The same, from the seller\u2019s own key.');
 
       setPhase('activating');
-      const activated = await sx.activateDeal(id, 1n, [buyerSig, sellerSig]);
-      note('settlx', 'Both approvals recorded', 'SettlX carried two signatures to the chain. It could not have supplied either.', activated.txHash);
+      const activated = await relayActivate(id, '1', [buyerSig, sellerSig]);
+      note('settlx', 'Both approvals recorded', 'The platform carried two signatures to the chain. It could not have supplied either \u2014 the escrow recovers each signer itself.', activated.txHash);
 
-      // ---- 5. release ------------------------------------------------------
+      // ---- 5. release -----------------------------------------------------
       setPhase('releasing');
-      const rel = await sx.releaseDigest(id, sellerId.address, total, 2n);
-      const sellerRelease = await signTypedDataForDeal(`${id}:seller`, rel.domain, rel.types as never, rel.value as never);
-      const platformRelease = await platform.signTypedData(rel.domain, rel.types as never, rel.value as never);
+      const RELEASE = { Release: [
+        { name: 'dealId', type: 'bytes32' }, { name: 'to', type: 'address' },
+        { name: 'amount', type: 'uint256' }, { name: 'nonce', type: 'uint256' },
+      ] };
+      const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: 2n };
+      const sellerRelease = await signTypedDataForDeal(`${id}:seller`, domain, RELEASE, relValue);
+      const platformRelease = await platform.signTypedData(domain, RELEASE, relValue);
 
-      // One signature is refused before two are accepted, on this deal, with
-      // this signature. Shown because "two of three" is a claim the screen
-      // would otherwise merely assert.
+      // One signature refused, on this deal, with this signature, a moment
+      // before two succeed. Asked as an eth_call so it consumes no nonce and
+      // changes nothing: the question is what the CONTRACT does.
       const escrowRead = new ethers.Contract(
-        manifest.contracts.escrow,
+        cfg.escrow,
         ['function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)'],
         provider,
       );
@@ -243,8 +252,11 @@ export default function SecurexSettlement() {
           ? 'Checked against the deployed contract, on this deal, a moment before two succeed.'
           : 'This should be impossible. Do not trust this deployment.');
 
-      const released = await sx.releaseTo(id, sellerId.address, total, 2n, [platformRelease, sellerRelease]);
+      const released = await relayRelease(id, sellerId.address, total.toString(), '2', [platformRelease, sellerRelease]);
       note('seller', `Paid ${amount} ${manifest.token.symbol}`, 'Released on two approvals. No single party could have moved it.', released.txHash);
+
+      const onChain = await readDeal(id);
+      note('settlx', `Deal state on chain: ${onChain.state}`, 'Read back from the contract through the platform, not from this page\u2019s own memory of what it did.');
 
       const nonce = await provider.getTransactionCount(sellerId.address);
       note('seller', `Transactions sent by the seller: ${nonce}`,
@@ -273,11 +285,20 @@ export default function SecurexSettlement() {
       </header>
 
       <div className="panel-flat border-l-2 border-gold p-3 text-sm text-cream-dim">
-        <strong className="text-cream">This page is playing the platform.</strong>{' '}
-        The relay key that signs and pays for the transactions lives in this browser so the flow can
-        be watched without the backend running. In production it is <code>deal-engine</code>&rsquo;s,
-        server-side, and no browser ever holds it. Everything else here &mdash; the keys, the
-        signatures, the escrow, the funds &mdash; is real and on the devnet.
+        <strong className="text-cream">SettlX relays; it cannot approve.</strong>{' '}
+        Creating, activating and releasing go through <code>deal-engine</code>, which holds
+        the registrar role and pays for every transaction &mdash; which is why neither
+        counterparty needs a wallet, gas, or a prompt. This page has no registrar key. What
+        it sends is signatures the escrow recovers on chain by itself, so the platform
+        could not have produced them.
+      </div>
+
+      <div className="panel-flat p-3 text-sm text-cream-dim">
+        <strong className="text-cream">Still a demonstration in two ways.</strong>{' '}
+        The buyer is funded by the devnet faucet; real funds arrive as a deposit. And both
+        counterparties are you &mdash; two parties would each have their own vault in their
+        own browser, and one tab cannot. The keys are still separately derived and
+        separately held.
       </div>
 
       {loadErr && (
