@@ -12,6 +12,7 @@ import cookie from '@fastify/cookie';
 import { keys, hashPassword, verifyPassword } from './crypto';
 import { verifySignature, assertRegisteredKey } from './signing';
 import { securex } from './securex.service';
+import { keccak256, toUtf8Bytes } from 'ethers';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob } from './blob-store';
@@ -3110,16 +3111,54 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   const u = (req as any).user;
   const b = (req.body as any) ?? {};
 
-  for (const f of ['dealId', 'buyer', 'seller', 'platform', 'total', 'deadline', 'contentHash']) {
+  for (const f of ['buyer', 'seller', 'platform', 'total', 'deadline', 'contentHash']) {
     if (!b[f]) return reply.code(400).send({ error: `${f} is required` });
   }
+  // `dealId` is NOT accepted from the client. It is derived below from the
+  // database row, so a caller cannot choose it -- which means it cannot
+  // collide with another tenant's deal, cannot squat an id somebody else is
+  // about to use, and cannot point this row at an escrow entry it does not own.
   if (!Array.isArray(b.commitments) || b.commitments.length !== 3) {
     return reply.code(400).send({ error: 'commitments must be three bytes32' });
   }
 
+  // PERSIST FIRST, THEN PUT IT ON CHAIN.
+  //
+  // This order is the point. The chain deal id is derived from the database
+  // row's uuid, so the row must exist before the id does -- and the two are
+  // then linked by derivation rather than by a mapping table that can drift.
+  // Anyone can recompute `keccak256(uuid)` and check.
+  //
+  // Doing it the other way round -- chain first, row second -- means a failure
+  // between the two leaves a funded escrow the application has no record of,
+  // which is the worst of the two possible orphans. This way a failure leaves
+  // a DRAFT row with no escrow: visible, harmless, and obviously incomplete.
+  let row: { id: string } | undefined;
+  {
+    try {
+      row = await repo.create({
+        reference: b.reference ?? `SX-${Date.now()}-${randomUUID().slice(0, 8)}`,
+        buyerId: b.buyerId ?? u.userId,
+        sellerId: b.sellerId ?? u.userId,
+        fundingCurrency: 'USDC',
+        payoutCurrency: 'USDC',
+        totalAmount: b.displayAmount ?? '0',
+        feeBps: 0,
+        assetDescription: b.assetDescription,
+        context: { chain: 'securex' } as any,
+      });
+    } catch (e) {
+      return reply.code(400).send({ error: `could not record the deal: ${(e as Error).message}` });
+    }
+  }
+
+  // keccak256 of the row's uuid. Deterministic, so anybody holding either
+  // identifier can recompute the other and check -- no mapping table to drift.
+  const chainDealId = keccak256(toUtf8Bytes(row!.id));
+
   try {
     const { txHash } = await cfg.sx.createDeal({
-      dealId: b.dealId, buyer: b.buyer, seller: b.seller, platform: b.platform,
+      dealId: chainDealId, buyer: b.buyer, seller: b.seller, platform: b.platform,
       total: BigInt(b.total), deadline: BigInt(b.deadline),
       contentHash: b.contentHash,
       commitments: b.commitments as [string, string, string],
@@ -3128,8 +3167,15 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
       // for a deal's contents and must not become one by reading them here.
       content: Uint8Array.from(Buffer.from(String(b.content ?? ''), 'base64')),
     });
-    await repo.recordAudit(null, u.userId, 'SECUREX_DEAL_CREATED', { dealId: b.dealId, txHash });
-    return reply.code(201).send({ txHash });
+    if (row) {
+      // The row now points at the escrow it actually has. `escrowContractId`
+      // held Stellar's contract id; on SecureX the equivalent identifier is
+      // the deal id inside one shared escrow, so it carries that. Same column,
+      // same meaning -- "which on-chain thing is this row".
+      await repo.attachSecurexEscrow(row.id, cfg.escrow, chainDealId);
+      await repo.recordAudit(row.id, u.userId, 'SECUREX_DEAL_CREATED', { dealId: chainDealId, txHash });
+    }
+    return reply.code(201).send({ txHash, dealId: chainDealId, dealRowId: row!.id });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });
   }
@@ -3151,7 +3197,10 @@ app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, asyn
   }
   try {
     const { txHash } = await cfg.sx.activateDeal(dealId, BigInt(nonce ?? 1), sigs);
-    await repo.recordAudit(null, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });
+    // Move the row with the chain. A Deals screen showing DRAFT for a deal
+    // the escrow considers Active is worse than no screen at all.
+    const rowId = await repo.setSecurexDealState(dealId, 'ACTIVE');
+    await repo.recordAudit(rowId, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });
     return reply.send({ txHash });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });
@@ -3171,7 +3220,11 @@ app.post('/v1/securex/deals/:dealId/release', { preHandler: requireAuth }, async
   }
   try {
     const { txHash } = await cfg.sx.releaseTo(dealId, to, BigInt(amount), BigInt(nonce ?? 2), sigs);
-    await repo.recordAudit(null, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, to, amount, txHash });
+    // Read the state back rather than assuming: a partial release leaves the
+    // deal Active, and only the contract knows whether this one finished it.
+    const onChain = await cfg.sx.readDeal(dealId);
+    const rowId = await repo.setSecurexDealState(dealId, onChain.state === 'Settled' ? 'SETTLED' : 'ACTIVE');
+    await repo.recordAudit(rowId, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, to, amount, txHash });
     return reply.send({ txHash });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });

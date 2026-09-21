@@ -142,10 +142,12 @@ export default function SecurexSettlement() {
 
       // ---- 1. a wallet minted for this deal, on each side ----------------
       setPhase('keys');
-      const id = ethers.hexlify(ethers.randomBytes(32));
-      setDealId(id);
-      const buyerId = await dealIdentity(`${id}:buyer`);
-      const sellerId = await dealIdentity(`${id}:seller`);
+      // A placeholder only for deriving this session's keys. The REAL deal id
+      // comes back from the server, derived from the database row -- so the
+      // key salts below are re-derived against it once it exists.
+      const session = ethers.hexlify(ethers.randomBytes(16));
+      const buyerId = await dealIdentity(`${session}:buyer`);
+      const sellerId = await dealIdentity(`${session}:seller`);
       const platform = ethers.Wallet.createRandom();
       setAddresses({
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
@@ -156,7 +158,7 @@ export default function SecurexSettlement() {
       // The buyer needs the asset before they can escrow it. On a devnet that
       // is the faucet; in production it is a mirror token minted against a
       // real deposit, which is a different design entirely.
-      const buyerWallet = (await dealWallet(`${id}:buyer`)).connect(provider);
+      const buyerWallet = (await dealWallet(`${session}:buyer`)).connect(provider);
       const dispenser = new ethers.Contract(
         manifest.contracts.dispenser, ['function drip(address to)'], buyerWallet,
       );
@@ -174,15 +176,21 @@ export default function SecurexSettlement() {
       const total = ethers.parseUnits(amount.replace(/[^\d.]/g, '') || '0', decimals);
       const content = ethers.toUtf8Bytes(JSON.stringify({ commodity }));
       const created = await relayCreate({
-        dealId: id,
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
         total: total.toString(),
         deadline: String(Math.floor(Date.now() / 1000) + 86_400),
         contentHash: ethers.keccak256(content),
         commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
         content: btoa(String.fromCharCode(...content)),
+        reference: `SX-${new Date().toISOString().slice(0, 10)}-${session.slice(2, 8)}`,
+        assetDescription: commodity,
+        displayAmount: amount,
       });
-      note('settlx', 'Settlement opened on chain', 'Relayed by deal-engine. The registrar key is on the server; this browser never had it.', created.txHash);
+      // The server's id, derived from the row it just wrote. Everything after
+      // this point uses it, including the typed data the escrow will check.
+      const id = created.dealId;
+      setDealId(id);
+      note('settlx', 'Settlement opened on chain', `Relayed by deal-engine, which also recorded it as a deal. Its id is keccak256 of the database row, so either identifier finds the other.`, created.txHash);
 
       // ---- 3. fund -- the one call the platform cannot relay --------------
       setPhase('funding');
@@ -208,17 +216,25 @@ export default function SecurexSettlement() {
       note('buyer', `${amount} ${manifest.token.symbol} placed in escrow`, 'The only transaction a counterparty sends: the escrow pulls from the holder, so it must come from the buyer. Zero gas, no prompt.', fundTx.hash);
 
       // ---- 4. both approve, and neither sends anything --------------------
+      //
+      // The key SALT is `session`, not `id`. The addresses written into the
+      // escrow were derived under `session` before the server had assigned a
+      // chain id, so signing under anything else produces a signature from a
+      // key the escrow has never heard of -- and the revert says "not a
+      // party", which reads like an authorisation bug rather than a salt
+      // mismatch. The chain id appears in the typed data's `dealId` field,
+      // where the contract expects it, and nowhere else.
       const domain = {
         name: 'DealEscrow', version: '1', chainId: cfg.chainId, verifyingContract: cfg.escrow,
       };
       const ACTIVATE = { Activate: [{ name: 'dealId', type: 'bytes32' }, { name: 'nonce', type: 'uint256' }] };
 
       setPhase('awaiting-buyer');
-      const buyerSig = await signTypedDataForDeal(`${id}:buyer`, domain, ACTIVATE, { dealId: id, nonce: 1n });
+      const buyerSig = await signTypedDataForDeal(`${session}:buyer`, domain, ACTIVATE, { dealId: id, nonce: 1n });
       note('buyer', 'Approved', 'A typed-data signature, sent to the platform. No transaction, no fee, no wallet prompt.');
 
       setPhase('awaiting-seller');
-      const sellerSig = await signTypedDataForDeal(`${id}:seller`, domain, ACTIVATE, { dealId: id, nonce: 1n });
+      const sellerSig = await signTypedDataForDeal(`${session}:seller`, domain, ACTIVATE, { dealId: id, nonce: 1n });
       note('seller', 'Approved', 'The same, from the seller\u2019s own key.');
 
       setPhase('activating');
@@ -232,7 +248,7 @@ export default function SecurexSettlement() {
         { name: 'amount', type: 'uint256' }, { name: 'nonce', type: 'uint256' },
       ] };
       const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: 2n };
-      const sellerRelease = await signTypedDataForDeal(`${id}:seller`, domain, RELEASE, relValue);
+      const sellerRelease = await signTypedDataForDeal(`${session}:seller`, domain, RELEASE, relValue);
       const platformRelease = await platform.signTypedData(domain, RELEASE, relValue);
 
       // One signature refused, on this deal, with this signature, a moment

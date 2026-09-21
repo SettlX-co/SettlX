@@ -46,49 +46,60 @@ html {
 }
 
 @layer base {
-  :root {                      /* LIGHT (default — no .dark class) */
-    --c-ink-900: 250 248 242;  /* page background  → warm cream */
-    --c-ink-800: 255 255 255;  /* panel background → white */
-    --c-ink-700: 244 240 232;  /* hover row */
-    --c-ink-600: 214 206 190;  /* borders */
-    --c-cream:   26 26 26;      /* primary text → near-black */
-    --c-cream-dim: 90 86 78;    /* secondary text */
-    --c-gold:    150 110 30;    /* gold, darkened for contrast on light */
-    --c-gold-soft: 176 130 40;
+  /* SECUREX BRAND PALETTE.
+     Obsidian #0C0E10, Shale #121519, Brass #D8B26A, Bone #F3F1EC, and deep
+     brass #8A6620 for the light scheme -- from docs/brand in the chain repo.
+
+     Retuned at the TOKEN level and nowhere else. Every surface in this app
+     already reads these variables, so the whole product moves with them and
+     no component needed touching. The previous values were a warmer brown-gold
+     that was nobody's brand; this makes the app and the chain's own pages one
+     thing rather than two that happen to share a domain. */
+  :root {                      /* LIGHT (default -- no .dark class) */
+    --c-ink-900: 243 241 236;  /* page background  -> Bone */
+    --c-ink-800: 255 255 255;  /* panel background -> white */
+    --c-ink-700: 237 235 228;  /* hover row */
+    --c-ink-600: 220 216 205;  /* borders */
+    --c-cream:   12 14 16;      /* primary text -> Obsidian */
+    --c-cream-dim: 107 110 115; /* secondary text */
+    /* Deep brass, not Brass: #D8B26A cannot hold an edge on a light ground,
+       which is exactly the case the brand book adds #8A6620 for. */
+    --c-gold:    138 102 32;
+    --c-gold-soft: 160 120 45;
     --c-steel:   95 100 108;
-    --dot: rgba(150,110,30,0.05);
+    --dot: rgba(138,102,32,0.05);
     /* Subtle card lift on a light page — a dark, heavy shadow here reads as a
        dirty smudge rather than depth. Barely-there ambient shadow + crisp border
        does the work instead. */
     --shadow-sm: 0 1px 2px rgba(20, 16, 8, 0.05);
     --shadow-panel: 0 1px 2px rgba(20, 16, 8, 0.04), 0 6px 16px -8px rgba(20, 16, 8, 0.10);
     --shadow-lg: 0 2px 6px rgba(20, 16, 8, 0.06), 0 24px 48px -16px rgba(20, 16, 8, 0.16);
-    --shadow-gold: 0 6px 20px -6px rgba(150, 110, 30, 0.35);
-    --gradient-gold: linear-gradient(135deg, rgb(176 130 40), rgb(150 110 30));
+    --shadow-gold: 0 6px 20px -6px rgba(138, 102, 32, 0.35);
+    --gradient-gold: linear-gradient(135deg, rgb(160 120 45), rgb(138 102 32));
     /* Select chevron as a data-URI mask isn't themeable via var() inside the
        SVG itself, so the whole background-image is duplicated per theme here
        instead — same pattern as the shadows above. */
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%235A564E' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     --chevron-gold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23966E1E' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
-  :root.dark {                 /* DARK (your original look) */
-    --c-ink-900: 18 16 12;
-    --c-ink-800: 28 25 20;
-    --c-ink-700: 38 34 28;
-    --c-ink-600: 58 53 45;
-    --c-cream:   244 239 226;
-    --c-cream-dim: 154 148 136;
-    --c-gold:    212 175 55;
-    --c-gold-soft: 226 192 90;
+  :root.dark {                 /* DARK -- the brand's own ground */
+    --c-ink-900: 12 14 16;      /* Obsidian */
+    --c-ink-800: 18 21 25;      /* Shale */
+    --c-ink-700: 23 27 33;
+    --c-ink-600: 35 40 48;
+    --c-cream:   243 241 236;   /* Bone */
+    --c-cream-dim: 139 144 153;
+    --c-gold:    216 178 106;   /* Brass -- the single accent */
+    --c-gold-soft: 230 199 141;
     --c-steel:   150 155 162;
-    --dot: rgba(212,175,55,0.06);
+    --dot: rgba(216,178,106,0.06);
     --shadow-sm: 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 10px -4px rgba(0, 0, 0, 0.5);
     --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.04), 0 20px 50px -20px rgba(0, 0, 0, 0.6);
     --shadow-lg: 0 1px 0 rgba(255, 255, 255, 0.05), 0 32px 70px -20px rgba(0, 0, 0, 0.75);
-    --shadow-gold: 0 8px 28px -6px rgba(212, 175, 55, 0.28);
-    --gradient-gold: linear-gradient(135deg, rgb(226 192 90), rgb(212 175 55));
+    --shadow-gold: 0 8px 28px -6px rgba(216, 178, 106, 0.28);
+    --gradient-gold: linear-gradient(135deg, rgb(230 199 141), rgb(216 178 106));
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%239A9488' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    --chevron-gold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23D4AF37' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --chevron-gold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%23D8B26A' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   body {
     @apply text-cream font-sans antialiased;

@@ -1430,6 +1430,41 @@ export class DealRepository {
     return { email: inv.email, userId: inv.userId, party: 'SELLER' as const };
   }
 
+  /**
+   * Point a deal row at the SecureX escrow it now lives in.
+   *
+   * `escrowContractId` held a Soroban contract id, one per deal. SecureX has
+   * ONE escrow holding many deals, so the identifier that answers "which
+   * on-chain thing is this row" is the deal id within it. Same column, same
+   * question, different chain -- which beats a second column that means
+   * almost the same thing and has to be kept in step.
+   */
+  async attachSecurexEscrow(dealRowId: string, escrowAddress: string, chainDealId: string) {
+    await db.update(schema.deals)
+      .set({ escrowAddress, escrowContractId: chainDealId, updatedAt: new Date() })
+      .where(eq(schema.deals.id, dealRowId));
+  }
+
+  /**
+   * Move a SecureX deal row to a new state, found by its on-chain id.
+   *
+   * Returns the row id so the caller can attach an audit entry to the deal
+   * rather than to nothing -- an audit trail whose entries are not attached
+   * to the thing they describe is a log, not a trail.
+   *
+   * Silently does nothing when no row matches, and that is deliberate: a
+   * chain deal created before this persistence existed, or by a different
+   * deployment against the same escrow, is not this database's to invent a
+   * row for.
+   */
+  async setSecurexDealState(chainDealId: string, state: string): Promise<string | null> {
+    const [row] = await db.update(schema.deals)
+      .set({ state, updatedAt: new Date() })
+      .where(eq(schema.deals.escrowContractId, chainDealId))
+      .returning({ id: schema.deals.id });
+    return row?.id ?? null;
+  }
+
   async registerSigningKey(input: {
     subjectId: string; subjectKind: string; dealId?: string | null;
     publicKeyJwk: unknown; label?: string;

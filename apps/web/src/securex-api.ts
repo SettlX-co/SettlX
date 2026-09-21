@@ -37,14 +37,31 @@ export function securexConfig(): Promise<SecurexConfig> {
 }
 
 export interface CreateDealBody {
-  dealId: string; buyer: string; seller: string; platform: string;
+  /**
+   * No `dealId`. The server derives it from the database row it creates, so a
+   * client cannot choose one -- and therefore cannot collide with another
+   * tenant's deal or squat an id somebody else is about to use.
+   */
+  buyer: string; seller: string; platform: string;
   total: string; deadline: string; contentHash: string;
   commitments: [string, string, string];
   /** base64. Opaque to the platform, which is not a holder of the deal key. */
   content: string;
+  /** What the Deals screen shows. Not what the escrow moves. */
+  reference?: string;
+  assetDescription?: string;
+  displayAmount?: string;
 }
 
-export function relayCreate(body: CreateDealBody): Promise<{ txHash: string }> {
+export interface CreatedDeal {
+  txHash: string;
+  /** The chain id the server derived. Use this for activate and release. */
+  dealId: string;
+  /** The `deals` row, so the app's own screens can find it. */
+  dealRowId: string;
+}
+
+export function relayCreate(body: CreateDealBody): Promise<CreatedDeal> {
   return api('/v1/securex/deals', { method: 'POST', body: JSON.stringify(body) });
 }
 
