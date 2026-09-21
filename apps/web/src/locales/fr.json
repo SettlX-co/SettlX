@@ -26,7 +26,8 @@
     "verification": "Vérification",
     "kyc": "File de vérification",
     "securex": "SecureX",
-    "vault": "Coffre de clés"
+    "vault": "Coffre de clés",
+    "password": "Mot de passe"
   },
   "common": {
     "loading": "Chargement…",

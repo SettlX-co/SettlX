@@ -1589,18 +1589,49 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
   });
 });
 
-app.get('/v1/treasury/overview', { preHandler: requireOperator }, async () => {
-  return orch.treasuryOverview();
+app.get('/v1/treasury/overview', { preHandler: requireOperator }, async (_req, reply) => {
+  try {
+    return await orch.treasuryOverview();
+  } catch (e) {
+    // 503 with the reason, not 500 with a stack. This read depends on a
+    // chain being reachable and configured, and "the treasury figures are
+    // unavailable because X" is something an operator can act on.
+    return reply.code(503).send({ error: 'treasury figures unavailable', detail: (e as Error).message });
+  }
 });
 
 app.get('/v1/dashboard/kpis', { preHandler: requireOperator }, async () => {
-  const [volume, controllers, disputes, treasury] = await Promise.all([
+  // allSettled, NOT all.
+  //
+  // This is four independent reads and three of them are local database
+  // queries. Under Promise.all a single failure in the fourth -- which
+  // reaches a chain, over a network, for a figure nobody is about to act on
+  // -- returns 500 for the entire dashboard, including the two action queues
+  // an operator opened it to check. That is what happened: a treasury read
+  // wanting a Stellar secret took out the whole page.
+  //
+  // A tile that cannot be computed says so. It does not report zero, because
+  // a zero next to "fees" reads as "none collected" rather than "not
+  // measured", and an operator cannot tell those apart.
+  const [volume, controllers, disputes, treasury] = await Promise.allSettled([
     repo.kpiDealVolume(),
     repo.kpiControllerStats(),
     repo.kpiDisputeStats(),
     orch.treasuryOverview(),
   ]);
-  return { volume, controllers, disputes, treasury };
+
+  const settled = <T,>(r: PromiseSettledResult<T>, what: string) => {
+    if (r.status === 'fulfilled') return r.value;
+    app.log.error({ err: r.reason, tile: what }, 'dashboard tile unavailable');
+    return { unavailable: String((r.reason as Error)?.message ?? r.reason) };
+  };
+
+  return {
+    volume: settled(volume, 'volume'),
+    controllers: settled(controllers, 'controllers'),
+    disputes: settled(disputes, 'disputes'),
+    treasury: settled(treasury, 'treasury'),
+  };
 });
 
 app.get('/v1/deals/:id/transactions', { preHandler: requireAuth }, async (req, reply) => {

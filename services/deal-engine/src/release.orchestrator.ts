@@ -35,6 +35,8 @@ import {
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
 import { secretOrUndefined } from './secrets';
+import { activeChain } from './chain-wallets';
+import { securex } from './securex.service';
 
 function settlxKey(): Keypair {
   return Keypair.fromSecret(reqEnv('SETTLX_SECRET'));
@@ -812,11 +814,56 @@ export class ReleaseOrchestrator {
     };
   }
 
+  /**
+   * The same overview, read off SecureX.
+   *
+   * Stellar prices each escrow by simulating a contract call against a
+   * sponsor account, which is why `treasuryOverviewLive` needs a
+   * SPONSOR_SECRET. SecureX has one escrow holding every deal, gas is zero
+   * and there is no sponsorship, so the whole balance is a single ERC-20
+   * `balanceOf` -- no fan-out, no simulation, no secret.
+   *
+   * `feeAccount` is reported as UNAVAILABLE rather than zero. Fees on this
+   * design are taken on the ORIGIN chain, into a FeeVault per chain, and the
+   * private chain has no view of them. Returning zeros would put "0.00" on an
+   * operator's dashboard next to the word "fees", which reads as "none
+   * collected" rather than "not measured here" -- and the difference matters
+   * to the person deciding whether something is wrong.
+   */
+  private async securexTreasuryOverview() {
+    const { items: activeDeals } = await this.repo.list({ state: 'ACTIVE', limit: 1000 });
+    const withEscrow = activeDeals.filter((d) => d.escrowContractId);
+
+    const cfg = securex();
+    if (!cfg) throw new Error('CHAIN=securex but SecureX is not configured');
+
+    const held = await cfg.sx.tokenBalance(cfg.escrow);
+    const decimals = await cfg.sx.tokenDecimals();
+    const asUnits = (Number(held) / 10 ** decimals).toFixed(7);
+
+    return {
+      // One escrow, one balance. EURC has no SecureX deployment, so it is
+      // zero because there is none -- not because none was found.
+      escrowTvl: { USDC: asUnits, EURC: '0.0000000' },
+      activeDealCount: withEscrow.length,
+      feeAccount: { USDC: '0', EURC: '0' },
+      feeAccountUnavailable:
+        'fees are taken on the origin chain, into a FeeVault per chain; the private chain cannot see them',
+    };
+  }
+
   /** Cached view of {@link treasuryOverviewLive} — see `treasuryCache` for why. */
   treasuryOverview(): Promise<Awaited<ReturnType<ReleaseOrchestrator['treasuryOverviewLive']>>> {
     const now = Date.now();
     if (!this.treasuryCache || this.treasuryCache.expiresAt < now) {
-      const promise = this.treasuryOverviewLive().catch((e) => {
+      // Which chain this deployment settles on decides which reader runs.
+      // Calling the Stellar one on a SecureX deployment is not a degraded
+      // read, it is the wrong question -- and it fails on a missing
+      // SPONSOR_SECRET, which tells an operator nothing about the cause.
+      const live = activeChain() === 'securex'
+        ? this.securexTreasuryOverview()
+        : this.treasuryOverviewLive();
+      const promise = live.catch((e) => {
         this.treasuryCache = null; // don't cache a failure
         throw e;
       });

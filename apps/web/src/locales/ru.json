@@ -17,7 +17,8 @@
     "switchDark": "Переключить на тёмную",
     "menu": "Меню",
     "securex": "SecureX",
-    "vault": "Хранилище ключей"
+    "vault": "Хранилище ключей",
+    "password": "Пароль"
   },
   "common": {
     "loading": "Загрузка…",

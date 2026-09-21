@@ -17,7 +17,8 @@
     "switchDark": "切换到深色",
     "menu": "菜单",
     "securex": "SecureX",
-    "vault": "密钥保险库"
+    "vault": "密钥保险库",
+    "password": "密码"
   },
   "common": {
     "loading": "加载中…",

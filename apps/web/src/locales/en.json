@@ -26,7 +26,8 @@
     "verification": "Verification",
     "kyc": "Verification queue",
     "securex": "SecureX",
-    "vault": "Key vault"
+    "vault": "Key vault",
+    "password": "Password"
   },
   "common": {
     "loading": "Loading…",

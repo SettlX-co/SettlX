@@ -71,6 +71,12 @@ export interface Session {
   // Surfaced so the UI can nudge enrollment during the MFA grace period,
   // before it becomes mandatory.
   mfaEnrolled?: boolean;
+  /**
+   * This password was issued rather than chosen, and the SERVER is refusing
+   * every route except the change until it is replaced. The UI reads this to
+   * show the right screen; it is not what enforces anything.
+   */
+  pwdTemp?: boolean;
 }
 
 /** What `login()` returns when a password alone isn't enough to sign in. */
