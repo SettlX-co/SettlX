@@ -149,7 +149,36 @@ async function requireAuth(req: any, reply: any) {
     if ((req.user as any)?.mfa === 'pending') {
       return reply.code(401).send({ error: 'multi-factor authentication not completed' });
     }
+    // A TEMPORARY PASSWORD BUYS ACCESS TO ONE ROUTE.
+    //
+    // Enforced here rather than in the client, because the credential this
+    // protects was chosen by somebody else: typed into a terminal, read off a
+    // screen, quite possibly pasted into a chat. A UI that merely prompts is
+    // a suggestion, and the account it is guarding casts one of the two
+    // approvals that move escrowed funds.
+    //
+    // 428 rather than 401 or 403: the session is valid and the identity is
+    // known, so telling the client "unauthenticated" would send it back to a
+    // login that would succeed and change nothing. 428 Precondition Required
+    // says exactly what this is -- do the thing first, then retry.
+    if ((req.user as any)?.pwdTemp && !isPasswordChangeRoute(req)) {
+      return reply.code(428).send({
+        error: 'this password was issued to you and must be changed before anything else',
+        mustChangePassword: true,
+      });
+    }
   } catch { return reply.code(401).send({ error: 'not authenticated' }); }
+}
+
+/**
+ * The one route a temporary-password session may reach.
+ *
+ * Matched on method AND path. Matching the path alone would let a GET on it
+ * through, which is harmless today and is the kind of gap that stops being
+ * harmless when somebody adds a handler.
+ */
+function isPasswordChangeRoute(req: any): boolean {
+  return req.method === 'POST' && req.routeOptions?.url === '/v1/auth/password';
 }
 /**
  * Which factors were actually used to establish this session, recorded as an
@@ -426,6 +455,10 @@ app.post('/v1/auth/login', { config: loginRateLimit }, async (req, reply) => {
         claims: {
           sub: op.id, role: 'OPERATOR', institution: op.institution,
           email: op.email, displayName: op.displayName,
+          // Carried in the token so enforcement needs no database read on
+          // every request. Cleared by changing the password, which issues a
+          // new token -- so a stale claim cannot outlive the condition.
+          pwdTemp: op.mustChangePassword || undefined,
         },
       });
     }
@@ -446,12 +479,72 @@ app.post('/v1/auth/login', { config: loginRateLimit }, async (req, reply) => {
         claims: {
           sub: cust.id, role: 'CUSTOMER', userId: cust.userId,
           party: cust.party, email: cust.email, displayName: cust.displayName,
+          pwdTemp: cust.mustChangePassword || undefined,
         },
       });
     }
   }
 
   return reply.code(401).send({ error: 'invalid credentials' });
+});
+
+/**
+ * Change your own password.
+ *
+ * The first route in this service that lets a user do that. Until now the
+ * only way was a CLI an operator ran on the host, which meant an account
+ * issued a temporary credential kept it indefinitely -- "temporary" was a
+ * word in a handover note rather than a property of the system.
+ *
+ * The CURRENT password is required even though the session is already
+ * authenticated. A session token can be stolen; re-proving the password means
+ * a stolen token cannot be used to lock the real owner out of their own
+ * account, which is otherwise the cheapest possible escalation.
+ */
+app.post('/v1/auth/password', { preHandler: requireAuth }, async (req: any, reply) => {
+  const u = req.user;
+  const { currentPassword, newPassword } = (req.body as any) ?? {};
+
+  if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
+    return reply.code(400).send({ error: 'currentPassword and newPassword are required' });
+  }
+  if (newPassword.length < 12) {
+    return reply.code(400).send({ error: 'the new password must be at least 12 characters' });
+  }
+  if (newPassword === currentPassword) {
+    // Otherwise "change your password" is satisfiable by retyping the one
+    // that was handed to you, and the flag clears without anything changing.
+    return reply.code(400).send({ error: 'the new password must differ from the current one' });
+  }
+
+  const isOperator = u.role === 'OPERATOR';
+  const row = isOperator
+    ? await repo.findOperatorById(u.sub)
+    : await repo.findCustomerById(u.sub);
+  if (!row) return reply.code(401).send({ error: 'subject no longer exists' });
+
+  const check = await verifyPassword(keys(), currentPassword, row.passwordHash);
+  if (!check.ok) return reply.code(401).send({ error: 'the current password is not correct' });
+
+  const hash = await hashPassword(keys(), newPassword);
+  // Clears the flag in the same write as the hash. Two statements would
+  // leave a window where the password is new and the account is still
+  // locked to this one route.
+  if (isOperator) await repo.updateOperatorPasswordHash(u.sub, hash, { clearMustChange: true });
+  else await repo.updateCustomerPasswordHash(u.sub, hash, { clearMustChange: true });
+
+  await repo.recordAudit(null, u.sub, 'PASSWORD_CHANGED', { self: true });
+
+  // A fresh token without the flag. Reusing the old one would leave the
+  // caller holding a session that is still refused everywhere.
+  const claims = { ...u };
+  delete claims.pwdTemp;
+  delete claims.iat;
+  delete claims.exp;
+  const token = app.jwt.sign(claims, { expiresIn: SESSION_TTL_SECONDS });
+  reply.setCookie('settlx_session', token, SESSION_COOKIE_OPTS);
+
+  return reply.send({ ok: true });
 });
 
 /**

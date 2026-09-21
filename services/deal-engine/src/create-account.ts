@@ -56,7 +56,13 @@ async function main() {
     if (institution !== 'SETTLX' && institution !== 'DELUBAC') {
       throw new Error("ACCOUNT_INSTITUTION must be SETTLX or DELUBAC");
     }
-    const op = await repo.createOperator(email, passwordHash, institution, process.env.ACCOUNT_NAME);
+    // Locked by default. ACCOUNT_PERMANENT=1 opts out, for the rare case
+    // where the holder chose the password themselves -- which is not what
+    // this tool is normally used for.
+    const temporary = process.env.ACCOUNT_PERMANENT !== '1';
+    const op = await repo.createOperator(
+      email, passwordHash, institution, process.env.ACCOUNT_NAME, temporary,
+    );
     console.log(`created operator ${email} (${institution}) id=${op?.id}`);
     console.log(
       institution === 'SETTLX'

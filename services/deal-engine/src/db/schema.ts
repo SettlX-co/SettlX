@@ -218,6 +218,16 @@ export const operators = pgTable('operators', {
   passwordHash: text('password_hash').notNull(),
   institution: text('institution').notNull(),
   displayName: text('display_name'),
+  /**
+   * Set when an account is issued a password somebody else chose.
+   *
+   * Enforced server-side: a session carrying this flag is refused by every
+   * route except the password change itself. A client-side prompt would be a
+   * suggestion -- the credential was typed into a terminal, read off a
+   * screen, and possibly pasted into a chat, so "please change it" is not a
+   * control.
+   */
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -249,6 +259,8 @@ export const customers = pgTable('customers', {
   userId: uuid('user_id').notNull(),
   party: text('party').notNull(),       // 'BUYER' | 'SELLER'
   displayName: text('display_name'),
+  /** As on `operators`. A customer can be issued a temporary password too. */
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

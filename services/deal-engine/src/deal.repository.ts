@@ -901,7 +901,17 @@ export class DealRepository {
     return openRow(keys(), 'operators', op);
   }
 
-  async createOperator(email: string, passwordHash: string, institution: string, displayName?: string) {
+  /**
+   * @param mustChangePassword defaults TRUE, and the default is the point.
+   *        This method is only ever called with a password somebody other
+   *        than the account holder chose, so requiring the caller to opt IN
+   *        to the lock would mean every caller that forgot issues a
+   *        permanent credential. Opting out has to be deliberate.
+   */
+  async createOperator(
+    email: string, passwordHash: string, institution: string, displayName?: string,
+    mustChangePassword = true,
+  ) {
     const sealed = await sealRow(keys(), 'operators', {
       email: email.toLowerCase(), displayName,
     });
@@ -909,7 +919,7 @@ export class DealRepository {
       .values({
         ...sealed,
         emailBidx: await blindIndex(keys(), email, 'ci'),
-        passwordHash, institution,
+        passwordHash, institution, mustChangePassword,
       } as any)
       .onConflictDoNothing()
       .returning();
@@ -1354,12 +1364,31 @@ export class DealRepository {
   }
 
   /** Transparent pepper upgrade on successful legacy login — see crypto/password.ts. */
-  async updateOperatorPasswordHash(id: string, passwordHash: string) {
-    await db.update(schema.operators).set({ passwordHash }).where(eq(schema.operators.id, id));
+  /**
+   * @param opts.clearMustChange also lifts the temporary-password lock, in
+   *        the SAME statement. Two writes would leave a window where the
+   *        password is already new and the account is still refused
+   *        everywhere -- a user who hit it would reasonably conclude the
+   *        change had failed and try again.
+   */
+  async updateOperatorPasswordHash(
+    id: string, passwordHash: string, opts: { clearMustChange?: boolean } = {},
+  ) {
+    await db.update(schema.operators)
+      .set(opts.clearMustChange
+        ? { passwordHash, mustChangePassword: false }
+        : { passwordHash })
+      .where(eq(schema.operators.id, id));
   }
 
-  async updateCustomerPasswordHash(id: string, passwordHash: string) {
-    await db.update(schema.customers).set({ passwordHash }).where(eq(schema.customers.id, id));
+  async updateCustomerPasswordHash(
+    id: string, passwordHash: string, opts: { clearMustChange?: boolean } = {},
+  ) {
+    await db.update(schema.customers)
+      .set(opts.clearMustChange
+        ? { passwordHash, mustChangePassword: false }
+        : { passwordHash })
+      .where(eq(schema.customers.id, id));
   }
 
   async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[] }) {
