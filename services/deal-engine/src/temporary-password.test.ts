@@ -84,3 +84,97 @@ describe('the temporary-password lock', () => {
     expect(server).toContain("app.post('/v1/auth/password'");
   });
 });
+
+/**
+ * The re-authentication gate on changing a password.
+ *
+ * Modelled rather than mocked end-to-end, because the property worth pinning
+ * is the DECISION -- which combinations of inputs are allowed to proceed --
+ * and that is a handful of branches that a server integration test would
+ * bury under HTTP and WebAuthn setup.
+ */
+type ChangeInput = {
+  currentPassword?: string;
+  passwordCorrect?: boolean;
+  stepUp?: { challenge: string; response: unknown };
+  assertionValid?: boolean;
+};
+
+/** Mirrors the branch in `POST /v1/auth/password`. */
+function decide(i: ChangeInput): 'password' | 'passkey' | 'refused' {
+  if (typeof i.currentPassword === 'string' && i.currentPassword.length > 0) {
+    return i.passwordCorrect ? 'password' : 'refused';
+  }
+  if (i.stepUp?.challenge && i.stepUp?.response) {
+    return i.assertionValid ? 'passkey' : 'refused';
+  }
+  return 'refused';
+}
+
+const ASSERTION = { challenge: 'c', response: {} };
+
+describe('re-authenticating to change a password', () => {
+  it('accepts the current password', () => {
+    expect(decide({ currentPassword: 'right', passwordCorrect: true })).toBe('password');
+  });
+
+  it('accepts a passkey instead', () => {
+    expect(decide({ stepUp: ASSERTION, assertionValid: true })).toBe('passkey');
+  });
+
+  it('REFUSES WITH NEITHER -- the session alone is never enough', () => {
+    // The whole point. A session token can be stolen, and taking over the
+    // password is how a stolen session becomes permanent: it locks the real
+    // owner out of even reporting it. So the change must cost a factor the
+    // thief does not have.
+    expect(decide({})).toBe('refused');
+    expect(decide({ currentPassword: '' })).toBe('refused');
+    expect(decide({ stepUp: undefined })).toBe('refused');
+  });
+
+  it('refuses a wrong password rather than falling through to the passkey branch', () => {
+    // If a wrong password fell through, an attacker could send a junk
+    // password with no assertion and reach the "neither" branch -- or worse,
+    // on a future edit, a branch that defaults to allowing.
+    expect(decide({ currentPassword: 'wrong', passwordCorrect: false })).toBe('refused');
+    expect(decide({ currentPassword: 'wrong', passwordCorrect: false, stepUp: ASSERTION, assertionValid: true }))
+      .toBe('refused');
+  });
+
+  it('refuses an invalid assertion', () => {
+    expect(decide({ stepUp: ASSERTION, assertionValid: false })).toBe('refused');
+  });
+
+  it('refuses a half-supplied assertion', () => {
+    expect(decide({ stepUp: { challenge: 'c', response: undefined } as any, assertionValid: true })).toBe('refused');
+    expect(decide({ stepUp: { challenge: '', response: {} }, assertionValid: true })).toBe('refused');
+  });
+
+  it('DOES NOT USE requireStepUp, which is allowed to skip', () => {
+    // requireStepUp returns true when no credential is registered, under
+    // `grace` enforcement -- correct for a money movement being phased in,
+    // catastrophic here, because it would let an account with no passkey
+    // have its password changed on the session alone.
+    //
+    // Pinned against the source, because the mistake this guards is somebody
+    // later "simplifying" the branch by reusing the helper.
+    const fs = require('fs') as typeof import('fs');
+    const path = require('path') as typeof import('path');
+    const server = fs.readFileSync(path.join(__dirname, 'server.ts'), 'utf8');
+    const route = server.slice(server.indexOf("app.post('/v1/auth/password'"));
+    const whole = route.slice(0, route.indexOf('\napp.'));
+
+    // CODE lines only. The route's own comment explains why it does NOT
+    // use the helper, so a plain search finds the name in that
+    // explanation and fails -- which is exactly how the first version of
+    // this assertion behaved.
+    const code = whole
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('//'))
+      .join('\n');
+
+    expect(code).not.toContain('requireStepUp');
+    expect(code).toContain('completeWebAuthnAssertion');
+    expect(code).toContain("code: 'REAUTH_REQUIRED'");
+  });
+});

@@ -40,7 +40,21 @@ export type StepUpOperation =
   // address is immediately spendable. Guarding only the withdrawal would leave
   // the step that chooses WHERE the money goes unguarded.
   | { op: 'add-destination'; userId: string; address: string }
-  | { op: 'bank-confirm'; requestId: string };
+  | { op: 'bank-confirm'; requestId: string }
+  /**
+   * Changing your own password.
+   *
+   * Not a money movement, which is what the rest of this union is -- but it
+   * is the credential every one of them ultimately rests on. Taking over an
+   * account's password is how a stolen session becomes a permanent one, and
+   * it locks the real owner out of reporting it.
+   *
+   * Bound to the SUBJECT, so an assertion collected for one account cannot
+   * be presented for another. There is nothing else to bind: the new
+   * password is not known when the challenge is issued, and binding to it
+   * would mean the ceremony had to be re-run for every typo.
+   */
+  | { op: 'change-password'; subjectId: string };
 
 /**
  * Canonical binding for an operation.
@@ -89,6 +103,8 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
             amount: String(raw.amount),
           }
         : null;
+    case 'change-password':
+      return raw.subjectId ? { op: 'change-password', subjectId: String(raw.subjectId) } : null;
     case 'bank-confirm':
       return raw.requestId ? { op: 'bank-confirm', requestId: String(raw.requestId) } : null;
     default:

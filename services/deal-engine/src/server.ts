@@ -505,13 +505,13 @@ app.post('/v1/auth/password', { preHandler: requireAuth }, async (req: any, repl
   const u = req.user;
   const { currentPassword, newPassword } = (req.body as any) ?? {};
 
-  if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
-    return reply.code(400).send({ error: 'currentPassword and newPassword are required' });
+  if (typeof newPassword !== 'string') {
+    return reply.code(400).send({ error: 'newPassword is required' });
   }
   if (newPassword.length < 12) {
     return reply.code(400).send({ error: 'the new password must be at least 12 characters' });
   }
-  if (newPassword === currentPassword) {
+  if (typeof currentPassword === 'string' && newPassword === currentPassword) {
     // Otherwise "change your password" is satisfiable by retyping the one
     // that was handed to you, and the flag clears without anything changing.
     return reply.code(400).send({ error: 'the new password must differ from the current one' });
@@ -523,8 +523,51 @@ app.post('/v1/auth/password', { preHandler: requireAuth }, async (req: any, repl
     : await repo.findCustomerById(u.sub);
   if (!row) return reply.code(401).send({ error: 'subject no longer exists' });
 
-  const check = await verifyPassword(keys(), currentPassword, row.passwordHash);
-  if (!check.ok) return reply.code(401).send({ error: 'the current password is not correct' });
+  // RE-PROVE WHO IS AT THE KEYBOARD: the current password, or a passkey.
+  //
+  // The session alone is not enough. A session token can be stolen, and
+  // taking over the password is how a stolen session becomes a permanent
+  // one -- it locks the real owner out of even reporting it. So the change
+  // costs a factor the thief does not have.
+  //
+  // Either factor is accepted because either is a fresh demonstration. A
+  // passkey is the stronger of the two and is offered for that reason, not
+  // as a convenience.
+  //
+  // DELIBERATELY NOT `requireStepUp`. That helper SKIPS the ceremony when no
+  // credential is registered, which is right for a money movement under
+  // `grace` enforcement and catastrophic here: it would mean an account with
+  // no passkey could have its password changed on the session alone. This
+  // gate has no skip -- one of the two must be supplied and must verify.
+  const stepUp = (req.body as any)?.stepUp;
+  let proved: 'password' | 'passkey' | null = null;
+
+  if (typeof currentPassword === 'string' && currentPassword.length > 0) {
+    const check = await verifyPassword(keys(), currentPassword, row.passwordHash);
+    if (!check.ok) return reply.code(401).send({ error: 'the current password is not correct' });
+    proved = 'password';
+  } else if (stepUp?.challenge && stepUp?.response) {
+    const action = stepUpAction({ op: 'change-password', subjectId: u.sub });
+    const ok = await mfa.completeWebAuthnAssertion(
+      { id: u.sub, kind: isOperator ? 'OPERATOR' : 'CUSTOMER' } as any,
+      stepUp.response, String(stepUp.challenge), 'STEP_UP', action,
+    );
+    if (!ok) {
+      await repo.recordAudit(null, u.sub, 'PASSWORD_CHANGE_STEPUP_FAILED', { action })
+        .catch(() => undefined);
+      return reply.code(401).send({ error: 'the passkey assertion could not be verified' });
+    }
+    proved = 'passkey';
+  }
+
+  if (!proved) {
+    return reply.code(401).send({
+      error: 'changing your password needs your current password or your passkey',
+      code: 'REAUTH_REQUIRED',
+      accepts: ['currentPassword', 'stepUp'],
+      operation: { op: 'change-password', subjectId: u.sub },
+    });
+  }
 
   const hash = await hashPassword(keys(), newPassword);
   // Clears the flag in the same write as the hash. Two statements would
@@ -533,7 +576,9 @@ app.post('/v1/auth/password', { preHandler: requireAuth }, async (req: any, repl
   if (isOperator) await repo.updateOperatorPasswordHash(u.sub, hash, { clearMustChange: true });
   else await repo.updateCustomerPasswordHash(u.sub, hash, { clearMustChange: true });
 
-  await repo.recordAudit(null, u.sub, 'PASSWORD_CHANGED', { self: true });
+  // Which factor was used is worth recording: a change proved by passkey
+  // and one proved by a password are different events to an investigator.
+  await repo.recordAudit(null, u.sub, 'PASSWORD_CHANGED', { self: true, provedBy: proved });
 
   // A fresh token without the flag. Reusing the old one would leave the
   // caller holding a session that is still refused everywhere.
