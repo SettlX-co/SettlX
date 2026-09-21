@@ -1,6 +1,22 @@
+import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
+
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export type Currency = 'USDC' | 'EURC';
+
+/**
+ * The actions a step-up assertion can be bound to.
+ *
+ * Mirrors `parseStepUpOperation` on the server, which rejects anything it
+ * does not recognise. The binding is the point: an assertion collected to
+ * release one deal must not release another, or change a password.
+ */
+export type StepUpOperation =
+  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise'; dealId: string }
+  | { op: 'milestone-release'; dealId: string; milestoneSeq: number }
+  | { op: 'add-destination'; userId: string; address: string }
+  | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
+  | { op: 'change-password'; subjectId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -12,6 +28,12 @@ export type Currency = 'USDC' | 'EURC';
 // "am I logged in" check that is 401 for every signed-out visitor.
 const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
   '/v1/auth/login', '/v1/auth/register', '/v1/auth/me', '/v1/auth/mfa/verify', '/v1/auth/logout',
+  // Changing a password re-proves who is at the keyboard, so its 401s mean
+  // "that factor was wrong", not "your session died". Without this, mistyping
+  // your current password SIGNS YOU OUT — and on the forced-change screen
+  // that is a loop nobody can leave, because the account cannot reach any
+  // route except the one it just got thrown off.
+  '/v1/auth/password',
 ]);
 let onSessionExpired: (() => void) | null = null;
 export function setSessionExpiredHandler(fn: (() => void) | null) {
@@ -60,6 +82,12 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export type Institution = 'SETTLX' | 'DELUBAC';
 
 export interface Session {
+  /**
+   * The subject id — an operator id or a customer id, as the server's own
+   * claims call it. Needed client-side to name a step-up operation that is
+   * about the account itself rather than a deal.
+   */
+  sub: string;
   role: Role;
   email: string;
   displayName?: string;
@@ -344,6 +372,39 @@ export const api = {
     req<{ enrolled: boolean; recoveryCodes: string[] }>('POST', '/v1/auth/mfa/totp/complete', { secret, code, label }),
   mfaRecoveryCodes: () => req<{ recoveryCodes: string[] }>('POST', '/v1/auth/mfa/recovery-codes', {}),
   mfaRemoveFactor: (factorId: string) => req<{ removed: boolean }>('DELETE', `/v1/auth/mfa/factors/${factorId}`),
+
+  // Passkeys. Same begin/complete shape as TOTP, and for the same reason:
+  // the challenge is round-tripped by the caller so the server never holds a
+  // half-finished enrollment.
+  mfaWebAuthnRegisterBegin: () =>
+    req<RegistrationOptionsJSON>('POST', '/v1/auth/mfa/webauthn/register/begin', {}),
+  mfaWebAuthnRegisterComplete: (challenge: string, response: unknown, label?: string) =>
+    req<{ enrolled: boolean; factorId: string; recoveryCodes?: string[] }>(
+      'POST', '/v1/auth/mfa/webauthn/register/complete', { challenge, response, label }),
+
+  /**
+   * Begin a step-up assertion for one specific action.
+   *
+   * The operation is sent, not a free-text description: the server computes
+   * the action string the challenge is bound to from the same function the
+   * verifier uses, so an assertion collected for one action cannot satisfy
+   * another.
+   */
+  mfaStepUpBegin: (operation: StepUpOperation) =>
+    req<AssertionOptionsJSON>('POST', '/v1/auth/mfa/step-up/begin', { operation }),
+
+  /**
+   * Change your own password, proving it with ONE of two factors.
+   *
+   * The server accepts either and requires one — see the route. Sending
+   * neither is a 401 carrying `code: 'REAUTH_REQUIRED'`, which is a prompt
+   * to collect a factor rather than an error to display.
+   */
+  changePassword: (input: {
+    newPassword: string;
+    currentPassword?: string;
+    stepUp?: { challenge: string; response: unknown };
+  }) => req<{ ok: true }>('POST', '/v1/auth/password', input),
   // Returns a Session exactly as `login` does — the account is signed in on
   // creation, so the caller needs no second round trip.
   register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) =>

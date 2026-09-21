@@ -7,7 +7,9 @@ import { PageHeader } from './components/PageHeader';
 import { ConfirmDialog } from './components/Modal';
 import { Spinner, CardSkeleton } from './components/Loading';
 import { useToast } from './toast';
-import { ShieldCheck, Smartphone, KeyRound, Trash2, RefreshCw, Copy, Download, CheckCircle2 } from 'lucide-react';
+import { ShieldCheck, Smartphone, KeyRound, Trash2, RefreshCw, Copy, Download, CheckCircle2, Fingerprint } from 'lucide-react';
+import { createCredential, webauthnSupported, platformAuthenticatorAvailable, describeCeremonyError } from './webauthn';
+import ChangePassword from './ChangePassword';
 
 function FactorRow({ factor, onRemove }: { factor: MfaFactor; onRemove: () => void }) {
   const { t } = useTranslation();
@@ -15,10 +17,12 @@ function FactorRow({ factor, onRemove }: { factor: MfaFactor; onRemove: () => vo
     <div className="flex items-center justify-between panel-flat p-4">
       <div className="flex items-center gap-3 min-w-0">
         <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center shrink-0">
-          <Smartphone size={16} />
+          {factor.kind === 'WEBAUTHN' ? <Fingerprint size={16} /> : <Smartphone size={16} />}
         </span>
         <div className="min-w-0">
-          <div className="text-cream text-sm truncate">{factor.label || t('security.authenticatorApp')}</div>
+          <div className="text-cream text-sm truncate">
+            {factor.label || t(factor.kind === 'WEBAUTHN' ? 'security.passkey' : 'security.authenticatorApp')}
+          </div>
           <div className="text-cream-dim/60 text-xs">
             {t('security.addedOn', { date: new Date(factor.createdAt).toLocaleDateString() })}
             {factor.lastUsedAt && ` · ${t('security.lastUsed', { date: new Date(factor.lastUsedAt).toLocaleDateString() })}`}
@@ -72,6 +76,68 @@ function RecoveryCodesPanel({ codes, onDone }: { codes: string[]; onDone: () => 
           <CheckCircle2 size={14} />{t('security.savedContinue')}
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Register a passkey -- Touch ID, Windows Hello, Android biometrics, or a
+ * hardware security key.
+ *
+ * Stronger than the authenticator app below it and offered first for that
+ * reason: TOTP resists SIM swap but is phishable, because a convincing login
+ * page harvests the password and the code together. A passkey is bound to
+ * the origin and cannot be replayed against another one.
+ *
+ * It is also the factor that unlocks the biometric route on the password
+ * change -- without one enrolled, that screen can only accept a password.
+ */
+function EnrollPasskey({ onEnrolled }: { onEnrolled: (recoveryCodes?: string[]) => void }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [platform, setPlatform] = useState(false);
+
+  useEffect(() => { platformAuthenticatorAvailable().then(setPlatform).catch(() => undefined); }, []);
+
+  const enroll = async () => {
+    setErr(''); setBusy(true);
+    try {
+      const options = await api.mfaWebAuthnRegisterBegin();
+      const { challenge, response } = await createCredential(options);
+      // Labelled by what the user will recognise it as later, in the list of
+      // factors: "this laptop" is more use than a credential id.
+      const label = platform ? t('security.passkeyThisDevice') : t('security.passkeySecurityKey');
+      const r = await api.mfaWebAuthnRegisterComplete(challenge, response, label);
+      if (!r.enrolled) { setErr(t('security.passkeyFailed')); return; }
+      onEnrolled(r.recoveryCodes);
+    } catch (e) {
+      setErr(describeCeremonyError(e, t('security.passkeyCeremony')));
+    } finally { setBusy(false); }
+  };
+
+  // Nothing to offer on an origin with no WebAuthn API at all -- an http://
+  // page, or an old browser. Showing a button that throws on click is worse
+  // than showing none.
+  if (!webauthnSupported()) return null;
+
+  return (
+    <div className="panel p-6 space-y-3">
+      <div className="flex items-start gap-3">
+        <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 flex items-center justify-center shrink-0 text-gold">
+          <Fingerprint size={16} />
+        </span>
+        <div>
+          <h3 className="text-cream font-medium">{t('security.passkeyTitle')}</h3>
+          <p className="text-cream-dim text-sm mt-1">
+            {platform ? t('security.passkeyHintPlatform') : t('security.passkeyHint')}
+          </p>
+        </div>
+      </div>
+      <button onClick={enroll} disabled={busy} className="btn-gold text-sm inline-flex items-center gap-2">
+        {busy && <Spinner size={13} />}{busy ? t('security.passkeyWaiting') : t('security.passkeyButton')}
+      </button>
+      {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
     </div>
   );
 }
@@ -163,16 +229,33 @@ export function Security() {
   const [removeBusy, setRemoveBusy] = useState(false);
   const [regenBusy, setRegenBusy] = useState(false);
   const [confirmingRegen, setConfirmingRegen] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const load = () => api.mfaStatus().then(setStatus).catch(() => {}).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
 
   const totpFactors = status?.factors.filter((f) => f.kind === 'TOTP') ?? [];
+  // Listed separately rather than folded into the list above: a factor the
+  // account has but cannot see is a factor nobody can remove when the device
+  // it lives on is lost.
+  const passkeyFactors = status?.factors.filter((f) => f.kind === 'WEBAUTHN') ?? [];
 
   const onEnrolled = (codes: string[]) => {
     setFreshRecoveryCodes(codes);
     load();
     toast.success(t('security.enrolledToast'));
+  };
+
+  /**
+   * A passkey registration, which returns recovery codes only when it is the
+   * FIRST factor on the account -- re-issuing them on every registration
+   * would silently invalidate the ones already written down. So the panel is
+   * shown when there are codes, and skipped when there are not.
+   */
+  const onPasskeyEnrolled = (codes?: string[]) => {
+    if (codes) setFreshRecoveryCodes(codes);
+    load();
+    toast.success(t('security.passkeyEnrolledToast'));
   };
 
   const doRemove = async () => {
@@ -216,6 +299,26 @@ export function Security() {
             <RecoveryCodesPanel codes={freshRecoveryCodes} onDone={() => setFreshRecoveryCodes(null)} />
           ) : (
             <>
+              {/*
+                First, and above the MFA status, deliberately. A second
+                factor layers on top of a password; if the password is weak
+                or was handed to you, everything below it is protecting a
+                door that is already open.
+              */}
+              <section className="panel p-6 space-y-3">
+                <div>
+                  <h3 className="text-cream font-medium">{t('security.passwordHeading')}</h3>
+                  <p className="text-cream-dim text-sm mt-1">{t('security.passwordHint')}</p>
+                </div>
+                {changingPassword ? (
+                  <ChangePassword onDone={() => { setChangingPassword(false); toast.success(t('security.passwordChanged')); }} />
+                ) : (
+                  <button className="btn text-sm" onClick={() => setChangingPassword(true)}>
+                    {t('security.changePassword')}
+                  </button>
+                )}
+              </section>
+
               <section className="panel p-6">
                 <div className="flex items-center gap-2 text-sm">
                   <ShieldCheck size={16} className={status?.factors.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-cream-dim/60'} />
@@ -237,6 +340,19 @@ export function Security() {
                   </div>
                 </section>
               )}
+
+              {passkeyFactors.length > 0 && (
+                <section className="space-y-3">
+                  <h3 className="label">{t('security.passkeysHeading')}</h3>
+                  <div className="space-y-2.5">
+                    {passkeyFactors.map((f) => (
+                      <FactorRow key={f.id} factor={f} onRemove={() => setRemoving(f)} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <EnrollPasskey onEnrolled={onPasskeyEnrolled} />
 
               <EnrollTotp onEnrolled={onEnrolled} />
 

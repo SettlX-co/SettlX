@@ -26,6 +26,8 @@ export interface StoredVault {
   wrapped: WrappedVault;
   commitments: [string, string, string];
   version: number;
+  /** When the vault was first written. Sent by GET /v1/vault. */
+  createdAt?: string;
   /** The user's own recovery share. The admins' stay on the server. */
   share: string | null;
 }

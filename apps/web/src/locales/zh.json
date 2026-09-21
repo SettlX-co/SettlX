@@ -17,8 +17,7 @@
     "switchDark": "切换到深色",
     "menu": "菜单",
     "securex": "SecureX",
-    "vault": "密钥保险库",
-    "password": "密码"
+    "vault": "密钥保险库"
   },
   "common": {
     "loading": "加载中…",
@@ -577,5 +576,23 @@
     "sigApplicant": "开证申请人（买方）",
     "sigBeneficiary": "受益人（卖方）",
     "sigDate": "日期"
+  },
+  "security": {
+    "passwordHeading": "密码",
+    "passwordHint": "其他所有防护都建立在这项凭据之上。有任何疑虑就更换它。",
+    "changePassword": "更改密码",
+    "passwordChanged": "密码已更改。",
+    "passkeysHeading": "通行密钥",
+    "passkey": "通行密钥",
+    "passkeyTitle": "添加通行密钥",
+    "passkeyHint": "使用安全密钥。与验证码不同，它无法被钓鱼骗取。",
+    "passkeyHintPlatform": "使用本设备的指纹、面容或 PIN。与验证码不同，它无法被钓鱼骗取。",
+    "passkeyButton": "添加通行密钥",
+    "passkeyWaiting": "正在等待您的设备…",
+    "passkeyThisDevice": "本设备",
+    "passkeySecurityKey": "安全密钥",
+    "passkeyCeremony": "通行密钥设置",
+    "passkeyFailed": "无法注册该通行密钥，请重试。",
+    "passkeyEnrolledToast": "已添加通行密钥。"
   }
 }

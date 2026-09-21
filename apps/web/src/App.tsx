@@ -57,8 +57,7 @@ type View =
   | { name: 'kyc' }
   | { name: 'security' }
   | { name: 'securex' }
-  | { name: 'vault' }
-  | { name: 'password' };
+  | { name: 'vault' };
 
 function Shell() {
   const { session, logout } = useSession();
@@ -107,7 +106,7 @@ function Shell() {
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
       bankTransfers: 'nav.bankTransfers', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
-      verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault', password: 'nav.password',
+      verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -370,7 +369,6 @@ function Shell() {
           {view.name === 'admin' && isSettlxOperator && <Admin />}
           {view.name === 'securex' && <SecurexSettlement />}
           {view.name === 'vault' && isCustomer && <VaultPanel userId={session?.userId ?? ''} />}
-          {view.name === 'password' && <ChangePassword onDone={() => setView({ name: 'security' })} />}
           {view.name === 'security' && (
             <Suspense fallback={<div className="space-y-4 max-w-2xl"><Skeleton className="h-7 w-32" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
               <Security />

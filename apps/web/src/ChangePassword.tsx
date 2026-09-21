@@ -1,4 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { api, type MfaStatus } from './api';
+import { useSession } from './session';
+import { getAssertion, webauthnSupported, platformAuthenticatorAvailable, describeCeremonyError } from './webauthn';
 
 /**
  * Change your own password.
@@ -12,9 +15,19 @@ import { useState } from 'react';
  *
  * The difference is the copy and whether the rest of the app is reachable
  * behind it -- not the request, which is identical.
+ *
+ * ## Two ways to prove it is you
+ *
+ * The server will not change a password on the session cookie alone: a
+ * stolen session becomes permanent the moment it can take over the password,
+ * because that locks the real owner out of even reporting it. So one of two
+ * factors is required, and this screen offers both -- the current password,
+ * or a passkey (Touch ID, Windows Hello, a security key).
+ *
+ * The passkey button appears only when one is actually enrolled. Offering a
+ * ceremony that can only end in "no credentials available" is worse than not
+ * offering it.
  */
-
-const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export default function ChangePassword({
   forced = false,
@@ -27,43 +40,83 @@ export default function ChangePassword({
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'password' | 'passkey' | null>(null);
   const [error, setError] = useState<string>();
   const [ok, setOk] = useState(false);
 
-  const submit = async () => {
-    setError(undefined);
+  const { session } = useSession();
+  const [mfa, setMfa] = useState<MfaStatus>();
+  const [platform, setPlatform] = useState(false);
+
+  useEffect(() => {
+    // Both are best-effort: a failure here must not block the password path,
+    // which is the one that always works.
+    api.mfaStatus().then(setMfa).catch(() => undefined);
+    platformAuthenticatorAvailable().then(setPlatform).catch(() => undefined);
+  }, []);
+
+  const hasPasskey = Boolean(
+    mfa?.webAuthnConfigured && mfa.factors.some((f) => f.kind === 'WEBAUTHN') && webauthnSupported(),
+  );
+
+  /** Everything both paths check before spending a round trip or a ceremony. */
+  const validate = (): string | null => {
     // Checked here only to save a round trip. The server checks all of it
     // again, because a client-side rule is a convenience and not a control.
-    if (next.length < 12) return setError('Use at least 12 characters.');
-    if (next !== confirm) return setError('The two new passwords do not match.');
+    if (next.length < 12) return 'Use at least 12 characters.';
+    if (next !== confirm) return 'The two new passwords do not match.';
+    return null;
+  };
+
+  const finish = () => {
+    setCurrent(''); setNext(''); setConfirm('');
+    setOk(true);
+    // The server issued a fresh session without the lock. Reloading is the
+    // simplest way to pick it up everywhere rather than threading a new
+    // token through every screen's state.
+    if (forced) setTimeout(() => window.location.reload(), 900);
+    onDone?.();
+  };
+
+  const withPassword = async () => {
+    setError(undefined);
+    const bad = validate();
+    if (bad) return setError(bad);
     if (next === current) return setError('The new password must differ from the current one.');
 
-    setBusy(true);
+    setBusy('password');
     try {
-      const res = await fetch(`${BASE}/v1/auth/password`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ currentPassword: current, newPassword: next }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? `${res.status}`);
-      }
-      setCurrent(''); setNext(''); setConfirm('');
-      setOk(true);
-      // The server issued a fresh session without the lock. Reloading is the
-      // simplest way to pick it up everywhere rather than threading a new
-      // token through every screen's state.
-      if (forced) setTimeout(() => window.location.reload(), 900);
-      onDone?.();
+      await api.changePassword({ currentPassword: current, newPassword: next });
+      finish();
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const withPasskey = async () => {
+    setError(undefined);
+    const bad = validate();
+    if (bad) return setError(bad);
+
+    setBusy('passkey');
+    try {
+      // The operation names what this assertion is FOR. The server binds the
+      // challenge to it and refuses to accept it for anything else, so a
+      // passkey tap collected here cannot be replayed to release a deal.
+      const options = await api.mfaStepUpBegin({ op: 'change-password', subjectId: session?.sub ?? '' });
+      const { challenge, response } = await getAssertion(options);
+      await api.changePassword({ newPassword: next, stepUp: { challenge, response } });
+      finish();
+    } catch (e) {
+      setError(describeCeremonyError(e, 'passkey check'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const filled = next.length > 0 && confirm.length > 0;
 
   return (
     <div className="space-y-4" style={forced ? { maxWidth: 520, margin: '8vh auto' } : undefined}>
@@ -82,11 +135,6 @@ export default function ChangePassword({
 
       <div className="panel p-4 space-y-3">
         <div>
-          <label className="label block">Current password</label>
-          <input className="field w-full" type="password" autoComplete="current-password"
-            value={current} onChange={(e) => setCurrent(e.target.value)} />
-        </div>
-        <div>
           <label className="label block">New password</label>
           <input className="field w-full" type="password" autoComplete="new-password"
             placeholder="at least 12 characters"
@@ -95,14 +143,38 @@ export default function ChangePassword({
         <div>
           <label className="label block">Confirm new password</label>
           <input className="field w-full" type="password" autoComplete="new-password"
-            value={confirm} onChange={(e) => setConfirm(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} />
+            value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </div>
 
-        <button className="btn-gold" onClick={submit}
-          disabled={busy || !current || !next || !confirm}>
-          {busy ? 'Changing…' : 'Change password'}
-        </button>
+        <hr style={{ borderColor: 'rgb(var(--c-line))' }} />
+
+        <p className="text-cream-dim text-xs">
+          Confirm it is you. {hasPasskey
+            ? 'Your current password, or your passkey.'
+            : 'Enter your current password.'}
+        </p>
+
+        <div>
+          <label className="label block">Current password</label>
+          <input className="field w-full" type="password" autoComplete="current-password"
+            value={current} onChange={(e) => setCurrent(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') withPassword(); }} />
+        </div>
+
+        <div className="flex gap-2 items-center flex-wrap">
+          <button className="btn-gold" onClick={withPassword}
+            disabled={busy !== null || !current || !filled}>
+            {busy === 'password' ? 'Changing…' : 'Change password'}
+          </button>
+
+          {hasPasskey && (
+            <button className="btn" onClick={withPasskey} disabled={busy !== null || !filled}>
+              {busy === 'passkey'
+                ? 'Waiting for your device…'
+                : platform ? 'Use biometrics instead' : 'Use your passkey instead'}
+            </button>
+          )}
+        </div>
 
         {error && <p className="text-sm" style={{ color: 'rgb(var(--c-gold))' }}>{error}</p>}
         {ok && <p className="text-cream text-sm">Password changed.</p>}

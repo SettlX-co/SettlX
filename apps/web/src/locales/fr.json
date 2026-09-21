@@ -26,8 +26,7 @@
     "verification": "Vérification",
     "kyc": "File de vérification",
     "securex": "SecureX",
-    "vault": "Coffre de clés",
-    "password": "Mot de passe"
+    "vault": "Coffre de clés"
   },
   "common": {
     "loading": "Chargement…",
@@ -295,7 +294,23 @@
     "recoveryNone": "Plus aucun code de récupération — génère un nouveau jeu pour ne pas rester bloqué si tu perds ton authentificateur.",
     "regenerate": "Générer de nouveaux codes",
     "regenConfirmTitle": "Générer de nouveaux codes de récupération ?",
-    "regenConfirmBody": "Tes codes de récupération actuels cesseront de fonctionner immédiatement — seul le nouveau jeu sera valide. Assure-toi d'enregistrer les nouveaux codes avant de quitter cette page."
+    "regenConfirmBody": "Tes codes de récupération actuels cesseront de fonctionner immédiatement — seul le nouveau jeu sera valide. Assure-toi d'enregistrer les nouveaux codes avant de quitter cette page.",
+    "passwordHeading": "Mot de passe",
+    "passwordHint": "L'identifiant sur lequel repose toute autre protection. Changez-le dès que vous avez une raison de le faire.",
+    "changePassword": "Changer le mot de passe",
+    "passwordChanged": "Mot de passe modifié.",
+    "passkeysHeading": "Clés d'accès",
+    "passkey": "Clé d'accès",
+    "passkeyTitle": "Ajouter une clé d'accès",
+    "passkeyHint": "Utilisez une clé de sécurité. Impossible à hameçonner, contrairement à un code.",
+    "passkeyHintPlatform": "Utilisez l'empreinte, le visage ou le code de cet appareil. Impossible à hameçonner, contrairement à un code.",
+    "passkeyButton": "Ajouter une clé d'accès",
+    "passkeyWaiting": "En attente de votre appareil…",
+    "passkeyThisDevice": "Cet appareil",
+    "passkeySecurityKey": "Clé de sécurité",
+    "passkeyCeremony": "configuration de la clé d'accès",
+    "passkeyFailed": "Cette clé d'accès n'a pas pu être enregistrée. Réessayez.",
+    "passkeyEnrolledToast": "Clé d'accès ajoutée."
   },
   "control": {
     "title": "Espace inspecteur",

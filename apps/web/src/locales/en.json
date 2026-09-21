@@ -26,8 +26,7 @@
     "verification": "Verification",
     "kyc": "Verification queue",
     "securex": "SecureX",
-    "vault": "Key vault",
-    "password": "Password"
+    "vault": "Key vault"
   },
   "common": {
     "loading": "Loading…",
@@ -295,7 +294,23 @@
     "recoveryNone": "No recovery codes left — generate a new set so you're not locked out if you lose your authenticator.",
     "regenerate": "Generate new codes",
     "regenConfirmTitle": "Generate new recovery codes?",
-    "regenConfirmBody": "Your existing recovery codes will stop working immediately — only the new set will be valid. Make sure you save the new codes before closing this page."
+    "regenConfirmBody": "Your existing recovery codes will stop working immediately — only the new set will be valid. Make sure you save the new codes before closing this page.",
+    "passwordHeading": "Password",
+    "passwordHint": "The credential every other protection sits on top of. Change it whenever you have reason to.",
+    "changePassword": "Change password",
+    "passwordChanged": "Password changed.",
+    "passkeysHeading": "Passkeys",
+    "passkey": "Passkey",
+    "passkeyTitle": "Add a passkey",
+    "passkeyHint": "Use a security key. Can't be phished the way a code can.",
+    "passkeyHintPlatform": "Use this device's fingerprint, face or PIN. Can't be phished the way a code can.",
+    "passkeyButton": "Add passkey",
+    "passkeyWaiting": "Waiting for your device…",
+    "passkeyThisDevice": "This device",
+    "passkeySecurityKey": "Security key",
+    "passkeyCeremony": "passkey setup",
+    "passkeyFailed": "That passkey could not be registered. Try again.",
+    "passkeyEnrolledToast": "Passkey added."
   },
   "control": {
     "title": "Inspector workspace",
