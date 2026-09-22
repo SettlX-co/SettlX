@@ -317,7 +317,10 @@
     "passkeySecurityKey": "Clé de sécurité",
     "passkeyCeremony": "configuration de la clé d'accès",
     "passkeyFailed": "Cette clé d'accès n'a pas pu être enregistrée. Réessayez.",
-    "passkeyEnrolledToast": "Clé d'accès ajoutée."
+    "passkeyEnrolledToast": "Clé d'accès ajoutée.",
+    "confirmWithPassword": "Saisissez votre mot de passe actuel pour confirmer",
+    "confirmWithPasskey": "Utiliser votre clé d'accès à la place",
+    "removedLastToast": "Facteur supprimé. L'authentification à deux facteurs est désormais désactivée pour ce compte."
   },
   "control": {
     "title": "Espace inspecteur",

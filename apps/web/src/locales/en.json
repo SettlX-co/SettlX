@@ -317,7 +317,10 @@
     "passkeySecurityKey": "Security key",
     "passkeyCeremony": "passkey setup",
     "passkeyFailed": "That passkey could not be registered. Try again.",
-    "passkeyEnrolledToast": "Passkey added."
+    "passkeyEnrolledToast": "Passkey added.",
+    "confirmWithPassword": "Enter your current password to confirm",
+    "confirmWithPasskey": "Use your passkey instead",
+    "removedLastToast": "Factor removed. Two-factor authentication is now off for this account."
   },
   "control": {
     "title": "Inspector workspace",

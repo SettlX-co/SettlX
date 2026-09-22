@@ -8,7 +8,7 @@ import { ConfirmDialog } from './components/Modal';
 import { Spinner, CardSkeleton } from './components/Loading';
 import { useToast } from './toast';
 import { ShieldCheck, Smartphone, KeyRound, Trash2, RefreshCw, Copy, Download, CheckCircle2, Fingerprint } from 'lucide-react';
-import { createCredential, webauthnSupported, platformAuthenticatorAvailable, describeCeremonyError } from './webauthn';
+import { createCredential, getAssertion, webauthnSupported, platformAuthenticatorAvailable, describeCeremonyError } from './webauthn';
 import ChangePassword from './ChangePassword';
 
 function FactorRow({ factor, onRemove }: { factor: MfaFactor; onRemove: () => void }) {
@@ -227,6 +227,10 @@ export function Security() {
   const [freshRecoveryCodes, setFreshRecoveryCodes] = useState<string[] | null>(null);
   const [removing, setRemoving] = useState<MfaFactor | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
+  // Removing a factor costs a factor -- see the route. Collected in the
+  // dialog rather than assumed from the session, which is precisely what a
+  // stolen cookie would be.
+  const [removePassword, setRemovePassword] = useState('');
   const [regenBusy, setRegenBusy] = useState(false);
   const [confirmingRegen, setConfirmingRegen] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
@@ -258,16 +262,42 @@ export function Security() {
     toast.success(t('security.passkeyEnrolledToast'));
   };
 
+  const finishRemove = (remaining: number) => {
+    toast.success(remaining === 0 ? t('security.removedLastToast') : t('security.removedToast'));
+    setRemoving(null);
+    setRemovePassword('');
+    load();
+  };
+
   const doRemove = async () => {
+    if (!removing || !removePassword) return;
+    setRemoveBusy(true);
+    try {
+      const r = await api.mfaRemoveFactor(removing.id, { currentPassword: removePassword });
+      finishRemove(r.factorsRemaining);
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+
+  /**
+   * The same removal, proved with a passkey.
+   *
+   * Bound to the factor being removed, so an assertion collected to drop a
+   * dead key cannot be turned against the one still protecting the account.
+   */
+  const doRemoveWithPasskey = async () => {
     if (!removing) return;
     setRemoveBusy(true);
     try {
-      await api.mfaRemoveFactor(removing.id);
-      toast.success(t('security.removedToast'));
-      setRemoving(null);
-      load();
+      const options = await api.mfaStepUpBegin({ op: 'remove-factor', factorId: removing.id });
+      const { challenge, response } = await getAssertion(options);
+      const r = await api.mfaRemoveFactor(removing.id, { stepUp: { challenge, response } });
+      finishRemove(r.factorsRemaining);
     } catch (e: any) {
-      toast.error(e.message);
+      toast.error(describeCeremonyError(e, t('security.passkeyCeremony')));
     } finally {
       setRemoveBusy(false);
     }
@@ -398,9 +428,22 @@ export function Security() {
           cancelLabel={t('common.cancel')}
           danger
           busy={removeBusy}
+          confirmDisabled={!removePassword}
           onConfirm={doRemove}
-          onCancel={() => setRemoving(null)}
-        />
+          onCancel={() => { setRemoving(null); setRemovePassword(''); }}
+        >
+          <div className="space-y-2 pt-1">
+            <label className="label block">{t('security.confirmWithPassword')}</label>
+            <input className="field w-full" type="password" autoComplete="current-password" autoFocus
+              value={removePassword} onChange={(e) => setRemovePassword(e.target.value)} />
+            {passkeyFactors.length > 0 && webauthnSupported() && (
+              <button type="button" className="btn text-sm w-full" disabled={removeBusy}
+                onClick={doRemoveWithPasskey}>
+                {t('security.confirmWithPasskey')}
+              </button>
+            )}
+          </div>
+        </ConfirmDialog>
       )}
     </div>
   );

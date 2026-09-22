@@ -600,7 +600,10 @@
     "passkeySecurityKey": "安全密钥",
     "passkeyCeremony": "通行密钥设置",
     "passkeyFailed": "无法注册该通行密钥，请重试。",
-    "passkeyEnrolledToast": "已添加通行密钥。"
+    "passkeyEnrolledToast": "已添加通行密钥。",
+    "confirmWithPassword": "输入当前密码以确认",
+    "confirmWithPasskey": "改用通行密钥",
+    "removedLastToast": "已移除该因素。此账户的双重验证现已关闭。"
   },
   "auth": {
     "passkeyRequiredTitle": "请使用通行密钥登录",

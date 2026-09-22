@@ -18,7 +18,8 @@ export type StepUpOperation =
   | { op: 'add-destination'; userId: string; address: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
   | { op: 'bank-confirm'; requestId: string }
-  | { op: 'change-password'; subjectId: string };
+  | { op: 'change-password'; subjectId: string }
+  | { op: 'remove-factor'; factorId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -42,7 +43,8 @@ const CHALLENGE_CODES = new Set([
   'STEP_UP_REQUIRED',            // prove it with a passkey, then retry
   'STEP_UP_INVALID',             // that assertion did not verify
   'STEP_UP_ENROLLMENT_REQUIRED', // no passkey registered yet
-  'REAUTH_REQUIRED',             // the password change wants a factor
+  'REAUTH_REQUIRED',             // the change wants a factor
+  'REAUTH_FAILED',               // that factor was wrong -- not a dead session
 ]);
 
 const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
@@ -52,6 +54,11 @@ const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
   // your current password SIGNS YOU OUT — and on the forced-change screen
   // that is a loop nobody can leave, because the account cannot reach any
   // route except the one it just got thrown off.
+  //
+  // REAUTH_FAILED above covers this too, and covers the routes this list
+  // cannot express -- removing a factor is a DELETE with the id in the path,
+  // so no fixed string matches it. Kept here as well because a path is
+  // cheaper to reason about than a code that might one day be dropped.
   '/v1/auth/password',
   // No session exists yet at either of these — a 401 is the assertion being
   // refused, and clearing a session that was never there would only fire a
@@ -473,7 +480,18 @@ export const api = {
   mfaTotpComplete: (secret: string, code: string, label?: string) =>
     req<{ enrolled: boolean; recoveryCodes: string[] }>('POST', '/v1/auth/mfa/totp/complete', { secret, code, label }),
   mfaRecoveryCodes: () => req<{ recoveryCodes: string[] }>('POST', '/v1/auth/mfa/recovery-codes', {}),
-  mfaRemoveFactor: (factorId: string) => req<{ removed: boolean }>('DELETE', `/v1/auth/mfa/factors/${factorId}`),
+  /**
+   * Remove a second factor, proving it with the current password OR a passkey.
+   *
+   * The server accepts either and requires one: stripping the victim's
+   * passkey is how a stolen session makes itself durable, and the session
+   * cookie alone is exactly what the thief has.
+   */
+  mfaRemoveFactor: (factorId: string, proof: {
+    currentPassword?: string;
+    stepUp?: { challenge: string; response: unknown };
+  }) => req<{ removed: boolean; factorsRemaining: number }>(
+    'DELETE', `/v1/auth/mfa/factors/${factorId}`, proof),
 
   // Passkeys. Same begin/complete shape as TOTP, and for the same reason:
   // the challenge is round-tripped by the caller so the server never holds a

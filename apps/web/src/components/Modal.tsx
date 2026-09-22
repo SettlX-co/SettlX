@@ -92,19 +92,29 @@ export function Modal({ onClose, children, maxWidth = 'max-w-md' }: { onClose: (
 
 export function ConfirmDialog({
   title, message, confirmLabel, cancelLabel, danger, busy, onConfirm, onCancel,
+  children, confirmDisabled,
 }: {
   title: string; message: string; confirmLabel: string; cancelLabel: string;
   danger?: boolean; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+  /**
+   * Anything the confirmation itself needs to collect -- a password, an
+   * alternative way to prove who is asking. Rendered between the message and
+   * the buttons, so a dialog that costs a factor does not need its own
+   * copy of this component.
+   */
+  children?: ReactNode;
+  confirmDisabled?: boolean;
 }) {
   return (
     <Modal onClose={onCancel}>
       <h3 className="text-lg">{title}</h3>
       <p className="text-cream-dim text-sm">{message}</p>
+      {children}
       <div className="flex justify-end gap-3 pt-2">
         <button onClick={onCancel} className="text-cream-dim hover:text-cream text-sm px-2">{cancelLabel}</button>
         <button
           onClick={onConfirm}
-          disabled={busy}
+          disabled={busy || confirmDisabled}
           className={danger ? 'btn border-red-600/50 text-red-700 dark:border-red-500/40 dark:text-red-300 hover:border-red-500' : 'btn-gold'}
         >
           {busy ? <Spinner size={14} /> : confirmLabel}

@@ -42,6 +42,14 @@ export type StepUpOperation =
   | { op: 'add-destination'; userId: string; address: string }
   | { op: 'bank-confirm'; requestId: string }
   /**
+   * Removing a second factor.
+   *
+   * Bound to the factor id, not just the account: an assertion collected to
+   * remove a dead key must not be replayable to remove the live one --
+   * which is the removal an attacker actually wants.
+   */
+  | { op: 'remove-factor'; factorId: string }
+  /**
    * Changing your own password.
    *
    * Not a money movement, which is what the rest of this union is -- but it
@@ -107,6 +115,8 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.subjectId ? { op: 'change-password', subjectId: String(raw.subjectId) } : null;
     case 'bank-confirm':
       return raw.requestId ? { op: 'bank-confirm', requestId: String(raw.requestId) } : null;
+    case 'remove-factor':
+      return raw.factorId ? { op: 'remove-factor', factorId: String(raw.factorId) } : null;
     default:
       return null;
   }

@@ -544,7 +544,7 @@ app.post('/v1/auth/password', { preHandler: requireAuth }, async (req: any, repl
 
   if (typeof currentPassword === 'string' && currentPassword.length > 0) {
     const check = await verifyPassword(keys(), currentPassword, row.passwordHash);
-    if (!check.ok) return reply.code(401).send({ error: 'the current password is not correct' });
+    if (!check.ok) return reply.code(401).send({ error: 'the current password is not correct', code: 'REAUTH_FAILED' });
     proved = 'password';
   } else if (stepUp?.challenge && stepUp?.response) {
     const action = stepUpAction({ op: 'change-password', subjectId: u.sub });
@@ -555,7 +555,7 @@ app.post('/v1/auth/password', { preHandler: requireAuth }, async (req: any, repl
     if (!ok) {
       await repo.recordAudit(null, u.sub, 'PASSWORD_CHANGE_STEPUP_FAILED', { action })
         .catch(() => undefined);
-      return reply.code(401).send({ error: 'the passkey assertion could not be verified' });
+      return reply.code(401).send({ error: 'the passkey assertion could not be verified', code: 'REAUTH_FAILED' });
     }
     proved = 'passkey';
   }
@@ -900,10 +900,63 @@ app.post('/v1/auth/mfa/webauthn/login/complete', { config: mfaRateLimit }, async
   return issueSessionAfterMfa(reply, subject, 'webauthn');
 });
 
+/**
+ * Remove a second factor.
+ *
+ * COSTS A FACTOR, like changing a password, and for the same reason. Taking
+ * the victim's passkey off the account is what a stolen session does to make
+ * itself durable: the account drops to password-only, and every later sign-in
+ * with a stolen password goes unchallenged.
+ *
+ * Either the current password or a passkey, never the session alone -- and
+ * deliberately NOT passkey-only. Someone whose device died signs in with a
+ * recovery code and then needs to remove the dead key; demanding the key to
+ * remove the key is a lockout with no way out. Their password is a factor the
+ * thief holding their cookie does not have, which is the whole test.
+ *
+ * The assertion is bound to THIS factor id. An assertion collected to remove
+ * a dead key must not be replayable against the live one, which is the
+ * removal an attacker actually wants.
+ */
 app.delete('/v1/auth/mfa/factors/:factorId', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { factorId } = req.params as any;
   const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+
+  const isOperator = u.role === 'OPERATOR';
+  const owner = isOperator
+    ? await repo.findOperatorById(u.sub)
+    : await repo.findCustomerById(u.sub);
+  if (!owner) return reply.code(401).send({ error: 'subject no longer exists' });
+
+  const { currentPassword, stepUp } = (req.body as any) ?? {};
+  let proved: 'password' | 'passkey' | null = null;
+
+  if (typeof currentPassword === 'string' && currentPassword.length > 0) {
+    const check = await verifyPassword(keys(), currentPassword, owner.passwordHash);
+    if (!check.ok) return reply.code(401).send({ error: 'the current password is not correct', code: 'REAUTH_FAILED' });
+    proved = 'password';
+  } else if (stepUp?.challenge && stepUp?.response) {
+    const action = stepUpAction({ op: 'remove-factor', factorId: String(factorId) });
+    const ok = await mfa.completeWebAuthnAssertion(
+      subject, stepUp.response, String(stepUp.challenge), 'STEP_UP', action,
+    );
+    if (!ok) {
+      await repo.recordAudit(null, u.sub, 'FACTOR_REMOVE_STEPUP_FAILED', { action })
+        .catch(() => undefined);
+      return reply.code(401).send({ error: 'the passkey assertion could not be verified', code: 'REAUTH_FAILED' });
+    }
+    proved = 'passkey';
+  }
+
+  if (!proved) {
+    return reply.code(401).send({
+      error: 'removing a factor needs your current password or your passkey',
+      code: 'REAUTH_REQUIRED',
+      accepts: ['currentPassword', 'stepUp'],
+      operation: { op: 'remove-factor', factorId: String(factorId) },
+    });
+  }
 
   // Refuse the removal that locks the operator out of their own platform:
   // under `on`, an operator with no WebAuthn credential cannot reach any
@@ -919,10 +972,18 @@ app.delete('/v1/auth/mfa/factors/:factorId', { preHandler: requireAuth }, async 
     }
   }
 
+  // Counted BEFORE the removal, so the answer describes what the account is
+  // left with rather than what it had. A user who has just taken their own
+  // last factor off should be told, not left assuming 2FA is still on.
+  const before = await mfa.listFactors(subject.id);
+
   if (!(await mfa.removeFactor(subject.id, String(factorId)))) {
     return reply.code(404).send({ error: 'factor not found' });
   }
-  return reply.send({ removed: true });
+  await repo.recordAudit(null, u.sub, 'FACTOR_REMOVED', { factorId: String(factorId), provedBy: proved })
+    .catch(() => undefined);
+
+  return reply.send({ removed: true, factorsRemaining: Math.max(before.length - 1, 0) });
 });
 
 // --- step-up authentication on money movement (Authentication-Spec §A2/A3) --

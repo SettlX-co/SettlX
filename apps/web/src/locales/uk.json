@@ -600,7 +600,10 @@
     "passkeySecurityKey": "Апаратний ключ",
     "passkeyCeremony": "налаштування ключа доступу",
     "passkeyFailed": "Не вдалося зареєструвати цей ключ доступу. Спробуйте ще раз.",
-    "passkeyEnrolledToast": "Ключ доступу додано."
+    "passkeyEnrolledToast": "Ключ доступу додано.",
+    "confirmWithPassword": "Введіть поточний пароль для підтвердження",
+    "confirmWithPasskey": "Використати ключ доступу",
+    "removedLastToast": "Фактор видалено. Двофакторну автентифікацію для цього облікового запису вимкнено."
   },
   "auth": {
     "passkeyRequiredTitle": "Увійдіть за ключем доступу",
