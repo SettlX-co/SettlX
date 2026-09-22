@@ -1011,14 +1011,38 @@ app.post('/v1/auth/logout', async (_req, reply) => {
   return reply.send({ ok: true });
 });
 
+/**
+ * Who am I, according to the cookie?
+ *
+ * This is what the app rebuilds its session from on every page load, so it
+ * must carry the same claims `login` returned. It used to hand back a hand-
+ * picked subset, and each omission was a feature that worked until the user
+ * pressed refresh:
+ *
+ *   - `pwdTemp` -- without it a locked account reloads into the normal app
+ *     while the server 428s every route. The one screen that could unlock it
+ *     is the one the app has stopped showing.
+ *   - `sub` -- the subject id a step-up operation has to name. Missing, the
+ *     passkey route to changing a password binds its challenge to an empty
+ *     id and the server rejects the operation outright.
+ *
+ * Built from the claims rather than re-listed, so the next claim that is
+ * added is not the next thing to go missing here.
+ */
 app.get('/v1/auth/me', async (req, reply) => {
   try {
     await req.jwtVerify();
     const u = (req as any).user;
-    if (u.role === 'OPERATOR') {
-      return reply.send({ role: 'OPERATOR', institution: u.institution, email: u.email });
+    // A pending-MFA token is not a session, and must not read as one here
+    // either -- the app boots from this route, and answering it would put a
+    // half-authenticated visitor inside the shell that every other route
+    // then refuses.
+    if (u?.mfa === 'pending') {
+      return reply.code(401).send({ error: 'not authenticated' });
     }
-    return reply.send({ role: 'CUSTOMER', userId: u.userId, party: u.party, email: u.email });
+    // The JWT's own bookkeeping is not part of the session the app holds.
+    const { iat, exp, nbf, aud, iss, jti, amr, mfa, ...claims } = u;
+    return reply.send(claims);
   } catch {
     return reply.code(401).send({ error: 'not authenticated' });
   }
