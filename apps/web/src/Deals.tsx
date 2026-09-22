@@ -354,6 +354,7 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
           onClose={() => { setShowCreate(false); setDuplicatePrefill(undefined); }}
           onCreated={onDealCreated}
           onInviteSeller={openInviteFlow}
+          onVerify={onVerify}
         />
       )}
 

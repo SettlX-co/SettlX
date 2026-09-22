@@ -1,0 +1,110 @@
+/**
+ * Every machine-readable refusal this service sends must mean something to
+ * the app that receives it.
+ *
+ * A `code` exists for one reason: so the client can DO something the message
+ * alone cannot express -- run a ceremony, route to a different screen, stop
+ * treating a 401 as a dead session. A code the client has never heard of is
+ * a control the server enforces and the product cannot honour, which is the
+ * fault that has now appeared three times in this codebase.
+ *
+ * Codes whose right handling really is "show the sentence" are listed below
+ * with the reason, so the list is a decision rather than an oversight.
+ */
+
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const SERVER = join(__dirname, 'server.ts');
+const WEB_SRC = join(__dirname, '..', '..', '..', 'apps', 'web', 'src');
+
+/** Codes the client is deliberately not branching on, and why. */
+const MESSAGE_IS_ENOUGH: Record<string, string> = {
+  ALREADY_VERIFIED:
+    'A 409 on re-submitting KYC. The sentence names the remedy (contact SettlX) '
+    + 'and there is no screen to route to.',
+  CUSTODIAN_READ_ONLY:
+    'Delubac attempting a SettlX-only action. The UI already hides those '
+    + 'controls by institution, so reaching this is a bug report, not a flow.',
+};
+
+function webClientSource(): string {
+  // Everything the browser ships, so a code handled in a screen counts as
+  // handled -- not only the ones handled in api.ts.
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name))
+        : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []);
+  return walk(WEB_SRC).map((f) => readFileSync(f, 'utf8')).join('\n');
+}
+
+function codesSentByServer(): string[] {
+  const src = readFileSync(SERVER, 'utf8');
+  return [...new Set([...src.matchAll(/\bcode: '([A-Z][A-Z_]+)'/g)].map((m) => m[1]))];
+}
+
+describe('server refusal codes and the client that receives them', () => {
+  const codes = codesSentByServer();
+  const client = webClientSource();
+
+  it('finds the codes at all', () => {
+    // Without this, a broken scrape makes every case below pass on nothing.
+    expect(codes.length).toBeGreaterThanOrEqual(6);
+    expect(codes).toContain('STEP_UP_REQUIRED');
+  });
+
+  it.each(codesSentByServer())('%s is handled by the app, or listed as message-only', (code) => {
+    if (MESSAGE_IS_ENOUGH[code]) {
+      // Recorded, not silent: the reason is the test.
+      expect(MESSAGE_IS_ENOUGH[code].length).toBeGreaterThan(20);
+      return;
+    }
+    expect(client).toContain(code);
+  });
+
+  it('the message-only list has not gone stale', () => {
+    // An entry for a code the server no longer sends is an excuse left
+    // lying around for whoever adds that name back.
+    for (const code of Object.keys(MESSAGE_IS_ENOUGH)) {
+      expect(codes).toContain(code);
+    }
+  });
+});
+
+/**
+ * The app shell's blocking screens must not return above its hooks.
+ *
+ * Two conditions replace the whole shell -- a temporary password, and an
+ * operator session that did not use a passkey. Returning on either from
+ * above `useState`/`useEffect` means React renders a different number of
+ * hooks once the condition flips, and throws. The password screen hid this
+ * by reloading the page on success; the passkey one flips on any refused
+ * request, with nothing to hide it.
+ */
+describe('App shell hook order', () => {
+  const app = readFileSync(join(WEB_SRC, 'App.tsx'), 'utf8');
+  const shell = (() => {
+    const start = app.indexOf('function Shell()');
+    expect(start).toBeGreaterThan(-1);
+    return app.slice(start, app.indexOf('\nfunction ', start + 1));
+  })();
+
+  it('declares every hook before the first early return', () => {
+    const firstReturn = Math.min(
+      ...['if (webauthnRequired) {', 'if (session?.pwdTemp) {']
+        .map((s) => shell.indexOf(s))
+        .filter((i) => i > -1),
+    );
+    expect(firstReturn).toBeGreaterThan(0);
+
+    // Named in the failure, so a break says WHICH hook moved below the
+    // guard rather than just printing two offsets.
+    const late: string[] = [];
+    for (const hook of ['useState(', 'useEffect(', 'useTranslation(', 'useSession(']) {
+      for (let at = shell.indexOf(hook); at > -1; at = shell.indexOf(hook, at + 1)) {
+        if (at > firstReturn) late.push(hook);
+      }
+    }
+    expect(late).toEqual([]);
+  });
+});

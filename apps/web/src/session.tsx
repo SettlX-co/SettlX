@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, isMfaChallenge, setSessionExpiredHandler, type MfaChallenge, type Session } from './api';
+import { api, isMfaChallenge, setSessionExpiredHandler, setWebauthnRequiredHandler, type MfaChallenge, type Session } from './api';
 import { getAssertion } from './webauthn';
 import { useToast } from './toast';
 import { useTranslation } from 'react-i18next';
@@ -17,6 +17,12 @@ type Ctx = {
   verifyMfaWithPasskey: (mfaToken: string) => Promise<void>;
   register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => Promise<void>;
   logout: () => Promise<void>;
+  /**
+   * This session signed in with a password (and perhaps a code), and the
+   * deployment requires operators to have used a passkey. Nothing an
+   * operator does will work until they sign in again with one.
+   */
+  webauthnRequired: boolean;
 };
 
 const SessionContext = createContext<Ctx | null>(null);
@@ -24,6 +30,7 @@ const SessionContext = createContext<Ctx | null>(null);
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const [webauthnRequired, setWebauthnRequired] = useState(false);
   const toast = useToast();
   const { t } = useTranslation();
 
@@ -52,6 +59,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    // Not a toast. A toast is gone in four seconds and this condition lasts
+    // until the user signs in again -- so it would reappear on every click
+    // with no explanation of how to make it stop.
+    setWebauthnRequiredHandler(() => setWebauthnRequired(true));
+    return () => setWebauthnRequiredHandler(null);
+  }, []);
+
   const login = async (email: string, password: string) => {
     const result = await api.login(email, password); // throws on bad creds; surfaced by caller
     if (!isMfaChallenge(result)) setSession(result);
@@ -66,6 +81,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const options = await api.mfaWebAuthnLoginBegin(mfaToken);
     const { challenge, response } = await getAssertion(options);
     setSession(await api.mfaWebAuthnLoginComplete(mfaToken, challenge, response));
+    // This session DID use a passkey, which is exactly what the gate wants.
+    setWebauthnRequired(false);
   };
 
   // Signup returns a session, so the new account is signed in without a second
@@ -76,11 +93,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
-    try { await api.logout(); } finally { setSession(null); }
+    // Clears the passkey requirement too: the only way out of it is to sign
+    // in again, and leaving the flag set would show the same blocking screen
+    // to whoever signs in next -- including the operator who just did it
+    // correctly.
+    try { await api.logout(); } finally { setSession(null); setWebauthnRequired(false); }
   };
 
   return (
-    <SessionContext.Provider value={{ session, loading, login, verifyMfa, verifyMfaWithPasskey, register, logout }}>
+    <SessionContext.Provider value={{ session, loading, login, verifyMfa, verifyMfaWithPasskey, register, logout, webauthnRequired }}>
       {children}
     </SessionContext.Provider>
   );

@@ -55,7 +55,7 @@ type DealForm = {
   incoterm: Incoterm | '';
 };
 
-export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreated, onInviteSeller }: {
+export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreated, onInviteSeller, onVerify }: {
   sellers: Contact[];
   buyerEmail?: string;
   // Pre-fills the form — used by "Duplicate this deal" on DealDetail. Only
@@ -67,6 +67,16 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // returns new seller's userId, or null if cancelled — the current category
   // is passed through so an invited seller is tagged with it right away.
   onInviteSeller: (productTypes?: string[]) => Promise<string | null>;
+  /**
+   * Take the user to identity verification.
+   *
+   * Deals already checks KYC before opening this modal -- but that check
+   * treats a FAILED lookup as "not blocked", so a network blip means the
+   * form opens, gets filled in, and is refused by the server at the end.
+   * Without this the user is left holding a completed form and a sentence
+   * telling them what is wrong but not where to go.
+   */
+  onVerify?: () => void;
 }) {
   const { t, i18n } = useTranslation();
 
@@ -97,6 +107,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  // Kept beside the message: the same 403 text is not worth branching on, and
+  // matching on prose would break the moment it is translated.
+  const [errCode, setErrCode] = useState<string | null>(null);
 
   // A seller with no categories set is "unspecified" — still shown for every
   // category, rather than hidden until someone gets around to tagging them.
@@ -214,6 +227,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       onCreated(deal.id);
     } catch (e: any) {
       setErr(e.message);
+      setErrCode(e?.body?.code ?? null);
     } finally {
       setBusy(false);
     }
@@ -418,7 +432,16 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
         )}
       </div>
 
-      {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
+      {err && (
+        <div className="space-y-2">
+          <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>
+          {errCode === 'KYC_REQUIRED' && onVerify && (
+            <button className="btn text-sm" onClick={() => { onClose(); onVerify(); }}>
+              {t('deals.goVerify')}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between pt-3 border-t border-ink-600">
         {step > 1 ? (

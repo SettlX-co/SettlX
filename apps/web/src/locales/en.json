@@ -267,7 +267,8 @@
       "CHEMICALS": "Chemicals",
       "ENERGY": "Energy",
       "OTHER": "Other"
-    }
+    },
+    "goVerify": "Verify my identity"
   },
   "security": {
     "title": "Security",
@@ -839,5 +840,10 @@
       "national_id": "National ID"
     },
     "awaitingSettlx": "Awaiting review by SettlX."
+  },
+  "auth": {
+    "passkeyRequiredTitle": "Sign in with your passkey",
+    "passkeyRequiredBody": "This deployment requires operators to sign in with a security key or biometrics. You signed in with a password, so operator actions are refused until you sign in again with your passkey.",
+    "passkeyRequiredAction": "Sign out and use my passkey"
   }
 }

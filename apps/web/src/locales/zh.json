@@ -165,7 +165,8 @@
       "CHEMICALS": "化工品",
       "ENERGY": "能源",
       "OTHER": "其他"
-    }
+    },
+    "goVerify": "验证我的身份"
   },
   "control": {
     "title": "检验员工作台",
@@ -600,5 +601,10 @@
     "passkeyCeremony": "通行密钥设置",
     "passkeyFailed": "无法注册该通行密钥，请重试。",
     "passkeyEnrolledToast": "已添加通行密钥。"
+  },
+  "auth": {
+    "passkeyRequiredTitle": "请使用通行密钥登录",
+    "passkeyRequiredBody": "本部署要求操作员使用安全密钥或生物识别登录。您是以密码登录的，因此在重新使用通行密钥登录之前，操作员操作将被拒绝。",
+    "passkeyRequiredAction": "退出并使用我的通行密钥"
   }
 }

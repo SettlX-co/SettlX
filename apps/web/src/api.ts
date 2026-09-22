@@ -63,6 +63,21 @@ export function setSessionExpiredHandler(fn: (() => void) | null) {
   onSessionExpired = fn;
 }
 
+/**
+ * Fired when the server refuses an operator action because this SESSION was
+ * not established with a passkey (`MFA_ENFORCEMENT=on`).
+ *
+ * Global, like the expiry handler, because it can arrive on any operator
+ * route and the answer is always the same one: sign in again with the
+ * passkey. Left to each call site it would surface as a raw sentence on
+ * whatever screen happened to be open, repeated on every click, with the
+ * remedy -- sign out, sign back in differently -- never stated.
+ */
+let onWebauthnRequired: (() => void) | null = null;
+export function setWebauthnRequiredHandler(fn: (() => void) | null) {
+  onWebauthnRequired = fn;
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -96,6 +111,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
         && !CHALLENGE_CODES.has(data?.code)) {
       onSessionExpired?.();
     }
+    if (res.status === 403 && data?.code === 'WEBAUTHN_REQUIRED') onWebauthnRequired?.();
     const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     (err as any).status = res.status; // expose status so callers can detect 401

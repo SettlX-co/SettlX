@@ -267,7 +267,8 @@
       "CHEMICALS": "Chimie",
       "ENERGY": "Énergie",
       "OTHER": "Autre"
-    }
+    },
+    "goVerify": "Vérifier mon identité"
   },
   "security": {
     "title": "Sécurité",
@@ -839,5 +840,10 @@
       "national_id": "Carte d'identité"
     },
     "awaitingSettlx": "En attente d’examen par SettlX."
+  },
+  "auth": {
+    "passkeyRequiredTitle": "Connectez-vous avec votre clé d'accès",
+    "passkeyRequiredBody": "Ce déploiement exige que les opérateurs se connectent avec une clé de sécurité ou la biométrie. Vous vous êtes connecté avec un mot de passe : les actions d'opérateur sont refusées jusqu'à une nouvelle connexion avec votre clé d'accès.",
+    "passkeyRequiredAction": "Se déconnecter et utiliser ma clé d'accès"
   }
 }

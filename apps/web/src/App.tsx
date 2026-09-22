@@ -60,25 +60,7 @@ type View =
   | { name: 'vault' };
 
 function Shell() {
-  const { session, logout } = useSession();
-
-  /**
-   * A temporary password gets ONE screen, and not inside the app shell.
-   *
-   * The server refuses every other route with 428, so rendering the sidebar
-   * and the dashboard around this form would show an operator a product
-   * whose every tile errors. Replacing the shell entirely matches what the
-   * API will actually do.
-   */
-  if (session?.pwdTemp) {
-    return (
-      <div className="min-h-screen p-5 md:p-8">
-        <Suspense fallback={<AppShellSkeleton />}>
-          <ChangePassword forced />
-        </Suspense>
-      </div>
-    );
-  }
+  const { session, logout, webauthnRequired } = useSession();
 
   const { t } = useTranslation();
   const isController = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
@@ -305,6 +287,56 @@ function Shell() {
       </div>
     </>
   );
+
+  /**
+   * THE TWO BLOCKING SCREENS SIT BELOW EVERY HOOK, DELIBERATELY.
+   *
+   * The password one used to return from the top of this component, above
+   * `useTranslation`, `useState` and three `useEffect`s. That is a
+   * conditional hook call: when the condition flips, React renders a
+   * different number of hooks than it did last time and throws. It survived
+   * only because that screen reloads the page on success, which hides the
+   * transition -- and nothing would have hidden the passkey one, which can
+   * flip on any refused request mid-session.
+   */
+
+  /**
+   * The deployment requires operators to sign in with a passkey, and this
+   * session did not.
+   *
+   * Every operator route answers 403, so drawing the shell around that would
+   * show a product whose every tile fails. There is nothing to fill in here,
+   * only a session to replace, so the screen is one sentence and one button.
+   */
+  if (webauthnRequired) {
+    return (
+      <div className="min-h-screen p-5 md:p-8">
+        <div className="panel p-6 space-y-3" style={{ maxWidth: 520, margin: '8vh auto' }}>
+          <h1 className="text-cream text-xl font-semibold">{t('auth.passkeyRequiredTitle')}</h1>
+          <p className="text-cream-dim text-sm">{t('auth.passkeyRequiredBody')}</p>
+          <button className="btn-gold" onClick={logout}>{t('auth.passkeyRequiredAction')}</button>
+        </div>
+      </div>
+    );
+  }
+
+  /**
+   * A temporary password gets ONE screen, and not inside the app shell.
+   *
+   * The server refuses every other route with 428, so rendering the sidebar
+   * and the dashboard around this form would show an operator a product
+   * whose every tile errors. Replacing the shell entirely matches what the
+   * API will actually do.
+   */
+  if (session?.pwdTemp) {
+    return (
+      <div className="min-h-screen p-5 md:p-8">
+        <Suspense fallback={<AppShellSkeleton />}>
+          <ChangePassword forced />
+        </Suspense>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-ink-900 text-cream font-sans md:flex">
