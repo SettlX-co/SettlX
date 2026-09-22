@@ -1,3 +1,4 @@
+import { getAssertion, describeCeremonyError } from './webauthn';
 import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
 
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
@@ -16,6 +17,7 @@ export type StepUpOperation =
   | { op: 'milestone-release'; dealId: string; milestoneSeq: number }
   | { op: 'add-destination'; userId: string; address: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
+  | { op: 'bank-confirm'; requestId: string }
   | { op: 'change-password'; subjectId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
@@ -26,6 +28,23 @@ export type StepUpOperation =
 // screen instead. Excluded: endpoints where a 401 is an expected, meaningful
 // outcome rather than a dead session — wrong credentials, or the boot-time
 // "am I logged in" check that is 401 for every signed-out visitor.
+/**
+ * Codes that make a 401 a CHALLENGE rather than a dead session.
+ *
+ * The path list below cannot express this: a step-up challenge arrives on
+ * whichever money-moving route the user just invoked, and there are seven of
+ * those with more to come. Answering one by clearing the session logs the
+ * user out at the exact moment the server asked them to prove who they are
+ * -- which is both the wrong outcome and the most alarming possible way to
+ * present it.
+ */
+const CHALLENGE_CODES = new Set([
+  'STEP_UP_REQUIRED',            // prove it with a passkey, then retry
+  'STEP_UP_INVALID',             // that assertion did not verify
+  'STEP_UP_ENROLLMENT_REQUIRED', // no passkey registered yet
+  'REAUTH_REQUIRED',             // the password change wants a factor
+]);
+
 const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
   '/v1/auth/login', '/v1/auth/register', '/v1/auth/me', '/v1/auth/mfa/verify', '/v1/auth/logout',
   // Changing a password re-proves who is at the keyboard, so its 401s mean
@@ -72,15 +91,69 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     throw new Error(`HTTP ${res.status}`);
   }
   if (!res.ok) {
-    if (res.status === 401 && !SESSION_EXPIRY_EXEMPT_PATHS.has(path)) {
+    if (res.status === 401
+        && !SESSION_EXPIRY_EXEMPT_PATHS.has(path)
+        && !CHALLENGE_CODES.has(data?.code)) {
       onSessionExpired?.();
     }
     const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     (err as any).status = res.status; // expose status so callers can detect 401
+    // The whole body, not just its message. Several routes answer a failure
+    // with a machine-readable code and the data needed to recover from it --
+    // `STEP_UP_REQUIRED` carries the operation to run the ceremony against,
+    // and throwing it away would leave the client guessing at a canonical
+    // action string the server will refuse.
+    (err as any).body = data;
     throw err;
   }
   return data as T;
+}
+
+/**
+ * Run a request that the server may demand a passkey for, and satisfy the
+ * demand in place.
+ *
+ * Every route that MOVES MONEY -- the co-signature on a release, a refund, a
+ * finalise, a milestone, a withdrawal, a new destination address, a bank
+ * confirmation -- is behind `requireStepUp`. Under the default `grace`
+ * enforcement that check SKIPS only while the account has no passkey. The
+ * moment one is registered, all of them start answering 401
+ * STEP_UP_REQUIRED, and a client that cannot run the ceremony has just lost
+ * the ability to move money -- for exactly the users who took the security
+ * advice.
+ *
+ * The retry is generic because the server echoes the operation back in that
+ * 401. The client never builds the action string itself, so it cannot bind a
+ * challenge to a description the verifier will not recognise -- and adding a
+ * step-up route later needs no change here.
+ */
+async function withStepUp<T>(method: string, path: string, body?: Record<string, unknown>): Promise<T> {
+  try {
+    return await req<T>(method, path, body ?? {});
+  } catch (e) {
+    const err = e as { status?: number; body?: { code?: string; operation?: StepUpOperation } };
+    if (err.status !== 401 || err.body?.code !== 'STEP_UP_REQUIRED' || !err.body.operation) throw e;
+
+    const options = await req<AssertionOptionsJSON>(
+      'POST', '/v1/auth/mfa/step-up/begin', { operation: err.body.operation });
+
+    let challenge: string;
+    let response: unknown;
+    try {
+      ({ challenge, response } = await getAssertion(options));
+    } catch (ceremony) {
+      // Translated HERE rather than at each of the seven call sites, which
+      // all do `setErr(ex.message)`. Untouched, a cancelled prompt surfaces
+      // as the DOM's own "The operation either timed out or was not
+      // allowed" on a screen about releasing escrowed funds.
+      throw new Error(describeCeremonyError(ceremony, 'confirmation'));
+    }
+    // Retried ONCE. A second failure is a real one -- a cancelled prompt, a
+    // wrong device, an expired challenge -- and looping on it would turn a
+    // declined ceremony into an unclosable dialog.
+    return await req<T>(method, path, { ...(body ?? {}), stepUp: { challenge, response } });
+  }
 }
 
 export type Institution = 'SETTLX' | 'DELUBAC';
@@ -455,9 +528,9 @@ export const api = {
     req<{ minted: string; currency: string; txHash: string; explorer: string }>(
       'POST', `/v1/wallets/${userId}/demo-mint`, { amount, currency }),
   registerDestination: (userId: string, address: string, label?: string) =>
-    req<{ userId: string; address: string }>('POST', `/v1/wallets/${userId}/destinations`, { address, label }),
+    withStepUp<{ userId: string; address: string }>('POST', `/v1/wallets/${userId}/destinations`, { address, label }),
   withdraw: (userId: string, destination: string, currency: Currency, amount: string) =>
-    req<{ txHash: string; from: string; to: string; explorer: string }>('POST', `/v1/wallets/${userId}/withdraw`, { destination, currency, amount }),
+    withStepUp<{ txHash: string; from: string; to: string; explorer: string }>('POST', `/v1/wallets/${userId}/withdraw`, { destination, currency, amount }),
 
   // bank transfers (manual-reconciliation funding rail)
   bankDetails: () => req<BankDetails>('GET', '/v1/transfers/bank/details'),
@@ -466,7 +539,7 @@ export const api = {
   myBankTransfers: () => req<BankTransferRequest[]>('GET', '/v1/transfers/bank/mine'),
   listBankTransfers: () => req<Array<BankTransferRequest & { requesterName: string }>>('GET', '/v1/transfers/bank'),
   confirmBankTransfer: (id: string, amount?: string, note?: string) =>
-    req<BankTransferRequest & { explorer: string }>('POST', `/v1/transfers/bank/${id}/confirm`, { amount, note }),
+    withStepUp<BankTransferRequest & { explorer: string }>('POST', `/v1/transfers/bank/${id}/confirm`, { amount, note }),
   rejectBankTransfer: (id: string, reason?: string) =>
     req<BankTransferRequest>('POST', `/v1/transfers/bank/${id}/reject`, { reason }),
 
@@ -474,11 +547,11 @@ export const api = {
   proposeRelease: (id: string) =>
     req<Proposal>('POST', `/v1/deals/${id}/release/propose`, {}),
   cosignRelease: (id: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/release/cosign`, {}),
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/release/cosign`),
   proposeRefund: (id: string, rationale?: string) =>
     req<Proposal>('POST', `/v1/deals/${id}/refund/propose`, { rationale }),
   cosignRefund: (id: string, rationale?: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, { rationale }),
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, { rationale }),
   proposal: (id: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE' = 'RELEASE') =>
   req<Proposal>('GET', `/v1/deals/${id}/proposal?kind=${kind}`),
   refundTimelock: (id: string) =>
@@ -593,7 +666,7 @@ export const api = {
   proposeFinalise: (id: string) =>
     req<Proposal>('POST', `/v1/deals/${id}/finalise/propose`, {}),
   cosignFinalise: (id: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/finalise/cosign`, {}),
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/finalise/cosign`),
   // milestone lifecycle
   claimMilestone: (id: string, seq: number) =>
     req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/claim`, {}),
@@ -606,7 +679,7 @@ export const api = {
   proposeMilestoneRelease: (id: string, seq: number, rationale?: string) =>
     req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/propose`, { rationale }),
   cosignMilestoneRelease: (id: string, seq: number, rationale?: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale }),
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale }),
   milestoneProposal: (id: string, seq: number) =>
     req<Proposal>('GET', `/v1/deals/${id}/milestones/${seq}/proposal?kind=RELEASE`),
 
