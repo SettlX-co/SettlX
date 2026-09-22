@@ -718,18 +718,35 @@ async function pendingSubject(req: any, reply: any): Promise<mfa.Subject | null>
   }
 }
 
-/** Rebuilds the full session once a second factor has been satisfied. */
+/**
+ * Rebuilds the full session once a second factor has been satisfied.
+ *
+ * `pwdTemp` is carried HERE as well as in the password path, and leaving it
+ * out was a hole rather than an omission: an account issued a temporary
+ * password that also had a second factor enrolled came out of this function
+ * with the lock gone. Satisfying MFA is not the same as replacing a
+ * credential somebody else chose -- the second factor proves the device,
+ * and the thing being guarded is the password.
+ */
 async function issueSessionAfterMfa(reply: any, subject: mfa.Subject, method: string) {
   const claims = subject.kind === 'OPERATOR'
     ? await (async () => {
         const op = await repo.findOperatorById(subject.id);
         if (!op) return null;
-        return { sub: op.id, role: 'OPERATOR', institution: op.institution, email: op.email, displayName: op.displayName };
+        return {
+          sub: op.id, role: 'OPERATOR', institution: op.institution,
+          email: op.email, displayName: op.displayName,
+          pwdTemp: op.mustChangePassword || undefined,
+        };
       })()
     : await (async () => {
         const c = await repo.findCustomerById(subject.id);
         if (!c) return null;
-        return { sub: c.id, role: 'CUSTOMER', userId: c.userId, party: c.party, email: c.email, displayName: c.displayName };
+        return {
+          sub: c.id, role: 'CUSTOMER', userId: c.userId, party: c.party,
+          email: c.email, displayName: c.displayName,
+          pwdTemp: c.mustChangePassword || undefined,
+        };
       })();
 
   if (!claims) return reply.code(401).send({ error: 'subject no longer exists' });
