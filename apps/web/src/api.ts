@@ -34,6 +34,10 @@ const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
   // that is a loop nobody can leave, because the account cannot reach any
   // route except the one it just got thrown off.
   '/v1/auth/password',
+  // No session exists yet at either of these — a 401 is the assertion being
+  // refused, and clearing a session that was never there would only fire a
+  // spurious "your session expired" at someone in the middle of signing in.
+  '/v1/auth/mfa/webauthn/login/begin', '/v1/auth/mfa/webauthn/login/complete',
 ]);
 let onSessionExpired: (() => void) | null = null;
 export function setSessionExpiredHandler(fn: (() => void) | null) {
@@ -364,6 +368,15 @@ export const api = {
   mfaVerify: (mfaToken: string, codeOrRecovery: { code: string } | { recoveryCode: string }) =>
     req<Session>('POST', '/v1/auth/mfa/verify', { mfaToken, ...codeOrRecovery }),
   mfaStatus: () => req<MfaStatus>('GET', '/v1/auth/mfa/status'),
+
+  // The passkey half of the SECOND FACTOR AT LOGIN. Without these an account
+  // whose only factor is a passkey reaches a screen asking for a six-digit
+  // code it can never produce, and its recovery codes become the only way
+  // back in -- which is a lockout with extra steps.
+  mfaWebAuthnLoginBegin: (mfaToken: string) =>
+    req<AssertionOptionsJSON>('POST', '/v1/auth/mfa/webauthn/login/begin', { mfaToken }),
+  mfaWebAuthnLoginComplete: (mfaToken: string, challenge: string, response: unknown) =>
+    req<Session>('POST', '/v1/auth/mfa/webauthn/login/complete', { mfaToken, challenge, response }),
   // Secret is round-tripped by the caller (begin → complete) rather than
   // stored server-side mid-enrollment — see mfa.ts: an unconfirmed factor
   // would be a lockout nobody can satisfy.

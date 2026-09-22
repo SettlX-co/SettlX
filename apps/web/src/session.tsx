@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, isMfaChallenge, setSessionExpiredHandler, type MfaChallenge, type Session } from './api';
+import { getAssertion } from './webauthn';
 import { useToast } from './toast';
 import { useTranslation } from 'react-i18next';
 
@@ -12,6 +13,8 @@ type Ctx = {
   // verifyMfa() before a session exists.
   login: (email: string, password: string) => Promise<Session | MfaChallenge>;
   verifyMfa: (mfaToken: string, codeOrRecovery: { code: string } | { recoveryCode: string }) => Promise<void>;
+  /** The same step, satisfied by a passkey instead of a typed code. */
+  verifyMfaWithPasskey: (mfaToken: string) => Promise<void>;
   register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => Promise<void>;
   logout: () => Promise<void>;
 };
@@ -59,6 +62,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(await api.mfaVerify(mfaToken, codeOrRecovery));
   };
 
+  const verifyMfaWithPasskey = async (mfaToken: string) => {
+    const options = await api.mfaWebAuthnLoginBegin(mfaToken);
+    const { challenge, response } = await getAssertion(options);
+    setSession(await api.mfaWebAuthnLoginComplete(mfaToken, challenge, response));
+  };
+
   // Signup returns a session, so the new account is signed in without a second
   // round trip — and without the caller having to hold the password to replay
   // it against /login.
@@ -71,7 +80,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <SessionContext.Provider value={{ session, loading, login, verifyMfa, register, logout }}>
+    <SessionContext.Provider value={{ session, loading, login, verifyMfa, verifyMfaWithPasskey, register, logout }}>
       {children}
     </SessionContext.Provider>
   );

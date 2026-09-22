@@ -131,7 +131,13 @@
     "seller": "Seller",
     "passwordHint": "At least 8 characters",
     "signupClosed": "Account creation is closed on this deployment.",
-    "signupError": "Could not create the account"
+    "signupError": "Could not create the account",
+    "mfaPasskeyTitle": "Confirm it's you",
+    "mfaPasskeyHint": "Use the passkey you registered — your fingerprint, face, device PIN, or security key.",
+    "mfaPasskeyButton": "Use your passkey",
+    "mfaPasskeyWaiting": "Waiting for your device…",
+    "mfaPasskeyCeremony": "passkey check",
+    "mfaUsePasskeyInstead": "Use your passkey instead"
   },
   "deals": {
     "title": "Deals",

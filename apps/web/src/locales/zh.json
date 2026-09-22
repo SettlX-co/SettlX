@@ -67,7 +67,13 @@
     "error": "登录失败",
     "signingIn": "登录中…",
     "quickLogin": "演示快速登录",
-    "brandSubtitle": "面向国际贸易的非托管型履约保障基础设施，在 SecureX 上结算。"
+    "brandSubtitle": "面向国际贸易的非托管型履约保障基础设施，在 SecureX 上结算。",
+    "mfaPasskeyTitle": "确认是您本人",
+    "mfaPasskeyHint": "使用您注册的通行密钥——指纹、面容、设备 PIN 或安全密钥。",
+    "mfaPasskeyButton": "使用通行密钥",
+    "mfaPasskeyWaiting": "正在等待您的设备…",
+    "mfaPasskeyCeremony": "通行密钥验证",
+    "mfaUsePasskeyInstead": "改用通行密钥"
   },
   "deals": {
     "title": "交易",

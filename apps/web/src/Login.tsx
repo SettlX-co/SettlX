@@ -7,7 +7,8 @@ import { PasswordField } from './components/PasswordField';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { useTheme } from './theme';
-import { Sun, Moon, ShieldCheck, ArrowLeft } from 'lucide-react';
+import { Sun, Moon, ShieldCheck, ArrowLeft, Fingerprint } from 'lucide-react';
+import { webauthnSupported, describeCeremonyError } from './webauthn';
 
 type QuickLogin = { label: string; email: string; password: string };
 
@@ -62,7 +63,7 @@ const QUICK: QuickLogin[] = (() => {
 })();
 
 export function Login() {
-  const { login, verifyMfa, register } = useSession();
+  const { login, verifyMfa, verifyMfaWithPasskey, register } = useSession();
   const { t, i18n } = useTranslation();
   const { theme, toggle } = useTheme();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -116,6 +117,26 @@ export function Login() {
     finally { setBusy(''); }
   };
 
+  /**
+   * Satisfy the second factor with the passkey instead of a typed code.
+   *
+   * Offered whenever the account HAS one, and made the primary action when
+   * it is the only factor -- otherwise enrolling a passkey and nothing else
+   * leads to a screen demanding a six-digit code the account cannot produce,
+   * with the recovery codes as the only way back in.
+   */
+  const submitMfaPasskey = async () => {
+    if (!mfaChallenge) return;
+    setBusy('passkey'); setErr('');
+    try {
+      await verifyMfaWithPasskey(mfaChallenge.mfaToken);
+    } catch (ex: any) {
+      setErr(describeCeremonyError(ex, t('login.mfaPasskeyCeremony')));
+    } finally {
+      setBusy('');
+    }
+  };
+
   const submitMfa = async () => {
     if (!mfaChallenge || !mfaCode.trim()) return;
     setBusy('mfa'); setErr('');
@@ -127,6 +148,12 @@ export function Login() {
       setBusy('');
     }
   };
+
+  // What this account can actually do at this screen. `methods` is what the
+  // server said the account has -- not what the browser supports, which is
+  // the second half of the condition.
+  const canPasskey = Boolean(mfaChallenge?.methods.includes('WEBAUTHN')) && webauthnSupported();
+  const passkeyOnly = canPasskey && !mfaChallenge?.methods.includes('TOTP');
 
   const cancelMfa = () => {
     setMfaChallenge(null);
@@ -203,13 +230,36 @@ export function Login() {
               </button>
               <div className="text-center">
                 <span className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-gold/10 border border-gold/30 text-gold mb-2">
-                  <ShieldCheck size={20} />
+                  {passkeyOnly ? <Fingerprint size={20} /> : <ShieldCheck size={20} />}
                 </span>
-                <h2 className="text-xl">{t('login.mfaTitle')}</h2>
+                <h2 className="text-xl">
+                  {passkeyOnly && !useRecovery ? t('login.mfaPasskeyTitle') : t('login.mfaTitle')}
+                </h2>
                 <p className="text-cream-dim text-sm mt-1">
-                  {useRecovery ? t('login.mfaRecoveryHint') : t('login.mfaCodeHint')}
+                  {useRecovery
+                    ? t('login.mfaRecoveryHint')
+                    : passkeyOnly ? t('login.mfaPasskeyHint') : t('login.mfaCodeHint')}
                 </p>
               </div>
+
+              {/* Above the code field when the passkey is the only factor
+                  this account has -- below it when the account also has an
+                  authenticator app, where the code is what most people
+                  reach for. */}
+              {canPasskey && !useRecovery && (
+                <button type="button" onClick={submitMfaPasskey} disabled={!!busy}
+                  className={`${passkeyOnly ? 'btn-gold' : 'btn'} w-full inline-flex items-center justify-center gap-2`}>
+                  {busy === 'passkey' ? <Spinner size={14} /> : <Fingerprint size={15} />}
+                  {busy === 'passkey' ? t('login.mfaPasskeyWaiting') : t('login.mfaPasskeyButton')}
+                </button>
+              )}
+
+              {/* The typed code has nothing to check against on a passkey-only
+                  account, so it is not offered there. The recovery-code
+                  toggle below still is: it is the way back in when the device
+                  holding the passkey is lost, which is exactly when this
+                  screen matters most. */}
+              {(!passkeyOnly || useRecovery) && (
               <form onSubmit={(e) => { e.preventDefault(); submitMfa(); }} className="space-y-4">
                 <input
                   className="field w-full text-center text-lg tracking-[0.3em] font-mono"
@@ -227,10 +277,19 @@ export function Login() {
                   {t('login.mfaSubmit')}
                 </button>
               </form>
+              )}
+
+              {/* An error from the passkey attempt has no form to live under
+                  on a passkey-only account, so it gets its own line. */}
+              {err && passkeyOnly && !useRecovery && (
+                <p className="text-red-600 dark:text-red-400 text-sm font-sans text-center">{err}</p>
+              )}
               <div className="text-center">
                 <button type="button" onClick={() => { setUseRecovery((v) => !v); setMfaCode(''); setErr(''); }}
                   className="text-cream-dim hover:text-cream text-sm font-sans underline underline-offset-4">
-                  {useRecovery ? t('login.mfaUseCodeInstead') : t('login.mfaUseRecoveryInstead')}
+                  {useRecovery
+                    ? t(passkeyOnly ? 'login.mfaUsePasskeyInstead' : 'login.mfaUseCodeInstead')
+                    : t('login.mfaUseRecoveryInstead')}
                 </button>
               </div>
             </>

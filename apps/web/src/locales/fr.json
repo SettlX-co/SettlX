@@ -131,7 +131,13 @@
     "seller": "Vendeur",
     "passwordHint": "Au moins 8 caractères",
     "signupClosed": "La création de compte est désactivée sur ce déploiement.",
-    "signupError": "Impossible de créer le compte"
+    "signupError": "Impossible de créer le compte",
+    "mfaPasskeyTitle": "Confirmez que c’est bien vous",
+    "mfaPasskeyHint": "Utilisez la clé d'accès que vous avez enregistrée — empreinte, visage, code de l'appareil ou clé de sécurité.",
+    "mfaPasskeyButton": "Utiliser votre clé d'accès",
+    "mfaPasskeyWaiting": "En attente de votre appareil…",
+    "mfaPasskeyCeremony": "vérification de la clé d'accès",
+    "mfaUsePasskeyInstead": "Utiliser votre clé d'accès à la place"
   },
   "deals": {
     "title": "Transactions",
