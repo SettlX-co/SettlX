@@ -7,3 +7,4 @@ export * from './vault';
 export * from './vault-recovery';
 export * from './device-holder';
 export * from './prf';
+export * from './strkey';
