@@ -3562,6 +3562,43 @@ app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) =>
   return reply.send({ platform });
 });
 
+/**
+ * Begin the ceremony that yields the key to a user's vault.
+ *
+ * Its own route rather than the login or step-up ones. `login/begin` runs
+ * before a session exists and would be the wrong ceremony for an authenticated
+ * user; `step-up/begin` binds a challenge to a money-moving operation, and
+ * opening a vault is not one — it authorises nothing on its own.
+ *
+ * Nothing is completed server-side, and that is not an omission. The security
+ * here is the authenticator holding a key it will not release: a wrong PRF
+ * output simply fails to decrypt the vault, in the browser. There is no
+ * assertion for this server to check and no secret for it to learn.
+ *
+ * The PRF salt is not sent here either. It lives in the wrapped vault blob the
+ * client already holds, and the client attaches the `prf` extension itself
+ * before calling the authenticator. Routing it through this server would add a
+ * round trip to move a value that started on the client — and the options are
+ * serialised to JSON on the way back, which turns a Uint8Array inside
+ * `extensions` into `{"0":12,"1":88,…}` rather than base64url. The server
+ * issues the challenge; the extension is the browser's business.
+ */
+app.post('/v1/vault/unlock/begin', { preHandler: requireAuth, config: mfaRateLimit }, async (req, reply) => {
+  const u = (req as any).user;
+  if (!mfa.webAuthnConfigured()) {
+    return reply.code(503).send({ error: 'WebAuthn is not configured on this deployment' });
+  }
+
+  const subject: mfa.Subject = { id: u.sub, kind: u.role, userId: u.userId ?? u.sub };
+  if (!(await mfa.hasFactor(subject.id, 'WEBAUTHN'))) {
+    return reply.code(409).send({
+      error: 'register a passkey before creating or opening a vault',
+      code: 'VAULT_PASSKEY_REQUIRED',
+    });
+  }
+  return reply.send(await mfa.beginWebAuthnAssertion(subject, 'STEP_UP', 'vault-unlock'));
+});
+
 app.get('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const row = await repo.getVault(u.userId);

@@ -414,6 +414,40 @@ async function main() {
     }
   }
 
+  // ---- key vault -----------------------------------------------------------
+  section('key vault');
+
+  // Share splitting and vault recovery both route through @securex/core, which
+  // is a path link to a sibling repo rather than a published package. When it
+  // is missing nothing fails until a user tries to create a vault — in their
+  // browser, at the worst possible moment — and the failure reads like a bug
+  // in the app rather than a missing checkout on the host.
+  try {
+    require.resolve('@securex/core');
+    line(OK, '@securex/core', 'resolves');
+  } catch {
+    line(BAD, '@securex/core',
+      'does not resolve — it is a link: dependency on the private blockchain repo');
+    problems.push('@securex/core does not resolve: vault creation and recovery will fail at runtime');
+  }
+
+  // One share, not two. The platform used to hold two of the three, which meant
+  // two colluding admins could reconstruct any user's vault silently.
+  const platformHolder = process.env.VAULT_HOLDER_PLATFORM_PUBKEY;
+  if (platformHolder) {
+    line(OK, 'VAULT_HOLDER_PLATFORM_PUBKEY', `${platformHolder.slice(0, 12)}…`);
+  } else {
+    line(BAD, 'VAULT_HOLDER_PLATFORM_PUBKEY', 'NOT SET — /v1/vault/holders will answer 503');
+    problems.push('VAULT_HOLDER_PLATFORM_PUBKEY is not set: no user can create a vault');
+  }
+  for (const stale of ['VAULT_HOLDER_A_PUBKEY', 'VAULT_HOLDER_B_PUBKEY', 'VAULT_HOLDER_A_PRIVKEY', 'VAULT_HOLDER_B_PRIVKEY']) {
+    // Left set, these look like a configured deployment while nothing reads
+    // them. The A/B pair was the two platform shares.
+    if (process.env[stale]) {
+      line(WARN, stale, 'set but no longer read — the holders are user/device/platform now');
+    }
+  }
+
   // ---- verdict -------------------------------------------------------------
   section('verdict');
   if (!problems.length) {

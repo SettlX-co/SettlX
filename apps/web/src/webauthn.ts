@@ -180,12 +180,19 @@ export async function createCredential(options: RegistrationOptionsJSON) {
 /**
  * Run an assertion -- the ceremony behind both passkey login and step-up.
  */
-export async function getAssertion(options: AssertionOptionsJSON) {
+export async function getAssertion(options: AssertionOptionsJSON, prfSalt?: Uint8Array) {
   const cred = (await navigator.credentials.get({
     publicKey: {
       ...options,
       challenge: fromB64url(options.challenge),
       allowCredentials: descriptors(options.allowCredentials),
+      // The PRF extension is attached HERE rather than arriving in `options`,
+      // and that is deliberate. The salt lives in the caller's wrapped vault
+      // blob, so routing it through the server would move a value that started
+      // in this browser — and the server's options are JSON, which turns a
+      // Uint8Array inside `extensions` into {"0":12,"1":88,…} instead of
+      // base64url. Attaching it locally keeps it a real BufferSource.
+      ...(prfSalt ? { extensions: { prf: { eval: { first: prfSalt } } } } : {}),
     } as PublicKeyCredentialRequestOptions,
   })) as PublicKeyCredential | null;
   if (!cred) throw new Error('No passkey was provided.');

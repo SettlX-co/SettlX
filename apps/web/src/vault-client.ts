@@ -1,7 +1,4 @@
-import {
-  newVaultSecret, rewrapVault, splitVault, unwrapVault, wrapVault,
-  type VaultHolder, type WrappedVault,
-} from '@settlx/shared';
+import { unwrapVault, type AnyWrappedVault, type VaultHolder } from '@settlx/shared';
 
 /**
  * Talking to `/v1/vault`, and the one place a vault is created.
@@ -10,20 +7,25 @@ import {
  * that needs the passphrase happens here, in the tab, and the passphrase
  * itself never enters a request body.
  *
- * ## Why creating a vault needs the platform's public keys
+ * ## Why creating a vault needs the platform's public key
  *
- * The recovery shares are ECIES-wrapped to their holders, and two of the
- * three holders are platform admins. So the client has to know those public
- * keys before it can split anything. They are public, they are served by the
- * API, and wrapping to a wrong key produces a share that holder can never
- * open -- which is why `createVault` refuses to proceed without all three
- * rather than splitting to whatever it was given.
+ * The recovery shares are ECIES-wrapped to their holders: the user, this
+ * browser, and the platform. Only the last of those is the server's to supply,
+ * and the client has to know it before it can split anything. It is public, it
+ * is served by the API, and wrapping to a wrong key produces a share that
+ * holder can never open -- which is why the split refuses to proceed without
+ * all three rather than splitting to whatever it was given.
  */
 
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export interface StoredVault {
-  wrapped: WrappedVault;
+  /**
+   * v1 is passphrase-wrapped, v2 is wrapped under a passkey's PRF output.
+   * Both shapes are stored, so a client that assumed one would throw on the
+   * other -- for a user whose vault is perfectly intact.
+   */
+  wrapped: AnyWrappedVault;
   commitments: [string, string, string];
   version: number;
   /** When the vault was first written. Sent by GET /v1/vault. */
@@ -55,7 +57,6 @@ export async function fetchVault(): Promise<StoredVault | null> {
   }
 }
 
-/** Public keys of the three recovery holders, from the platform. */
 /**
  * The holder keys the SERVER can supply — which is one, the platform's.
  *
@@ -69,61 +70,34 @@ export async function fetchHolderKeys(): Promise<{ platform: string }> {
 }
 
 /**
- * Create this user's vault: generate a secret, wrap it under the passphrase,
- * split it three ways, and store all of it.
+ * Store a vault the passkey flow has already built.
  *
- * Happens exactly once per user, ever. `POST /v1/vault` refuses a second one,
- * because a replacement vault silently orphans every deal key derived from
- * the first -- every address already registered, every deal already on chain.
+ * Separate from `createVault` because the passkey flow has to do the wrapping
+ * and the splitting itself — the PRF ceremony sits in the middle of them — so
+ * by the time it gets here there is nothing left to compute, only to POST.
  */
-export async function createVault(
-  passphrase: string,
-  core: Parameters<typeof splitVault>[0],
-  holderKeys: Record<VaultHolder, string>,
-  secret: Uint8Array = newVaultSecret(),
-): Promise<Uint8Array> {
-  if (secret.length !== 32) throw new Error(`a vault secret is 32 bytes, got ${secret.length}`);
-
-  const wrapped = await wrapVault(secret, passphrase);
-
-  // `splitVault` WIPES the buffer it is handed -- the core zeroes secret
-  // material rather than leaving copies for the garbage collector. So it gets
-  // a copy, and the caller keeps theirs. Passing `secret` directly here would
-  // return a vault of zeroes, and the failure would surface as every derived
-  // address being the same wrong one.
-  const split = await splitVault(core, Buffer.from(secret), holderKeys);
-
-  await api('/v1/vault', {
-    method: 'POST',
-    body: JSON.stringify({ wrapped, shares: split.shares, commitments: split.commitments }),
-  });
-  return secret;
+export async function storeVault(created: {
+  wrapped: unknown;
+  shares: Record<VaultHolder, string>;
+  commitments: [string, string, string];
+}): Promise<void> {
+  await api('/v1/vault', { method: 'POST', body: JSON.stringify(created) });
 }
 
-/** Open the stored vault with a passphrase. Throws if it is the wrong one. */
+/**
+ * Open the stored vault with a passphrase. Throws if it is the wrong one.
+ *
+ * LEGACY. Nothing in the UI calls this: vaults are wrapped under a passkey's
+ * PRF output and there is no passphrase to offer. It remains because a v1 blob
+ * written before that change can only be opened this way, and migrating one
+ * needs exactly this function.
+ */
 export async function openVault(
   stored: StoredVault,
   passphrase: string,
 ): Promise<Uint8Array> {
+  if (stored.wrapped.v !== 1) {
+    throw new Error('this vault is wrapped under a passkey; there is no passphrase to try');
+  }
   return unwrapVault(stored.wrapped, passphrase);
-}
-
-/**
- * Change the passphrase without touching a single deal key.
- *
- * Only the wrapping is replaced. The vault secret is unchanged, so the shares
- * still protect the right thing and every address the user has registered
- * still derives -- which is the whole reason the vault exists.
- */
-export async function changePassphrase(
-  stored: StoredVault,
-  oldPassphrase: string,
-  newPassphrase: string,
-): Promise<WrappedVault> {
-  const rewrapped = await rewrapVault(stored.wrapped, oldPassphrase, newPassphrase);
-  await api('/v1/vault/passphrase', {
-    method: 'PUT',
-    body: JSON.stringify({ wrapped: rewrapped }),
-  });
-  return rewrapped;
 }

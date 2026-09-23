@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
-import { deviceHolderKey } from '@settlx/shared';
-import { isUnlocked, lock, recoveryHolderKey, useVault } from './signing';
-import {
-  changePassphrase, createVault, fetchHolderKeys, fetchVault, openVault,
-  type StoredVault,
-} from './vault-client';
+import { isUnlocked, lock } from './signing';
+import { createVaultWithPasskey, unlockVaultWithPasskey } from './vault-unlock';
+import { fetchHolderKeys, fetchVault, storeVault, type StoredVault } from './vault-client';
 
 /**
- * The key vault: set it up, open it, change the passphrase, keep the recovery
- * share.
+ * The key vault: create it, open it, keep the recovery share.
  *
- * ## Why this screen exists rather than a password box on the settlement page
+ * ## Why this screen exists rather than a button on the settlement page
  *
- * The passphrase is not a login. It is the only thing standing between a user
- * and every deal key they will ever have, and it has a lifecycle — created
- * once, opened per session, changed when suspected, recovered when lost. A
- * box on another screen can do the second of those and quietly imply the rest
- * are impossible.
+ * The vault is the only thing standing between a user and every deal key they
+ * will ever have, and it has a lifecycle — created once, opened per session,
+ * recovered when a device is lost. A button on another screen can do the
+ * second of those and quietly imply the rest are impossible.
+ *
+ * ## Nothing here asks for a passphrase
+ *
+ * The key comes from the passkey's PRF output, derived inside the
+ * authenticator and never released. There is deliberately no passphrase path
+ * to fall back to: offering one would set the security of every vault to
+ * whichever the attacker preferred.
  *
  * ## The recovery share, and why the user must be made to keep it
  *
@@ -40,9 +42,6 @@ export default function VaultPanel({ userId }: { userId: string }) {
   const [error, setError] = useState<string>();
   const [ok, setOk] = useState<string>();
 
-  const [pass, setPass] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [nextPass, setNextPass] = useState('');
   const [showShare, setShowShare] = useState<string>();
 
   const refresh = useCallback(async () => {
@@ -63,28 +62,17 @@ export default function VaultPanel({ userId }: { userId: string }) {
   };
 
   const doCreate = () => run('create', async () => {
-    if (pass.length < 12) {
-      throw new Error('use at least 12 characters: this protects every deal key you will ever have');
-    }
-    if (pass !== confirm) throw new Error('the two passphrases do not match');
-
-    // One holder key comes from the platform, one from this browser, and the
-    // user's own from the account key they are about to derive. A vault split
-    // to fewer than three holders could never be recovered, so
-    // `fetchHolderKeys` refuses rather than returning a partial set.
+    // The platform supplies one holder key. The other two are this browser's
+    // and the user's own — derived from the vault that does not exist yet,
+    // which is why `createVaultWithPasskey` owns the ordering. A vault split to
+    // fewer than three holders could never be recovered, so `fetchHolderKeys`
+    // refuses rather than returning a partial set.
     const { platform } = await fetchHolderKeys();
-    const device = deviceHolderKey(localStorage).publicKey;
-
-    // Chicken and egg, resolved in one order: generate the secret, hold it,
-    // derive the account key from it, then split to all three holders.
     const core = await import('@securex/core');
-    const secret = await createVaultWithSelfHolder(
-      pass, core as never, { device, platform }, userId,
-    );
+    const created = await createVaultWithPasskey(core as never, userId, platform);
 
-    useVault(secret);
+    await storeVault(created);
     setUnlocked(true);
-    setPass(''); setConfirm('');
     await refresh();
 
     const fresh = await fetchVault();
@@ -94,26 +82,9 @@ export default function VaultPanel({ userId }: { userId: string }) {
 
   const doUnlock = () => run('unlock', async () => {
     if (!stored) throw new Error('no vault to open');
-    const secret = await openVault(stored, pass).catch(() => {
-      // AES-GCM's tag is the check, so a failure here means the passphrase is
-      // wrong. Saying so plainly beats a decryption error nobody can act on.
-      throw new Error('that passphrase does not open this vault');
-    });
-    useVault(secret);
+    await unlockVaultWithPasskey(stored.wrapped);
     setUnlocked(true);
-    setPass('');
     setOk('Vault open for this tab.');
-  });
-
-  const doChange = () => run('change', async () => {
-    if (!stored) throw new Error('no vault');
-    if (nextPass.length < 12) throw new Error('use at least 12 characters');
-    await changePassphrase(stored, pass, nextPass);
-    setPass(''); setNextPass('');
-    await refresh();
-    // Worth stating, because it is the surprising part and the reason the
-    // vault exists: nothing the user has on chain moved.
-    setOk('Passphrase changed. Every deal key is unchanged — nothing on chain moved.');
   });
 
   const doLock = () => { lock(); setUnlocked(false); setShowShare(undefined); setOk('Locked.'); };
@@ -127,8 +98,8 @@ export default function VaultPanel({ userId }: { userId: string }) {
       <header>
         <h1 className="text-cream text-xl font-semibold">Your key vault</h1>
         <p className="text-cream-dim text-sm mt-1 max-w-2xl">
-          One secret, held by you, from which every deal key is derived. Your passphrase
-          only ever decrypts it — SettlX never sees either.
+          One secret, held by you, from which every deal key is derived. Your passkey is
+          what unlocks it — SettlX stores the vault and can open neither.
         </p>
       </header>
 
@@ -137,22 +108,16 @@ export default function VaultPanel({ userId }: { userId: string }) {
       <div className="panel p-4 space-y-3">
         {!stored && (
           <>
-            <h2 className="text-cream font-medium">Set a signing passphrase</h2>
+            <h2 className="text-cream font-medium">Create your vault</h2>
             <p className="text-cream-dim text-sm max-w-xl">
-              <strong className="text-cream">Do not reuse your account password.</strong>{' '}
-              SettlX sees that one every time you sign in. If they were the same secret, the
-              platform could open your vault and the escrow&rsquo;s two-of-three would be
-              decoration.
+              Your passkey holds the key. There is nothing to invent, nothing to type and
+              nothing to remember — the key is derived inside your device&rsquo;s secure
+              element and never leaves it, so SettlX cannot open your vault even though it
+              stores it.
             </p>
             <div className="flex flex-wrap gap-2">
-              <input className="field flex-1" type="password" autoComplete="new-password"
-                placeholder="signing passphrase (12+ characters)"
-                value={pass} onChange={(e) => setPass(e.target.value)} />
-              <input className="field flex-1" type="password" autoComplete="new-password"
-                placeholder="confirm"
-                value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-              <button className="btn-gold" onClick={doCreate} disabled={!!busy || !pass || !confirm}>
-                {busy === 'create' ? 'Creating…' : 'Create vault'}
+              <button className="btn-gold" onClick={doCreate} disabled={!!busy}>
+                {busy === 'create' ? 'Creating…' : 'Create vault with passkey'}
               </button>
             </div>
           </>
@@ -162,12 +127,8 @@ export default function VaultPanel({ userId }: { userId: string }) {
           <>
             <h2 className="text-cream font-medium">Unlock for this tab</h2>
             <div className="flex flex-wrap gap-2">
-              <input className="field flex-1" type="password" autoComplete="current-password"
-                placeholder="signing passphrase" value={pass}
-                onChange={(e) => setPass(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') doUnlock(); }} />
-              <button className="btn-gold" onClick={doUnlock} disabled={!!busy || !pass}>
-                {busy === 'unlock' ? 'Opening…' : 'Unlock'}
+              <button className="btn-gold" onClick={doUnlock} disabled={!!busy}>
+                {busy === 'unlock' ? 'Opening…' : 'Unlock with passkey'}
               </button>
             </div>
           </>
@@ -175,23 +136,12 @@ export default function VaultPanel({ userId }: { userId: string }) {
 
         {stored && unlocked && (
           <>
-            <h2 className="text-cream font-medium">Change the passphrase</h2>
+            <h2 className="text-cream font-medium">Vault open</h2>
             <p className="text-cream-dim text-sm max-w-xl">
-              Your deal keys do not change. They derive from the vault secret, not from the
-              passphrase — so every address you have registered and every deal already on
-              chain stays exactly as it is.
+              Your deal keys derive from the vault secret, so they never change. Every
+              address you have registered and every deal already on chain stays exactly as
+              it is — including after a recovery.
             </p>
-            <div className="flex flex-wrap gap-2">
-              <input className="field flex-1" type="password" autoComplete="current-password"
-                placeholder="current passphrase" value={pass}
-                onChange={(e) => setPass(e.target.value)} />
-              <input className="field flex-1" type="password" autoComplete="new-password"
-                placeholder="new passphrase (12+)" value={nextPass}
-                onChange={(e) => setNextPass(e.target.value)} />
-              <button className="btn-gold" onClick={doChange} disabled={!!busy || !pass || !nextPass}>
-                {busy === 'change' ? 'Changing…' : 'Change'}
-              </button>
-            </div>
             <div className="flex gap-2 pt-1">
               <button className="btn" onClick={doLock}>Lock this tab</button>
             </div>
@@ -206,11 +156,12 @@ export default function VaultPanel({ userId }: { userId: string }) {
         <div className="panel-flat border-l-2 border-gold p-3 space-y-2">
           <h2 className="text-cream font-medium">Your recovery share</h2>
           <p className="text-cream-dim text-sm max-w-2xl">
-            Two of three shares restore your vault if you forget the passphrase.{' '}
-            <strong className="text-cream">SettlX holds the other two</strong>, so SettlX can
-            already recover you on its own. This share is what lets recovery happen{' '}
-            <em>without</em> SettlX being one of the two. Keep it somewhere the platform is
-            not — a password manager, on paper, anywhere but here.
+            Two of three shares restore your vault, and they are held by you, this browser
+            and SettlX. <strong className="text-cream">SettlX holds one</strong>, so it
+            cannot recover you on its own. Lose your passkey and this browser still restores
+            you. Lose <em>both</em> — a wiped laptop, cleared site data — and this share is
+            the only way back. Nobody can reconstruct it for you. Keep it somewhere else: a
+            password manager, on paper, anywhere but here.
           </p>
           <div className="log font-mono text-xs" style={{ wordBreak: 'break-all' }}>
             {showShare ?? stored?.share}
@@ -228,34 +179,4 @@ export default function VaultPanel({ userId }: { userId: string }) {
       )}
     </div>
   );
-}
-
-/**
- * Create a vault whose third holder is the user's own account key.
- *
- * The ordering is the fiddly part and it only works one way: the account key
- * derives FROM the vault secret, so the secret has to exist before its own
- * holder key can be computed, and the split has to happen after that. Hence a
- * helper rather than a call to `createVault` — which cannot know the user's
- * holder key because nothing does until the secret exists.
- */
-async function createVaultWithSelfHolder(
-  passphrase: string,
-  core: Parameters<typeof createVault>[1],
-  others: { device: string; platform: string },
-  userId: string,
-): Promise<Uint8Array> {
-  const { newVaultSecret } = await import('@settlx/shared');
-  const secret = newVaultSecret();
-
-  // Hold the secret in this tab first, so the account key can be derived from
-  // it, then split to all three holders including that key.
-  useVault(secret);
-  const self = await recoveryHolderKey(userId);
-
-  return createVault(passphrase, core, {
-    user: self.publicKey,
-    device: others.device,
-    platform: others.platform,
-  }, secret);
 }
