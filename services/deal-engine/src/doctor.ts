@@ -440,6 +440,20 @@ async function main() {
     line(BAD, 'VAULT_HOLDER_PLATFORM_PUBKEY', 'NOT SET — /v1/vault/holders will answer 503');
     problems.push('VAULT_HOLDER_PLATFORM_PUBKEY is not set: no user can create a vault');
   }
+  // Which custody mode this host runs, said plainly. Under `platform` the
+  // escrow's 2-of-3 is a database rule rather than a chain rule, and that is
+  // worth seeing on every checkup rather than inferring from an unset variable.
+  const custody = (process.env.PARTY_CUSTODY ?? 'platform').trim().toLowerCase();
+  if (custody === 'platform') {
+    line(WARN, 'PARTY_CUSTODY', 'platform — PLATFORM_SIGNER signs for buyer and seller, '
+      + 'so the escrow 2-of-3 is enforced by this application and not by the chain');
+  } else if (custody === 'vault') {
+    line(OK, 'PARTY_CUSTODY', 'vault — parties hold their own keys');
+  } else {
+    line(BAD, 'PARTY_CUSTODY', `unrecognised value ${JSON.stringify(custody)} — the service refuses to start`);
+    problems.push(`PARTY_CUSTODY is ${JSON.stringify(custody)}, not "platform" or "vault"`);
+  }
+
   for (const stale of ['VAULT_HOLDER_A_PUBKEY', 'VAULT_HOLDER_B_PUBKEY', 'VAULT_HOLDER_A_PRIVKEY', 'VAULT_HOLDER_B_PRIVKEY']) {
     // Left set, these look like a configured deployment while nothing reads
     // them. The A/B pair was the two platform shares.

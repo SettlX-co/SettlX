@@ -34,6 +34,7 @@ import {
   type AuthSigner,
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
+import { resolvePartyAddress } from './party-address';
 import { secretOrUndefined } from './secrets';
 import { activeChain } from './chain-wallets';
 import { securex } from './securex.service';
@@ -949,13 +950,22 @@ export class ReleaseOrchestrator {
    * immutable config, so minting a fresh address afterwards would have the
    * service funding one address while the contract paid another.
    */
+  // Both go through `resolvePartyAddress`, which is the one place that decides
+  // between a custodial wallet and an address the party derived themselves.
+  // `mayCreate` is false once an escrow exists: the signer set is fixed at
+  // deployment, so minting a wallet afterwards could only produce an address
+  // the contract has never heard of.
   private async buyerAddress(deal: any): Promise<string> {
     if (!deal.buyerId) throw new Error('deal has no buyerId');
-    return this.repo.walletForDeal(deal.buyerId, deal.id, { mayCreate: !deal.escrowContractId });
+    return resolvePartyAddress(this.repo as any, deal.buyerId, deal.id, {
+      mayCreate: !deal.escrowContractId,
+    });
   }
   private async sellerAddress(deal: any): Promise<string> {
     if (!deal.sellerId) throw new Error('deal has no sellerId');
-    return this.repo.walletForDeal(deal.sellerId, deal.id, { mayCreate: !deal.escrowContractId });
+    return resolvePartyAddress(this.repo as any, deal.sellerId, deal.id, {
+      mayCreate: !deal.escrowContractId,
+    });
   }
 
   async releaseAll(dealId: string, approved?: string[]): Promise<{ txHash: string; payout: string }> {
