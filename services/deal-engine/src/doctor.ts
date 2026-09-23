@@ -202,6 +202,68 @@ async function main() {
     line(p === 'INVALID' ? BAD : OK, v, `${p}  (${role})`);
   }
 
+  // ---- 3b. the migration journal, as a FILE --------------------------------
+  //
+  // Checked before and independently of the database, because every failure
+  // here is a text-file failure and none of them needs a connection. The
+  // journal used to be parsed inside the database block, where a malformed one
+  // threw into that block's catch and was reported as "cannot reach the
+  // database" — sending whoever read it to look at Postgres over a byte order
+  // mark.
+  section('migration journal');
+  const journalPath = join(__dirname, '..', 'drizzle', 'meta', '_journal.json');
+  let journalEntries: Array<{ when: number; tag: string }> = [];
+  try {
+    const rawJournal = readFileSync(journalPath, 'utf8');
+
+    // A BOM makes JSON.parse throw, in drizzle-kit as much as here, so every
+    // migration stops — not just the newest. It arrives by being rewritten with
+    // PowerShell's Out-File or Set-Content, which add one unless told not to.
+    if (rawJournal.charCodeAt(0) === 0xfeff) {
+      line(BAD, 'encoding', 'starts with a UTF-8 BOM — drizzle-kit cannot parse it, so NO migration runs');
+      problems.push(
+        'the migration journal starts with a UTF-8 BOM. JSON.parse rejects it, so ' +
+          'drizzle-kit migrate fails on every migration. Rewrite the file without one ' +
+          '(PowerShell: -Encoding utf8NoBOM).',
+      );
+    }
+
+    journalEntries = (JSON.parse(rawJournal.replace(/^﻿/, '')) as {
+      entries: Array<{ when: number; tag: string }>;
+    }).entries;
+
+    // A .sql file with no journal entry is NEVER applied, and db:migrate still
+    // reports success. Nothing else notices: the order check only sees entries
+    // that exist, and the schema-drift check below compares columns of tables
+    // that exist — a table that was never created has none to compare.
+    const sqlFiles = readdirSync(join(__dirname, '..', 'drizzle'))
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => f.slice(0, -4))
+      .sort();
+    const tags = new Set(journalEntries.map((e) => e.tag));
+    const unjournalled = sqlFiles.filter((f) => !tags.has(f));
+    const orphaned = [...tags].filter((t) => !sqlFiles.includes(t));
+
+    line(unjournalled.length ? BAD : OK, 'files vs journal',
+      unjournalled.length
+        ? `${unjournalled.join(', ')} — on disk with no journal entry, so never applied`
+        : `${sqlFiles.length} file(s), all journalled`);
+    if (unjournalled.length) {
+      problems.push(
+        `migration(s) ${unjournalled.join(', ')} exist as .sql but have no journal entry, ` +
+          'so drizzle-kit skips them while reporting success. Add an entry whose "when" ' +
+          'is above every earlier one.',
+      );
+    }
+    if (orphaned.length) {
+      line(BAD, 'journal vs files', `${orphaned.join(', ')} — journalled with no .sql file`);
+      problems.push(`journal names ${orphaned.join(', ')}, which has no .sql file`);
+    }
+  } catch (e: any) {
+    line(BAD, 'journal', `unreadable: ${e.message}`);
+    problems.push(`the migration journal could not be read: ${e.message}`);
+  }
+
   // ---- 4. database ---------------------------------------------------------
   section('database');
   if (!process.env.DATABASE_URL) { line(BAD, 'connection', 'DATABASE_URL not set'); }
@@ -211,14 +273,13 @@ async function main() {
       const tables = await sql<{ tablename: string }[]>`
         select tablename from pg_tables where schemaname='public'`;
       const recorded = await sql`select 1 from drizzle.__drizzle_migrations`.catch(() => []);
-      const journal = JSON.parse(
-        readFileSync(join(__dirname, '..', 'drizzle', 'meta', '_journal.json'), 'utf8'),
-      ) as { entries: unknown[] };
-      const pending = journal.entries.length - (recorded as unknown[]).length;
+      // Parsed above, in its own section. Reading it here again is how a text
+      // problem came to be reported as a database one.
+      const pending = journalEntries.length - (recorded as unknown[]).length;
 
       line(OK, 'tables', String(tables.length));
       line(pending > 0 ? BAD : OK, 'migrations',
-        `${(recorded as unknown[]).length} applied of ${journal.entries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
+        `${(recorded as unknown[]).length} applied of ${journalEntries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
       if (pending > 0) problems.push(`${pending} migration(s) pending — run pnpm db:migrate`);
 
       // `drizzle-kit migrate` applies only entries NEWER than the last one it
@@ -227,7 +288,7 @@ async function main() {
       // "migrations applied successfully". Hand-written journal entries make
       // this easy to hit: pick a timestamp from a sequence rather than a clock
       // and one parallel branch is enough to put you behind.
-      const entries = journal.entries as Array<{ when: number; tag: string }>;
+      const entries = journalEntries;
       const outOfOrder = entries.filter((e, i) => i > 0 && e.when <= entries[i - 1].when);
       if (outOfOrder.length) {
         line(BAD, 'migration order', `${outOfOrder.map((e) => e.tag).join(', ')} — timestamp not after the previous entry`);
