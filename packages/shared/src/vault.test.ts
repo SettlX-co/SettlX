@@ -1,7 +1,7 @@
 import { webcrypto } from 'crypto';
 import {
   dealKeyFromVault, newPrfSalt, newVaultSecret, rewrapVault, toHex, unwrapVault,
-  unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
+  stellarSeedFromVault, unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
   type WrappedVault,
 } from './vault';
 import { dealSalt } from './deal-key';
@@ -160,5 +160,38 @@ describe('PRF-wrapped vault', () => {
     await expect(
       wrapVaultWithPrf(newVaultSecret(), new Uint8Array(8), newPrfSalt()),
     ).rejects.toThrow(/at least 32 bytes/);
+  });
+});
+
+describe('stellarSeedFromVault', () => {
+  it('is deterministic for a vault and salt', async () => {
+    const vault = newVaultSecret();
+    const a = await stellarSeedFromVault(vault, 'deal:abc');
+    const b = await stellarSeedFromVault(vault, 'deal:abc');
+    expect(toHex(a)).toBe(toHex(b));
+    expect(a).toHaveLength(32);
+  });
+
+  it('differs per salt', async () => {
+    const vault = newVaultSecret();
+    expect(toHex(await stellarSeedFromVault(vault, 'deal:abc')))
+      .not.toBe(toHex(await stellarSeedFromVault(vault, 'deal:def')));
+  });
+
+  it('differs per vault', async () => {
+    expect(toHex(await stellarSeedFromVault(newVaultSecret(), 'deal:abc')))
+      .not.toBe(toHex(await stellarSeedFromVault(newVaultSecret(), 'deal:abc')));
+  });
+
+  // The separate info string is the whole point: a key leaked on one chain
+  // must not be the key on the other.
+  it('is independent of the secp256k1 derivation at the same salt', async () => {
+    const vault = newVaultSecret();
+    expect(toHex(await stellarSeedFromVault(vault, 'deal:abc')))
+      .not.toBe(toHex(await dealKeyFromVault(vault, 'deal:abc')));
+  });
+
+  it('rejects a wrong-sized vault', async () => {
+    await expect(stellarSeedFromVault(new Uint8Array(16), 'x')).rejects.toThrow(/32 bytes/);
   });
 });

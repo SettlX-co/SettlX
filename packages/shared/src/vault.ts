@@ -306,6 +306,37 @@ export async function dealKeyFromVault(vault: Uint8Array, salt: string): Promise
 }
 
 /**
+ * A Stellar Ed25519 seed, from the vault secret.
+ *
+ * No scalar-validity loop, unlike `dealKeyFromVault`, and that is a property of
+ * the curve rather than an omission: every 32-byte string is a valid Ed25519
+ * seed, because the scalar is produced by hashing and clamping the seed inside
+ * the signature scheme instead of being the seed itself. secp256k1 has no such
+ * guarantee, which is why the other derivation has to retry.
+ *
+ * The `stellar:` info prefix is load-bearing. Deriving both curves from the
+ * same HKDF output at the same salt would mean a key leaked on one chain is the
+ * key on the other — the opposite of what per-deal derivation exists for.
+ */
+export async function stellarSeedFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
+  if (vault.length !== VAULT_BYTES) {
+    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
+  }
+  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await subtle().deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(0) as BufferSource,
+      info: new TextEncoder().encode(`stellar:${salt}`) as BufferSource,
+    },
+    base,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+/**
  * The passphrase-only derivation, kept for one job: bootstrapping.
  *
  * A user with no vault yet — because they have never had one, or because
