@@ -36,6 +36,10 @@ const PUBLIC_VARS = [
   ['PLATFORM_SIGNER_PUBKEY', 'Platform signer'],
   ['ASSET_ISSUER_PUBKEY', 'Asset issuer'],
   ['MAKER_PUBLIC', 'Market maker'],
+  // secp256k1, not Stellar: it wraps a Shamir share with ECIES and never signs
+  // a transaction. Listed here rather than under the secrets above because
+  // those are derived with Keypair.fromSecret, which would call this invalid.
+  ['VAULT_HOLDER_PLATFORM_PUBKEY', 'Platform vault share — ONE of three, cannot recover a vault alone'],
 ] as const;
 
 const CONTRACT_VARS = [
