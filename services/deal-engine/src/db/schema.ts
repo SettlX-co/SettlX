@@ -601,3 +601,55 @@ export const userVaults = pgTable('user_vaults', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * A declared intention to bring value onto SecureX from a public chain.
+ *
+ * A deposit arriving on an origin chain carries an `accountRef` and nothing
+ * else -- the escrow contract is never told who anybody is, deliberately,
+ * because the chain should not carry identity. This is what maps that
+ * reference back to an account. Without a row here the watcher sees a real
+ * payment it cannot place, and its only correct response is to stop and wait.
+ *
+ * It does NOT authorise a mint. A confirmed deposit on the origin chain does
+ * that, and nothing else: an intent with no payment behind it credits nobody,
+ * and a user who declares 1000 and sends 900 is credited 900. The collateral
+ * is what is real; the declaration is a statement of plan and a record of the
+ * quote they were shown.
+ */
+export const depositIntents = pgTable('deposit_intents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  /**
+   * The opaque handle the depositor puts on chain.
+   *
+   * Unique, and random rather than derived from the user id: a reference
+   * anyone could compute from an account would let an observer of the public
+   * chain link every deposit to one customer, which is the privacy this
+   * handle exists to provide.
+   */
+  accountRef: text('account_ref').notNull().unique(),
+  /** The Issuer's bucket key for the origin chain. Decides where the
+   *  collateral sits, and therefore where it can later be withdrawn. */
+  origin: text('origin').notNull(),
+  currency: text('currency').notNull(),
+  declaredAmount: numeric('declared_amount', { precision: 38, scale: 6 }).notNull(),
+  quotedFee: numeric('quoted_fee', { precision: 38, scale: 6 }).notNull(),
+  quotedNet: numeric('quoted_net', { precision: 38, scale: 6 }).notNull(),
+  /**
+   * AWAITING -> CREDITED, or AWAITING -> EXPIRED.
+   *
+   * EXPIRED closes the quote, not the reference. A payment arriving after
+   * expiry is still that user's money and is still credited.
+   */
+  status: text('status').notNull().default('AWAITING'),
+  creditedAmount: numeric('credited_amount', { precision: 38, scale: 6 }),
+  /** The origin chain's own identifier for the payment that credited this. */
+  depositRef: text('deposit_ref'),
+  creditedAt: timestamp('credited_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byAccountRef: index('deposit_intents_account_ref_idx').on(t.accountRef),
+  byUserStatus: index('deposit_intents_user_status_idx').on(t.userId, t.status),
+}));
