@@ -5,17 +5,23 @@
  *
  * Recovering a vault hands over every deal key that user will ever have. An
  * HTTP route that did it would be one authorisation bug away from doing it to
- * everyone, and it would put the platform's two shares within reach of
- * whatever can reach the API. A command an operator runs deliberately, on the
- * host, with the private keys in that host's environment, is the shape that
- * matches what it does.
+ * everyone, and it would put the platform's share within reach of whatever can
+ * reach the API. A command an operator runs deliberately, on the host, with the
+ * private key in that host's environment, is the shape that matches what it
+ * does.
  *
- * It is also honest about the threshold. This tool can only ever combine the
- * two shares the PLATFORM holds, so running it is the platform recovering a
- * user unaided — exactly the case the design says is possible and which the
- * user's own share exists to make unnecessary. Recovery that does not involve
- * the platform is the user combining their share with one admin's, which
- * happens in their browser and not here.
+ * ## The platform cannot run this alone, by design
+ *
+ * The platform holds ONE of the three shares. This tool therefore needs a
+ * second one, and the only two that exist belong to the user: the key they
+ * exported at vault creation, or the key held by one of their browsers. Both
+ * have to be handed over by the user during the recovery, which means this
+ * command cannot be run against someone without their participation.
+ *
+ * That is a deliberate change. The previous split gave the platform two of the
+ * three shares, so this same command was the platform silently reconstructing
+ * any user's vault — every deal key they had or would ever have — with nothing
+ * but host access.
  *
  * ## It prints nothing secret by default
  *
@@ -26,8 +32,12 @@
  * secret into a terminal's scrollback and a shell's history.
  *
  * Usage:
- *   ACCOUNT_EMAIL=someone@example.com pnpm --filter @settlx/deal-engine exec \
- *     tsx src/vault-recover.ts [--reveal]
+ *   ACCOUNT_EMAIL=someone@example.com \
+ *   RECOVERY_PEER_HOLDER=user RECOVERY_PEER_PRIVKEY=0x... \
+ *     pnpm --filter @settlx/deal-engine exec tsx src/vault-recover.ts [--reveal]
+ *
+ * `VAULT_HOLDER_PLATFORM_PRIVKEY` comes from the host environment.
+ * `RECOVERY_PEER_*` come from the user, for this run only.
  */
 
 import { recoverVault, type ShareCrypto, type VaultHolder } from '@settlx/shared';
@@ -48,11 +58,18 @@ async function main() {
   const email = req('ACCOUNT_EMAIL').trim().toLowerCase();
   const reveal = process.argv.includes('--reveal');
 
-  // Both platform holders. Refusing when either is absent beats recovering
-  // with one and reporting a confusing Shamir failure: one share is not a
-  // partial recovery, it is no recovery at all.
-  const privA = req('VAULT_HOLDER_A_PRIVKEY');
-  const privB = req('VAULT_HOLDER_B_PRIVKEY');
+  // The platform's share, plus one the USER supplies for this run. One share
+  // is not a partial recovery, it is no recovery at all, so refusing when
+  // either is absent beats reporting a confusing Shamir failure.
+  const privPlatform = req('VAULT_HOLDER_PLATFORM_PRIVKEY');
+  const peerHolder = req('RECOVERY_PEER_HOLDER').trim() as VaultHolder;
+  if (peerHolder !== 'user' && peerHolder !== 'device') {
+    throw new Error(
+      `RECOVERY_PEER_HOLDER must be "user" or "device", got ${JSON.stringify(peerHolder)}. ` +
+        'The platform holds one share and cannot be both holders.',
+    );
+  }
+  const privPeer = req('RECOVERY_PEER_PRIVKEY');
 
   const bidx = await blindIndex(keys(), email, 'ci');
   const [customer] = await db.select().from(schema.customers)
@@ -72,8 +89,8 @@ async function main() {
       commitments: vault.commitments as [string, string, string],
     },
     [
-      { holder: 'admin-a', privateKeyHex: privA },
-      { holder: 'admin-b', privateKeyHex: privB },
+      { holder: 'platform', privateKeyHex: privPlatform },
+      { holder: peerHolder, privateKeyHex: privPeer },
     ],
   );
 

@@ -3544,19 +3544,22 @@ app.get('/v1/securex/deals/:dealId', { preHandler: requireAuth }, async (req, re
  * never seen it and must not be the one to choose it.
  */
 app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) => {
-  const a = process.env.VAULT_HOLDER_A_PUBKEY;
-  const b = process.env.VAULT_HOLDER_B_PUBKEY;
-  if (!a || !b) {
+  // ONE key, not two. The platform used to hold two of the three shares, which
+  // meant it could assemble any user's vault on its own. It now holds one, and
+  // the other two are the user's exported key and the browser's device key —
+  // neither of which the server has ever seen or may choose.
+  const platform = process.env.VAULT_HOLDER_PLATFORM_PUBKEY;
+  if (!platform) {
     // Refusing beats returning a partial set: a client that wrapped only two
     // of three shares would produce a vault that cannot be recovered, and
     // would not find out until someone tried.
     return reply.code(503).send({
-      error: 'recovery holders are not configured on this deployment ' +
-        '(VAULT_HOLDER_A_PUBKEY, VAULT_HOLDER_B_PUBKEY). Refusing to let a ' +
-        'client create a vault that could never be recovered.',
+      error: 'the platform recovery holder is not configured on this ' +
+        'deployment (VAULT_HOLDER_PLATFORM_PUBKEY). Refusing to let a client ' +
+        'create a vault that could never be recovered.',
     });
   }
-  return reply.send({ 'admin-a': a, 'admin-b': b });
+  return reply.send({ platform });
 });
 
 app.get('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
@@ -3568,9 +3571,9 @@ app.get('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
     commitments: row.commitments,
     version: row.version,
     createdAt: row.createdAt,
-    // The user's OWN share, and no other. admin-a's and admin-b's stay here:
-    // a client that could fetch two shares could recover its own vault
-    // unaided, which would make the passphrase pointless and hand an attacker
+    // The user's OWN share, and no other. The device's and the platform's stay
+    // here: a client that could fetch two shares could recover its own vault
+    // unaided, which would make the passkey pointless and hand an attacker
     // with a stolen session everything.
     share: (row.shares as Record<string, string>)?.user ?? null,
   });
@@ -3580,11 +3583,13 @@ app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { wrapped, shares, commitments } = (req.body as any) ?? {};
 
-  if (!wrapped || wrapped.v !== 1 || typeof wrapped.salt !== 'string'
+  // v1 is passphrase-wrapped, v2 is wrapped under a passkey's PRF output. Both
+  // are opaque here — the server stores the blob and cannot open either.
+  if (!wrapped || (wrapped.v !== 1 && wrapped.v !== 2) || typeof wrapped.salt !== 'string'
       || typeof wrapped.iv !== 'string' || typeof wrapped.sealed !== 'string') {
-    return reply.code(400).send({ error: 'wrapped must be a v1 WrappedVault' });
+    return reply.code(400).send({ error: 'wrapped must be a v1 or v2 WrappedVault' });
   }
-  const holders = ['user', 'admin-a', 'admin-b'];
+  const holders = ['user', 'device', 'platform'];
   if (!shares || holders.some((h) => typeof shares[h] !== 'string' || !shares[h])) {
     return reply.code(400).send({ error: `shares must carry all of: ${holders.join(', ')}` });
   }

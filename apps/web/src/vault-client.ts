@@ -56,8 +56,16 @@ export async function fetchVault(): Promise<StoredVault | null> {
 }
 
 /** Public keys of the three recovery holders, from the platform. */
-export async function fetchHolderKeys(): Promise<Record<VaultHolder, string>> {
-  return api<Record<VaultHolder, string>>('/v1/vault/holders');
+/**
+ * The holder keys the SERVER can supply — which is one, the platform's.
+ *
+ * The user's comes from the account key their browser is about to derive, and
+ * the device's is generated and kept in this browser. Neither has ever been
+ * seen here, and the server must not be the one to choose them: a server that
+ * supplied two of the three holder keys could open the vault it helped create.
+ */
+export async function fetchHolderKeys(): Promise<{ platform: string }> {
+  return api<{ platform: string }>('/v1/vault/holders');
 }
 
 /**

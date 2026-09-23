@@ -5,3 +5,4 @@ export * from './deal-key';
 export * from './deal-identity';
 export * from './vault';
 export * from './vault-recovery';
+export * from './device-holder';

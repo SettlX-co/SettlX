@@ -42,9 +42,25 @@ import type { WrappedVault } from './vault';
  * unrecoverable. This file is types and sequencing.
  */
 
-/** The three holders of a user's vault shares. */
-export type VaultHolder = 'user' | 'admin-a' | 'admin-b';
-export const VAULT_HOLDERS: readonly VaultHolder[] = ['user', 'admin-a', 'admin-b'] as const;
+/**
+ * The three holders of a user's vault shares.
+ *
+ * `user` is a key exported at vault creation and kept out of band — password
+ * manager, paper. It is the last resort, needed only when the passkey and the
+ * device are both gone.
+ *
+ * `device` is generated per browser and held in that browser. It is what makes
+ * the common case — passkey lost, laptop in hand — recoverable without the
+ * user having kept anything.
+ *
+ * `platform` is SettlX's, in KMS, and it is ONE share. The previous split gave
+ * the platform two of the three, which meant two colluding admins could
+ * assemble any user's vault silently and hold every deal key that user would
+ * ever have, past and future. That is now arithmetically impossible rather
+ * than merely against policy.
+ */
+export type VaultHolder = 'user' | 'device' | 'platform';
+export const VAULT_HOLDERS: readonly VaultHolder[] = ['user', 'device', 'platform'] as const;
 
 /** What the server stores for one user. None of it is secret on its own. */
 export interface VaultRecord {
@@ -86,7 +102,7 @@ export interface VaultRecord {
  */
 const CORE_SLOTS = ['buyer', 'seller', 'platform'] as const;
 
-/** `user` -> `buyer`, `admin-a` -> `seller`, `admin-b` -> `platform`. */
+/** `user` -> `buyer`, `device` -> `seller`, `platform` -> `platform`. */
 function coreSlotFor(holder: VaultHolder): string {
   const i = VAULT_HOLDERS.indexOf(holder);
   if (i < 0) throw new Error(`unknown vault holder ${holder}`);
@@ -138,8 +154,8 @@ export async function splitVault(
   return {
     shares: {
       user: b64(wrapped[coreSlotFor('user')]),
-      'admin-a': b64(wrapped[coreSlotFor('admin-a')]),
-      'admin-b': b64(wrapped[coreSlotFor('admin-b')]),
+      device: b64(wrapped[coreSlotFor('device')]),
+      platform: b64(wrapped[coreSlotFor('platform')]),
     },
     commitments,
     createdAt: now().toISOString(),
@@ -158,7 +174,7 @@ export interface HeldShare {
  * Each share is checked against its commitment **before** combining. Shamir
  * carries no integrity of its own, so a corrupted or substituted share
  * silently reconstructs a different secret — and the user is told, in effect,
- * that none of their deals exist. Checking first turns that into "admin-b's
+ * that none of their deals exist. Checking first turns that into "the device's
  * share did not match", which names the holder and is actionable.
  */
 export async function recoverVault(

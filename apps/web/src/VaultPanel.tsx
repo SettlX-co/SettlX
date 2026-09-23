@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { deviceHolderKey } from '@settlx/shared';
 import { isUnlocked, lock, recoveryHolderKey, useVault } from './signing';
 import {
   changePassphrase, createVault, fetchHolderKeys, fetchVault, openVault,
@@ -19,12 +20,17 @@ import {
  *
  * ## The recovery share, and why the user must be made to keep it
  *
- * Two of three shares restore the vault. The platform holds two of them, so
- * the platform can already recover a user unaided — which is convenient and
- * is exactly the property that makes the user's own share matter: it is the
- * share that lets recovery happen **without** the platform being one of the
- * two. A user who discards it is trusting the platform completely and should
- * be told so in those words rather than discovering it later.
+ * Two of three shares restore the vault, and they are held by the user, this
+ * browser, and the platform. The platform holds **one**, so it cannot recover
+ * anyone unaided — it was two until 2026-09-23, which meant two colluding
+ * admins held every deal key of every user.
+ *
+ * What that costs the user is the thing this screen has to say out loud. The
+ * common case is covered without them keeping anything: lose the passkey, and
+ * this browser's share plus the platform's restores the vault. But lose the
+ * passkey *and* this browser — a wiped laptop, cleared site data — and the
+ * only remaining pair needs the share below. Nobody can reconstruct it for
+ * them, the platform included.
  */
 export default function VaultPanel({ userId }: { userId: string }) {
   const [stored, setStored] = useState<StoredVault | null>();
@@ -62,16 +68,19 @@ export default function VaultPanel({ userId }: { userId: string }) {
     }
     if (pass !== confirm) throw new Error('the two passphrases do not match');
 
-    // The admins' holder keys come from the platform; the user's own comes
-    // from the account key their browser is about to derive. A vault split to
-    // fewer than three holders could never be recovered, so `fetchHolderKeys`
-    // refuses rather than returning a partial set.
-    const admins = await fetchHolderKeys();
+    // One holder key comes from the platform, one from this browser, and the
+    // user's own from the account key they are about to derive. A vault split
+    // to fewer than three holders could never be recovered, so
+    // `fetchHolderKeys` refuses rather than returning a partial set.
+    const { platform } = await fetchHolderKeys();
+    const device = deviceHolderKey(localStorage).publicKey;
 
     // Chicken and egg, resolved in one order: generate the secret, hold it,
     // derive the account key from it, then split to all three holders.
     const core = await import('@securex/core');
-    const secret = await createVaultWithSelfHolder(pass, core as never, admins, userId);
+    const secret = await createVaultWithSelfHolder(
+      pass, core as never, { device, platform }, userId,
+    );
 
     useVault(secret);
     setUnlocked(true);
@@ -233,7 +242,7 @@ export default function VaultPanel({ userId }: { userId: string }) {
 async function createVaultWithSelfHolder(
   passphrase: string,
   core: Parameters<typeof createVault>[1],
-  admins: { 'admin-a': string; 'admin-b': string },
+  others: { device: string; platform: string },
   userId: string,
 ): Promise<Uint8Array> {
   const { newVaultSecret } = await import('@settlx/shared');
@@ -246,7 +255,7 @@ async function createVaultWithSelfHolder(
 
   return createVault(passphrase, core, {
     user: self.publicKey,
-    'admin-a': admins['admin-a'],
-    'admin-b': admins['admin-b'],
+    device: others.device,
+    platform: others.platform,
   }, secret);
 }
