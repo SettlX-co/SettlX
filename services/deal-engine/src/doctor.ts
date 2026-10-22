@@ -509,7 +509,25 @@ async function main() {
     line(WARN, 'PARTY_CUSTODY', 'platform — PLATFORM_SIGNER signs for buyer and seller, '
       + 'so the escrow 2-of-3 is enforced by this application and not by the chain');
   } else if (custody === 'vault') {
-    line(OK, 'PARTY_CUSTODY', 'vault — parties hold their own keys');
+    // NOT "ok". `resolvePartyAddress` will hand the escrow an address the
+    // counterparty derived from their own vault -- and the signing path has
+    // not been inverted to match: release.orchestrator still passes
+    // PLATFORM_SIGNER to authorizeEntry for the party seats. The platform
+    // cannot produce a signature for an address it does not hold the key to,
+    // so a deal provisioned in this mode is funded and then unmovable.
+    //
+    // Reported BAD rather than WARN because the failure is silent at the
+    // moment it is caused and total at the moment it is discovered: the deal
+    // activates, takes the buyer's money, and cannot be released or refunded.
+    // A health check that says "ok" here is worse than no check at all.
+    line(BAD, 'PARTY_CUSTODY',
+      'vault — parties hold their own keys, but release.orchestrator still signs '
+      + 'party seats with PLATFORM_SIGNER. Deals created in this mode CANNOT BE '
+      + 'RELEASED OR REFUNDED. Do not run this until the signing path is inverted.');
+    problems.push(
+      'PARTY_CUSTODY is "vault" while the signing path still uses PLATFORM_SIGNER '
+      + 'for party seats: any deal created will be unreleasable',
+    );
   } else {
     line(BAD, 'PARTY_CUSTODY', `unrecognised value ${JSON.stringify(custody)} — the service refuses to start`);
     problems.push(`PARTY_CUSTODY is ${JSON.stringify(custody)}, not "platform" or "vault"`);
