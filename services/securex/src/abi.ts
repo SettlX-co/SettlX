@@ -27,3 +27,22 @@ export const ERC20_ABI = [
   'function approve(address spender, uint256 amount) returns (bool)',
   'function transfer(address to, uint256 amount) returns (bool)',
 ] as const;
+
+/**
+ * The Issuer's read surface.
+ *
+ * `backing` is what makes a split withdrawal safe: the mirror is one fungible
+ * balance, but the collateral behind it sits in a specific escrow on a
+ * specific chain and cannot move between them. Offering a holder a bucket
+ * that chain cannot cover is offering them somebody else's collateral.
+ *
+ * Read-only here on purpose. Minting and burning are the watcher's and the
+ * redeemer's business, on the chain side; this package only needs to answer
+ * "how much is available where".
+ */
+export const ISSUER_ABI = [
+  'function backing(address token, bytes32 origin) view returns (uint256)',
+  'function originOf(uint256 chainId) pure returns (bytes32)',
+  'function depositUsed(bytes32 depositRef) view returns (bool)',
+  'function redemptionUsed(bytes32 redemptionRef) view returns (bool)',
+] as const;

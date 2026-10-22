@@ -31,7 +31,12 @@
 export { connect, type Securex, type SecurexConfig } from './escrow';
 export type { CreateArgs, DealState, DealStateName } from './escrow';
 export { makeProvider, awaitReceipt, ZERO_GAS } from './provider';
-export { ESCROW_ABI, ERC20_ABI } from './abi';
+export { ESCROW_ABI, ERC20_ABI, ISSUER_ABI } from './abi';
+// What a holder can withdraw and where. The mirror is fungible; its backing
+// is not, so these are read from the Issuer's ledger rather than totalled
+// from this service's own records.
+export { readBuckets, totalAvailable, planLegs, mirrorBalance } from './buckets';
+export type { Bucket, BucketQuery } from './buckets';
 export {
   escrowDomain,
   activatePayload,

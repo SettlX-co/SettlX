@@ -1830,4 +1830,90 @@ export class DealRepository {
     return row;
   }
 
+  // =========================================================================
+  // DEPOSIT INTENTS
+  //
+  // A declared intention to bring value onto SecureX, and the only thing that
+  // maps an on-chain accountRef back to an account. See deposit-intent.ts for
+  // why the reference is random and why expiry does not refuse money.
+  // =========================================================================
+
+  async createDepositIntent(input: {
+    userId: string; accountRef: string; origin: string; currency: string;
+    declaredAmount: string; quotedFee: string; quotedNet: string; expiresAt: Date;
+  }) {
+    const [row] = await db.insert(schema.depositIntents).values({
+      userId: input.userId,
+      accountRef: input.accountRef,
+      origin: input.origin,
+      currency: input.currency,
+      declaredAmount: input.declaredAmount,
+      quotedFee: input.quotedFee,
+      quotedNet: input.quotedNet,
+      expiresAt: input.expiresAt,
+    }).returning();
+    return row;
+  }
+
+  /** The watcher's lookup: whose deposit is this? */
+  async findDepositIntentByAccountRef(accountRef: string) {
+    const [row] = await db.select().from(schema.depositIntents)
+      .where(eq(schema.depositIntents.accountRef, accountRef)).limit(1);
+    return row ?? null;
+  }
+
+  async listDepositIntents(userId: string) {
+    return db.select().from(schema.depositIntents)
+      .where(eq(schema.depositIntents.userId, userId))
+      .orderBy(desc(schema.depositIntents.createdAt));
+  }
+
+  /**
+   * Record that an arriving deposit credited this intent.
+   *
+   * Conditional on the row still being uncredited, and that condition is the
+   * point: two watcher runs racing the same deposit both reach here, and the
+   * second must change nothing. The chain refuses the second mint regardless
+   * -- this keeps the database from disagreeing with it.
+   *
+   * Returns null when it had already been credited, so the caller can tell
+   * "I credited it" from "somebody else did".
+   */
+  async creditDepositIntent(input: {
+    accountRef: string; creditedAmount: string; depositRef: string;
+  }) {
+    const [row] = await db.update(schema.depositIntents)
+      .set({
+        status: 'CREDITED',
+        creditedAmount: input.creditedAmount,
+        depositRef: input.depositRef,
+        creditedAt: new Date(),
+      })
+      .where(and(
+        eq(schema.depositIntents.accountRef, input.accountRef),
+        sql`${schema.depositIntents.status} <> 'CREDITED'`,
+      ))
+      .returning();
+    return row ?? null;
+  }
+
+  /**
+   * Close the quote on intents nobody acted on.
+   *
+   * Marks them EXPIRED, which stops them being offered as live quotes. It
+   * does NOT close the reference: a payment arriving afterwards is still that
+   * user's money and is still credited, which is why `creditDepositIntent`
+   * excludes only CREDITED and not EXPIRED.
+   */
+  async expireStaleDepositIntents(now = new Date()) {
+    const rows = await db.update(schema.depositIntents)
+      .set({ status: 'EXPIRED' })
+      .where(and(
+        eq(schema.depositIntents.status, 'AWAITING'),
+        sql`${schema.depositIntents.expiresAt} < ${now}`,
+      ))
+      .returning({ id: schema.depositIntents.id });
+    return rows.length;
+  }
+
 }
