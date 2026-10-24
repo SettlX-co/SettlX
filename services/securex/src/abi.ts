@@ -13,11 +13,24 @@ export const ESCROW_ABI = [
   'function activate(bytes32 dealId, uint256 nonce, bytes[] sigs)',
   'function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
   'function getDeal(bytes32 dealId) view returns (tuple(address buyer,address seller,address platform,address token,uint256 total,uint256 released,uint64 deadline,uint8 state,bytes32 contentHash))',
-  'event DealCreated(bytes32 indexed dealId, address indexed buyer, address indexed seller, address token, uint256 total)',
-  'event Funded(bytes32 indexed dealId, uint256 amount)',
+  'function attestShareDestroyed(bytes32 dealId, uint256 nonce, bytes sig)',
+  'function purge(bytes32 dealId)',
+  'function partyUsed(address) view returns (bool)',
+  // These carry the deal id and nothing that identifies anyone. The escrow
+  // used to put the buyer, the seller and the exact total in `DealCreated`
+  // and the destination and tranche in `Released`; it no longer does, because
+  // a log is permanent and exportable in a way storage is not. The signature
+  // here must keep matching contracts/DealEscrow.sol in the chain repo: a
+  // stale one computes a different topic0 and silently matches nothing, which
+  // is how the previous version of this list sat here unnoticed, declaring an
+  // event shape the contract had never emitted.
+  'event DealCreated(bytes32 indexed dealId, bytes32 contentHash)',
+  'event Funded(bytes32 indexed dealId)',
   'event Activated(bytes32 indexed dealId)',
-  'event Released(bytes32 indexed dealId, address to, uint256 amount)',
+  'event Released(bytes32 indexed dealId)',
   'event Settled(bytes32 indexed dealId)',
+  'event Shredded(bytes32 indexed dealId)',
+  'event Purged(bytes32 indexed dealId)',
 ] as const;
 
 export const ERC20_ABI = [
