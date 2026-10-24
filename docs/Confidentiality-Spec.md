@@ -689,9 +689,16 @@ enforcement stays in Postgres, encrypted at rest.
 **R10. Unlinkability — a fresh address per deal per party.**
 This is the practical answer to the confidentiality goal on-chain.
 
-Today user wallets are per-user and reused across every deal, so all of one
-trading house's deals are trivially linkable, and its total volume and
-counterparty graph are readable by anyone. If instead each party uses a
+*Status, October 2026: implemented.* On Stellar, `PER_DEAL_ADDRESSES=on` gives every
+party a fresh address for each deal provisioned after it was set; earlier deals keep
+the address their escrow was deployed with. On SecureX each party derives a per-deal
+key in the browser from their vault, and `DealEscrow` **refuses** any counterparty
+address it has seen before (`partyUsed`), so reuse is not merely avoided but
+impossible. The requirements below remain the specification it was built against.
+
+Before this shipped, user wallets were per-user and reused across every deal, so all
+of one trading house's deals were trivially linkable, and its total volume and
+counterparty graph were readable by anyone. If instead each party uses a
 **freshly generated address for each deal**, the ledger shows unattributable
 numbers: an observer sees *that* 4.4M USDC moved between two addresses under a
 milestone schedule, but not *who*, and cannot aggregate a company's deals or map
@@ -839,8 +846,9 @@ The requirement is met when all of the following hold and are demonstrated:
   storage, and closing the §R8 authorization hole.
 - **Phase 3 — key custody and unlinkability.** Move the root key out of the
   environment file into a KMS/HSM with per-deal wrapping keys, attributable
-  per-operation unwrap with audit logging and bulk-access alerting, plus
-  unlinkable per-deal addresses (§R10). Also add TDE and encrypted backups
+  per-operation unwrap with audit logging and bulk-access alerting. *(Unlinkable
+  per-deal addresses, §R10, were originally scheduled here and have since shipped.)*
+  Also add TDE and encrypted backups
   underneath (§3c.1).
 - **Phase 4 — verification.** Against §5, including the red-team exercise and
   the on-chain linkability analysis.

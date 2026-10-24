@@ -1,6 +1,7 @@
 # SettlX API (deal-engine)
 
-Base URL (local): `http://localhost:3000`
+Base URL (local): `http://localhost:3000` · on the devnet: `https://secure.qwilon.com/api`
+(nginx proxies `/api/` to deal-engine on the same origin)
 
 All POST endpoints accept an empty body. The server registers a catch-all
 content-type parser, so a `Content-Type` header is **not** required for bodyless
@@ -17,7 +18,7 @@ lifecycle calls.
 | POST | `/v1/deals/:id/escrow` | Provision on-chain 2-of-3 escrow | `ESCROW_READY` |
 | POST | `/v1/deals/:id/inspection` | Inspection passed + funded | `FULLY_FUNDED` |
 | POST | `/v1/deals/:id/conditions` | Confirm docs/conditions | `RELEASE_PENDING` |
-| POST | `/v1/deals/:id/release` | SettlX signs + Delubac co-signs | `RELEASED` |
+| POST | `/v1/deals/:id/release` | Two of buyer, seller and SettlX sign *(escrows before 18 Sep 2026: SettlX + Delubac)* | `RELEASED` |
 | GET | `/v1/deals/:id/audit` | Full audit trail + integrity check | — |
 
 ## Create a deal
@@ -76,9 +77,63 @@ $audit = Invoke-RestMethod -Uri "http://localhost:3000/v1/deals/$id/audit"
 Write-Host "Chain intact: $($audit.chainIntact)  Events: $($audit.count)"
 ```
 
+## SecureX settlement
+
+Deals settled on SecureX use a separate set of routes. The platform holds the
+registrar role and relays every transaction; counterparties sign EIP-712 typed data
+and never send anything except the buyer's own `fund`. All require a session.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/securex/config` | Chain id, escrow and token addresses — enough to build typed data, no keys |
+| POST | `/v1/securex/deals` | Record the deal, then create it on chain |
+| POST | `/v1/securex/deals/:dealId/activate` | Relay buyer's and seller's activation signatures; **the platform fee is paid here** |
+| POST | `/v1/securex/deals/:dealId/release` | Relay a two-signature release |
+| GET | `/v1/securex/deals/:dealId` | Read the deal back from the chain |
+
+### Create a SecureX deal
+
+`POST /v1/securex/deals` — unlike the routes above, this one takes a body.
+
+```json
+{
+  "buyer": "0x…", "seller": "0x…", "platform": "0x…",
+  "total": "8500000000",
+  "deadline": "1793000000",
+  "contentHash": "0x…",
+  "commitments": ["0x…", "0x…", "0x…"],
+  "content": "<base64 ciphertext>",
+  "displayAmount": "8500",
+  "feeBps": 200
+}
+```
+
+`total` is the goods price in **token base units**, as a string. `dealId` is never
+accepted from the client: the server derives it as `keccak256` of the database row it
+creates, so a caller cannot choose, collide with or squat one. `feeBps` is optional
+and defaults to 200 (2%); it must be between 0 and 1000, because the fee is paid out
+of the 10% guaranty fund and cannot exceed it.
+
+Returns `201`:
+
+```json
+{
+  "txHash": "0x…", "dealId": "0x…", "dealRowId": "<uuid>",
+  "total": "8500000000", "buffer": "850000000", "fee": "170000000",
+  "toFund": "9350000000"
+}
+```
+
+**The buyer must approve `toFund`, not `total`.** `fund` pulls the price and the
+guaranty fund in one transfer, so an approval for the price alone makes it revert.
+`buffer` and `fee` are worked out by the server from `total` with integer arithmetic,
+and the client should use them as returned rather than recompute ten per cent itself.
+
 ## Known gaps / TODO
 
 - `/release` currently defaults the amount; should derive from `totalAmount` minus fee.
-- No `GET /v1/deals` list endpoint yet.
-- No JSON-schema validation on `POST /v1/deals` (malformed input fails downstream
-  rather than returning a clean 400).
+  *(Not re-verified since the buffer moved into the escrow.)*
+- ~~No `GET /v1/deals` list endpoint yet.~~ Exists — `GET /v1/deals`, paginated, with
+  search and state filters.
+- ~~No JSON-schema validation on `POST /v1/deals`.~~ Exists — `createDealSchema`
+  validates the body and returns a clean `400`.
