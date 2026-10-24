@@ -134,10 +134,15 @@ async function main() {
   await (await dispenser.drip(buyer.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
   step('buyer funded from the faucet');
 
+  // The deal the application creates: ten per cent on top as the guaranty
+  // fund, two per cent of the price as the platform's fee out of it.
+  const buffer = (total * 1000n) / 10_000n;
+  const fee = (total * 200n) / 10_000n;
+
   const content = Buffer.from(JSON.stringify({ note: 'e2e' }));
   await sx.createDeal({
     dealId, buyer: buyer.address, seller: sellerId.identity.address,
-    platform: platform.address, total,
+    platform: platform.address, total, buffer, fee,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
     contentHash: ethers.keccak256(content),
     commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
@@ -145,8 +150,14 @@ async function main() {
   });
   check('deal is Created', (await sx.readDeal(dealId)).state === 'Created');
 
+  const buyerBefore = await sx.tokenBalance(buyer.address);
   await sx.fundFrom(dealId, buyer);
   check('deal is Funded', (await sx.readDeal(dealId)).state === 'Funded');
+  const pulled = buyerBefore - (await sx.tokenBalance(buyer.address));
+  check('funding took the price AND the guaranty fund', pulled === total + buffer,
+    `${pulled} != ${total + buffer}`);
+  check('no fee is paid before both sides sign',
+    (await sx.tokenBalance(platform.address)) === 0n);
 
   const act = await sx.activateDigest(dealId, 1n);
   await sx.activateDeal(dealId, 1n, [
@@ -154,6 +165,12 @@ async function main() {
     await sellerId.wallet.signTypedData(act.domain, act.types, act.value),
   ]);
   check('deal is Active after two typed-data signatures', (await sx.readDeal(dealId)).state === 'Active');
+  // Measured at the platform's own address, which was minted for this run --
+  // so its whole balance is this deal's fee and nothing else.
+  check('the platform was paid its fee at activation',
+    (await sx.tokenBalance(platform.address)) === fee);
+  check('the fee came out of the buffer, not the price',
+    (await sx.readDeal(dealId)).bufferSpent === fee);
 
   const before = await sx.tokenBalance(sellerId.identity.address);
   const rel = await sx.releaseDigest(dealId, sellerId.identity.address, total, 2n);
@@ -183,6 +200,12 @@ async function main() {
 
   const paid = (await sx.tokenBalance(sellerId.identity.address)) - before;
   check('seller received the full amount', paid === total, `${paid} != ${total}`);
+
+  // The buyer ends down exactly the price and the fee: the rest of the
+  // guaranty fund came back the moment the deal settled.
+  const buyerNet = buyerBefore - (await sx.tokenBalance(buyer.address));
+  check('the unspent guaranty fund came back to the buyer', buyerNet === total + fee,
+    `buyer is down ${buyerNet}, expected ${total + fee}`);
 
   // The product claim, as a number. A wallet that never sent a transaction
   // has nonce 0: the seller was paid ten tokens without ever touching the

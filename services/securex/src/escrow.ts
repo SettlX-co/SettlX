@@ -41,6 +41,12 @@ export interface DealState {
   token: string;
   total: bigint;
   released: bigint;
+  /** The guaranty fund posted on top of `total`. Costs are paid from it. */
+  buffer: bigint;
+  /** The platform's fee, paid out of `buffer` when the deal activates. */
+  fee: bigint;
+  /** How much of `buffer` has gone: the fee plus any charged costs. */
+  bufferSpent: bigint;
   deadline: bigint;
   state: DealStateName;
   contentHash: string;
@@ -51,7 +57,20 @@ export interface CreateArgs {
   buyer: string;
   seller: string;
   platform: string;
+  /** The goods price, in token base units. Paid to the seller. */
   total: bigint;
+  /**
+   * The guaranty fund the buyer posts ON TOP of `total` -- ten per cent by
+   * the application's convention. `fund` pulls `total + buffer`, so a buyer
+   * who approved only `total` cannot fund the deal at all.
+   */
+  buffer: bigint;
+  /**
+   * The platform's fee, paid out of `buffer` at activation. The contract
+   * refuses a fee larger than the buffer, because a fee that cannot be paid
+   * would leave the deal stuck in Funded with the buyer's money inside it.
+   */
+  fee: bigint;
   deadline: bigint;
   contentHash: string;
   commitments: [string, string, string];
@@ -230,7 +249,7 @@ export function connect(cfg: SecurexConfig): Securex {
       send(() =>
         escrow.create(
           a.dealId, a.buyer, a.seller, a.platform, cfg.token,
-          a.total, a.deadline, a.contentHash, a.commitments, a.content,
+          a.total, a.buffer, a.fee, a.deadline, a.contentHash, a.commitments, a.content,
           GAS_CREATE,
         ) as Promise<ethers.ContractTransactionResponse>,
       ),
@@ -263,8 +282,13 @@ export function connect(cfg: SecurexConfig): Securex {
       const erc20 = token.connect(funder) as ethers.Contract;
       const deal = await readDealVia(escrow, dealId);
 
+      // The price AND the guaranty fund: `fund` pulls both in one transfer.
+      // Read from the deal rather than passed in, so the approval is exactly
+      // what the escrow will take -- an approval for `total` alone would make
+      // `fund` revert, and one computed here independently could drift from
+      // the buffer the deal was actually created with.
       const approveTx = (await erc20.approve(
-        cfg.escrow, deal.total, GAS_CALL,
+        cfg.escrow, deal.total + deal.buffer, GAS_CALL,
       )) as ethers.ContractTransactionResponse;
       await awaitReceipt(approveTx);
 
@@ -318,7 +342,9 @@ async function readDealVia(escrow: ethers.Contract, dealId: string): Promise<Dea
   }
   return {
     buyer: d.buyer, seller: d.seller, platform: d.platform, token: d.token,
-    total: d.total, released: d.released, deadline: d.deadline,
+    total: d.total, released: d.released,
+    buffer: d.buffer, fee: d.fee, bufferSpent: d.bufferSpent,
+    deadline: d.deadline,
     state: name, contentHash: d.contentHash,
   };
 }

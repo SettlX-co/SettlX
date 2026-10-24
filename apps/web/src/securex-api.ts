@@ -76,6 +76,16 @@ export interface CreatedDeal {
   dealId: string;
   /** The `deals` row, so the app's own screens can find it. */
   dealRowId: string;
+  /**
+   * The money, as the SERVER decided it, in token base units as strings.
+   * `toFund` is `total + buffer` -- what `fund` will pull -- and the client
+   * approves exactly that rather than recomputing ten per cent itself and
+   * drifting from the escrow by a unit.
+   */
+  total: string;
+  buffer: string;
+  fee: string;
+  toFund: string;
 }
 
 export function relayCreate(body: CreateDealBody): Promise<CreatedDeal> {

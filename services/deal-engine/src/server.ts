@@ -375,6 +375,13 @@ const createDealSchema = {
 // back to the buyer at COMPLETED if unused (controller fees, etc.).
 const BUFFER_BPS = 1000;
 
+// The platform's fee on a deal: 2% of the price, paid by the buyer out of the
+// buffer above. One constant for both chains -- the Stellar route had this as
+// a bare `?? 200` and the SecureX route as a bare `0`, which is how the two
+// came to charge different amounts for the same service without anyone
+// deciding that they should.
+const DEAL_FEE_BPS = 200;
+
 // Health
 app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
 
@@ -1169,7 +1176,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // nothing isn't meaningful and would divide-by-zero-adjacent every % based
   // milestone/buffer computation downstream.
   if (Number(totalAmount) <= 0) return reply.code(400).send({ error: 'totalAmount must be greater than zero' });
-  const feeBps = b.feeBps ?? 200;
+  const feeBps = b.feeBps ?? DEAL_FEE_BPS;
   const feeAmount = computeFee(totalAmount, feeBps);
   const bufferAmount = computeFee(totalAmount, BUFFER_BPS);
   const fundedAmount = Number(totalAmount).toFixed(7);
@@ -3404,17 +3411,57 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   // between the two leaves a funded escrow the application has no record of,
   // which is the worst of the two possible orphans. This way a failure leaves
   // a DRAFT row with no escrow: visible, harmless, and obviously incomplete.
+  // THE MONEY, IN BASE UNITS, BEFORE ANYTHING IS WRITTEN.
+  //
+  // This route used to record `feeBps: 0` and send the chain the price alone.
+  // Not an oversight to be patched by changing the 0: the escrow refused to
+  // pay anyone but the buyer or the seller, so a 2% written here would have
+  // been a receivable nothing on chain could ever collect. The escrow now
+  // carries the same model the Stellar contract does -- price, buffer, fee --
+  // and this is where the three are worked out.
+  //
+  //   total   the goods price, as the client sent it
+  //   buffer  ten per cent on top, the guaranty fund (BUFFER_BPS)
+  //   fee     two per cent of the price unless the deal says otherwise,
+  //           paid to the platform out of the buffer at activation
+  //
+  // Computed from `b.total` in base units with integer arithmetic, not from
+  // `displayAmount`. The display string is for people; the chain will pull
+  // exactly these numbers from the buyer, and a rounding difference between
+  // what we stored and what the escrow holds is a reconciliation fault that
+  // surfaces months later.
+  const feeBps = b.feeBps ?? DEAL_FEE_BPS;
+  if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > BUFFER_BPS) {
+    // Above BUFFER_BPS the fee is larger than the fund it is paid from, and
+    // the escrow would refuse the deal at creation. Saying so here names the
+    // real reason instead of surfacing a revert string.
+    return reply.code(400).send({
+      error: `feeBps must be a whole number from 0 to ${BUFFER_BPS}: the fee is paid out of the ${BUFFER_BPS / 100}% guaranty fund and cannot exceed it`,
+    });
+  }
+  let total: bigint;
+  try { total = BigInt(b.total); } catch {
+    return reply.code(400).send({ error: 'total must be an integer amount in token base units' });
+  }
+  if (total <= 0n) return reply.code(400).send({ error: 'total must be greater than zero' });
+  const buffer = (total * BigInt(BUFFER_BPS)) / 10_000n;
+  const fee = (total * BigInt(feeBps)) / 10_000n;
+
   let row: { id: string } | undefined;
   {
     try {
+      const displayTotal = b.displayAmount ?? '0';
       row = await repo.create({
         reference: b.reference ?? `SX-${Date.now()}-${randomUUID().slice(0, 8)}`,
         buyerId: b.buyerId ?? u.userId,
         sellerId: b.sellerId ?? u.userId,
         fundingCurrency: 'USDC',
         payoutCurrency: 'USDC',
-        totalAmount: b.displayAmount ?? '0',
-        feeBps: 0,
+        totalAmount: displayTotal,
+        feeBps,
+        feeAmount: computeFee(displayTotal, feeBps),
+        feePayer: 'BUYER',
+        bufferAmount: computeFee(displayTotal, BUFFER_BPS),
         assetDescription: b.assetDescription,
         context: { chain: 'securex' } as any,
       });
@@ -3430,7 +3477,7 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   try {
     const { txHash } = await cfg.sx.createDeal({
       dealId: chainDealId, buyer: b.buyer, seller: b.seller, platform: b.platform,
-      total: BigInt(b.total), deadline: BigInt(b.deadline),
+      total, buffer, fee, deadline: BigInt(b.deadline),
       contentHash: b.contentHash,
       commitments: b.commitments as [string, string, string],
       // Content is opaque ciphertext to this service. It is written to the
@@ -3446,7 +3493,14 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
       await repo.attachSecurexEscrow(row.id, cfg.escrow, chainDealId);
       await repo.recordAudit(row.id, u.userId, 'SECUREX_DEAL_CREATED', { dealId: chainDealId, txHash });
     }
-    return reply.code(201).send({ txHash, dealId: chainDealId, dealRowId: row!.id });
+    return reply.code(201).send({
+      txHash, dealId: chainDealId, dealRowId: row!.id,
+      // What `fund` will pull, so the buyer's client approves exactly this
+      // and not the price alone. Strings: these are uint256 base units and
+      // JSON numbers lose precision well before a real trade's size.
+      total: total.toString(), buffer: buffer.toString(), fee: fee.toString(),
+      toFund: (total + buffer).toString(),
+    });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });
   }

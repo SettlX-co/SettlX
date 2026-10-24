@@ -204,21 +204,29 @@ if [ "$LOCAL_SUM" = "$REMOTE_SUM" ]; then
   echo "  server.ts on $HOST matches the local copy"
 
   # For the packages, matching sources are not the question — the service
-  # reads dist. So the check is that each dist is NEWER than the src beside
-  # it. A package whose src arrived and whose build did not fails here, which
-  # is the only way that mismatch ever announces itself.
+  # reads dist. So the check is whether the build is current, and the
+  # compiler is asked rather than guessed at.
+  #
+  # The first version compared every source's mtime against dist/index.js,
+  # and it cried STALE on a correct deploy: incremental `tsc` does not rewrite
+  # an output whose content did not change, so changing only strkey.ts leaves
+  # index.js with its old timestamp while strkey.js carries the new code. A
+  # check that fails on correct deploys gets deleted, and then the real
+  # failure it was for -- sources sent, build never run -- goes unannounced.
+  # `tsc -b --dry` answers from the same build graph the build used.
   if [ "$PACKAGES" = 1 ]; then
     for entry in $WORKSPACE_PACKAGES; do
       rel="${entry%%:*}"; name="${entry##*:}"
-      newest="$(ssh "$HOST" "cd '$ROOT/$rel' 2>/dev/null && { \
-        s=\$(find src -type f -newer dist/index.js 2>/dev/null | head -1); \
-        if [ ! -f dist/index.js ]; then echo NODIST; elif [ -n \"\$s\" ]; then echo STALE; else echo OK; fi; }" | tr -d '\r')"
-      case "$newest" in
-        OK)     echo "  $name: dist is newer than its sources" ;;
-        STALE)  echo "  $name: DIST IS OLDER THAN ITS SOURCES — the service is running the previous build" >&2; exit 1 ;;
-        NODIST) echo "  $name: no dist/index.js — the service cannot import it" >&2; exit 1 ;;
-        *)      echo "  $name: could not check ($newest)" >&2; exit 1 ;;
-      esac
+      dry="$(ssh "$HOST" "cd '$ROOT/$rel' 2>/dev/null && test -f dist/index.js && npx tsc -b --dry 2>&1 || echo NODIST" | tr -d '\r')"
+      if printf '%s' "$dry" | grep -q 'NODIST'; then
+        echo "  $name: no dist/index.js — the service cannot import it" >&2; exit 1
+      elif printf '%s' "$dry" | grep -q 'is up to date'; then
+        echo "  $name: build is current (tsc -b --dry)"
+      else
+        echo "  $name: BUILD IS NOT CURRENT — the service is running an older build" >&2
+        printf '%s\n' "$dry" | head -3 | sed 's/^/      /' >&2
+        exit 1
+      fi
     done
   fi
 else

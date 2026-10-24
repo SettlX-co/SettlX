@@ -8,11 +8,12 @@
  * and does so immediately.
  */
 export const ESCROW_ABI = [
-  'function create(bytes32 dealId, address buyer, address seller, address platform, address token, uint256 total, uint64 deadline, bytes32 contentHash, bytes32[3] commitments, bytes content)',
+  'function create(bytes32 dealId, address buyer, address seller, address platform, address token, uint256 total, uint256 buffer, uint256 fee, uint64 deadline, bytes32 contentHash, bytes32[3] commitments, bytes content)',
   'function fund(bytes32 dealId)',
   'function activate(bytes32 dealId, uint256 nonce, bytes[] sigs)',
   'function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
-  'function getDeal(bytes32 dealId) view returns (tuple(address buyer,address seller,address platform,address token,uint256 total,uint256 released,uint64 deadline,uint8 state,bytes32 contentHash))',
+  'function getDeal(bytes32 dealId) view returns (tuple(address buyer,address seller,address platform,address token,uint256 total,uint256 released,uint256 buffer,uint256 fee,uint256 bufferSpent,uint64 deadline,uint8 state,bytes32 contentHash))',
+  'function chargeBuffer(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
   'function attestShareDestroyed(bytes32 dealId, uint256 nonce, bytes sig)',
   'function purge(bytes32 dealId)',
   'function partyUsed(address) view returns (bool)',
@@ -31,6 +32,9 @@ export const ESCROW_ABI = [
   'event Settled(bytes32 indexed dealId)',
   'event Shredded(bytes32 indexed dealId)',
   'event Purged(bytes32 indexed dealId)',
+  'event FeePaid(bytes32 indexed dealId)',
+  'event BufferCharged(bytes32 indexed dealId)',
+  'event BufferReturned(bytes32 indexed dealId)',
 ] as const;
 
 export const ERC20_ABI = [
