@@ -99,3 +99,26 @@ export function decodeEd25519PublicKey(address: string): Uint8Array {
   }
   return payload.subarray(1);
 }
+
+/**
+ * Is this a Stellar account address at all?
+ *
+ * Exists because a wallet address is not always a Stellar one. SettlX settles
+ * on Stellar in one deployment and on SecureX — an EVM chain, so `0x…` and 20
+ * bytes — in another, and the Wallet screen was asking Horizon about whichever
+ * address it happened to be holding. Horizon answered 400 for every SecureX
+ * address, repeatedly, which read in the console as a broken wallet and was
+ * really a question asked of the wrong chain.
+ *
+ * Deliberately the full decode rather than a `startsWith('G')` test: the
+ * length, the version byte and the CRC are what distinguish an address from a
+ * seed or a typo, and a cheap prefix check would pass all three.
+ */
+export function isEd25519PublicKey(address: string): boolean {
+  try {
+    decodeEd25519PublicKey(address);
+    return true;
+  } catch {
+    return false;
+  }
+}

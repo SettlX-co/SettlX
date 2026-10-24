@@ -1,4 +1,4 @@
-import { encodeEd25519PublicKey, decodeEd25519PublicKey } from './strkey';
+import { encodeEd25519PublicKey, decodeEd25519PublicKey, isEd25519PublicKey } from './strkey';
 
 /**
  * Generated with `@stellar/stellar-sdk` rather than copied from a document:
@@ -47,5 +47,34 @@ describe('strkey', () => {
 
   it('refuses characters that are not base32', () => {
     expect(() => decodeEd25519PublicKey('G' + '1'.repeat(55))).toThrow(/base32/);
+  });
+});
+
+describe('isEd25519PublicKey', () => {
+  // The suite's own verified vector, not a value copied from a document.
+
+  it('accepts a real account address', () => {
+    expect(isEd25519PublicKey(ADDR)).toBe(true);
+  });
+
+  // The case that caused this to exist: a SecureX address handed to code that
+  // assumed Stellar, and sent to Horizon, which answered 400 every time.
+  it('rejects an EVM address', () => {
+    expect(isEd25519PublicKey('0xc43db6f44EfCb108497267E3Cc78233A08a8Df02')).toBe(false);
+  });
+
+  it('rejects a seed, which is the same length and a private key', () => {
+    expect(isEd25519PublicKey(`S${ADDR.slice(1)}`)).toBe(false);
+  });
+
+  it('rejects a mistyped address whose checksum no longer matches', () => {
+    const typo = `${ADDR.slice(0, 10)}${ADDR[10] === 'A' ? 'B' : 'A'}${ADDR.slice(11)}`;
+    expect(isEd25519PublicKey(typo)).toBe(false);
+  });
+
+  it('rejects empty and obvious rubbish without throwing', () => {
+    for (const v of ['', 'G', 'not an address', '12345']) {
+      expect(isEd25519PublicKey(v)).toBe(false);
+    }
   });
 });

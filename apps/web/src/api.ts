@@ -1,3 +1,4 @@
+import { isEd25519PublicKey } from '@settlx/shared';
 import { getAssertion, describeCeremonyError } from './webauthn';
 import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
 
@@ -830,6 +831,15 @@ export const api = {
 
   // Horizon balance (testnet, read-only) — leave credentials off; it's a third-party origin
   balance: async (publicKey: string) => {
+    // Refused here rather than sent and failed.
+    //
+    // This used to take whatever address it was handed. On a SecureX
+    // deployment that is an EVM address, Horizon cannot parse one, and every
+    // render produced a 400 against a third-party origin — which looked in
+    // the console like a broken wallet and was really a question put to the
+    // wrong chain. `Wallet.tsx` chooses the reader; this is the boundary that
+    // makes a mistake there impossible to send.
+    if (!isEd25519PublicKey(publicKey)) return [];
     const res = await fetch(`https://horizon-testnet.stellar.org/accounts/${publicKey}`);
     if (!res.ok) return [];
     const j = await res.json();

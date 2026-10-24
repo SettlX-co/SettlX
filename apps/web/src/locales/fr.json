@@ -510,6 +510,7 @@
     "tabCrypto": "Dépôt crypto",
     "tabBank": "Virement bancaire",
     "cryptoHint": "Envoyez des USDC ou EURC (Stellar testnet) vers cette adresse depuis n'importe quel portefeuille externe. Les fonds apparaissent automatiquement une fois la transaction validée.",
+    "cryptoHintSecurex": "Envoyez l'actif miroir à cette adresse sur SecureX. N'envoyez pas d'actifs Stellar ni ceux d'une autre chaîne — cette adresse n'existe que sur SecureX, et tout envoi depuis une autre chaîne est perdu.",
     "recentDeposits": "Dépôts récents",
     "noDeposits": "Aucun dépôt pour le moment.",
     "bankNote": "Note (facultatif)",

@@ -510,6 +510,7 @@
     "tabCrypto": "Crypto deposit",
     "tabBank": "Bank transfer",
     "cryptoHint": "Send USDC or EURC (Stellar testnet) to this address from any external wallet. Funds appear automatically once the transaction settles.",
+    "cryptoHintSecurex": "Send the mirror asset to this address on SecureX. Do not send Stellar or any other chain's assets here — this address exists only on SecureX, and anything sent from another chain is lost.",
     "recentDeposits": "Recent deposits",
     "noDeposits": "No deposits yet.",
     "bankNote": "Note (optional)",
