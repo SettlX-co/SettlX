@@ -238,6 +238,37 @@ async function credentialsFor(subjectId: string) {
 }
 
 /**
+ * The challenge as SimpleWebAuthn needs it: BYTES, never the string.
+ *
+ * Both option generators accept `challenge` as `string | Uint8Array`, and what
+ * they do with a string is the trap. v13 runs it through
+ * `isoUint8Array.fromUTF8String` and then base64url-encodes THAT, so a
+ * base64url challenge handed over as a string comes back to the browser
+ * DOUBLE-ENCODED. The browser faithfully returns what it was given,
+ * `consumeChallenge` looks for that value in `auth_challenges`, finds no row,
+ * and the ceremony fails with "registration could not be verified" — a message
+ * that points at the signature and not at an encoding.
+ *
+ * It fails the same way for assertions, so passkey login and step-up were
+ * broken by this too. Nothing caught it because every test that covered these
+ * functions either stubbed the library or asserted on the options object
+ * without round-tripping the challenge back through a consume.
+ *
+ * Decoding first makes the round trip exact: the library base64url-encodes
+ * these bytes and lands on the identical string `issueChallenge` stored.
+ */
+export function challengeBytes(challenge: string): Uint8Array<ArrayBuffer> {
+  // Copied into a plain ArrayBuffer rather than returned as the Buffer.
+  // `Buffer` is a `Uint8Array<ArrayBufferLike>`, which may be backed by a
+  // SharedArrayBuffer and so is not assignable to the `Uint8Array<ArrayBuffer>`
+  // the library's signature asks for. The copy is 32 bytes, once per ceremony.
+  const decoded = Buffer.from(challenge, 'base64url');
+  const bytes = new Uint8Array(new ArrayBuffer(decoded.length));
+  bytes.set(decoded);
+  return bytes;
+}
+
+/**
  * Step 1 of registration. The challenge comes from `issueChallenge`, not from
  * the library's own generator, so it lands in `auth_challenges` and is subject
  * to the same single-use, short-lived, conditional-consume rules as every other
@@ -255,7 +286,7 @@ export async function beginWebAuthnRegistration(subject: Subject, accountName: s
     // Stable per subject, so re-registering the same authenticator updates the
     // same user handle instead of creating a second resident credential.
     userID: new TextEncoder().encode(subject.id) as any,
-    challenge,
+    challenge: challengeBytes(challenge),
     attestationType: 'none',
     // Stops a user registering the same key twice and then believing they have
     // two independent factors.
@@ -337,7 +368,7 @@ export async function beginWebAuthnAssertion(
 
   return generateAuthenticationOptions({
     rpID: rpID(),
-    challenge,
+    challenge: challengeBytes(challenge),
     allowCredentials: creds.map((c) => ({
       id: c.credentialId!,
       transports: (c.transports as AuthenticatorTransportFuture[] | null) ?? undefined,
