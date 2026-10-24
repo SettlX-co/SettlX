@@ -14,6 +14,8 @@
  * the escrow exists to prevent.
  */
 
+import { reportUnauthorized } from './api';
+
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -24,6 +26,14 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
+    // Same reason as vault-client.ts: this module has its own fetch wrapper,
+    // so without this a dead session on a relay route never reached the
+    // handler that falls the app back to Login.
+    if (res.status === 401) {
+      let code: string | undefined;
+      try { code = JSON.parse(body)?.code; } catch { /* not JSON; no code */ }
+      reportUnauthorized(path, code);
+    }
     throw Object.assign(new Error(body || `${res.status} from ${path}`), { status: res.status });
   }
   return res.json() as Promise<T>;

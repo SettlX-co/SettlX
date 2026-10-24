@@ -1,4 +1,5 @@
 import { unwrapVault, type AnyWrappedVault, type VaultHolder } from '@settlx/shared';
+import { reportUnauthorized } from './api';
 
 /**
  * Talking to `/v1/vault`, and the one place a vault is created.
@@ -42,6 +43,14 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
+    // A dead session here is a dead session everywhere. Without this the
+    // error surfaced as this screen's own failure while the rest of the app
+    // still believed it was signed in -- see `reportUnauthorized`.
+    if (res.status === 401) {
+      let code: string | undefined;
+      try { code = JSON.parse(body)?.code; } catch { /* not JSON; no code */ }
+      reportUnauthorized(path, code);
+    }
     throw Object.assign(new Error(body || `${res.status} from ${path}`), { status: res.status });
   }
   return res.json() as Promise<T>;

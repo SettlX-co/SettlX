@@ -89,6 +89,33 @@ export default function VaultPanel({ userId }: { userId: string }) {
 
   const doLock = () => { lock(); setUnlocked(false); setShowShare(undefined); setOk('Locked.'); };
 
+  /*
+   * The error BEFORE the loading state, and that order is the fix.
+   *
+   * `stored` starts `undefined` and only leaves it on a successful fetch, so
+   * it was carrying two meanings at once: "not loaded yet" and "the load
+   * failed". `refresh` sets `loadErr` and leaves `stored` alone, and this
+   * early return fired first — so a failed load rendered "Loading your
+   * vault…" for as long as the screen stayed open, and `loadErr` was state
+   * that could never reach the page.
+   *
+   * The session case is handled upstream now (`reportUnauthorized` in
+   * vault-client.ts drops the app back to Login), so what reaches here is a
+   * real fault: the server is down, the request was blocked, the body did not
+   * parse. Those deserve saying, and a retry rather than a reload — the vault
+   * is a local-state screen and reloading it loses the unlock.
+   */
+  if (loadErr !== undefined) {
+    return (
+      <div className="space-y-3">
+        <p className="text-red-400 text-sm">Could not load your vault: {loadErr}</p>
+        <button type="button" className="btn" onClick={() => void refresh()}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+
   if (stored === undefined) {
     return <p className="text-cream-dim text-sm">Loading your vault…</p>;
   }

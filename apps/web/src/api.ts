@@ -72,6 +72,25 @@ export function setSessionExpiredHandler(fn: (() => void) | null) {
 }
 
 /**
+ * Report a 401 that came from a client OTHER than `req` below.
+ *
+ * `vault-client.ts` and `securex-api.ts` each have their own `fetch` wrapper —
+ * reasonably, since they speak to routes with their own shapes — and each
+ * therefore missed the session handling that lives in `req`. A dead session
+ * on `/v1/vault` raised an ordinary error that the screen rendered as its own
+ * failure, so the Key vault screen sat on "Loading your vault…" indefinitely
+ * while every other screen in the app had already fallen back to Login.
+ *
+ * Same rules as `req`: an exempt path or a challenge code is not a dead
+ * session, and must not log anybody out.
+ */
+export function reportUnauthorized(path: string, code?: string) {
+  if (SESSION_EXPIRY_EXEMPT_PATHS.has(path)) return;
+  if (code && CHALLENGE_CODES.has(code)) return;
+  onSessionExpired?.();
+}
+
+/**
  * Fired when the server refuses an operator action because this SESSION was
  * not established with a passkey (`MFA_ENFORCEMENT=on`).
  *
