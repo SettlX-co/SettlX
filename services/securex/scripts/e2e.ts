@@ -63,10 +63,34 @@ function check(what: string, ok: boolean, detail = '') {
   }
 }
 
+/**
+ * The manifest, from a URL or from a path on disk.
+ *
+ * It used to be `fetch(MANIFEST)` and nothing else, which stopped working the
+ * day the devnet origin went behind a credential: the only default is an
+ * https URL that now answers 401, and this script is most useful run ON the
+ * host, where the file is sitting in /var/www and no credential is needed to
+ * read it. `file://` is not an answer — Node's fetch rejects that scheme with
+ * "not implemented... yet...", which is a confusing thing to meet while
+ * debugging a settlement.
+ */
+async function readManifest(where: string): Promise<any> {
+  if (/^https?:\/\//.test(where)) {
+    const res = await fetch(where);
+    if (!res.ok) {
+      throw new Error(
+        `devnet manifest unreachable at ${where} (HTTP ${res.status})` +
+          (res.status === 401 ? ' — the origin is credential-gated; point SECUREX_MANIFEST at the file on the host' : ''),
+      );
+    }
+    return res.json();
+  }
+  const { readFileSync } = await import('node:fs');
+  return JSON.parse(readFileSync(where.replace(/^file:\/\//, ''), 'utf8'));
+}
+
 async function main() {
-  const res = await fetch(MANIFEST);
-  if (!res.ok) throw new Error(`devnet manifest unreachable at ${MANIFEST}`);
-  const manifest = (await res.json()) as {
+  const manifest = (await readManifest(MANIFEST)) as {
     chainId: number;
     contracts: { escrow: string; token: string; dispenser: string };
   };

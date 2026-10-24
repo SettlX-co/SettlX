@@ -30,8 +30,23 @@
 # missing relation. Schema and the code that reads it move together or they
 # drift, so both are in one transfer here.
 #
+# ## And the workspace packages the service imports
+#
+# deal-engine runs from TypeScript source under tsx, so sending `src` updates
+# it. Its two workspace dependencies do not work that way: `@settlx/shared`
+# and `@settlx/securex` both declare `main: ./dist/index.js`, so the running
+# service imports their BUILT output and never looks at their sources. Sending
+# deal-engine alone therefore deploys a service whose own code is current and
+# whose libraries are whatever was last built on the host — a split that
+# produces no error anywhere, because both halves are perfectly valid code.
+#
+# So they are sent and rebuilt here, before the restart. Their location is
+# derived from the service's own directory rather than written down: the
+# repo root is two levels up from services/deal-engine, which is a fact about
+# the workspace layout rather than about this host.
+#
 # Usage:
-#   ops/deploy-deal-engine.sh [ssh-host] [--no-migrate] [--no-restart]
+#   ops/deploy-deal-engine.sh [ssh-host] [--no-migrate] [--no-restart] [--no-packages]
 #
 set -euo pipefail
 
@@ -43,12 +58,19 @@ case "${1:-}" in "" | --*) ;; *) HOST="$1" ;; esac
 UNIT="settlx-deal-engine"
 MIGRATE=1
 RESTART=1
+PACKAGES=1
 for arg in "$@"; do
   case "$arg" in
     --no-migrate) MIGRATE=0 ;;
     --no-restart) RESTART=0 ;;
+    --no-packages) PACKAGES=0 ;;
   esac
 done
+
+# The workspace packages deal-engine imports as built output, as
+# "<path from repo root>:<name to print>". Add one here when deal-engine
+# gains a workspace dependency that ships a dist.
+WORKSPACE_PACKAGES="packages/shared:@settlx/shared services/securex:@settlx/securex"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here/services/deal-engine"
@@ -68,6 +90,18 @@ if ! ssh "$HOST" "test -d '$TARGET'"; then
 fi
 echo "  $TARGET"
 
+# services/deal-engine -> the workspace root. Derived, not written down, for
+# the same reason TARGET is asked of systemd: a path in this file goes stale
+# the moment the deployment moves, and nothing says so.
+ROOT="$(dirname "$(dirname "$TARGET")")"
+if ! ssh "$HOST" "test -f '$ROOT/pnpm-workspace.yaml'"; then
+  echo "expected a pnpm workspace at $ROOT (two levels above $TARGET) and found none." >&2
+  echo "if the layout has changed, this script's assumption about where the" >&2
+  echo "workspace packages live has changed with it." >&2
+  exit 1
+fi
+echo "  workspace root $ROOT"
+
 # --- what is about to change -------------------------------------------------
 # Printed before anything moves. A deploy you cannot describe afterwards is
 # one you cannot roll back either.
@@ -80,6 +114,29 @@ STAMP="$(date +%s)"
 ssh "$HOST" "cp -r '$TARGET/src' '$TARGET/../deal-engine-src-backup-$STAMP' 2>/dev/null || true"
 tar czf - src drizzle | ssh "$HOST" "cd '$TARGET' && tar xzf -"
 echo "  sent src/ and drizzle/ (previous src backed up as deal-engine-src-backup-$STAMP)"
+
+# --- the workspace packages, sent and REBUILT ---------------------------------
+# Rebuilt, not merely sent: the service imports their dist. A package whose
+# src is current and whose dist is not is the exact failure this is here to
+# prevent, and it is invisible — the old build runs perfectly.
+if [ "$PACKAGES" = 1 ]; then
+  say "sending and rebuilding the workspace packages"
+  for entry in $WORKSPACE_PACKAGES; do
+    rel="${entry%%:*}"
+    name="${entry##*:}"
+    if [ ! -d "$here/$rel/src" ]; then
+      echo "  $name: no src at $here/$rel — skipped" >&2
+      continue
+    fi
+    tar czf - -C "$here/$rel" src | ssh "$HOST" "cd '$ROOT/$rel' && tar xzf -"
+    if ssh "$HOST" "cd '$ROOT/$rel' && npx tsc -b 2>&1 | tail -5"; then
+      echo "  $name: sent and built"
+    else
+      echo "  $name: BUILD FAILED on $HOST — the service still has the old dist" >&2
+      exit 1
+    fi
+  done
+fi
 
 # --- migrate -----------------------------------------------------------------
 # Before the restart, deliberately. New code against an old schema fails on
@@ -108,6 +165,33 @@ fi
 # The check that would have caught the original bug: compare what is deployed
 # against what was just sent, rather than trusting that the copy went where it
 # was meant to.
+# --- the one dependency this script cannot deploy -----------------------------
+#
+# @securex/core is a `link:` dependency on the private blockchain repo, which
+# is a different repository and is not deployed from here. On this host it is
+# reached through a path next to the SettlX checkout.
+#
+# It is checked because it has already failed exactly the way the deploy path
+# did: the link pointed into /home/usecert, the deployment moved to /home/apps,
+# and the target stopped existing. Nothing said so. The service started
+# perfectly and vault creation and recovery failed at runtime, because that is
+# the first thing that imports it. Checking it on every deploy turns a silent
+# break into a line of output.
+#
+# To refresh it, from the chain repo:
+#   (cd packages/core && npx tsc -b .) \
+#     && tar czf - -C packages/core package.json dist \
+#        | ssh <host> "cd '<root>/../private blockchain/packages/core' && tar xzf -"
+#   ssh <host> "cd '<root>/../private blockchain/packages/core' && npm install --omit=dev"
+say "checking the linked chain package"
+if ssh "$HOST" "cd '$TARGET' && node -e \"require('@securex/core')\" 2>/dev/null"; then
+  echo "  @securex/core resolves and loads"
+else
+  echo "  WARNING: @securex/core does not load on $HOST." >&2
+  echo "  The service will start and vault creation and recovery will fail at" >&2
+  echo "  runtime. See the note above this check for how to refresh it." >&2
+fi
+
 say "verifying"
 # sha1sum on BOTH sides. The first version used `git hash-object` locally and
 # fell back to sha1sum remotely, where there is no repo -- git prepends a blob
@@ -118,6 +202,25 @@ LOCAL_SUM="$(sha1sum src/server.ts | cut -d' ' -f1)"
 REMOTE_SUM="$(ssh "$HOST" "cd '$TARGET' && sha1sum src/server.ts | cut -d' ' -f1" | tr -d '')"
 if [ "$LOCAL_SUM" = "$REMOTE_SUM" ]; then
   echo "  server.ts on $HOST matches the local copy"
+
+  # For the packages, matching sources are not the question — the service
+  # reads dist. So the check is that each dist is NEWER than the src beside
+  # it. A package whose src arrived and whose build did not fails here, which
+  # is the only way that mismatch ever announces itself.
+  if [ "$PACKAGES" = 1 ]; then
+    for entry in $WORKSPACE_PACKAGES; do
+      rel="${entry%%:*}"; name="${entry##*:}"
+      newest="$(ssh "$HOST" "cd '$ROOT/$rel' 2>/dev/null && { \
+        s=\$(find src -type f -newer dist/index.js 2>/dev/null | head -1); \
+        if [ ! -f dist/index.js ]; then echo NODIST; elif [ -n \"\$s\" ]; then echo STALE; else echo OK; fi; }" | tr -d '\r')"
+      case "$newest" in
+        OK)     echo "  $name: dist is newer than its sources" ;;
+        STALE)  echo "  $name: DIST IS OLDER THAN ITS SOURCES — the service is running the previous build" >&2; exit 1 ;;
+        NODIST) echo "  $name: no dist/index.js — the service cannot import it" >&2; exit 1 ;;
+        *)      echo "  $name: could not check ($newest)" >&2; exit 1 ;;
+      esac
+    done
+  fi
 else
   echo "  WARNING: server.ts differs between here and $TARGET" >&2
   echo "    local  $LOCAL_SUM" >&2
