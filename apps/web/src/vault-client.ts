@@ -46,12 +46,19 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     // A dead session here is a dead session everywhere. Without this the
     // error surfaced as this screen's own failure while the rest of the app
     // still believed it was signed in -- see `reportUnauthorized`.
-    if (res.status === 401) {
-      let code: string | undefined;
-      try { code = JSON.parse(body)?.code; } catch { /* not JSON; no code */ }
-      reportUnauthorized(path, code);
-    }
-    throw Object.assign(new Error(body || `${res.status} from ${path}`), { status: res.status });
+    // Parsed once, for both purposes: the machine-readable code that decides
+    // whether this is a dead session, and the human-readable message. Without
+    // the second the screen printed the whole body -- `Could not load your
+    // vault: {"error":"prove it","code":"STEP_UP_REQUIRED"}` -- which is a
+    // developer's view of a failure shown to somebody who cannot act on it.
+    let parsed: { error?: string; message?: string; code?: string } | undefined;
+    try { parsed = JSON.parse(body); } catch { /* not JSON: use the body as-is */ }
+    if (res.status === 401) reportUnauthorized(path, parsed?.code);
+    const msg = parsed?.error ?? parsed?.message ?? body ?? '';
+    throw Object.assign(
+      new Error(msg || `${res.status} from ${path}`),
+      { status: res.status, code: parsed?.code },
+    );
   }
   return res.json() as Promise<T>;
 }
