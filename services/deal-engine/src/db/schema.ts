@@ -555,6 +555,13 @@ export const kycSubmissions = pgTable('kyc_submissions', {
   // permanently retrievable by anyone who learns a hash.
   documentRef: text('document_ref'),
   documentSha256: text('document_sha256'),
+  // The back of an ID card, where its MRZ is. Same treatment as the front.
+  documentBackRef: text('document_back_ref'),
+  documentBackSha256: text('document_back_sha256'),
+  // What the server read off the document and how it compares with the
+  // typed details (kyc/document-check.ts). Encrypted: it holds the name and
+  // birth date as printed.
+  documentCheck: text('document_check'),
 
   reviewedBy: text('reviewed_by'),
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),

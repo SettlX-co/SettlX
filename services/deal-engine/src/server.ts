@@ -17,6 +17,8 @@ import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
 import { sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocumentIntegrityError } from './kyc-document';
+import { runDocumentCheck, type DocumentCheck, type KycRowForCheck } from './kyc/document-check';
+import { readMrz } from './kyc/ocr';
 import * as ctrl from './controller.service';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -2026,9 +2028,41 @@ app.get('/v1/kyc/me', { preHandler: requireAuth }, async (req, reply) => {
   // documentNumber is deliberately NOT returned. The applicant already knows
   // it, and echoing it back puts a passport number in every browser cache and
   // proxy log between here and them for no gain.
-  const { documentNumber, documentRef, ...safe } = row as any;
-  return reply.send({ ...safe, documentOnFile: !!documentRef });
+  //
+  // Nor is the document check. It is the reviewer's aid, and showing an
+  // applicant exactly which typed field disagrees with the document is a
+  // tutorial in making the next attempt agree.
+  const { documentNumber, documentRef, documentBackRef, documentCheck, ...safe } = row as any;
+  return reply.send({ ...safe, documentOnFile: !!documentRef, documentBackOnFile: !!documentBackRef });
 });
+
+// ---------------------------------------------------------------------------
+// The server's own check of the identity document (kyc/document-check.ts).
+// Runs in the background after every upload and every change of details.
+// ---------------------------------------------------------------------------
+
+const documentCheckDeps = {
+  // A getter: the key service is installed at boot, after this module loads.
+  get keys() { return keys(); },
+  loadRow: (id: string) => repo.kycById(id) as Promise<KycRowForCheck | null>,
+  store: (row: KycRowForCheck, check: DocumentCheck) => repo.setKycCheck(row.id, row.userId, check, {
+    front: row.documentSha256 ?? null, back: row.documentBackSha256 ?? null,
+  }),
+  fetchBlob: getBlob,
+  readMrz,
+  // The verdict only: what the document said is in the encrypted check, and
+  // the log has no need of a second copy.
+  audit: (row: KycRowForCheck, verdict: string) => repo.recordAudit(null, row.userId, 'KYC_DOCUMENT_CHECKED', {
+    submissionId: row.id, verdict,
+  }).then(() => undefined).catch(() => undefined),
+  now: () => new Date(),
+  log: app.log,
+};
+
+function checkDocumentInBackground(submissionId: string) {
+  void runDocumentCheck(documentCheckDeps, submissionId).catch((e) =>
+    app.log.error({ err: e, submissionId }, 'KYC document check crashed'));
+}
 
 app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -2070,6 +2104,9 @@ app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
     countryCode, documentType, resubmission: !!existing,
   }).catch(() => undefined);
 
+  // The typed details are half of what the check compares.
+  if (row && ((row as any).documentRef || (row as any).documentBackRef)) checkDocumentInBackground(row.id);
+
   return reply.code(201).send({ status: row?.status ?? 'PENDING', tier: row?.tier ?? 0 });
 });
 
@@ -2107,21 +2144,28 @@ app.post('/v1/kyc/document', { preHandler: requireAuth }, async (req, reply) => 
   // the private blob store. An identity document is the single worst thing to
   // put somewhere permanently retrievable, which is why nothing here can
   // reach IPFS.
+  // An ID card has two sides and its MRZ is on the back; a passport has one
+  // page that matters. `?side=back` stores the second side.
+  const side = (req.query as any)?.side === 'back' ? 'back' : 'front';
+  const previous = side === 'back' ? submission.documentBackRef : submission.documentRef;
+
   const sealed = await sealIdDocument(keys(), u.userId, plaintext);
   const storageRef = await putBlob(sealed.ciphertext);
-  await repo.attachKycDocument(u.userId, sealed.reference(storageRef), sealed.sha256);
+  await repo.attachKycDocument(u.userId, sealed.reference(storageRef), sealed.sha256, side);
 
   // A replaced scan is not kept. Nothing reads it any more, and an identity
   // document nobody can see from the app is one nobody remembers to erase.
-  if (submission.documentRef && storageRefOf(submission.documentRef) !== storageRef) {
-    await deleteBlob(storageRefOf(submission.documentRef)).catch((e) =>
+  if (previous && storageRefOf(previous) !== storageRef) {
+    await deleteBlob(storageRefOf(previous)).catch((e) =>
       req.log.warn({ err: e }, 'could not delete the replaced KYC document'));
   }
 
-  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: sealed.sha256, type: kind.contentType })
+  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: sealed.sha256, type: kind.contentType, side })
     .catch(() => undefined);
 
-  return reply.code(201).send({ uploaded: true, sha256: sealed.sha256 });
+  checkDocumentInBackground(submission.id);
+
+  return reply.code(201).send({ uploaded: true, sha256: sealed.sha256, side });
 });
 
 // The reviewer's view of the scan. SettlX only: Delubac can read the queue,
@@ -2137,11 +2181,14 @@ app.get('/v1/kyc/:id/document', { preHandler: requireSettlx }, async (req, reply
   const { id } = req.params as any;
   const row = await repo.kycById(String(id));
   if (!row) return reply.code(404).send({ error: 'not found' });
-  if (!row.documentRef) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
+  const side = (req.query as any)?.side === 'back' ? 'back' : 'front';
+  const ref = side === 'back' ? row.documentBackRef : row.documentRef;
+  const sha = side === 'back' ? row.documentBackSha256 : row.documentSha256;
+  if (!ref) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
 
   let plaintext: Buffer;
   try {
-    plaintext = await openIdDocument(keys(), row.userId, row.documentRef, row.documentSha256 ?? null, getBlob);
+    plaintext = await openIdDocument(keys(), row.userId, ref, sha ?? null, getBlob);
   } catch (e) {
     if (e instanceof IdDocumentIntegrityError) {
       req.log.error({ err: e, submissionId: row.id }, 'KYC document failed its integrity check');
@@ -2153,7 +2200,7 @@ app.get('/v1/kyc/:id/document', { preHandler: requireSettlx }, async (req, reply
   if (!kind) return reply.code(415).send({ error: 'the stored document is not a viewable format' });
 
   await repo.recordAudit(null, u.sub, 'KYC_DOCUMENT_VIEWED', {
-    submissionId: row.id, subject: row.userId, viewer: u.sub, sha256: row.documentSha256,
+    submissionId: row.id, subject: row.userId, viewer: u.sub, sha256: sha, side,
   });
 
   reply.header('Content-Type', kind.contentType);
@@ -2182,14 +2229,16 @@ app.post('/v1/kyc/:id/erase', { preHandler: requireSettlx }, async (req, reply) 
   if (row.status === 'ERASED') return reply.send({ status: 'ERASED' });
 
   let fileDeleted = false;
-  if (row.documentRef) {
+  for (const ref of [row.documentRef, row.documentBackRef]) {
+    if (!ref) continue;
+    let deleted: boolean;
     try {
-      fileDeleted = await deleteBlob(storageRefOf(row.documentRef));
+      deleted = await deleteBlob(storageRefOf(ref));
     } catch (e) {
       req.log.error({ err: e, submissionId: row.id }, 'KYC document delete failed');
       return reply.code(502).send({ error: 'the stored document could not be deleted, so nothing was erased' });
     }
-    if (!fileDeleted) {
+    if (!deleted) {
       // A pre-migration IPFS reference. It cannot be deleted by anyone, and
       // saying it was would be the one lie an erasure must not tell.
       return reply.code(409).send({
@@ -2197,6 +2246,7 @@ app.post('/v1/kyc/:id/erase', { preHandler: requireSettlx }, async (req, reply) 
         code: 'DOCUMENT_NOT_DELETABLE',
       });
     }
+    fileDeleted = true;
   }
 
   await repo.eraseKyc(row.id);
@@ -2211,9 +2261,31 @@ app.post('/v1/kyc/:id/erase', { preHandler: requireSettlx }, async (req, reply) 
 app.get('/v1/kyc', { preHandler: requireOperator }, async (req, reply) => {
   const status = (req.query as any)?.status as string | undefined;
   const rows = await repo.listKyc(status);
-  return reply.send(rows.map(({ documentNumber, documentRef, ...safe }: any) => ({
-    ...safe, documentOnFile: !!documentRef,
+  // The document number stays out of the queue, typed or as read off the
+  // document: the comparison says whether they agree, which is what review
+  // needs, and the number itself is one more copy to leak.
+  return reply.send(rows.map(({ documentNumber, documentRef, documentBackRef, documentCheck, ...safe }: any) => ({
+    ...safe,
+    documentOnFile: !!documentRef,
+    documentBackOnFile: !!documentBackRef,
+    documentCheck: documentCheck?.mrz
+      ? { ...documentCheck, mrz: { ...documentCheck.mrz, documentNumber: undefined } }
+      : documentCheck ?? null,
   })));
+});
+
+// Run the document check again, e.g. after a reviewer has seen a reading go
+// wrong on a poor photo and the applicant has uploaded a better one. SettlX
+// only, like everything that touches the document itself.
+app.post('/v1/kyc/:id/check', { preHandler: requireSettlx }, async (req, reply) => {
+  const { id } = req.params as any;
+  const row = await repo.kycById(String(id));
+  if (!row) return reply.code(404).send({ error: 'not found' });
+  if (!row.documentRef && !row.documentBackRef) {
+    return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
+  }
+  checkDocumentInBackground(row.id);
+  return reply.code(202).send({ state: 'running' });
 });
 
 app.post('/v1/kyc/:id/decision', { preHandler: requireOperator }, async (req, reply) => {

@@ -141,6 +141,13 @@
                         "when":  1790168174000,
                         "tag":  "0019_deposit_intents",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  20,
+                        "version":  "7",
+                        "when":  1792918800000,
+                        "tag":  "0020_kyc_document_check",
+                        "breakpoints":  true
                     }
                 ]
 }

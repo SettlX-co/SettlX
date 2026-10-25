@@ -18,7 +18,7 @@ module.exports = {
   // Scanning the rest of the path with `.*` avoids that, and the character
   // class covers Windows backslash separators.
   transformIgnorePatterns: [
-    'node_modules[/\\\\](?!.*(otplib|@otplib|@scure|@noble))',
+    'node_modules[/\\\\](?!.*(otplib|@otplib|@scure|@noble|mrz))',
   ],
 
   transform: {

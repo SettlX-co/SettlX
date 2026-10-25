@@ -193,6 +193,8 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // randomized ciphertext would break each of those silently, exactly as it
     // did for deal_amendments.proposedBy.
     text: ['legalName', 'companyName', 'registrationNumber', 'dateOfBirth', 'documentNumber', 'reviewNote'],
+    // The document check carries the MRZ's name, birth date and number.
+    json: ['documentCheck'],
   },
   seller_invites: {
     idColumn: 'id',

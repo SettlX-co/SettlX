@@ -3,7 +3,7 @@ import { api } from './api';
 import { useTranslation } from 'react-i18next';
 import { useToast } from './toast';
 import { Spinner } from './components/Loading';
-import { StatusPill } from './components/StatusPill';
+import { StatusPill, type PillTone } from './components/StatusPill';
 import { ShieldCheck, Upload, CheckCircle2 } from 'lucide-react';
 
 /**
@@ -23,10 +23,13 @@ type Kyc = {
   documentType?: string | null;
   reviewNote?: string | null;
   documentOnFile?: boolean;
+  documentBackOnFile?: boolean;
 };
 
-const statusTone = (s: string) =>
-  s === 'APPROVED' ? 'ok' : s === 'REJECTED' ? 'bad' : s === 'PENDING' ? 'warn' : 'muted';
+// StatusPill's own palette; 'ok'/'bad'/'warn' are not tones it has, which
+// left this badge uncoloured.
+const statusTone = (s: string): PillTone =>
+  s === 'APPROVED' ? 'emerald' : s === 'REJECTED' ? 'red' : s === 'PENDING' ? 'gold' : 'neutral';
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -63,10 +66,10 @@ export function Verification() {
     } finally { setBusy(''); }
   };
 
-  const upload = async (file: File) => {
-    setBusy('file'); setErr('');
+  const upload = async (file: File, side: 'front' | 'back' = 'front') => {
+    setBusy('file-' + side); setErr('');
     try {
-      await api.uploadKycDocument(file);
+      await api.uploadKycDocument(file, side);
       toast.success(t('kyc.documentUploaded'));
       await load();
     } catch (e: any) {
@@ -94,7 +97,7 @@ export function Verification() {
           <h2 className="text-xl inline-flex items-center gap-2">
             <ShieldCheck size={18} className="text-gold" />{t('kyc.title')}
           </h2>
-          <StatusPill label={t('kyc.status.' + kyc.status)} tone={statusTone(kyc.status) as any} />
+          <StatusPill label={t('kyc.status.' + kyc.status)} tone={statusTone(kyc.status)} />
         </div>
         <div className="hr-gold !mx-0 !my-4" />
         <p className="text-cream-dim text-sm">{t('kyc.explain.' + kyc.status)}</p>
@@ -161,17 +164,32 @@ export function Verification() {
           <h3 className="text-lg">{t('kyc.documentTitle')}</h3>
           <div className="hr-gold !mx-0" />
           <p className="text-cream-dim text-sm">{t('kyc.documentHint')}</p>
-          {kyc.documentOnFile && (
-            <p className="text-emerald-700 dark:text-emerald-300 text-sm inline-flex items-center gap-1">
-              <CheckCircle2 size={14} />{t('kyc.documentOnFile')}
-            </p>
-          )}
-          <label className="btn inline-flex items-center gap-2 cursor-pointer w-fit">
-            {busy === 'file' ? <Spinner size={13} /> : <Upload size={14} />}
-            {t('kyc.chooseFile')}
-            <input type="file" className="hidden" accept="application/pdf,image/jpeg,image/png,image/webp"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} />
-          </label>
+          {/* An ID card's machine-readable lines are on its back, so both
+              sides are asked for; a passport needs only its photo page. */}
+          <div className="space-y-3">
+            {((kyc.documentType ?? form.documentType) === 'national_id'
+              ? (['front', 'back'] as const) : (['front'] as const)).map((side) => {
+              const onFile = side === 'back' ? kyc.documentBackOnFile : kyc.documentOnFile;
+              const label = (kyc.documentType ?? form.documentType) === 'national_id'
+                ? t(side === 'back' ? 'kyc.sideBack' : 'kyc.sideFront') : t('kyc.sidePassport');
+              return (
+                <div key={side} className="flex flex-wrap items-center gap-3">
+                  <span className="text-cream text-sm min-w-[10rem]">{label}</span>
+                  <label className="btn inline-flex items-center gap-2 cursor-pointer w-fit text-sm">
+                    {busy === 'file-' + side ? <Spinner size={13} /> : <Upload size={14} />}
+                    {onFile ? t('kyc.replaceFile') : t('kyc.chooseFile')}
+                    <input type="file" className="hidden" accept="application/pdf,image/jpeg,image/png,image/webp"
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f, side); e.target.value = ''; }} />
+                  </label>
+                  {onFile && (
+                    <span className="text-emerald-700 dark:text-emerald-300 text-sm inline-flex items-center gap-1">
+                      <CheckCircle2 size={14} />{t('kyc.documentOnFile')}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
     </div>

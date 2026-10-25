@@ -850,10 +850,36 @@ export class DealRepository {
     return openRow(keys(), 'kyc_submissions', row);
   }
 
-  async attachKycDocument(userId: string, documentRef: string, sha256: string) {
+  async attachKycDocument(userId: string, documentRef: string, sha256: string, side: 'front' | 'back' = 'front') {
     await db.update(schema.kycSubmissions)
-      .set({ documentRef, documentSha256: sha256, updatedAt: new Date() })
+      .set(side === 'back'
+        ? { documentBackRef: documentRef, documentBackSha256: sha256, updatedAt: new Date() }
+        : { documentRef, documentSha256: sha256, updatedAt: new Date() })
       .where(eq(schema.kycSubmissions.userId, userId));
+  }
+
+  /**
+   * Stores a document check -- unless the documents changed while it ran.
+   *
+   * OCR takes seconds, and an applicant can upload a better photo in that
+   * time. A check finishing late must not land on top of the newer
+   * document's, so the write is conditional on the fingerprints the check
+   * read still being the ones on file.
+   */
+  async setKycCheck(id: string, userId: string, check: unknown, readFingerprints: { front: string | null; back: string | null }) {
+    const sealed = await sealRow(keys(), 'kyc_submissions', { id, userId, documentCheck: check });
+    const k = schema.kycSubmissions;
+    // One statement, so an upload landing between a read and a write cannot
+    // slip past the comparison.
+    const [updated] = await db.update(k)
+      .set({ documentCheck: sealed.documentCheck })
+      .where(and(
+        eq(k.id, id),
+        readFingerprints.front === null ? isNull(k.documentSha256) : eq(k.documentSha256, readFingerprints.front),
+        readFingerprints.back === null ? isNull(k.documentBackSha256) : eq(k.documentBackSha256, readFingerprints.back),
+      ))
+      .returning({ id: k.id });
+    return !!updated;
   }
 
   async listKyc(status?: string) {
@@ -913,6 +939,7 @@ export class DealRepository {
         legalName: null, companyName: null, registrationNumber: null,
         dateOfBirth: null, documentNumber: null, reviewNote: null,
         documentRef: null, documentSha256: null,
+        documentBackRef: null, documentBackSha256: null, documentCheck: null,
         updatedAt: new Date(),
       })
       .where(eq(schema.kycSubmissions.id, id))

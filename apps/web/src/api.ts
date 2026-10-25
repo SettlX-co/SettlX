@@ -569,10 +569,13 @@ export const api = {
     req<any[]>('GET', `/v1/kyc${status ? `?status=${status}` : ''}`),
   decideKyc: (id: string, decision: 'APPROVE' | 'REJECT', note?: string) =>
     req<{ status: string; tier: number }>('POST', `/v1/kyc/${id}/decision`, { decision, note }),
-  uploadKycDocument: async (file: File) => {
+  /** `side` is 'back' for the reverse of an ID card, where its MRZ is printed. */
+  uploadKycDocument: async (file: File, side: 'front' | 'back' = 'front') => {
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch(`${BASE}/v1/kyc/document`, { method: 'POST', credentials: 'include', body: fd });
+    const res = await fetch(`${BASE}/v1/kyc/document${side === 'back' ? '?side=back' : ''}`, {
+      method: 'POST', credentials: 'include', body: fd,
+    });
     const data = await res.json().catch(() => undefined);
     if (!res.ok) {
       const err = new Error(data?.error ?? `HTTP ${res.status}`);
@@ -588,10 +591,10 @@ export const api = {
    * written to disk or to the browser cache (the server sends no-store too).
    * Every call is an audited viewing on the server.
    */
-  kycDocument: async (submissionId: string): Promise<Blob> => {
+  kycDocument: async (submissionId: string, side: 'front' | 'back' = 'front'): Promise<Blob> => {
     let res: Response;
     try {
-      res = await fetch(`${BASE}/v1/kyc/${encodeURIComponent(submissionId)}/document`, {
+      res = await fetch(`${BASE}/v1/kyc/${encodeURIComponent(submissionId)}/document${side === 'back' ? '?side=back' : ''}`, {
         credentials: 'include', cache: 'no-store',
       });
     } catch {
@@ -607,6 +610,8 @@ export const api = {
     }
     return res.blob();
   },
+  /** Re-runs the server's document check; the result lands on the queue row. */
+  runKycCheck: (id: string) => req<{ state: 'running' }>('POST', `/v1/kyc/${id}/check`),
   eraseKyc: (id: string, reason: string) =>
     req<{ status: 'ERASED'; fileDeleted?: boolean }>('POST', `/v1/kyc/${id}/erase`, { reason }),
 

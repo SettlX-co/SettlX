@@ -810,7 +810,7 @@
     "documentType": "Type de document",
     "documentNumber": "Numéro du document",
     "documentTitle": "Pièce d'identité",
-    "documentHint": "Passeport ou carte d'identité. Stocké chiffré, lisible uniquement par SettlX.",
+    "documentHint": "La page photo de votre passeport, ou les deux faces de votre carte d'identité. Une photo ou un scan net, en PDF, JPEG, PNG ou WebP. Conservé chiffré et lisible uniquement par SettlX.",
     "documentOnFile": "Document reçu",
     "chooseFile": "Choisir un fichier",
     "documentUploaded": "Document envoyé.",
@@ -834,7 +834,11 @@
       "REJECTED": "Votre dossier a été refusé. Corrigez les informations ci-dessous et soumettez à nouveau.",
       "NOT_APPLICABLE": ""
     },
-    "unsupportedType": "Envoyez un PDF, ou une photo JPEG, PNG ou WebP du document."
+    "unsupportedType": "Envoyez un PDF, ou une photo JPEG, PNG ou WebP du document.",
+    "sideFront": "Recto de la carte",
+    "sideBack": "Verso de la carte (avec les lignes de <<<)",
+    "sidePassport": "Page photo du passeport",
+    "replaceFile": "Remplacer"
   },
   "kycQueue": {
     "title": "File de vérification",
@@ -873,7 +877,50 @@
     "erased": "Données d'identité effacées.",
     "eraseFailed": "Impossible d'effacer les données.",
     "notDeletable": "Ce document a été stocké sur un réseau public avant le changement de stockage et ne peut pas être supprimé d'ici. Rien n'a été effacé.",
-    "erasedNote": "Données d'identité effacées. Seule l'existence de la demande est conservée."
+    "erasedNote": "Données d'identité effacées. Seule l'existence de la demande est conservée.",
+    "viewFront": "Voir le recto",
+    "viewBack": "Voir le verso",
+    "check": {
+      "title": "Contrôle du document",
+      "running": "Lecture du document…",
+      "error": "Le contrôle du document n'a pas pu s'exécuter. Ouvrez le scan et vérifiez-le à l'œil.",
+      "rerun": "Contrôler à nouveau",
+      "rerunStarted": "Nouveau contrôle du document lancé.",
+      "rerunFailed": "Impossible de lancer le contrôle.",
+      "checkDigitsOk": "Chiffres de contrôle de la MRZ corrects",
+      "checkDigitsFailed": "Les chiffres de contrôle de la MRZ ne concordent pas",
+      "readFrom": {
+        "front": "lu au recto",
+        "back": "lu au verso"
+      },
+      "readOnDocument": "Sur le document : {{name}}, né(e) le {{dob}}, expire le {{expiry}}",
+      "unreadableHint": "Aucune zone de lecture automatique n'a été trouvée. La photo est peut-être floue, recadrée ou de la mauvaise face. Vérifiez le scan à l'œil ou demandez-en un plus net.",
+      "verdict": {
+        "consistent": "Conforme aux informations",
+        "needs_attention": "À examiner",
+        "unreadable": "Illisible"
+      },
+      "field": {
+        "name": "Nom",
+        "dateOfBirth": "Naissance",
+        "documentNumber": "Numéro",
+        "country": "Pays",
+        "documentType": "Type",
+        "expiry": "Validité"
+      },
+      "agreement": {
+        "match": "concorde",
+        "partial": "en partie",
+        "mismatch": "diffère",
+        "not_given": "non saisi",
+        "not_on_document": "absent du document"
+      },
+      "expiry": {
+        "valid": "valide",
+        "expired": "expiré",
+        "unknown": "inconnue"
+      }
+    }
   },
   "auth": {
     "passkeyRequiredTitle": "Connectez-vous avec votre clé d'accès",

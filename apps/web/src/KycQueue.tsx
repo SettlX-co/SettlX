@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useToast } from './toast';
 import { Spinner } from './components/Loading';
 import { StatusPill, type PillTone } from './components/StatusPill';
-import { ShieldCheck, Eye, Trash2 } from 'lucide-react';
+import { ShieldCheck, Eye, Trash2, RefreshCw } from 'lucide-react';
 
 /**
  * Operator review of identity submissions.
@@ -28,8 +28,30 @@ type Submission = {
   reviewNote?: string | null;
   reviewedBy?: string | null;
   documentOnFile?: boolean;
+  documentBackOnFile?: boolean;
+  documentCheck?: DocumentCheck | null;
   submittedAt: string;
 };
+
+type Agreement = 'match' | 'partial' | 'mismatch' | 'not_given' | 'not_on_document';
+/** What the server read off the document; see deal-engine kyc/document-check.ts. */
+type DocumentCheck =
+  | { state: 'running'; startedAt: string }
+  | { state: 'error'; at: string; reason: string }
+  | {
+      state: 'done'; checkedAt: string;
+      verdict: 'consistent' | 'needs_attention' | 'unreadable';
+      side: 'front' | 'back' | null;
+      mrz: null | {
+        format: string; valid: boolean; checkDigitsValid: boolean; corrections: number;
+        lastName: string | null; firstName: string | null; birthDate: string | null;
+        expirationDate: string | null; nationality: string | null; issuingState: string | null;
+      };
+      comparison: null | {
+        name: Agreement; dateOfBirth: Agreement; documentNumber: Agreement;
+        country: Agreement; documentType: Agreement; expiry: 'valid' | 'expired' | 'unknown';
+      };
+    };
 
 // Named for the pill's own palette. This mapped to 'ok'/'bad'/'warn', which
 // StatusPill has no classes for, so every status rendered uncoloured.
@@ -43,7 +65,7 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   const [filter, setFilter] = useState<'PENDING' | 'ALL'>('PENDING');
   const [busy, setBusy] = useState('');
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [viewing, setViewing] = useState<Submission | null>(null);
+  const [viewing, setViewing] = useState<{ row: Submission; side: 'front' | 'back' } | null>(null);
   const [erasing, setErasing] = useState<Submission | null>(null);
 
   const load = () =>
@@ -51,6 +73,26 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
       .then((r) => setRows(r as Submission[]))
       .catch(() => setRows([]));
   useEffect(() => { load(); }, [filter]);
+
+  // A check takes seconds; while any is running, look again shortly so the
+  // result appears without a manual refresh.
+  const anyRunning = !!rows?.some((r) => r.documentCheck?.state === 'running');
+  useEffect(() => {
+    if (!anyRunning) return;
+    const id = setTimeout(load, 4000);
+    return () => clearTimeout(id);
+  }, [anyRunning, rows]);
+
+  const recheck = async (row: Submission) => {
+    setBusy(row.id + 'CHECK');
+    try {
+      await api.runKycCheck(row.id);
+      toast.success(t('kycQueue.check.rerunStarted'));
+      await load();
+    } catch (e: any) {
+      toast.error(e?.message ?? t('kycQueue.check.rerunFailed'));
+    } finally { setBusy(''); }
+  };
 
   const decide = async (row: Submission, decision: 'APPROVE' | 'REJECT') => {
     const note = (notes[row.id] ?? '').trim();
@@ -115,13 +157,28 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
             <StatusPill label={r.status} tone={tone(r.status)} />
           </div>
 
+          {r.status !== 'ERASED' && r.documentCheck && <CheckSummary check={r.documentCheck} />}
+
           {/* SettlX only: Delubac reads the queue but has no use for the
               passport itself, and the server refuses it the scan. */}
           {!readOnly && r.status !== 'ERASED' && (
             <div className="flex flex-wrap gap-2">
               {r.documentOnFile && (
-                <button onClick={() => setViewing(r)} className="btn text-sm inline-flex items-center gap-1.5">
-                  <Eye size={14} aria-hidden="true" />{t('kycQueue.viewDocument')}
+                <button onClick={() => setViewing({ row: r, side: 'front' })} className="btn text-sm inline-flex items-center gap-1.5">
+                  <Eye size={14} aria-hidden="true" />
+                  {r.documentBackOnFile ? t('kycQueue.viewFront') : t('kycQueue.viewDocument')}
+                </button>
+              )}
+              {r.documentBackOnFile && (
+                <button onClick={() => setViewing({ row: r, side: 'back' })} className="btn text-sm inline-flex items-center gap-1.5">
+                  <Eye size={14} aria-hidden="true" />{t('kycQueue.viewBack')}
+                </button>
+              )}
+              {(r.documentOnFile || r.documentBackOnFile) && (
+                <button disabled={!!busy || r.documentCheck?.state === 'running'} onClick={() => recheck(r)}
+                  className="btn text-sm inline-flex items-center gap-1.5">
+                  {busy === r.id + 'CHECK' ? <Spinner size={13} /> : <RefreshCw size={14} aria-hidden="true" />}
+                  {t('kycQueue.check.rerun')}
                 </button>
               )}
               <button onClick={() => setErasing(r)}
@@ -160,7 +217,7 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
         </section>
       ))}
 
-      {viewing && <DocumentViewer submission={viewing} onClose={() => setViewing(null)} />}
+      {viewing && <DocumentViewer submission={viewing.row} side={viewing.side} onClose={() => setViewing(null)} />}
       {erasing && (
         <EraseDialog
           submission={erasing}
@@ -172,6 +229,65 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   );
 }
 
+const AGREEMENT_TONE: Record<Agreement, PillTone> = {
+  match: 'emerald', partial: 'gold', mismatch: 'red', not_given: 'neutral', not_on_document: 'neutral',
+};
+
+/** YYMMDD as printed in the MRZ, shown as DD/MM/YY: the century is not on the document. */
+const mrzDate = (d: string | null) => (d && /^\d{6}$/.test(d) ? `${d.slice(4, 6)}/${d.slice(2, 4)}/${d.slice(0, 2)}` : '—');
+
+/**
+ * The server's reading of the document, for the reviewer. It points at what
+ * to look at; it never decides. A reviewer still opens the scan.
+ */
+function CheckSummary({ check }: { check: DocumentCheck }) {
+  const { t } = useTranslation();
+  if (check.state === 'running') {
+    return <p className="text-cream-dim text-sm inline-flex items-center gap-2"><Spinner size={13} />{t('kycQueue.check.running')}</p>;
+  }
+  if (check.state === 'error') {
+    return <p className="text-red-600 dark:text-red-400 text-sm">{t('kycQueue.check.error')}</p>;
+  }
+  const verdictTone: PillTone = check.verdict === 'consistent' ? 'emerald' : check.verdict === 'needs_attention' ? 'gold' : 'neutral';
+  const c = check.comparison;
+  return (
+    <div className="rounded border border-ink-600 p-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="label">{t('kycQueue.check.title')}</span>
+        <StatusPill label={t('kycQueue.check.verdict.' + check.verdict)} tone={verdictTone} />
+        {check.mrz && (
+          <span className="text-cream-dim text-xs">
+            {check.mrz.checkDigitsValid ? t('kycQueue.check.checkDigitsOk') : t('kycQueue.check.checkDigitsFailed')}
+            {check.side ? ` · ${t('kycQueue.check.readFrom.' + check.side)}` : ''}
+          </span>
+        )}
+      </div>
+      {check.mrz && (
+        <p className="text-cream-dim text-xs">
+          {t('kycQueue.check.readOnDocument', {
+            name: [check.mrz.firstName, check.mrz.lastName].filter(Boolean).join(' ') || '—',
+            dob: mrzDate(check.mrz.birthDate),
+            expiry: mrzDate(check.mrz.expirationDate),
+          })}
+        </p>
+      )}
+      {c && (
+        <div className="flex flex-wrap gap-1.5">
+          {(['name', 'dateOfBirth', 'documentNumber', 'country', 'documentType'] as const).map((f) => (
+            <StatusPill key={f}
+              label={`${t('kycQueue.check.field.' + f)}: ${t('kycQueue.check.agreement.' + c[f])}`}
+              tone={AGREEMENT_TONE[c[f]]} />
+          ))}
+          <StatusPill
+            label={`${t('kycQueue.check.field.expiry')}: ${t('kycQueue.check.expiry.' + c.expiry)}`}
+            tone={c.expiry === 'valid' ? 'emerald' : c.expiry === 'expired' ? 'red' : 'neutral'} />
+        </div>
+      )}
+      {check.verdict === 'unreadable' && <p className="text-cream-dim text-xs">{t('kycQueue.check.unreadableHint')}</p>}
+    </div>
+  );
+}
+
 /**
  * The applicant's ID scan, shown from memory.
  *
@@ -179,14 +295,14 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
  * released when it closes. Nothing offers to save the file: a reviewer needs
  * to look at it, not to keep a copy outside the platform.
  */
-function DocumentViewer({ submission, onClose }: { submission: Submission; onClose: () => void }) {
+function DocumentViewer({ submission, side, onClose }: { submission: Submission; side: 'front' | 'back'; onClose: () => void }) {
   const { t } = useTranslation();
   const [state, setState] = useState<{ url: string; type: string } | { error: string } | null>(null);
 
   useEffect(() => {
     let url: string | null = null;
     let cancelled = false;
-    api.kycDocument(submission.id)
+    api.kycDocument(submission.id, side)
       .then((blob) => {
         if (cancelled) return;
         url = URL.createObjectURL(blob);
@@ -202,7 +318,7 @@ function DocumentViewer({ submission, onClose }: { submission: Submission; onClo
         });
       });
     return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
-  }, [submission.id]);
+  }, [submission.id, side]);
 
   const title = submission.companyName || submission.legalName || submission.userId.slice(0, 8);
 

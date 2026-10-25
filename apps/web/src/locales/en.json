@@ -810,7 +810,7 @@
     "documentType": "Document type",
     "documentNumber": "Document number",
     "documentTitle": "Identity document",
-    "documentHint": "A passport or national ID. Stored encrypted and readable only by SettlX.",
+    "documentHint": "The photo page of your passport, or both sides of your national ID card. A clear photo or scan, PDF, JPEG, PNG or WebP. Stored encrypted and readable only by SettlX.",
     "documentOnFile": "Document received",
     "chooseFile": "Choose file",
     "documentUploaded": "Document uploaded.",
@@ -834,7 +834,11 @@
       "REJECTED": "Your submission was not accepted. Correct the details below and submit again.",
       "NOT_APPLICABLE": ""
     },
-    "unsupportedType": "Upload a PDF, or a JPEG, PNG or WebP photo of the document."
+    "unsupportedType": "Upload a PDF, or a JPEG, PNG or WebP photo of the document.",
+    "sideFront": "Front of the card",
+    "sideBack": "Back of the card (with the lines of <<<)",
+    "sidePassport": "Passport photo page",
+    "replaceFile": "Replace"
   },
   "kycQueue": {
     "title": "Verification queue",
@@ -873,7 +877,50 @@
     "erased": "Identity data erased.",
     "eraseFailed": "Could not erase the data.",
     "notDeletable": "This document was stored on a public network before storage moved, and cannot be deleted from here. Nothing was erased.",
-    "erasedNote": "Identity data erased. Only the record that an application existed is kept."
+    "erasedNote": "Identity data erased. Only the record that an application existed is kept.",
+    "viewFront": "View front",
+    "viewBack": "View back",
+    "check": {
+      "title": "Document check",
+      "running": "Reading the document…",
+      "error": "The document check could not run. Open the scan and check it by eye.",
+      "rerun": "Check again",
+      "rerunStarted": "Checking the document again.",
+      "rerunFailed": "Could not start the check.",
+      "checkDigitsOk": "MRZ check digits correct",
+      "checkDigitsFailed": "MRZ check digits do not add up",
+      "readFrom": {
+        "front": "read from the front",
+        "back": "read from the back"
+      },
+      "readOnDocument": "On the document: {{name}}, born {{dob}}, expires {{expiry}}",
+      "unreadableHint": "No machine-readable zone was found. The photo may be blurred, cropped or of the wrong side. Check the scan by eye, or ask for a clearer one.",
+      "verdict": {
+        "consistent": "Matches the details",
+        "needs_attention": "Needs a closer look",
+        "unreadable": "Could not read it"
+      },
+      "field": {
+        "name": "Name",
+        "dateOfBirth": "Birth date",
+        "documentNumber": "Number",
+        "country": "Country",
+        "documentType": "Type",
+        "expiry": "Expiry"
+      },
+      "agreement": {
+        "match": "matches",
+        "partial": "partly",
+        "mismatch": "differs",
+        "not_given": "not typed",
+        "not_on_document": "not on document"
+      },
+      "expiry": {
+        "valid": "valid",
+        "expired": "expired",
+        "unknown": "unknown"
+      }
+    }
   },
   "auth": {
     "passkeyRequiredTitle": "Sign in with your passkey",
