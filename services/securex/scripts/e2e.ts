@@ -151,7 +151,13 @@ async function main() {
   check('deal is Created', (await sx.readDeal(dealId)).state === 'Created');
 
   const buyerBefore = await sx.tokenBalance(buyer.address);
-  await sx.fundFrom(dealId, buyer);
+  // The buyer SIGNS an allowance and sends nothing; the relay submits the
+  // permit and then `fund`. This is how a counterparty with no wallet and no
+  // gas puts money into escrow.
+  const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+  const permit = await sx.permitDigest(buyer.address, total + buffer, permitDeadline);
+  await sx.permitAndFund(dealId, buyer.address, permitDeadline,
+    await buyerId.wallet.signTypedData(permit.domain, permit.types, permit.value));
   check('deal is Funded', (await sx.readDeal(dealId)).state === 'Funded');
   const pulled = buyerBefore - (await sx.tokenBalance(buyer.address));
   check('funding took the price AND the guaranty fund', pulled === total + buffer,
@@ -171,6 +177,30 @@ async function main() {
     (await sx.tokenBalance(platform.address)) === fee);
   check('the fee came out of the buffer, not the price',
     (await sx.readDeal(dealId)).bufferSpent === fee);
+
+  // A cost paid out of the guaranty fund -- an inspection -- to an address
+  // that is not a party. The platform alone cannot do it, nor with the
+  // seller: the buyer must be one of the two.
+  const inspector = ethers.Wallet.createRandom().address;
+  const charge = buffer / 4n;
+  const chg = await sx.chargeBufferDigest(dealId, inspector, charge, 1001n);
+  const platformCharge = await platform.signTypedData(chg.domain, chg.types, chg.value);
+  const sellerCharge = await sellerId.wallet.signTypedData(chg.domain, chg.types, chg.value);
+  let chargeRefused = false;
+  try {
+    await sx.chargeBuffer(dealId, inspector, charge, 1001n, [platformCharge, sellerCharge]);
+  } catch {
+    chargeRefused = true;
+  }
+  check('a charge without the buyer is refused', chargeRefused);
+  await sx.chargeBuffer(dealId, inspector, charge, 1002n, await (async () => {
+    const c2 = await sx.chargeBufferDigest(dealId, inspector, charge, 1002n);
+    return [
+      await buyerId.wallet.signTypedData(c2.domain, c2.types, c2.value),
+      await platform.signTypedData(c2.domain, c2.types, c2.value),
+    ];
+  })());
+  check('the inspector was paid out of the fund', (await sx.tokenBalance(inspector)) === charge);
 
   const before = await sx.tokenBalance(sellerId.identity.address);
   const rel = await sx.releaseDigest(dealId, sellerId.identity.address, total, 2n);
@@ -204,8 +234,10 @@ async function main() {
   // The buyer ends down exactly the price and the fee: the rest of the
   // guaranty fund came back the moment the deal settled.
   const buyerNet = buyerBefore - (await sx.tokenBalance(buyer.address));
-  check('the unspent guaranty fund came back to the buyer', buyerNet === total + fee,
-    `buyer is down ${buyerNet}, expected ${total + fee}`);
+  check('the unspent guaranty fund came back to the buyer', buyerNet === total + fee + charge,
+    `buyer is down ${buyerNet}, expected ${total + fee + charge}`);
+  check('the buyer never sent a transaction',
+    (await provider.getTransactionCount(buyer.address)) === 0);
 
   // The product claim, as a number. A wallet that never sent a transaction
   // has nonce 0: the seller was paid ten tokens without ever touching the
@@ -218,6 +250,52 @@ async function main() {
     'platform signer never sent a transaction',
     (await provider.getTransactionCount(platform.address)) === 0,
   );
+
+  // ---- a deal created and never funded is cancelled by the registrar ------
+  {
+    const b = await deriveDealIdentity(PASS, dealSalt(`e2e-cb-${stamp}`));
+    const s2 = await deriveDealIdentity(PASS, dealSalt(`e2e-cs-${stamp}`));
+    const id = ethers.hexlify(ethers.randomBytes(32));
+    await sx.createDeal({
+      dealId: id, buyer: b.identity.address, seller: s2.identity.address, platform: platform.address,
+      total, buffer, fee, deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+      contentHash: ethers.keccak256('0x'), commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
+      content: new Uint8Array(),
+    });
+    await sx.cancelDeal(id);
+    check('an unfunded deal can be cancelled, and ends Refunded', (await sx.readDeal(id)).state === 'Refunded');
+  }
+
+  // ---- a funded, active deal refunded by buyer + platform ----------------
+  {
+    const b = await deriveDealIdentity(PASS, dealSalt(`e2e-rb-${stamp}`));
+    const s3 = await deriveDealIdentity(PASS, dealSalt(`e2e-rs-${stamp}`));
+    await (await dispenser.drip(b.identity.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
+    const id = ethers.hexlify(ethers.randomBytes(32));
+    await sx.createDeal({
+      dealId: id, buyer: b.identity.address, seller: s3.identity.address, platform: platform.address,
+      total, buffer, fee, deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+      contentHash: ethers.keccak256('0x'), commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
+      content: new Uint8Array(),
+    });
+    const start = await sx.tokenBalance(b.identity.address);
+    const pd = BigInt(Math.floor(Date.now() / 1000) + 3600);
+    const pm = await sx.permitDigest(b.identity.address, total + buffer, pd);
+    await sx.permitAndFund(id, b.identity.address, pd, await b.wallet.signTypedData(pm.domain, pm.types, pm.value));
+    const a2 = await sx.activateDigest(id, 1n);
+    await sx.activateDeal(id, 1n, [
+      await b.wallet.signTypedData(a2.domain, a2.types, a2.value),
+      await s3.wallet.signTypedData(a2.domain, a2.types, a2.value),
+    ]);
+    const rf = await sx.refundDigest(id, 900n);
+    await sx.refundDeal(id, 900n, [
+      await b.wallet.signTypedData(rf.domain, rf.types, rf.value),
+      await platform.signTypedData(rf.domain, rf.types, rf.value),
+    ]);
+    check('the refunded deal ends Refunded', (await sx.readDeal(id)).state === 'Refunded');
+    const lost = start - (await sx.tokenBalance(b.identity.address));
+    check('a refund returns everything but the fee already paid', lost === fee, `buyer is down ${lost}, expected ${fee}`);
+  }
 
   provider.destroy();
 }

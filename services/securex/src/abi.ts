@@ -14,6 +14,8 @@ export const ESCROW_ABI = [
   'function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
   'function getDeal(bytes32 dealId) view returns (tuple(address buyer,address seller,address platform,address token,uint256 total,uint256 released,uint256 buffer,uint256 fee,uint256 bufferSpent,uint64 deadline,uint8 state,bytes32 contentHash))',
   'function chargeBuffer(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
+  'function refund(bytes32 dealId, uint256 nonce, bytes[] sigs)',
+  'function cancel(bytes32 dealId)',
   'function attestShareDestroyed(bytes32 dealId, uint256 nonce, bytes sig)',
   'function purge(bytes32 dealId)',
   'function partyUsed(address) view returns (bool)',
@@ -43,6 +45,11 @@ export const ERC20_ABI = [
   'function symbol() view returns (string)',
   'function approve(address spender, uint256 amount) returns (bool)',
   'function transfer(address to, uint256 amount) returns (bool)',
+  // EIP-2612. What lets the platform fund a deal for a buyer who never sends
+  // a transaction: they sign the allowance, the relay submits it.
+  'function name() view returns (string)',
+  'function nonces(address owner) view returns (uint256)',
+  'function permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)',
 ] as const;
 
 /**

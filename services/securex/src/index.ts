@@ -41,7 +41,13 @@ export {
   escrowDomain,
   activatePayload,
   releasePayload,
+  refundPayload,
+  chargeBufferPayload,
+  permitPayload,
   ACTIVATE_TYPES,
   RELEASE_TYPES,
+  REFUND_TYPES,
+  CHARGE_BUFFER_TYPES,
+  PERMIT_TYPES,
   type TypedPayload,
 } from './typed-data';

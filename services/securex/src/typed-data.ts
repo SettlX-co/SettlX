@@ -48,6 +48,38 @@ export const RELEASE_TYPES: TypedTypes = {
   ],
 };
 
+export const REFUND_TYPES: TypedTypes = {
+  Refund: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/** A cost paid out of the guaranty fund. The escrow requires the buyer among the signers. */
+export const CHARGE_BUFFER_TYPES: TypedTypes = {
+  ChargeBuffer: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'to', type: 'address' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/**
+ * EIP-2612, as OpenZeppelin's ERC20Permit hashes it. Not in @securex/core:
+ * it is the token standard's struct, not the escrow's, and the token's own
+ * domain (its name, version "1") is read from the token at signing time.
+ */
+export const PERMIT_TYPES: TypedTypes = {
+  Permit: [
+    { name: 'owner', type: 'address' },
+    { name: 'spender', type: 'address' },
+    { name: 'value', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+  ],
+};
+
 export interface TypedPayload {
   domain: ethers.TypedDataDomain;
   types: TypedTypes;
@@ -91,6 +123,27 @@ export function releasePayload(
   };
 }
 
+export function refundPayload(chainId: bigint | number, escrow: string, dealId: string, nonce: bigint): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: REFUND_TYPES, value: { dealId, nonce } };
+}
+
+export function chargeBufferPayload(
+  chainId: bigint | number, escrow: string, dealId: string, to: string, amount: bigint, nonce: bigint,
+): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: CHARGE_BUFFER_TYPES, value: { dealId, to, amount, nonce } };
+}
+
+export function permitPayload(
+  chainId: bigint | number, token: string, tokenName: string,
+  owner: string, spender: string, value: bigint, nonce: bigint, deadline: bigint,
+): TypedPayload {
+  return {
+    domain: { name: tokenName, version: '1', chainId, verifyingContract: token },
+    types: PERMIT_TYPES,
+    value: { owner, spender, value, nonce, deadline },
+  };
+}
+
 /**
  * Compare these literals against `@securex/core`, the source of truth.
  *
@@ -103,6 +156,8 @@ export function assertMatchesCore(core: {
   ESCROW_DOMAIN_VERSION: string;
   ACTIVATE_TYPES: unknown;
   RELEASE_TYPES: unknown;
+  REFUND_TYPES?: unknown;
+  CHARGE_BUFFER_TYPES?: unknown;
 }): void {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   if (core.ESCROW_DOMAIN_NAME !== ESCROW_DOMAIN_NAME) {
@@ -120,5 +175,14 @@ export function assertMatchesCore(core: {
     throw new Error(
       `Release struct drifted from @securex/core: ${JSON.stringify(core.RELEASE_TYPES)}`,
     );
+  }
+  // Required, not optional: a core build too old to carry these is a link
+  // to the wrong commit, and signing a struct nobody checked is the failure
+  // this function exists to catch.
+  if (!same(core.REFUND_TYPES, REFUND_TYPES)) {
+    throw new Error(`Refund struct drifted from @securex/core: ${JSON.stringify(core.REFUND_TYPES)}`);
+  }
+  if (!same(core.CHARGE_BUFFER_TYPES, CHARGE_BUFFER_TYPES)) {
+    throw new Error(`ChargeBuffer struct drifted from @securex/core: ${JSON.stringify(core.CHARGE_BUFFER_TYPES)}`);
   }
 }

@@ -1,7 +1,9 @@
 import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
-import { activatePayload, releasePayload, type TypedPayload } from './typed-data';
+import {
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, type TypedPayload,
+} from './typed-data';
 
 /**
  * The order in `contracts/DealEscrow.sol:28`. Index-mapped, so the order here
@@ -117,6 +119,21 @@ export interface Securex {
     dealId: string, to: string, amount: bigint, nonce: bigint, sigs: string[],
   ): Promise<{ txHash: string }>;
 
+  /**
+   * Fund a deal for a buyer who sends nothing: the platform relays their
+   * EIP-2612 permit for exactly `total + buffer`, then `fund`. Both are
+   * registrar transactions; the buyer only signed.
+   */
+  permitAndFund(dealId: string, owner: string, deadline: bigint, signature: string): Promise<{ txHash: string }>;
+  /** Pay a cost out of the guaranty fund. Two signatures, one of them the buyer's. */
+  chargeBuffer(
+    dealId: string, to: string, amount: bigint, nonce: bigint, sigs: string[],
+  ): Promise<{ txHash: string }>;
+  /** Everything not yet released back to the buyer, and the unspent fund. */
+  refundDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
+  /** Close a deal that was created and never funded. Registrar only. */
+  cancelDeal(dealId: string): Promise<{ txHash: string }>;
+
   readDeal(dealId: string): Promise<DealState>;
   tokenBalance(who: string): Promise<bigint>;
   tokenDecimals(): Promise<number>;
@@ -125,6 +142,14 @@ export interface Securex {
   activateDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   /** The payload a counterparty signs to release. Never hand-build this. */
   releaseDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  refundDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
+  chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  /**
+   * The permit a buyer signs so the escrow may pull `value` from `owner`.
+   * Carries the token's CURRENT nonce for `owner`: a permit is good once,
+   * and one signed against a stale nonce is refused by the token.
+   */
+  permitDigest(owner: string, value: bigint, deadline: bigint): Promise<TypedPayload>;
 }
 
 export function connect(cfg: SecurexConfig): Securex {
@@ -149,6 +174,12 @@ export function connect(cfg: SecurexConfig): Securex {
 
   let cachedChainId: bigint | undefined;
   let cachedDecimals: number | undefined;
+  let cachedTokenName: string | undefined;
+  const tokenName = async (): Promise<string> => {
+    if (cachedTokenName === undefined) cachedTokenName = String(await token.name());
+    return cachedTokenName;
+  };
+  const asRegistrar = token.connect(registrar) as ethers.Contract;
 
   const chainId = async (): Promise<bigint> => {
     if (cachedChainId === undefined) cachedChainId = (await provider.getNetwork()).chainId;
@@ -300,6 +331,33 @@ export function connect(cfg: SecurexConfig): Securex {
       return { txHash: tx.hash };
     },
 
+    permitAndFund: async (dealId, owner, deadline, signature) => {
+      // The amount is read from the deal, never passed in: the permit must be
+      // for exactly what `fund` will pull, and the buyer signed that figure.
+      const deal = await readDealVia(escrow, dealId);
+      if (ethers.getAddress(owner) !== ethers.getAddress(deal.buyer)) {
+        throw new Error('the permit must come from the deal\'s buyer address');
+      }
+      const sig = ethers.Signature.from(signature);
+      await send(() =>
+        asRegistrar.permit(
+          owner, cfg.escrow, deal.total + deal.buffer, deadline, sig.v, sig.r, sig.s, GAS_CALL,
+        ) as Promise<ethers.ContractTransactionResponse>,
+      );
+      return send(() => escrow.fund(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>);
+    },
+
+    chargeBuffer: (dealId, to, amount, nonce, sigs) =>
+      send(() =>
+        escrow.chargeBuffer(dealId, to, amount, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      ),
+
+    refundDeal: (dealId, nonce, sigs) =>
+      send(() => escrow.refund(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    cancelDeal: (dealId) =>
+      send(() => escrow.cancel(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
     activateDeal: (dealId, nonce, sigs) =>
       send(() => escrow.activate(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
 
@@ -324,6 +382,17 @@ export function connect(cfg: SecurexConfig): Securex {
 
     releaseDigest: async (dealId, to, amount, nonce) =>
       releasePayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+
+    refundDigest: async (dealId, nonce) => refundPayload(await chainId(), cfg.escrow, dealId, nonce),
+
+    chargeBufferDigest: async (dealId, to, amount, nonce) =>
+      chargeBufferPayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+
+    permitDigest: async (owner, value, deadline) =>
+      permitPayload(
+        await chainId(), cfg.token, await tokenName(),
+        owner, cfg.escrow, value, (await token.nonces(owner)) as bigint, deadline,
+      ),
   };
 }
 
