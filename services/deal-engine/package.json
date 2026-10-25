@@ -31,7 +31,8 @@
     "proposals:strip-delubac": "dotenv -e .env -- tsx src/strip-delubac-approvals.ts",
     "mint": "dotenv -e .env -- tsx src/mint.ts",
     "kyc:approve": "dotenv -e .env -- tsx src/kyc-approve.ts",
-    "vault:recover": "dotenv -e .env -- tsx src/vault-recover.ts"
+    "vault:recover": "dotenv -e .env -- tsx src/vault-recover.ts",
+    "rails:stellar:setup": "tsx src/rails/stellar-setup.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

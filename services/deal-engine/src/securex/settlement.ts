@@ -29,7 +29,9 @@ type Party = 'BUYER' | 'SELLER';
 type StoredSigs = Partial<Record<Party, { signature: string; meta: any }>>;
 
 export interface SettlementDeps {
-  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'refundDeal' | 'readDeal' | 'devnetIssue'>;
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
+  /** Has the buyer opened a real deposit for this deal? Then no test money. */
+  depositOpened?: (dealId: string) => Promise<boolean>;
   env: () => Promise<SecurexEnv>;
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
   signatures: (dealId: string, action: string) => Promise<StoredSigs>;
@@ -38,6 +40,14 @@ export interface SettlementDeps {
 }
 
 const DEFAULT_WINDOW_SECS = 60 * 24 * 3600;
+
+/** The buyer's deposit has not brought enough onto SecureX yet. */
+export class DepositPendingError extends Error {
+  readonly code = 'DEPOSIT_PENDING';
+  constructor(readonly shortfall: bigint, decimals: number) {
+    super(`the deposit has not arrived yet: ${ethers.formatUnits(shortfall, decimals)} still to come`);
+  }
+}
 
 export class SecurexSettlement {
   constructor(private readonly d: SettlementDeps) {}
@@ -124,7 +134,14 @@ export class SecurexSettlement {
     const env = await this.d.env();
     const { toFund, total, fee } = amountsOf(deal, env.decimals);
 
-    await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+    // The buyer's deal address pays. What a deposit brought is used first;
+    // test money tops it up only on the devnet, and only for a buyer who
+    // has not opened a real deposit -- one who has waits for it to arrive.
+    const have = await this.d.sx.tokenBalance(buyer);
+    if (have < toFund) {
+      if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(toFund - have, env.decimals);
+      await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+    }
     const funded = await this.d.sx.permitAndFund(
       deal.escrowContractId, buyer, BigInt(permit.meta?.permitDeadline), permit.signature,
     );

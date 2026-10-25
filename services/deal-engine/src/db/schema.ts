@@ -681,7 +681,67 @@ export const depositIntents = pgTable('deposit_intents', {
   creditedAt: timestamp('credited_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** The deal this deposit funds, when it was opened from one. */
+  dealId: uuid('deal_id'),
+  /** The SecureX address the mint goes to: the buyer's deal address. */
+  recipient: text('recipient'),
+  /** Which rail: 'stellar-testnet'. */
+  network: text('network'),
+  /** How far the watcher has read this deposit account's payments. */
+  cursor: text('cursor'),
 }, (t) => ({
   byAccountRef: index('deposit_intents_account_ref_idx').on(t.accountRef),
   byUserStatus: index('deposit_intents_user_status_idx').on(t.userId, t.status),
+  byDeal: index('deposit_intents_deal_idx').on(t.dealId),
+}));
+
+/**
+ * One payment credited to a deposit, and whether its money has been swept.
+ * Unique on the payment's reference, as the Issuer's mint is.
+ */
+export const railDepositCredits = pgTable('rail_deposit_credits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  intentId: uuid('intent_id').notNull(),
+  depositRef: text('deposit_ref').notNull().unique(),
+  /** Base units: what arrived, the 0.2% fee, what was minted. */
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  mintTx: text('mint_tx'),
+  sweepTx: text('sweep_tx'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byIntent: index('rail_deposit_credits_intent_idx').on(t.intentId),
+}));
+
+/**
+ * A withdrawal from a SecureX deal address to another chain.
+ * REQUESTED -> BURNED -> PAID, or -> FAILED before anything was burned.
+ */
+export const securexWithdrawals = pgTable('securex_withdrawals', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  party: text('party').notNull(),
+  holder: text('holder').notNull(),
+  network: text('network').notNull(),
+  destination: text('destination').notNull(),
+  /** Base units: burned on SecureX, the 0.2% fee, paid out. */
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  redemptionRef: text('redemption_ref').notNull().unique(),
+  permitDeadline: text('permit_deadline').notNull(),
+  permitSignature: text('permit_signature').notNull(),
+  /** The holder's signature over where the money goes. */
+  intentSignature: text('intent_signature').notNull(),
+  status: text('status').notNull().default('REQUESTED'),
+  burnTx: text('burn_tx'),
+  payTx: text('pay_tx'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byDeal: index('securex_withdrawals_deal_idx').on(t.dealId),
+  byStatus: index('securex_withdrawals_status_idx').on(t.status),
 }));

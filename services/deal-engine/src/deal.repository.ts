@@ -2037,4 +2037,91 @@ export class DealRepository {
     return rows.length;
   }
 
+  // =========================================================================
+  // RAILS: deposits that fund a SecureX deal, and withdrawals from one
+  // =========================================================================
+
+  /** Open a deposit for a deal. `id` is chosen by the caller: it names the deposit account's key. */
+  async createDealDeposit(input: {
+    id: string; userId: string; dealId: string; recipient: string; network: string;
+    account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date;
+  }) {
+    const [row] = await db.insert(schema.depositIntents).values({
+      id: input.id, userId: input.userId, dealId: input.dealId, recipient: input.recipient,
+      network: input.network, accountRef: input.account, origin: input.origin, currency: 'USDC',
+      declaredAmount: input.gross, quotedFee: input.fee, quotedNet: input.net, expiresAt: input.expiresAt,
+    }).returning();
+    return row;
+  }
+
+  async dealDeposits(dealId: string) {
+    return db.select().from(schema.depositIntents)
+      .where(eq(schema.depositIntents.dealId, dealId))
+      .orderBy(desc(schema.depositIntents.createdAt));
+  }
+
+  /** Deposits still worth watching: opened from a deal in the last 30 days. */
+  async watchedDealDeposits(network: string) {
+    return db.select().from(schema.depositIntents).where(and(
+      eq(schema.depositIntents.network, network),
+      sql`${schema.depositIntents.dealId} IS NOT NULL`,
+      sql`${schema.depositIntents.createdAt} > now() - interval '30 days'`,
+    ));
+  }
+
+  async saveDepositCursor(id: string, cursor: string) {
+    await db.update(schema.depositIntents).set({ cursor }).where(eq(schema.depositIntents.id, id));
+  }
+
+  /** Record a credited payment. Once per payment; marks the deposit CREDITED. */
+  async recordDepositCredit(c: {
+    intentId: string; depositRef: string; gross: string; fee: string; net: string; mintTx: string | null;
+  }) {
+    await db.insert(schema.railDepositCredits).values(c).onConflictDoNothing();
+    await db.update(schema.depositIntents)
+      .set({ status: 'CREDITED', creditedAt: new Date(), depositRef: c.depositRef })
+      .where(and(eq(schema.depositIntents.id, c.intentId), sql`${schema.depositIntents.status} <> 'CREDITED'`));
+  }
+
+  async depositCredits(intentIds: string[]) {
+    if (!intentIds.length) return [];
+    return db.select().from(schema.railDepositCredits)
+      .where(sql`${schema.railDepositCredits.intentId} IN (${sql.join(intentIds.map((i) => sql`${i}`), sql`, `)})`);
+  }
+
+  async unsweptDepositCredits() {
+    return db.select({
+      credit: schema.railDepositCredits,
+      account: schema.depositIntents.accountRef,
+    }).from(schema.railDepositCredits)
+      .innerJoin(schema.depositIntents, eq(schema.depositIntents.id, schema.railDepositCredits.intentId))
+      .where(sql`${schema.railDepositCredits.sweepTx} IS NULL`);
+  }
+
+  async markDepositSwept(id: string, sweepTx: string) {
+    await db.update(schema.railDepositCredits).set({ sweepTx }).where(eq(schema.railDepositCredits.id, id));
+  }
+
+  async createWithdrawal(input: typeof schema.securexWithdrawals.$inferInsert) {
+    const [row] = await db.insert(schema.securexWithdrawals).values(input).returning();
+    return row;
+  }
+
+  async dealWithdrawals(dealId: string) {
+    return db.select().from(schema.securexWithdrawals)
+      .where(eq(schema.securexWithdrawals.dealId, dealId))
+      .orderBy(desc(schema.securexWithdrawals.createdAt));
+  }
+
+  async pendingWithdrawals() {
+    return db.select().from(schema.securexWithdrawals)
+      .where(sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`)
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  async updateWithdrawal(id: string, patch: Partial<typeof schema.securexWithdrawals.$inferInsert>) {
+    await db.update(schema.securexWithdrawals).set({ ...patch, updatedAt: new Date() })
+      .where(eq(schema.securexWithdrawals.id, id));
+  }
+
 }

@@ -23,7 +23,7 @@ const deal: SettlementDeal = {
 };
 const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
 
-function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active') {
+function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance = 0n) {
   const calls: Array<[string, ...any[]]> = [];
   const stored: Record<string, Record<string, { signature: string; meta: any }>> = {};
   const sx = {
@@ -34,6 +34,7 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active') {
     chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
     refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
     devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
+    tokenBalance: async () => buyerBalance,
     readDeal: async () => ({
       state: chainState, total: 1_000_000_000n, released: 0n, buffer: 100_000_000n, bufferSpent: 20_000_000n,
       deadline: BigInt(Math.floor(Date.now() / 1000) + 86400),
@@ -95,6 +96,30 @@ describe('funding and activating', () => {
     expect(calls[0][2]).toBe(1_100_000_000n);
     expect(calls[1]).toEqual(['permitAndFund', chainDealId(deal.id), buyerKey.address, BigInt(deadline), stored.permit.BUYER.signature]);
     expect(calls[2][2]).toBe(NONCE.activate);
+  });
+
+  async function signedFunding(stored: Record<string, any>) {
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
+    stored.activate = {
+      BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
+      SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
+    };
+  }
+
+  it('funds from what a deposit brought, with no test money', async () => {
+    const { s, calls, stored } = harness({ depositOpened: async () => true }, 'Active', 1_100_000_000n);
+    await signedFunding(stored);
+    await s.fund({ ...deal, escrowContractId: chainDealId(deal.id) });
+    expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+  });
+
+  it('waits for a deposit the buyer opened, rather than issuing test money', async () => {
+    const { s, calls, stored } = harness({ depositOpened: async () => true }, 'Active', 100_000_000n);
+    await signedFunding(stored);
+    await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) }))
+      .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 1_000_000_000n });
+    expect(calls).toEqual([]);
   });
 
   it('refuses to fund before the buyer has signed the permit', async () => {

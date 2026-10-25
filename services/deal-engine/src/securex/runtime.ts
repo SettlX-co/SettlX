@@ -39,6 +39,7 @@ export function securexSettlement(repo: DealRepository): SecurexSettlement {
     signatures: (dealId, action) => repo.partySignatures(dealId, action),
     platform: platformSigner,
     milestones: async (dealId) => (await repo.listMilestones(dealId)).map((m: any) => ({ id: m.id, seq: m.seq, pct: m.pct })),
+    depositOpened: async (dealId) => (await repo.dealDeposits(dealId)).length > 0,
   });
 }
 

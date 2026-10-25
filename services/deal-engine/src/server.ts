@@ -16,7 +16,13 @@ import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, type SecurexAction } from './securex/actions';
 import { securexEnv, dealKeyLookup } from './securex/runtime';
-import { keccak256, toUtf8Bytes } from 'ethers';
+import { ethers, keccak256, toUtf8Bytes } from 'ethers';
+import { amountsOf } from './securex/actions';
+import { verifyPartySignature } from './securex/seats';
+import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset } from './rails/stellar';
+import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
+import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
+import { startRails, stellarOrigin } from './rails/runtime';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
@@ -328,6 +334,22 @@ async function chargeAmountFor(dealId: string, seq: number, decimals: number): P
  * signature over this exact step, and keep the signature when it does.
  * Returns false when it has already answered the request. A no-op on Stellar.
  */
+/**
+ * The buyer approving finalisation while their deposit is still on its way.
+ * Refused, so the deal is not finalised into a funding step that cannot run;
+ * they approve once the deposit has arrived.
+ */
+async function depositStillComing(reply: any, deal: any): Promise<boolean> {
+  if (chainOf(deal) !== 'securex' || !(await repo.dealDeposits(deal.id)).length) return false;
+  const pos = await fundingPosition(deal);
+  if (pos.shortfall === 0n) return false;
+  reply.code(409).send({
+    error: `your deposit has not arrived yet: ${ethers.formatUnits(pos.shortfall, pos.env.decimals)} still to come. Approve once it has.`,
+    code: 'DEPOSIT_PENDING',
+  });
+  return true;
+}
+
 async function gateSecurexApproval(
   reply: any, deal: any, approver: string, action: SecurexAction,
   body: { signature?: unknown; permitDeadline?: unknown },
@@ -2031,6 +2053,7 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
     const b = (req.body as any) ?? {};
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
+    if (await depositStillComing(reply, deal)) return;
   }
   const p = await repo.createProposal(id, 'FINALISE', approver);
   return reply.code(201).send({
@@ -2052,6 +2075,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     const b = (req.body as any) ?? {};
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
+    if (await depositStillComing(reply, dealForApproval)) return;
   }
   let p;
   try { p = await repo.addApproval(id, 'FINALISE', approver); }
@@ -3859,6 +3883,250 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
  * deal as stored. The browser signs exactly this and sends the signature
  * with its approval, where it is rebuilt and checked.
  */
+// ===========================================================================
+// RAILS -- real money onto a SecureX deal, and back off it
+// ===========================================================================
+
+/** BUYER or SELLER for a customer on this deal, else null. */
+function partyOf(u: any, deal: any): 'BUYER' | 'SELLER' | null {
+  if (u.role !== 'CUSTOMER') return null;
+  return u.userId === deal.buyerId ? 'BUYER' : u.userId === deal.sellerId ? 'SELLER' : null;
+}
+
+function bigintsAsStrings(v: unknown) {
+  return JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x)));
+}
+
+/** What the buyer's deal address holds against what funding the deal takes. */
+async function fundingPosition(deal: any) {
+  const env = await securexEnv();
+  const { toFund } = amountsOf(deal, env.decimals);
+  const buyer = deal.buyerId ? await dealKeyAddress(deal.buyerId, deal.id) : null;
+  const balance = buyer ? await securex()!.sx.tokenBalance(buyer) : 0n;
+  return { env, buyer, toFund, balance, shortfall: toFund > balance ? toFund - balance : 0n };
+}
+
+async function depositsView(deal: any, decimals: number) {
+  const rows = await repo.dealDeposits(deal.id);
+  const credits = await repo.depositCredits(rows.map((r) => r.id));
+  return rows.map((r) => {
+    const mine = credits.filter((c) => c.intentId === r.id);
+    const received = mine.reduce((s, c) => s + BigInt(c.gross), 0n);
+    const credited = mine.reduce((s, c) => s + BigInt(c.net), 0n);
+    return {
+      id: r.id, network: r.network, address: r.accountRef, createdAt: r.createdAt,
+      amount: String(r.declaredAmount), fee: String(r.quotedFee), net: String(r.quotedNet),
+      received: ethers.formatUnits(received, decimals), credited: ethers.formatUnits(credited, decimals),
+      status: received === 0n ? 'AWAITING' : credited >= displayToBase(String(r.quotedNet), decimals) ? 'CREDITED' : 'PARTLY_CREDITED',
+      payments: mine.map((c) => ({ gross: ethers.formatUnits(BigInt(c.gross), decimals), net: ethers.formatUnits(BigInt(c.net), decimals), mintTx: c.mintTx, swept: !!c.sweepTx })),
+    };
+  });
+}
+
+/**
+ * Where the deal's funding stands, and the deposits opened for it.
+ * Readable by anyone who can see the deal.
+ */
+app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  const rail = stellarRail();
+  const pos = await fundingPosition(deal);
+  return reply.send({
+    rail: rail ? { network: rail.network, asset: { code: rail.asset.code, issuer: rail.asset.issuer! }, devnet: !!rail.issuer && pos.env.chainId === 90210n } : null,
+    buyerAddress: pos.buyer,
+    needed: ethers.formatUnits(pos.toFund, pos.env.decimals),
+    balance: ethers.formatUnits(pos.balance, pos.env.decimals),
+    shortfall: ethers.formatUnits(pos.shortfall, pos.env.decimals),
+    depositFeeBps: Number(DEPOSIT_FEE_BPS),
+    deposits: await depositsView(deal, pos.env.decimals),
+  });
+});
+
+/**
+ * The buyer opens a deposit for what the deal still needs.
+ *
+ * A Stellar account of its own, created and given its trustline at the
+ * platform's expense. Whatever arrives there in the rail's asset is minted,
+ * less 0.2%, to the buyer's deal address; the amount asked is the smallest
+ * that covers the shortfall after that fee.
+ */
+app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  const rail = stellarRail();
+  if (!rail) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
+  const pos = await fundingPosition(deal);
+  if (!pos.buyer) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  if (pos.shortfall === 0n) return reply.code(409).send({ error: 'your deal address already holds what the deal needs' });
+
+  const gross = depositGross(pos.shortfall);
+  const depositId = randomUUID();
+  const kp = depositKeypair(rail, depositId);
+  try {
+    await openDepositAccount(rail, kp);
+  } catch (e: any) {
+    req.log.error({ err: e?.message }, 'could not open a Stellar deposit account');
+    return reply.code(502).send({ error: 'the Stellar network did not accept the new deposit account; try again', code: 'RAIL_UNAVAILABLE' });
+  }
+  await repo.createDealDeposit({
+    id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network: rail.network,
+    account: kp.publicKey(), origin: stellarOrigin(rail),
+    gross: ethers.formatUnits(gross, pos.env.decimals),
+    fee: ethers.formatUnits(gross - depositNet(gross), pos.env.decimals),
+    net: ethers.formatUnits(depositNet(gross), pos.env.decimals),
+    expiresAt: new Date(Date.now() + 7 * 86_400_000),
+  });
+  await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network: rail.network, account: kp.publicKey(), amount: ethers.formatUnits(gross, pos.env.decimals) });
+  return reply.code(201).send((await depositsView(deal, pos.env.decimals)).find((d) => d.id === depositId));
+});
+
+/**
+ * DEVNET: pay a deposit from the test asset's issuer -- a real Stellar
+ * testnet payment, for a buyer with no Stellar wallet to hand.
+ */
+app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, depositId } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  const rail = stellarRail();
+  if (!rail?.issuer || (await securexEnv()).chainId !== 90210n) {
+    return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  }
+  const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
+  if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
+  const decimals = (await securexEnv()).decimals;
+  const txHash = await devnetPay(rail, dep.accountRef, displayToBase(String(dep.declaredAmount), decimals));
+  return reply.send({ txHash });
+});
+
+/** What withdrawing from my deal address would take, for me to sign. */
+async function withdrawalTerms(req: any, reply: any) {
+  const u = req.user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return null;
+  if (chainOf(deal) !== 'securex') { reply.code(404).send({ error: 'this deal does not settle on SecureX' }); return null; }
+  const party = partyOf(u, deal);
+  if (!party) { reply.code(403).send({ error: 'only the buyer or the seller withdraws from a deal' }); return null; }
+  const rail = stellarRail();
+  if (!rail) { reply.code(409).send({ error: 'withdrawals are not available on this deployment', code: 'RAIL_UNAVAILABLE' }); return null; }
+  const holder = await dealKeyAddress(u.userId, id);
+  if (!holder) { reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' }); return null; }
+  const env = await securexEnv();
+  const balance = await securex()!.sx.tokenBalance(holder);
+  return { u, deal, party, rail, holder, env, balance };
+}
+
+function parseWithdrawal(src: any, decimals: number, balance: bigint): { amount: bigint; destination: string } | string {
+  const destination = String(src?.destination ?? '').trim();
+  if (!/^G[A-Z2-7]{55}$/.test(destination)) return 'the destination must be a Stellar account (G...)';
+  let amount: bigint;
+  try { amount = displayToBase(String(src?.amount ?? ''), decimals); } catch { return 'the amount must be a number'; }
+  if (amount <= 0n) return 'the amount must be more than zero';
+  if (amount > balance) return `your deal address holds ${ethers.formatUnits(balance, decimals)}`;
+  return { amount, destination };
+}
+
+/** My balance on this deal and my withdrawals from it. */
+app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
+  const t = await withdrawalTerms(req, reply);
+  if (!t) return;
+  const rows = (await repo.dealWithdrawals(t.deal.id)).filter((w) => w.userId === t.u.userId);
+  const f = (x: string) => ethers.formatUnits(BigInt(x), t.env.decimals);
+  return reply.send({
+    address: t.holder, balance: ethers.formatUnits(t.balance, t.env.decimals),
+    network: t.rail.network, asset: { code: t.rail.asset.code, issuer: t.rail.asset.issuer },
+    withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
+    devnet: !!t.rail.issuer && t.env.chainId === 90210n,
+    withdrawals: rows.map((w) => ({
+      id: w.id, destination: w.destination, amount: f(w.gross), fee: f(w.fee), net: f(w.net),
+      status: w.status, burnTx: w.burnTx, payTx: w.payTx, error: w.error, createdAt: w.createdAt,
+    })),
+  });
+});
+
+/** The two messages a withdrawal needs signed: the permit to burn, and where the money goes. */
+app.get('/v1/deals/:id/securex/withdrawals/sign', { preHandler: requireAuth }, async (req, reply) => {
+  const t = await withdrawalTerms(req, reply);
+  if (!t) return;
+  const w = parseWithdrawal(req.query, t.env.decimals, t.balance);
+  if (typeof w === 'string') return reply.code(400).send({ error: w });
+  const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+  const permit = await securex()!.sx.redeemPermitDigest(t.holder, w.amount, permitDeadline);
+  const intent = withdrawIntentPayload(t.env.chainId, {
+    dealId: t.deal.id, network: t.rail.network, destination: w.destination, amount: w.amount, permitDeadline,
+  });
+  return reply.send(bigintsAsStrings({
+    permit, intent, permitDeadline,
+    amount: ethers.formatUnits(w.amount, t.env.decimals),
+    fee: ethers.formatUnits(w.amount - withdrawNet(w.amount), t.env.decimals),
+    net: ethers.formatUnits(withdrawNet(w.amount), t.env.decimals),
+  }));
+});
+
+/**
+ * Withdraw from my deal address to Stellar.
+ *
+ * Both signatures are checked here, against my registered deal key, before
+ * anything is recorded: the permit (rebuilt from the token's current nonce,
+ * so it must be the one the token will accept) and the destination. The
+ * burn and the payout then run in the background, burn first.
+ */
+app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
+  const t = await withdrawalTerms(req, reply);
+  if (!t) return;
+  const b = (req.body as any) ?? {};
+  const w = parseWithdrawal(b, t.env.decimals, t.balance);
+  if (typeof w === 'string') return reply.code(400).send({ error: w });
+  const permitDeadline = BigInt(Number(b.permitDeadline) || 0);
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  if (permitDeadline < now + 120n || permitDeadline > now + 7200n) {
+    return reply.code(400).send({ error: 'the permit\'s deadline must be between two minutes and two hours away', code: 'SIGNATURE_INVALID' });
+  }
+  if (typeof b.permitSignature !== 'string' || typeof b.intentSignature !== 'string') {
+    return reply.code(400).send({ error: 'sign the withdrawal first', code: 'SIGNATURE_REQUIRED' });
+  }
+  const permit = await securex()!.sx.redeemPermitDigest(t.holder, w.amount, permitDeadline);
+  const intent = withdrawIntentPayload(t.env.chainId, {
+    dealId: t.deal.id, network: t.rail.network, destination: w.destination, amount: w.amount, permitDeadline,
+  });
+  if (!verifyPartySignature(permit as any, b.permitSignature, t.holder) || !signedBy(intent, b.intentSignature, t.holder)) {
+    return reply.code(400).send({ error: 'the signatures do not match your key for this deal', code: 'SIGNATURE_INVALID' });
+  }
+  if (!(await trustsAsset(t.rail, w.destination))) {
+    return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${t.rail.asset.code} from this issuer` });
+  }
+  const row = await repo.createWithdrawal({
+    dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: t.rail.network,
+    destination: w.destination, gross: w.amount.toString(),
+    fee: (w.amount - withdrawNet(w.amount)).toString(), net: withdrawNet(w.amount).toString(),
+    redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`),
+    permitDeadline: permitDeadline.toString(), permitSignature: b.permitSignature, intentSignature: b.intentSignature,
+  });
+  await repo.recordAudit(t.deal.id, t.u.sub, 'WITHDRAWAL_REQUESTED', {
+    network: t.rail.network, destination: w.destination, amount: ethers.formatUnits(w.amount, t.env.decimals),
+  });
+  return reply.code(201).send({ id: row.id, status: row.status });
+});
+
+/** DEVNET: a fresh Stellar testnet account that accepts the asset, to withdraw to. */
+app.post('/v1/rails/stellar/test-account', { preHandler: requireAuth }, async (_req, reply) => {
+  const rail = stellarRail();
+  if (!rail?.issuer || (await securexEnv()).chainId !== 90210n) {
+    return reply.code(409).send({ error: 'test accounts are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  }
+  return reply.code(201).send({ account: await devnetReceiver(rail) });
+});
+
 app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id, action: raw } = req.params as any;
@@ -4547,6 +4815,9 @@ async function start() {
       .then(() => { if (sanctions.olderThan(REFRESH_EVERY_MS)) return refreshSanctions(); })
       .catch((e) => app.log.error({ err: e }, 'sanctions lists could not be loaded'));
     setInterval(() => { void refreshSanctions(); }, REFRESH_EVERY_MS).unref();
+
+    // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
+    if (startRails(repo, (msg, detail) => app.log.info({ detail }, msg))) app.log.info('rails running: stellar-testnet');
   } catch (err) {
     app.log.error(err);
     process.exit(1);
