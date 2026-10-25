@@ -152,6 +152,30 @@ export interface Securex {
    */
   devnetIssue(to: string, amount: bigint, depositRef: string): Promise<{ txHash: string | null }>;
 
+  /**
+   * Mint for a CONFIRMED deposit on an origin chain, under that chain's
+   * origin. One `depositRef`, one mint: a repeat is the Issuer's "already
+   * used", reported as `{ txHash: null }` so a watcher rerun after a crash
+   * does not fail on money it already credited.
+   */
+  issueDeposit(to: string, amount: bigint, origin: string, depositRef: string): Promise<{ txHash: string | null }>;
+  /**
+   * Burn `amount` from `owner` so the collateral can be paid out on `origin`.
+   *
+   * The token's burn spends an allowance to the Issuer, so the holder
+   * consents by signing a permit (`redeemPermitDigest`); this relays it and
+   * burns, and the holder sends nothing. A `redemptionRef` already burned is
+   * `{ txHash: null }`. Refused by the Issuer when the origin's backing
+   * cannot cover it.
+   */
+  redeemWithPermit(
+    owner: string, amount: bigint, origin: string, redemptionRef: string, deadline: bigint, signature: string,
+  ): Promise<{ txHash: string | null }>;
+  /** Has this redemption been burned already? */
+  redemptionDone(redemptionRef: string): Promise<boolean>;
+  /** How much collateral the Issuer counts on `origin`. */
+  backing(origin: string): Promise<bigint>;
+
   readDeal(dealId: string): Promise<DealState>;
   tokenBalance(who: string): Promise<bigint>;
   tokenDecimals(): Promise<number>;
@@ -168,6 +192,8 @@ export interface Securex {
    * and one signed against a stale nonce is refused by the token.
    */
   permitDigest(owner: string, value: bigint, deadline: bigint): Promise<TypedPayload>;
+  /** The permit a holder signs so the Issuer may burn `value` for a withdrawal. */
+  redeemPermitDigest(owner: string, value: bigint, deadline: bigint): Promise<TypedPayload>;
 }
 
 export function connect(cfg: SecurexConfig): Securex {
@@ -198,6 +224,17 @@ export function connect(cfg: SecurexConfig): Securex {
     return cachedTokenName;
   };
   const asRegistrar = token.connect(registrar) as ethers.Contract;
+
+  const issuerContract = (): ethers.Contract => {
+    if (!cfg.issuer) throw new Error('no Issuer configured');
+    return new ethers.Contract(cfg.issuer, [
+      'function issue(address token, address to, uint256 amount, bytes32 origin, bytes32 depositRef)',
+      'function redeem(address token, address from, uint256 amount, bytes32 origin, bytes32 redemptionRef)',
+      'function backing(address token, bytes32 origin) view returns (uint256)',
+      'function redemptionUsed(bytes32 redemptionRef) view returns (bool)',
+      'function depositUsed(bytes32 depositRef) view returns (bool)',
+    ], registrar);
+  };
 
   const chainId = async (): Promise<bigint> => {
     if (cachedChainId === undefined) cachedChainId = (await provider.getNetwork()).chainId;
@@ -286,6 +323,27 @@ export function connect(cfg: SecurexConfig): Securex {
     } catch (err) {
       registrar.reset();
       throw err;
+    }
+  };
+
+  /**
+   * Mint through the Issuer; a `depositRef` already used is done, not failed.
+   *
+   * Asked of the contract rather than read from the error: sends carry a
+   * fixed gas limit, so a revert is mined and its receipt has no reason.
+   */
+  const issueUnder = async (
+    to: string, amount: bigint, origin: string, depositRef: string,
+  ): Promise<{ txHash: string | null }> => {
+    const iss = issuerContract();
+    if ((await iss.depositUsed(depositRef)) as boolean) return { txHash: null };
+    try {
+      return await send(() =>
+        iss.issue(cfg.token, to, amount, origin, depositRef, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      );
+    } catch (e) {
+      if ((await iss.depositUsed(depositRef)) as boolean) return { txHash: null };
+      throw e;
     }
   };
 
@@ -380,19 +438,39 @@ export function connect(cfg: SecurexConfig): Securex {
       if ((await chainId()) !== DEVNET_CHAIN_ID) {
         throw new Error(`test money is issued on the devnet (${DEVNET_CHAIN_ID}) only`);
       }
-      if (!cfg.issuer) throw new Error('no Issuer configured for test money');
-      const issuer = new ethers.Contract(cfg.issuer, [
-        'function issue(address token, address to, uint256 amount, bytes32 origin, bytes32 depositRef)',
-      ], registrar);
+      return issueUnder(to, amount, DEVNET_TEST_ORIGIN, depositRef);
+    },
+
+    issueDeposit: (to, amount, origin, depositRef) => {
+      if (origin === DEVNET_TEST_ORIGIN) throw new Error('a real deposit cannot be minted as test money');
+      return issueUnder(to, amount, origin, depositRef);
+    },
+
+    redeemWithPermit: async (owner, amount, origin, redemptionRef, deadline, signature) => {
+      const iss = issuerContract();
+      if ((await iss.redemptionUsed(redemptionRef)) as boolean) return { txHash: null };
+      // A crash between the permit and the burn leaves the allowance in
+      // place and the permit's nonce spent, so the retry burns without it.
+      const allowance = (await token.allowance(owner, cfg.issuer)) as bigint;
+      if (allowance < amount) {
+        const sig = ethers.Signature.from(signature);
+        await send(() =>
+          asRegistrar.permit(owner, cfg.issuer, amount, deadline, sig.v, sig.r, sig.s, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        );
+      }
       try {
         return await send(() =>
-          issuer.issue(cfg.token, to, amount, DEVNET_TEST_ORIGIN, depositRef, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+          iss.redeem(cfg.token, owner, amount, origin, redemptionRef, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
         );
       } catch (e) {
-        if (/deposit already used/.test(String((e as Error)?.message ?? e))) return { txHash: null };
+        if ((await iss.redemptionUsed(redemptionRef)) as boolean) return { txHash: null };
         throw e;
       }
     },
+
+    redemptionDone: async (redemptionRef) => (await issuerContract().redemptionUsed(redemptionRef)) as boolean,
+
+    backing: async (origin) => (await issuerContract().backing(cfg.token, origin)) as bigint,
 
     activateDeal: (dealId, nonce, sigs) =>
       send(() => escrow.activate(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
@@ -429,6 +507,14 @@ export function connect(cfg: SecurexConfig): Securex {
         await chainId(), cfg.token, await tokenName(),
         owner, cfg.escrow, value, (await token.nonces(owner)) as bigint, deadline,
       ),
+
+    redeemPermitDigest: async (owner, value, deadline) => {
+      if (!cfg.issuer) throw new Error('no Issuer configured');
+      return permitPayload(
+        await chainId(), cfg.token, await tokenName(),
+        owner, cfg.issuer, value, (await token.nonces(owner)) as bigint, deadline,
+      );
+    },
   };
 }
 

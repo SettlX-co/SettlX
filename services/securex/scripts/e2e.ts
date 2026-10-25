@@ -6,6 +6,7 @@
  * takes half a minute; `test/` keeps the checks that need no chain. Run it:
  *
  *   SECUREX_REGISTRAR_KEY=0x... pnpm --filter @settlx/securex e2e
+ *   (SECUREX_ESCROW overrides the manifest's escrow after an upgrade; SECUREX_ISSUER adds the rails checks)
  *
  * It exits non-zero on any failed check, so CI can call it directly.
  *
@@ -109,7 +110,7 @@ async function main() {
   const provider = makeProvider(RPC, manifest.chainId);
 
   const sx = connect({
-    rpcUrl: RPC, provider, escrow: manifest.contracts.escrow,
+    rpcUrl: RPC, provider, escrow: process.env.SECUREX_ESCROW ?? manifest.contracts.escrow,
     token: manifest.contracts.token, registrarKey, chainId: manifest.chainId,
   });
 
@@ -295,6 +296,51 @@ async function main() {
     check('the refunded deal ends Refunded', (await sx.readDeal(id)).state === 'Refunded');
     const lost = start - (await sx.tokenBalance(b.identity.address));
     check('a refund returns everything but the fee already paid', lost === fee, `buyer is down ${lost}, expected ${fee}`);
+  }
+
+  // Rails: a deposit is minted under its origin, once; a withdrawal burns it
+  // back with the holder's permit, once, and never past the origin's backing.
+  const issuer = process.env.SECUREX_ISSUER;
+  if (!issuer) {
+    console.log('  skip rails checks: set SECUREX_ISSUER');
+  } else {
+    const rx = connect({
+      rpcUrl: RPC, provider, escrow: process.env.SECUREX_ESCROW ?? manifest.contracts.escrow,
+      token: manifest.contracts.token, registrarKey, chainId: manifest.chainId, issuer,
+    });
+    const h = await deriveDealIdentity(PASS, dealSalt(`e2e-rail-${stamp}`));
+    const who = h.identity.address;
+    const origin = ethers.id(`e2e-origin-${stamp}`);
+    const depositRef = ethers.id(`e2e-deposit-${stamp}`);
+    const minted = await rx.issueDeposit(who, 5_000_000n, origin, depositRef);
+    check('a deposit is minted', !!minted.txHash && (await rx.tokenBalance(who)) === 5_000_000n);
+    check('the same deposit is not minted twice', (await rx.issueDeposit(who, 5_000_000n, origin, depositRef)).txHash === null
+      && (await rx.tokenBalance(who)) === 5_000_000n);
+    check('the origin counts the deposit as backing', (await rx.backing(origin)) === 5_000_000n);
+    let testMoneyRefused = false;
+    try { await rx.issueDeposit(who, 1n, ethers.id('devnet-test-funds'), ethers.id(`e2e-tm-${stamp}`)); } catch { testMoneyRefused = true; }
+    check('a deposit cannot be minted as test money', testMoneyRefused);
+
+    const redemptionRef = ethers.id(`e2e-redeem-${stamp}`);
+    const dl = BigInt(Math.floor(Date.now() / 1000) + 3600);
+    const rp = await rx.redeemPermitDigest(who, 2_000_000n, dl);
+    const rsig = await h.wallet.signTypedData(rp.domain, rp.types, rp.value);
+    const burned = await rx.redeemWithPermit(who, 2_000_000n, origin, redemptionRef, dl, rsig);
+    check("a withdrawal burns with the holder's permit", !!burned.txHash && (await rx.tokenBalance(who)) === 3_000_000n
+      && (await rx.backing(origin)) === 3_000_000n && (await rx.redemptionDone(redemptionRef)));
+    check('the same withdrawal does not burn twice',
+      (await rx.redeemWithPermit(who, 2_000_000n, origin, redemptionRef, dl, rsig)).txHash === null
+      && (await rx.tokenBalance(who)) === 3_000_000n);
+
+    // Enough balance, but most of it backed on another origin.
+    await rx.issueDeposit(who, 5_000_000n, ethers.id(`e2e-origin2-${stamp}`), ethers.id(`e2e-deposit2-${stamp}`));
+    const big = await rx.redeemPermitDigest(who, 4_000_000n, dl);
+    let overRefused = false;
+    try {
+      await rx.redeemWithPermit(who, 4_000_000n, origin, ethers.id(`e2e-redeem2-${stamp}`), dl,
+        await h.wallet.signTypedData(big.domain, big.types, big.value));
+    } catch { overRefused = true; }
+    check("a withdrawal past the origin's backing is refused", overRefused && (await rx.tokenBalance(who)) === 8_000_000n);
   }
 
   provider.destroy();
