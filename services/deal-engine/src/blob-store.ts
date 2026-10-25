@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 /**
@@ -101,6 +101,13 @@ async function localGet(key: string): Promise<Buffer> {
   return assertIntegrity(key, await readFile(join(localRoot(), key)));
 }
 
+/** Already gone counts as deleted: erasure is retried, and the goal is absence. */
+async function localDelete(key: string): Promise<void> {
+  await unlink(join(localRoot(), key)).catch((e: any) => {
+    if (e?.code !== 'ENOENT') throw e;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // S3-compatible object store
 // ---------------------------------------------------------------------------
@@ -144,7 +151,7 @@ function encodePath(path: string): string {
  */
 export function signedRequest(
   cfg: S3Config,
-  method: 'GET' | 'PUT',
+  method: 'GET' | 'PUT' | 'DELETE',
   key: string,
   body: Buffer | undefined,
   now: Date,
@@ -199,6 +206,16 @@ async function s3Put(ciphertext: Buffer): Promise<string> {
   return `s3:${key}`;
 }
 
+async function s3Delete(key: string): Promise<void> {
+  const cfg = s3Config();
+  const { url, headers } = signedRequest(cfg, 'DELETE', key, undefined, new Date());
+  const res = await fetch(url, { method: 'DELETE', headers });
+  // S3 answers 204 whether or not the object existed, and some gateways 404.
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`object store DELETE failed: ${res.status} for ${key}`);
+  }
+}
+
 async function s3Get(key: string): Promise<Buffer> {
   const cfg = s3Config();
   const { url, headers } = signedRequest(cfg, 'GET', key, undefined, new Date());
@@ -251,6 +268,17 @@ export async function getBlob(ref: string): Promise<Buffer> {
   if (ref.startsWith('s3:')) return s3Get(ref.slice(3));
   // No scheme — a CID from before the move.
   return ipfsGet(ref);
+}
+
+/**
+ * Removes a stored object. Returns false for a legacy IPFS reference, which
+ * cannot be deleted by anyone -- the caller has to say so rather than report
+ * an erasure that did not happen.
+ */
+export async function deleteBlob(ref: string): Promise<boolean> {
+  if (ref.startsWith('file:')) { await localDelete(ref.slice(5)); return true; }
+  if (ref.startsWith('s3:')) { await s3Delete(ref.slice(3)); return true; }
+  return false;
 }
 
 /** True for references that still live on the public network. */

@@ -833,7 +833,8 @@
       "APPROVED": "You are verified and can create deals.",
       "REJECTED": "Your submission was not accepted. Correct the details below and submit again.",
       "NOT_APPLICABLE": ""
-    }
+    },
+    "unsupportedType": "Upload a PDF, or a JPEG, PNG or WebP photo of the document."
   },
   "kycQueue": {
     "title": "Verification queue",
@@ -856,7 +857,23 @@
       "passport": "Passport",
       "national_id": "National ID"
     },
-    "awaitingSettlx": "Awaiting review by SettlX."
+    "awaitingSettlx": "Awaiting review by SettlX.",
+    "viewDocument": "View ID",
+    "documentTitle": "Identity document — {{name}}",
+    "documentLogged": "Opening this document is recorded in the audit log.",
+    "documentFailed": "Could not open the document.",
+    "documentIntegrity": "The stored file does not match what was uploaded, so it is not shown. Ask the applicant to upload it again.",
+    "erase": "Erase identity data",
+    "eraseTitle": "Erase identity data — {{name}}",
+    "eraseBody": "This deletes the ID scan and every personal detail on this application. It cannot be undone. The audit log keeps that an application existed, when it was decided, and this erasure. The account cannot trade again until it is verified anew.",
+    "eraseReason": "Reason (recorded in the audit log)",
+    "eraseReasonRequired": "A reason is required.",
+    "eraseConfirm": "Erase permanently",
+    "cancel": "Cancel",
+    "erased": "Identity data erased.",
+    "eraseFailed": "Could not erase the data.",
+    "notDeletable": "This document was stored on a public network before storage moved, and cannot be deleted from here. Nothing was erased.",
+    "erasedNote": "Identity data erased. Only the record that an application existed is kept."
   },
   "auth": {
     "passkeyRequiredTitle": "Sign in with your passkey",

@@ -833,7 +833,8 @@
       "APPROVED": "Vous êtes vérifié et pouvez créer des transactions.",
       "REJECTED": "Votre dossier a été refusé. Corrigez les informations ci-dessous et soumettez à nouveau.",
       "NOT_APPLICABLE": ""
-    }
+    },
+    "unsupportedType": "Envoyez un PDF, ou une photo JPEG, PNG ou WebP du document."
   },
   "kycQueue": {
     "title": "File de vérification",
@@ -856,7 +857,23 @@
       "passport": "Passeport",
       "national_id": "Carte d'identité"
     },
-    "awaitingSettlx": "En attente d’examen par SettlX."
+    "awaitingSettlx": "En attente d’examen par SettlX.",
+    "viewDocument": "Voir la pièce d'identité",
+    "documentTitle": "Pièce d'identité — {{name}}",
+    "documentLogged": "L'ouverture de ce document est enregistrée dans le journal d'audit.",
+    "documentFailed": "Impossible d'ouvrir le document.",
+    "documentIntegrity": "Le fichier conservé ne correspond pas à celui qui a été envoyé ; il n'est donc pas affiché. Demandez au demandeur de l'envoyer à nouveau.",
+    "erase": "Effacer les données d'identité",
+    "eraseTitle": "Effacer les données d'identité — {{name}}",
+    "eraseBody": "Cette action supprime la pièce d'identité et toutes les données personnelles de cette demande. Elle est irréversible. Le journal d'audit conserve l'existence de la demande, la date de la décision et cet effacement. Le compte ne pourra plus effectuer de transactions avant une nouvelle vérification.",
+    "eraseReason": "Motif (enregistré dans le journal d'audit)",
+    "eraseReasonRequired": "Un motif est obligatoire.",
+    "eraseConfirm": "Effacer définitivement",
+    "cancel": "Annuler",
+    "erased": "Données d'identité effacées.",
+    "eraseFailed": "Impossible d'effacer les données.",
+    "notDeletable": "Ce document a été stocké sur un réseau public avant le changement de stockage et ne peut pas être supprimé d'ici. Rien n'a été effacé.",
+    "erasedNote": "Données d'identité effacées. Seule l'existence de la demande est conservée."
   },
   "auth": {
     "passkeyRequiredTitle": "Connectez-vous avec votre clé d'accès",

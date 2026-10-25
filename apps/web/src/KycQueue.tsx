@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import { Modal } from './components/Modal';
 import { api } from './api';
 import { useTranslation } from 'react-i18next';
 import { useToast } from './toast';
 import { Spinner } from './components/Loading';
-import { StatusPill } from './components/StatusPill';
-import { ShieldCheck } from 'lucide-react';
+import { StatusPill, type PillTone } from './components/StatusPill';
+import { ShieldCheck, Eye, Trash2 } from 'lucide-react';
 
 /**
  * Operator review of identity submissions.
@@ -17,7 +18,7 @@ import { ShieldCheck } from 'lucide-react';
 type Submission = {
   id: string;
   userId: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ERASED';
   tier: number;
   legalName?: string | null;
   companyName?: string | null;
@@ -30,7 +31,10 @@ type Submission = {
   submittedAt: string;
 };
 
-const tone = (s: string) => (s === 'APPROVED' ? 'ok' : s === 'REJECTED' ? 'bad' : 'warn');
+// Named for the pill's own palette. This mapped to 'ok'/'bad'/'warn', which
+// StatusPill has no classes for, so every status rendered uncoloured.
+const tone = (s: string): PillTone =>
+  s === 'APPROVED' ? 'emerald' : s === 'REJECTED' ? 'red' : s === 'ERASED' ? 'neutral' : 'gold';
 
 export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   const { t, i18n } = useTranslation();
@@ -39,6 +43,8 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   const [filter, setFilter] = useState<'PENDING' | 'ALL'>('PENDING');
   const [busy, setBusy] = useState('');
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [viewing, setViewing] = useState<Submission | null>(null);
+  const [erasing, setErasing] = useState<Submission | null>(null);
 
   const load = () =>
     api.listKyc(filter === 'PENDING' ? 'PENDING' : undefined)
@@ -106,8 +112,24 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
                 {new Date(r.submittedAt).toLocaleString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB')}
               </div>
             </div>
-            <StatusPill label={r.status} tone={tone(r.status) as any} />
+            <StatusPill label={r.status} tone={tone(r.status)} />
           </div>
+
+          {/* SettlX only: Delubac reads the queue but has no use for the
+              passport itself, and the server refuses it the scan. */}
+          {!readOnly && r.status !== 'ERASED' && (
+            <div className="flex flex-wrap gap-2">
+              {r.documentOnFile && (
+                <button onClick={() => setViewing(r)} className="btn text-sm inline-flex items-center gap-1.5">
+                  <Eye size={14} aria-hidden="true" />{t('kycQueue.viewDocument')}
+                </button>
+              )}
+              <button onClick={() => setErasing(r)}
+                className="btn text-sm inline-flex items-center gap-1.5 text-cream-dim hover:text-red-300 hover:border-red-400">
+                <Trash2 size={14} aria-hidden="true" />{t('kycQueue.erase')}
+              </button>
+            </div>
+          )}
 
           {r.status === 'PENDING' && !readOnly ? (
             <div className="space-y-2">
@@ -127,6 +149,8 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
             </div>
           ) : r.status === 'PENDING' ? (
             <p className="text-cream-dim/60 text-sm">{t('kycQueue.awaitingSettlx')}</p>
+          ) : r.status === 'ERASED' ? (
+            <p className="text-cream-dim text-sm">{t('kycQueue.erasedNote')}</p>
           ) : (
             <p className="text-cream-dim text-sm">
               {t('kycQueue.decidedBy', { who: r.reviewedBy ?? '—' })}
@@ -135,6 +159,121 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
           )}
         </section>
       ))}
+
+      {viewing && <DocumentViewer submission={viewing} onClose={() => setViewing(null)} />}
+      {erasing && (
+        <EraseDialog
+          submission={erasing}
+          onClose={() => setErasing(null)}
+          onErased={async () => { setErasing(null); await load(); }}
+        />
+      )}
     </div>
+  );
+}
+
+/**
+ * The applicant's ID scan, shown from memory.
+ *
+ * The bytes live in an object URL for as long as the dialog is open and are
+ * released when it closes. Nothing offers to save the file: a reviewer needs
+ * to look at it, not to keep a copy outside the platform.
+ */
+function DocumentViewer({ submission, onClose }: { submission: Submission; onClose: () => void }) {
+  const { t } = useTranslation();
+  const [state, setState] = useState<{ url: string; type: string } | { error: string } | null>(null);
+
+  useEffect(() => {
+    let url: string | null = null;
+    let cancelled = false;
+    api.kycDocument(submission.id)
+      .then((blob) => {
+        if (cancelled) return;
+        url = URL.createObjectURL(blob);
+        setState({ url, type: blob.type });
+      })
+      .catch((e: any) => {
+        if (cancelled) return;
+        const code = e?.body?.code;
+        setState({
+          error: code === 'DOCUMENT_INTEGRITY' ? t('kycQueue.documentIntegrity')
+            : code === 'NO_DOCUMENT' ? t('kycQueue.noDocument')
+              : e?.message ?? t('kycQueue.documentFailed'),
+        });
+      });
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
+  }, [submission.id]);
+
+  const title = submission.companyName || submission.legalName || submission.userId.slice(0, 8);
+
+  return (
+    <Modal onClose={onClose} maxWidth="max-w-4xl">
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-cream text-lg">{t('kycQueue.documentTitle', { name: title })}</h3>
+          <p className="text-cream-dim/70 text-xs mt-0.5">{t('kycQueue.documentLogged')}</p>
+        </div>
+        {!state && <div className="py-16 flex justify-center"><Spinner size={18} /></div>}
+        {state && 'error' in state && (
+          <p className="text-red-600 dark:text-red-400 text-sm py-6">{state.error}</p>
+        )}
+        {state && 'url' in state && (
+          state.type === 'application/pdf'
+            ? <iframe src={state.url} title={t('kycQueue.documentTitle', { name: title })}
+                className="w-full h-[70vh] rounded border border-ink-600 bg-white" />
+            : <img src={state.url} alt={t('kycQueue.documentTitle', { name: title })}
+                className="max-h-[70vh] w-auto mx-auto rounded border border-ink-600" />
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Erasing someone's identity data. A reason is required, because the reason
+ * is what the audit log will have to show for it later.
+ */
+function EraseDialog({ submission, onClose, onErased }: {
+  submission: Submission; onClose: () => void; onErased: () => void | Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const title = submission.companyName || submission.legalName || submission.userId.slice(0, 8);
+
+  const erase = async () => {
+    if (!reason.trim()) { setErr(t('kycQueue.eraseReasonRequired')); return; }
+    setBusy(true); setErr('');
+    try {
+      await api.eraseKyc(submission.id, reason.trim());
+      toast.success(t('kycQueue.erased'));
+      await onErased();
+    } catch (e: any) {
+      setErr(e?.body?.code === 'DOCUMENT_NOT_DELETABLE' ? t('kycQueue.notDeletable') : e?.message ?? t('kycQueue.eraseFailed'));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Modal onClose={onClose}>
+      <div className="space-y-3">
+        <h3 className="text-cream text-lg">{t('kycQueue.eraseTitle', { name: title })}</h3>
+        <p className="text-cream-dim text-sm leading-relaxed">{t('kycQueue.eraseBody')}</p>
+        <label className="block">
+          <span className="label">{t('kycQueue.eraseReason')}</span>
+          <textarea id="kyc-erase-reason" className="field w-full text-sm mt-1" rows={2}
+            value={reason} onChange={(e) => setReason(e.target.value)} />
+        </label>
+        {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="btn text-sm">{t('kycQueue.cancel')}</button>
+          <button disabled={busy} onClick={erase}
+            className="btn text-sm border-red-500/40 text-red-600 dark:text-red-300 hover:border-red-400">
+            {busy ? <Spinner size={13} /> : t('kycQueue.eraseConfirm')}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }

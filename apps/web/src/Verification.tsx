@@ -70,7 +70,11 @@ export function Verification() {
       toast.success(t('kyc.documentUploaded'));
       await load();
     } catch (e: any) {
-      setErr(e?.message ?? t('kyc.uploadFailed'));
+      // The server reads the file's first bytes, so a renamed file is caught
+      // there; say which formats work rather than echoing the refusal.
+      setErr(e?.body?.code === 'UNSUPPORTED_DOCUMENT_TYPE'
+        ? t('kyc.unsupportedType')
+        : e?.message ?? t('kyc.uploadFailed'));
     } finally { setBusy(''); }
   };
 
@@ -165,7 +169,7 @@ export function Verification() {
           <label className="btn inline-flex items-center gap-2 cursor-pointer w-fit">
             {busy === 'file' ? <Spinner size={13} /> : <Upload size={14} />}
             {t('kyc.chooseFile')}
-            <input type="file" className="hidden" accept="image/*,application/pdf"
+            <input type="file" className="hidden" accept="application/pdf,image/jpeg,image/png,image/webp"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} />
           </label>
         </section>

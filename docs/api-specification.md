@@ -129,6 +129,21 @@ guaranty fund in one transfer, so an approval for the price alone makes it rever
 `buffer` and `fee` are worked out by the server from `total` with integer arithmetic,
 and the client should use them as returned rather than recompute ten per cent itself.
 
+## Identity verification (KYC)
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | `/v1/kyc/me` | customer | Own status and details. The document number is never returned. |
+| POST | `/v1/kyc` | customer | Submit or resubmit details. `409 ALREADY_VERIFIED` once approved. |
+| POST | `/v1/kyc/document` | customer | Upload the ID scan (multipart). PDF, JPEG, PNG or WebP, judged by the file's first bytes; anything else is `415 UNSUPPORTED_DOCUMENT_TYPE`. A replaced scan is deleted. |
+| GET | `/v1/kyc` | operator (SettlX, Delubac read-only) | The review queue, decrypted. |
+| POST | `/v1/kyc/:id/decision` | operator | `APPROVE` or `REJECT`; a rejection needs a reason. |
+| GET | `/v1/kyc/:id/document` | SettlX operator | The ID scan, for review. Served inline with `Cache-Control: no-store`, after its SHA-256 is checked against the upload (`502 DOCUMENT_INTEGRITY` if not). Every viewing is audited as `KYC_DOCUMENT_VIEWED`. `404 NO_DOCUMENT` when none is on file. |
+| POST | `/v1/kyc/:id/erase` | SettlX operator | Body `{ "reason": "…" }`, required. Deletes the stored scan, then nulls every encrypted field and sets status `ERASED` (which the deal gate treats as not verified). Audited as `KYC_ERASED`. If the scan cannot be deleted, nothing is erased: `502`, or `409 DOCUMENT_NOT_DELETABLE` for a pre-migration IPFS reference. |
+
+ID scans uploaded from now on are sealed under the customer's own key rather than the
+shared document key; earlier scans still open under the shared key.
+
 ## Known gaps / TODO
 
 - `/release` currently defaults the amount; should derive from `totalAmount` minus fee.

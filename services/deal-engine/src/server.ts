@@ -15,7 +15,8 @@ import { securex } from './securex.service';
 import { keccak256, toUtf8Bytes } from 'ethers';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
-import { putBlob, getBlob } from './blob-store';
+import { putBlob, getBlob, deleteBlob } from './blob-store';
+import { sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocumentIntegrityError } from './kyc-document';
 import * as ctrl from './controller.service';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -2077,22 +2078,132 @@ app.post('/v1/kyc/document', { preHandler: requireAuth }, async (req, reply) => 
   if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
   const submission = await repo.kycForUser(u.userId);
   if (!submission) return reply.code(409).send({ error: 'submit your details before uploading a document' });
+  // The same rule as the details: the document an approval was granted on
+  // cannot be swapped afterwards, or the approval would vouch for a file no
+  // reviewer ever saw.
+  if (submission.status === 'APPROVED') {
+    return reply.code(409).send({
+      error: 'this account is already verified; contact SettlX to change the document on file',
+      code: 'ALREADY_VERIFIED',
+    });
+  }
 
   const file = await (req as any).file();
   if (!file) return reply.code(400).send({ error: 'no file' });
   const plaintext = await file.toBuffer();
 
-  // Same treatment as an LC document: encrypted, then into the private blob
-  // store. An identity document is the single worst thing to put somewhere
-  // permanently retrievable, which is why nothing here can reach IPFS.
-  const blob = encryptDocument(plaintext);
-  const storageRef = await putBlob(blob.ciphertext);
-  await repo.attachKycDocument(u.userId, `${storageRef}|${blob.iv}|${blob.authTag}`, blob.sha256);
+  // Judged by its first bytes, not by the name or type the client declared.
+  // A reviewer's browser will display this file, so only formats it shows
+  // inline -- and never HTML or SVG, which it would run -- are accepted.
+  const kind = sniffIdDocument(plaintext);
+  if (!kind) {
+    return reply.code(415).send({
+      error: 'upload a PDF, JPEG, PNG or WebP image of the document',
+      code: 'UNSUPPORTED_DOCUMENT_TYPE',
+    });
+  }
 
-  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: blob.sha256 })
+  // Encrypted under this customer's own key (see kyc-document.ts), then into
+  // the private blob store. An identity document is the single worst thing to
+  // put somewhere permanently retrievable, which is why nothing here can
+  // reach IPFS.
+  const sealed = await sealIdDocument(keys(), u.userId, plaintext);
+  const storageRef = await putBlob(sealed.ciphertext);
+  await repo.attachKycDocument(u.userId, sealed.reference(storageRef), sealed.sha256);
+
+  // A replaced scan is not kept. Nothing reads it any more, and an identity
+  // document nobody can see from the app is one nobody remembers to erase.
+  if (submission.documentRef && storageRefOf(submission.documentRef) !== storageRef) {
+    await deleteBlob(storageRefOf(submission.documentRef)).catch((e) =>
+      req.log.warn({ err: e }, 'could not delete the replaced KYC document'));
+  }
+
+  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: sealed.sha256, type: kind.contentType })
     .catch(() => undefined);
 
-  return reply.code(201).send({ uploaded: true, sha256: blob.sha256 });
+  return reply.code(201).send({ uploaded: true, sha256: sealed.sha256 });
+});
+
+// The reviewer's view of the scan. SettlX only: Delubac can read the queue,
+// because seeing who it holds funds for is the point, but it decides nothing
+// here and has no need for the passport itself -- every extra reader of an
+// identity document is a cost with no benefit.
+//
+// Every opening is written to the audit log. The scan goes to the reviewer's
+// screen and nowhere else: no caching anywhere on the way, and the browser is
+// told not to treat it as anything but the declared type.
+app.get('/v1/kyc/:id/document', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const row = await repo.kycById(String(id));
+  if (!row) return reply.code(404).send({ error: 'not found' });
+  if (!row.documentRef) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
+
+  let plaintext: Buffer;
+  try {
+    plaintext = await openIdDocument(keys(), row.userId, row.documentRef, row.documentSha256 ?? null, getBlob);
+  } catch (e) {
+    if (e instanceof IdDocumentIntegrityError) {
+      req.log.error({ err: e, submissionId: row.id }, 'KYC document failed its integrity check');
+      return reply.code(502).send({ error: 'the stored document failed its integrity check', code: 'DOCUMENT_INTEGRITY' });
+    }
+    throw e;
+  }
+  const kind = sniffIdDocument(plaintext);
+  if (!kind) return reply.code(415).send({ error: 'the stored document is not a viewable format' });
+
+  await repo.recordAudit(null, u.sub, 'KYC_DOCUMENT_VIEWED', {
+    submissionId: row.id, subject: row.userId, viewer: u.sub, sha256: row.documentSha256,
+  });
+
+  reply.header('Content-Type', kind.contentType);
+  reply.header('Content-Disposition', contentDisposition('inline', `identity-document.${kind.ext}`));
+  reply.header('Cache-Control', 'no-store, private');
+  reply.header('X-Content-Type-Options', 'nosniff');
+  // Even a PDF viewer gets no scripts, forms or navigation from this file.
+  reply.header('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'");
+  return reply.send(plaintext);
+});
+
+// Erasure. For a data-subject request, or a submission that should never have
+// been kept. SettlX only, a reason is required, and the act itself is audited
+// -- erasing evidence is exactly the kind of action an audit log exists for.
+//
+// The scan is deleted from storage first. If that fails nothing is erased, so
+// a record never says "erased" while the passport is still sitting on disk.
+app.post('/v1/kyc/:id/erase', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const reason = String((req.body as any)?.reason ?? '').trim();
+  if (!reason) return reply.code(400).send({ error: 'a reason is required to erase identity data' });
+
+  const row = await repo.kycById(String(id));
+  if (!row) return reply.code(404).send({ error: 'not found' });
+  if (row.status === 'ERASED') return reply.send({ status: 'ERASED' });
+
+  let fileDeleted = false;
+  if (row.documentRef) {
+    try {
+      fileDeleted = await deleteBlob(storageRefOf(row.documentRef));
+    } catch (e) {
+      req.log.error({ err: e, submissionId: row.id }, 'KYC document delete failed');
+      return reply.code(502).send({ error: 'the stored document could not be deleted, so nothing was erased' });
+    }
+    if (!fileDeleted) {
+      // A pre-migration IPFS reference. It cannot be deleted by anyone, and
+      // saying it was would be the one lie an erasure must not tell.
+      return reply.code(409).send({
+        error: 'this document is on a public network and cannot be deleted; erase it by hand and record why',
+        code: 'DOCUMENT_NOT_DELETABLE',
+      });
+    }
+  }
+
+  await repo.eraseKyc(row.id);
+  await repo.recordAudit(null, u.sub, 'KYC_ERASED', {
+    submissionId: row.id, subject: row.userId, reason, fileDeleted, erasedBy: u.institution,
+  });
+  return reply.send({ status: 'ERASED', fileDeleted });
 });
 
 // Operator queue. requireOperator already refuses Delubac every non-GET, so

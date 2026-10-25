@@ -888,6 +888,38 @@ export class DealRepository {
     return openRow(keys(), 'kyc_submissions', updated);
   }
 
+  /** One submission by its id, decrypted -- the reviewer's view of it. */
+  async kycById(id: string) {
+    const [row] = await db.select().from(schema.kycSubmissions)
+      .where(eq(schema.kycSubmissions.id, id)).limit(1);
+    return openRow(keys(), 'kyc_submissions', row);
+  }
+
+  /**
+   * Erases the identity behind a submission and keeps only the fact of it.
+   *
+   * Every encrypted field is nulled and the document reference dropped (the
+   * caller deletes the file itself first). What stays is what proves the
+   * platform did its job without saying who the person was: that a submission
+   * existed, its country and document type, when it was decided and by whom,
+   * and the audit trail. Status becomes ERASED, which the deal gate reads as
+   * "not verified" -- a customer who is erased cannot keep trading on an
+   * approval whose evidence is gone.
+   */
+  async eraseKyc(id: string) {
+    const [updated] = await db.update(schema.kycSubmissions)
+      .set({
+        status: 'ERASED', tier: 0,
+        legalName: null, companyName: null, registrationNumber: null,
+        dateOfBirth: null, documentNumber: null, reviewNote: null,
+        documentRef: null, documentSha256: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.kycSubmissions.id, id))
+      .returning({ id: schema.kycSubmissions.id, userId: schema.kycSubmissions.userId });
+    return updated ?? null;
+  }
+
   /** The gate. Plain boolean so call sites cannot get the comparison wrong. */
   async isKycApproved(userId: string): Promise<boolean> {
     const [row] = await db.select({ status: schema.kycSubmissions.status })

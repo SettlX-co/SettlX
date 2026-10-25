@@ -574,9 +574,41 @@ export const api = {
     fd.append('file', file);
     const res = await fetch(`${BASE}/v1/kyc/document`, { method: 'POST', credentials: 'include', body: fd });
     const data = await res.json().catch(() => undefined);
-    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data?.error ?? `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      (err as any).body = data;
+      throw err;
+    }
     return data as { uploaded: boolean; sha256: string };
   },
+  /**
+   * The applicant's ID scan, for a SettlX reviewer. Returned as a Blob so it
+   * can be shown from memory and dropped when the viewer closes: it is never
+   * written to disk or to the browser cache (the server sends no-store too).
+   * Every call is an audited viewing on the server.
+   */
+  kycDocument: async (submissionId: string): Promise<Blob> => {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/v1/kyc/${encodeURIComponent(submissionId)}/document`, {
+        credentials: 'include', cache: 'no-store',
+      });
+    } catch {
+      throw new Error('Network error — check your connection and try again.');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => undefined);
+      if (res.status === 401) reportUnauthorized(`/v1/kyc/${submissionId}/document`, data?.code);
+      const err = new Error(data?.error ?? `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      (err as any).body = data;
+      throw err;
+    }
+    return res.blob();
+  },
+  eraseKyc: (id: string, reason: string) =>
+    req<{ status: 'ERASED'; fileDeleted?: boolean }>('POST', `/v1/kyc/${id}/erase`, { reason }),
 
   // wallets
   provisionWallet: (userId: string) =>
