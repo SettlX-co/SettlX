@@ -3913,9 +3913,11 @@ async function depositsView(deal: any, decimals: number) {
     const mine = credits.filter((c) => c.intentId === r.id);
     const received = mine.reduce((s, c) => s + BigInt(c.gross), 0n);
     const credited = mine.reduce((s, c) => s + BigInt(c.net), 0n);
+    // Every figure through formatUnits, so the same amount always reads the same.
+    const fmt = (v: unknown) => ethers.formatUnits(displayToBase(String(v), decimals), decimals);
     return {
       id: r.id, network: r.network, address: r.accountRef, createdAt: r.createdAt,
-      amount: String(r.declaredAmount), fee: String(r.quotedFee), net: String(r.quotedNet),
+      amount: fmt(r.declaredAmount), fee: fmt(r.quotedFee), net: fmt(r.quotedNet),
       received: ethers.formatUnits(received, decimals), credited: ethers.formatUnits(credited, decimals),
       status: received === 0n ? 'AWAITING' : credited >= displayToBase(String(r.quotedNet), decimals) ? 'CREDITED' : 'PARTLY_CREDITED',
       payments: mine.map((c) => ({ gross: ethers.formatUnits(BigInt(c.gross), decimals), net: ethers.formatUnits(BigInt(c.net), decimals), mintTx: c.mintTx, swept: !!c.sweepTx })),
