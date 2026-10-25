@@ -237,7 +237,28 @@ Any funded state can also exit via `TIMELOCK_REFUND`, which needs no signer.
 SecureX is a private EVM chain (Hyperledger Besu, chain id 90210) that SettlX runs
 as a second on-chain path next to Stellar. It exists for trades where the parties
 want the escrow guarantees without the deal being visible on a public ledger.
-It runs as a devnet today.
+It runs as a devnet today, and every new deal on the devnet settles on it.
+
+**How a deal settles on SecureX.** Each deal records the chain it was created on
+(`deals.settlement_chain`), so deals already on Stellar keep settling there. On a
+SecureX deal the buyer and seller sign every money step themselves, in their
+browser, with the key their vault derives for that one deal; SettlX checks each
+signature as the approval arrives and cannot sign for them:
+
+- the seller signs activation when accepting the deal;
+- the buyer, approving finalisation, signs activation and a funding permit -- the
+  relay then funds the escrow from the buyer's deal address without the buyer
+  sending anything, and activates it;
+- each milestone is released on two signatures, the parties' or SettlX's (its seat
+  has its own key, separate from the relay's); after the deadline only buyer and
+  seller count;
+- each inspection fee is paid out of the guaranty fund once the buyer approves it;
+- a refund takes two signatures. Unlike the Stellar escrow there is no refund the
+  buyer can take alone after the deadline -- the seller must sign too.
+
+Banque Delubac has no seat on a SecureX deal. On the devnet the buyer's deal address
+receives test money for the price plus the fund, as Stellar's automatic mint does;
+real deposits and withdrawals through the bridges are the next step.
 
 **The escrow.** One `DealEscrow` contract holds every SecureX deal. As on Stellar,
 the signer set is buyer, seller and SettlX, and money only moves on two of the three

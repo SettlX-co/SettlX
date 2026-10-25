@@ -1062,7 +1062,7 @@
           },
           {
             "title": "How you pay",
-            "body": "By crypto deposit to the deal’s escrow, or by bank wire for deals set up for fiat. The deal becomes active once your payment is confirmed."
+            "body": "On SecureX you sign once in your browser and the deal is funded and activated for you: no wallet, no gas. On the devnet the money is test money. On Stellar, by crypto deposit to the deal’s escrow, or by bank wire for deals set up for fiat."
           },
           {
             "title": "Where your money sits",
@@ -1141,7 +1141,7 @@
       "SettlX can open your documents, because it has to in order to settle a dispute. Every access is logged."
     ],
     "demoTitle": "See a settlement happen",
-    "demoBody": "The SecureX screen runs one complete settlement on the SecureX chain and shows the buyer, the seller and SettlX side by side — useful for seeing who can do what before your first real deal.",
+    "demoBody": "Your real deals settle on SecureX too. This screen plays a whole settlement in one tab, showing the buyer, the seller and SettlX side by side — useful for seeing who signs what before your first deal.",
     "helpTitle": "When something looks wrong",
     "help": [
       {

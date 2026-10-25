@@ -129,6 +129,24 @@ guaranty fund in one transfer, so an approval for the price alone makes it rever
 `buffer` and `fee` are worked out by the server from `total` with integer arithmetic,
 and the client should use them as returned rather than recompute ten per cent itself.
 
+## SecureX deals
+
+A deal whose `settlementChain` is `securex` is approved with the parties' own signatures.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | `/v1/deals/:id/securex/sign/:step` | buyer or seller | The exact EIP-712 message to sign for a step: `activate`, `permit`, `release-<seq>`, `charge-<seq>` or `refund`. `409 DEAL_KEY_REQUIRED` until the caller has registered a key for the deal (`POST /v1/signing-keys`). |
+| POST | `/v1/deals/:id/securex/charges/:seq` | buyer | Approve the inspection fee on milestone `seq` being paid from the guaranty fund; pays it at once if the inspector has already reported. Body `{ signature }`. |
+
+On a SecureX deal these approval bodies carry signatures: `accept` (seller) `{ signature }`
+over `activate`; `finalise/propose|cosign` (buyer) `{ activateSignature, permitSignature,
+permitDeadline }`; milestone `release/propose|cosign` and `refund/propose|cosign` (buyer or
+seller) `{ signature }`. Each is checked against the party's registered deal key before the
+approval is recorded: `400 SIGNATURE_REQUIRED`, `400 SIGNATURE_INVALID`, `409 DEAL_KEY_REQUIRED`.
+Banque Delubac's approvals are refused (`409 NO_SECUREX_SEAT`), as are the deal-level
+`release/propose|cosign` (`409 RELEASE_BY_MILESTONE`) and the buyer's timelock refund
+(`409 NO_UNILATERAL_REFUND`).
+
 ## Identity verification (KYC)
 
 | Method | Path | Who | Purpose |
