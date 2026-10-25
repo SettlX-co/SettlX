@@ -18,9 +18,11 @@ import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
 import { sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocumentIntegrityError } from './kyc-document';
 import { runDocumentCheck, type DocumentCheck, type KycRowForCheck } from './kyc/document-check';
-import { readMrz } from './kyc/ocr';
+import { readMrz, pdfPages } from './kyc/ocr';
 import { SanctionsLists, REFRESH_EVERY_MS } from './kyc/sanctions/lists';
 import { screenApplicant, type SanctionsCheck } from './kyc/sanctions/applicant';
+import { findFaces, type FaceFound } from './kyc/face/engine';
+import { LivenessSessions, judge } from './kyc/face/liveness';
 import * as ctrl from './controller.service';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -2037,8 +2039,14 @@ app.get('/v1/kyc/me', { preHandler: requireAuth }, async (req, reply) => {
   //
   // And never the sanctions screen: telling an applicant they are being
   // looked at as a possible sanctions match is tipping off.
-  const { documentNumber, documentRef, documentBackRef, documentCheck, sanctionsCheck, ...safe } = row as any;
-  return reply.send({ ...safe, documentOnFile: !!documentRef, documentBackOnFile: !!documentBackRef });
+  const { documentNumber, documentRef, documentBackRef, documentCheck, sanctionsCheck, selfieRef, livenessCheck, ...safe } = row as any;
+  return reply.send({
+    ...safe,
+    documentOnFile: !!documentRef,
+    documentBackOnFile: !!documentBackRef,
+    // That the selfie check passed, and nothing about how the face compared.
+    selfieDone: livenessCheck?.verdict === 'passed',
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2234,6 +2242,94 @@ app.post('/v1/kyc/document', { preHandler: requireAuth }, async (req, reply) => 
   return reply.code(201).send({ uploaded: true, sha256: sealed.sha256, side });
 });
 
+// ---------------------------------------------------------------------------
+// The selfie check (kyc/face/). The browser takes the photos; this decides.
+// ---------------------------------------------------------------------------
+
+const livenessSessions = new LivenessSessions();
+const SELFIE_FRAME_MAX = 4 * 1024 * 1024;
+
+// Ten attempts an hour: enough for bad light and a shaky hand, not enough to
+// search for a way past the checks.
+const livenessRateLimit = {
+  rateLimit: { max: 10, timeWindow: '1 hour', keyGenerator: (req: any) => req.user?.userId ?? req.ip },
+};
+
+app.post('/v1/kyc/liveness/start', { preHandler: requireAuth, config: livenessRateLimit }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
+  const submission: any = await repo.kycForUser(u.userId);
+  if (!submission?.documentRef) {
+    return reply.code(409).send({ error: 'upload your identity document before the selfie check', code: 'DOCUMENT_REQUIRED' });
+  }
+  if (submission.status === 'APPROVED') {
+    return reply.code(409).send({ error: 'this account is already verified', code: 'ALREADY_VERIFIED' });
+  }
+  const s = livenessSessions.start(u.userId);
+  return reply.send({ sessionId: s.id, challenges: s.challenges, expiresAt: new Date(s.expiresAt).toISOString() });
+});
+
+app.post('/v1/kyc/liveness/:sessionId', { preHandler: requireAuth, config: livenessRateLimit }, async (req, reply) => {
+  const u = (req as any).user;
+  if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
+  const session = livenessSessions.take(String((req.params as any).sessionId), u.userId);
+  if (!session) return reply.code(404).send({ error: 'no such selfie check; start again', code: 'LIVENESS_SESSION_INVALID' });
+  if (session === 'expired') return reply.code(410).send({ error: 'the selfie check took too long; start again', code: 'LIVENESS_SESSION_INVALID' });
+  const submission: any = await repo.kycForUser(u.userId);
+  if (!submission?.documentRef) return reply.code(409).send({ error: 'upload your identity document first', code: 'DOCUMENT_REQUIRED' });
+
+  // One photo per instruction, in order. Judged by content like the document.
+  const photos: Buffer[] = [];
+  for await (const part of (req as any).files()) {
+    const data: Buffer = await part.toBuffer();
+    if (data.length > SELFIE_FRAME_MAX || !sniffIdDocument(data) || sniffIdDocument(data)!.contentType === 'application/pdf') {
+      return reply.code(415).send({ error: 'each photo must be a JPEG, PNG or WebP under 4 MB', code: 'UNSUPPORTED_DOCUMENT_TYPE' });
+    }
+    photos.push(data);
+  }
+  if (photos.length !== session.challenges.length) {
+    return reply.code(400).send({ error: `expected ${session.challenges.length} photos, got ${photos.length}` });
+  }
+
+  const frames: FaceFound[][] = [];
+  for (const p of photos) frames.push(await findFaces(p));
+
+  // The document's face: the front for an ID card, the photo page for a
+  // passport -- either way the side stored as the front.
+  let documentFaces: FaceFound[] | null = null;
+  try {
+    const doc = await openIdDocument(keys(), u.userId, submission.documentRef, submission.documentSha256 ?? null, getBlob);
+    const kind = sniffIdDocument(doc);
+    const image = kind?.contentType === 'application/pdf' ? (await pdfPages(doc))[0] : doc;
+    if (image) documentFaces = await findFaces(image);
+  } catch (e) {
+    req.log.warn({ err: e }, 'selfie check: the document could not be read for a face');
+  }
+
+  const check = judge(session.challenges, frames, documentFaces, new Date());
+
+  // Keep one straight-on photo for the reviewer, sealed like the document.
+  const straightAt = session.challenges.findIndex((c, i) => c === 'straight' && frames[i].length === 1);
+  let selfie: { ref: string; sha256: string } | null = null;
+  if (straightAt >= 0) {
+    const sealed = await sealIdDocument(keys(), u.userId, photos[straightAt]);
+    const storageRef = await putBlob(sealed.ciphertext);
+    selfie = { ref: sealed.reference(storageRef), sha256: sealed.sha256 };
+    if (submission.selfieRef && storageRefOf(submission.selfieRef) !== storageRef) {
+      await deleteBlob(storageRefOf(submission.selfieRef)).catch((e) =>
+        req.log.warn({ err: e }, 'could not delete the replaced selfie'));
+    }
+  }
+  await repo.setLivenessResult(submission.id, u.userId, selfie, check);
+  await repo.recordAudit(null, u.userId, 'KYC_LIVENESS_CHECKED', {
+    submissionId: submission.id, verdict: check.verdict, document: check.document,
+  }).catch(() => undefined);
+
+  // The applicant learns whether to try again, and why in broad terms. Not
+  // how their face compared with the document: that is for the reviewer.
+  return reply.send({ passed: check.verdict === 'passed', retry: check.retry });
+});
+
 // The reviewer's view of the scan. SettlX only: Delubac can read the queue,
 // because seeing who it holds funds for is the point, but it decides nothing
 // here and has no need for the passport itself -- every extra reader of an
@@ -2247,9 +2343,10 @@ app.get('/v1/kyc/:id/document', { preHandler: requireSettlx }, async (req, reply
   const { id } = req.params as any;
   const row = await repo.kycById(String(id));
   if (!row) return reply.code(404).send({ error: 'not found' });
-  const side = (req.query as any)?.side === 'back' ? 'back' : 'front';
-  const ref = side === 'back' ? row.documentBackRef : row.documentRef;
-  const sha = side === 'back' ? row.documentBackSha256 : row.documentSha256;
+  const q = (req.query as any)?.side;
+  const side = q === 'back' ? 'back' : q === 'selfie' ? 'selfie' : 'front';
+  const ref = side === 'back' ? row.documentBackRef : side === 'selfie' ? (row as any).selfieRef : row.documentRef;
+  const sha = side === 'back' ? row.documentBackSha256 : side === 'selfie' ? (row as any).selfieSha256 : row.documentSha256;
   if (!ref) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
 
   let plaintext: Buffer;
@@ -2295,7 +2392,7 @@ app.post('/v1/kyc/:id/erase', { preHandler: requireSettlx }, async (req, reply) 
   if (row.status === 'ERASED') return reply.send({ status: 'ERASED' });
 
   let fileDeleted = false;
-  for (const ref of [row.documentRef, row.documentBackRef]) {
+  for (const ref of [row.documentRef, row.documentBackRef, (row as any).selfieRef]) {
     if (!ref) continue;
     let deleted: boolean;
     try {
@@ -2330,10 +2427,11 @@ app.get('/v1/kyc', { preHandler: requireOperator }, async (req, reply) => {
   // The document number stays out of the queue, typed or as read off the
   // document: the comparison says whether they agree, which is what review
   // needs, and the number itself is one more copy to leak.
-  return reply.send(rows.map(({ documentNumber, documentRef, documentBackRef, documentCheck, ...safe }: any) => ({
+  return reply.send(rows.map(({ documentNumber, documentRef, documentBackRef, documentCheck, selfieRef, ...safe }: any) => ({
     ...safe,
     documentOnFile: !!documentRef,
     documentBackOnFile: !!documentBackRef,
+    selfieOnFile: !!selfieRef,
     documentCheck: documentCheck?.mrz
       ? { ...documentCheck, mrz: { ...documentCheck.mrz, documentNumber: undefined } }
       : documentCheck ?? null,

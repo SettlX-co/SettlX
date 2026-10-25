@@ -127,7 +127,7 @@ async function render(source: Buffer, region: Region, rotate: 0 | 90 | 180 | 270
 }
 
 /** The first pages of a PDF as images. Scans arrive as PDFs as often as photos. */
-async function pdfPages(pdf: Buffer): Promise<Buffer[]> {
+export async function pdfPages(pdf: Buffer): Promise<Buffer[]> {
   const parser = new PDFParse({ data: new Uint8Array(pdf) });
   try {
     const shot = await parser.getScreenshot({ first: 2, desiredWidth: 2000, imageBuffer: true, imageDataUrl: false });

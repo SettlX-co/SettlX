@@ -949,6 +949,22 @@
       "reasonRequired": "This application has a possible sanctions match or has not been screened. Write in the reason box why you are approving.",
       "listsAsOf": "Sanctions lists as of: {{lists}}",
       "listsNotReady": "The sanctions lists have not loaded yet, so every application shows as not screened."
+    },
+    "viewSelfie": "View selfie",
+    "liveness": {
+      "title": "Selfie check",
+      "notDone": "Not done",
+      "verdict": {
+        "passed": "Live person",
+        "failed": "Not confirmed"
+      },
+      "document": {
+        "match": "Face matches document",
+        "uncertain": "Face may match document",
+        "no_match": "Face does not match document",
+        "no_document_face": "No face found on document"
+      },
+      "detail": "{{steps}} of {{total}} instructions seen · same face distance {{same}} · document distance {{doc}} (lower is closer)"
     }
   },
   "auth": {
@@ -1181,5 +1197,28 @@
       "body": "When a buyer sends you a deal, it appears here. Review the terms and accept it."
     },
     "guide": "How it works, step by step"
+  },
+  "selfie": {
+    "title": "Selfie check",
+    "hint": "A short check that you are the person on the document. The camera opens and asks you to look straight, then turn your head. Use good light and keep only your face in view. The photos are checked by SettlX and stored encrypted.",
+    "start": "Start the selfie check",
+    "tryAgain": "Try again",
+    "checking": "Checking…",
+    "done": "Selfie check done",
+    "progress": "Step {{step}} of {{total}}",
+    "step": {
+      "straight": "Look straight at the camera",
+      "turn_left": "Turn your head to your left",
+      "turn_right": "Turn your head to your right"
+    },
+    "retry": {
+      "no_face": "We could not see your face in every photo. Use better light, hold the camera at eye level, and try again.",
+      "several_faces": "Another face was in view. Make sure you are alone in the picture and try again.",
+      "not_confirmed": "We could not confirm the check. Follow each instruction while the countdown runs, and try again."
+    },
+    "expired": "The check took too long. Start it again.",
+    "noCamera": "The camera could not be opened. Allow camera access for this site in your browser, then try again.",
+    "documentFirst": "Upload your identity document first.",
+    "failed": "The selfie check could not be completed. Try again."
   }
 }

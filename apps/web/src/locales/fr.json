@@ -949,6 +949,22 @@
       "reasonRequired": "Cette demande présente une correspondance possible avec une liste de sanctions ou n'a pas été filtrée. Indiquez dans le champ motif pourquoi vous l'approuvez.",
       "listsAsOf": "Listes de sanctions à jour au : {{lists}}",
       "listsNotReady": "Les listes de sanctions ne sont pas encore chargées : toutes les demandes apparaissent comme non filtrées."
+    },
+    "viewSelfie": "Voir le selfie",
+    "liveness": {
+      "title": "Vérification par selfie",
+      "notDone": "Non faite",
+      "verdict": {
+        "passed": "Personne réelle",
+        "failed": "Non confirmée"
+      },
+      "document": {
+        "match": "Visage conforme au document",
+        "uncertain": "Visage peut-être conforme",
+        "no_match": "Visage différent du document",
+        "no_document_face": "Aucun visage sur le document"
+      },
+      "detail": "{{steps}} instructions sur {{total}} constatées · écart entre selfies {{same}} · écart avec le document {{doc}} (plus bas = plus proche)"
     }
   },
   "auth": {
@@ -990,5 +1006,28 @@
       "body": "Quand un acheteur vous envoie une transaction, elle apparaît ici. Vérifiez les conditions et acceptez-la."
     },
     "guide": "Le mode d'emploi, étape par étape"
+  },
+  "selfie": {
+    "title": "Vérification par selfie",
+    "hint": "Une courte vérification que vous êtes bien la personne du document. La caméra s'ouvre et vous demande de regarder droit devant, puis de tourner la tête. Placez-vous dans un endroit bien éclairé, seul dans le cadre. Les photos sont vérifiées par SettlX et conservées chiffrées.",
+    "start": "Commencer la vérification",
+    "tryAgain": "Réessayer",
+    "checking": "Vérification…",
+    "done": "Vérification par selfie terminée",
+    "progress": "Étape {{step}} sur {{total}}",
+    "step": {
+      "straight": "Regardez droit vers la caméra",
+      "turn_left": "Tournez la tête vers votre gauche",
+      "turn_right": "Tournez la tête vers votre droite"
+    },
+    "retry": {
+      "no_face": "Votre visage n'était pas visible sur toutes les photos. Améliorez l'éclairage, tenez la caméra à hauteur des yeux et réessayez.",
+      "several_faces": "Un autre visage était visible. Assurez-vous d’être seul dans le cadre et réessayez.",
+      "not_confirmed": "La vérification n'a pas pu être confirmée. Suivez chaque instruction pendant le compte à rebours et réessayez."
+    },
+    "expired": "La vérification a pris trop de temps. Recommencez-la.",
+    "noCamera": "La caméra n'a pas pu s'ouvrir. Autorisez l'accès à la caméra pour ce site dans votre navigateur, puis réessayez.",
+    "documentFirst": "Envoyez d'abord votre pièce d'identité.",
+    "failed": "La vérification par selfie n'a pas pu aboutir. Réessayez."
   }
 }

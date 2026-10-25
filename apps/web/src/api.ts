@@ -591,10 +591,10 @@ export const api = {
    * written to disk or to the browser cache (the server sends no-store too).
    * Every call is an audited viewing on the server.
    */
-  kycDocument: async (submissionId: string, side: 'front' | 'back' = 'front'): Promise<Blob> => {
+  kycDocument: async (submissionId: string, side: 'front' | 'back' | 'selfie' = 'front'): Promise<Blob> => {
     let res: Response;
     try {
-      res = await fetch(`${BASE}/v1/kyc/${encodeURIComponent(submissionId)}/document${side === 'back' ? '?side=back' : ''}`, {
+      res = await fetch(`${BASE}/v1/kyc/${encodeURIComponent(submissionId)}/document${side === 'front' ? '' : `?side=${side}`}`, {
         credentials: 'include', cache: 'no-store',
       });
     } catch {
@@ -609,6 +609,29 @@ export const api = {
       throw err;
     }
     return res.blob();
+  },
+  /** Opens a selfie check: the server picks the instructions and their order. */
+  startLiveness: () => req<{ sessionId: string; challenges: Array<'straight' | 'turn_left' | 'turn_right'>; expiresAt: string }>(
+    'POST', '/v1/kyc/liveness/start'),
+  /** One photo per instruction, in order. The server decides; it says only whether to try again. */
+  completeLiveness: async (sessionId: string, photos: Blob[]) => {
+    const fd = new FormData();
+    photos.forEach((p, i) => fd.append(`photo${i}`, p, `photo${i}.jpg`));
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/v1/kyc/liveness/${encodeURIComponent(sessionId)}`, { method: 'POST', credentials: 'include', body: fd });
+    } catch {
+      throw new Error('Network error — check your connection and try again.');
+    }
+    const data = await res.json().catch(() => undefined);
+    if (!res.ok) {
+      if (res.status === 401) reportUnauthorized(`/v1/kyc/liveness/${sessionId}`, data?.code);
+      const err = new Error(data?.error ?? `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      (err as any).body = data;
+      throw err;
+    }
+    return data as { passed: boolean; retry: 'no_face' | 'several_faces' | 'not_confirmed' | null };
   },
   /** Screens one application against the sanctions lists again, now. */
   screenKyc: (id: string) => req<unknown>('POST', `/v1/kyc/${id}/screen`),

@@ -195,7 +195,9 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     text: ['legalName', 'companyName', 'registrationNumber', 'dateOfBirth', 'documentNumber', 'reviewNote'],
     // The document check carries the MRZ's name, birth date and number.
     // The sanctions screen names the listed entries the applicant resembles.
-    json: ['documentCheck', 'sanctionsCheck'],
+    // The selfie check records how alike the applicant's face and the
+    // document's are.
+    json: ['documentCheck', 'sanctionsCheck', 'livenessCheck'],
   },
   seller_invites: {
     idColumn: 'id',

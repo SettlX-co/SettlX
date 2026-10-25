@@ -31,7 +31,19 @@ type Submission = {
   documentBackOnFile?: boolean;
   documentCheck?: DocumentCheck | null;
   sanctionsCheck?: SanctionsCheck | null;
+  selfieOnFile?: boolean;
+  livenessCheck?: LivenessCheck | null;
   submittedAt: string;
+};
+
+/** The selfie check; see deal-engine kyc/face/. */
+type LivenessCheck = {
+  state: 'done'; checkedAt: string;
+  verdict: 'passed' | 'failed';
+  sameFace: boolean; sameFaceDistance: number | null;
+  document: 'match' | 'uncertain' | 'no_match' | 'no_document_face';
+  documentDistance: number | null;
+  steps: Array<{ challenge: string; faces: number; yaw: number | null; met: boolean }>;
 };
 
 /** Screening against the official lists; see deal-engine kyc/sanctions/. */
@@ -77,7 +89,7 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   const [filter, setFilter] = useState<'PENDING' | 'ALL'>('PENDING');
   const [busy, setBusy] = useState('');
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [viewing, setViewing] = useState<{ row: Submission; side: 'front' | 'back' } | null>(null);
+  const [viewing, setViewing] = useState<{ row: Submission; side: 'front' | 'back' | 'selfie' } | null>(null);
   const [erasing, setErasing] = useState<Submission | null>(null);
   const [lists, setLists] = useState<{ ready: boolean; lists: Array<{ source: string; fetchedAt: string | null; lastError: string | null }> } | null>(null);
   useEffect(() => { api.sanctionsLists().then(setLists).catch(() => setLists(null)); }, []);
@@ -200,6 +212,7 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
           </div>
 
           {r.status !== 'ERASED' && r.documentCheck && <CheckSummary check={r.documentCheck} />}
+          {r.status !== 'ERASED' && <LivenessSummary check={r.livenessCheck ?? null} />}
           {r.status !== 'ERASED' && (
             <SanctionsSummary check={r.sanctionsCheck ?? null}
               onRescreen={readOnly ? undefined : () => rescreen(r)} busy={busy === r.id + 'SCREEN'} />
@@ -218,6 +231,11 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
               {r.documentBackOnFile && (
                 <button onClick={() => setViewing({ row: r, side: 'back' })} className="btn text-sm inline-flex items-center gap-1.5">
                   <Eye size={14} aria-hidden="true" />{t('kycQueue.viewBack')}
+                </button>
+              )}
+              {r.selfieOnFile && (
+                <button onClick={() => setViewing({ row: r, side: 'selfie' })} className="btn text-sm inline-flex items-center gap-1.5">
+                  <Eye size={14} aria-hidden="true" />{t('kycQueue.viewSelfie')}
                 </button>
               )}
               {(r.documentOnFile || r.documentBackOnFile) && (
@@ -334,6 +352,39 @@ function CheckSummary({ check }: { check: DocumentCheck }) {
   );
 }
 
+const MATCH_TONE: Record<LivenessCheck['document'], PillTone> = {
+  match: 'emerald', uncertain: 'gold', no_match: 'red', no_document_face: 'neutral',
+};
+
+/**
+ * The selfie check, for the reviewer: whether a live person did the turns,
+ * and how close their face is to the document's. Open both photos to judge.
+ */
+function LivenessSummary({ check }: { check: LivenessCheck | null }) {
+  const { t } = useTranslation();
+  return (
+    <div className="rounded border border-ink-600 p-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="label">{t('kycQueue.liveness.title')}</span>
+        {!check
+          ? <StatusPill label={t('kycQueue.liveness.notDone')} tone="gold" />
+          : <>
+              <StatusPill label={t('kycQueue.liveness.verdict.' + check.verdict)} tone={check.verdict === 'passed' ? 'emerald' : 'red'} />
+              <StatusPill label={t('kycQueue.liveness.document.' + check.document)} tone={MATCH_TONE[check.document]} />
+            </>}
+      </div>
+      {check && (
+        <p className="text-cream-dim text-xs">
+          {t('kycQueue.liveness.detail', {
+            steps: check.steps.filter((s) => s.met).length, total: check.steps.length,
+            same: check.sameFaceDistance ?? '—', doc: check.documentDistance ?? '—',
+          })}
+        </p>
+      )}
+    </div>
+  );
+}
+
 const LIST_TONE: Record<SanctionsCheck['status'], PillTone> = { clear: 'emerald', review: 'red', unavailable: 'gold' };
 
 /**
@@ -388,7 +439,7 @@ function SanctionsSummary({ check, onRescreen, busy }: {
  * released when it closes. Nothing offers to save the file: a reviewer needs
  * to look at it, not to keep a copy outside the platform.
  */
-function DocumentViewer({ submission, side, onClose }: { submission: Submission; side: 'front' | 'back'; onClose: () => void }) {
+function DocumentViewer({ submission, side, onClose }: { submission: Submission; side: 'front' | 'back' | 'selfie'; onClose: () => void }) {
   const { t } = useTranslation();
   const [state, setState] = useState<{ url: string; type: string } | { error: string } | null>(null);
 

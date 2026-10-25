@@ -858,6 +858,17 @@ export class DealRepository {
       .where(eq(schema.kycSubmissions.userId, userId));
   }
 
+  async setLivenessResult(id: string, userId: string, selfie: { ref: string; sha256: string } | null, check: unknown) {
+    const sealed = await sealRow(keys(), 'kyc_submissions', { id, userId, livenessCheck: check });
+    await db.update(schema.kycSubmissions)
+      .set({
+        livenessCheck: sealed.livenessCheck,
+        ...(selfie ? { selfieRef: selfie.ref, selfieSha256: selfie.sha256 } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.kycSubmissions.id, id));
+  }
+
   async setSanctionsCheck(id: string, userId: string, check: unknown) {
     const sealed = await sealRow(keys(), 'kyc_submissions', { id, userId, sanctionsCheck: check });
     await db.update(schema.kycSubmissions)
@@ -947,6 +958,7 @@ export class DealRepository {
         dateOfBirth: null, documentNumber: null, reviewNote: null,
         documentRef: null, documentSha256: null,
         documentBackRef: null, documentBackSha256: null, documentCheck: null, sanctionsCheck: null,
+        selfieRef: null, selfieSha256: null, livenessCheck: null,
         updatedAt: new Date(),
       })
       .where(eq(schema.kycSubmissions.id, id))

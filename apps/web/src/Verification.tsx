@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useToast } from './toast';
 import { Spinner } from './components/Loading';
 import { StatusPill, type PillTone } from './components/StatusPill';
+import { SelfieCheck } from './SelfieCheck';
 import { ShieldCheck, Upload, CheckCircle2 } from 'lucide-react';
 
 /**
@@ -24,6 +25,7 @@ type Kyc = {
   reviewNote?: string | null;
   documentOnFile?: boolean;
   documentBackOnFile?: boolean;
+  selfieDone?: boolean;
 };
 
 // StatusPill's own palette; 'ok'/'bad'/'warn' are not tones it has, which
@@ -190,6 +192,17 @@ export function Verification() {
               );
             })}
           </div>
+        </section>
+      )}
+
+      {(pending || canEdit) && kyc.documentOnFile && (
+        <section className="panel p-6 space-y-3">
+          <h3 className="text-lg">{t('selfie.title')}</h3>
+          <div className="hr-gold !mx-0" />
+          <p className="text-cream-dim text-sm">{t('selfie.hint')}</p>
+          {kyc.selfieDone
+            ? <p className="text-emerald-700 dark:text-emerald-300 text-sm inline-flex items-center gap-1"><CheckCircle2 size={14} />{t('selfie.done')}</p>
+            : <SelfieCheck onPassed={() => { toast.success(t('selfie.done')); void load(); }} />}
         </section>
       )}
     </div>

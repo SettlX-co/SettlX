@@ -565,6 +565,11 @@ export const kycSubmissions = pgTable('kyc_submissions', {
   // Screening against the official sanctions lists (kyc/sanctions/).
   // Encrypted, never shown to the applicant.
   sanctionsCheck: text('sanctions_check'),
+  // The selfie check (kyc/face/): one straight-on photo, stored like the
+  // document, and what the server measured. Encrypted.
+  selfieRef: text('selfie_ref'),
+  selfieSha256: text('selfie_sha256'),
+  livenessCheck: text('liveness_check'),
 
   reviewedBy: text('reviewed_by'),
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
