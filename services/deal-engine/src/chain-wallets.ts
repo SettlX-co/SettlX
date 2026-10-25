@@ -59,6 +59,21 @@ export function activeChain(): ChainName {
   return raw;
 }
 
+/**
+ * Which chain ONE deal settles on.
+ *
+ * Stamped on the row at creation, and read from there -- never from the
+ * deployment setting. Switching a deployment to SecureX must not move a deal
+ * already escrowed on Stellar: its money is in a Soroban contract, and every
+ * later step has to go to that contract. Rows from before the column existed
+ * are Stellar's, except the SecureX demonstration's, which recorded its chain
+ * in the deal context.
+ */
+export function chainOf(deal: { settlementChain?: string | null; context?: any }): ChainName {
+  if (deal.settlementChain === 'securex' || deal.settlementChain === 'stellar') return deal.settlementChain;
+  return deal.context?.chain === 'securex' ? 'securex' : 'stellar';
+}
+
 export interface ProvisionedAddress {
   publicKey: string;
   /** Stellar needs these; SecureX has no concept of either. */

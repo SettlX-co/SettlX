@@ -12,6 +12,7 @@ import cookie from '@fastify/cookie';
 import { keys, hashPassword, verifyPassword } from './crypto';
 import { verifySignature, assertRegisteredKey } from './signing';
 import { securex } from './securex.service';
+import { activeChain } from './chain-wallets';
 import { keccak256, toUtf8Bytes } from 'ethers';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
@@ -1221,6 +1222,9 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         fundingMethod: b.fundingMethod ?? 'CRYPTO',
         payoutMethod: b.payoutMethod ?? 'CRYPTO',
         fundedAmount, context: emptyContext,
+        // Fixed now, read later: a deal stays on the chain it was made on
+        // even if this deployment moves (chain-wallets.ts chainOf).
+        settlementChain: activeChain(),
         lcMode: b.lcMode ?? false,
         assetDescription: b.assetDescription,
         productType: b.productType,
@@ -3842,6 +3846,7 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         bufferAmount: computeFee(displayTotal, BUFFER_BPS),
         assetDescription: b.assetDescription,
         context: { chain: 'securex' } as any,
+        settlementChain: 'securex',
       });
     } catch (e) {
       return reply.code(400).send({ error: `could not record the deal: ${(e as Error).message}` });

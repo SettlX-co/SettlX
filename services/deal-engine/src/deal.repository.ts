@@ -87,6 +87,7 @@ export class DealRepository {
     fundingMethod?: string;
     payoutMethod?: string;
     bufferAmount?: string;
+    settlementChain?: 'stellar' | 'securex';
   }) {
     const fxMode = input.fundingCurrency === input.payoutCurrency ? 'NONE' : 'PATH_PAYMENT';
     // `deals` is scoped to its OWN id, and the id is bound into the AAD, so it
@@ -127,6 +128,7 @@ export class DealRepository {
       sellerCountry: input.sellerCountry,
       governingLawCountry: input.governingLawCountry,
       context: input.context,
+      settlementChain: input.settlementChain ?? 'stellar',
       refundDeadline: input.refundDeadline,
     }).returning();
     await this.writeAudit(deal.id, 'system', 'DEAL_CREATED', {
@@ -1712,6 +1714,22 @@ export class DealRepository {
       .returning();
     if (!row) throw new Error('no vault to rewrap for this user');
     return row;
+  }
+
+  /**
+   * The key a party registered for THIS deal, and only for this deal.
+   *
+   * No fallback to an account-level key, unlike `getSigningKey`. A SecureX
+   * escrow refuses an address it has seen in another deal (`partyUsed`), so
+   * an account key would make a party's second deal impossible to create --
+   * and would tie their deals together on a public record, which is what one
+   * address per deal exists to prevent.
+   */
+  async dealSigningKey(subjectId: string, dealId: string) {
+    const [row] = await db.select().from(schema.signingKeys)
+      .where(and(eq(schema.signingKeys.subjectId, subjectId), eq(schema.signingKeys.dealId, dealId)))
+      .limit(1);
+    return row ?? null;
   }
 
   async getSigningKey(subjectId: string, dealId?: string | null) {

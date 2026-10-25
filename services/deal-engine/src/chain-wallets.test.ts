@@ -1,4 +1,4 @@
-import { activeChain, provisionAddress } from './chain-wallets';
+import { activeChain, provisionAddress, chainOf } from './chain-wallets';
 
 const ORIGINAL = process.env.CHAIN;
 afterEach(() => {
@@ -83,5 +83,25 @@ describe('provisionAddress on SecureX', () => {
     const before = require.cache[settlement];
     await provisionAddress();
     expect(require.cache[settlement]).toBe(before);
+  });
+});
+
+describe('chainOf', () => {
+  it('reads the chain stamped on the deal', () => {
+    expect(chainOf({ settlementChain: 'securex' })).toBe('securex');
+    expect(chainOf({ settlementChain: 'stellar' })).toBe('stellar');
+  });
+
+  // Every deal written before the column existed settled on Stellar, except
+  // the SecureX demo's, which recorded its chain in the context instead.
+  it('treats an unstamped deal as Stellar, unless the demo marked it', () => {
+    expect(chainOf({})).toBe('stellar');
+    expect(chainOf({ context: { chain: 'securex' } })).toBe('securex');
+  });
+
+  // Switching a deployment to SecureX must not move deals already on Stellar.
+  it('does not follow the deployment setting', () => {
+    process.env.CHAIN = 'securex';
+    expect(chainOf({ settlementChain: 'stellar' })).toBe('stellar');
   });
 });

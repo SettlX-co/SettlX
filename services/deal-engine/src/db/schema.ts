@@ -24,6 +24,9 @@ export const deals = pgTable('deals', {
   escrowAddress: text('escrow_address'),
   // Persisted deal context (the booleans the state machine guards read)
   context: jsonb('context').notNull(),
+  // The chain this deal settles on, fixed at creation -- see chain-wallets.ts
+  // chainOf. Not the deployment's CHAIN setting, which only decides new deals.
+  settlementChain: text('settlement_chain').notNull().default('stellar'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   feeAmount: numeric('fee_amount', { precision: 20, scale: 7 }),

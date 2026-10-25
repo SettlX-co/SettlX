@@ -162,6 +162,13 @@
                         "when":  1792926000000,
                         "tag":  "0022_kyc_liveness",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  23,
+                        "version":  "7",
+                        "when":  1792929600000,
+                        "tag":  "0023_settlement_chain",
+                        "breakpoints":  true
                     }
                 ]
 }
