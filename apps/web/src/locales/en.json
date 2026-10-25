@@ -1223,5 +1223,35 @@
     "noCamera": "The camera could not be opened. Allow camera access for this site in your browser, then try again.",
     "documentFirst": "Upload your identity document first.",
     "failed": "The selfie check could not be completed. Try again."
+  },
+  "rails": {
+    "heading": "Money in and out",
+    "subtitle": "This deal settles on SecureX. Money comes in from Stellar and goes back out to Stellar, in {{asset}}. Each way costs 0.2%.",
+    "fundHeading": "Fund this deal",
+    "position": "Your deal address holds {{balance}} of the {{needed}} {{asset}} this deal needs (the price plus the 10% guaranty fund).",
+    "openDeposit": "Fund it with a Stellar payment",
+    "sendExactly": "Send {{amount}} {{asset}} on the Stellar test network to this account:",
+    "toAccount": "Account:",
+    "assetIssuer": "{{asset}} issued by:",
+    "feeNote": "0.2% ({{fee}}) is kept as a fee; {{net}} {{asset}} reaches your deal address.",
+    "received": "Received so far: {{received}} {{asset}}.",
+    "devnetPay": "Send it from the devnet test wallet",
+    "depositCredited": "Deposit received: {{credited}} {{asset}} is on your deal address.",
+    "readyToFinalise": "Your deposit has arrived. Approve finalisation to fund and start the deal.",
+    "withdrawHeading": "Withdraw to Stellar",
+    "showBalance": "Show what I hold on this deal",
+    "youHold": "Your deal address holds {{balance}} {{asset}}.",
+    "destination": "Stellar account",
+    "amount": "Amount ({{asset}})",
+    "withdraw": "Withdraw",
+    "testAccount": "Create a test Stellar account to receive it",
+    "withdrawNote": "You sign with your key vault. 0.2% is kept as a fee. The account must accept {{asset}} from this issuer.",
+    "withdrawalLine": "{{amount}} {{asset}} ({{net}} paid out) to",
+    "status": {
+      "REQUESTED": "Waiting",
+      "BURNED": "Paying out",
+      "PAID": "Paid",
+      "FAILED": "Not done"
+    }
   }
 }

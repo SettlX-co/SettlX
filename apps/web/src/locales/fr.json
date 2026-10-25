@@ -1032,5 +1032,35 @@
     "noCamera": "La caméra n'a pas pu s'ouvrir. Autorisez l'accès à la caméra pour ce site dans votre navigateur, puis réessayez.",
     "documentFirst": "Envoyez d'abord votre pièce d'identité.",
     "failed": "La vérification par selfie n'a pas pu aboutir. Réessayez."
+  },
+  "rails": {
+    "heading": "Entrées et sorties d’argent",
+    "subtitle": "Cette transaction se règle sur SecureX. L’argent arrive depuis Stellar et repart vers Stellar, en {{asset}}. Chaque sens coûte 0,2 %.",
+    "fundHeading": "Financer cette transaction",
+    "position": "Votre adresse de transaction détient {{balance}} des {{needed}} {{asset}} nécessaires (le prix plus le fonds de garantie de 10 %).",
+    "openDeposit": "Financer par un paiement Stellar",
+    "sendExactly": "Envoyez {{amount}} {{asset}} sur le réseau de test Stellar à ce compte :",
+    "toAccount": "Compte :",
+    "assetIssuer": "{{asset}} émis par :",
+    "feeNote": "0,2 % ({{fee}}) est retenu comme frais ; {{net}} {{asset}} arrive sur votre adresse de transaction.",
+    "received": "Reçu jusqu’ici : {{received}} {{asset}}.",
+    "devnetPay": "L’envoyer depuis le portefeuille de test du devnet",
+    "depositCredited": "Dépôt reçu : {{credited}} {{asset}} est sur votre adresse de transaction.",
+    "readyToFinalise": "Votre dépôt est arrivé. Approuvez la finalisation pour financer et démarrer la transaction.",
+    "withdrawHeading": "Retirer vers Stellar",
+    "showBalance": "Afficher ce que je détiens sur cette transaction",
+    "youHold": "Votre adresse de transaction détient {{balance}} {{asset}}.",
+    "destination": "Compte Stellar",
+    "amount": "Montant ({{asset}})",
+    "withdraw": "Retirer",
+    "testAccount": "Créer un compte Stellar de test pour le recevoir",
+    "withdrawNote": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Le compte doit accepter les {{asset}} de cet émetteur.",
+    "withdrawalLine": "{{amount}} {{asset}} ({{net}} versés) vers",
+    "status": {
+      "REQUESTED": "En attente",
+      "BURNED": "Versement en cours",
+      "PAID": "Versé",
+      "FAILED": "Non effectué"
+    }
   }
 }

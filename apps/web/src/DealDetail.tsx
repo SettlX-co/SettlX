@@ -37,6 +37,7 @@ import { DealHeaderSkeleton, Spinner } from './components/Loading';
 import { Modal } from './components/Modal';
 import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
+import { RailsPanel } from './RailsPanel';
 import { usePolling } from './usePolling';
 
 type Approval = { approver: string; at: string; rationale?: string };
@@ -710,6 +711,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           <Meta icon={Truck} label={t('dealDetail.incoterm')} value={deal.incoterm ?? '—'} />
         </div>
       </section>
+
+      {deal.settlementChain === 'securex' && (me === 'BUYER' || me === 'SELLER') && (
+        <RailsPanel deal={deal} me={me} />
+      )}
 
       {log.length > 0 && (
         <section className="panel p-6 lc-noprint">

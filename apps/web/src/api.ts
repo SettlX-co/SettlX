@@ -274,6 +274,34 @@ export interface AssistantAutofillResult {
   milestones: Array<{ title: string; pct: number }>;
 }
 
+type TypedMessage = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
+
+export interface RailDeposit {
+  id: string; network: string; address: string; createdAt: string;
+  amount: string; fee: string; net: string; received: string; credited: string;
+  status: 'AWAITING' | 'PARTLY_CREDITED' | 'CREDITED';
+  payments: Array<{ gross: string; net: string; mintTx: string | null; swept: boolean }>;
+}
+
+export interface DealFunding {
+  rail: { network: string; asset: { code: string; issuer: string }; devnet: boolean } | null;
+  buyerAddress: string | null; needed: string; balance: string; shortfall: string;
+  depositFeeBps: number; deposits: RailDeposit[];
+}
+
+export interface DealWithdrawals {
+  address: string; balance: string; network: string; asset: { code: string; issuer: string };
+  withdrawFeeBps: number; devnet: boolean;
+  withdrawals: Array<{
+    id: string; destination: string; amount: string; fee: string; net: string;
+    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
+  }>;
+}
+
+export interface WithdrawalTerms {
+  permit: TypedMessage; intent: TypedMessage; permitDeadline: string; amount: string; fee: string; net: string;
+}
+
 export interface Deal {
   /** Which chain this deal settles on, fixed when it was created. */
   settlementChain?: 'stellar' | 'securex';
@@ -623,6 +651,19 @@ export const api = {
   /** The buyer agrees to a milestone's inspection fee being paid from their guaranty fund. */
   authoriseSecurexCharge: (dealId: string, seq: number, signature: string) =>
     req<{ authorised: boolean; paidTxHash?: string }>('POST', `/v1/deals/${dealId}/securex/charges/${seq}`, { signature }),
+  // ---- Rails: real money onto a SecureX deal and back off it (RailsPanel.tsx)
+  securexDeposits: (dealId: string) => req<DealFunding>('GET', `/v1/deals/${dealId}/securex/deposits`),
+  openSecurexDeposit: (dealId: string) => req<RailDeposit>('POST', `/v1/deals/${dealId}/securex/deposits`, {}),
+  /** Devnet only: the test asset's issuer pays the deposit, on Stellar testnet. */
+  devnetPayDeposit: (dealId: string, depositId: string) =>
+    req<{ txHash: string }>('POST', `/v1/deals/${dealId}/securex/deposits/${depositId}/devnet-pay`, {}),
+  securexWithdrawals: (dealId: string) => req<DealWithdrawals>('GET', `/v1/deals/${dealId}/securex/withdrawals`),
+  withdrawalSignPayload: (dealId: string, amount: string, destination: string) =>
+    req<WithdrawalTerms>('GET', `/v1/deals/${dealId}/securex/withdrawals/sign?amount=${encodeURIComponent(amount)}&destination=${encodeURIComponent(destination)}`),
+  requestWithdrawal: (dealId: string, body: { amount: string; destination: string; permitDeadline: string; permitSignature: string; intentSignature: string }) =>
+    req<{ id: string; status: string }>('POST', `/v1/deals/${dealId}/securex/withdrawals`, body),
+  /** Devnet only: a fresh Stellar testnet account that accepts the asset. */
+  stellarTestAccount: () => req<{ account: string }>('POST', '/v1/rails/stellar/test-account', {}),
   /** Opens a selfie check: the server picks the instructions and their order. */
   startLiveness: () => req<{ sessionId: string; challenges: Array<'straight' | 'turn_left' | 'turn_right'>; expiresAt: string }>(
     'POST', '/v1/kyc/liveness/start'),

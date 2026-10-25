@@ -46,6 +46,34 @@ export async function signSecurexStep(dealId: string, step: SecurexStep): Promis
 }
 
 /**
+ * Run `fn`, registering this deal's key first if the server asks for it.
+ * For the steps that need the key's address before anything is signed:
+ * opening a deposit, reading a balance.
+ */
+export async function withDealKey<T>(dealId: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e: any) {
+    if (e?.body?.code !== 'DEAL_KEY_REQUIRED') throw e;
+    if (!isUnlocked()) throw new LockedError();
+    await api.registerDealKey(dealId, await registrationFor(dealId));
+    return fn();
+  }
+}
+
+/**
+ * Sign a withdrawal: the permit that lets the Issuer burn the amount, and the
+ * message naming where it goes. Both with this deal's key, in this browser.
+ */
+export async function signWithdrawal(dealId: string, amount: string, destination: string) {
+  if (!isUnlocked()) throw new LockedError();
+  const terms = await withDealKey(dealId, () => api.withdrawalSignPayload(dealId, amount, destination));
+  const permitSignature = await signTypedDataForDeal(dealId, terms.permit.domain, terms.permit.types, terms.permit.value);
+  const intentSignature = await signTypedDataForDeal(dealId, terms.intent.domain, terms.intent.types, terms.intent.value);
+  return { terms, body: { amount, destination, permitDeadline: terms.permitDeadline, permitSignature, intentSignature } };
+}
+
+/**
  * The signatures a party's approval of `step` carries, or nothing.
  *
  * Nothing on a Stellar deal, and nothing for an operator: SettlX signs at
@@ -86,6 +114,10 @@ export function securexRefusal(e: any): string | null {
       return 'On SecureX a refund needs two signatures, even after the deadline. Ask the seller to approve the refund.';
     case 'RELEASE_BY_MILESTONE':
       return 'A SecureX deal is paid milestone by milestone. Approve each milestone instead.';
+    case 'DEPOSIT_PENDING':
+      return e.body.error ?? 'Your deposit has not arrived yet. Approve once it has.';
+    case 'RAIL_UNAVAILABLE':
+      return 'Deposits and withdrawals are not available right now. Try again later.';
     default:
       return null;
   }

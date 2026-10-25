@@ -1,0 +1,181 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
+import { api } from './api';
+import type { Deal, DealFunding, DealWithdrawals } from './api';
+import { securexRefusal, signWithdrawal, withDealKey } from './securex-sign';
+import { Spinner } from './components/Loading';
+
+/**
+ * Real money onto a SecureX deal, and back off it.
+ *
+ * The buyer funds the deal by paying a Stellar account opened for this one
+ * deposit; what lands is credited, less 0.2%, to their deal address, and the
+ * deal is funded from there when they approve finalisation. Either party
+ * withdraws what their deal address holds to a Stellar account, less 0.2%,
+ * signing with their vault.
+ */
+
+const EXPLORER = 'https://stellar.expert/explorer/testnet';
+
+function CopyText({ value }: { value: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 font-mono text-xs break-all">
+      {value}
+      <button type="button" className="text-gold hover:text-gold-soft shrink-0" title="Copy"
+        onClick={() => void navigator.clipboard?.writeText(value)}>
+        <Copy size={12} />
+      </button>
+    </span>
+  );
+}
+
+export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' }) {
+  const { t } = useTranslation();
+  const [funding, setFunding] = useState<DealFunding | null>(null);
+  const [mine, setMine] = useState<DealWithdrawals | null>(null);
+  const [needsKey, setNeedsKey] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [destination, setDestination] = useState('');
+  const [amount, setAmount] = useState('');
+
+  const refresh = useCallback(async () => {
+    try { setFunding(await api.securexDeposits(deal.id)); } catch { /* shown as absent */ }
+    try {
+      setMine(await api.securexWithdrawals(deal.id));
+      setNeedsKey(false);
+    } catch (e: any) {
+      if (e?.body?.code === 'DEAL_KEY_REQUIRED') setNeedsKey(true);
+    }
+  }, [deal.id]);
+
+  useEffect(() => {
+    void refresh();
+    const h = setInterval(() => { void refresh(); }, 10_000);
+    return () => clearInterval(h);
+  }, [refresh]);
+
+  const run = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(label);
+    setError('');
+    try {
+      await fn();
+      await refresh();
+    } catch (e: any) {
+      setError(securexRefusal(e) ?? e?.body?.error ?? e?.message ?? String(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (!funding?.rail) return null;
+  const asset = funding.rail.asset;
+  const openDeposit = funding.deposits.find((d) => d.status !== 'CREDITED');
+  const shortfall = Number(funding.shortfall);
+  const showFunding = me === 'BUYER' && (shortfall > 0 || funding.deposits.length > 0)
+    && ['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(String(deal.state));
+
+  return (
+    <section className="panel p-6 lc-noprint">
+      <h3 className="text-lg mb-1">{t('rails.heading')}</h3>
+      <p className="text-cream-dim text-sm">{t('rails.subtitle', { asset: asset.code })}</p>
+      <div className="hr-gold !mx-0 !my-4" />
+
+      {showFunding && (
+        <div className="space-y-3">
+          <h4 className="font-medium inline-flex items-center gap-1.5"><ArrowDownToLine size={15} className="text-gold" />{t('rails.fundHeading')}</h4>
+          <p className="text-sm">
+            {t('rails.position', { balance: funding.balance, needed: funding.needed, asset: asset.code })}
+          </p>
+          {shortfall > 0 && !openDeposit && (
+            <button disabled={!!busy} className="btn-gold"
+              onClick={() => run('open', () => withDealKey(deal.id, () => api.openSecurexDeposit(deal.id)))}>
+              {busy === 'open' ? <Spinner size={13} /> : t('rails.openDeposit')}
+            </button>
+          )}
+          {funding.deposits.map((d) => (
+            <div key={d.id} className="rounded-xl border border-ink-600 p-4 text-sm space-y-2">
+              {d.status === 'CREDITED' ? (
+                <p>{t('rails.depositCredited', { credited: d.credited, asset: asset.code })}</p>
+              ) : (
+                <>
+                  <p>{t('rails.sendExactly', { amount: d.amount, asset: asset.code })}</p>
+                  <p className="text-cream-dim">{t('rails.toAccount')} <CopyText value={d.address} /></p>
+                  <p className="text-cream-dim">{t('rails.assetIssuer', { asset: asset.code })} <CopyText value={asset.issuer} /></p>
+                  <p className="text-cream-dim">{t('rails.feeNote', { fee: d.fee, net: d.net, asset: asset.code })}</p>
+                  {Number(d.received) > 0 && <p>{t('rails.received', { received: d.received, asset: asset.code })}</p>}
+                  {funding.rail?.devnet && (
+                    <button disabled={!!busy} className="btn text-sm"
+                      onClick={() => run('devnet-pay', () => api.devnetPayDeposit(deal.id, d.id))}>
+                      {busy === 'devnet-pay' ? <Spinner size={13} /> : t('rails.devnetPay')}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
+          {shortfall === 0 && funding.deposits.length > 0 && <p className="text-sm">{t('rails.readyToFinalise')}</p>}
+        </div>
+      )}
+
+      <div className={showFunding ? 'mt-6 space-y-3' : 'space-y-3'}>
+        <h4 className="font-medium inline-flex items-center gap-1.5"><ArrowUpFromLine size={15} className="text-gold" />{t('rails.withdrawHeading')}</h4>
+        {needsKey && (
+          <button disabled={!!busy} className="btn text-sm"
+            onClick={() => run('key', () => withDealKey(deal.id, () => api.securexWithdrawals(deal.id)))}>
+            {t('rails.showBalance')}
+          </button>
+        )}
+        {mine && (
+          <>
+            <p className="text-sm">{t('rails.youHold', { balance: mine.balance, asset: asset.code })}</p>
+            {Number(mine.balance) > 0 && (
+              <div className="grid gap-2 sm:grid-cols-[1fr_10rem_auto] items-end">
+                <label className="text-sm">
+                  <span className="text-cream-dim">{t('rails.destination')}</span>
+                  <input className="field w-full font-mono text-xs" value={destination} placeholder="G..."
+                    onChange={(e) => setDestination(e.target.value.trim())} />
+                </label>
+                <label className="text-sm">
+                  <span className="text-cream-dim">{t('rails.amount', { asset: asset.code })}</span>
+                  <input className="field w-full" value={amount} inputMode="decimal" placeholder={mine.balance}
+                    onChange={(e) => setAmount(e.target.value.trim())} />
+                </label>
+                <button disabled={!!busy || !destination || !amount} className="btn-gold"
+                  onClick={() => run('withdraw', async () => {
+                    const { body } = await signWithdrawal(deal.id, amount, destination);
+                    await api.requestWithdrawal(deal.id, body);
+                    setAmount('');
+                  })}>
+                  {busy === 'withdraw' ? <Spinner size={13} /> : t('rails.withdraw')}
+                </button>
+              </div>
+            )}
+            {Number(mine.balance) > 0 && mine.devnet && (
+              <button disabled={!!busy} className="btn text-sm"
+                onClick={() => run('test-account', async () => setDestination((await api.stellarTestAccount()).account))}>
+                {busy === 'test-account' ? <Spinner size={13} /> : t('rails.testAccount')}
+              </button>
+            )}
+            {Number(mine.balance) > 0 && <p className="text-cream-dim text-xs">{t('rails.withdrawNote', { asset: asset.code })}</p>}
+            {mine.withdrawals.length > 0 && (
+              <ul className="text-sm space-y-1.5">
+                {mine.withdrawals.map((w) => (
+                  <li key={w.id}>
+                    {t(`rails.status.${w.status}`)} — {t('rails.withdrawalLine', { amount: w.amount, net: w.net, asset: asset.code })}{' '}
+                    <span className="font-mono text-xs">{w.destination.slice(0, 6)}…{w.destination.slice(-4)}</span>
+                    {w.payTx && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`${EXPLORER}/tx/${w.payTx}`}>{t('dealDetail.tx')}</a></>}
+                    {w.status === 'FAILED' && w.error && <span className="text-red-600 dark:text-red-400"> · {w.error}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+
+      {error && <p className="mt-4 text-sm text-red-600 dark:text-red-400">{error}</p>}
+    </section>
+  );
+}
