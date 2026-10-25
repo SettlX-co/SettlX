@@ -169,6 +169,13 @@
                         "when":  1792929600000,
                         "tag":  "0023_settlement_chain",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  24,
+                        "version":  "7",
+                        "when":  1792933200000,
+                        "tag":  "0024_securex_signatures",
+                        "breakpoints":  true
                     }
                 ]
 }

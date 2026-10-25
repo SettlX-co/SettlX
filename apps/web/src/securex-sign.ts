@@ -1,0 +1,67 @@
+import { api } from './api';
+import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal } from './signing';
+
+/**
+ * Sign one step of a SecureX deal in this browser.
+ *
+ * On a SecureX deal the escrow counts the buyer's and seller's own
+ * signatures, made with the key their vault derives for that deal. So before
+ * an approval is sent, this:
+ *
+ *   1. needs the vault open (it throws `LockedError`; the caller says
+ *      "unlock your key vault" and links to it);
+ *   2. registers this deal's key with the server, once -- the address the
+ *      escrow will check;
+ *   3. fetches the exact message for the step, built by the server from the
+ *      deal as stored;
+ *   4. signs it, here, and returns the signature for the approval to carry.
+ *
+ * The server checks the signature against the registered key as the approval
+ * arrives, so a wrong one is refused at once rather than surfacing later as a
+ * reverted settlement.
+ */
+
+export type SecurexStep = 'activate' | 'permit' | 'refund' | `release-${number}` | `charge-${number}`;
+
+export interface SignedStep {
+  signature: string;
+  /** For a permit: the deadline the signed message carries, which the server needs to rebuild it. */
+  permitDeadline?: number;
+}
+
+export async function signSecurexStep(dealId: string, step: SecurexStep): Promise<SignedStep> {
+  if (!isUnlocked()) throw new LockedError();
+  let got;
+  try {
+    got = await api.securexSignPayload(dealId, step);
+  } catch (e: any) {
+    if (e?.body?.code !== 'DEAL_KEY_REQUIRED') throw e;
+    // First step this browser takes on the deal: register the key it derives.
+    await api.registerDealKey(dealId, await registrationFor(dealId));
+    got = await api.securexSignPayload(dealId, step);
+  }
+  const { domain, types, value } = got.payload;
+  const signature = await signTypedDataForDeal(dealId, domain, types, value);
+  return step === 'permit' ? { signature, permitDeadline: Number(value.deadline) } : { signature };
+}
+
+/**
+ * Plain words for a refusal of a SecureX step, or null when the error is not
+ * one of these and its own message should be shown.
+ */
+export function securexRefusal(e: any): string | null {
+  if (e instanceof LockedError) return 'Unlock your key vault to sign this step. Open Key vault, then try again.';
+  switch (e?.body?.code) {
+    case 'DEAL_KEY_REQUIRED':
+      return 'The other party has not taken their first step on this deal yet, so this step cannot be signed. Try again once they have.';
+    case 'SIGNATURE_REQUIRED':
+    case 'SIGNATURE_INVALID':
+      return 'Your signature for this step was not accepted. Unlock your key vault on the device you used for this deal and try again.';
+    case 'NO_SECUREX_SEAT':
+      return 'Banque Delubac does not take part in approvals on a SecureX deal.';
+    case 'RELEASE_BY_MILESTONE':
+      return 'A SecureX deal is paid milestone by milestone. Approve each milestone instead.';
+    default:
+      return null;
+  }
+}

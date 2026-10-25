@@ -610,6 +610,17 @@ export const api = {
     }
     return res.blob();
   },
+  // ---- SecureX: the parties' own signatures (see securex-sign.ts)
+  /** Register the key this browser derived for one deal. */
+  registerDealKey: (dealId: string, publicKeyJwk: unknown) =>
+    req<{ id: string }>('POST', '/v1/signing-keys', { dealId, publicKeyJwk }),
+  /** The exact message to sign for one step of a SecureX deal. */
+  securexSignPayload: (dealId: string, action: string) =>
+    req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; party: 'BUYER' | 'SELLER' }>(
+      'GET', `/v1/deals/${dealId}/securex/sign/${action}`),
+  /** The buyer agrees to a milestone's inspection fee being paid from their guaranty fund. */
+  authoriseSecurexCharge: (dealId: string, seq: number, signature: string) =>
+    req<{ authorised: boolean }>('POST', `/v1/deals/${dealId}/securex/charges/${seq}`, { signature }),
   /** Opens a selfie check: the server picks the instructions and their order. */
   startLiveness: () => req<{ sessionId: string; challenges: Array<'straight' | 'turn_left' | 'turn_right'>; expiresAt: string }>(
     'POST', '/v1/kyc/liveness/start'),

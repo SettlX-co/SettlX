@@ -88,6 +88,16 @@ export function trancheOf(deal: Pick<DealForSigning, 'milestones'>, total: bigin
   return total - ms.slice(0, -1).reduce((s, m) => s + share(m), 0n);
 }
 
+/**
+ * A display amount (e.g. a fee stored with Stellar's seven decimals) in base
+ * units, rounded DOWN to the token's precision: charging a fraction of a unit
+ * more than was stated is the one rounding a buyer has not agreed to.
+ */
+export function displayToBase(value: string, decimals: number): bigint {
+  const [whole, frac = ''] = value.trim().split('.');
+  return ethers.parseUnits(`${whole}.${frac.slice(0, decimals) || '0'}`, decimals);
+}
+
 /** How long a buyer's permit stays good: the funding happens moments later. */
 const PERMIT_TTL_SECS = 3600n;
 

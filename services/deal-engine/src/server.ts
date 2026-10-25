@@ -12,7 +12,10 @@ import cookie from '@fastify/cookie';
 import { keys, hashPassword, verifyPassword } from './crypto';
 import { verifySignature, assertRegisteredKey } from './signing';
 import { securex } from './securex.service';
-import { activeChain } from './chain-wallets';
+import { activeChain, chainOf } from './chain-wallets';
+import { checkApprovalSignature, type Approver } from './securex/approvals';
+import { parseAction, payloadFor, displayToBase, type SecurexAction, type SecurexEnv } from './securex/actions';
+import { keyAddress, platformAddress } from './securex/seats';
 import { keccak256, toUtf8Bytes } from 'ethers';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
@@ -288,6 +291,86 @@ async function resolveApprover(
 /** The approver labels on a proposal, in order, for the on-chain signature. */
 function approverNames(p: any): string[] {
   return ((p?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver);
+}
+
+// ---------------------------------------------------------------------------
+// SecureX approvals: the parties' own signatures, checked on arrival.
+// See securex/approvals.ts.
+// ---------------------------------------------------------------------------
+
+async function securexEnv(): Promise<SecurexEnv> {
+  const cfg = securex();
+  if (!cfg) throw new Error('this deployment has no SecureX configuration');
+  return {
+    chainId: await cfg.sx.chainId(),
+    escrow: cfg.escrow,
+    decimals: await cfg.sx.tokenDecimals(),
+    platform: platformAddress(),
+    permitPayload: (owner, value, deadline) => cfg.sx.permitDigest(owner, value, deadline),
+  };
+}
+
+async function dealKeyAddress(userId: string, dealId: string): Promise<string | null> {
+  return keyAddress((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any);
+}
+
+async function approvalDeal(deal: any) {
+  const ms = await repo.listMilestones(deal.id);
+  return {
+    id: deal.id, totalAmount: deal.totalAmount, feeBps: deal.feeBps,
+    milestones: ms.map((m: any) => ({ seq: m.seq, pct: m.pct })),
+    buyerId: deal.buyerId, sellerId: deal.sellerId,
+    settlementChain: deal.settlementChain, context: deal.context,
+  };
+}
+
+function actionName(a: SecurexAction): string {
+  return a.kind === 'release' || a.kind === 'charge' ? `${a.kind}-${a.seq}` : a.kind;
+}
+
+/** A guaranty-fund charge's amount: the inspection fee on that milestone, in base units. */
+async function chargeAmountFor(dealId: string, seq: number, decimals: number): Promise<bigint | null> {
+  const m = await repo.getMilestone(dealId, seq);
+  if (!m) return null;
+  const mission = await ctrl.missionForMilestone(m.id);
+  if (!mission) return null;
+  return displayToBase(String(mission.feeAmount ?? '150'), decimals);
+}
+
+/**
+ * On a SecureX deal, refuse an approval that does not carry the party's own
+ * signature over this exact step, and keep the signature when it does.
+ * Returns false when it has already answered the request. A no-op on Stellar.
+ */
+async function gateSecurexApproval(
+  reply: any, deal: any, approver: string, action: SecurexAction,
+  body: { signature?: unknown; permitDeadline?: unknown },
+): Promise<boolean> {
+  if (chainOf(deal) !== 'securex') return true;
+  let chargeAmount: bigint | undefined;
+  if (action.kind === 'charge') {
+    const env = await securexEnv();
+    chargeAmount = (await chargeAmountFor(deal.id, action.seq, env.decimals)) ?? undefined;
+    if (!chargeAmount) {
+      reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
+      return false;
+    }
+  }
+  const verdict = await checkApprovalSignature(
+    { env: securexEnv, dealKey: dealKeyAddress },
+    await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
+  );
+  if (!verdict.ok) {
+    reply.code(verdict.status).send({ error: verdict.error, code: verdict.code });
+    return false;
+  }
+  if (verdict.party && verdict.signature) {
+    await repo.savePartySignature({
+      dealId: deal.id, action: actionName(action), party: verdict.party,
+      signature: verdict.signature, meta: verdict.meta,
+    });
+  }
+  return true;
 }
 
 function approverActor(p: any): string {
@@ -1884,6 +1967,10 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
+  // On SecureX, accepting IS the seller's signature on activation: the
+  // escrow activates on buyer and seller alone, and this is the seller's
+  // moment to give theirs.
+  if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, (req.body as any) ?? {}))) return;
   await repo.sellerAccept(id);
   return reply.send(await repo.get(id));
 });
@@ -1948,6 +2035,14 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
   // The buyer funds this step, so the buyer is one of the two who authorise it.
   const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER']);
   if (!approver) return;
+  // The buyer's approval of finalisation carries both of their signatures on
+  // SecureX: activation, and the permit that lets the relay fund the deal
+  // from their address without them sending anything.
+  if (approver === 'BUYER') {
+    const b = (req.body as any) ?? {};
+    if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
+    if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
+  }
   const p = await repo.createProposal(id, 'FINALISE', approver);
   return reply.code(201).send({
     kind: 'FINALISE', status: p.status, approvals: p.approvals,
@@ -1961,6 +2056,14 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
   if (!approver) return;
+  // The buyer's approval of finalisation carries both of their signatures on
+  // SecureX: activation, and the permit that lets the relay fund the deal
+  // from their address without them sending anything.
+  if (approver === 'BUYER') {
+    const b = (req.body as any) ?? {};
+    if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
+    if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
+  }
   let p;
   try { p = await repo.addApproval(id, 'FINALISE', approver); }
   catch (e: any) { return reply.code(409).send({ error: e.message }); }
@@ -2865,6 +2968,12 @@ app.post('/v1/deals/:id/release/propose', { preHandler: requireAuth }, async (re
   const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
+  if (chainOf(deal) === 'securex') {
+    return reply.code(409).send({
+      error: 'a SecureX deal is released milestone by milestone',
+      code: 'RELEASE_BY_MILESTONE',
+    });
+  }
   const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const p = await repo.createProposal(id, 'RELEASE', approver, rationale);
@@ -2879,6 +2988,9 @@ app.post('/v1/deals/:id/release/cosign', { preHandler: requireAuth }, async (req
   const { rationale } = (req.body as any) ?? {};
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  if (chainOf(dealForApproval) === 'securex') {
+    return reply.code(409).send({ error: 'a SecureX deal is released milestone by milestone', code: 'RELEASE_BY_MILESTONE' });
+  }
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   let p;
@@ -2917,6 +3029,7 @@ app.post('/v1/deals/:id/refund/propose', { preHandler: requireAuth }, async (req
   const { rationale } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal?.escrowContractId) return reply.code(409).send({ error: 'escrow not provisioned' });
+  if (!(await gateSecurexApproval(reply, deal, approver, { kind: 'refund' }, (req.body as any) ?? {}))) return;
   const p = await repo.createProposal(id, 'REFUND', approver, rationale);
   return reply.code(201).send({
     kind: 'REFUND', status: p.status, approvals: p.approvals,
@@ -2930,6 +3043,7 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   if (!dealForRefund) return reply.code(404).send({ error: 'not_found' });
   const approver = await resolveApprover(req, reply, dealForRefund, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (!(await gateSecurexApproval(reply, dealForRefund, approver, { kind: 'refund' }, (req.body as any) ?? {}))) return;
   const { rationale } = (req.body as any) ?? {};
   let p;
   try { p = await repo.addApproval(id, 'REFUND', approver, rationale); }
@@ -3279,6 +3393,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
   const dealForApproval = await repo.get(id);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
   const p = await repo.createMilestoneProposal(id, m.id, approver, rationale);
   return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
 });
@@ -3293,6 +3408,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   const dealForApproval = await repo.get(id);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
 
   const p = await repo.addMilestoneApproval(id, m.id, approver, rationale);
   if ((p.approvals as any[]).length < p.threshold) {
@@ -3740,6 +3856,66 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
 // the tokens -- the platform cannot relay it without first holding the
 // buyer's funds, which is the thing the escrow exists to prevent.
 // ===========================================================================
+
+/**
+ * What the caller should sign for one step of a SecureX deal, built from the
+ * deal as stored. The browser signs exactly this and sends the signature
+ * with its approval, where it is rebuilt and checked.
+ */
+app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, action: raw } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  const party = u.role === 'CUSTOMER' && u.userId === deal.buyerId ? 'BUYER'
+    : u.role === 'CUSTOMER' && u.userId === deal.sellerId ? 'SELLER' : null;
+  if (!party) return reply.code(403).send({ error: 'only the buyer or the seller signs a deal step' });
+  const action = parseAction(String(raw));
+  if (!action) return reply.code(400).send({ error: `unknown step ${raw}` });
+
+  const own = await dealKeyAddress(u.userId, id);
+  if (!own) {
+    return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  }
+  const env = await securexEnv();
+  let chargeAmount: bigint | undefined;
+  if (action.kind === 'charge') {
+    chargeAmount = (await chargeAmountFor(id, action.seq, env.decimals)) ?? undefined;
+    if (!chargeAmount) return reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
+  }
+  const d = await approvalDeal(deal);
+  const [buyer, seller] = await Promise.all([
+    deal.buyerId ? dealKeyAddress(deal.buyerId, id) : null,
+    deal.sellerId ? dealKeyAddress(deal.sellerId, id) : null,
+  ]);
+  try {
+    const payload = await payloadFor(env, { ...d, buyer, seller }, action, { chargeAmount });
+    // uint256 values as decimal strings: JSON has no bigint, and a Number
+    // would lose precision long before a trade's size.
+    return reply.send(JSON.parse(JSON.stringify({ payload, address: own, party },
+      (_k, v) => (typeof v === 'bigint' ? v.toString() : v))));
+  } catch (e) {
+    return reply.code(409).send({ error: (e as Error).message, code: 'DEAL_KEY_REQUIRED' });
+  }
+});
+
+/**
+ * The buyer agrees to pay a milestone's inspection fee out of their guaranty
+ * fund. The escrow pays nothing from the fund without the buyer among the
+ * signers, so this signature is what lets the inspection be paid.
+ */
+app.post('/v1/deals/:id/securex/charges/:seq', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id, seq } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer authorises a charge on their fund' });
+  if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'charge', seq: Number(seq) }, (req.body as any) ?? {}))) return;
+  await repo.recordAudit(id, u.userId, 'SECUREX_CHARGE_AUTHORISED', { seq: Number(seq) });
+  return reply.code(201).send({ authorised: true });
+});
 
 /** 503 with the reason, rather than a crash, when SecureX is not configured. */
 function securexOr503(reply: any) {

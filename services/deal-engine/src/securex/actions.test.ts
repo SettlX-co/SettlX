@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { NONCE } from './nonces';
 import {
-  parseAction, payloadFor, amountsOf, trancheOf, chainDealId, type SecurexEnv, type DealForSigning,
+  parseAction, payloadFor, amountsOf, trancheOf, chainDealId, displayToBase, type SecurexEnv, type DealForSigning,
 } from './actions';
 
 const env: SecurexEnv = {
@@ -102,5 +102,13 @@ describe('what each party signs', () => {
   it('refuses a payload for a party that has not registered a deal key', async () => {
     await expect(payloadFor(env, { ...deal, seller: null }, { kind: 'release', seq: 1 })).rejects.toThrow(/seller/);
     await expect(payloadFor(env, { ...deal, buyer: null }, { kind: 'permit' })).rejects.toThrow(/buyer/);
+  });
+});
+
+describe('display amounts', () => {
+  it('convert to base units, rounding a seventh decimal down rather than up', () => {
+    expect(displayToBase('150.0000000', 6)).toBe(150_000_000n);
+    expect(displayToBase('12.3456789', 6)).toBe(12_345_678n);
+    expect(displayToBase('7', 6)).toBe(7_000_000n);
   });
 });

@@ -366,6 +366,20 @@ export const sellerInvites = pgTable('seller_invites', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+// What buyer and seller signed for each step of a SecureX deal -- see
+// drizzle/0024_securex_signatures.sql and securex/actions.ts.
+export const securexSignatures = pgTable('securex_signatures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  action: text('action').notNull(),
+  party: text('party').notNull(),
+  signature: text('signature').notNull(),
+  meta: jsonb('meta'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  uniqDealActionParty: unique('securex_signatures_deal_action_party_key').on(t.dealId, t.action, t.party),
+}));
+
 export const signingKeys = pgTable('signing_keys', {
   id: uuid('id').primaryKey().defaultRandom(),
   subjectId: uuid('subject_id').notNull(),

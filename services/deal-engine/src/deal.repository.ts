@@ -1717,6 +1717,31 @@ export class DealRepository {
   }
 
   /**
+   * Keep a party's signature for one step of a SecureX deal. Already checked
+   * against their registered key by the caller; signing a step again
+   * replaces the earlier signature rather than adding a second.
+   */
+  async savePartySignature(input: {
+    dealId: string; action: string; party: 'BUYER' | 'SELLER'; signature: string; meta?: Record<string, unknown>;
+  }) {
+    await db.insert(schema.securexSignatures)
+      .values({ dealId: input.dealId, action: input.action, party: input.party, signature: input.signature, meta: input.meta ?? null })
+      .onConflictDoUpdate({
+        target: [schema.securexSignatures.dealId, schema.securexSignatures.action, schema.securexSignatures.party],
+        set: { signature: input.signature, meta: input.meta ?? null, createdAt: new Date() },
+      });
+  }
+
+  /** The signatures given for one step of a deal, by party. */
+  async partySignatures(dealId: string, action: string): Promise<Partial<Record<'BUYER' | 'SELLER', { signature: string; meta: any }>>> {
+    const rows = await db.select().from(schema.securexSignatures)
+      .where(and(eq(schema.securexSignatures.dealId, dealId), eq(schema.securexSignatures.action, action)));
+    const out: Partial<Record<'BUYER' | 'SELLER', { signature: string; meta: any }>> = {};
+    for (const r of rows) out[r.party as 'BUYER' | 'SELLER'] = { signature: r.signature, meta: r.meta };
+    return out;
+  }
+
+  /**
    * The key a party registered for THIS deal, and only for this deal.
    *
    * No fallback to an account-level key, unlike `getSigningKey`. A SecureX
