@@ -1,0 +1,193 @@
+import { ethers } from 'ethers';
+import type { Securex } from '@settlx/securex';
+import { amountsOf, chainDealId, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
+import { NONCE } from './nonces';
+
+/**
+ * A SettlX deal's settlement on SecureX: the steps `ReleaseOrchestrator`
+ * performs for a deal whose chain is SecureX.
+ *
+ * Every step that moves money sends signatures the parties gave in their own
+ * browsers (kept in `securex_signatures`, checked when they arrived) plus,
+ * where SettlX approved, a signature made now with the SettlX seat's key.
+ * This class holds no party key and cannot produce a buyer's or seller's
+ * signature -- if one is missing it says so and stops.
+ */
+
+export interface SettlementDeal {
+  id: string;
+  totalAmount: string | number;
+  feeBps: number;
+  buyerId: string | null;
+  sellerId: string | null;
+  fundingMethod?: string | null;
+  timelockWindowSecs?: number | null;
+  escrowContractId: string | null;
+}
+
+type Party = 'BUYER' | 'SELLER';
+type StoredSigs = Partial<Record<Party, { signature: string; meta: any }>>;
+
+export interface SettlementDeps {
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'refundDeal' | 'readDeal' | 'devnetIssue'>;
+  env: () => Promise<SecurexEnv>;
+  dealKey: (userId: string, dealId: string) => Promise<string | null>;
+  signatures: (dealId: string, action: string) => Promise<StoredSigs>;
+  platform: () => ethers.Wallet;
+  milestones: (dealId: string) => Promise<Array<{ id: string; seq: number; pct: number }>>;
+}
+
+const DEFAULT_WINDOW_SECS = 60 * 24 * 3600;
+
+export class SecurexSettlement {
+  constructor(private readonly d: SettlementDeps) {}
+
+  private async parties(deal: SettlementDeal) {
+    const [buyer, seller] = await Promise.all([
+      deal.buyerId ? this.d.dealKey(deal.buyerId, deal.id) : null,
+      deal.sellerId ? this.d.dealKey(deal.sellerId, deal.id) : null,
+    ]);
+    return { buyer, seller };
+  }
+
+  private async signing(deal: SettlementDeal) {
+    const [env, ms, parties] = await Promise.all([this.d.env(), this.d.milestones(deal.id), this.parties(deal)]);
+    return { env, ms, forSigning: { ...deal, milestones: ms, ...parties } };
+  }
+
+  /**
+   * The two signatures for a quorum step, from the approvers in order:
+   * a party's stored signature, or the SettlX seat's made now.
+   */
+  private async quorum(
+    deal: SettlementDeal, action: SecurexAction, actionName: string, approvers: string[], extra: { chargeAmount?: bigint } = {},
+  ): Promise<string[]> {
+    const { env, forSigning } = await this.signing(deal);
+    const payload = await payloadFor(env, forSigning, action, extra);
+    const stored = await this.d.signatures(deal.id, actionName);
+    const out: string[] = [];
+    for (const who of [...new Set(approvers)]) {
+      if (out.length === 2) break;
+      if (who === 'SETTLX') {
+        out.push(await this.d.platform().signTypedData(payload.domain, payload.types as any, payload.value));
+      } else if (who === 'BUYER' || who === 'SELLER') {
+        const s = stored[who];
+        if (!s) throw new Error(`the ${who.toLowerCase()} approved but their signature for ${actionName} is missing; they must approve again`);
+        out.push(s.signature);
+      }
+    }
+    if (out.length < 2) throw new Error(`${actionName} needs two signatures, has ${out.length}`);
+    return out;
+  }
+
+  async provision(deal: SettlementDeal): Promise<{ contractId: string; timelockWindowSecs: number; txHash: string }> {
+    if (deal.fundingMethod && deal.fundingMethod !== 'CRYPTO') {
+      throw new Error('a SecureX deal is funded in crypto; bank-transfer funding is not available on SecureX');
+    }
+    const { buyer, seller } = await this.parties(deal);
+    if (!buyer) throw new Error('the buyer has not registered a key for this deal');
+    if (!seller) throw new Error('the seller has not registered a key for this deal');
+    const env = await this.d.env();
+    const { total, buffer, fee } = amountsOf(deal, env.decimals);
+    const windowSecs = deal.timelockWindowSecs ?? DEFAULT_WINDOW_SECS;
+    const dealId = chainDealId(deal.id);
+    // Empty content for now: private terms on chain are a later step. The
+    // contract checks only that the hash is the content's.
+    const { txHash } = await this.d.sx.createDeal({
+      dealId, buyer, seller, platform: env.platform, total, buffer, fee,
+      deadline: BigInt(Math.floor(Date.now() / 1000) + windowSecs),
+      contentHash: ethers.keccak256('0x'),
+      commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
+      content: new Uint8Array(),
+    });
+    return { contractId: dealId, timelockWindowSecs: windowSecs, txHash };
+  }
+
+  /**
+   * Fund and activate, the moment finalisation passes.
+   *
+   * On the devnet the buyer's deal address is first given test money for
+   * exactly the price plus the fund -- as Stellar's automatic mint does --
+   * and `devnetIssue` refuses any other chain. Then the buyer's permit is
+   * relayed and `fund` pulls the money, with the buyer sending nothing; then
+   * both parties' activation signatures activate it, and the escrow pays
+   * SettlX its fee out of the fund.
+   */
+  async fund(deal: SettlementDeal): Promise<{ fundTxHash: string; activateTxHash: string; invoiceFunded: string; feeCollected: string }> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const permit = (await this.d.signatures(deal.id, 'permit')).BUYER;
+    if (!permit) throw new Error('the buyer has not signed the funding permit');
+    const act = await this.d.signatures(deal.id, 'activate');
+    if (!act.BUYER || !act.SELLER) throw new Error('activation needs both the buyer\'s and the seller\'s signatures');
+    const { buyer } = await this.parties(deal);
+    if (!buyer) throw new Error('the buyer has not registered a key for this deal');
+    const env = await this.d.env();
+    const { toFund, total, fee } = amountsOf(deal, env.decimals);
+
+    await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+    const funded = await this.d.sx.permitAndFund(
+      deal.escrowContractId, buyer, BigInt(permit.meta?.permitDeadline), permit.signature,
+    );
+    const activated = await this.d.sx.activateDeal(deal.escrowContractId, NONCE.activate, [act.BUYER.signature, act.SELLER.signature]);
+    return {
+      fundTxHash: funded.txHash, activateTxHash: activated.txHash,
+      invoiceFunded: ethers.formatUnits(total, env.decimals), feeCollected: ethers.formatUnits(fee, env.decimals),
+    };
+  }
+
+  async releaseMilestone(deal: SettlementDeal, milestoneId: string, approvers: string[]) {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const { env, ms, forSigning } = await this.signing(deal);
+    const m = ms.find((x) => x.id === milestoneId);
+    if (!m) throw new Error('milestone not found');
+    const onChain = await this.d.sx.readDeal(deal.escrowContractId);
+    if (approvers.includes('SETTLX') && BigInt(Math.floor(Date.now() / 1000)) > onChain.deadline) {
+      // The escrow stops counting the platform after the deadline.
+      throw new Error('past the deal deadline the escrow takes only buyer and seller; SettlX\'s approval no longer counts');
+    }
+    const amount = trancheOf(forSigning, amountsOf(deal, env.decimals).total, m.seq);
+    const sigs = await this.quorum(deal, { kind: 'release', seq: m.seq }, `release-${m.seq}`, approvers);
+    const { txHash } = await this.d.sx.releaseTo(deal.escrowContractId, forSigning.seller!, amount, NONCE.release(m.seq), sigs);
+    const after = await this.d.sx.readDeal(deal.escrowContractId);
+    return { txHash, payout: ethers.formatUnits(amount, env.decimals), allReleased: after.state === 'Settled' };
+  }
+
+  /** A milestone's inspection fee, paid from the fund to the SettlX seat. */
+  async charge(deal: SettlementDeal, seq: number): Promise<{ txHash: string }> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const buyerSig = (await this.d.signatures(deal.id, `charge-${seq}`)).BUYER;
+    if (!buyerSig) throw new Error('the buyer has not approved this inspection fee yet');
+    const amount = BigInt(buyerSig.meta?.amount ?? 0);
+    if (amount <= 0n) throw new Error('the approved charge has no amount');
+    const env = await this.d.env();
+    const sigs = await this.quorum(deal, { kind: 'charge', seq }, `charge-${seq}`, ['BUYER', 'SETTLX'], { chargeAmount: amount });
+    return this.d.sx.chargeBuffer(deal.escrowContractId, env.platform, amount, NONCE.charge(seq), sigs);
+  }
+
+  async refund(deal: SettlementDeal, approvers: string[]): Promise<{ txHash: string; refunded: string }> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const env = await this.d.env();
+    const before = await this.d.sx.readDeal(deal.escrowContractId);
+    const sigs = await this.quorum(deal, { kind: 'refund' }, 'refund', approvers);
+    const { txHash } = await this.d.sx.refundDeal(deal.escrowContractId, NONCE.refund, sigs);
+    return { txHash, refunded: ethers.formatUnits(before.total - before.released, env.decimals) };
+  }
+
+  /**
+   * After the last release the escrow has already returned the unspent fund
+   * to the buyer, in the same transaction. Closing reports what that was.
+   */
+  async close(deal: SettlementDeal): Promise<{ txHash: string; amount: string }> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const env = await this.d.env();
+    const d = await this.d.sx.readDeal(deal.escrowContractId);
+    if (d.state !== 'Settled') throw new Error(`the escrow is ${d.state}, not Settled`);
+    return { txHash: '', amount: ethers.formatUnits(d.buffer - d.bufferSpent, env.decimals) };
+  }
+
+  async deadline(deal: SettlementDeal): Promise<Date | null> {
+    if (!deal.escrowContractId) return null;
+    const d = await this.d.sx.readDeal(deal.escrowContractId);
+    return new Date(Number(d.deadline) * 1000);
+  }
+}

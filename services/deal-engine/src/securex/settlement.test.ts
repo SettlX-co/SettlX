@@ -1,0 +1,157 @@
+import { ethers } from 'ethers';
+import { SecurexSettlement, type SettlementDeps, type SettlementDeal } from './settlement';
+import { payloadFor, chainDealId, type SecurexEnv } from './actions';
+import { NONCE } from './nonces';
+
+const buyerKey = ethers.Wallet.createRandom();
+const sellerKey = ethers.Wallet.createRandom();
+const platform = ethers.Wallet.createRandom();
+
+const env: SecurexEnv = {
+  chainId: 90210n, escrow: '0x' + 'ee'.repeat(20), decimals: 6, platform: platform.address,
+  permitPayload: async (owner, value, deadline) => ({
+    domain: { name: 'USDCs', version: '1', chainId: 90210n, verifyingContract: '0x' + 'cc'.repeat(20) },
+    types: { Permit: [{ name: 'owner', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'deadline', type: 'uint256' }] },
+    value: { owner, value, deadline },
+  }),
+};
+
+const deal: SettlementDeal = {
+  id: '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', totalAmount: '1000.00', feeBps: 200,
+  buyerId: 'b', sellerId: 's', fundingMethod: 'CRYPTO', timelockWindowSecs: 30 * 86400,
+  escrowContractId: null,
+};
+const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
+
+function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active') {
+  const calls: Array<[string, ...any[]]> = [];
+  const stored: Record<string, Record<string, { signature: string; meta: any }>> = {};
+  const sx = {
+    createDeal: async (a: any) => { calls.push(['createDeal', a]); return { txHash: '0xc' }; },
+    permitAndFund: async (...a: any[]) => { calls.push(['permitAndFund', ...a]); return { txHash: '0xf' }; },
+    activateDeal: async (...a: any[]) => { calls.push(['activateDeal', ...a]); return { txHash: '0xa' }; },
+    releaseTo: async (...a: any[]) => { calls.push(['releaseTo', ...a]); return { txHash: '0xr' }; },
+    chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
+    refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
+    devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
+    readDeal: async () => ({
+      state: chainState, total: 1_000_000_000n, released: 0n, buffer: 100_000_000n, bufferSpent: 20_000_000n,
+      deadline: BigInt(Math.floor(Date.now() / 1000) + 86400),
+    }),
+  };
+  const deps: SettlementDeps = {
+    sx: sx as any,
+    env: async () => env,
+    dealKey: async (u) => (u === 'b' ? buyerKey.address : u === 's' ? sellerKey.address : null),
+    signatures: async (_d, action) => stored[action] ?? {},
+    platform: () => platform,
+    milestones: async () => milestones,
+    ...over,
+  };
+  return { s: new SecurexSettlement(deps), calls, stored };
+}
+
+const parties = { buyer: buyerKey.address, seller: sellerKey.address };
+async function sig(w: ethers.Wallet, action: any, extra: any = {}) {
+  const p = await payloadFor(env, { ...deal, milestones, ...parties }, action, extra);
+  return w.signTypedData(p.domain, p.types as any, p.value);
+}
+
+describe('creating the escrow', () => {
+  it('waits for both parties to have registered a key for the deal', async () => {
+    const { s } = harness({ dealKey: async (u) => (u === 'b' ? buyerKey.address : null) });
+    await expect(s.provision(deal)).rejects.toThrow(/seller/);
+  });
+
+  it('creates it with the parties\' deal addresses, the SettlX seat and the base-unit money', async () => {
+    const { s, calls } = harness();
+    const r = await s.provision(deal);
+    const [, a] = calls.find((c) => c[0] === 'createDeal')!;
+    expect(a).toMatchObject({
+      dealId: chainDealId(deal.id), buyer: buyerKey.address, seller: sellerKey.address, platform: platform.address,
+      total: 1_000_000_000n, buffer: 100_000_000n, fee: 20_000_000n, contentHash: ethers.keccak256('0x'),
+    });
+    expect(r.contractId).toBe(chainDealId(deal.id));
+  });
+
+  it('refuses a deal to be funded by bank transfer', async () => {
+    const { s } = harness();
+    await expect(s.provision({ ...deal, fundingMethod: 'FIAT' })).rejects.toThrow(/crypto/);
+  });
+});
+
+describe('funding and activating', () => {
+  it('issues devnet test funds, relays the buyer\'s permit, then activates with both signatures', async () => {
+    const { s, calls, stored } = harness();
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
+    stored.activate = {
+      BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
+      SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
+    };
+    await s.fund({ ...deal, escrowContractId: chainDealId(deal.id) });
+    expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
+    expect(calls[0][1]).toBe(buyerKey.address);
+    expect(calls[0][2]).toBe(1_100_000_000n);
+    expect(calls[1]).toEqual(['permitAndFund', chainDealId(deal.id), buyerKey.address, BigInt(deadline), stored.permit.BUYER.signature]);
+    expect(calls[2][2]).toBe(NONCE.activate);
+  });
+
+  it('refuses to fund before the buyer has signed the permit', async () => {
+    const { s } = harness();
+    await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/permit/);
+  });
+});
+
+describe('releasing a milestone', () => {
+  it('sends the seller\'s stored signature and a fresh SettlX signature, for the tranche', async () => {
+    const { s, calls, stored } = harness();
+    stored['release-1'] = { SELLER: { signature: await sig(sellerKey, { kind: 'release', seq: 1 }), meta: null } };
+    await s.releaseMilestone({ ...deal, escrowContractId: chainDealId(deal.id) }, 'm1', ['SELLER', 'SETTLX']);
+    const [, id, to, amount, nonce, sigs] = calls.find((c) => c[0] === 'releaseTo')!;
+    expect([id, to, amount, nonce]).toEqual([chainDealId(deal.id), sellerKey.address, 600_000_000n, NONCE.release(1)]);
+    const p = await payloadFor(env, { ...deal, milestones, ...parties }, { kind: 'release', seq: 1 });
+    const signers = sigs.map((x: string) => ethers.verifyTypedData(p.domain, p.types as any, p.value, x));
+    expect(signers.sort()).toEqual([sellerKey.address, platform.address].sort());
+  });
+
+  it('refuses when an approving party has not signed', async () => {
+    const { s } = harness();
+    await expect(s.releaseMilestone({ ...deal, escrowContractId: chainDealId(deal.id) }, 'm1', ['BUYER', 'SETTLX']))
+      .rejects.toThrow(/buyer/);
+  });
+});
+
+describe('charging the guaranty fund', () => {
+  it('pays the SettlX seat with the buyer\'s signature and SettlX\'s', async () => {
+    const { s, calls, stored } = harness();
+    stored['charge-2'] = { BUYER: { signature: await sig(buyerKey, { kind: 'charge', seq: 2 }, { chargeAmount: 150_000_000n }), meta: { amount: '150000000' } } };
+    await s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2);
+    const [, , to, amount, nonce] = calls.find((c) => c[0] === 'chargeBuffer')!;
+    expect([to, amount, nonce]).toEqual([platform.address, 150_000_000n, NONCE.charge(2)]);
+  });
+
+  it('refuses to charge before the buyer has agreed', async () => {
+    const { s } = harness();
+    await expect(s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2)).rejects.toThrow(/buyer has not approved/);
+  });
+});
+
+describe('refunding and closing', () => {
+  it('refunds with the approvers\' signatures', async () => {
+    const { s, calls, stored } = harness();
+    stored.refund = { BUYER: { signature: await sig(buyerKey, { kind: 'refund' }), meta: null } };
+    await s.refund({ ...deal, escrowContractId: chainDealId(deal.id) }, ['BUYER', 'SETTLX']);
+    expect(calls.find((c) => c[0] === 'refundDeal')![2]).toBe(NONCE.refund);
+  });
+
+  it('reports what came back to the buyer once the deal has settled', async () => {
+    const { s } = harness({}, 'Settled');
+    expect(await s.close({ ...deal, escrowContractId: chainDealId(deal.id) })).toEqual({ txHash: '', amount: '80.0' });
+  });
+
+  it('refuses to close a deal the escrow has not settled', async () => {
+    const { s } = harness({}, 'Active');
+    await expect(s.close({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/Active/);
+  });
+});

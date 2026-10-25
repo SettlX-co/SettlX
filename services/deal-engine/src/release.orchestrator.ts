@@ -36,7 +36,8 @@ import {
 import { DealRepository } from './deal.repository.js';
 import { resolvePartyAddress } from './party-address';
 import { secretOrUndefined } from './secrets';
-import { activeChain } from './chain-wallets';
+import { activeChain, chainOf } from './chain-wallets';
+import { securexSettlement, missionSeq } from './securex/runtime';
 import { securex } from './securex.service';
 
 function settlxKey(): Keypair {
@@ -122,6 +123,20 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
+
+    // A SecureX deal is a record inside the one shared escrow, created with
+    // the parties' own deal addresses. Same idempotence as below: a deal that
+    // has its escrow id already keeps it.
+    if (chainOf(deal) === 'securex') {
+      if (deal.escrowContractId) {
+        return { contractId: deal.escrowContractId, timelockWindowSecs: deal.timelockWindowSecs ?? 60 * 24 * 3600 };
+      }
+      const sx = securexSettlement(this.repo);
+      const r = await sx.provision(deal as any);
+      await this.repo.setEscrowContract(dealId, r.contractId, r.timelockWindowSecs, 'ESCROW');
+      await this.repo.attachSecurexEscrow(dealId, securex()!.escrow, r.contractId);
+      return { contractId: r.contractId, timelockWindowSecs: r.timelockWindowSecs };
+    }
 
     // IDEMPOTENT. A deal that already has a contract must never get a second
     // one: the existing instance is the one the buyer's deposit certificate
@@ -328,6 +343,10 @@ export class ReleaseOrchestrator {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    if (chainOf(deal) === 'securex') {
+      const r = await securexSettlement(this.repo).fund(deal as any);
+      return { invoiceFunded: r.invoiceFunded, feeCollected: r.feeCollected, fundTxHash: r.fundTxHash, feeTxHash: r.activateTxHash };
+    }
 
     const fundingCurrency = (deal.fundingCurrency as Currency) ?? 'USDC';
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
@@ -424,6 +443,16 @@ export class ReleaseOrchestrator {
     toWallet: string,
     amountUsdc: string,
   ): Promise<{ txHash: string }> {
+    {
+      const deal = await this.repo.get(dealId);
+      if (deal && chainOf(deal) === 'securex') {
+        // The fee the buyer approved, paid from their fund. The escrow pays
+        // nothing from it without the buyer's signature, and there is no
+        // wallet to pay to here: the SettlX seat receives it.
+        if (!missionId) throw new Error('a SecureX charge is tied to an inspection mission');
+        return securexSettlement(this.repo).charge(deal as any, await missionSeq(this.repo, dealId, missionId));
+      }
+    }
     // `Number('abc') > remaining` is false, so a non-numeric amount used to
     // sail past the ceiling check entirely. Validate the shape up front.
     const amt = Number(amountUsdc);
@@ -537,6 +566,7 @@ export class ReleaseOrchestrator {
   } | null> {
     const deal = await this.repo.get(dealId);
     if (!deal) return null;
+    if (chainOf(deal) === 'securex') return securexSettlement(this.repo).close(deal as any);
 
     if (!this.inEscrow(deal)) {
       const remaining = (this.bufferAmountUsdc(deal) - Number(deal.bufferUsed ?? 0)).toFixed(7);
@@ -686,6 +716,9 @@ export class ReleaseOrchestrator {
   ): Promise<{ txHash: string; payout: string; allReleased: boolean }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
+    if (chainOf(deal) === 'securex') {
+      return securexSettlement(this.repo).releaseMilestone(deal as any, milestoneId, approved ?? []);
+    }
 
     const milestones = await this.repo.listMilestones(dealId);
     const m = milestones.find((x) => x.id === milestoneId);
@@ -742,6 +775,10 @@ export class ReleaseOrchestrator {
   ): Promise<{ txHash: string; refunded: string }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
+    if (chainOf(deal) === 'securex') {
+      // No unilateral path: the SecureX escrow refunds on two signatures only.
+      return securexSettlement(this.repo).refund(deal as any, approved ?? []);
+    }
 
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
     const balBefore = await tokenBalance(sacFor(payoutCurrency), deal.escrowContractId);
@@ -766,6 +803,7 @@ export class ReleaseOrchestrator {
   async refundDeadline(dealId: string): Promise<Date | null> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) return null;
+    if (chainOf(deal) === 'securex') return securexSettlement(this.repo).deadline(deal as any);
     return escrowDeadline(deal.escrowContractId);
   }
 
@@ -876,6 +914,9 @@ export class ReleaseOrchestrator {
   async settled(dealId: string): Promise<boolean> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) return false;
+    if (chainOf(deal) === 'securex') {
+      return (await securex()!.sx.readDeal(deal.escrowContractId)).state === 'Settled';
+    }
     return isSettled(deal.escrowContractId);
   }
 

@@ -14,8 +14,8 @@ import { verifySignature, assertRegisteredKey } from './signing';
 import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
-import { parseAction, payloadFor, displayToBase, type SecurexAction, type SecurexEnv } from './securex/actions';
-import { keyAddress, platformAddress } from './securex/seats';
+import { parseAction, payloadFor, displayToBase, type SecurexAction } from './securex/actions';
+import { securexEnv, dealKeyLookup } from './securex/runtime';
 import { keccak256, toUtf8Bytes } from 'ethers';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
@@ -298,21 +298,7 @@ function approverNames(p: any): string[] {
 // See securex/approvals.ts.
 // ---------------------------------------------------------------------------
 
-async function securexEnv(): Promise<SecurexEnv> {
-  const cfg = securex();
-  if (!cfg) throw new Error('this deployment has no SecureX configuration');
-  return {
-    chainId: await cfg.sx.chainId(),
-    escrow: cfg.escrow,
-    decimals: await cfg.sx.tokenDecimals(),
-    platform: platformAddress(),
-    permitPayload: (owner, value, deadline) => cfg.sx.permitDigest(owner, value, deadline),
-  };
-}
-
-async function dealKeyAddress(userId: string, dealId: string): Promise<string | null> {
-  return keyAddress((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any);
-}
+const dealKeyAddress = dealKeyLookup(repo);
 
 async function approvalDeal(deal: any) {
   const ms = await repo.listMilestones(deal.id);
@@ -367,7 +353,10 @@ async function gateSecurexApproval(
   if (verdict.party && verdict.signature) {
     await repo.savePartySignature({
       dealId: deal.id, action: actionName(action), party: verdict.party,
-      signature: verdict.signature, meta: verdict.meta,
+      signature: verdict.signature,
+      // A charge's amount is part of what was signed; keep it with the
+      // signature so paying it later rebuilds the same message.
+      meta: chargeAmount ? { ...verdict.meta, amount: chargeAmount.toString() } : verdict.meta,
     });
   }
   return true;
@@ -3096,6 +3085,14 @@ app.post('/v1/deals/:id/refund/timelock', { preHandler: requireAuth }, async (re
   // the entire undistributed escrow balance out of any ACTIVE deal past its
   // deadline and drive it to the terminal REFUNDED state. The buyer-only rule
   // existed solely as a hidden button in the UI.
+  // The SecureX escrow has no unilateral refund: after the deadline it still
+  // takes two signatures, buyer and seller. Saying so beats a revert.
+  if (chainOf(dealBefore) === 'securex') {
+    return reply.code(409).send({
+      error: 'a SecureX deal is refunded with two signatures, buyer and seller after the deadline; ask the seller to approve the refund',
+      code: 'NO_UNILATERAL_REFUND',
+    });
+  }
   const isBuyer = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === dealBefore.buyerId;
   if (!isBuyer && u.role !== 'OPERATOR') {
     return reply.code(403).send({ error: 'only the buyer of this deal, or an operator, can claim the timelock refund' });
@@ -3914,7 +3911,26 @@ app.post('/v1/deals/:id/securex/charges/:seq', { preHandler: requireAuth }, asyn
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer authorises a charge on their fund' });
   if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'charge', seq: Number(seq) }, (req.body as any) ?? {}))) return;
   await repo.recordAudit(id, u.userId, 'SECUREX_CHARGE_AUTHORISED', { seq: Number(seq) });
-  return reply.code(201).send({ authorised: true });
+
+  // If the inspector has already reported, the fee was waiting on this
+  // signature: pay it now rather than leaving it for someone to notice.
+  const m = await repo.getMilestone(id, Number(seq));
+  const mission = m ? await ctrl.missionForMilestone(m.id) : null;
+  let paidTxHash: string | undefined;
+  if (mission && mission.status === 'SUBMITTED') {
+    try {
+      const { txHash } = await orch.payFromBuffer(id, mission.id, '', String(mission.feeAmount ?? ''));
+      paidTxHash = txHash;
+      await ctrl.updateMission(mission.id, { status: 'PAID', paidTxHash: txHash, paidAt: new Date() });
+      await ctrl.bumpControllerStats(mission.controllerId);
+      await repo.recordAudit(id, 'system', 'CONTROLLER_PAID', {
+        missionId: mission.id, controllerId: mission.controllerId, amount: String(mission.feeAmount ?? ''), currency: 'USDC', txHash,
+      });
+    } catch (e: any) {
+      app.log.error({ err: e, missionId: mission.id }, 'charge authorised but payment failed');
+    }
+  }
+  return reply.code(201).send({ authorised: true, paidTxHash });
 });
 
 /** 503 with the reason, rather than a crash, when SecureX is not configured. */

@@ -29,6 +29,14 @@ import {
  */
 const DEFAULT_RECEIPT_TIMEOUT_MS = 150_000;
 
+/** The devnet's chain id; test money is refused anywhere else. */
+const DEVNET_CHAIN_ID = 90210n;
+/**
+ * The Issuer bucket test money is booked under. Named so the backing ledger
+ * says plainly what it is: no origin chain holds collateral for it.
+ */
+const DEVNET_TEST_ORIGIN = ethers.id('devnet-test-funds');
+
 const STATES = [
   'None', 'Created', 'Funded', 'Active',
   'Disputed', 'Settled', 'Refunded', 'Shredded',
@@ -93,6 +101,8 @@ export interface SecurexConfig {
    */
   registrarKey: string;
   chainId?: number;
+  /** The Issuer, for `devnetIssue`. Optional: only the devnet uses it. */
+  issuer?: string;
   /**
    * Reuse an existing provider instead of creating one.
    *
@@ -133,6 +143,14 @@ export interface Securex {
   refundDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
   /** Close a deal that was created and never funded. Registrar only. */
   cancelDeal(dealId: string): Promise<{ txHash: string }>;
+  /**
+   * TEST MONEY, devnet only: issue mirror tokens to `to` through the Issuer,
+   * under an origin named for what it is, with no deposit behind them. Refused
+   * on any chain other than the devnet (90210). The same `depositRef` twice
+   * is the Issuer's "already used" -- treated as done, so a retried funding
+   * step does not fail on money it already received.
+   */
+  devnetIssue(to: string, amount: bigint, depositRef: string): Promise<{ txHash: string | null }>;
 
   readDeal(dealId: string): Promise<DealState>;
   tokenBalance(who: string): Promise<bigint>;
@@ -357,6 +375,24 @@ export function connect(cfg: SecurexConfig): Securex {
 
     cancelDeal: (dealId) =>
       send(() => escrow.cancel(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    devnetIssue: async (to, amount, depositRef) => {
+      if ((await chainId()) !== DEVNET_CHAIN_ID) {
+        throw new Error(`test money is issued on the devnet (${DEVNET_CHAIN_ID}) only`);
+      }
+      if (!cfg.issuer) throw new Error('no Issuer configured for test money');
+      const issuer = new ethers.Contract(cfg.issuer, [
+        'function issue(address token, address to, uint256 amount, bytes32 origin, bytes32 depositRef)',
+      ], registrar);
+      try {
+        return await send(() =>
+          issuer.issue(cfg.token, to, amount, DEVNET_TEST_ORIGIN, depositRef, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        );
+      } catch (e) {
+        if (/deposit already used/.test(String((e as Error)?.message ?? e))) return { txHash: null };
+        throw e;
+      }
+    },
 
     activateDeal: (dealId, nonce, sigs) =>
       send(() => escrow.activate(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),

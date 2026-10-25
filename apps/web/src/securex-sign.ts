@@ -59,6 +59,8 @@ export function securexRefusal(e: any): string | null {
       return 'Your signature for this step was not accepted. Unlock your key vault on the device you used for this deal and try again.';
     case 'NO_SECUREX_SEAT':
       return 'Banque Delubac does not take part in approvals on a SecureX deal.';
+    case 'NO_UNILATERAL_REFUND':
+      return 'On SecureX a refund needs two signatures, even after the deadline. Ask the seller to approve the refund.';
     case 'RELEASE_BY_MILESTONE':
       return 'A SecureX deal is paid milestone by milestone. Approve each milestone instead.';
     default:
