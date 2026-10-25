@@ -1,80 +1,83 @@
 # SettlX — Technical Architecture
 
-SettlX is trust infrastructure for global trade: a regulated, non-custodial escrow
-that settles on the Stellar network in USDC and EURC, with a 2-of-3 multisig release
-co-signed by a regulated custodian, physical-inspection inputs, and a tamper-evident
-audit trail.
+SettlX is trust infrastructure for global trade. A transaction settles through one of
+two modalities — a dedicated per-deal on-chain escrow in eligible digital assets, or
+fiat held with a regulated credit institution acting as trusted third party — with
+physical-inspection inputs as release conditions and a tamper-evident audit trail
+over both.
 
 ## Principles
 
-- **Non-custodial.** SettlX never holds client funds on its own balance sheet. Funds
-  sit in a per-deal Stellar escrow account governed by a 2-of-3 multisig. SettlX alone
-  cannot move them.
-- **Compliance-first.** KYC/KYB, sanctions screening, and Travel Rule data are gates,
+- **Non-custodial.** SettlX never holds, controls or has a beneficial interest in
+  client funds. In the on-chain modality, funds sit in a per-deal Soroban escrow
+  contract governed by a 2-of-3 threshold with the signer set fixed at deployment;
+  SettlX alone cannot move them, and the buyer has a permissionless time-locked
+  refund path. In the fiat modality, funds are held by Banque Delubac as trusted
+  third party (*tiers de confiance*) for the account of the transaction parties;
+  SettlX holds instruction rights only.
+- **Custody is separate from decision.** The party that holds the funds does not
+  decide whether the conditions of the trade are met, and the party that decides
+  does not hold the funds. Banque Delubac validates nothing in the platform: it is
+  the fiat custodian and a mechanical co-signer. See *Who decides, and who signs*.
+- **Compliance-first.** KYC/KYB, sanctions screening and Travel Rule data are gates,
   not afterthoughts. They map to Stellar Ecosystem Proposals (SEP-12, SEP-8, SEP-24/31).
 - **Append-only audit.** Every state transition and on-chain event is written to a
   hash-chained ledger that can be independently verified.
 - **Physical-world input.** Inspection reports (Vallis / Outspection) are first-class
   release conditions, hash-anchored for integrity.
 - **Rail-agnostic core, Stellar-native settlement.** The domain logic is independent
-  of the chain; the settlement layer uses Stellar's native multisig and path payments.
+  of the chain; the settlement layer uses Soroban contracts and Stellar path payments.
 
-## Why Stellar
+## The two settlement modalities
 
-- Native account-level multisig (no custom contract needed for the core escrow).
+|  | On-chain escrow | Fiat Escrow |
+|---|---|---|
+| Who holds the funds | A per-deal Soroban contract. Nobody owns it. | Banque Delubac, as *tiers de confiance*, for the account of the transaction parties. |
+| Authority to move | 2-of-3 threshold, signer set fixed at construction | Delubac, against a conforming instruction |
+| SettlX's position | One of three signing keys; cannot act alone | Instruction rights only; no custody, no beneficial interest |
+| Payer's fallback | Permissionless time-locked refund, destination hardcoded to the buyer | No unilateral path; return of funds under the escrow mandate |
+| Asset | USDC / EURC | EUR / USD and other agreed currencies |
+| Status | Built, verified on testnet | Contemplated; structure to be confirmed with Delubac |
+
+The two are not equivalent in the mechanism that protects the payer, and should never
+be presented as if they were. The on-chain modality's guarantee is enforced by a
+contract; the fiat modality's is enforced by a regulated institution's mandate.
+
+## Why Stellar and Soroban
+
 - Native, MiCA-compliant stablecoins issued by Circle: USDC and EURC.
 - Sub-5-second finality, fraction-of-a-cent fees.
 - On-chain FX via path payments and the SDEX for cross-currency settlement.
-- Soroban available for optional programmable/conditional escrow (v2).
+- Soroban contracts give per-deal escrow with real constructors, so there is no
+  ledger state in which an escrow exists but is not yet configured.
 
 ## Layered architecture
 
 ### 1. Experience layer
-Web app, mobile inspector app, partner/bank console. OAuth2/OIDC auth.
+Web app, mobile inspector app, partner/bank console. OAuth2/OIDC, MFA and WebAuthn,
+with step-up assertions on money-moving operations.
 
 ### 2. Orchestration layer
-- **Deal Engine** — the domain state machine (see `02-state-machine.md`).
+- **Deal Engine** — the domain state machine (see `deal-state-machine.md`).
 - **Compliance** — KYC/KYB, sanctions, Travel Rule; SEP-12 / SEP-8.
-- **Settlement Orchestrator** — builds and co-signs Stellar transactions.
+- **Settlement Orchestrator** — deploys escrows, assembles approvals, submits.
 - **Document Vault** — encrypted storage with hash anchoring.
 - **Inspection Gateway** — Vallis / Outspection integration.
 - **Audit Ledger** — hash-chained, tamper-evident event log over Postgres.
 
-### 3. Stellar settlement layer
-- Dedicated escrow account per deal.
-- 2-of-3 native multisig: SettlX, Banque Delubac (Taurus-PROTECT), arbitration key.
-- Master key disabled (weight 0); low/med/high thresholds = 2.
-- Same-currency release via `payment`; cross-currency via `pathPaymentStrictReceive`.
-
-## Implementation status (what is built today)
-
-| Component | Status |
-|---|---|
-| Monorepo (pnpm + Turborepo + TS project refs) | ✅ Built |
-| Domain state machine (`@settlx/shared`) | ✅ Built + tested |
-| Postgres persistence + hash-chained audit ledger | ✅ Built + verified |
-| Stellar 2-of-3 multisig escrow (testnet) | ✅ Built + verified on-chain |
-| Same-currency release (1 sig rejected, 2 accepted) | ✅ Verified on-chain |
-| Cross-currency EURC→USDC path payment | ✅ Verified on-chain |
-| End-to-end orchestration (deal → on-chain RELEASED) | ✅ Verified |
-| HTTP API (Fastify) over the full lifecycle | ✅ Built + verified |
-| KYC/KYB vendor integration | ⏳ Stubbed |
-| Inspection gateway (Vallis/Outspection) | ⏳ Stubbed |
-| Taurus / Banque Delubac co-signing model | ⏳ To confirm with bank |
-
-## Diagrams
-
-> GitHub renders Mermaid only inside flush-left ` ```mermaid ` fences. Keep each
-> diagram in its own fenced block.
-
-### Layered architecture
+### 3. Settlement layer
+- **On-chain.** One Soroban escrow contract per deal, funded in USDC or EURC.
+  Cross-currency payout via `pathPaymentStrictReceive` with a slippage guard.
+- **Fiat.** Conversion and fiat escrow with Banque Delubac. Today this rail is
+  operated manually; the target is Delubac's own on-ramp/off-ramp application.
+  See *The fiat rail*.
 
 ```mermaid
 flowchart TB
     subgraph EXP["Experience layer"]
         WEB["Web app"]
         INS["Inspector app"]
-        CON["Partner or bank console"]
+        CON["Partner or bank console - read only"]
     end
     subgraph ORCH["Orchestration layer"]
         DE["Deal Engine - state machine"]
@@ -84,82 +87,263 @@ flowchart TB
         IG["Inspection Gateway"]
         AL["Audit Ledger - hash chained"]
     end
-    subgraph STL["Stellar settlement"]
-        ESC["Escrow account - 2 of 3 multisig"]
+    subgraph STL["Settlement"]
+        ESC["Soroban escrow contract - one per deal"]
         FX["Path payment EURC to USDC"]
+        FIAT["Fiat escrow and ramp at Delubac"]
     end
     EXP -->|REST| ORCH
     ORCH --> AL
-    SO --> STL
+    SO --> ESC
+    SO --> FX
+    SO --> FIAT
 ```
 
-### Escrow and 2-of-3 multisig
+## The escrow contract
+
+One Soroban contract per deal (`contracts/escrow`). Everything that bounds the money
+is fixed at construction and cannot be changed afterwards: buyer, seller, platform fee
+destination, token, signer set, threshold, timelock window, absolute lifetime cap, the
+seller's release ceiling (`Total`) and the ancillary buffer (`buffer_total`) with its
+own platform-fee sub-ceiling.
+
+It is a real Soroban constructor, run atomically as part of contract creation, not a
+post-deploy `init()` — so there is no window in which someone could race the deployer
+and take over an unconfigured contract with their own signer set.
+
+**Four money paths, with different rules:**
+
+| Path | Who authorises | Ceiling |
+|---|---|---|
+| `release_amount` | 2-of-3 threshold | `Total`. Draws only against the invoice; the seller can never be paid out of the buffer. |
+| `pay_platform_fee` | 2-of-3 threshold | `platform_fee`, a sub-allowance of the buffer, fixed at construction. Idempotent per `payout_ref`. |
+| `pay_third_party` | 2-of-3 threshold **and** the buyer's own signature | The buffer. The extra signature exists so there is no way to top a party up beyond `Total` while bypassing the milestones. |
+| `refund` | 2-of-3 threshold **or**, past the deadline, nobody | Whatever is left, destination hardcoded to the buyer. |
+
+**The rolling timelock.** Each validated seller release pushes the refund deadline
+forward by `timelock_window`. Because a trivial release would otherwise reset that
+clock indefinitely, an absolute `max_lifetime_secs` measured from creation caps it:
+the effective deadline is whichever comes first. The buyer is guaranteed a
+no-signature refund path at `created_at + max_lifetime_secs` at the very latest.
+
+**Threshold counting.** `verify_threshold` counts *distinct* authorised signers. Listing
+the same address twice does not count twice — otherwise one compromised key would
+satisfy a threshold of 2 alone, collapsing 2-of-3 to 1-of-3.
+
+**The buffer lives inside the contract.** The X% overshoot used to sit in a single
+pooled classic Stellar account shared by every active deal, movable on one signature,
+with per-deal ownership recorded in two database columns. It is now funded into the
+deal's own escrow alongside the invoice and bounded by the contract. Deals provisioned
+before the switchover stay on the pooled path until they close. The reasoning is in
+`Buffer-Architecture.md`.
 
 ```mermaid
 flowchart LR
-    S1["SettlX signer - weight 1"] --> ESC
-    S2["Banque Delubac signer Taurus - weight 1"] --> ESC
-    S3["Arbitration key cold storage - weight 1"] --> ESC
-    ESC["Stellar Escrow Account<br/>master key disabled<br/>thresholds = 2"]
-    ESC -->|"payment needs 2 of 3 signatures"| OUT["Payout to verified seller<br/>USDC or EURC"]
+    S1["SettlX signer"] --> ESC
+    S2["Banque Delubac signer - custody"] --> ESC
+    S3["Arbitration key - cold storage"] --> ESC
+    ESC["Soroban escrow contract<br/>signer set fixed at construction<br/>threshold 2 of 3"]
+    ESC -->|"release_amount - needs 2 of 3, ceiling Total"| OUT["Payout to verified seller"]
+    ESC -->|"refund - 2 of 3, or permissionless past deadline"| BUY["Back to buyer"]
 ```
 
-### Deal lifecycle
+## Who decides, and who signs
+
+This distinction is the one most often collapsed, and it is the one that matters to
+the bank.
+
+**On chain**, a movement needs 2 of the 3 keys held by SettlX, Banque Delubac and an
+independent arbitration authority. That set is fixed at construction and cannot be
+changed for the life of the contract. This is mechanical.
+
+**In the platform**, the decision to move is taken elsewhere. `RELEASE` and `FINALISE`
+require SettlX **and the buyer**. `REFUND` requires SettlX and the buyer. Operator
+sessions casting an approval must have been established with a security key —
+WebAuthn is enforced at the approval, not merely at login, because the routes that
+move money are reachable by customers too.
+
+**Banque Delubac approves nothing.** It is the fiat custodian: it sees everything an
+operator sees and changes nothing, except the fiat transfers it exists to execute. The
+guard is expressed as one predicate over method and route rather than a per-route
+allowlist, so read-only holds for routes nobody has written yet. Its entire writable
+surface is confirming or rejecting a bank transfer it has seen land.
+
+Two consequences worth stating plainly:
+
+- Delubac's co-signature on chain is **not** a commercial, documentary or compliance
+  validation of the trade. It is an act of custody.
+- The buyer, not a second arm of the platform, fills the second approval seat. Both
+  institutional keys live in one `.env` on one host, so an institutional 2-of-2 was
+  never a quorum of two independent parties. Requiring the party whose money is at
+  stake is strictly stronger.
+
+**Named residual risk.** Buyer plus platform can return undistributed escrow to the
+buyer. It is bounded by what a refund can reach — funds not yet released — and the
+contract already lets anyone trigger that same refund to the buyer once the rolling
+timelock lapses, so this shortens a path that exists rather than creating a new one.
+An independent arbitration operator is what would properly hold that seat.
+
+## The fiat rail
+
+**Today (manual, testnet).** A buyer raises a transfer request, wires to a named
+client-funds beneficiary, and an operator matches the wire against the bank statement
+and confirms — which mints the equivalent USDC or EURC and, where the request is
+scoped to a deal, funds and activates the escrow. Confirmation requires a step-up
+assertion bound to the request id. Nothing on chain can contradict the operator at
+this step: it is the one place where an operator's word is the money, and it is the
+weakest link in the current design. The bank details presented in this path are
+demo/testnet values and are not a real account.
+
+**Target.** Delubac's own on-ramp/off-ramp application executes the fiat-to-digital
+and digital-to-fiat conversion as a regulated service, replacing the manual match, and
+Delubac holds the fiat leg as *tiers de confiance* where a transaction settles in fiat.
+This substitutes a regulated execution for an operator assertion, and closing it is a
+production-readiness precondition.
+
+**Open with the bank:** which interface (user-facing application, service interface,
+or both); how a conversion is requested, quoted and confirmed; the point at which the
+rate is fixed and who bears movement between quote and execution; the reference
+propagated so each conversion is attributable to a transaction; the reconciliation
+record; and the form, channel and authorisation requirements of a fiat release
+instruction.
+
+## Deal lifecycle
+
+The current path is proposal-based with milestone releases. A legacy single-shot path
+is retained for deals created before the change; both are in
+`packages/shared/src/state-machine.ts`.
 
 ```mermaid
 stateDiagram-v2
     [*] --> DRAFT
-    DRAFT --> KYC_PENDING: both parties invited
-    KYC_PENDING --> AGREED: KYB pass and sanctions clear
-    AGREED --> ESCROW_READY: escrow provisioned
-    ESCROW_READY --> INSPECTION_PENDING: inspection requested
-    INSPECTION_PENDING --> INSPECTION_PASSED: report PASS anchored
-    INSPECTION_PENDING --> DISPUTED: report FAIL
-    INSPECTION_PASSED --> FULLY_FUNDED: balance deposit detected
-    FULLY_FUNDED --> RELEASE_PENDING: conditions and docs confirmed
-    RELEASE_PENDING --> RELEASED: two of three tx submitted
-    RELEASED --> [*]
-    DISPUTED --> REFUNDED: arbitration plus two of three
+    DRAFT --> PROPOSED: submit proposal
+    PROPOSED --> DRAFT: seller rejects
+    PROPOSED --> CANCELLED: cancelled
+    PROPOSED --> ACCEPTED: seller accepts
+    ACCEPTED --> ACTIVE: escrow provisioned and funded
+    ACTIVE --> COMPLETED: all milestones released
+    ACTIVE --> DISPUTED: dispute raised
+    DISPUTED --> REFUNDED: arbitration refunds
     DISPUTED --> RELEASED: arbitration rules for seller
+    COMPLETED --> [*]
     REFUNDED --> [*]
+    RELEASED --> [*]
 ```
 
-### Settlement sequence (cross-currency release)
+Any funded state can also exit via `TIMELOCK_REFUND`, which needs no signer.
 
-```mermaid
-sequenceDiagram
-    participant B as Buyer
-    participant SX as SettlX
-    participant ST as Stellar
-    participant BD as BanqueDelubac
-    participant S as Seller
-    B->>ST: Deposit EURC into escrow
-    Note over SX: Conditions met funded inspection pass docs ok
-    SX->>SX: Build path payment EURC to USDC with slippage guard
-    SX->>ST: Sign tx weight 1
-    SX->>BD: Request co-sign with evidence
-    BD->>ST: Co-sign tx weight 1
-    Note over ST: Threshold 2 reached
-    ST->>S: USDC settled in seconds
-    SX->>SX: Write hash chained audit event
-```
+## The SecureX settlement path
+
+SecureX is a private EVM chain (Hyperledger Besu, chain id 90210) that SettlX runs
+as a second on-chain path next to Stellar. It exists for trades where the parties
+want the escrow guarantees without the deal being visible on a public ledger.
+It runs as a devnet today.
+
+**The escrow.** One `DealEscrow` contract holds every SecureX deal. As on Stellar,
+the signer set is buyer, seller and SettlX, and money only moves on two of the three
+signatures. The buyer keeps a refund path after the deadline.
+
+**Money in a deal.**
+- When the buyer funds a deal, they send the price plus a **guaranty fund of 10%**.
+- The **2% platform fee** comes out of that fund. It is paid when the deal is
+  activated, after both buyer and seller have approved it.
+- Any other costs during the deal (inspection, customs and similar) also come out
+  of the fund. Every such payment needs two signatures, and **one of them must be
+  the buyer's**. SettlX and the seller cannot spend the fund between them.
+- The seller is always paid the full price. Whatever is left in the fund goes back
+  to the buyer on release, and on refund.
+
+**Moving value on and off the chain** costs 0.2% in and 0.2% out. These rates are
+fixed in the bridge contracts and can only change by redeploying them.
+
+**What the chain does not show.**
+- Events carry no amounts, parties or terms: a new deal records its id and a hash
+  of its terms, and nothing more.
+- Each party uses a **new address for every deal**. The contract refuses an
+  address that has already been used, so no two deals can be linked through a
+  shared wallet.
+- The deal's terms go on chain **encrypted**. Their key is split into shares, and
+  any two shares rebuild it. Once the deal is closed the holders destroy their
+  shares and record that on chain (**crypto-shredding**): the terms stay in the
+  chain's history but nobody can read them again. The amounts can also be
+  **purged**, which zeroes them on chain. The hash of the terms stays, so the
+  record still proves what was agreed.
+- The chain's nodes are not reachable from the internet. Only the SettlX
+  application talks to them.
+
+**Keys.** Parties sign with keys generated in their browser and kept in a key vault
+that only their passkey can open. SettlX cannot open it. The user is shown a
+recovery share once, to keep outside the browser.
+
+## Compliance and confidentiality
+
+- KYC is a gate: a party must be verified before it can create deals.
+- Sensitive columns are encrypted at rest and decrypted per request. Identity checks
+  in authorisation code compare `userId`, never email or display name, so no path
+  can accidentally compare ciphertext.
+- Positions and specifications: `Confidentiality-Position.md`,
+  `Confidentiality-Spec.md`, `Authentication-Spec.md`.
+- Most recent security assessment: `Security-Assessment-2026-08.md`.
+
+## Implementation status (what is built today)
+
+| Component | Status |
+|---|---|
+| Monorepo (pnpm + Turborepo + TS project refs) | Built |
+| Domain state machine (`@settlx/shared`) | Built + tested |
+| Postgres persistence + hash-chained audit ledger | Built + verified |
+| Per-deal Soroban escrow contract, 2-of-3 threshold | Built + verified on testnet |
+| Rolling timelock + absolute lifetime cap + permissionless refund | Built + tested |
+| Buffer held inside the escrow contract | Built |
+| Same-currency release (1 sig rejected, 2 accepted) | Verified on chain |
+| Cross-currency EURC to USDC path payment | Verified on chain |
+| End-to-end orchestration (deal to on-chain release) | Verified |
+| HTTP API (Fastify) over the full lifecycle | Built + verified |
+| MFA / WebAuthn / step-up on money-moving operations | Built + tested |
+| Encryption at rest for sensitive columns | Built + verified |
+| Delubac read-only posture (approves nothing) | Built + tested |
+| Manual fiat deposit confirmation (operator matches statement) | Built, demo bank details |
+| SecureX private chain + single `DealEscrow`, 2-of-3 | Built + verified on devnet |
+| SecureX guaranty fund (10%), 2% fee at activation, buyer-approved costs | Built + verified on devnet |
+| SecureX metadata-free events, one address per deal, purge | Built + tested |
+| SecureX on/off-chain bridge at 0.2% each way | Built + verified on devnet |
+| Browser key vault opened by passkey | Built |
+| KYC/KYB vendor integration | Stubbed |
+| Inspection gateway (Vallis / Outspection) | Stubbed |
+| Delubac co-signing model in a regulated custody environment | To confirm with bank |
+| Delubac on-ramp/off-ramp application integration | To confirm with bank |
+| Fiat Escrow with Delubac as *tiers de confiance* | To confirm with bank |
+| Mainnet operation | Not started |
+
+## Open dependencies
+
+- Confirm the Banque Delubac co-signing model: whether its key is held in a regulated
+  custody environment and whether co-signature is by hand-off of the unsigned
+  transaction or through a policy engine.
+- Confirm the structure of any Fiat Escrow — account holder, allocation to individual
+  transactions, interest and fees, insolvency treatment — and that the mandate is
+  release-against-conforming-instruction, not condition-verification.
+- Confirm the on-ramp/off-ramp integration surface and reconciliation record.
+- Confirm anchor coverage (SEP-24/31) for target fiat corridors (XOF, INR, EUR, USD).
+- Seat an independent arbitration operator, so the second approval on a refund is not
+  the buyer.
+- Production migration: key management, monitoring, operational readiness.
 
 ## Tech stack
 
 - Backend: TypeScript / Node, Fastify HTTP layer.
 - Persistence: PostgreSQL via Drizzle ORM.
-- Settlement: `@stellar/stellar-sdk`, Horizon (testnet), native multisig + path payments.
+- Contracts: Rust / Soroban (`contracts/escrow`).
+- SecureX: Solidity on Hyperledger Besu, `ethers` from the app (`services/securex`).
+- Settlement: `@stellar/stellar-sdk`, Horizon and Soroban RPC, path payments.
 - Domain: pure state machine in `@settlx/shared`.
 - Monorepo: pnpm workspaces + Turborepo + TypeScript project references.
-
-## Open dependencies
-
-- Confirm Banque Delubac / Taurus-PROTECT co-signing model (raw XDR hand-off vs.
-  policy-engine approval).
-- Confirm anchor coverage (SEP-24/31) for target fiat corridors (XOF, INR, EUR, USD).
 
 ## Note on testnet
 
 The Stellar **testnet resets periodically** (next scheduled reset: 16 December 2026).
-A reset wipes all accounts and balances, so the persistent escrow account and its
-funding must be re-created with `keygen.ts` + Friendbot after any reset.
+A reset wipes all accounts and balances, so escrow accounts and their funding must be
+re-created with `keygen.ts` + Friendbot after any reset.
+
+> Diagram note: GitHub renders Mermaid only inside flush-left ` ```mermaid ` fences.
+> Keep each diagram in its own fenced block.
