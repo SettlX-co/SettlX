@@ -1,3 +1,4 @@
+import { signedBody, securexRefusal, signSecurexStep } from './securex-sign';
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
@@ -249,7 +250,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       setLog((l) => [{ label, ok: true, ...p }, ...l]);
       await reload();
     } catch (e: any) {
-      setLog((l) => [{ label, ok: false, detail: e.message }, ...l]);
+      setLog((l) => [{ label, ok: false, detail: securexRefusal(e) ?? e.message }, ...l]);
     } finally {
       setBusy('');
     }
@@ -390,7 +391,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   // current state, instead of always showing all four (finalise/legacy
   // lifecycle/release/refund) regardless of relevance.
   const showFinaliseGov = canApproveSettlement && (state === 'ACCEPTED' || finalise?.status === 'PROPOSED');
-  const showReleaseGov = canApproveSettlement && (active || release?.status === 'PROPOSED');
+  const showReleaseGov = canApproveSettlement && deal?.settlementChain !== 'securex' && (active || release?.status === 'PROPOSED');
   const showRefundGov = canApprove && (active || state === 'DISPUTED' || refund?.status === 'PROPOSED');
   const tabs: TabItem[] = [
     { key: 'documents', label: t('dealDetail.tabDocuments'), badge: genDocs.length || undefined },
@@ -430,24 +431,24 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   // (buyer's favor — refunds the escrow's remaining balance, not just this
   // milestone; the contract has no per-milestone refund primitive).
   const resolveRelease = (m: Milestone) =>
-    run(`propose release #${m.seq} (${me})`, () => api.proposeMilestoneRelease(id, m.seq, resolutionDrafts[m.seq]), (r) => ({
+    run(`propose release #${m.seq} (${me})`, async () => api.proposeMilestoneRelease(id, m.seq, resolutionDrafts[m.seq], await signedBody(deal, me, `release-${m.seq}`)), (r) => ({
       detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
     }));
   const resolveRefund = (rationale?: string) =>
-    run(`propose refund (${me})`, () => api.proposeRefund(id, rationale), (r) => ({
+    run(`propose refund (${me})`, async () => api.proposeRefund(id, rationale, await signedBody(deal, me, 'refund')), (r) => ({
       detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
     }));
   const cosignDealRefund = () =>
-    run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
+    run(`co-sign refund (${me})`, async () => api.cosignRefund(id, undefined, await signedBody(deal, me, 'refund')), (r) => ({
       detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${fmtMoney(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
       tx: r.txHash,
     }));
   const proposeMs = (m: Milestone) =>
-    run(`propose release #${m.seq} (${me})`, () => api.proposeMilestoneRelease(id, m.seq), (r) => ({
+    run(`propose release #${m.seq} (${me})`, async () => api.proposeMilestoneRelease(id, m.seq, undefined, await signedBody(deal, me, `release-${m.seq}`)), (r) => ({
       detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
     }));
   const cosignMs = (m: Milestone) =>
-    run(`co-sign release #${m.seq} (${me})`, () => api.cosignMilestoneRelease(id, m.seq), (r) => ({
+    run(`co-sign release #${m.seq} (${me})`, async () => api.cosignMilestoneRelease(id, m.seq, undefined, await signedBody(deal, me, `release-${m.seq}`)), (r) => ({
       detail: r.status === 'EXECUTED' ? `EXECUTED · ${r.state}` : `${r.signaturesCollected}/${r.threshold}`,
       tx: r.txHash,
     }));
@@ -643,7 +644,15 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       <section className="panel p-6 lc-noprint">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-mono">{deal.reference}</h2>
-          <StatusPill label={dealStateLabel(t, state)} tone={dealStateTone(state)} />
+          <div className="flex items-center gap-2">
+            {deal.settlementChain === 'securex' && (
+              <span className="text-xs text-cream-dim border border-ink-600 rounded-full px-2.5 py-0.5"
+                title={t('dealDetail.securexHint')}>
+                {t('dealDetail.securexBadge')}
+              </span>
+            )}
+            <StatusPill label={dealStateLabel(t, state)} tone={dealStateTone(state)} />
+          </div>
         </div>
 
         {/* --- what's next: the single most important line on this page --- */}
@@ -663,7 +672,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               {sellerCanRespond && (
                 <>
                   <button disabled={!!busy} className="btn-gold"
-                    onClick={() => run('accept deal', () => api.acceptDeal(id), (r) => ({ detail: r.state }))}>
+                    onClick={() => run('accept deal', async () => api.acceptDeal(id, await signedBody(deal, 'SELLER', 'activate')), (r) => ({ detail: r.state }))}>
                     {busy === 'accept deal' ? <Spinner size={13} /> : t('dealDetail.acceptDeal')}
                   </button>
                   <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
@@ -1260,6 +1269,20 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
                 {m.notes && <p className="text-cream-dim text-sm mt-3 italic">« {m.notes} »</p>}
 
+                {/* On SecureX the escrow pays nothing from the buyer's
+                    guaranty fund without their signature, so the buyer
+                    approves each inspection fee here. */}
+                {deal.settlementChain === 'securex' && me === 'BUYER' && m.milestone
+                  && m.status !== 'PAID' && m.status !== 'DECLINED' && (
+                  <button disabled={!!busy} className="btn text-sm mt-3"
+                    onClick={() => run(`approve inspection fee #${m.milestone!.seq}`, async () => {
+                      const s = await signSecurexStep(id, `charge-${m.milestone!.seq}`);
+                      return api.authoriseSecurexCharge(id, m.milestone!.seq, s.signature);
+                    }, (r) => ({ detail: r.paidTxHash ? 'approved · paid' : 'approved', tx: r.paidTxHash }))}>
+                    {t('dealDetail.approveInspectionFee', { fee: fmtMoney(m.feeAmount ?? '') })}
+                  </button>
+                )}
+
                 {m.photos.length > 0 && (
                   <div className="mt-3">
                     <span className="label">{t('control.photos')} ({m.photos.length})</span>
@@ -1333,11 +1356,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           variant="gold"
           me={me}
           onPropose={() =>
-            run(`propose finalise (${me})`, () => api.proposeFinalise(id), (r) => ({
+            run(`propose finalise (${me})`, async () => api.proposeFinalise(id, await signedBody(deal, me, 'finalise')), (r) => ({
               detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
             }))}
           onCosign={() =>
-            run(`co-sign finalise (${me})`, () => api.cosignFinalise(id), (r) => ({
+            run(`co-sign finalise (${me})`, async () => api.cosignFinalise(id, await signedBody(deal, me, 'finalise')), (r) => ({
               detail: r.status === 'EXECUTED' ? `EXECUTED · ${r.state}` : `${r.signaturesCollected}/${r.threshold}`,
               tx: r.txHash,
             }))}
@@ -1373,11 +1396,11 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
           variant="danger"
           me={me}
           onPropose={() =>
-            run(`propose refund (${me})`, () => api.proposeRefund(id), (r) => ({
+            run(`propose refund (${me})`, async () => api.proposeRefund(id, undefined, await signedBody(deal, me, 'refund')), (r) => ({
               detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
             }))}
           onCosign={() =>
-            run(`co-sign refund (${me})`, () => api.cosignRefund(id), (r) => ({
+            run(`co-sign refund (${me})`, async () => api.cosignRefund(id, undefined, await signedBody(deal, me, 'refund')), (r) => ({
               detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${fmtMoney(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
               tx: r.txHash,
             }))}

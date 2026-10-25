@@ -275,6 +275,8 @@ export interface AssistantAutofillResult {
 }
 
 export interface Deal {
+  /** Which chain this deal settles on, fixed when it was created. */
+  settlementChain?: 'stellar' | 'securex';
   id: string;
   reference: string;
   state: string;
@@ -620,7 +622,7 @@ export const api = {
       'GET', `/v1/deals/${dealId}/securex/sign/${action}`),
   /** The buyer agrees to a milestone's inspection fee being paid from their guaranty fund. */
   authoriseSecurexCharge: (dealId: string, seq: number, signature: string) =>
-    req<{ authorised: boolean }>('POST', `/v1/deals/${dealId}/securex/charges/${seq}`, { signature }),
+    req<{ authorised: boolean; paidTxHash?: string }>('POST', `/v1/deals/${dealId}/securex/charges/${seq}`, { signature }),
   /** Opens a selfie check: the server picks the instructions and their order. */
   startLiveness: () => req<{ sessionId: string; challenges: Array<'straight' | 'turn_left' | 'turn_right'>; expiresAt: string }>(
     'POST', '/v1/kyc/liveness/start'),
@@ -685,10 +687,11 @@ export const api = {
     req<Proposal>('POST', `/v1/deals/${id}/release/propose`, {}),
   cosignRelease: (id: string) =>
     withStepUp<Proposal>('POST', `/v1/deals/${id}/release/cosign`),
-  proposeRefund: (id: string, rationale?: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/refund/propose`, { rationale }),
-  cosignRefund: (id: string, rationale?: string) =>
-    withStepUp<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, { rationale }),
+  // `signed` carries a party's SecureX signatures (securex-sign.ts); empty on Stellar.
+  proposeRefund: (id: string, rationale?: string, signed: Record<string, unknown> = {}) =>
+    req<Proposal>('POST', `/v1/deals/${id}/refund/propose`, { rationale, ...signed }),
+  cosignRefund: (id: string, rationale?: string, signed: Record<string, unknown> = {}) =>
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/refund/cosign`, { rationale, ...signed }),
   proposal: (id: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE' = 'RELEASE') =>
   req<Proposal>('GET', `/v1/deals/${id}/proposal?kind=${kind}`),
   refundTimelock: (id: string) =>
@@ -796,14 +799,14 @@ export const api = {
 
   // handshake
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
-  acceptDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/accept`, {}),
+  acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
   rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
 
   // finalise governance (2-of-3)
-  proposeFinalise: (id: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/finalise/propose`, {}),
-  cosignFinalise: (id: string) =>
-    withStepUp<Proposal>('POST', `/v1/deals/${id}/finalise/cosign`),
+  proposeFinalise: (id: string, signed: Record<string, unknown> = {}) =>
+    req<Proposal>('POST', `/v1/deals/${id}/finalise/propose`, signed),
+  cosignFinalise: (id: string, signed: Record<string, unknown> = {}) =>
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/finalise/cosign`, signed),
   // milestone lifecycle
   claimMilestone: (id: string, seq: number) =>
     req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/claim`, {}),
@@ -813,10 +816,10 @@ export const api = {
     req<{ ok: boolean; seq: number; state: string }>('POST', `/v1/deals/${id}/milestones/${seq}/dispute`, { reason }),
 
   // milestone release governance (2-of-3)
-  proposeMilestoneRelease: (id: string, seq: number, rationale?: string) =>
-    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/propose`, { rationale }),
-  cosignMilestoneRelease: (id: string, seq: number, rationale?: string) =>
-    withStepUp<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale }),
+  proposeMilestoneRelease: (id: string, seq: number, rationale?: string, signed: Record<string, unknown> = {}) =>
+    req<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/propose`, { rationale, ...signed }),
+  cosignMilestoneRelease: (id: string, seq: number, rationale?: string, signed: Record<string, unknown> = {}) =>
+    withStepUp<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale, ...signed }),
   milestoneProposal: (id: string, seq: number) =>
     req<Proposal>('GET', `/v1/deals/${id}/milestones/${seq}/proposal?kind=RELEASE`),
 

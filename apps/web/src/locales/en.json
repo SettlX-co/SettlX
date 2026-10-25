@@ -489,7 +489,10 @@
     "controlDeliveryNote": "Delivery note",
     "controlContents": "Container contents",
     "controllerPaid": "Inspector paid {{amount}} USDC",
-    "thresholdMetNotExecuted": "Approvals are complete but the on-chain step has not executed. It needs to be retried by SettlX."
+    "thresholdMetNotExecuted": "Approvals are complete but the on-chain step has not executed. It needs to be retried by SettlX.",
+    "securexBadge": "Settles on SecureX",
+    "securexHint": "Buyer and seller approve money steps by signing with their key vault; SettlX cannot sign for them.",
+    "approveInspectionFee": "Approve the {{fee}} inspection fee from your guaranty fund"
   },
   "wallet": {
     "title": "Wallet",

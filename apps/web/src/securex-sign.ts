@@ -46,6 +46,29 @@ export async function signSecurexStep(dealId: string, step: SecurexStep): Promis
 }
 
 /**
+ * The signatures a party's approval of `step` carries, or nothing.
+ *
+ * Nothing on a Stellar deal, and nothing for an operator: SettlX signs at
+ * execution with its own key and Delubac has no seat. Finalisation is two
+ * signatures for the buyer -- activation, and the permit that funds the deal.
+ */
+export async function signedBody(
+  deal: { id: string; settlementChain?: string },
+  me: string | undefined,
+  step: SecurexStep | 'finalise',
+): Promise<Record<string, unknown>> {
+  if (deal.settlementChain !== 'securex' || (me !== 'BUYER' && me !== 'SELLER')) return {};
+  if (step === 'finalise') {
+    if (me !== 'BUYER') return {};
+    const activate = await signSecurexStep(deal.id, 'activate');
+    const permit = await signSecurexStep(deal.id, 'permit');
+    return { activateSignature: activate.signature, permitSignature: permit.signature, permitDeadline: permit.permitDeadline };
+  }
+  const s = await signSecurexStep(deal.id, step);
+  return { signature: s.signature };
+}
+
+/**
  * Plain words for a refusal of a SecureX step, or null when the error is not
  * one of these and its own message should be shown.
  */
