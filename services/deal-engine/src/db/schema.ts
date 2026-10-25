@@ -562,6 +562,9 @@ export const kycSubmissions = pgTable('kyc_submissions', {
   // typed details (kyc/document-check.ts). Encrypted: it holds the name and
   // birth date as printed.
   documentCheck: text('document_check'),
+  // Screening against the official sanctions lists (kyc/sanctions/).
+  // Encrypted, never shown to the applicant.
+  sanctionsCheck: text('sanctions_check'),
 
   reviewedBy: text('reviewed_by'),
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),

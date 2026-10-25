@@ -920,6 +920,35 @@
         "expired": "expiré",
         "unknown": "inconnue"
       }
+    },
+    "sanctions": {
+      "title": "Filtrage sanctions",
+      "status": {
+        "clear": "Aucune correspondance",
+        "review": "Correspondance possible",
+        "unavailable": "Listes non chargées"
+      },
+      "notScreened": "Pas encore filtré",
+      "rescreen": "Filtrer à nouveau",
+      "screenFailed": "Filtrage impossible.",
+      "stale": "Une liste date de plus de trois jours.",
+      "similarity": "nom similaire à {{pct}} %",
+      "birthYear": {
+        "match": "année de naissance identique",
+        "differs": "année de naissance différente",
+        "unknown": "pas d'année de naissance à comparer"
+      },
+      "nationality": {
+        "match": "nationalité identique",
+        "differs": "nationalité différente",
+        "unknown": "pas de nationalité à comparer"
+      },
+      "against": "trouvé sur « {{name}} »",
+      "discounted": "écarté : année de naissance différente",
+      "reviewHint": "Ouvrez chaque entrée à sa source et confirmez que le demandeur n'est pas cette personne ou société. L'approbation exige un motif écrit, conservé dans le journal d'audit.",
+      "reasonRequired": "Cette demande présente une correspondance possible avec une liste de sanctions ou n'a pas été filtrée. Indiquez dans le champ motif pourquoi vous l'approuvez.",
+      "listsAsOf": "Listes de sanctions à jour au : {{lists}}",
+      "listsNotReady": "Les listes de sanctions ne sont pas encore chargées : toutes les demandes apparaissent comme non filtrées."
     }
   },
   "auth": {

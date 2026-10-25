@@ -858,6 +858,13 @@ export class DealRepository {
       .where(eq(schema.kycSubmissions.userId, userId));
   }
 
+  async setSanctionsCheck(id: string, userId: string, check: unknown) {
+    const sealed = await sealRow(keys(), 'kyc_submissions', { id, userId, sanctionsCheck: check });
+    await db.update(schema.kycSubmissions)
+      .set({ sanctionsCheck: sealed.sanctionsCheck })
+      .where(eq(schema.kycSubmissions.id, id));
+  }
+
   /**
    * Stores a document check -- unless the documents changed while it ran.
    *
@@ -939,7 +946,7 @@ export class DealRepository {
         legalName: null, companyName: null, registrationNumber: null,
         dateOfBirth: null, documentNumber: null, reviewNote: null,
         documentRef: null, documentSha256: null,
-        documentBackRef: null, documentBackSha256: null, documentCheck: null,
+        documentBackRef: null, documentBackSha256: null, documentCheck: null, sanctionsCheck: null,
         updatedAt: new Date(),
       })
       .where(eq(schema.kycSubmissions.id, id))

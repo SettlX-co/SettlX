@@ -610,6 +610,11 @@ export const api = {
     }
     return res.blob();
   },
+  /** Screens one application against the sanctions lists again, now. */
+  screenKyc: (id: string) => req<unknown>('POST', `/v1/kyc/${id}/screen`),
+  /** The sanctions lists in use and how old each one is. */
+  sanctionsLists: () => req<{ ready: boolean; lists: Array<{ source: string; label: string; fetchedAt: string | null; entries: number; lastError: string | null }> }>(
+    'GET', '/v1/kyc/sanctions/lists'),
   /** Re-runs the server's document check; the result lands on the queue row. */
   runKycCheck: (id: string) => req<{ state: 'running' }>('POST', `/v1/kyc/${id}/check`),
   eraseKyc: (id: string, reason: string) =>

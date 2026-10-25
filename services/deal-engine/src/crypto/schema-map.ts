@@ -194,7 +194,8 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // did for deal_amendments.proposedBy.
     text: ['legalName', 'companyName', 'registrationNumber', 'dateOfBirth', 'documentNumber', 'reviewNote'],
     // The document check carries the MRZ's name, birth date and number.
-    json: ['documentCheck'],
+    // The sanctions screen names the listed entries the applicant resembles.
+    json: ['documentCheck', 'sanctionsCheck'],
   },
   seller_invites: {
     idColumn: 'id',

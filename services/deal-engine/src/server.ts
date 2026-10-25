@@ -19,10 +19,12 @@ import { putBlob, getBlob, deleteBlob } from './blob-store';
 import { sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocumentIntegrityError } from './kyc-document';
 import { runDocumentCheck, type DocumentCheck, type KycRowForCheck } from './kyc/document-check';
 import { readMrz } from './kyc/ocr';
+import { SanctionsLists, REFRESH_EVERY_MS } from './kyc/sanctions/lists';
+import { screenApplicant, type SanctionsCheck } from './kyc/sanctions/applicant';
 import * as ctrl from './controller.service';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { generateDocumentPdf, buildPreviewContext, DocType, Lang } from './documents';
 import { PDFParse } from 'pdf-parse';
 import rateLimit from '@fastify/rate-limit';
@@ -2032,7 +2034,10 @@ app.get('/v1/kyc/me', { preHandler: requireAuth }, async (req, reply) => {
   // Nor is the document check. It is the reviewer's aid, and showing an
   // applicant exactly which typed field disagrees with the document is a
   // tutorial in making the next attempt agree.
-  const { documentNumber, documentRef, documentBackRef, documentCheck, ...safe } = row as any;
+  //
+  // And never the sanctions screen: telling an applicant they are being
+  // looked at as a possible sanctions match is tipping off.
+  const { documentNumber, documentRef, documentBackRef, documentCheck, sanctionsCheck, ...safe } = row as any;
   return reply.send({ ...safe, documentOnFile: !!documentRef, documentBackOnFile: !!documentBackRef });
 });
 
@@ -2060,8 +2065,68 @@ const documentCheckDeps = {
 };
 
 function checkDocumentInBackground(submissionId: string) {
-  void runDocumentCheck(documentCheckDeps, submissionId).catch((e) =>
-    app.log.error({ err: e, submissionId }, 'KYC document check crashed'));
+  void runDocumentCheck(documentCheckDeps, submissionId)
+    // The MRZ may carry a name the applicant did not type: screen it too.
+    .then((check) => { if (check?.state === 'done' && check.mrz) return screenSubmission(submissionId); })
+    .catch((e) => app.log.error({ err: e, submissionId }, 'KYC document check crashed'));
+}
+
+// ---------------------------------------------------------------------------
+// Sanctions screening (kyc/sanctions/). The official lists are downloaded by
+// this process, kept on disk next to the document store, refreshed twice a
+// day, and every application is screened again whenever a list changes.
+// ---------------------------------------------------------------------------
+
+// Inside the document store's directory: it is the one place the service's
+// sandbox lets it write (systemd ReadWritePaths), and it is already backed up.
+// The store's own objects live under two-hex-digit folders, so this name
+// cannot collide with them.
+const sanctionsDir = process.env.SANCTIONS_PATH
+  ?? (process.env.DOC_STORAGE_PATH ? join(resolvePath(process.env.DOC_STORAGE_PATH), 'sanctions-lists') : null);
+const sanctions = new SanctionsLists(sanctionsDir, fetch, app.log);
+
+/** Screens one application and records it; audits a NEW potential match. */
+async function screenSubmission(submissionId: string): Promise<SanctionsCheck | null> {
+  const row: any = await repo.kycById(submissionId);
+  if (!row || row.status === 'ERASED') return null;
+  const check = screenApplicant(sanctions, row);
+  await repo.setSanctionsCheck(row.id, row.userId, check);
+  if (check.status === 'review' && row.sanctionsCheck?.status !== 'review') {
+    await repo.recordAudit(null, row.userId, 'SANCTIONS_POTENTIAL_MATCH', {
+      submissionId: row.id,
+      hits: check.hits.filter((h) => !h.discounted).map((h) => h.ref),
+    }).catch(() => undefined);
+  }
+  return check;
+}
+
+function screenInBackground(submissionId: string) {
+  void screenSubmission(submissionId).catch((e) =>
+    app.log.error({ err: e, submissionId }, 'sanctions screening failed'));
+}
+
+/** Everyone, again: a list that changed can turn yesterday's clear into a match. */
+async function rescreenAll() {
+  const rows: any[] = await repo.listKyc();
+  let flagged = 0;
+  for (const r of rows) {
+    if (r.status === 'ERASED') continue;
+    const c = await screenSubmission(r.id).catch(() => null);
+    if (c?.status === 'review') flagged++;
+  }
+  app.log.info({ screened: rows.length, flagged }, 'sanctions: everyone screened again');
+}
+
+let refreshing = false;
+async function refreshSanctions() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const changed = await sanctions.refresh();
+    if (changed.length) await rescreenAll();
+  } catch (e) {
+    app.log.error({ err: e }, 'sanctions refresh failed');
+  } finally { refreshing = false; }
 }
 
 app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
@@ -2106,6 +2171,7 @@ app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
 
   // The typed details are half of what the check compares.
   if (row && ((row as any).documentRef || (row as any).documentBackRef)) checkDocumentInBackground(row.id);
+  if (row) screenInBackground(row.id);
 
   return reply.code(201).send({ status: row?.status ?? 'PENDING', tier: row?.tier ?? 0 });
 });
@@ -2274,6 +2340,20 @@ app.get('/v1/kyc', { preHandler: requireOperator }, async (req, reply) => {
   })));
 });
 
+/** Which lists the screen is using, and how old each is. */
+app.get('/v1/kyc/sanctions/lists', { preHandler: requireOperator }, async () => ({
+  ready: sanctions.ready,
+  lists: sanctions.lists().map(({ sha256, ...l }) => l),
+}));
+
+// Screen one application again now, e.g. after its details were corrected.
+app.post('/v1/kyc/:id/screen', { preHandler: requireSettlx }, async (req, reply) => {
+  const { id } = req.params as any;
+  const check = await screenSubmission(String(id));
+  if (!check) return reply.code(404).send({ error: 'not found' });
+  return reply.send(check);
+});
+
 // Run the document check again, e.g. after a reviewer has seen a reading go
 // wrong on a poor photo and the applicant has uploaded a better one. SettlX
 // only, like everything that touches the document itself.
@@ -2301,6 +2381,23 @@ app.post('/v1/kyc/:id/decision', { preHandler: requireOperator }, async (req, re
     return reply.code(400).send({ error: 'a reason is required when rejecting' });
   }
 
+  // Approving past a possible sanctions match, or without a screen at all, is
+  // allowed -- most name matches are someone else -- but never silently: the
+  // reviewer writes down why, and the audit log keeps it.
+  let sanctionsStatus: string = 'none';
+  if (decision === 'APPROVE') {
+    const current: any = await repo.kycById(String(id));
+    sanctionsStatus = current?.sanctionsCheck?.status ?? 'none';
+    if (sanctionsStatus !== 'clear' && !String(note ?? '').trim()) {
+      return reply.code(409).send({
+        error: sanctionsStatus === 'review'
+          ? 'this applicant resembles a listed name; record why they are not that person before approving'
+          : 'this applicant has not been screened against the sanctions lists; record why you are approving anyway',
+        code: 'SANCTIONS_UNRESOLVED',
+      });
+    }
+  }
+
   const row = await repo.decideKyc(id, {
     status: decision === 'APPROVE' ? 'APPROVED' : 'REJECTED',
     reviewedBy: u.institution,
@@ -2309,7 +2406,7 @@ app.post('/v1/kyc/:id/decision', { preHandler: requireOperator }, async (req, re
   if (!row) return reply.code(404).send({ error: 'not found' });
 
   await repo.recordAudit(null, u.sub, 'KYC_DECIDED', {
-    submissionId: id, subject: row.userId, decision, reviewedBy: u.institution,
+    submissionId: id, subject: row.userId, decision, reviewedBy: u.institution, sanctionsStatus,
   }).catch(() => undefined);
 
   return reply.send({ status: row.status, tier: row.tier });
@@ -4147,6 +4244,14 @@ async function start() {
     });
     await app.listen({ port: PORT, host: HOST });
     app.log.info(`deal-engine API on :${PORT}`);
+
+    // After listening, so a slow download never delays the API. The saved
+    // copy serves screening within seconds; the download follows when it is
+    // due, then twice a day.
+    void sanctions.loadFromDisk()
+      .then(() => { if (sanctions.olderThan(REFRESH_EVERY_MS)) return refreshSanctions(); })
+      .catch((e) => app.log.error({ err: e }, 'sanctions lists could not be loaded'));
+    setInterval(() => { void refreshSanctions(); }, REFRESH_EVERY_MS).unref();
   } catch (err) {
     app.log.error(err);
     process.exit(1);

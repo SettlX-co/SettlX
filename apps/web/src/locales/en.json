@@ -920,6 +920,35 @@
         "expired": "expired",
         "unknown": "unknown"
       }
+    },
+    "sanctions": {
+      "title": "Sanctions screen",
+      "status": {
+        "clear": "No match",
+        "review": "Possible match",
+        "unavailable": "Lists not loaded"
+      },
+      "notScreened": "Not screened yet",
+      "rescreen": "Screen again",
+      "screenFailed": "Could not screen.",
+      "stale": "A list is more than three days old.",
+      "similarity": "{{pct}}% name similarity",
+      "birthYear": {
+        "match": "birth year matches",
+        "differs": "birth year differs",
+        "unknown": "no birth year to compare"
+      },
+      "nationality": {
+        "match": "nationality matches",
+        "differs": "nationality differs",
+        "unknown": "no nationality to compare"
+      },
+      "against": "matched on \"{{name}}\"",
+      "discounted": "discounted: different birth year",
+      "reviewHint": "Open each listed entry at its source and confirm the applicant is not that person or company. Approving needs a written reason, which is kept in the audit log.",
+      "reasonRequired": "This application has a possible sanctions match or has not been screened. Write in the reason box why you are approving.",
+      "listsAsOf": "Sanctions lists as of: {{lists}}",
+      "listsNotReady": "The sanctions lists have not loaded yet, so every application shows as not screened."
     }
   },
   "auth": {

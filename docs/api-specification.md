@@ -135,14 +135,33 @@ and the client should use them as returned rather than recompute ten per cent it
 |---|---|---|---|
 | GET | `/v1/kyc/me` | customer | Own status and details. The document number is never returned. |
 | POST | `/v1/kyc` | customer | Submit or resubmit details. `409 ALREADY_VERIFIED` once approved. |
-| POST | `/v1/kyc/document` | customer | Upload the ID scan (multipart). PDF, JPEG, PNG or WebP, judged by the file's first bytes; anything else is `415 UNSUPPORTED_DOCUMENT_TYPE`. A replaced scan is deleted. |
+| POST | `/v1/kyc/document` | customer | Upload the ID scan (multipart). PDF, JPEG, PNG or WebP, judged by the file's first bytes; anything else is `415 UNSUPPORTED_DOCUMENT_TYPE`. `?side=back` stores the back of an ID card, where its MRZ is. A replaced scan is deleted. Starts the document check. |
 | GET | `/v1/kyc` | operator (SettlX, Delubac read-only) | The review queue, decrypted. |
 | POST | `/v1/kyc/:id/decision` | operator | `APPROVE` or `REJECT`; a rejection needs a reason. |
+| POST | `/v1/kyc/:id/check` | SettlX operator | Run the document check again (`202`); the result appears on the queue row as `documentCheck`. |
+| POST | `/v1/kyc/:id/screen` | SettlX operator | Screen the application against the sanctions lists again, now; returns the result. |
+| GET | `/v1/kyc/sanctions/lists` | operator | The four lists in use, their entry counts and when each was last downloaded. |
 | GET | `/v1/kyc/:id/document` | SettlX operator | The ID scan, for review. Served inline with `Cache-Control: no-store`, after its SHA-256 is checked against the upload (`502 DOCUMENT_INTEGRITY` if not). Every viewing is audited as `KYC_DOCUMENT_VIEWED`. `404 NO_DOCUMENT` when none is on file. |
 | POST | `/v1/kyc/:id/erase` | SettlX operator | Body `{ "reason": "…" }`, required. Deletes the stored scan, then nulls every encrypted field and sets status `ERASED` (which the deal gate treats as not verified). Audited as `KYC_ERASED`. If the scan cannot be deleted, nothing is erased: `502`, or `409 DOCUMENT_NOT_DELETABLE` for a pre-migration IPFS reference. |
 
 ID scans uploaded from now on are sealed under the customer's own key rather than the
 shared document key; earlier scans still open under the shared key.
+
+**Approving** (`/decision` with `APPROVE`) needs a `note` when the sanctions screen is not
+`clear` (a possible match, or not screened yet): `409 SANCTIONS_UNRESOLVED` otherwise.
+
+**Document check.** After every upload or change of details the server reads the MRZ off
+the stored scan (OCR, then ICAO 9303 check digits) and compares it with the typed name,
+birth date, document number, country and document type, and checks expiry. The queue row
+carries the result as `documentCheck`: `verdict` is `consistent`, `needs_attention` or
+`unreadable`. It informs the reviewer and approves nothing.
+
+**Sanctions screen.** The official OFAC, UN, EU and UK lists are downloaded by the service
+twice a day, and every application is screened again when one changes. The queue row
+carries `sanctionsCheck`: `status` is `clear`, `review` (a name match not discounted by
+birth year) or `unavailable` (a list has not loaded), with each match's list reference.
+
+Neither result is ever returned to the applicant: `/v1/kyc/me` omits both.
 
 ## Known gaps / TODO
 

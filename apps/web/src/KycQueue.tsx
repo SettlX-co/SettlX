@@ -30,7 +30,19 @@ type Submission = {
   documentOnFile?: boolean;
   documentBackOnFile?: boolean;
   documentCheck?: DocumentCheck | null;
+  sanctionsCheck?: SanctionsCheck | null;
   submittedAt: string;
+};
+
+/** Screening against the official lists; see deal-engine kyc/sanctions/. */
+type SanctionsCheck = {
+  state: 'done'; screenedAt: string;
+  status: 'clear' | 'review' | 'unavailable';
+  hits: Array<{
+    source: string; ref: string; listedName: string; screenedName: string; score: number; programme: string;
+    birthYear: 'match' | 'differs' | 'unknown'; nationality: 'match' | 'differs' | 'unknown'; discounted: boolean;
+  }>;
+  lists: Array<{ source: string; fetchedAt: string | null; stale: boolean }>;
 };
 
 type Agreement = 'match' | 'partial' | 'mismatch' | 'not_given' | 'not_on_document';
@@ -67,6 +79,8 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [viewing, setViewing] = useState<{ row: Submission; side: 'front' | 'back' } | null>(null);
   const [erasing, setErasing] = useState<Submission | null>(null);
+  const [lists, setLists] = useState<{ ready: boolean; lists: Array<{ source: string; fetchedAt: string | null; lastError: string | null }> } | null>(null);
+  useEffect(() => { api.sanctionsLists().then(setLists).catch(() => setLists(null)); }, []);
 
   const load = () =>
     api.listKyc(filter === 'PENDING' ? 'PENDING' : undefined)
@@ -102,13 +116,31 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
       toast.error(t('kycQueue.reasonRequired'));
       return;
     }
+    // Same rule as the server: approving past a possible sanctions match, or
+    // an unscreened applicant, needs the reason written down.
+    if (decision === 'APPROVE' && row.sanctionsCheck?.status !== 'clear' && !note) {
+      toast.error(t('kycQueue.sanctions.reasonRequired'));
+      return;
+    }
     setBusy(row.id + decision);
     try {
       await api.decideKyc(row.id, decision, note || undefined);
       toast.success(t(decision === 'APPROVE' ? 'kycQueue.approved' : 'kycQueue.rejected'));
       await load();
     } catch (e: any) {
-      toast.error(e?.message ?? t('kycQueue.failed'));
+      toast.error(e?.body?.code === 'SANCTIONS_UNRESOLVED'
+        ? t('kycQueue.sanctions.reasonRequired')
+        : e?.message ?? t('kycQueue.failed'));
+    } finally { setBusy(''); }
+  };
+
+  const rescreen = async (row: Submission) => {
+    setBusy(row.id + 'SCREEN');
+    try {
+      await api.screenKyc(row.id);
+      await load();
+    } catch (e: any) {
+      toast.error(e?.message ?? t('kycQueue.sanctions.screenFailed'));
     } finally { setBusy(''); }
   };
 
@@ -129,6 +161,16 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
           ))}
         </div>
       </div>
+
+      {lists && (
+        <p className="text-cream-dim/70 text-xs">
+          {lists.ready
+            ? t('kycQueue.sanctions.listsAsOf', {
+                lists: lists.lists.map((l) => `${l.source} ${l.fetchedAt ? new Date(l.fetchedAt).toLocaleDateString(i18n.language === 'fr' ? 'fr-FR' : 'en-GB') : '—'}`).join(' · '),
+              })
+            : t('kycQueue.sanctions.listsNotReady')}
+        </p>
+      )}
 
       {rows.length === 0 && (
         <section className="panel p-6">
@@ -158,6 +200,10 @@ export function KycQueue({ readOnly = false }: { readOnly?: boolean }) {
           </div>
 
           {r.status !== 'ERASED' && r.documentCheck && <CheckSummary check={r.documentCheck} />}
+          {r.status !== 'ERASED' && (
+            <SanctionsSummary check={r.sanctionsCheck ?? null}
+              onRescreen={readOnly ? undefined : () => rescreen(r)} busy={busy === r.id + 'SCREEN'} />
+          )}
 
           {/* SettlX only: Delubac reads the queue but has no use for the
               passport itself, and the server refuses it the scan. */}
@@ -284,6 +330,53 @@ function CheckSummary({ check }: { check: DocumentCheck }) {
         </div>
       )}
       {check.verdict === 'unreadable' && <p className="text-cream-dim text-xs">{t('kycQueue.check.unreadableHint')}</p>}
+    </div>
+  );
+}
+
+const LIST_TONE: Record<SanctionsCheck['status'], PillTone> = { clear: 'emerald', review: 'red', unavailable: 'gold' };
+
+/**
+ * The sanctions screen, for the reviewer. Every match is shown, discounted
+ * ones included, so the reviewer can disagree with a discount.
+ */
+function SanctionsSummary({ check, onRescreen, busy }: {
+  check: SanctionsCheck | null; onRescreen?: () => void; busy: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="rounded border border-ink-600 p-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="label">{t('kycQueue.sanctions.title')}</span>
+        {check
+          ? <StatusPill label={t('kycQueue.sanctions.status.' + check.status)} tone={LIST_TONE[check.status]} />
+          : <StatusPill label={t('kycQueue.sanctions.notScreened')} tone="gold" />}
+        {check?.lists.some((l) => l.stale) && (
+          <span className="text-xs text-red-600 dark:text-red-400">{t('kycQueue.sanctions.stale')}</span>
+        )}
+        {onRescreen && (
+          <button disabled={busy} onClick={onRescreen} className="ml-auto text-xs text-gold hover:underline inline-flex items-center gap-1">
+            {busy ? <Spinner size={11} /> : <RefreshCw size={12} aria-hidden="true" />}{t('kycQueue.sanctions.rescreen')}
+          </button>
+        )}
+      </div>
+      {check && check.hits.length > 0 && (
+        <ul className="space-y-1.5">
+          {check.hits.map((h) => (
+            <li key={h.ref} className={`text-xs leading-relaxed ${h.discounted ? 'text-cream-dim/60' : 'text-cream'}`}>
+              <span className="font-mono">{h.ref}</span>
+              {' · '}<b>{h.listedName}</b>
+              {' · '}{t('kycQueue.sanctions.similarity', { pct: Math.round(h.score * 100) })}
+              {h.programme ? ` · ${h.programme}` : ''}
+              {' · '}{t('kycQueue.sanctions.birthYear.' + h.birthYear)}
+              {' · '}{t('kycQueue.sanctions.nationality.' + h.nationality)}
+              {h.screenedName ? ` · ${t('kycQueue.sanctions.against', { name: h.screenedName })}` : ''}
+              {h.discounted && <> {' · '}<i>{t('kycQueue.sanctions.discounted')}</i></>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {check?.status === 'review' && <p className="text-cream-dim text-xs">{t('kycQueue.sanctions.reviewHint')}</p>}
     </div>
   );
 }
