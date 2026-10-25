@@ -256,9 +256,37 @@ signature as the approval arrives and cannot sign for them:
 - a refund takes two signatures. Unlike the Stellar escrow there is no refund the
   buyer can take alone after the deadline -- the seller must sign too.
 
-Banque Delubac has no seat on a SecureX deal. On the devnet the buyer's deal address
-receives test money for the price plus the fund, as Stellar's automatic mint does;
-real deposits and withdrawals through the bridges are the next step.
+Banque Delubac has no seat on a SecureX deal.
+
+**Money in and out (the rails).** Real money reaches a SecureX deal from Stellar and
+leaves it the same way; 0.2% is taken each way.
+
+- *Deposit.* The buyer opens a deposit from the deal page. SettlX creates a Stellar
+  account for that one deposit (its reserves paid by a sponsor account, its key
+  derived on the server from a seed and the deposit's id, so no per-deposit secret is
+  stored). Whatever arrives there in the rail's USDC is minted on SecureX, less 0.2%,
+  to the buyer's deal address, under the Issuer's Stellar origin; then the deposit
+  account is swept, the net to the bridge treasury and the fee to the fee account.
+  Attribution is by the account paid, never by a memo. Each step happens once: the
+  mint is keyed by the Stellar payment, and the sweep carries that key as its memo
+  and is looked for before it is sent again.
+- *Funding.* When the buyer approves finalisation the deal is funded from their deal
+  address. If they opened a deposit that has not fully arrived, the approval is refused
+  (`DEPOSIT_PENDING`) until it has. On the devnet only, a buyer who opened no deposit
+  is given test money instead, as before.
+- *Withdrawal.* Either party withdraws what their deal address holds. In the browser
+  they sign two messages with their deal key: a permit that lets the Issuer burn the
+  amount, and a message naming the Stellar account it goes to. SettlX checks both,
+  then burns on SecureX and only afterwards pays from the treasury, net of 0.2%, with
+  the burn's reference as memo. A burn the treasury could not pay is not attempted.
+- The Issuer refuses to burn more than the Stellar origin backs. The backing is
+  pooled per origin, not per holder.
+
+On the devnet the rail is the Stellar test network, with SettlX's own test USDC
+issuer: the app can send a deposit from that issuer and create a test account to
+withdraw to. The Stellar accounts are made on the server by
+`pnpm rails:stellar:setup` and their keys never leave it. A background loop in the
+deal engine (every 15 s) credits, sweeps, burns and pays.
 
 **The escrow.** One `DealEscrow` contract holds every SecureX deal. As on Stellar,
 the signer set is buyer, seller and SettlX, and money only moves on two of the three
