@@ -291,6 +291,13 @@ export interface Deal {
   feeAmount?: string;
   fundedAmount?: string;
   buyerTotalDue?: string;
+  /**
+   * Where the platform fee comes from, which decides what `buyerTotalDue` is
+   * made of. `BUFFER_AT_COMPLETION`: the fee is paid out of the 10% guaranty
+   * fund, so the buyer sends invoice + fund. `ADDED_AT_FUNDING`: a deal on the
+   * older pooled buffer, where the fee was added on top.
+   */
+  feeSource?: 'BUFFER_AT_COMPLETION' | 'ADDED_AT_FUNDING';
   sellerPayout?: string;
   assetDescription?: string;
   productType?: string;

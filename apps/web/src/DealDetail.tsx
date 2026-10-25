@@ -731,7 +731,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 <input className="field w-full" value={transferForm.amount}
                   onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })} />
                 <span className="text-cream-dim/60 text-xs mt-1 block">
-                  {t('dealDetail.amountDueHint', { amount: deal.buyerTotalDue, currency: deal.fundingCurrency })}
+                  {t(deal.feeSource === 'ADDED_AT_FUNDING' ? 'dealDetail.amountDueHint' : 'dealDetail.amountDueHintFund',
+                    { amount: deal.buyerTotalDue, currency: deal.fundingCurrency })}
                 </span>
               </div>
               <div>

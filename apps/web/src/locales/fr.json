@@ -26,7 +26,8 @@
     "verification": "Vérification",
     "kyc": "File de vérification",
     "securex": "SecureX",
-    "vault": "Coffre de clés"
+    "vault": "Coffre de clés",
+    "howto": "Mode d’emploi"
   },
   "common": {
     "loading": "Chargement…",
@@ -274,7 +275,7 @@
     "title": "Sécurité",
     "subtitle": "Ajoute un second facteur pour que ton mot de passe seul ne suffise plus à te connecter.",
     "statusEnabled": "L'authentification à deux facteurs est activée — {{count}} facteur(s) enregistré(s).",
-    "statusDisabled": "L'authentification à deux facteurs est désactivée. Configure une application d'authentification ci-dessous.",
+    "statusDisabled": "L'authentification à deux facteurs est désactivée.",
     "appsHeading": "Applications d'authentification",
     "authenticatorApp": "Application d'authentification",
     "addedOn": "ajouté le {{date}}",
@@ -320,7 +321,16 @@
     "passkeyEnrolledToast": "Clé d'accès ajoutée.",
     "confirmWithPassword": "Saisissez votre mot de passe actuel pour confirmer",
     "confirmWithPasskey": "Utiliser votre clé d'accès à la place",
-    "removedLastToast": "Facteur supprimé. L'authentification à deux facteurs est désormais désactivée pour ce compte."
+    "removedLastToast": "Facteur supprimé. L'authentification à deux facteurs est désormais désactivée pour ce compte.",
+    "twoFactorTitle": "Authentification à deux facteurs",
+    "twoFactorChoose": "Choisissez l'une des deux : une clé d'accès ou une application d'authentification. Les deux ne sont pas nécessaires.",
+    "twoFactorChooseMore": "Vous pouvez ajouter l'autre méthode en secours, au cas où vous perdriez l'appareil configuré en premier.",
+    "twoFactorOperator": "Les comptes opérateurs exigent une clé d'accès. Une application d'authentification peut être ajoutée en secours, pas à la place.",
+    "recommended": "Recommandé",
+    "required": "Obligatoire",
+    "backupOnly": "Secours uniquement",
+    "passkeyVaultNote": "C'est aussi elle qui ouvre votre coffre de clés, indispensable pour effectuer des transactions.",
+    "or": "ou"
   },
   "control": {
     "title": "Espace inspecteur",
@@ -396,7 +406,8 @@
     },
     "fundByWireHeading": "Financer ce deal par virement bancaire",
     "fundByWireSubtitle": "Ce deal est configuré pour un financement fiat — l'entiercement s'active une fois le virement confirmé.",
-    "amountDueHint": "Total dû : {{amount}} {{currency}} (facture + frais + marge de 10%)",
+    "amountDueHint": "Total dû : {{amount}} {{currency}} (facture + frais + marge de 10 %)",
+    "amountDueHintFund": "Total dû : {{amount}} {{currency}} (facture + fonds de garantie de 10 % — les frais de plateforme sont prélevés sur ce fonds, et ce que la transaction n’utilise pas vous est restitué)",
     "requestTransfer": "Demander un virement",
     "transferRequested": "Demande de virement créée — voir les coordonnées ci-dessous.",
     "myTransfersForDeal": "Mes virements pour ce deal",
@@ -849,5 +860,40 @@
     "passkeyRequiredTitle": "Connectez-vous avec votre clé d'accès",
     "passkeyRequiredBody": "Ce déploiement exige que les opérateurs se connectent avec une clé de sécurité ou la biométrie. Vous vous êtes connecté avec un mot de passe : les actions d'opérateur sont refusées jusqu'à une nouvelle connexion avec votre clé d'accès.",
     "passkeyRequiredAction": "Se déconnecter et utiliser ma clé d'accès"
+  },
+  "firstSteps": {
+    "title": "Vos premiers pas",
+    "progress": "{{done}} sur {{total}} terminées",
+    "hide": "Masquer pour l'instant",
+    "done": "Terminé",
+    "inReview": "En cours d'examen",
+    "needsAttention": "À reprendre",
+    "go": "Y aller",
+    "account": {
+      "title": "Créer votre compte",
+      "body": "Vous êtes connecté — cette étape est faite."
+    },
+    "verify": {
+      "title": "Faire vérifier votre société",
+      "body": "Les transactions s'ouvrent une fois votre société vérifiée. La soumission prend quelques minutes."
+    },
+    "twoFactor": {
+      "title": "Activer l'authentification à deux facteurs",
+      "body": "Choisissez une clé d'accès ou une application d'authentification. La clé d'accès est recommandée : elle ouvre aussi votre coffre de clés."
+    },
+    "vault": {
+      "title": "Créer votre coffre de clés",
+      "body": "Votre coffre génère les clés avec lesquelles vous signez vos transactions. Seule votre clé d'accès l'ouvre — SettlX ne le peut pas.",
+      "needsPasskey": "Nécessite d'abord une clé d'accès — ajoutez-en une dans l'authentification à deux facteurs."
+    },
+    "firstDealBuyer": {
+      "title": "Créer votre première transaction",
+      "body": "Choisissez Nouveau deal, fixez les conditions et les jalons, puis soumettez-le à votre vendeur."
+    },
+    "firstDealSeller": {
+      "title": "Accepter votre première transaction",
+      "body": "Quand un acheteur vous envoie une transaction, elle apparaît ici. Vérifiez les conditions et acceptez-la."
+    },
+    "guide": "Le mode d'emploi, étape par étape"
   }
 }

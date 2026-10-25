@@ -10,6 +10,7 @@ import { useToast } from './toast';
 import { ShieldCheck, Smartphone, KeyRound, Trash2, RefreshCw, Copy, Download, CheckCircle2, Fingerprint } from 'lucide-react';
 import { createCredential, getAssertion, webauthnSupported, platformAuthenticatorAvailable, describeCeremonyError } from './webauthn';
 import ChangePassword from './ChangePassword';
+import { useSession } from './session';
 
 function FactorRow({ factor, onRemove }: { factor: MfaFactor; onRemove: () => void }) {
   const { t } = useTranslation();
@@ -81,6 +82,37 @@ function RecoveryCodesPanel({ codes, onDone }: { codes: string[]; onDone: () => 
 }
 
 /**
+ * One way of doing two-factor authentication, drawn as an OPTION inside the
+ * shared two-factor panel rather than as a panel of its own.
+ *
+ * They used to be two full panels stacked one under the other, beneath a
+ * status line that said "Set up an authenticator app below" -- which read as
+ * two steps a user had to complete, and pointed at the weaker of the two.
+ * Inside one panel, side by side, with "or" between them, they read as the
+ * choice they are.
+ */
+function OptionFrame({ badge, badgeTone = 'gold', wide, children }: {
+  badge?: string;
+  badgeTone?: 'gold' | 'muted';
+  /** Span both columns -- used while the authenticator QR code is showing. */
+  wide?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={`rounded-xl border border-ink-600 p-5 space-y-3 ${wide ? 'sm:col-span-2' : ''}`}>
+      {badge && (
+        <span className={`inline-block text-[11px] uppercase tracking-wider font-semibold rounded-full px-2 py-0.5 ${
+          badgeTone === 'gold' ? 'bg-gold/10 text-gold border border-gold/30' : 'bg-ink-700/60 text-cream-dim border border-ink-600'
+        }`}>
+          {badge}
+        </span>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/**
  * Register a passkey -- Touch ID, Windows Hello, Android biometrics, or a
  * hardware security key.
  *
@@ -92,7 +124,12 @@ function RecoveryCodesPanel({ codes, onDone }: { codes: string[]; onDone: () => 
  * It is also the factor that unlocks the biometric route on the password
  * change -- without one enrolled, that screen can only accept a password.
  */
-function EnrollPasskey({ onEnrolled }: { onEnrolled: (recoveryCodes?: string[]) => void }) {
+function EnrollPasskey({ onEnrolled, badge, note }: {
+  onEnrolled: (recoveryCodes?: string[]) => void;
+  badge?: string;
+  /** A line under the hint saying why this option matters beyond sign-in. */
+  note?: string;
+}) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -122,7 +159,7 @@ function EnrollPasskey({ onEnrolled }: { onEnrolled: (recoveryCodes?: string[]) 
   if (!webauthnSupported()) return null;
 
   return (
-    <div className="panel p-6 space-y-3">
+    <OptionFrame badge={badge}>
       <div className="flex items-start gap-3">
         <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 flex items-center justify-center shrink-0 text-gold">
           <Fingerprint size={16} />
@@ -132,17 +169,23 @@ function EnrollPasskey({ onEnrolled }: { onEnrolled: (recoveryCodes?: string[]) 
           <p className="text-cream-dim text-sm mt-1">
             {platform ? t('security.passkeyHintPlatform') : t('security.passkeyHint')}
           </p>
+          {note && <p className="text-gold/90 text-sm mt-2">{note}</p>}
         </div>
       </div>
       <button onClick={enroll} disabled={busy} className="btn-gold text-sm inline-flex items-center gap-2">
         {busy && <Spinner size={13} />}{busy ? t('security.passkeyWaiting') : t('security.passkeyButton')}
       </button>
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
-    </div>
+    </OptionFrame>
   );
 }
 
-function EnrollTotp({ onEnrolled }: { onEnrolled: (recoveryCodes: string[]) => void }) {
+function EnrollTotp({ onEnrolled, badge, onActive }: {
+  onEnrolled: (recoveryCodes: string[]) => void;
+  badge?: string;
+  /** Told when setup starts, so the parent can drop the side-by-side layout. */
+  onActive?: (active: boolean) => void;
+}) {
   const { t } = useTranslation();
   const [begun, setBegun] = useState<{ secret: string; otpauthUrl: string } | null>(null);
   const [qr, setQr] = useState('');
@@ -155,6 +198,7 @@ function EnrollTotp({ onEnrolled }: { onEnrolled: (recoveryCodes: string[]) => v
     try {
       const r = await api.mfaTotpBegin();
       setBegun(r);
+      onActive?.(true);
       setQr(await QRCode.toDataURL(r.otpauthUrl, { margin: 1, width: 200 }));
     } catch (e: any) { setErr(e.message); }
     finally { setBusy(false); }
@@ -173,7 +217,7 @@ function EnrollTotp({ onEnrolled }: { onEnrolled: (recoveryCodes: string[]) => v
 
   if (!begun) {
     return (
-      <div className="panel p-6 space-y-3">
+      <OptionFrame badge={badge} badgeTone="muted">
         <div className="flex items-start gap-3">
           <span className="w-9 h-9 rounded-full bg-gold/10 border border-gold/30 flex items-center justify-center shrink-0 text-gold">
             <Smartphone size={16} />
@@ -183,16 +227,16 @@ function EnrollTotp({ onEnrolled }: { onEnrolled: (recoveryCodes: string[]) => v
             <p className="text-cream-dim text-sm mt-1">{t('security.setupHint')}</p>
           </div>
         </div>
-        <button onClick={begin} disabled={busy} className="btn-gold text-sm inline-flex items-center gap-2">
+        <button onClick={begin} disabled={busy} className="btn text-sm inline-flex items-center gap-2">
           {busy && <Spinner size={13} />}{t('security.setupButton')}
         </button>
         {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
-      </div>
+      </OptionFrame>
     );
   }
 
   return (
-    <div className="panel p-6 space-y-4">
+    <OptionFrame wide>
       <h3 className="text-cream font-medium">{t('security.scanTitle')}</h3>
       <div className="flex flex-col sm:flex-row gap-5 items-start">
         {qr && <img src={qr} alt={t('security.qrAlt')} width={160} height={160} className="rounded-lg border border-ink-600 shrink-0" />}
@@ -215,7 +259,7 @@ function EnrollTotp({ onEnrolled }: { onEnrolled: (recoveryCodes: string[]) => v
           </button>
         </div>
       </div>
-    </div>
+    </OptionFrame>
   );
 }
 
@@ -234,6 +278,12 @@ export function Security() {
   const [regenBusy, setRegenBusy] = useState(false);
   const [confirmingRegen, setConfirmingRegen] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
+  // While the authenticator QR code is up, the two options stop sitting side
+  // by side: the code needs the room, and "or" beside a half-finished setup
+  // reads as an invitation to start the other one.
+  const [totpActive, setTotpActive] = useState(false);
+  const { session } = useSession();
+  const isOperator = session?.role === 'OPERATOR';
 
   const load = () => api.mfaStatus().then(setStatus).catch(() => {}).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
@@ -349,42 +399,85 @@ export function Security() {
                 )}
               </section>
 
-              <section className="panel p-6">
-                <div className="flex items-center gap-2 text-sm">
-                  <ShieldCheck size={16} className={status?.factors.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-cream-dim/60'} />
-                  <span className="text-cream">
-                    {status?.factors.length
-                      ? t('security.statusEnabled', { count: status.factors.length })
-                      : t('security.statusDisabled')}
-                  </span>
+              {/*
+                ONE panel for two-factor authentication, holding the status,
+                the factors already registered, and the ways to add one --
+                presented as a choice, because for a customer it is one.
+
+                It is not a free choice for everyone, and the copy says so
+                rather than flattening it:
+                  - a customer may use either for sign-in, but only a passkey
+                    opens the key vault, so the passkey is recommended and
+                    says why;
+                  - an operator must have a passkey (Authentication-Spec), so
+                    for them it is required and the app is a backup only.
+              */}
+              <section className="panel p-6 space-y-5" aria-labelledby="two-factor-heading">
+                <div className="space-y-2">
+                  <h2 id="two-factor-heading" className="text-cream font-medium text-lg">{t('security.twoFactorTitle')}</h2>
+                  <div className="flex items-center gap-2 text-sm">
+                    <ShieldCheck size={16} className={status?.factors.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-cream-dim/60'} />
+                    <span className="text-cream">
+                      {status?.factors.length
+                        ? t('security.statusEnabled', { count: status.factors.length })
+                        : t('security.statusDisabled')}
+                    </span>
+                  </div>
+                  <p className="text-cream-dim text-sm">
+                    {isOperator
+                      ? t('security.twoFactorOperator')
+                      : status?.factors.length
+                        ? t('security.twoFactorChooseMore')
+                        : t('security.twoFactorChoose')}
+                  </p>
+                </div>
+
+                {(totpFactors.length > 0 || passkeyFactors.length > 0) && (
+                  <div className="space-y-4">
+                    {passkeyFactors.length > 0 && (
+                      <div className="space-y-2.5">
+                        <h3 className="label">{t('security.passkeysHeading')}</h3>
+                        {passkeyFactors.map((f) => (
+                          <FactorRow key={f.id} factor={f} onRemove={() => setRemoving(f)} />
+                        ))}
+                      </div>
+                    )}
+                    {totpFactors.length > 0 && (
+                      <div className="space-y-2.5">
+                        <h3 className="label">{t('security.appsHeading')}</h3>
+                        {totpFactors.map((f) => (
+                          <FactorRow key={f.id} factor={f} onRemove={() => setRemoving(f)} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className={`relative grid gap-3 ${totpActive ? '' : 'sm:grid-cols-2'}`}>
+                  <EnrollPasskey
+                    onEnrolled={onPasskeyEnrolled}
+                    badge={isOperator ? t('security.required') : t('security.recommended')}
+                    note={isOperator ? undefined : t('security.passkeyVaultNote')}
+                  />
+                  {!totpActive && (
+                    // The word between the two options is the whole point of
+                    // this layout: without it two cards side by side still
+                    // read as two things to do.
+                    <span
+                      aria-hidden="true"
+                      className="hidden sm:flex absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-9 h-9 items-center justify-center rounded-full bg-ink-800 border border-ink-600 text-cream-dim text-xs font-semibold uppercase"
+                    >
+                      {t('security.or')}
+                    </span>
+                  )}
+                  <p className="sm:hidden text-center text-cream-dim text-xs uppercase tracking-wider">{t('security.or')}</p>
+                  <EnrollTotp
+                    onEnrolled={onEnrolled}
+                    badge={isOperator ? t('security.backupOnly') : undefined}
+                    onActive={setTotpActive}
+                  />
                 </div>
               </section>
-
-              {totpFactors.length > 0 && (
-                <section className="space-y-3">
-                  <h3 className="label">{t('security.appsHeading')}</h3>
-                  <div className="space-y-2.5">
-                    {totpFactors.map((f) => (
-                      <FactorRow key={f.id} factor={f} onRemove={() => setRemoving(f)} />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {passkeyFactors.length > 0 && (
-                <section className="space-y-3">
-                  <h3 className="label">{t('security.passkeysHeading')}</h3>
-                  <div className="space-y-2.5">
-                    {passkeyFactors.map((f) => (
-                      <FactorRow key={f.id} factor={f} onRemove={() => setRemoving(f)} />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              <EnrollPasskey onEnrolled={onPasskeyEnrolled} />
-
-              <EnrollTotp onEnrolled={onEnrolled} />
 
               {status && status.factors.length > 0 && (
                 <section className="panel p-6 space-y-3">

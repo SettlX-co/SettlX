@@ -21,7 +21,7 @@ import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, KeyRound, MoreVertical, ChevronLeft,
+  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -40,6 +40,7 @@ const Security = lazy(() => import('./Security').then((m) => ({ default: m.Secur
 const SecurexSettlement = lazy(() => import('./SecurexSettlement'));
 const VaultPanel = lazy(() => import('./VaultPanel'));
 const ChangePassword = lazy(() => import('./ChangePassword'));
+const HowTo = lazy(() => import('./HowTo'));
 
 type View =
   | { name: 'dashboard' }
@@ -57,7 +58,8 @@ type View =
   | { name: 'kyc' }
   | { name: 'security' }
   | { name: 'securex' }
-  | { name: 'vault' };
+  | { name: 'vault' }
+  | { name: 'howto' };
 
 function Shell() {
   const { session, logout, webauthnRequired } = useSession();
@@ -89,6 +91,7 @@ function Shell() {
       bankTransfers: 'nav.bankTransfers', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
       verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
+      howto: 'nav.howto',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -181,6 +184,7 @@ function Shell() {
     // buried in settings that a party finds only after being refused.
     { name: 'verification', labelKey: 'nav.verification', icon: ShieldCheck, show: isCustomer },
     { name: 'kyc', labelKey: 'nav.kyc', icon: ShieldCheck, show: isOperator, count: isCustodian ? undefined : navCounts.kyc },
+    { name: 'howto', labelKey: 'nav.howto', icon: BookOpen, show: true },
   ];
   const navItems = allNavItems.filter((i) => i.show);
 
@@ -386,6 +390,7 @@ function Shell() {
             <Deals
               onOpen={(id) => setView({ name: 'deal', id })}
               onVerify={() => setView({ name: 'verification' })}
+              onGo={(screen) => setView({ name: screen } as View)}
             />
           )}
           {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
@@ -401,6 +406,16 @@ function Shell() {
           {view.name === 'admin' && isSettlxOperator && <Admin />}
           {view.name === 'securex' && <SecurexSettlement />}
           {view.name === 'vault' && isCustomer && <VaultPanel userId={session?.userId ?? ''} />}
+          {view.name === 'howto' && (
+            <Suspense fallback={<div className="space-y-4 max-w-4xl"><Skeleton className="h-7 w-48" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
+              <HowTo
+                go={(screen) => setView({ name: screen } as View)}
+                // Security is reached from the account menu rather than the nav,
+                // but every signed-in user can open it.
+                reachable={new Set([...navItems.map((i) => i.name), 'security'])}
+              />
+            </Suspense>
+          )}
           {view.name === 'security' && (
             <Suspense fallback={<div className="space-y-4 max-w-2xl"><Skeleton className="h-7 w-32" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
               <Security />

@@ -26,7 +26,8 @@
     "verification": "Verification",
     "kyc": "Verification queue",
     "securex": "SecureX",
-    "vault": "Key vault"
+    "vault": "Key vault",
+    "howto": "How it works"
   },
   "common": {
     "loading": "Loading…",
@@ -274,7 +275,7 @@
     "title": "Security",
     "subtitle": "Add a second factor so your password alone isn't enough to sign in.",
     "statusEnabled": "Two-factor authentication is on — {{count}} factor(s) registered.",
-    "statusDisabled": "Two-factor authentication is off. Set up an authenticator app below.",
+    "statusDisabled": "Two-factor authentication is off.",
     "appsHeading": "Authenticator apps",
     "authenticatorApp": "Authenticator app",
     "addedOn": "added {{date}}",
@@ -320,7 +321,16 @@
     "passkeyEnrolledToast": "Passkey added.",
     "confirmWithPassword": "Enter your current password to confirm",
     "confirmWithPasskey": "Use your passkey instead",
-    "removedLastToast": "Factor removed. Two-factor authentication is now off for this account."
+    "removedLastToast": "Factor removed. Two-factor authentication is now off for this account.",
+    "twoFactorTitle": "Two-factor authentication",
+    "twoFactorChoose": "Choose one: a passkey or an authenticator app. You do not need both.",
+    "twoFactorChooseMore": "You can add the other method as a backup, in case you lose the device you set up first.",
+    "twoFactorOperator": "Operator accounts need a passkey. An authenticator app can be added as a backup, not instead.",
+    "recommended": "Recommended",
+    "required": "Required",
+    "backupOnly": "Backup only",
+    "passkeyVaultNote": "It is also what unlocks your key vault, which you need in order to trade.",
+    "or": "or"
   },
   "control": {
     "title": "Inspector workspace",
@@ -397,6 +407,7 @@
     "fundByWireHeading": "Fund this deal by bank wire",
     "fundByWireSubtitle": "This deal is set up for fiat funding — the escrow activates once your wire is confirmed.",
     "amountDueHint": "Total due: {{amount}} {{currency}} (invoice + fee + 10% buffer)",
+    "amountDueHintFund": "Total due: {{amount}} {{currency}} (invoice + 10% guaranty fund — the platform fee is paid out of the fund, and what the deal does not use comes back)",
     "requestTransfer": "Request bank transfer",
     "transferRequested": "Bank transfer request created — see the wire details below.",
     "myTransfersForDeal": "My transfers for this deal",
@@ -849,5 +860,231 @@
     "passkeyRequiredTitle": "Sign in with your passkey",
     "passkeyRequiredBody": "This deployment requires operators to sign in with a security key or biometrics. You signed in with a password, so operator actions are refused until you sign in again with your passkey.",
     "passkeyRequiredAction": "Sign out and use my passkey"
+  },
+  "howto": {
+    "title": "How SettlX works",
+    "subtitle": "Everything you need for your first trade, in the order you will need it.",
+    "glanceLabel": "At a glance",
+    "glance": [
+      {
+        "title": "Start here",
+        "body": "Register, verify your company, turn on two-factor authentication, and create your key vault."
+      },
+      {
+        "title": "Agree the deal",
+        "body": "The buyer proposes the terms and milestones. The seller accepts."
+      },
+      {
+        "title": "Fund it",
+        "body": "The buyer pays the price plus a 10% guaranty fund into the deal’s own escrow."
+      },
+      {
+        "title": "Get paid",
+        "body": "Each milestone is released on two of three approvals. Nobody moves the money alone."
+      }
+    ],
+    "sections": [
+      {
+        "id": "setup",
+        "eyebrow": "New here? Start here",
+        "title": "Your first steps",
+        "steps": [
+          {
+            "title": "Create your account",
+            "body": "Open the invitation link you were sent, or choose New to SettlX? on the sign-in page. Your account belongs to your company, and you sign in with your email and password."
+          },
+          {
+            "title": "Verify your company",
+            "body": "Open Verification and complete the checks. Trading opens once your company is verified, and your counterparty goes through the same checks."
+          },
+          {
+            "title": "Turn on two-factor authentication",
+            "body": "Open the account menu at the bottom of the sidebar and choose Security. Pick ONE method: a passkey — your fingerprint, face or PIN — or an authenticator app on your phone. You do not need both. A passkey is recommended, because it is also what unlocks your key vault in the next step."
+          },
+          {
+            "title": "Create your key vault",
+            "body": "Open Key vault and choose Create vault with passkey. The vault generates the keys you sign deals with: your passkey unlocks it, and SettlX cannot. You are shown a recovery share once — save it outside this browser, in a password manager or on paper."
+          }
+        ]
+      },
+      {
+        "id": "session",
+        "eyebrow": "Every session",
+        "title": "Each time you sign in",
+        "steps": [
+          {
+            "title": "Unlock your vault",
+            "body": "Open Key vault and choose Unlock with passkey. The vault opens for this browser tab only, so a new tab or a reload asks again. That is deliberate: the key is never left open longer than you are using it."
+          }
+        ]
+      },
+      {
+        "id": "agree",
+        "eyebrow": "Buyer and seller",
+        "title": "Agree a deal",
+        "steps": [
+          {
+            "title": "Buyer — create the deal",
+            "body": "In Deals, choose New deal. Describe the goods, the amount and currency, and the milestones: the stages at which money is released, for example on loading and on arrival."
+          },
+          {
+            "title": "Buyer — submit it to the seller",
+            "body": "Choose Submit to seller. The deal shows as Proposed until the seller responds."
+          },
+          {
+            "title": "Seller — accept or decline",
+            "body": "The seller reviews the terms and chooses Accept deal. Declining sends the deal back to the buyer to revise."
+          }
+        ]
+      },
+      {
+        "id": "fund",
+        "eyebrow": "Buyer",
+        "title": "Fund the deal",
+        "steps": [
+          {
+            "title": "What you pay",
+            "body": "The price plus a 10% guaranty fund; the deal shows the exact total due. The fund pays the 2% platform fee and the deal’s own costs, such as inspection or customs. Whatever it does not use comes back to you when the deal closes."
+          },
+          {
+            "title": "How you pay",
+            "body": "By crypto deposit to the deal’s escrow, or by bank wire for deals set up for fiat. The deal becomes active once your payment is confirmed."
+          },
+          {
+            "title": "Where your money sits",
+            "body": "In an escrow that belongs to this one deal. Moving any of it takes two of three approvals — the buyer, the seller and SettlX."
+          }
+        ]
+      },
+      {
+        "id": "deliver",
+        "eyebrow": "Milestone by milestone",
+        "title": "Delivery and payment",
+        "steps": [
+          {
+            "title": "Seller — claim delivery",
+            "body": "When a milestone is done, the seller chooses Claim delivered on it. It then shows as Delivered — awaiting review."
+          },
+          {
+            "title": "Buyer — review",
+            "body": "The buyer checks the documents and approves the milestone, or disputes it and gives a reason."
+          },
+          {
+            "title": "Release",
+            "body": "An approved milestone is released on two of three approvals. The seller receives the full milestone amount: costs come out of the guaranty fund, never out of the price."
+          },
+          {
+            "title": "Completion",
+            "body": "When the last milestone is paid, the deal completes and the unused part of the guaranty fund returns to the buyer."
+          }
+        ]
+      },
+      {
+        "id": "problems",
+        "eyebrow": "Disputes and refunds",
+        "title": "If something goes wrong",
+        "steps": [
+          {
+            "title": "Dispute a milestone",
+            "body": "Either side can dispute a milestone and say why. SettlX reviews it and decides between releasing to the seller and refunding the buyer — and that decision still needs a second approval before any money moves."
+          },
+          {
+            "title": "The refund date",
+            "body": "Every deal has a refund date. If nothing has been released by then, the buyer can choose Claim refund on the deal and recover the money."
+          }
+        ]
+      }
+    ],
+    "feesTitle": "What it costs",
+    "fees": [
+      {
+        "label": "Platform fee",
+        "value": "2%",
+        "note": "Of the deal, paid by the buyer, out of the guaranty fund."
+      },
+      {
+        "label": "Guaranty fund",
+        "value": "10%",
+        "note": "On top of the price. Covers the fee and the deal’s costs; the rest is returned."
+      },
+      {
+        "label": "Bringing money onto SecureX from another chain",
+        "value": "0.2%",
+        "note": ""
+      },
+      {
+        "label": "Taking it back off",
+        "value": "0.2%",
+        "note": ""
+      }
+    ],
+    "feesNote": "Moving money between the parties inside a deal costs nothing extra.",
+    "privacyTitle": "Your privacy",
+    "privacy": [
+      "Your documents are encrypted, each with its own key.",
+      "The public ledger shows amounts and dates — never who you are, what you ship, or where it goes.",
+      "Every deal uses new addresses, so your deals cannot be linked to one another.",
+      "SettlX can open your documents, because it has to in order to settle a dispute. Every access is logged."
+    ],
+    "demoTitle": "See a settlement happen",
+    "demoBody": "The SecureX screen runs one complete settlement on the SecureX chain and shows the buyer, the seller and SettlX side by side — useful for seeing who can do what before your first real deal.",
+    "helpTitle": "When something looks wrong",
+    "help": [
+      {
+        "q": "“Your key vault is locked”",
+        "a": "Open Key vault and choose Unlock with passkey. Each browser tab unlocks separately."
+      },
+      {
+        "q": "“Register a passkey in Security first”",
+        "a": "Your vault is opened by a passkey, so add one under Security before creating the vault."
+      },
+      {
+        "q": "“The passkey setup was cancelled or timed out”",
+        "a": "The device prompt closed before you answered it. Try again and respond straight away."
+      },
+      {
+        "q": "“Your session expired”",
+        "a": "Sign in again. Nothing in progress is lost: your deals are kept on the server and on the chain."
+      },
+      {
+        "q": "I have lost my passkey",
+        "a": "This browser and SettlX’s share can restore your vault together. If you have lost both your passkey and this browser, you need the recovery share you saved when you created the vault."
+      }
+    ]
+  },
+  "firstSteps": {
+    "title": "Your first steps",
+    "progress": "{{done}} of {{total}} done",
+    "hide": "Hide for now",
+    "done": "Done",
+    "inReview": "In review",
+    "needsAttention": "Needs attention",
+    "go": "Go",
+    "account": {
+      "title": "Create your account",
+      "body": "You are signed in — this one is done."
+    },
+    "verify": {
+      "title": "Verify your company",
+      "body": "Trading opens once your company is verified. It takes a few minutes to submit."
+    },
+    "twoFactor": {
+      "title": "Turn on two-factor authentication",
+      "body": "Choose a passkey or an authenticator app. A passkey is recommended: it also unlocks your key vault."
+    },
+    "vault": {
+      "title": "Create your key vault",
+      "body": "Your vault generates the keys you sign deals with. Only your passkey opens it — SettlX cannot.",
+      "needsPasskey": "Needs a passkey first — add one under two-factor authentication."
+    },
+    "firstDealBuyer": {
+      "title": "Create your first deal",
+      "body": "Choose New deal, set the terms and milestones, and submit it to your seller."
+    },
+    "firstDealSeller": {
+      "title": "Accept your first deal",
+      "body": "When a buyer sends you a deal, it appears here. Review the terms and accept it."
+    },
+    "guide": "How it works, step by step"
   }
 }

@@ -13,6 +13,7 @@ import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { useOnboarding } from './useOnboarding';
 import { usePolling } from './usePolling';
+import { FirstSteps, type FirstStepsScreen } from './FirstSteps';
 
 const DEAL_STATES = [
   'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
@@ -29,7 +30,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVerify?: () => void }) {
+export function Deals({ onOpen, onVerify, onGo }: {
+  onOpen: (id: string) => void;
+  onVerify?: () => void;
+  /** Opens another screen of the app -- used by the first-steps checklist. */
+  onGo?: (screen: FirstStepsScreen) => void;
+}) {
   const { session } = useSession();
   const { t } = useTranslation();
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
@@ -112,6 +118,19 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
   // since "hit New deal" means nothing to a seller who only ever receives them ---
   const onboardingKey = session?.userId ? `settlx.onboarding.deals.${session.userId}` : null;
   const { show: showOnboarding, dismiss: dismissOnboarding } = useOnboarding(onboardingKey);
+
+  // Whether this user has ANY deal, counted without the screen's filters.
+  // `total` below follows the search box, so a newcomer who searched and
+  // got nothing would otherwise see 'first deal' as undone, and a veteran
+  // filtering to an empty state would see it reappear.
+  const [hasAnyDeal, setHasAnyDeal] = useState(false);
+  useEffect(() => {
+    api.listDeals({ offset: 0, limit: 1 }).then((r) => setHasAnyDeal(r.total > 0)).catch(() => {});
+  }, []);
+  // The old first-run tip says 'hit New deal', which a newcomer cannot do yet.
+  // While the checklist is up it holds the tip back; once setup is done the
+  // checklist goes and the tip is the right next thing to say.
+  const [firstStepsVisible, setFirstStepsVisible] = useState(false);
 
   // --- invite a new seller — opened from inside CreateDealModal, resolves
   // with the new seller's id once the flow completes (or null if cancelled) ---
@@ -218,7 +237,18 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
         )}
       />
 
-      {(isBuyer || isSeller) && showOnboarding && (
+      {(isBuyer || isSeller) && session?.userId && onGo && (
+        <FirstSteps
+          userId={session.userId}
+          isBuyer={isBuyer}
+          kycStatus={kycStatus}
+          hasDeals={hasAnyDeal || total > 0}
+          go={onGo}
+          onVisible={setFirstStepsVisible}
+        />
+      )}
+
+      {(isBuyer || isSeller) && showOnboarding && !firstStepsVisible && (
         <section className="panel p-5 border-gold/30 relative mb-6">
           <button onClick={dismissOnboarding} aria-label={t('common.close')}
             className="icon-btn absolute top-3 right-3"><X size={14} /></button>
