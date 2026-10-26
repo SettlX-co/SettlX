@@ -182,6 +182,7 @@ export const PLATFORM_SECRETS = [
   'RAILS_SEPOLIA_GOVERNANCE_KEY',
   // data
   'DATA_ROOT_KEY',
+  'COMPLIANCE_ROOT_KEY',
   'DOC_ENCRYPTION_KEY',
   'JWT_SECRET',
   // storage

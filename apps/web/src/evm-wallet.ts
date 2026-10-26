@@ -35,7 +35,8 @@ export class NoWalletError extends Error {
 
 /** Thrown when more than one wallet is installed and none is chosen yet. */
 export class ChooseWalletError extends Error {
-  constructor(readonly wallets: WalletChoice[]) { super('Choose which wallet to use.'); }
+  readonly wallets: WalletChoice[];
+  constructor(wallets: WalletChoice[]) { super('Choose which wallet to use.'); this.wallets = wallets; }
 }
 
 const PICK = 'settlx.evmWallet';
