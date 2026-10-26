@@ -21,14 +21,12 @@ import type { MoveRow, ReserveDriver, VaultRow } from './runner';
 const artifact: { abi: ethers.InterfaceAbi; bytecode: string } = JSON.parse(readFileSync(join(__dirname, 'ReserveVault.json'), 'utf8'));
 
 export function sepoliaReserveDriver(rail: SepoliaRail, registryAddress: string, delaySecs: number): ReserveDriver {
-  const registry = new ethers.Contract(registryAddress, [
-    'function announce(address who, uint8 kind)',
-    'function remove(address who)',
-    'function delay() view returns (uint64)',
-    'function isVault(address) view returns (bool)',
-  ], rail.operator);
+  // Registry and payout administration belong to the governance key; the
+  // operator key only sweeps deposits and pays withdrawals.
+  const admin = rail.governance ?? rail.operator;
+  const registry = new ethers.Contract(registryAddress, REGISTRY_ABI, admin);
   const escrow = new ethers.Contract(rail.escrow.target as string, ['function sweepTo(address vault, uint256 amount)'], rail.operator);
-  const payoutAdmin = new ethers.Contract(rail.payout.target as string, ['function drain(address to, uint256 amount)'], rail.operator);
+  const payoutAdmin = new ethers.Contract(rail.payout.target as string, ['function drain(address to, uint256 amount)'], admin);
   const vaultAt = (address: string) => new ethers.Contract(address, artifact.abi, rail.operator);
 
   const send = async (p: Promise<ethers.ContractTransactionResponse>) => {
@@ -39,6 +37,7 @@ export function sepoliaReserveDriver(rail: SepoliaRail, registryAddress: string,
       return tx.hash;
     } catch (e) {
       rail.operator.reset();
+      rail.governance?.reset();
       throw e;
     }
   };
@@ -104,6 +103,29 @@ export function sepoliaReserveDriver(rail: SepoliaRail, registryAddress: string,
       if (await registry.isVault(vault.address)) await send(registry.remove(vault.address));
     },
   };
+}
+
+export const REGISTRY_ABI = [
+  'function announce(address who, uint8 kind)',
+  'function remove(address who)',
+  'function delay() view returns (uint64)',
+  'function isVault(address) view returns (bool)',
+  'function isDestination(address) view returns (bool)',
+  'function isCompromised(address) view returns (bool)',
+  'function declareCompromised(address who)',
+];
+
+/**
+ * Declare a wallet compromised on the chain (a guardian: the governance key).
+ * From then on no vault pays it, nothing is swept into it, and a declared
+ * payout contract refuses to pay. Final.
+ */
+export async function declareSepoliaCompromised(rail: SepoliaRail, registryAddress: string, who: string): Promise<string> {
+  const registry = new ethers.Contract(registryAddress, REGISTRY_ABI, rail.governance ?? rail.operator);
+  if (await registry.isCompromised(who)) return 'already-declared';
+  const tx = await registry.declareCompromised(who);
+  await tx.wait();
+  return tx.hash;
 }
 
 /** Cancel a pending transfer out of a Sepolia vault: one owner's signature. */

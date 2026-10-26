@@ -4134,6 +4134,9 @@ app.get('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, 
 });
 
 app.post('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, reply) => {
+  if (process.env.SECUREX_ERASE !== 'on') {
+    return reply.code(409).send({ error: 'erasing deals is switched off: transaction records are kept for the legal retention period', code: 'RAIL_UNAVAILABLE' });
+  }
   const u = (req as any).user;
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);

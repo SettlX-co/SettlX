@@ -141,8 +141,16 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
 /** How long a closed deal stays readable before it is erased. */
 const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 1000;
 
-/** Erase SecureX deals that are closed and owe nobody anything (see eraser.ts). */
+/**
+ * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts).
+ *
+ * OFF unless SECUREX_ERASE=on. Anti-money-laundering rules require the
+ * transaction record to be kept for the legal retention period, so a closed
+ * deal must not be erased until the compliance record is split out and kept
+ * apart (see docs: "Erasing a closed deal").
+ */
 export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
+  if (process.env.SECUREX_ERASE !== 'on') return;
   const r = await eraseClosedDeals({
     candidates: async () => (await repo.closedUnerasedSecurexDeals()).map((d) => ({ id: d.id, closedAt: d.updatedAt })),
     readDeal: async (id) => sx.readDeal(chainDealId(id)),

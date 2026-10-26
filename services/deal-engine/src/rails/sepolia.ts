@@ -39,6 +39,13 @@ export interface SepoliaRail {
   chainId: bigint;
   provider: ethers.JsonRpcProvider;
   operator: ethers.NonceManager;
+  /**
+   * The governance key: admin of the vault registry, the payout contract and
+   * the deposit contract, and a guardian that can declare a wallet
+   * compromised. Separate from the operator key, which only pays and sweeps.
+   * Production: a multisig of independent holders. Null: the operator does it (older setup).
+   */
+  governance: ethers.NonceManager | null;
   escrow: ethers.Contract;
   payout: ethers.Contract;
   token: ethers.Contract;
@@ -63,11 +70,14 @@ export function sepoliaRail(): SepoliaRail | null {
   }
   const provider = new ethers.JsonRpcProvider(rpc, Number(SEPOLIA_CHAIN_ID), { staticNetwork: true });
   const operator = new ethers.NonceManager(new ethers.Wallet(key, provider));
+  const govKey = secretOrUndefined('RAILS_SEPOLIA_GOVERNANCE_KEY');
+  const governance = govKey ? new ethers.NonceManager(new ethers.Wallet(govKey, provider)) : null;
   cached = {
     network: 'ethereum-sepolia',
     chainId: SEPOLIA_CHAIN_ID,
     provider,
     operator,
+    governance,
     escrow: new ethers.Contract(escrow, ESCROW_ABI, operator),
     payout: new ethers.Contract(payout, PAYOUT_ABI, operator),
     token: new ethers.Contract(token, TOKEN_ABI, operator),
