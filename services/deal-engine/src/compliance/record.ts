@@ -4,6 +4,8 @@ import { db, schema } from '../db/client';
 import type { DealRepository } from '../deal.repository';
 import { encryptJson, decryptJson, type KeyService } from '../crypto';
 import { secretOrUndefined } from '../secrets';
+import { ethers } from 'ethers';
+import { securex } from '../securex.service';
 
 /**
  * The compliance record of a deal: what anti-money-laundering rules require
@@ -76,6 +78,9 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
   const credits = await repo.depositCredits(deposits.map((d) => d.id));
   const withdrawals = await repo.dealWithdrawals(dealId);
   const milestones = await repo.listMilestones(dealId);
+  // Rail amounts are kept in the SecureX token's base units; the record says them in money.
+  const decimals = await securex()?.sx.tokenDecimals().catch(() => null);
+  const money = (v: string | null | undefined) => (v == null || decimals == null ? v ?? null : ethers.formatUnits(BigInt(v), decimals));
   return {
     deal: {
       id: deal.id, reference: deal.reference, state: deal.state, settlementChain: deal.settlementChain,
@@ -99,10 +104,10 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
     transactions: {
       deposits: deposits.map((d) => ({
         network: d.network, account: d.accountRef, recipient: d.recipient, openedAt: d.createdAt, declared: d.declaredAmount,
-        payments: credits.filter((c) => c.intentId === d.id).map((c) => ({ ref: c.depositRef, gross: c.gross, fee: c.fee, net: c.net, mintTx: c.mintTx, sweepTx: c.sweepTx, at: c.createdAt })),
+        payments: credits.filter((c) => c.intentId === d.id).map((c) => ({ ref: c.depositRef, gross: money(c.gross), fee: money(c.fee), net: money(c.net), mintTx: c.mintTx, sweepTx: c.sweepTx, at: c.createdAt })),
       })),
       withdrawals: withdrawals.map((w) => ({
-        network: w.network, party: w.party, holder: w.holder, destination: w.destination, gross: w.gross, fee: w.fee, net: w.net,
+        network: w.network, party: w.party, holder: w.holder, destination: w.destination, gross: money(w.gross), fee: money(w.fee), net: money(w.net),
         status: w.status, burnTx: w.burnTx, payTx: w.payTx, ref: w.redemptionRef, requestedAt: w.createdAt,
       })),
     },

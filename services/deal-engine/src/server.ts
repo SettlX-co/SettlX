@@ -4177,6 +4177,9 @@ app.get('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, 
   if (!deal) return;
   const party = partyOf(u, deal);
   if (!party || chainOf(deal) !== 'securex') return reply.code(403).send({ error: 'only the buyer or the seller of a SecureX deal can erase it' });
+  if (!eraseEnabled()) {
+    return reply.code(409).send({ error: 'erasing deals is switched off here: the record of who, when and how much must be kept for the legal retention period first', code: 'RAIL_UNAVAILABLE' });
+  }
   const payload = await destroyPayloadFor(id, party);
   if (!payload) return reply.code(409).send({ error: 'the deal is not closed yet' });
   return reply.send(bigintsAsStrings({ payload }));

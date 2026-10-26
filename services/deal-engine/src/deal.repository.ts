@@ -2247,6 +2247,8 @@ export class DealRepository {
         totalAmount: '0', feeAmount: null, fundedAmount: null, bufferAmount: null, bufferUsed: '0', partialPct: '0',
         assetDescription: null, corridor: null, destinationPort: null, incoterm: null, productType: null,
         buyerCountry: null, sellerCountry: null, governingLawCountry: null,
+        // Kept in the compliance record (compliance/record.ts), not on the deal.
+        hsCode: null, originCountry: null, destinationCountry: null,
         escrowAddress: null, escrowContractId: null, context: {} as any, erasedAt: new Date(),
         // Who traded with whom is history too. The deal leaves both parties' lists.
         buyerId: null, sellerId: null,

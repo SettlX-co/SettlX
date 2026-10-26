@@ -11,6 +11,7 @@ import { stellarRail } from './stellar';
 import { sepoliaRail } from './sepolia';
 import { sepoliaOrigin, stellarOrigin, type Network } from './runtime';
 import { reserveDrivers } from './reserves';
+import { readCompliance } from '../compliance/record';
 
 /**
  * A SecureX deal funded by a real deposit on a test network, settled, and the
@@ -146,6 +147,7 @@ async function main() {
 
   const paid = await buyer.call('POST', `/v1/deals/${id}/securex/deposits/${dep.id}/devnet-pay`, {});
   console.log(`  paid on ${network}: ${paid.txHash}`);
+  const depositTx = paid.txHash as string;
   const funded = await until('the deposit to be credited',
     () => buyer.call('GET', `/v1/deals/${id}/securex/deposits`), (f: any) => f.deposits[0]?.status === 'CREDITED');
   check('the deposit was credited to the buyer\'s deal address, less 0.2%',
@@ -237,6 +239,37 @@ async function main() {
   check('the buyer sees only that it was erased', !!asBuyer.erasedAt && asBuyer.totalAmount === undefined, JSON.stringify(asBuyer));
   const list = await buyer.call('GET', '/v1/deals');
   check("it is gone from the buyer's deals", !(Array.isArray(list) ? list : list.items ?? []).some((d: any) => d.id === id));
+
+  // ---- what the law requires is kept: by compliance alone ------------------
+  const kept: any = await readCompliance(id, 'SETTLX:e2e-rails', 'end-to-end check: the register outlives the erased deal');
+  check('compliance still holds the record', kept.state === 'kept', kept.state);
+  const rec = kept.record ?? {};
+  const txs = [...(rec.transactions?.deposits ?? []).flatMap((d: any) => d.payments.map((p: any) => p.ref)),
+    ...(rec.transactions?.withdrawals ?? []).map((x: any) => x.payTx)].join(' ');
+  check('it says who: both parties, verified', rec.parties?.buyer?.kyc?.status === 'APPROVED' && rec.parties?.seller?.kyc?.status === 'APPROVED');
+  check('it says how much', Number(rec.amounts?.total) > 0 && (rec.transactions?.withdrawals ?? []).length > 0);
+  check('it holds the payout transaction', txs.includes(String(w.payTx)), txs);
+  check('it says what and where, as HS code and countries only',
+    !!rec.goods?.hsCode && !!rec.goods?.originCountry && !!rec.goods?.destinationCountry && !('description' in (rec.deal ?? {})));
+  check('it is kept for the retention period', !!kept.retainUntil && new Date(kept.retainUntil).getFullYear() >= new Date().getFullYear() + 9, String(kept.retainUntil));
+  console.log('\nCOMPLIANCE REGISTER (SettlX compliance only)');
+  console.log(`  buyer        ${rec.parties.buyer.kyc.legalName} (${rec.parties.buyer.kyc.countryCode}), KYC ${rec.parties.buyer.kyc.status}`);
+  console.log(`  seller       ${rec.parties.seller.kyc.legalName} (${rec.parties.seller.kyc.countryCode}), KYC ${rec.parties.seller.kyc.status}`);
+  console.log(`  total        ${rec.amounts.total} ${rec.amounts.currency}`);
+  console.log(`  goods        HS ${rec.goods.hsCode}, ${rec.goods.originCountry} -> ${rec.goods.destinationCountry}`);
+  for (const d of rec.transactions.deposits) for (const x of d.payments) console.log(`  deposit      ${x.gross} on ${d.network}, ${x.ref}`);
+  for (const x of rec.transactions.withdrawals) console.log(`  withdrawal   ${x.net} to ${x.destination} on ${x.network}, ${x.payTx}`);
+  console.log(`  kept until   ${new Date(kept.retainUntil).toISOString().slice(0, 10)}`);
+
+  // ---- and nobody outside the platform can read the ledger -----------------
+  const outside = await fetch(process.env.PUBLIC_RPC_CHECK ?? 'https://secure.qwilon.com/rpc', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] }),
+  }).then((r) => r.status).catch(() => 0);
+  check('the SecureX node is not reachable from outside', outside === 404, String(outside));
+  console.log(`\nPUBLIC TRACES (${network})`);
+  console.log(`  deposit ${depositTx}`);
+  console.log(`  payout  ${w.payTx}`);
 }
 
 main()
