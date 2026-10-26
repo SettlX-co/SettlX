@@ -1,3 +1,6 @@
+import { ethers } from 'ethers';
+import { hotWallet, transferFromHot } from '../accounts/hot-wallet';
+import { debit } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { getMission } from '../controller.service';
@@ -40,6 +43,16 @@ export function securexSettlement(repo: DealRepository): SecurexSettlement {
     platform: platformSigner,
     milestones: async (dealId) => (await repo.listMilestones(dealId)).map((m: any) => ({ id: m.id, seq: m.seq, pct: m.pct })),
     depositOpened: async (dealId) => (await repo.dealDeposits(dealId)).length > 0,
+    // The company's account pays, when this deployment has accounts.
+    fundFromAccount: hotWallet() ? async (deal, buyerAddress, missing) => {
+      const hw = hotWallet()!;
+      const env = await securexEnv();
+      if (!deal.buyerId) throw new Error('the deal has no buyer');
+      // Debited once per deal (the ref is the deal); a retry after a crash
+      // finds the debit done and only completes the transfer.
+      await debit({ userId: deal.buyerId, kind: 'DEAL_FUND', amount: ethers.formatUnits(missing, env.decimals), ref: deal.id, dealId: deal.id });
+      await transferFromHot(hw, buyerAddress, missing);
+    } : undefined,
   });
 }
 

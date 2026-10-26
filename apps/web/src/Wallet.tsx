@@ -1,3 +1,4 @@
+import { AccountPanel } from './AccountPanel';
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import type { Currency, BankTransferRequest } from './api';
@@ -158,7 +159,12 @@ export function Wallet() {
     <div className="max-w-2xl mx-auto">
       <PageHeader title={t('wallet.title')} subtitle={t('wallet.pageSubtitle')} />
       <div className="space-y-4">
+      {/* On SecureX the company's money is its SecureX account: bring in, take
+          out, history. The cards below are the Stellar-era account wallet,
+          shown only on Stellar; on SecureX only the bank (cash) tab remains. */}
+      {wallet && !onStellar && <AccountPanel />}
       {/* --- account card: identity, balances, history — one card, switchable views --- */}
+      {(!wallet || onStellar) && (
       <section className="panel p-6">
         {!wallet ? (
           <div className="space-y-4">
@@ -281,6 +287,7 @@ export function Wallet() {
           </>
         )}
       </section>
+      )}
 
       {/* --- operations card: deposit / bank / withdraw — one card, switchable actions --- */}
       {wallet && (
@@ -288,16 +295,16 @@ export function Wallet() {
           <h3 className="text-lg mb-1 inline-flex items-center gap-2"><SlidersHorizontal size={18} className="text-gold" />{t('wallet.operationsTitle')}</h3>
           <p className="text-cream-dim text-sm mb-3">{t('wallet.operationsHint')}</p>
           <Tabs
-            tabs={[
+            tabs={onStellar ? [
               { key: 'crypto', label: t('wallet.tabCrypto') },
               { key: 'bank', label: t('wallet.tabBank') },
               { key: 'withdraw', label: t('wallet.withdraw') },
-            ]}
-            active={opTab}
+            ] : [{ key: 'bank', label: t('wallet.tabBank') }]}
+            active={onStellar ? opTab : 'bank'}
             onChange={(k) => setOpTab(k as OpTab)}
           />
 
-          {opTab === 'crypto' && (
+          {onStellar && opTab === 'crypto' && (
             <div className="space-y-3 mt-3">
               <div className="flex flex-col sm:flex-row gap-4 items-start">
                 {qrDataUrl && (
@@ -326,7 +333,7 @@ export function Wallet() {
             </div>
           )}
 
-          {opTab === 'bank' && (
+          {(opTab === 'bank' || !onStellar) && (
             <div className="space-y-3 mt-3">
               {!lastRequest ? (
                 <div className="flex flex-wrap gap-3 items-end">
@@ -374,7 +381,7 @@ export function Wallet() {
             </div>
           )}
 
-          {opTab === 'withdraw' && (
+          {onStellar && opTab === 'withdraw' && (
             <div className="mt-3">
               {dests.filter((d) => d.verified).length === 0 && (
                 <p className="text-cream-dim/60 text-sm mb-3">{t('wallet.noVerifiedDestinationsHint')}</p>

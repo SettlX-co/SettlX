@@ -258,38 +258,61 @@ signature as the approval arrives and cannot sign for them:
 
 Banque Delubac has no seat on a SecureX deal.
 
-**Money in and out (the rails).** Real money reaches a SecureX deal from Stellar or from
-Ethereum, and leaves to either; 0.2% is taken each way.
+**Money in and out: the company's SecureX account.** Money enters SecureX once, into
+the company's account, and deals draw on it. It never goes from another chain
+straight to a deal address. Today the chains are Stellar and Ethereum (Sepolia on
+the devnet); more EVM chains, Solana and Sui are planned, each the same way: its own
+deposit addresses, vaults and backing line. 0.2% is taken each way.
 
-- *Deposit.* The buyer opens a deposit from the deal page. SettlX creates a Stellar
-  account for that one deposit (its reserves paid by a sponsor account, its key
-  derived on the server from a seed and the deposit's id, so no per-deposit secret is
-  stored). Whatever arrives there in the rail's USDC is minted on SecureX, less 0.2%,
-  to the buyer's deal address, under the Issuer's Stellar origin; then the deposit
-  account is swept, the net to the bridge treasury and the fee to the fee account.
-  Attribution is by the account paid, never by a memo. Each step happens once: the
-  mint is keyed by the Stellar payment, and the sweep carries that key as its memo
-  and is looked for before it is sent again.
-- *Funding.* When the buyer approves finalisation the deal is funded from their deal
-  address. If they opened a deposit that has not fully arrived, the approval is refused
-  (`DEPOSIT_PENDING`) until it has. On the devnet only, a buyer who opened no deposit
-  is given test money instead, as before.
-- *Withdrawal.* Either party withdraws what their deal address holds. In the browser
-  they sign two messages with their deal key: a permit that lets the Issuer burn the
-  amount, and a message naming the Stellar account it goes to. SettlX checks both,
-  then burns on SecureX and only afterwards pays from the treasury, net of 0.2%, with
-  the burn's reference as memo. A burn the treasury could not pay is not attempted.
-- *Ethereum (Sepolia).* The buyer can instead deposit from their own Ethereum wallet:
-  the deposit carries a random reference SettlX issued for it, into the
-  `DepositEscrow` contract, which takes the 0.2% on the spot. A watcher reads the
-  contract's deposits three blocks deep (rewinding if the chain reorganises), mints
-  the net to the buyer's deal address under the chain's origin, and sweeps the
-  contract to the `Treasury`. A deposit with a reference nobody opened is logged and
-  passed over. Withdrawals to an Ethereum address burn on SecureX, then are paid by
-  `RedemptionPayout` from its float, which takes the 0.2%; the burn carries the
-  reference that contract will honour, and it pays each reference once.
+- *The account.* A company's balance is a ledger in SettlX's database
+  (`account_entries`, one row per movement, `(kind, ref)` unique so each movement is
+  recorded once). The money itself is in the platform's SecureX hot wallet
+  (`SECUREX_HOT_WALLET_KEY`, its own key, never the relay's). Between deals the
+  balance is held by SettlX; inside a deal it is in the two-of-three escrow.
+- *Bringing money in.* From the Wallet, the company picks a chain and an amount.
+  Stellar: SettlX opens a Stellar account for that one deposit (reserves paid by a
+  sponsor, its key derived on the server from a seed and the deposit's id).
+  Ethereum: the deposit carries a random reference SettlX issued for it, into the
+  `DepositEscrow` contract, which takes the 0.2% on the spot. The collateral stays on
+  that chain (deposit address, then the chain's hot wallet and vaults); SecureX mints
+  the net, under that chain's origin, to the platform hot wallet, and the company's
+  account is credited. Attribution is by the address paid, never by a memo, and each
+  step happens once (the mint is keyed by the payment). The credit is derived from
+  the recorded mint, so a crash between the two loses nothing.
+- *Funding a deal.* When the buyer approves finalisation, SettlX debits the buyer's
+  account for the price and the guaranty fund (once per deal) and moves that from the
+  hot wallet to the buyer's fresh deal address; the escrow pulls it from there with
+  the buyer's permit, as before. An account that cannot cover it is refused before
+  anything is signed (`ACCOUNT_SHORT`).
+- *Money back from a deal.* What the escrow pays out lands on the party's own deal
+  address (it can pay nobody else): each tranche to the seller, a refund or the
+  unused guaranty fund to the buyer. The first time a party uses their deal key, their
+  browser also signs a permit letting the hot wallet collect from that address; the
+  platform applies it at once. Every pass of the rails loop then collects what is
+  there and credits the party's account. The credit is read from the chain (each
+  `Transfer` from the deal address into the hot wallet), so it is exactly once and
+  survives a crash. A buyer's address is collected only after the escrow has pulled
+  its funding (or the deal was cancelled first). When the deal is over and both
+  addresses are empty, they are closed.
+- *Taking money out.* From the Wallet, the company splits any amount over up to ten
+  destinations: any chains, several wallets on the same chain allowed, each leg with
+  its own destination and amount. It is confirmed with the passkey (step-up bound to
+  every leg). Each chain is checked against what it can pay for all its legs together
+  (hot wallet, vaults, deposits not yet swept, less what is already owed). The
+  account is debited, then each leg is burned from the hot wallet on SecureX and only
+  afterwards paid on its chain, net of 0.2%: from the Stellar treasury with the burn's
+  reference as memo, or by `RedemptionPayout` on Ethereum, which honours each
+  reference once. A leg whose burn is refused is credited back.
+- *The global map.* Operators see, on the Treasury screen, where every unit is: per
+  chain, deposit addresses not yet swept, the hot wallet, the vaults, what is owed to
+  withdrawals and what SecureX minted against that chain; on SecureX, the total
+  minted, the platform hot wallet, company accounts, escrow and deal addresses. Two
+  checks must always hold: everything minted is backed, and the hot wallet holds
+  exactly what company accounts add up to (`GET /v1/rails/map`).
 - The Issuer refuses to burn more than an origin backs. The backing is pooled per
   origin, not per holder.
+- *Cash.* The same structure, once the bank's API exists: a bank transfer in credits
+  the account; a withdrawal to a bank account debits it.
 
 **Where the reserves sit.** No single wallet holds a rail's reserves:
 
@@ -467,6 +490,9 @@ recovery share once, to keep outside the browser.
 | SecureX guaranty fund (10%), 2% fee at activation, buyer-approved costs | Built + verified on devnet |
 | SecureX metadata-free events, one address per deal, purge | Built + tested |
 | SecureX on/off-chain bridge at 0.2% each way | Built + verified on devnet |
+| Company SecureX accounts: bring in from any rail, deals funded from the account, payouts returned to it, take out split over up to ten wallets | Built on devnet (October 2026) |
+| Global bridge map and reconciliation checks (operators) | Built on devnet (October 2026) |
+| Cash into and out of the account | Waiting for the bank's API |
 | Browser key vault opened by passkey | Built |
 | Compliance record per deal: own key, reason + passkey to open, access log, retention then destruction | Built + verified on devnet |
 | Sanctions re-screening of both parties before funding; HS code and countries required | Built |

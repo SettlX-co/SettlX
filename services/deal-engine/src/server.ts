@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
+import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
+import { AccountShortError, balanceOf, credit, debit, entriesOf, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
 import { DealContext } from '@settlx/shared';
@@ -19,7 +21,7 @@ import { securexEnv, dealKeyLookup } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
-import { verifyPartySignature } from './securex/seats';
+import { keyAddress, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance } from './rails/stellar';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
@@ -352,6 +354,23 @@ async function depositStillComing(reply: any, deal: any): Promise<boolean> {
   reply.code(409).send({
     error: `your deposit has not arrived yet: ${ethers.formatUnits(pos.shortfall, pos.env.decimals)} still to come. Approve once it has.`,
     code: 'DEPOSIT_PENDING',
+  });
+  return true;
+}
+
+/**
+ * The buyer approving finalisation when their SecureX account cannot fund the
+ * deal. Refused before anything is signed: they bring money in first.
+ */
+async function accountStillShort(reply: any, deal: any): Promise<boolean> {
+  if (chainOf(deal) !== 'securex' || !hotWallet() || !deal.buyerId) return false;
+  const pos = await fundingPosition(deal);
+  if (pos.shortfall === 0n) return false;
+  const have = displayToBase(await balanceOf(deal.buyerId), pos.env.decimals);
+  if (have >= pos.shortfall) return false;
+  reply.code(409).send({
+    error: `your SecureX account holds ${ethers.formatUnits(have, pos.env.decimals)}; this deal needs ${ethers.formatUnits(pos.shortfall, pos.env.decimals)}. Bring money in from your Wallet, then approve.`,
+    code: 'ACCOUNT_SHORT',
   });
   return true;
 }
@@ -2075,6 +2094,7 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, deal)) return;
+    if (await accountStillShort(reply, deal)) return;
   }
   const p = await repo.createProposal(id, 'FINALISE', approver);
   return reply.code(201).send({
@@ -2098,6 +2118,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, dealForApproval)) return;
+    if (await accountStillShort(reply, dealForApproval)) return;
   }
   let p;
   try { p = await repo.addApproval(id, 'FINALISE', approver); }
@@ -3979,7 +4000,10 @@ async function fundingPosition(deal: any) {
 }
 
 async function depositsView(deal: any, decimals: number) {
-  const rows = await repo.dealDeposits(deal.id);
+  return depositsOf(await repo.dealDeposits(deal.id), decimals);
+}
+
+async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits']>>, decimals: number) {
   const credits = await repo.depositCredits(rows.map((r) => r.id));
   const sepolia = sepoliaRail();
   return Promise.all(rows.map(async (r) => {
@@ -4132,6 +4156,266 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
     ? await devnetPay(stellarRail()!, dep.accountRef, amount)
     : await devnetDeposit(sepoliaRail()!, amount, dep.accountRef);
   return reply.send({ txHash });
+});
+
+// ---------------------------------------------------------------------------
+// The company's SecureX account (docs/superpowers/plans/2026-10-27-securex-accounts.md).
+//
+// Money comes in from another chain once: the company pays a deposit address
+// on that chain, the collateral stays there, and the SecureX equivalent is
+// minted to the platform's hot wallet; the company's balance is a ledger here.
+// Deals draw on it at finalise, payouts are swept back into it, and it is
+// withdrawn to any chain from here. Nothing from another chain is ever paid
+// straight to a deal address.
+// ---------------------------------------------------------------------------
+
+/** A customer's own identity and screening, again, before money comes in or goes out. */
+async function screenUserBeforeMoney(reply: any, userId: string): Promise<boolean> {
+  const kyc: any = await repo.kycForUser(userId);
+  if (!kyc || kyc.status !== 'APPROVED') {
+    reply.code(409).send({ error: 'verify your identity before moving money', code: 'KYC_REQUIRED' });
+    return false;
+  }
+  const check = await screenSubmission(kyc.id);
+  if (check?.status === 'review') {
+    reply.code(409).send({ error: 'your account is under sanctions review: money waits until compliance clears it', code: 'SCREENING_REVIEW' });
+    return false;
+  }
+  if (check?.status !== 'clear') {
+    reply.code(503).send({ error: 'sanctions lists are not available right now: try again in a few minutes', code: 'SCREENING_UNAVAILABLE' });
+    return false;
+  }
+  return true;
+}
+
+function accountCaller(req: any, reply: any): { userId: string; sub: string } | null {
+  const u = req.user;
+  if (u?.role !== 'CUSTOMER' || !u.userId) { reply.code(403).send({ error: 'a SecureX account belongs to a customer' }); return null; }
+  if (!hotWallet()) { reply.code(409).send({ error: 'SecureX accounts are not available on this deployment', code: 'RAIL_UNAVAILABLE' }); return null; }
+  return { userId: u.userId, sub: u.sub };
+}
+
+/** Open a deposit address on a rail: a fresh Stellar account, or a random reference for the deposit contract. */
+async function openRailDeposit(network: Network, depositId: string): Promise<{ account: string; origin: string }> {
+  if (network === 'stellar-testnet') {
+    const rail = stellarRail()!;
+    const kp = depositKeypair(rail, depositId);
+    await openDepositAccount(rail, kp);
+    return { account: kp.publicKey(), origin: stellarOrigin(rail) };
+  }
+  return { account: newAccountRef(), origin: sepoliaOrigin(sepoliaRail()!) };
+}
+
+async function accountView(userId: string) {
+  const env = await securexEnv();
+  const f = (v: string | bigint) => ethers.formatUnits(BigInt(v), env.decimals);
+  const entries = await entriesOf(userId, 100);
+  const deals = await repo.dealRefsFor(entries.map((e) => e.dealId).filter((d): d is string => !!d));
+  const withdrawals = await repo.accountWithdrawals(userId);
+  return {
+    balance: await balanceOf(userId), currency: 'USDC',
+    rails: await Promise.all(availableRails().map(describeRail)),
+    devnet: env.chainId === DEVNET_CHAIN_ID,
+    depositFeeBps: Number(DEPOSIT_FEE_BPS), withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
+    entries: entries.map((e) => ({
+      id: e.id, kind: e.kind, amount: e.amount, network: e.network, tx: e.tx, at: e.createdAt,
+      deal: e.dealId ? { id: e.dealId, reference: deals[e.dealId] ?? null } : null,
+    })),
+    deposits: await depositsOf(await repo.accountDeposits(userId), env.decimals),
+    withdrawals: withdrawals.map((w) => ({
+      id: w.id, network: w.network, destination: w.destination, amount: f(w.gross), fee: f(w.fee), net: f(w.net),
+      status: w.status, burnTx: w.burnTx, payTx: w.payTx, error: w.error, createdAt: w.createdAt,
+    })),
+  };
+}
+
+/** My SecureX account: balance, every movement, open deposits and withdrawals, and the rails. */
+app.get('/v1/account', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  return reply.send(await accountView(c.userId));
+});
+
+/** Bring money in: a deposit address on the chosen rail, for the amount I will send. */
+app.post('/v1/account/deposits', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  if (!(await screenUserBeforeMoney(reply, c.userId))) return;
+  const network = railNetwork((req.body as any)?.network);
+  if (!network) return reply.code(409).send({ error: 'that rail is not available on this deployment', code: 'RAIL_UNAVAILABLE' });
+  const decimals = (await securexEnv()).decimals;
+  let gross: bigint;
+  try { gross = displayToBase(String((req.body as any)?.amount ?? ''), decimals); } catch { return reply.code(400).send({ error: 'the amount must be a number' }); }
+  if (gross <= 0n) return reply.code(400).send({ error: 'the amount must be more than zero' });
+  const depositId = randomUUID();
+  let opened: { account: string; origin: string };
+  try { opened = await openRailDeposit(network, depositId); } catch (e: any) {
+    req.log.error({ err: e?.message }, 'could not open a deposit address');
+    return reply.code(502).send({ error: 'the network did not accept the new deposit address; try again', code: 'RAIL_UNAVAILABLE' });
+  }
+  await repo.createDealDeposit({
+    id: depositId, userId: c.userId, dealId: null, recipient: hotWallet()!.address, network,
+    account: opened.account, origin: opened.origin,
+    gross: ethers.formatUnits(gross, decimals),
+    fee: ethers.formatUnits(gross - depositNet(gross), decimals),
+    net: ethers.formatUnits(depositNet(gross), decimals),
+    expiresAt: new Date(Date.now() + 7 * 86_400_000),
+  });
+  await repo.recordAudit(null, c.sub, 'ACCOUNT_DEPOSIT_OPENED', { network, amount: ethers.formatUnits(gross, decimals) });
+  return reply.code(201).send((await depositsOf(await repo.accountDeposits(c.userId), decimals)).find((d) => d.id === depositId));
+});
+
+/** DEVNET: make my account deposit for me, from SettlX's own test USDC on that network. */
+app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
+  if (!dep) return reply.code(404).send({ error: 'no such deposit on your account' });
+  const env = await securexEnv();
+  const rail = await describeRail(dep.network as Network).catch(() => null);
+  if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  const amount = displayToBase(String(dep.declaredAmount), env.decimals);
+  const txHash = dep.network === 'stellar-testnet'
+    ? await devnetPay(stellarRail()!, dep.accountRef, amount)
+    : await devnetDeposit(sepoliaRail()!, amount, dep.accountRef);
+  return reply.send({ txHash });
+});
+
+/** DEVNET: test money straight into my account, with no deposit behind it (the devnet origin). */
+app.post('/v1/account/devnet-topup', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  const env = await securexEnv();
+  if (env.chainId !== DEVNET_CHAIN_ID) return reply.code(409).send({ error: 'test money exists on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  const amount = 10_000n * 10n ** BigInt(env.decimals);
+  const ref = `devnet-topup:${randomUUID()}`;
+  const r = await securex()!.sx.devnetIssue(hotWallet()!.address, amount, ethers.id(ref));
+  await credit({ userId: c.userId, kind: 'DEVNET_TOPUP', amount: ethers.formatUnits(amount, env.decimals), ref, tx: r.txHash });
+  return reply.send({ amount: ethers.formatUnits(amount, env.decimals), txHash: r.txHash });
+});
+
+/** What my balance can take out, rail by rail, and the split that takes it all. */
+app.get('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  const env = await securexEnv();
+  const f = (v: bigint) => ethers.formatUnits(v, env.decimals);
+  const balance = displayToBase(await balanceOf(c.userId), env.decimals);
+  const limits = await currentRailLimits();
+  const proposal = balance > 0n ? proposeSplit(limits, balance) : null;
+  return reply.send({
+    balance: f(balance),
+    availability: limits.map((l) => {
+      const all = freeOn(l) < balance ? freeOn(l) : balance;
+      return { network: l.network, available: f(all), now: f(l.now < all ? l.now : all) };
+    }),
+    proposal: proposal?.map((l) => ({ network: l.network, amount: f(l.amount), net: f(withdrawNet(l.amount)) })) ?? null,
+    withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
+  });
+});
+
+/**
+ * Take money out of my account, to one rail or split across up to ten
+ * destinations. Confirmed with my passkey (step-up bound to the legs). The
+ * balance is debited first, then each leg is burned from the hot wallet and
+ * paid on its chain by the same pipeline as every withdrawal; a leg whose
+ * burn is refused is credited back (rails/account-sweep.ts).
+ */
+app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  if (!(await screenUserBeforeMoney(reply, c.userId))) return;
+  const env = await securexEnv();
+  const balance = displayToBase(await balanceOf(c.userId), env.decimals);
+  const legs = parseLegs(req.body, env.decimals, balance);
+  if (typeof legs === 'string') return reply.code(400).send({ error: legs });
+  const refusal = checkLegs(await currentRailLimits(), legs, balance, env.decimals, (v) => ethers.formatUnits(v, env.decimals));
+  if (refusal) return reply.code(409).send({ error: refusal, code: 'RAIL_SHORT' });
+  const summary = legs.map((l) => `${l.network}:${l.destination}:${l.amount}`).join('|');
+  if (!(await requireStepUp(req, reply, { op: 'account-withdraw', userId: c.userId, legs: summary }))) return;
+
+  const refs: Array<{ redemptionRef: string; payoutNonce: string | null }> = [];
+  for (const l of legs) {
+    if (l.network === 'stellar-testnet') {
+      const rail = stellarRail()!;
+      if (!(await trustsAsset(rail, l.destination))) {
+        return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
+      }
+      refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
+    } else {
+      const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
+      refs.push({ redemptionRef: await evmRedemptionRef(sepoliaRail()!, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
+    }
+  }
+  const hw = hotWallet()!;
+  await ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!);
+  const batchId = legs.length > 1 ? randomUUID() : null;
+  const ids: string[] = [];
+  for (const [i, l] of legs.entries()) {
+    const id = randomUUID();
+    try {
+      await debit({ userId: c.userId, kind: 'WITHDRAW', amount: ethers.formatUnits(l.amount, env.decimals), ref: id, network: l.network });
+    } catch (e) {
+      if (e instanceof AccountShortError) return reply.code(409).send({ error: e.message, code: 'ACCOUNT_SHORT', ids });
+      throw e;
+    }
+    await repo.createWithdrawal({
+      id, dealId: null, userId: c.userId, party: 'ACCOUNT', holder: hw.address, network: l.network,
+      destination: l.destination, gross: l.amount.toString(),
+      fee: (l.amount - withdrawNet(l.amount)).toString(), net: withdrawNet(l.amount).toString(),
+      redemptionRef: refs[i].redemptionRef, payoutNonce: refs[i].payoutNonce,
+      // The hot wallet has approved the Issuer: the burn needs no permit, so
+      // there is no signature and nothing to expire for a month.
+      permitDeadline: String(Math.floor(Date.now() / 1000) + 30 * 86_400), permitSignature: '0x', intentSignature: '',
+      batchId, permitValue: null,
+    });
+    ids.push(id);
+    await repo.recordAudit(null, c.sub, 'ACCOUNT_WITHDRAWAL_REQUESTED', {
+      network: l.network, destination: l.destination, amount: ethers.formatUnits(l.amount, env.decimals),
+    });
+  }
+  return reply.code(201).send({ ids, status: 'REQUESTED' });
+});
+
+/**
+ * The one-time permit that lets the platform's hot wallet collect what a deal
+ * pays to my deal address (a tranche, a refund, the unused fund) back into my
+ * SecureX account. Signed with my deal key, in my browser; applied at once.
+ */
+app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return;
+  const hw = hotWallet();
+  if (chainOf(deal) !== 'securex' || !hw || !partyOf(u, deal)) return reply.send({ needed: false });
+  const holder = await dealKeyAddress(u.userId, deal.id);
+  if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  if (await canCollect(hw, holder)) return reply.send({ needed: false, address: holder });
+  const deadline = BigInt(Math.floor(Date.now() / 1000) + 2 * 365 * 86_400);
+  return reply.send(bigintsAsStrings({ needed: true, address: holder, deadline, payload: await returnPermitPayload(hw, holder, deadline) }));
+});
+
+app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return;
+  const hw = hotWallet();
+  if (chainOf(deal) !== 'securex' || !hw || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
+  const holder = await dealKeyAddress(u.userId, deal.id);
+  if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  const b = (req.body as any) ?? {};
+  const deadline = BigInt(Number(b.deadline) || 0);
+  if (typeof b.signature !== 'string' || deadline <= BigInt(Math.floor(Date.now() / 1000))) {
+    return reply.code(400).send({ error: 'sign the return permit first', code: 'SIGNATURE_REQUIRED' });
+  }
+  const p = await returnPermitPayload(hw, holder, deadline);
+  let signer: string;
+  try { signer = ethers.verifyTypedData(p.domain, p.types, p.value, b.signature); } catch { signer = ''; }
+  if (signer.toLowerCase() !== holder.toLowerCase()) {
+    return reply.code(400).send({ error: 'the signature does not match your key for this deal', code: 'SIGNATURE_INVALID' });
+  }
+  const txHash = await applyReturnPermit(hw, holder, deadline, b.signature);
+  return reply.send({ ok: true, txHash });
 });
 
 /** DEVNET: test USDC on Sepolia for a buyer's own wallet, to deposit with. */
@@ -4501,6 +4785,86 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
     moves: r.moves.map((m) => ({ ...m, amount: ethers.formatUnits(BigInt(m.amount), decimals), signed: undefined })),
     backing: ethers.formatUnits(r.backing, decimals), owed: ethers.formatUnits(r.owed, decimals), held: ethers.formatUnits(r.held, decimals),
   }))));
+});
+
+/**
+ * Where every unit is, across the bridges (operators). Per origin chain: what
+ * sits in deposit addresses not yet swept, the hot wallet and the vaults, what
+ * is owed to burned withdrawals, and what SecureX has minted against it. On
+ * SecureX: what is minted in all, and where it is -- the platform's hot wallet
+ * (company accounts), the escrow (live deals), deal addresses not yet
+ * collected. And the two checks that must always hold: everything minted is
+ * backed, and the hot wallet holds exactly what company accounts add up to.
+ */
+app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) => {
+  const cfg = securex();
+  const hw = hotWallet();
+  if (!cfg || !hw) return reply.code(409).send({ error: 'this deployment has no SecureX accounts', code: 'RAIL_UNAVAILABLE' });
+  const env = await securexEnv();
+  const f = (v: bigint) => ethers.formatUnits(v, env.decimals);
+  const sx = cfg.sx;
+  const drivers = reserveDrivers(env.decimals);
+  const chains = await Promise.all(availableRails().map(async (network) => {
+    const driver = drivers.find((d) => d.network === network);
+    const hot = network === 'stellar-testnet'
+      ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), env.decimals)
+      : await payoutFloat(sepoliaRail()!);
+    const vaults = driver ? (await Promise.all((await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED')
+      .map(async (v) => ({ address: v.address, status: v.status, balance: await driver.vaultBalance(v.address) })))) : [];
+    const inVaults = vaults.reduce((t, v) => t + v.balance, 0n);
+    const inDepositAddresses = driver ? await driver.inflowBalance() : 0n;
+    const owed = await repo.railOwed(network);
+    const minted = await sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!));
+    const held = hot + inVaults + inDepositAddresses;
+    return {
+      network, inDepositAddresses: f(inDepositAddresses), hot: f(hot), vaults: vaults.map((v) => ({ ...v, balance: f(v.balance) })),
+      inVaults: f(inVaults), held: f(held), owed: f(owed), mintedOnSecurex: f(minted), covered: held - owed >= minted,
+    };
+  }));
+  const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
+  const supply = (await token.totalSupply()) as bigint;
+  const inEscrow = (await token.balanceOf(cfg.escrow)) as bigint;
+  const inHot = await hotBalance(hw);
+  const accounts = displayToBase(await totalBalances(), env.decimals);
+  let onDealAddresses = 0n;
+  for (const k of await repo.openSecurexDealKeys()) {
+    const a = keyAddress(k.public_key_jwk as any);
+    if (a) onDealAddresses += await sx.tokenBalance(a);
+  }
+  const testMoney = await sx.backing(ethers.id('devnet-test-funds'));
+  // Every origin anything was ever minted under, read from the Issuer's own
+  // events: today's rails, test money, and origins from earlier deployments.
+  const issuer = new ethers.Contract(process.env.SECUREX_ISSUER!, [
+    'event Issued(address indexed token, address indexed to, uint256 amount, bytes32 indexed depositRef, bytes32 origin)',
+  ], hw.provider);
+  const origins = new Set<string>();
+  for (const l of await issuer.queryFilter(issuer.filters.Issued(cfg.token), 0, 'latest')) origins.add((l as ethers.EventLog).args[4] as string);
+  const known = new Set([
+    ...availableRails().map((n) => n === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)),
+    ethers.id('devnet-test-funds'),
+  ].map((o) => o.toLowerCase()));
+  let backed = 0n;
+  let earlierOrigins = 0n;
+  for (const o of origins) {
+    const b = await sx.backing(o);
+    backed += b;
+    if (!known.has(o.toLowerCase())) earlierOrigins += b;
+  }
+  return reply.send({
+    chains,
+    securex: {
+      minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
+      inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
+      earlierOrigins: f(earlierOrigins),
+      // Minted without going through the Issuer (the devnet faucet): backed by nothing.
+      mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),
+    },
+    checks: {
+      everythingMintedIsBacked: supply === backed,
+      hotWalletEqualsAccounts: inHot === accounts,
+      hotWalletMinusAccounts: f(inHot - accounts),
+    },
+  });
 });
 
 /** Replace every active vault on a rail now, instead of at a month (operators; demonstrates rotation). */

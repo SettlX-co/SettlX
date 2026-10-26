@@ -204,6 +204,29 @@ against the sanctions lists:
 - `503 SCREENING_UNAVAILABLE` — the lists cannot be read; funding waits until both
   parties are screened.
 
+## Company SecureX account
+
+The company's balance on SecureX is a ledger kept by SettlX; the money is in the
+platform's SecureX hot wallet. Money enters from another chain once, into the
+account; deals are funded from it at finalise; what a deal pays out returns to it;
+it is taken out to any chain. Nothing from another chain goes to a deal address.
+Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
+
+| Method | Route | What it does |
+|---|---|---|
+| GET | `/v1/account` | Balance, every movement (`entries`: `DEPOSIT`, `DEAL_FUND`, `DEAL_RETURN`, `WITHDRAW`, `WITHDRAW_REVERSED`, `DEVNET_TOPUP`), open and credited deposits, withdrawals, the rails and fees. |
+| POST | `/v1/account/deposits` | `{ network, amount }`: open a deposit address on that chain for the amount the company will send (Stellar: a fresh account; Ethereum: a reference for `DepositEscrow`). Credited less 0.2% once the payment is final. Re-screens the company first (`KYC_REQUIRED`, `SCREENING_REVIEW`, `SCREENING_UNAVAILABLE`). |
+| POST | `/v1/account/deposits/:depositId/devnet-pay` | Devnet only: make the deposit from SettlX's test USDC. |
+| POST | `/v1/account/devnet-topup` | Devnet only: 10,000 of test money into the account, with no deposit behind it. |
+| GET | `/v1/account/withdrawals` | What each rail can pay out of the balance (`available`, and `now` from the hot wallet), and a proposed split. |
+| POST | `/v1/account/withdrawals` | `{ legs: [{ network, destination, amount }] }`, 1 to 10 legs, any chains, the same chain several times allowed. Passkey step-up `account-withdraw` bound to every leg. Debits the account, then burns from the hot wallet and pays each leg on its chain, net of 0.2%; a leg whose burn is refused is credited back (`WITHDRAW_REVERSED`). `RAIL_SHORT` when a chain cannot pay its legs; `ACCOUNT_SHORT` when the balance cannot. |
+| GET | `/v1/deals/:id/securex/return-permit` | The one-time permit (EIP-2612, deal address → platform hot wallet) that lets what the deal pays this party return to their account; `{ needed: false }` once given. |
+| POST | `/v1/deals/:id/securex/return-permit` | `{ signature, deadline }`, signed with the party's deal key; applied at once. |
+| GET | `/v1/rails/map` | Operators. Per chain: deposit addresses, hot wallet, vaults, owed, minted against it; on SecureX: minted, platform hot wallet, company accounts, escrow, deal addresses; and the checks `everythingMintedIsBacked`, `hotWalletEqualsAccounts`. |
+
+Finalising a SecureX deal (buyer) is refused with `ACCOUNT_SHORT` (409) when the
+buyer's account cannot fund the price and the guaranty fund.
+
 ## Compliance records
 
 Each deal has a compliance record: who, when, how much, and nothing commercial — the

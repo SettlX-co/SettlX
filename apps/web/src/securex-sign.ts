@@ -30,8 +30,26 @@ export interface SignedStep {
   permitDeadline?: number;
 }
 
+/**
+ * Once per deal address: let the platform's hot wallet collect what the deal
+ * pays to it (each tranche, a refund, the unused fund) back into my SecureX
+ * account. Signed before any other permit on the address, because the
+ * platform applies it at once and so uses the address's first permit nonce.
+ */
+const returnPermitDone = new Set<string>();
+export async function ensureReturnPermit(dealId: string): Promise<void> {
+  if (returnPermitDone.has(dealId)) return;
+  const r = await withDealKey(dealId, () => api.returnPermit(dealId));
+  if (r.needed && r.payload && r.deadline) {
+    const sig = await signTypedDataForDeal(dealId, r.payload.domain, r.payload.types, r.payload.value);
+    await api.sendReturnPermit(dealId, sig, r.deadline);
+  }
+  returnPermitDone.add(dealId);
+}
+
 export async function signSecurexStep(dealId: string, step: SecurexStep): Promise<SignedStep> {
   if (!isUnlocked()) throw new LockedError();
+  await ensureReturnPermit(dealId);
   let got;
   try {
     got = await api.securexSignPayload(dealId, step);
@@ -153,6 +171,8 @@ export function securexRefusal(e: any): string | null {
       return 'Funding is on hold: one of the parties is under sanctions review. SettlX compliance will clear it or contact you.';
     case 'SCREENING_UNAVAILABLE':
       return 'Funding waits until both parties are screened against the sanctions lists. Try again in a few minutes.';
+    case 'ACCOUNT_SHORT':
+      return e.body.error ?? 'Your SecureX account does not hold enough for this. Bring money in from your Wallet first.';
     case 'RAIL_UNAVAILABLE':
       return 'Deposits and withdrawals are not available right now. Try again later.';
     default:

@@ -1,0 +1,80 @@
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db, schema } from '../db/client';
+
+/**
+ * Company balances on SecureX: a ledger, one row per movement.
+ *
+ * (kind, ref) is unique, so every movement is recorded once however often the
+ * code that records it runs. A debit takes a per-company lock and checks the
+ * balance first, so two at once cannot both spend the same money.
+ */
+
+export type EntryKind = 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+
+export interface Entry {
+  userId: string;
+  kind: EntryKind;
+  /** Money, positive; debits are stored negative by `debit`. */
+  amount: string;
+  ref: string;
+  dealId?: string | null;
+  network?: string | null;
+  tx?: string | null;
+}
+
+export class AccountShortError extends Error {
+  constructor(readonly balance: string, readonly needed: string) {
+    super(`your SecureX account holds ${balance}; this needs ${needed}`);
+  }
+}
+
+/** Record a credit. False when it was already recorded. */
+export async function credit(e: Entry): Promise<boolean> {
+  const rows = await db.insert(schema.accountEntries).values({
+    userId: e.userId, kind: e.kind, amount: e.amount, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
+  }).onConflictDoNothing({ target: [schema.accountEntries.kind, schema.accountEntries.ref] }).returning({ id: schema.accountEntries.id });
+  return rows.length > 0;
+}
+
+/** Record a debit if the balance covers it. False when it was already recorded. */
+export async function debit(e: Entry): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'account:' + e.userId}))`);
+    const [done] = await tx.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
+      .where(and(eq(schema.accountEntries.kind, e.kind), eq(schema.accountEntries.ref, e.ref))).limit(1);
+    if (done) return false;
+    const [{ total }] = await tx.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` })
+      .from(schema.accountEntries).where(eq(schema.accountEntries.userId, e.userId));
+    if (Number(total) < Number(e.amount)) throw new AccountShortError(String(total), e.amount);
+    await tx.insert(schema.accountEntries).values({
+      userId: e.userId, kind: e.kind, amount: `-${e.amount}`, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
+    });
+    return true;
+  });
+}
+
+export async function balanceOf(userId: string): Promise<string> {
+  const [{ total }] = await db.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` })
+    .from(schema.accountEntries).where(eq(schema.accountEntries.userId, userId));
+  return String(total);
+}
+
+export async function entriesOf(userId: string, limit = 50) {
+  return db.select().from(schema.accountEntries).where(eq(schema.accountEntries.userId, userId))
+    .orderBy(desc(schema.accountEntries.createdAt)).limit(limit);
+}
+
+export async function dealEntries(dealId: string) {
+  return db.select().from(schema.accountEntries).where(eq(schema.accountEntries.dealId, dealId));
+}
+
+/** Sum of every company's balance: must equal the hot wallet's balance. */
+export async function totalBalances(): Promise<string> {
+  const [{ total }] = await db.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` }).from(schema.accountEntries);
+  return String(total);
+}
+
+/** An erased deal's movements keep their amounts (balances must add up) but lose the deal. */
+export async function forgetDeal(dealId: string): Promise<void> {
+  await db.update(schema.accountEntries).set({ dealId: null }).where(eq(schema.accountEntries.dealId, dealId));
+}

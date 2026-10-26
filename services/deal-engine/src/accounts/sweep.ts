@@ -1,0 +1,80 @@
+import { ethers } from 'ethers';
+import type { DealRepository } from '../deal.repository';
+import { securex } from '../securex.service';
+import { keyAddress } from '../securex/seats';
+import { canCollect, collect, collectedFrom, hotWallet } from './hot-wallet';
+import { credit } from './ledger';
+
+/**
+ * Keeps company accounts true, every pass of the rails loop.
+ *
+ * 1. A deposit into an account, once minted to the hot wallet, is credited to
+ *    the company (the credit row is the proof; the ledger entry follows it).
+ * 2. An account withdrawal refused before anything was burned is credited back.
+ * 3. Money a deal paid to a party's deal address (a tranche, a refund, the
+ *    unused fund) is collected into the hot wallet and credited to that party.
+ *    The credit is read from the chain -- every Transfer from the deal address
+ *    into the hot wallet -- so a crash between collecting and crediting loses
+ *    nothing: the next pass finds the transfer and credits it.
+ *
+ * A buyer's deal address is only collected from once the escrow has pulled
+ * what it needs (or the deal was cancelled before): before that, what is
+ * there is the funding the platform just sent. A seller's address only ever
+ * receives payouts. A deal address is closed once its deal is over and it is
+ * empty.
+ */
+
+const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
+
+export async function accountsTick(repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void) {
+  const hw = hotWallet();
+  const sx = securex()?.sx;
+  if (!hw || !sx) return { credited: 0, collected: 0, closed: 0 };
+  const money = (v: bigint | string) => ethers.formatUnits(BigInt(v), decimals);
+  let credited = 0, collected = 0, closed = 0;
+
+  for (const d of await repo.uncreditedAccountDeposits()) {
+    if (await credit({ userId: d.user_id, kind: 'DEPOSIT', amount: money(d.net), ref: d.deposit_ref, network: d.network, tx: d.mint_tx })) credited++;
+  }
+  for (const w of await repo.failedUnburnedAccountWithdrawals()) {
+    if (await credit({ userId: w.userId, kind: 'WITHDRAW_REVERSED', amount: money(w.gross), ref: w.id, network: w.network })) credited++;
+  }
+
+  for (const k of await repo.openSecurexDealKeys()) {
+    const address = keyAddress(k.public_key_jwk as any);
+    if (!address) continue;
+    try {
+      const creditReturns = async () => {
+        for (const t of await collectedFrom(hw, address)) {
+          if (await credit({ userId: k.subject_id, kind: 'DEAL_RETURN', amount: money(t.amount), ref: t.ref, dealId: k.deal_id, tx: t.tx })) credited++;
+        }
+      };
+      await creditReturns();
+
+      const onChain = k.escrow_contract_id ? (await sx.readDeal(k.escrow_contract_id)).state : null;
+      const isBuyer = k.subject_id === k.buyer_id;
+      const cancelled = k.state === 'CANCELLED';
+      const mayCollect = !isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None');
+      let balance = await sx.tokenBalance(address);
+      if (balance > 0n && mayCollect) {
+        if (!(await canCollect(hw, address))) {
+          log('deal address holds money but its owner has not let the account collect it', { dealId: k.deal_id });
+        } else {
+          await collect(hw, address, balance);
+          collected++;
+          await creditReturns();
+          balance = await sx.tokenBalance(address);
+        }
+      }
+      const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
+      if (over && balance === 0n) {
+        await repo.closeDealKey(k.id);
+        closed++;
+      }
+    } catch (e) {
+      log('account sweep failed for a deal address', { dealId: k.deal_id, error: String(e) });
+    }
+  }
+  if (credited || collected || closed) log('accounts pass', { credited, collected, closed });
+  return { credited, collected, closed };
+}

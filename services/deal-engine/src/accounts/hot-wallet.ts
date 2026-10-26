@@ -1,0 +1,111 @@
+import { ethers } from 'ethers';
+import { awaitReceipt, makeProvider } from '@settlx/securex';
+import { secretOrUndefined } from '../secrets';
+import { securex } from '../securex.service';
+
+/**
+ * The platform's SecureX hot wallet: where company accounts' money is.
+ *
+ * Bridge-in mints land here, deals are funded from here, payouts are swept
+ * back here, and account withdrawals burn from here. Each company's share of
+ * it is a ledger in the database (accounts/ledger.ts), so the ledger's total
+ * must always equal this wallet's balance (the global map checks it).
+ *
+ * Its own key (SECUREX_HOT_WALLET_KEY), never the registrar's: the registrar
+ * relays signatures and cannot spend; this one holds company balances. Gas is
+ * zero on SecureX, so it sends its own transactions.
+ */
+
+const TOKEN_ABI = [
+  'function transfer(address to, uint256 amount) returns (bool)',
+  'function transferFrom(address from, address to, uint256 amount) returns (bool)',
+  'function approve(address spender, uint256 amount) returns (bool)',
+  'function allowance(address owner, address spender) view returns (uint256)',
+  'function balanceOf(address who) view returns (uint256)',
+  'function nonces(address owner) view returns (uint256)',
+  'function name() view returns (string)',
+  'function permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)',
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
+];
+const GAS = { gasPrice: 0, gasLimit: 250_000 } as const;
+
+export interface HotWallet {
+  address: string;
+  token: ethers.Contract;
+  provider: ethers.JsonRpcProvider;
+  chainId: number;
+}
+
+let cached: HotWallet | null | undefined;
+
+export function hotWallet(): HotWallet | null {
+  if (cached !== undefined) return cached;
+  const key = secretOrUndefined('SECUREX_HOT_WALLET_KEY');
+  const cfg = securex();
+  if (!key || !cfg || !process.env.SECUREX_RPC) return (cached = null);
+  const provider = makeProvider(process.env.SECUREX_RPC, cfg.chainId);
+  const wallet = new ethers.Wallet(key, provider);
+  const signer = new ethers.NonceManager(wallet);
+  cached = { address: wallet.address, token: new ethers.Contract(cfg.token, TOKEN_ABI, signer), provider, chainId: cfg.chainId };
+  return cached;
+}
+
+async function sent(hw: HotWallet, call: Promise<ethers.ContractTransactionResponse>): Promise<string> {
+  const tx = await call;
+  await awaitReceipt(hw.provider, tx.hash);
+  return tx.hash;
+}
+
+/** Let the Issuer burn from the hot wallet, once: account withdrawals then need no permit. */
+export async function ensureIssuerApproval(hw: HotWallet, issuer: string): Promise<void> {
+  if (((await hw.token.allowance(hw.address, issuer)) as bigint) > ethers.MaxUint256 / 2n) return;
+  await sent(hw, hw.token.approve(issuer, ethers.MaxUint256, GAS));
+}
+
+export async function hotBalance(hw: HotWallet): Promise<bigint> {
+  return (await hw.token.balanceOf(hw.address)) as bigint;
+}
+
+export async function transferFromHot(hw: HotWallet, to: string, amount: bigint): Promise<string> {
+  return sent(hw, hw.token.transfer(to, amount, GAS));
+}
+
+/**
+ * What a party signs, once per deal address, so the hot wallet may collect
+ * what the deal pays to that address (each tranche, a refund, the unused
+ * fund) and credit it to their account. Any amount, for as long as the deal
+ * can run. It carries the address's CURRENT nonce, so it is applied at once.
+ */
+export async function returnPermitPayload(hw: HotWallet, owner: string, deadline: bigint) {
+  return {
+    domain: { name: (await hw.token.name()) as string, version: '1', chainId: hw.chainId, verifyingContract: await hw.token.getAddress() },
+    types: {
+      Permit: [
+        { name: 'owner', type: 'address' }, { name: 'spender', type: 'address' }, { name: 'value', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' },
+      ],
+    },
+    value: { owner, spender: hw.address, value: ethers.MaxUint256, nonce: (await hw.token.nonces(owner)) as bigint, deadline },
+  };
+}
+
+export async function canCollect(hw: HotWallet, owner: string): Promise<boolean> {
+  return ((await hw.token.allowance(owner, hw.address)) as bigint) > ethers.MaxUint256 / 2n;
+}
+
+export async function applyReturnPermit(hw: HotWallet, owner: string, deadline: bigint, signature: string): Promise<string | null> {
+  if (await canCollect(hw, owner)) return null;
+  const s = ethers.Signature.from(signature);
+  return sent(hw, hw.token.permit(owner, hw.address, ethers.MaxUint256, deadline, s.v, s.r, s.s, GAS));
+}
+
+/** Collect a deal address's balance into the hot wallet. */
+export async function collect(hw: HotWallet, from: string, amount: bigint): Promise<string> {
+  return sent(hw, hw.token.transferFrom(from, hw.address, amount, GAS));
+}
+
+/** Every transfer from `from` into the hot wallet: what the ledger must have credited. */
+export async function collectedFrom(hw: HotWallet, from: string) {
+  const logs = await hw.token.queryFilter(hw.token.filters.Transfer(from, hw.address), 0, 'latest');
+  return logs.map((l) => ({ ref: `${l.transactionHash}:${l.index}`, tx: l.transactionHash, amount: (l as ethers.EventLog).args[2] as bigint }));
+}

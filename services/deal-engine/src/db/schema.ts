@@ -394,6 +394,8 @@ export const signingKeys = pgTable('signing_keys', {
   publicKeyJwk: jsonb('public_key_jwk').notNull(),
   label: text('label'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** A SecureX deal address: set once the deal is over and its money is back in the company's account. */
+  closedAt: timestamp('closed_at', { withTimezone: true }),
 }, (t) => ({
   uniqSubjectDeal: unique().on(t.subjectId, t.dealId),
 }));
@@ -836,7 +838,8 @@ export const railCursors = pgTable('rail_cursors', {
  */
 export const securexWithdrawals = pgTable('securex_withdrawals', {
   id: uuid('id').primaryKey().defaultRandom(),
-  dealId: uuid('deal_id').notNull(),
+  /** Null for a withdrawal from the company's SecureX account (burned from the hot wallet). */
+  dealId: uuid('deal_id'),
   userId: uuid('user_id').notNull(),
   party: text('party').notNull(),
   holder: text('holder').notNull(),
@@ -866,4 +869,28 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
 }, (t) => ({
   byDeal: index('securex_withdrawals_deal_idx').on(t.dealId),
   byStatus: index('securex_withdrawals_status_idx').on(t.status),
+}));
+
+/**
+ * A company's SecureX account: its balance is the sum of these rows; the money
+ * itself is in the platform's SecureX hot wallet. Every movement is here once:
+ * (kind, ref) is unique. Amounts in money, signed (credits positive).
+ * See docs/superpowers/plans/2026-10-27-securex-accounts.md.
+ */
+export const accountEntries = pgTable('account_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  /** DEPOSIT, DEAL_FUND, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+  kind: text('kind').notNull(),
+  amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
+  currency: text('currency').notNull().default('USDC'),
+  ref: text('ref').notNull(),
+  dealId: uuid('deal_id'),
+  network: text('network'),
+  tx: text('tx'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  kindRef: uniqueIndex('account_entries_kind_ref_unique').on(t.kind, t.ref),
+  byUser: index('account_entries_user_idx').on(t.userId),
+  byDeal: index('account_entries_deal_idx').on(t.dealId),
 }));

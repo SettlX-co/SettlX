@@ -183,6 +183,7 @@ export const PLATFORM_SECRETS = [
   // data
   'DATA_ROOT_KEY',
   'COMPLIANCE_ROOT_KEY',
+  'SECUREX_HOT_WALLET_KEY',
   'DOC_ENCRYPTION_KEY',
   'JWT_SECRET',
   // storage

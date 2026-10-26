@@ -6,6 +6,8 @@ import { creditStellarDeposits } from './deposits';
 import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
 import { reservesPass } from './reserves';
+import { accountsTick } from '../accounts/sweep';
+import { forgetDeal } from '../accounts/ledger';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
 import { platformSigner } from '../securex/seats';
@@ -172,6 +174,7 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     erase: async (id) => {
       if (!(await recordCompliance(repo, id))) throw new Error('compliance record could not be kept: not erasing');
       await repo.eraseDeal(id);
+      await forgetDeal(id);
     },
     graceMs: ERASE_AFTER_MS,
     log,
@@ -202,6 +205,8 @@ export async function railsTick(repo: DealRepository, log: Log) {
       log(`rails pass failed: ${name}`, String(e));
     }
   }
+  // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
+  try { await accountsTick(repo, decimals, log); } catch (e) { log('accounts pass failed', String(e)); }
   // Then where the reserves sit: spread, refilled, rotated (rails/reserves).
   await reservesPass(repo, decimals, log);
 }

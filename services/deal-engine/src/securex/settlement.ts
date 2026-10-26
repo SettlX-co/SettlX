@@ -32,6 +32,14 @@ export interface SettlementDeps {
   sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
   /** Has the buyer opened a real deposit for this deal? Then no test money. */
   depositOpened?: (dealId: string) => Promise<boolean>;
+  /**
+   * Fund the buyer's deal address from their SecureX account: debit the
+   * account once for this deal, then pay `missing` from the platform's hot
+   * wallet. Throws AccountShortError when the account cannot cover it. When
+   * set, it is the only way a deal is funded: no deposit and no test money
+   * ever goes straight to a deal address.
+   */
+  fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
   env: () => Promise<SecurexEnv>;
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
   signatures: (dealId: string, action: string) => Promise<StoredSigs>;
@@ -139,8 +147,12 @@ export class SecurexSettlement {
     // has not opened a real deposit -- one who has waits for it to arrive.
     const have = await this.d.sx.tokenBalance(buyer);
     if (have < toFund) {
-      if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(toFund - have, env.decimals);
-      await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+      if (this.d.fundFromAccount) {
+        await this.d.fundFromAccount(deal, buyer, toFund - have);
+      } else {
+        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(toFund - have, env.decimals);
+        await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+      }
     }
     const funded = await this.d.sx.permitAndFund(
       deal.escrowContractId, buyer, BigInt(permit.meta?.permitDeadline), permit.signature,

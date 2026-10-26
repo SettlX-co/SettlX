@@ -22,7 +22,8 @@ export type StepUpOperation =
   | { op: 'change-password'; subjectId: string }
   | { op: 'remove-factor'; factorId: string }
   | { op: 'reserves-rotate'; network: string }
-  | { op: 'compliance-read'; dealId: string };
+  | { op: 'compliance-read'; dealId: string }
+  | { op: 'account-withdraw'; userId: string; legs: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -322,6 +323,40 @@ export interface DealWithdrawals {
 }
 
 export interface WithdrawalLeg { network: RailNetwork; destination: string; amount: string }
+
+/** A company's SecureX account: a balance on the platform's books, the money in its SecureX hot wallet. */
+export interface AccountEntry {
+  id: string;
+  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+  amount: string; network: RailNetwork | null; tx: string | null; at: string;
+  deal: { id: string; reference: string | null } | null;
+}
+export interface AccountWithdrawal {
+  id: string; network: RailNetwork; destination: string; amount: string; fee: string; net: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
+}
+export interface SecurexAccount {
+  balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
+  depositFeeBps: number; withdrawFeeBps: number;
+  entries: AccountEntry[]; deposits: RailDeposit[]; withdrawals: AccountWithdrawal[];
+}
+export interface AccountAvailability {
+  balance: string; withdrawFeeBps: number;
+  availability: Array<{ network: RailNetwork; available: string; now: string }>;
+  proposal: Array<{ network: RailNetwork; amount: string; net: string }> | null;
+}
+export interface BridgeMap {
+  chains: Array<{
+    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string;
+    mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string }>;
+  }>;
+  securex: {
+    minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
+    inEscrow: string; onDealAddresses: string; testMoney: string;
+    earlierOrigins: string; mintedOutsideIssuer: string;
+  };
+  checks: { everythingMintedIsBacked: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
+}
 
 export type ComplianceRead =
   | { state: 'none' }
@@ -732,6 +767,21 @@ export const api = {
   rotateReserves: (network: string) => withStepUp<{ ok: boolean }>('POST', `/v1/rails/reserves/${network}/rotate`, {}),
   /** My own SecureX wallet's balance (the browser never reads the ledger itself). */
   securexMyBalance: () => req<Array<{ code: string; balance: string }>>('GET', '/v1/securex/my-balance'),
+  /** My company's SecureX account: balance, movements, deposits and withdrawals. */
+  account: () => req<SecurexAccount>('GET', '/v1/account'),
+  /** Bring money in: a deposit address on a chain, for the amount I will send. */
+  openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
+  accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
+  accountDevnetTopup: () => req<{ amount: string; txHash: string | null }>('POST', '/v1/account/devnet-topup', {}),
+  accountAvailability: () => req<AccountAvailability>('GET', '/v1/account/withdrawals'),
+  /** Take money out, split over up to ten destinations on any chains (passkey). */
+  accountWithdraw: (legs: WithdrawalLeg[]) => withStepUp<{ ids: string[]; status: string }>('POST', '/v1/account/withdrawals', { legs }),
+  /** The one-time permit that returns what a deal pays me to my account. */
+  returnPermit: (dealId: string) => req<{ needed: boolean; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
+  sendReturnPermit: (dealId: string, signature: string, deadline: string) =>
+    req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/return-permit`, { signature, deadline }),
+  /** Operators: where every unit is across the bridges, and whether it reconciles. */
+  bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
   /** SettlX operators: open a deal's compliance record (reason + passkey; logged). */
   complianceRecord: (dealId: string, reason: string) => withStepUp<ComplianceRead>('POST', `/v1/compliance/deals/${dealId}`, { reason }),
   complianceAccess: (dealId?: string) => req<ComplianceAccess[]>('GET', `/v1/compliance/access${dealId ? `?dealId=${dealId}` : ''}`),

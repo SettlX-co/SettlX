@@ -1,0 +1,78 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { CheckCircle2, AlertTriangle } from 'lucide-react';
+import { api, type BridgeMap as Map } from './api';
+import { fmtMoney } from './format';
+
+const m = (v: string) => fmtMoney(v, 2);
+
+/**
+ * Where every unit is, across the bridges (operators).
+ *
+ * Each origin chain holds the collateral: deposit addresses not yet swept,
+ * the hot wallet, the vaults; SecureX holds what was minted against it: in
+ * the platform's hot wallet (company accounts), in escrow (live deals), and
+ * on deal addresses not yet collected. Two checks must always hold.
+ */
+export function BridgeMap() {
+  const { t } = useTranslation();
+  const [map, setMap] = useState<Map | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const load = () => api.bridgeMap().then((x) => { setMap(x); setError(''); }).catch((e) => setError(e?.body?.error ?? e?.message ?? String(e)));
+    void load();
+    const h = setInterval(load, 15_000);
+    return () => clearInterval(h);
+  }, []);
+  if (error && !map) return null;
+  if (!map) return null;
+  const check = (ok: boolean, label: string, detail?: string) => (
+    <p className={`flex items-center gap-2 text-sm ${ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
+      {ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}{label}{detail && <span className="text-cream-dim"> · {detail}</span>}
+    </p>
+  );
+  const row = (label: string, value: string, strong = false) => (
+    <div className="flex justify-between gap-4 py-1 border-b border-ink-600/50 text-sm">
+      <span className="text-cream-dim">{label}</span><span className={strong ? 'text-cream font-medium' : 'text-cream'}>{m(value)}</span>
+    </div>
+  );
+  return (
+    <section className="panel p-6 space-y-4">
+      <div>
+        <h2 className="text-cream text-lg">{t('bridgeMap.title')}</h2>
+        <p className="text-cream-dim text-sm">{t('bridgeMap.hint')}</p>
+      </div>
+      <div className="space-y-1">
+        {check(map.checks.everythingMintedIsBacked, t('bridgeMap.backed'))}
+        {check(map.checks.hotWalletEqualsAccounts, t('bridgeMap.accountsMatch'),
+          map.checks.hotWalletEqualsAccounts ? undefined : t('bridgeMap.difference', { diff: map.checks.hotWalletMinusAccounts }))}
+      </div>
+      <div className="grid gap-4 md:grid-cols-3">
+        {map.chains.map((c) => (
+          <div key={c.network} className="rounded-xl border border-ink-600 p-4">
+            <h3 className="text-cream font-medium mb-2">{t(`rails.railName.${c.network}`)}</h3>
+            {row(t('bridgeMap.inDepositAddresses'), c.inDepositAddresses)}
+            {row(t('bridgeMap.hot'), c.hot)}
+            {row(t('bridgeMap.vaults', { count: c.vaults.length }), c.inVaults)}
+            {row(t('bridgeMap.held'), c.held, true)}
+            {row(t('bridgeMap.owed'), c.owed)}
+            {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
+            <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
+          </div>
+        ))}
+        <div className="rounded-xl border border-gold/40 p-4">
+          <h3 className="text-cream font-medium mb-2">SecureX</h3>
+          {row(t('bridgeMap.mintedTotal'), map.securex.minted, true)}
+          {row(t('bridgeMap.platformHot'), map.securex.hotWallet.balance)}
+          {row(t('bridgeMap.companyAccounts'), map.securex.companyAccounts)}
+          {row(t('bridgeMap.inEscrow'), map.securex.inEscrow)}
+          {row(t('bridgeMap.onDealAddresses'), map.securex.onDealAddresses)}
+          {Number(map.securex.testMoney) > 0 && row(t('bridgeMap.testMoney'), map.securex.testMoney)}
+          {Number(map.securex.earlierOrigins) > 0 && row(t('bridgeMap.earlierOrigins'), map.securex.earlierOrigins)}
+          {Number(map.securex.mintedOutsideIssuer) > 0 && row(t('bridgeMap.mintedOutsideIssuer'), map.securex.mintedOutsideIssuer)}
+          <p className="mt-2 font-mono text-[11px] text-cream-dim break-all">{map.securex.hotWallet.address}</p>
+        </div>
+      </div>
+    </section>
+  );
+}

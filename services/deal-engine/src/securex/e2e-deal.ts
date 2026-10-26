@@ -58,6 +58,8 @@ async function main() {
 
   // ---- deal 1: created, accepted, funded, two milestones released ---------
   const id = await newDeal(buyer, seller);
+  // The buyer's company account funds the deal: test money into it first (never straight to a deal).
+  await buyer.call('POST', '/v1/account/devnet-topup', {});
   check('the deal settles on SecureX', (await repo.get(id))!.settlementChain === 'securex');
 
   const sellerAddr = await registerKey(seller, sellerVault, id);

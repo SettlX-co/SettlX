@@ -66,7 +66,9 @@ export type StepUpOperation =
   /** Replacing a rail's vaults now: it moves every vault's reserves to fresh ones. */
   | { op: 'reserves-rotate'; network: string }
   /** Opening a deal's compliance record: bound to the deal it opens. */
-  | { op: 'compliance-read'; dealId: string };
+  | { op: 'compliance-read'; dealId: string }
+  /** Taking money out of a company's SecureX account: bound to every leg (rail, destination, amount). */
+  | { op: 'account-withdraw'; userId: string; legs: string };
 
 /**
  * Canonical binding for an operation.
@@ -123,6 +125,8 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.factorId ? { op: 'remove-factor', factorId: String(raw.factorId) } : null;
     case 'reserves-rotate':
       return raw.network ? { op: 'reserves-rotate', network: String(raw.network) } : null;
+    case 'account-withdraw':
+      return raw.userId && raw.legs ? { op: 'account-withdraw', userId: String(raw.userId), legs: String(raw.legs) } : null;
     case 'compliance-read':
       return raw.dealId ? { op: 'compliance-read', dealId: String(raw.dealId) } : null;
     default:

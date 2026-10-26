@@ -2086,7 +2086,7 @@ export class DealRepository {
 
   /** Open a deposit for a deal. `id` is chosen by the caller: it names the deposit account's key. */
   async createDealDeposit(input: {
-    id: string; userId: string; dealId: string; recipient: string; network: string;
+    id: string; userId: string; dealId: string | null; recipient: string; network: string;
     account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date;
   }) {
     const [row] = await db.insert(schema.depositIntents).values({
@@ -2097,17 +2097,79 @@ export class DealRepository {
     return row;
   }
 
+  /** SecureX deal addresses not closed yet: what the account pass collects from. */
+  async openSecurexDealKeys() {
+    const rows = await db.execute(sql`
+      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id
+      FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
+      WHERE sk.deal_id IS NOT NULL AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'
+        AND d.settlement_chain = 'securex'`);
+    return rows as unknown as Array<{
+      id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
+      state: string; buyer_id: string | null; escrow_contract_id: string | null;
+    }>;
+  }
+
+  async closeDealKey(id: string) {
+    await db.update(schema.signingKeys).set({ closedAt: new Date() }).where(eq(schema.signingKeys.id, id));
+  }
+
+  /** Deposits into a company's SecureX account (no deal). */
+  async accountDeposits(userId: string) {
+    return db.select().from(schema.depositIntents)
+      .where(and(eq(schema.depositIntents.userId, userId), sql`${schema.depositIntents.dealId} IS NULL`,
+        sql`${schema.depositIntents.recipient} IS NOT NULL`))
+      .orderBy(desc(schema.depositIntents.createdAt));
+  }
+
+  /** Credited account deposits the ledger has not credited yet (crash-safe crediting). */
+  async uncreditedAccountDeposits() {
+    const rows = await db.execute(sql`
+      SELECT c.deposit_ref, c.net, c.mint_tx, i.user_id, i.network
+      FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
+      WHERE i.deal_id IS NULL AND i.recipient IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM account_entries e WHERE e.kind = 'DEPOSIT' AND e.ref = c.deposit_ref)`);
+    return rows as unknown as Array<{ deposit_ref: string; net: string; mint_tx: string | null; user_id: string; network: string }>;
+  }
+
+  async accountWithdrawals(userId: string) {
+    return db.select().from(schema.securexWithdrawals)
+      .where(and(eq(schema.securexWithdrawals.userId, userId), sql`${schema.securexWithdrawals.dealId} IS NULL`))
+      .orderBy(desc(schema.securexWithdrawals.createdAt)).limit(50);
+  }
+
+  /** Account withdrawals refused before anything was burned: their debit is owed back. */
+  async failedUnburnedAccountWithdrawals() {
+    return db.select().from(schema.securexWithdrawals).where(and(
+      sql`${schema.securexWithdrawals.dealId} IS NULL`, eq(schema.securexWithdrawals.status, 'FAILED'),
+      sql`${schema.securexWithdrawals.burnTx} IS NULL`));
+  }
+
+  /** Deal references for display, decrypted; erased or unknown deals are left out. */
+  async dealRefsFor(ids: string[]): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const id of [...new Set(ids)]) {
+      const d: any = await this.get(id).catch(() => null);
+      if (d && !d.erasedAt) out[id] = d.reference;
+    }
+    return out;
+  }
+
   async dealDeposits(dealId: string) {
     return db.select().from(schema.depositIntents)
       .where(eq(schema.depositIntents.dealId, dealId))
       .orderBy(desc(schema.depositIntents.createdAt));
   }
 
-  /** Deposits still worth watching: opened from a deal in the last 30 days. */
+  /**
+   * Deposits still worth watching: opened in the last 30 days, with a SecureX
+   * recipient (the platform hot wallet for a company account; a deal address
+   * for deposits opened from a deal before accounts existed).
+   */
   async watchedDealDeposits(network: string) {
     return db.select().from(schema.depositIntents).where(and(
       eq(schema.depositIntents.network, network),
-      sql`${schema.depositIntents.dealId} IS NOT NULL`,
+      sql`${schema.depositIntents.recipient} IS NOT NULL`,
       sql`${schema.depositIntents.createdAt} > now() - interval '30 days'`,
     ));
   }
