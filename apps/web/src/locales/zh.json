@@ -1062,7 +1062,7 @@
           },
           {
             "title": "如何付款",
-            "body": "在 SecureX 上，从交易页面发起 Stellar 存款，并发送所示金额（在 devnet 上，点一下即可替您发送）。到账后，批准完成确认：您在浏览器中签名一次，交易即完成注资并启用，无需钱包，也无需 gas。之后任何一方都可以把自己持有的资金提到 Stellar 账户。每次转入或转出收费 0.2%。对于 Stellar 交易，可通过加密货币存款支付到交易的担保账户，或者对设为法币的交易使用银行电汇。"
+            "body": "在 SecureX 上，从交易页面发起存款：用 Stellar 付款，或用 MetaMask 等 Ethereum 钱包付款，并发送所示金额（在 devnet 上，点一下即可替您发送）。到账后，批准完成确认：您在浏览器中签名一次，交易即完成注资并启用，在 SecureX 上无需支付 gas。之后任何一方都可以把自己持有的资金提到 Stellar 账户或 Ethereum 地址。每次转入或转出收费 0.2%。对于 Stellar 交易，可通过加密货币存入交易托管账户付款；以法币结算的交易可通过银行电汇付款。"
           },
           {
             "title": "您的资金放在哪里",
@@ -1226,7 +1226,6 @@
   },
   "rails": {
     "heading": "资金转入与转出",
-    "subtitle": "此交易在 SecureX 上结算。资金从 Stellar 转入，也转回 Stellar，币种为 {{asset}}。每次转入或转出收费 0.2%。",
     "fundHeading": "为此交易注资",
     "position": "您的交易地址持有 {{balance}}，此交易需要 {{needed}} {{asset}}（价款加 10% 担保金）。",
     "openDeposit": "用 Stellar 付款注资",
@@ -1238,20 +1237,45 @@
     "devnetPay": "从 devnet 测试钱包发送",
     "depositCredited": "已收到存款：{{credited}} {{asset}} 已在您的交易地址上。",
     "readyToFinalise": "您的存款已到账。请批准完成确认，为交易注资并启动。",
-    "withdrawHeading": "提到 Stellar",
     "showBalance": "显示我在此交易中持有的金额",
     "youHold": "您的交易地址持有 {{balance}} {{asset}}。",
-    "destination": "Stellar 账户",
     "amount": "金额（{{asset}}）",
     "withdraw": "提款",
     "testAccount": "创建一个 Stellar 测试账户来接收",
-    "withdrawNote": "您使用密钥保险库签名。会扣除 0.2% 作为手续费。该账户必须接受此发行方的 {{asset}}。",
     "withdrawalLine": "{{amount}} {{asset}}（实付 {{net}}）至",
     "status": {
       "REQUESTED": "等待中",
       "BURNED": "支付中",
       "PAID": "已支付",
       "FAILED": "未完成"
+    },
+    "subtitleBoth": "本交易在 SecureX 上结算。资金以 USDC 从 Stellar 或 Ethereum 转入，也可转出到其中任一网络。每次转入或转出收费 0.2%。",
+    "open": {
+      "stellar-testnet": "用 Stellar 付款",
+      "ethereum-sepolia": "用 Ethereum 钱包付款（Sepolia）"
+    },
+    "sepoliaDeposit": "从您的 Ethereum 钱包在 Sepolia 上存入 {{amount}} {{asset}}。钱包会先请您授权，再请您存入。",
+    "payFromWallet": "用我的钱包付款",
+    "walletDeposited": "存款已发送（{{tx}}）。经过几次确认后入账。",
+    "noWallet": "此浏览器中没有 Ethereum 钱包。请安装 MetaMask，或使用下方的 devnet 测试钱包。",
+    "getTestUsdc": "向我的钱包领取测试 USDC",
+    "testUsdcSent": "{{amount}} 测试 USDC 正在发送到您的钱包。",
+    "sepoliaDetails": "存款合约：",
+    "reference": "参考号：",
+    "token": "USDC 代币：",
+    "withdrawHeadingAny": "提取",
+    "to": {
+      "stellar-testnet": "提到 Stellar",
+      "ethereum-sepolia": "提到 Ethereum（Sepolia）"
+    },
+    "destinationFor": {
+      "stellar-testnet": "Stellar 账户",
+      "ethereum-sepolia": "Ethereum 地址"
+    },
+    "useMyWallet": "使用我的钱包地址",
+    "withdrawNoteFor": {
+      "stellar-testnet": "您用密钥保险库签名。收取 0.2% 手续费。该账户必须接受此发行方的 USDC。",
+      "ethereum-sepolia": "您用密钥保险库签名。收取 0.2% 手续费。任何 Ethereum 地址都可以接收。"
     }
   }
 }

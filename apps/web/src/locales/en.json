@@ -1062,7 +1062,7 @@
           },
           {
             "title": "How you pay",
-            "body": "On SecureX, open a Stellar deposit from the deal page and send the amount shown (on the devnet, one click sends it for you). Once it has arrived, approve finalisation: you sign once in your browser and the deal is funded and activated, with no wallet and no gas. Afterwards either party can withdraw what they hold to a Stellar account. Each way costs 0.2%. On Stellar deals, pay by crypto deposit to the deal’s escrow, or by bank wire for deals set up for fiat."
+            "body": "On SecureX, open a deposit from the deal page: pay with Stellar, or from an Ethereum wallet such as MetaMask, and send the amount shown (on the devnet, one click sends it for you). Once it has arrived, approve finalisation: you sign once in your browser and the deal is funded and activated, with no gas to pay on SecureX. Afterwards either party can withdraw what they hold to a Stellar account or an Ethereum address. Each way costs 0.2%. On Stellar deals, pay by crypto deposit to the deal’s escrow, or by bank wire for deals set up for fiat."
           },
           {
             "title": "Where your money sits",
@@ -1226,7 +1226,6 @@
   },
   "rails": {
     "heading": "Money in and out",
-    "subtitle": "This deal settles on SecureX. Money comes in from Stellar and goes back out to Stellar, in {{asset}}. Each way costs 0.2%.",
     "fundHeading": "Fund this deal",
     "position": "Your deal address holds {{balance}} of the {{needed}} {{asset}} this deal needs (the price plus the 10% guaranty fund).",
     "openDeposit": "Fund it with a Stellar payment",
@@ -1238,20 +1237,45 @@
     "devnetPay": "Send it from the devnet test wallet",
     "depositCredited": "Deposit received: {{credited}} {{asset}} is on your deal address.",
     "readyToFinalise": "Your deposit has arrived. Approve finalisation to fund and start the deal.",
-    "withdrawHeading": "Withdraw to Stellar",
     "showBalance": "Show what I hold on this deal",
     "youHold": "Your deal address holds {{balance}} {{asset}}.",
-    "destination": "Stellar account",
     "amount": "Amount ({{asset}})",
     "withdraw": "Withdraw",
     "testAccount": "Create a test Stellar account to receive it",
-    "withdrawNote": "You sign with your key vault. 0.2% is kept as a fee. The account must accept {{asset}} from this issuer.",
     "withdrawalLine": "{{amount}} {{asset}} ({{net}} paid out) to",
     "status": {
       "REQUESTED": "Waiting",
       "BURNED": "Paying out",
       "PAID": "Paid",
       "FAILED": "Not done"
+    },
+    "subtitleBoth": "This deal settles on SecureX. Money comes in from Stellar or Ethereum and goes back out to either, in USDC. Each way costs 0.2%.",
+    "open": {
+      "stellar-testnet": "Pay with Stellar",
+      "ethereum-sepolia": "Pay from an Ethereum wallet (Sepolia)"
+    },
+    "sepoliaDeposit": "Deposit {{amount}} {{asset}} on Sepolia from your Ethereum wallet. Your wallet asks you to approve, then to deposit.",
+    "payFromWallet": "Pay from my wallet",
+    "walletDeposited": "Deposit sent ({{tx}}). It is credited after a few confirmations.",
+    "noWallet": "No Ethereum wallet found in this browser. Install MetaMask, or use the devnet test wallet below.",
+    "getTestUsdc": "Get test USDC in my wallet",
+    "testUsdcSent": "{{amount}} test USDC is on its way to your wallet.",
+    "sepoliaDetails": "Deposit contract:",
+    "reference": "reference:",
+    "token": "USDC token:",
+    "withdrawHeadingAny": "Withdraw",
+    "to": {
+      "stellar-testnet": "To Stellar",
+      "ethereum-sepolia": "To Ethereum (Sepolia)"
+    },
+    "destinationFor": {
+      "stellar-testnet": "Stellar account",
+      "ethereum-sepolia": "Ethereum address"
+    },
+    "useMyWallet": "Use my wallet’s address",
+    "withdrawNoteFor": {
+      "stellar-testnet": "You sign with your key vault. 0.2% is kept as a fee. The account must accept USDC from this issuer.",
+      "ethereum-sepolia": "You sign with your key vault. 0.2% is kept as a fee. Any Ethereum address can receive it."
     }
   }
 }

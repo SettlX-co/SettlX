@@ -258,8 +258,8 @@ signature as the approval arrives and cannot sign for them:
 
 Banque Delubac has no seat on a SecureX deal.
 
-**Money in and out (the rails).** Real money reaches a SecureX deal from Stellar and
-leaves it the same way; 0.2% is taken each way.
+**Money in and out (the rails).** Real money reaches a SecureX deal from Stellar or from
+Ethereum, and leaves to either; 0.2% is taken each way.
 
 - *Deposit.* The buyer opens a deposit from the deal page. SettlX creates a Stellar
   account for that one deposit (its reserves paid by a sponsor account, its key
@@ -279,14 +279,25 @@ leaves it the same way; 0.2% is taken each way.
   amount, and a message naming the Stellar account it goes to. SettlX checks both,
   then burns on SecureX and only afterwards pays from the treasury, net of 0.2%, with
   the burn's reference as memo. A burn the treasury could not pay is not attempted.
-- The Issuer refuses to burn more than the Stellar origin backs. The backing is
-  pooled per origin, not per holder.
+- *Ethereum (Sepolia).* The buyer can instead deposit from their own Ethereum wallet:
+  the deposit carries a random reference SettlX issued for it, into the
+  `DepositEscrow` contract, which takes the 0.2% on the spot. A watcher reads the
+  contract's deposits three blocks deep (rewinding if the chain reorganises), mints
+  the net to the buyer's deal address under the chain's origin, and sweeps the
+  contract to the `Treasury`. A deposit with a reference nobody opened is logged and
+  passed over. Withdrawals to an Ethereum address burn on SecureX, then are paid by
+  `RedemptionPayout` from its float, which takes the 0.2%; the burn carries the
+  reference that contract will honour, and it pays each reference once.
+- The Issuer refuses to burn more than an origin backs. The backing is pooled per
+  origin, not per holder.
 
-On the devnet the rail is the Stellar test network, with SettlX's own test USDC
-issuer: the app can send a deposit from that issuer and create a test account to
-withdraw to. The Stellar accounts are made on the server by
-`pnpm rails:stellar:setup` and their keys never leave it. A background loop in the
-deal engine (every 15 s) credits, sweeps, burns and pays.
+On the devnet the rails are the Stellar test network and Ethereum Sepolia, each with
+SettlX's own test USDC: the app can make a deposit for the buyer, hand test USDC to an
+Ethereum wallet, and create a Stellar test account to withdraw to. The Stellar
+accounts are made on the server by `pnpm rails:stellar:setup`; the Sepolia contracts
+by the chain repo's `scripts/deploy-origin-sepolia.ts`, run on the server. No key
+leaves the server. A background loop in the deal engine (every 15 s) credits, sweeps,
+burns and pays on each rail; one rail being down does not stop the other.
 
 **The escrow.** One `DealEscrow` contract holds every SecureX deal. As on Stellar,
 the signer set is buyer, seller and SettlX, and money only moves on two of the three

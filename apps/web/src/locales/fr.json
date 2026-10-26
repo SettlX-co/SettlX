@@ -1062,7 +1062,7 @@
           },
           {
             "title": "Comment vous payez",
-            "body": "Sur SecureX, ouvrez un dépôt Stellar depuis la page de la transaction et envoyez le montant indiqué (sur le devnet, un clic l’envoie pour vous). Une fois le dépôt arrivé, approuvez la finalisation : vous signez une fois dans votre navigateur, et la transaction est financée et activée, sans portefeuille ni frais de gas. Ensuite, chaque partie peut retirer ce qu’elle détient vers un compte Stellar. Chaque sens coûte 0,2 %. Pour les transactions Stellar, payez par dépôt crypto vers l’escrow de la transaction, ou par virement bancaire pour les transactions prévues en monnaie classique."
+            "body": "Sur SecureX, ouvrez un dépôt depuis la page de la transaction : payez avec Stellar, ou depuis un portefeuille Ethereum comme MetaMask, et envoyez le montant indiqué (sur le devnet, un clic l’envoie pour vous). Une fois arrivé, approuvez la finalisation : vous signez une fois dans votre navigateur et la transaction est financée et activée, sans frais de gas sur SecureX. Ensuite, chaque partie peut retirer ce qu’elle détient vers un compte Stellar ou une adresse Ethereum. Chaque sens coûte 0,2 %. Sur les transactions Stellar, payez par dépôt crypto sur l’escrow de la transaction, ou par virement pour les transactions en monnaie fiduciaire."
           },
           {
             "title": "Où se trouve votre argent",
@@ -1226,7 +1226,6 @@
   },
   "rails": {
     "heading": "Entrées et sorties d’argent",
-    "subtitle": "Cette transaction se règle sur SecureX. L’argent arrive depuis Stellar et repart vers Stellar, en {{asset}}. Chaque sens coûte 0,2 %.",
     "fundHeading": "Financer cette transaction",
     "position": "Votre adresse de transaction détient {{balance}} des {{needed}} {{asset}} nécessaires (le prix plus le fonds de garantie de 10 %).",
     "openDeposit": "Financer par un paiement Stellar",
@@ -1238,20 +1237,45 @@
     "devnetPay": "L’envoyer depuis le portefeuille de test du devnet",
     "depositCredited": "Dépôt reçu : {{credited}} {{asset}} est sur votre adresse de transaction.",
     "readyToFinalise": "Votre dépôt est arrivé. Approuvez la finalisation pour financer et démarrer la transaction.",
-    "withdrawHeading": "Retirer vers Stellar",
     "showBalance": "Afficher ce que je détiens sur cette transaction",
     "youHold": "Votre adresse de transaction détient {{balance}} {{asset}}.",
-    "destination": "Compte Stellar",
     "amount": "Montant ({{asset}})",
     "withdraw": "Retirer",
     "testAccount": "Créer un compte Stellar de test pour le recevoir",
-    "withdrawNote": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Le compte doit accepter les {{asset}} de cet émetteur.",
     "withdrawalLine": "{{amount}} {{asset}} ({{net}} versés) vers",
     "status": {
       "REQUESTED": "En attente",
       "BURNED": "Versement en cours",
       "PAID": "Versé",
       "FAILED": "Non effectué"
+    },
+    "subtitleBoth": "Cette transaction se règle sur SecureX. L’argent arrive depuis Stellar ou Ethereum et repart vers l’un ou l’autre, en USDC. Chaque sens coûte 0,2 %.",
+    "open": {
+      "stellar-testnet": "Payer avec Stellar",
+      "ethereum-sepolia": "Payer depuis un portefeuille Ethereum (Sepolia)"
+    },
+    "sepoliaDeposit": "Déposez {{amount}} {{asset}} sur Sepolia depuis votre portefeuille Ethereum. Il vous demandera d’autoriser, puis de déposer.",
+    "payFromWallet": "Payer depuis mon portefeuille",
+    "walletDeposited": "Dépôt envoyé ({{tx}}). Il est crédité après quelques confirmations.",
+    "noWallet": "Aucun portefeuille Ethereum dans ce navigateur. Installez MetaMask, ou utilisez le portefeuille de test du devnet ci-dessous.",
+    "getTestUsdc": "Recevoir des USDC de test dans mon portefeuille",
+    "testUsdcSent": "{{amount}} USDC de test arrivent dans votre portefeuille.",
+    "sepoliaDetails": "Contrat de dépôt :",
+    "reference": "référence :",
+    "token": "jeton USDC :",
+    "withdrawHeadingAny": "Retirer",
+    "to": {
+      "stellar-testnet": "Vers Stellar",
+      "ethereum-sepolia": "Vers Ethereum (Sepolia)"
+    },
+    "destinationFor": {
+      "stellar-testnet": "Compte Stellar",
+      "ethereum-sepolia": "Adresse Ethereum"
+    },
+    "useMyWallet": "Utiliser l’adresse de mon portefeuille",
+    "withdrawNoteFor": {
+      "stellar-testnet": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Le compte doit accepter les USDC de cet émetteur.",
+      "ethereum-sepolia": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Toute adresse Ethereum peut les recevoir."
     }
   }
 }

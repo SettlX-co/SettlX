@@ -1,4 +1,5 @@
 import { api } from './api';
+import type { RailNetwork } from './api';
 import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal } from './signing';
 
 /**
@@ -65,12 +66,12 @@ export async function withDealKey<T>(dealId: string, fn: () => Promise<T>): Prom
  * Sign a withdrawal: the permit that lets the Issuer burn the amount, and the
  * message naming where it goes. Both with this deal's key, in this browser.
  */
-export async function signWithdrawal(dealId: string, amount: string, destination: string) {
+export async function signWithdrawal(dealId: string, network: RailNetwork, amount: string, destination: string) {
   if (!isUnlocked()) throw new LockedError();
-  const terms = await withDealKey(dealId, () => api.withdrawalSignPayload(dealId, amount, destination));
+  const terms = await withDealKey(dealId, () => api.withdrawalSignPayload(dealId, network, amount, destination));
   const permitSignature = await signTypedDataForDeal(dealId, terms.permit.domain, terms.permit.types, terms.permit.value);
   const intentSignature = await signTypedDataForDeal(dealId, terms.intent.domain, terms.intent.types, terms.intent.value);
-  return { terms, body: { amount, destination, permitDeadline: terms.permitDeadline, permitSignature, intentSignature } };
+  return { terms, body: { network, amount, destination, permitDeadline: terms.permitDeadline, permitSignature, intentSignature } };
 }
 
 /**

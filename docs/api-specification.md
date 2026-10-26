@@ -152,11 +152,12 @@ Banque Delubac's approvals are refused (`409 NO_SECUREX_SEAT`), as are the deal-
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | GET | `/v1/deals/:id/securex/deposits` | anyone on the deal | What funding takes, what the buyer's deal address holds, and the deposits opened. |
-| POST | `/v1/deals/:id/securex/deposits` | buyer | Open a Stellar deposit for the shortfall: a fresh account, and the amount to send (0.2% added). `409 DEAL_KEY_REQUIRED`, `409 RAIL_UNAVAILABLE`. |
-| POST | `/v1/deals/:id/securex/deposits/:depositId/devnet-pay` | buyer | Devnet only: the test asset's issuer pays the deposit, on Stellar testnet. |
+| POST | `/v1/deals/:id/securex/deposits` | buyer | `{ network }` (`stellar-testnet` or `ethereum-sepolia`). Open a deposit for the shortfall and the amount to send (0.2% added): on Stellar a fresh account to pay; on Sepolia a reference to pass to the deposit contract, with the contract, token and chain. `409 DEAL_KEY_REQUIRED`, `409 RAIL_UNAVAILABLE`. |
+| POST | `/v1/deals/:id/securex/deposits/:depositId/devnet-pay` | buyer | Devnet only: SettlX makes the deposit itself, a real payment on the test network. |
+| POST | `/v1/rails/sepolia/test-usdc` | any customer | Devnet only: `{ address }` receives 5,000 test USDC on Sepolia. |
 | GET | `/v1/deals/:id/securex/withdrawals` | buyer or seller | My deal address's balance and my withdrawals. |
-| GET | `/v1/deals/:id/securex/withdrawals/sign?amount=&destination=` | buyer or seller | The permit and the destination message to sign, and the fee. |
-| POST | `/v1/deals/:id/securex/withdrawals` | buyer or seller | `{ amount, destination, permitDeadline, permitSignature, intentSignature }`. Both signatures are checked against the caller's deal key (`400 SIGNATURE_INVALID`); the destination must accept the asset. Paid in the background: REQUESTED, BURNED, PAID (or FAILED, with nothing taken). |
+| GET | `/v1/deals/:id/securex/withdrawals/sign?network=&amount=&destination=` | buyer or seller | The permit and the destination message to sign, and the fee. |
+| POST | `/v1/deals/:id/securex/withdrawals` | buyer or seller | `{ network, amount, destination, permitDeadline, permitSignature, intentSignature }`. The destination is a Stellar account or an Ethereum address. Both signatures are checked against the caller's deal key (`400 SIGNATURE_INVALID`); a Stellar destination must accept the asset. Paid in the background: REQUESTED, BURNED, PAID (or FAILED, with nothing taken). |
 | POST | `/v1/rails/stellar/test-account` | any customer | Devnet only: a fresh Stellar testnet account that accepts the asset, to withdraw to. |
 
 While a deposit the buyer opened has not fully arrived, the buyer's finalisation
