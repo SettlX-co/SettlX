@@ -31,12 +31,11 @@ export default defineConfig({
       include: [/packages[\\/]shared/, /packages[\\/]core/, /node_modules/],
     },
     rollupOptions: {
-      // Two entries. `index.html` is the app, behind a deal-engine session;
-      // `securex.html` is the settlement screen alone, which needs only the
-      // chain and can therefore be served while the backend is not running.
+      // One entry. The settlement screen used to have its own page that
+      // talked to the chain directly; the SecureX node is now reachable by
+      // the platform alone, so it lives in the app, behind a session.
       input: {
         main: resolve(__dirname, 'index.html'),
-        securex: resolve(__dirname, 'securex.html'),
       },
     },
   },

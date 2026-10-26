@@ -730,6 +730,8 @@ export const api = {
   railReserves: () => req<RailReserves[]>('GET', '/v1/rails/reserves'),
   /** Operators: replace a rail's vaults now (passkey). */
   rotateReserves: (network: string) => withStepUp<{ ok: boolean }>('POST', `/v1/rails/reserves/${network}/rotate`, {}),
+  /** My own SecureX wallet's balance (the browser never reads the ledger itself). */
+  securexMyBalance: () => req<Array<{ code: string; balance: string }>>('GET', '/v1/securex/my-balance'),
   /** SettlX operators: open a deal's compliance record (reason + passkey; logged). */
   complianceRecord: (dealId: string, reason: string) => withStepUp<ComplianceRead>('POST', `/v1/compliance/deals/${dealId}`, { reason }),
   complianceAccess: (dealId?: string) => req<ComplianceAccess[]>('GET', `/v1/compliance/access${dealId ? `?dealId=${dealId}` : ''}`),

@@ -370,9 +370,12 @@ up to date (a deal whose record cannot be kept is not erased), then erases it:
 What it does not erase: the public chains. A deposit and a withdrawal stay on
 Stellar or Ethereum for ever (the deposit account or contract, the treasury, the
 destination, the amounts). And on SecureX the token ledger keeps its mints,
-transfers and burns between per-deal addresses: those addresses are not linked to
-anyone outside the compliance record, but the amounts are there for anyone who can
-reach the node.
+transfers and burns between per-deal addresses, with amounts. Only the platform can
+read them: the SecureX node listens on loopback, nginx serves no RPC (`/rpc` is a
+404), and no browser reads the ledger. A customer's Wallet balance comes from
+`GET /v1/securex/my-balance` (their own wallet only); the settlement walkthrough is
+for SettlX operators and its JSON-RPC goes through `POST /v1/securex/rpc` (SettlX
+operators only, chain methods only). Every node is run by the platform.
 
 To confirm with counsel before production: the retention period, and whether a
 regulator expects the underlying contract or invoice to be kept too (trade-based

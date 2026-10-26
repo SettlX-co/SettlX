@@ -4637,6 +4637,42 @@ app.get('/v1/securex/config', { preHandler: requireAuth }, async (_req, reply) =
   return reply.send({ chainId: cfg.chainId, escrow: cfg.escrow, token: cfg.token });
 });
 
+/**
+ * The SecureX ledger is read by the platform only: the node is on loopback and
+ * no browser talks to it. A customer sees their own wallet's balance here, and
+ * nothing else of the ledger.
+ */
+let securexSymbol: string | undefined;
+app.get('/v1/securex/my-balance', { preHandler: requireAuth }, async (req, reply) => {
+  const cfg = securexOr503(reply);
+  if (!cfg) return;
+  const u = (req as any).user;
+  const address = u.userId ? await repo.walletForUser(u.userId).catch(() => null) : null;
+  if (!address || !ethers.isAddress(address)) return reply.send([]);
+  securexSymbol ??= await new ethers.Contract(cfg.token, ['function symbol() view returns (string)'],
+    new ethers.JsonRpcProvider(process.env.SECUREX_RPC)).symbol() as string;
+  const [raw, decimals] = await Promise.all([cfg.sx.tokenBalance(address), cfg.sx.tokenDecimals()]);
+  return reply.send([{ code: securexSymbol, balance: ethers.formatUnits(raw, decimals) }]);
+});
+
+/**
+ * JSON-RPC to the SecureX node, for SettlX operators only: the settlement
+ * walkthrough (SecurexSettlement.tsx) drives the chain from the browser.
+ * Chain methods only -- no admin, debug, txpool, miner or consensus calls.
+ */
+const RPC_ALLOWED = /^(eth_|net_version$|web3_clientVersion$)/;
+app.post('/v1/securex/rpc', { preHandler: requireSettlx }, async (req, reply) => {
+  const body = req.body as any;
+  const calls = Array.isArray(body) ? body : [body];
+  if (!calls.length || calls.length > 50 || calls.some((c) => typeof c?.method !== 'string' || !RPC_ALLOWED.test(c.method))) {
+    return reply.code(400).send({ error: 'chain methods only (eth_*, net_version)', code: 'RPC_METHOD_REFUSED' });
+  }
+  const res = await fetch(process.env.SECUREX_RPC!, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  return reply.code(res.status).header('content-type', 'application/json').send(await res.text());
+});
+
 app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) => {
   const cfg = securexOr503(reply);
   if (!cfg) return;

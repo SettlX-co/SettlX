@@ -5,6 +5,7 @@ import {
 } from './securex-api';
 import { ethers } from 'ethers';
 import { EscrowLookup } from './EscrowLookup';
+import { useSession } from './session';
 import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
 /**
@@ -56,7 +57,7 @@ const MANIFEST_URL = import.meta.env.VITE_SECUREX_MANIFEST ?? '/devnet.json';
  * and gives ethers the URL it needs.
  */
 const RPC_URL = new URL(
-  import.meta.env.VITE_SECUREX_RPC ?? '/rpc',
+  import.meta.env.VITE_SECUREX_RPC ?? `${import.meta.env.VITE_API_BASE ?? 'http://localhost:3000'}/v1/securex/rpc`,
   window.location.origin,
 ).toString();
 
@@ -94,7 +95,23 @@ const PHASE_LABEL: Record<Phase, string> = {
   failed: 'Stopped',
 };
 
+/**
+ * The escrow lookup for everyone; the walkthrough for SettlX operators only,
+ * because it drives the chain from the browser and the SecureX ledger is read
+ * by the platform alone (its JSON-RPC goes through /v1/securex/rpc).
+ */
 export default function SecurexSettlement() {
+  const { session } = useSession();
+  const settlx = session?.role === 'OPERATOR' && session?.institution === 'SETTLX';
+  return (
+    <div className="space-y-4">
+      <EscrowLookup />
+      {settlx && <Walkthrough />}
+    </div>
+  );
+}
+
+function Walkthrough() {
   const [manifest, setManifest] = useState<Manifest>();
   const [loadErr, setLoadErr] = useState<string>();
   const [unlocked, setUnlocked] = useState(isUnlocked());
@@ -332,7 +349,6 @@ export default function SecurexSettlement() {
 
   return (
     <div className="space-y-4">
-      <EscrowLookup />
       <header>
         <h1 className="text-cream text-xl font-semibold">Settlement on SecureX</h1>
         <p className="text-cream-dim text-sm mt-1 max-w-2xl">

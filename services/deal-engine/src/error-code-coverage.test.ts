@@ -26,6 +26,9 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   CUSTODIAN_READ_ONLY:
     'Delubac attempting a SettlX-only action. The UI already hides those '
     + 'controls by institution, so reaching this is a bug report, not a flow.',
+  RPC_METHOD_REFUSED:
+    'An admin or debug call sent to the SecureX gateway. The walkthrough only '
+    + 'sends chain methods, so reaching this is a bug report, not a flow.',
   REASON_REQUIRED:
     'Opening a compliance record without a reason. The button stays disabled '
     + 'until one is typed, so the sentence is only for a client that skipped it.',
