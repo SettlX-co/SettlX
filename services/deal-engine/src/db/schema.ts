@@ -69,6 +69,10 @@ export const deals = pgTable('deals', {
   bufferLocation: text('buffer_location').notNull().default('POOLED'),
   /** When the deal was erased for good: its amounts blanked, its records deleted, its key destroyed. */
   erasedAt: timestamp('erased_at', { withTimezone: true }),
+  /** Compliance fields a party must give to open a deal: the goods' HS code and where they go from and to. */
+  hsCode: text('hs_code'),
+  originCountry: text('origin_country'),
+  destinationCountry: text('destination_country'),
 });
 
 // Line-item ledger for every debit against a deal's slice of the pooled
@@ -784,6 +788,38 @@ export const railVaultMoves = pgTable('rail_vault_moves', {
   executeTx: text('execute_tx'),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * What anti-money-laundering rules require be kept about a deal, kept APART
+ * from the deal: the parties and their verified identities, the amounts and
+ * dates, the goods and the countries they travel between, the screening
+ * results, and every transaction on every chain with its addresses.
+ *
+ * Encrypted under the compliance key (its own root, and this record's own
+ * secret), readable only by compliance, every read logged. Kept until
+ * `retainUntil`, then destroyed verifiably: the secret is deleted, so the
+ * record can never be decrypted again. Erasing a deal never touches it.
+ */
+export const complianceRecords = pgTable('compliance_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull().unique(),
+  secret: text('secret'),
+  payload: text('payload'),
+  version: integer('version').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  retainUntil: timestamp('retain_until', { withTimezone: true }),
+  destroyedAt: timestamp('destroyed_at', { withTimezone: true }),
+});
+
+/** Every read of a compliance record: who, why, when. */
+export const complianceAccess = pgTable('compliance_access', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  recordId: uuid('record_id').notNull(),
+  dealId: uuid('deal_id').notNull(),
+  actor: text('actor').notNull(),
+  reason: text('reason').notNull(),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 /** How far a rail's watcher has read a chain, and the hash it saw there (to catch a reorg). */

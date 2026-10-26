@@ -325,10 +325,35 @@ by the server; in production each belongs to a different holder -- SettlX, a
 custodian, a trustee -- and none is in the database. The hot wallet's own key is not
 rotated yet.
 
-**Erasing a closed deal.** A SecureX deal leaves no readable history behind once it
-is over. When the escrow has closed it (Settled or Refunded), nothing is left on
-either party's deal address and no withdrawal is still running, and a short grace
-period has passed (`SECUREX_ERASE_AFTER_SECS`), SettlX erases it:
+**Nobody but the counterparties can read your deal.** Records the law requires are
+kept by compliance alone, for the legal retention period only, and then destroyed
+verifiably. Each deal is split in two:
+
+- the **compliance record**: who and when and how much, nothing commercial. The
+  parties with their verified identities and screening results, the amounts and
+  dates, each tranche paid out, the goods only as category and HS code, the
+  countries they leave and reach, and every deposit and withdrawal on every chain
+  (addresses, amounts, transaction hashes). Required to open a deal: the HS code
+  and the origin and destination countries. Both parties are screened again against
+  the sanctions lists before any money comes in (`SCREENING_REVIEW` holds the
+  funding until compliance clears a potential match). The record lives in
+  `compliance_records`, encrypted under a key derived from its own root
+  (`COMPLIANCE_ROOT_KEY`, not the application's) and its own random secret; it is
+  brought up to date every minute and just before a deal is erased. SettlX
+  operators open it from the deal's **Compliance** tab, with a stated reason and a
+  passkey; every opening is written to `compliance_access` before anything is
+  decrypted, and shown on the tab. It is kept until the deal's close plus
+  `COMPLIANCE_RETENTION_YEARS` (ten by default: Switzerland, AMLA art. 7; to be
+  confirmed by counsel), then destroyed: its secret and payload are deleted, so it
+  can never be decrypted again, and the platform log records that it was.
+- the **commercial content**: the description, terms, milestones' wording,
+  documents and history. Encrypted under the deal's own key, and erased with it.
+
+**Erasing a closed deal.** Only where `SECUREX_ERASE=on` and compliance records are
+kept. When the escrow has closed the deal (Settled or Refunded), nothing is left on
+either party's deal address, no withdrawal is still running, and a short grace
+period has passed (`SECUREX_ERASE_AFTER_SECS`), SettlX brings the compliance record
+up to date (a deal whose record cannot be kept is not erased), then erases it:
 
 - on SecureX, its own seat and one party attest that they destroyed their share
   (two of three), which marks the deal Shredded, and the escrow record is purged:
@@ -337,24 +362,22 @@ period has passed (`SECUREX_ERASE_AFTER_SECS`), SettlX erases it:
 - in SettlX's database, every record that exists because of the deal is deleted
   (deposits, withdrawals, signatures, deal keys, proposals, amendments, documents,
   missions, milestones, its audit chain), the amounts, parties and reference on
-  the deal row are overwritten, and the deal's own secret is destroyed. Each deal
-  created since this exists has a random secret its encryption key is derived from
-  together with the root key; without it the key cannot be derived again, so
-  anything still encrypted under it, including in backups once they rotate, is
-  unreadable. What remains is the deal's id, state and dates, and a platform log
-  line saying the id was erased.
+  the deal row are overwritten, and the deal's own secret is destroyed. Without it
+  the deal's key cannot be derived again, so anything still encrypted under it,
+  including in backups once they rotate, is unreadable. What remains is the deal's
+  id, state and dates, a platform log line, and the compliance record.
 
 What it does not erase: the public chains. A deposit and a withdrawal stay on
 Stellar or Ethereum for ever (the deposit account or contract, the treasury, the
 destination, the amounts). And on SecureX the token ledger keeps its mints,
 transfers and burns between per-deal addresses: those addresses are not linked to
-anyone once SettlX has erased the deal, but the amounts are there for anyone who
-can reach the node.
+anyone outside the compliance record, but the amounts are there for anyone who can
+reach the node.
 
-Erasing is a deliberate product decision and it is final, for SettlX too. A
-regulated intermediary is normally required to keep transaction records for years
-after a relationship ends (in Switzerland, AMLA art. 7: ten years); erasing at close
-does not meet that, and has to be revisited with counsel before production.
+To confirm with counsel before production: the retention period, and whether a
+regulator expects the underlying contract or invoice to be kept too (trade-based
+money-laundering guidance sometimes does). If so, those documents move into the
+compliance record and only the rest is erased.
 
 On the devnet the rails are the Stellar test network and Ethereum Sepolia, each with
 SettlX's own test USDC: the app can make a deposit for the buyer, hand test USDC to an

@@ -38,6 +38,7 @@ import { Modal } from './components/Modal';
 import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { RailsPanel } from './RailsPanel';
+import { ComplianceRecord } from './ComplianceRecord';
 import { usePolling } from './usePolling';
 
 type Approval = { approver: string; at: string; rationale?: string };
@@ -191,7 +192,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [release, setRelease] = useState<Proposal | null>(null);
   const [refund, setRefund] = useState<Proposal | null>(null);
   const [finalise, setFinalise] = useState<Proposal | null>(null);
-  const [activeTab, setActiveTab] = useState<'documents' | 'milestones' | 'governance' | 'history'>('documents');
+  const [activeTab, setActiveTab] = useState<'documents' | 'milestones' | 'governance' | 'history' | 'compliance'>('documents');
 
   const reload = async () => {
     await api.getDeal(id).then(setDeal).catch(() => {});
@@ -412,6 +413,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     { key: 'milestones', label: t('dealDetail.tabMilestones'), dot: disputedCount > 0 },
     ...(canApprove ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
     { key: 'history', label: t('dealDetail.tabHistory') },
+    ...(isOperator && !isCustodian ? [{ key: 'compliance', label: t('compliance.tab') }] : []),
   ];
 
   const requestDealTransfer = async () => {
@@ -637,6 +639,9 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       buyerCountry: deal.buyerCountry ?? '',
       governingLawCountry: deal.governingLawCountry ?? '',
       incoterm: deal.incoterm ?? '',
+      hsCode: deal.hsCode ?? '',
+      originCountry: deal.originCountry ?? '',
+      destinationCountry: deal.destinationCountry ?? '',
     }));
     onBack();
   };
@@ -1444,6 +1449,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       </section>
       </>
       )}
+
+      {activeTab === 'compliance' && isOperator && !isCustodian && <ComplianceRecord dealId={id} />}
 
       {activeTab === 'history' && (
       <>

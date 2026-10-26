@@ -269,7 +269,12 @@
       "ENERGY": "Energy",
       "OTHER": "Other"
     },
-    "goVerify": "Verify my identity"
+    "goVerify": "Verify my identity",
+    "hsCode": "HS code of the goods",
+    "hsCodeInvalid": "An HS code is 6 digits (or 8 or 10 for a national tariff).",
+    "originCountry": "Goods leave from",
+    "destinationCountry": "Goods go to",
+    "complianceHint": "Required by anti-money-laundering rules. Kept in the deal's compliance record, which only compliance can open."
   },
   "security": {
     "title": "Security",
@@ -496,7 +501,7 @@
     "finishNow": "Finish it now",
     "securexTx": "SecureX tx {{hash}}",
     "erasedTitle": "This deal has been erased",
-    "erasedBody": "It closed with nothing left to pay out, and on {{date}} it was erased for good: its amounts, its parties, its documents and its history. Nobody can read it any more: not you, not the other party, not SettlX."
+    "erasedBody": "It closed with nothing left to pay out, and on {{date}} its key was destroyed: its description, terms, documents and history can no longer be read by anyone, not you, not the other party, not SettlX. What the law requires (who traded, when, and the amounts moved) is kept by SettlX compliance alone, for the legal retention period, and then destroyed."
   },
   "wallet": {
     "title": "Wallet",
@@ -1286,7 +1291,7 @@
     "usingWallet": "Using {{name}}.",
     "changeWallet": "Change wallet",
     "eraseHeading": "Erase this deal",
-    "eraseBody": "The deal is closed and you hold nothing on it. Erasing it destroys your share of its key: once nothing is left for either party, its amounts, parties, documents and history are wiped for good, here and on SecureX. Nobody can undo this.",
+    "eraseBody": "The deal is closed and you hold nothing on it. Erasing it destroys your share of its key: once nothing is left for either party, its description, terms, documents and history are wiped for good, here and on SecureX. What the law requires (who, when and the amounts moved) stays with SettlX compliance alone for the legal retention period, then is destroyed. Nobody can undo this.",
     "eraseNow": "Erase this deal now",
     "eraseAsked": "Done. The deal will be erased within a few minutes once nothing is left on it for either party.",
     "splitHint": "Still missing once the open deposit arrives: {{missing}} {{asset}}. You can bring it another way.",
@@ -1350,5 +1355,24 @@
       "ROTATION": "Rotation to a fresh vault",
       "SPREAD": "Spread to another vault"
     }
+  },
+  "compliance": {
+    "tab": "Compliance",
+    "title": "Compliance record",
+    "hint": "What the law requires us to keep about this deal: the parties, amounts, goods, countries and every transaction. Kept apart from the deal under its own key, for the legal retention period, then destroyed. Opening it needs a reason and your passkey, and is logged.",
+    "reasonPlaceholder": "Why are you opening this record? (e.g. regulator request ref…)",
+    "open": "Open the record",
+    "none": "No compliance record yet for this deal.",
+    "destroyed": "This record was destroyed at the end of its retention period ({{at}}).",
+    "kept": "Version {{version}}. Kept until {{until}}.",
+    "untilOpen": "the deal closes, plus the retention period",
+    "parties": "Parties and screening",
+    "amounts": "Amounts",
+    "goods": "Goods and countries",
+    "transactions": "Transactions on every chain",
+    "deal": "Deal",
+    "close": "Close the record",
+    "accessLog": "Who opened this record",
+    "noAccess": "Nobody has opened it."
   }
 }

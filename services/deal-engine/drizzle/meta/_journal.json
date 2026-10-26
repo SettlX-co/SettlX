@@ -211,6 +211,13 @@
                         "when":  1792951200000,
                         "tag":  "0029_reserve_vaults",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  30,
+                        "version":  "7",
+                        "when":  1792954800000,
+                        "tag":  "0030_compliance_records",
+                        "breakpoints":  true
                     }
                 ]
 }

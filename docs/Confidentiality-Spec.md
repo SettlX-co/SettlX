@@ -434,12 +434,13 @@ layers are required; only the second one does the work.
 ### 3c.2 Three key scopes
 
 The per-deal key from §R11 does not fit tables that are not deal-scoped (users,
-wallets, operators). Three scopes cover everything:
+wallets, operators). Four scopes cover everything:
 
 | Scope | Covers | Rationale |
 |---|---|---|
 | **Per-deal DEK** | Deal content, milestones, missions, documents, amendments, audit payloads, proposals | Reading deal X unwraps exactly deal X — one blast radius, one authorization, one audit entry |
 | **Per-user DEK** | Identity and PII: display names, contact details, country, inspector coverage | Survives a deal being closed; scoped to a data subject, which is also what a GDPR erasure request needs |
+| **Compliance record key** | Per deal: who, when, how much (parties' verified identities, screening, amounts, dates, tranches, HS code, countries, on-chain transactions) | Derived from its own root (`COMPLIANCE_ROOT_KEY`) and the record's own secret, never from the deal's key, so erasing a deal leaves it readable by compliance; opened only by SettlX operators with a reason and a passkey, every opening logged; destroyed at the end of the retention period by deleting its secret |
 | **Global HSM key** | Blind-index HMAC key; password-hash pepper | Never leaves the HSM; used for computation, never to recover a value |
 
 ### 3c.3 Column classification — complete

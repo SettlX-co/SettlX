@@ -149,6 +149,10 @@ export function securexRefusal(e: any): string | null {
       return e.body.error ?? 'Your deposit has not arrived yet. Approve once it has.';
     case 'RAIL_SHORT':
       return e.body.error ?? 'That rail cannot pay that much right now.';
+    case 'SCREENING_REVIEW':
+      return 'Funding is on hold: one of the parties is under sanctions review. SettlX compliance will clear it or contact you.';
+    case 'SCREENING_UNAVAILABLE':
+      return 'Funding waits until both parties are screened against the sanctions lists. Try again in a few minutes.';
     case 'RAIL_UNAVAILABLE':
       return 'Deposits and withdrawals are not available right now. Try again later.';
     default:

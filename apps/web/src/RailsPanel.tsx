@@ -335,7 +335,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
         )}
       </div>
 
-      {['COMPLETED', 'RELEASED', 'REFUNDED'].includes(String(deal.state)) && mine && Number(mine.balance) === 0
+      {funding?.eraseEnabled && ['COMPLETED', 'RELEASED', 'REFUNDED'].includes(String(deal.state)) && mine && Number(mine.balance) === 0
         && !mine.withdrawals.some((w) => w.status === 'REQUESTED' || w.status === 'BURNED') && (
         <div className="mt-6 space-y-2">
           <h4 className="font-medium">{t('rails.eraseHeading')}</h4>

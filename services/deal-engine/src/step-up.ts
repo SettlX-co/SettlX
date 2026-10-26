@@ -64,7 +64,9 @@ export type StepUpOperation =
    */
   | { op: 'change-password'; subjectId: string }
   /** Replacing a rail's vaults now: it moves every vault's reserves to fresh ones. */
-  | { op: 'reserves-rotate'; network: string };
+  | { op: 'reserves-rotate'; network: string }
+  /** Opening a deal's compliance record: bound to the deal it opens. */
+  | { op: 'compliance-read'; dealId: string };
 
 /**
  * Canonical binding for an operation.
@@ -121,6 +123,8 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.factorId ? { op: 'remove-factor', factorId: String(raw.factorId) } : null;
     case 'reserves-rotate':
       return raw.network ? { op: 'reserves-rotate', network: String(raw.network) } : null;
+    case 'compliance-read':
+      return raw.dealId ? { op: 'compliance-read', dealId: String(raw.dealId) } : null;
     default:
       return null;
   }

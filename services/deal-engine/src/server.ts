@@ -23,6 +23,7 @@ import { verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance } from './rails/stellar';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
+import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
 import { startRails, stellarOrigin, sepoliaOrigin, availableRails, type Network } from './rails/runtime';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass } from './rails/reserves';
 import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat } from './rails/sepolia';
@@ -449,7 +450,7 @@ const INCOTERMS_2020 = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 
 const createDealSchema = {
   body: {
     type: 'object',
-    required: ['sellerId', 'totalAmount', 'buyerCountry'],
+    required: ['sellerId', 'totalAmount', 'buyerCountry', 'hsCode', 'originCountry', 'destinationCountry'],
     properties: {
       reference: { type: 'string' },
       sellerId: { type: 'string' },
@@ -471,6 +472,13 @@ const createDealSchema = {
       // (seller's country) explicitly, and must be equally deliberate.
       buyerCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       governingLawCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
+      // What anti-money-laundering rules require of every deal: the goods by
+      // their Harmonized System code (6 digits, or the 8/10 of a national
+      // tariff) and the countries they leave and reach. Kept in the deal's
+      // compliance record (compliance/record.ts).
+      hsCode: { type: 'string', pattern: '^\\d{6}(\\d{2}){0,2}$' },
+      originCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
+      destinationCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       incoterm: { type: 'string', enum: [...INCOTERMS_2020] },
       fundingMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
       payoutMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
@@ -1330,6 +1338,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         destinationPort: b.destinationPort,
         buyerCountry, sellerCountry, governingLawCountry,
         incoterm: b.incoterm,
+        hsCode: b.hsCode, originCountry: b.originCountry, destinationCountry: b.destinationCountry,
       });
       break;
     } catch (e: any) {
@@ -2054,6 +2063,7 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (deal?.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
+  if (!(await screenBeforeFunding(reply, deal))) return;
   // The buyer funds this step, so the buyer is one of the two who authorise it.
   const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER']);
   if (!approver) return;
@@ -2077,6 +2087,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  if (!(await screenBeforeFunding(reply, dealForApproval))) return;
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
   if (!approver) return;
   // The buyer's approval of finalisation carries both of their signatures on
@@ -2237,6 +2248,33 @@ async function screenSubmission(submissionId: string): Promise<SanctionsCheck | 
     }).catch(() => undefined);
   }
   return check;
+}
+
+/**
+ * Both parties, screened again against today's lists, before any money
+ * comes into a deal. Anti-money-laundering rules: a party cleared at signup
+ * may have been listed since. A potential match holds the funding until
+ * compliance clears it (discounting the hit); lists that cannot be read hold
+ * it too -- funding unscreened is what the rule forbids.
+ */
+async function screenBeforeFunding(reply: any, deal: any): Promise<boolean> {
+  for (const [party, userId] of [['buyer', deal.buyerId], ['seller', deal.sellerId]] as const) {
+    const kyc: any = userId ? await repo.kycForUser(userId) : null;
+    if (!kyc || kyc.status !== 'APPROVED') {
+      reply.code(409).send({ error: `the ${party}'s identity is not verified: the deal cannot be funded`, code: 'KYC_REQUIRED' });
+      return false;
+    }
+    const check = await screenSubmission(kyc.id);
+    if (check?.status === 'review') {
+      reply.code(409).send({ error: `the ${party} is under sanctions review: funding waits until compliance clears it`, code: 'SCREENING_REVIEW' });
+      return false;
+    }
+    if (check?.status !== 'clear') {
+      reply.code(503).send({ error: 'sanctions lists are not available right now: funding waits until both parties are screened', code: 'SCREENING_UNAVAILABLE' });
+      return false;
+    }
+  }
+  return true;
 }
 
 function screenInBackground(submissionId: string) {
@@ -3978,6 +4016,7 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   const pos = await fundingPosition(deal);
   return reply.send({
     rails: await Promise.all(availableRails().map(describeRail)),
+    eraseEnabled: eraseEnabled(),
     buyerAddress: pos.buyer,
     // Still missing once every open deposit has fully arrived: what another rail may bring.
     missing: await (async () => {
@@ -4013,6 +4052,7 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (!(await screenBeforeFunding(reply, deal))) return;
   const network = railNetwork((req.body as any)?.network);
   if (!network) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
   const pos = await fundingPosition(deal);
@@ -4107,7 +4147,16 @@ app.post('/v1/rails/sepolia/test-usdc', { preHandler: requireAuth }, async (req,
 });
 
 /** The "share destroyed" message for a party, once the escrow has closed the deal; else null. */
+/**
+ * Erasing closed deals: only where SECUREX_ERASE=on AND compliance records
+ * are kept (compliance/record.ts), since the record of who, when and how much
+ * must outlive the deal for the legal retention period.
+ */
+const eraseEnabled = () => process.env.SECUREX_ERASE === 'on' && complianceEnabled();
+
 async function destroyPayloadFor(dealId: string, party: 'BUYER' | 'SELLER') {
+  // Nothing to attest while erasing is off: the compliance record keeps the deal.
+  if (!eraseEnabled()) return null;
   const sx = securex()!.sx;
   const on = await sx.readDeal(chainDealId(dealId));
   if (!['Settled', 'Refunded', 'Shredded'].includes(on.state)) return null;
@@ -4134,8 +4183,8 @@ app.get('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, 
 });
 
 app.post('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, reply) => {
-  if (process.env.SECUREX_ERASE !== 'on') {
-    return reply.code(409).send({ error: 'erasing deals is switched off: transaction records are kept for the legal retention period', code: 'RAIL_UNAVAILABLE' });
+  if (!eraseEnabled()) {
+    return reply.code(409).send({ error: 'erasing deals is switched off here: the record of who, when and how much must be kept for the legal retention period first', code: 'RAIL_UNAVAILABLE' });
   }
   const u = (req as any).user;
   const { id } = req.params as any;
@@ -4459,6 +4508,26 @@ app.post('/v1/rails/reserves/:network/rotate', { preHandler: requireOperator }, 
   const decimals = (await securexEnv()).decimals;
   await reservesPass(repo, decimals, (m, x) => app.log.info({ x }, m), { rotateNow: network });
   return reply.send({ ok: true });
+});
+
+/**
+ * The compliance record of a deal (compliance/record.ts). SettlX operators
+ * only -- not the custodian bank -- with a security key, a stated reason, and
+ * a line in the access log written BEFORE the record is decrypted.
+ */
+app.post('/v1/compliance/deals/:id', { preHandler: requireSettlx }, async (req, reply) => {
+  const { id } = req.params as any;
+  const reason = String((req.body as any)?.reason ?? '').trim();
+  if (reason.length < 10) return reply.code(400).send({ error: 'say why you are opening this record (10 characters at least)', code: 'REASON_REQUIRED' });
+  if (!(await requireStepUp(req, reply, { op: 'compliance-read', dealId: id }))) return;
+  const u = (req as any).user;
+  return reply.send(await readCompliance(id, `${u.institution ?? 'SETTLX'}:${u.sub}`, reason));
+});
+
+/** Who opened which compliance record, and why. */
+app.get('/v1/compliance/access', { preHandler: requireSettlx }, async (req, reply) => {
+  const { dealId } = req.query as any;
+  return reply.send(await complianceAccessLog(dealId ? String(dealId) : undefined));
 });
 
 /** DEVNET: a fresh Stellar testnet account that accepts the asset, to withdraw to. */
@@ -5158,6 +5227,9 @@ async function start() {
       .then(() => { if (sanctions.olderThan(REFRESH_EVERY_MS)) return refreshSanctions(); })
       .catch((e) => app.log.error({ err: e }, 'sanctions lists could not be loaded'));
     setInterval(() => { void refreshSanctions(); }, REFRESH_EVERY_MS).unref();
+
+    // What anti-money-laundering rules require be kept, kept apart (compliance/record.ts).
+    startCompliance(repo, (msg, detail) => app.log.info({ detail }, msg));
 
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
     const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg));

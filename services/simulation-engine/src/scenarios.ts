@@ -40,6 +40,7 @@ async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSp
     totalAmount: String(env.amount),
     feeBps: env.params.feeBps ?? 200,
     buyerCountry: env.buyerCountry,
+    ...complianceFields(env),
     fundingMethod,
     ...(env.params.productType ? { productType: env.params.productType } : {}),
     ...(env.params.incoterm ? { incoterm: env.params.incoterm } : {}),
@@ -325,6 +326,7 @@ async function legacyCreateDealStep(env: StepEnv) {
     totalAmount: String(env.amount),
     feeBps: env.params.feeBps ?? 200,
     buyerCountry: env.buyerCountry,
+    ...complianceFields(env),
     ...(env.params.productType ? { productType: env.params.productType } : {}),
     ...(env.params.incoterm ? { incoterm: env.params.incoterm } : {}),
     ...(env.params.destinationPort ? { destinationPort: env.params.destinationPort } : {}),
@@ -461,4 +463,18 @@ export function getSteps(scenario: string): Step[] {
     case 'compliance-block': return complianceBlockSteps();
     default: throw new Error(`unknown scenario: ${scenario}`);
   }
+}
+
+/** HS code by product category, for simulated deals (AML: required to open one). */
+const SIM_HS_CODES: Record<string, string> = {
+  AGRI: '080131', METALS: '740311', MACHINERY: '842952', TEXTILE: '520100',
+  CHEMICALS: '310230', ENERGY: '271012', OTHER: '999999',
+};
+
+function complianceFields(env: { buyerCountry: string; params: Record<string, any> }) {
+  return {
+    hsCode: env.params.hsCode ?? SIM_HS_CODES[env.params.productType ?? 'AGRI'] ?? '080131',
+    originCountry: String(env.params.originCountry ?? env.params.sellerCountry ?? 'SN').toUpperCase(),
+    destinationCountry: String(env.params.destinationCountry ?? env.buyerCountry).toUpperCase(),
+  };
 }

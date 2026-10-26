@@ -20,7 +20,9 @@ export type StepUpOperation =
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
   | { op: 'bank-confirm'; requestId: string }
   | { op: 'change-password'; subjectId: string }
-  | { op: 'remove-factor'; factorId: string };
+  | { op: 'remove-factor'; factorId: string }
+  | { op: 'reserves-rotate'; network: string }
+  | { op: 'compliance-read'; dealId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -298,6 +300,8 @@ export interface RailDeposit {
 }
 
 export interface DealFunding {
+  /** Whether closed deals may be erased here (off: records are kept for the legal retention period). */
+  eraseEnabled?: boolean;
   rails: RailInfo[];
   buyerAddress: string | null; needed: string; balance: string; shortfall: string;
   /** Still missing once every open deposit has fully arrived: what another rail may bring. */
@@ -318,6 +322,13 @@ export interface DealWithdrawals {
 }
 
 export interface WithdrawalLeg { network: RailNetwork; destination: string; amount: string }
+
+export type ComplianceRead =
+  | { state: 'none' }
+  | { state: 'destroyed'; destroyedAt: string }
+  | { state: 'kept'; version: number; updatedAt: string; retainUntil: string | null; record: Record<string, any> };
+
+export interface ComplianceAccess { id: string; recordId: string; dealId: string; actor: string; reason: string; at: string }
 
 export interface RailReserves {
   network: RailNetwork;
@@ -378,6 +389,9 @@ export interface Deal {
   sellerCountry?: string;
   governingLawCountry?: string;
   incoterm?: string;
+  hsCode?: string | null;
+  originCountry?: string | null;
+  destinationCountry?: string | null;
   createdAt?: string;
   proposedAt?: string | null;
   sellerAcceptedAt?: string | null;
@@ -716,6 +730,9 @@ export const api = {
   railReserves: () => req<RailReserves[]>('GET', '/v1/rails/reserves'),
   /** Operators: replace a rail's vaults now (passkey). */
   rotateReserves: (network: string) => withStepUp<{ ok: boolean }>('POST', `/v1/rails/reserves/${network}/rotate`, {}),
+  /** SettlX operators: open a deal's compliance record (reason + passkey; logged). */
+  complianceRecord: (dealId: string, reason: string) => withStepUp<ComplianceRead>('POST', `/v1/compliance/deals/${dealId}`, { reason }),
+  complianceAccess: (dealId?: string) => req<ComplianceAccess[]>('GET', `/v1/compliance/access${dealId ? `?dealId=${dealId}` : ''}`),
   /** An escrow record as SecureX holds it (see EscrowLookup). */
   securexEscrow: (escrowId: string) => req<{
     escrowId: string; state: string; purged: boolean; buyer: string; seller: string; platform: string;
@@ -983,6 +1000,7 @@ export const api = {
     buyerCountry: string;
     governingLawCountry?: string;
     incoterm?: Incoterm;
+    hsCode: string; originCountry: string; destinationCountry: string;
   }) => req<Deal>('POST', '/v1/deals', b),
 
   // controller missions

@@ -1,3 +1,4 @@
+import { complianceEnabled, recordCompliance } from '../compliance/record';
 import { horizonPaymentSource } from '@securex/core';
 import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
@@ -144,13 +145,13 @@ const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 100
 /**
  * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts).
  *
- * OFF unless SECUREX_ERASE=on. Anti-money-laundering rules require the
- * transaction record to be kept for the legal retention period, so a closed
- * deal must not be erased until the compliance record is split out and kept
- * apart (see docs: "Erasing a closed deal").
+ * OFF unless SECUREX_ERASE=on and compliance records are kept. Anti-money-
+ * laundering rules require who, when and how much to be kept for the legal
+ * retention period: each deal's compliance record is brought up to date just
+ * before the deal goes, and a deal whose record cannot be kept is not erased.
  */
 export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
-  if (process.env.SECUREX_ERASE !== 'on') return;
+  if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
   const r = await eraseClosedDeals({
     candidates: async () => (await repo.closedUnerasedSecurexDeals()).map((d) => ({ id: d.id, closedAt: d.updatedAt })),
     readDeal: async (id) => sx.readDeal(chainDealId(id)),
@@ -167,7 +168,11 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     },
     attest: async (id, nonce, sig) => { await sx.attestShareDestroyed(chainDealId(id), nonce, sig); },
     purge: async (id) => { await sx.purgeDeal(chainDealId(id)); },
-    erase: (id) => repo.eraseDeal(id),
+    // The compliance record is kept apart before anything about the deal goes.
+    erase: async (id) => {
+      if (!(await recordCompliance(repo, id))) throw new Error('compliance record could not be kept: not erasing');
+      await repo.eraseDeal(id);
+    },
     graceMs: ERASE_AFTER_MS,
     log,
   });

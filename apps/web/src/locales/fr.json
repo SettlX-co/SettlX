@@ -269,7 +269,12 @@
       "ENERGY": "Énergie",
       "OTHER": "Autre"
     },
-    "goVerify": "Vérifier mon identité"
+    "goVerify": "Vérifier mon identité",
+    "hsCode": "Code SH de la marchandise",
+    "hsCodeInvalid": "Un code SH compte 6 chiffres (ou 8 ou 10 pour un tarif national).",
+    "originCountry": "Pays de départ de la marchandise",
+    "destinationCountry": "Pays de destination de la marchandise",
+    "complianceHint": "Exigé par les règles anti-blanchiment. Conservé dans le dossier de conformité du deal, que seule la conformité peut ouvrir."
   },
   "security": {
     "title": "Sécurité",
@@ -496,7 +501,7 @@
     "finishNow": "Terminer maintenant",
     "securexTx": "tx SecureX {{hash}}",
     "erasedTitle": "Cette transaction a été effacée",
-    "erasedBody": "Elle s’est clôturée sans rien à verser, et le {{date}} elle a été effacée définitivement : ses montants, ses parties, ses documents et son historique. Plus personne ne peut la lire : ni vous, ni l’autre partie, ni SettlX."
+    "erasedBody": "Il s'est clôturé sans plus rien à verser, et le {{date}} sa clé a été détruite : sa description, ses conditions, ses documents et son historique ne peuvent plus être lus par personne, ni vous, ni l'autre partie, ni SettlX. Ce que la loi exige (qui a traité, quand, et les montants transférés) est conservé par la seule conformité de SettlX, pendant la durée légale de conservation, puis détruit."
   },
   "wallet": {
     "title": "Portefeuille",
@@ -1286,7 +1291,7 @@
     "usingWallet": "Portefeuille utilisé : {{name}}.",
     "changeWallet": "Changer de portefeuille",
     "eraseHeading": "Effacer cette transaction",
-    "eraseBody": "La transaction est clôturée et vous n’y détenez plus rien. L’effacer détruit votre part de sa clé : dès qu’il ne reste rien pour aucune des parties, ses montants, ses parties, ses documents et son historique sont effacés définitivement, ici et sur SecureX. Personne ne peut revenir en arrière.",
+    "eraseBody": "Le deal est clôturé et vous n'y détenez plus rien. L'effacer détruit votre part de sa clé : dès qu'il ne reste rien pour aucune des parties, sa description, ses conditions, ses documents et son historique sont effacés définitivement, ici et sur SecureX. Ce que la loi exige (qui, quand et les montants transférés) reste à la seule conformité de SettlX pendant la durée légale de conservation, puis est détruit. Personne ne peut revenir en arrière.",
     "eraseNow": "Effacer cette transaction maintenant",
     "eraseAsked": "C’est fait. La transaction sera effacée d’ici quelques minutes, dès qu’il ne reste rien pour aucune des parties.",
     "splitHint": "Encore manquant une fois le dépôt ouvert arrivé : {{missing}} {{asset}}. Vous pouvez l’apporter par un autre moyen.",
@@ -1350,5 +1355,24 @@
       "ROTATION": "Rotation vers un coffre neuf",
       "SPREAD": "Répartition vers un autre coffre"
     }
+  },
+  "compliance": {
+    "tab": "Conformité",
+    "title": "Dossier de conformité",
+    "hint": "Ce que la loi nous oblige à conserver sur ce deal : les parties, les montants, la marchandise, les pays et chaque transaction. Gardé à part du deal sous sa propre clé, pendant la durée légale de conservation, puis détruit. L'ouvrir demande un motif et votre passkey, et chaque ouverture est journalisée.",
+    "reasonPlaceholder": "Pourquoi ouvrez-vous ce dossier ? (ex. réf. de la demande du régulateur…)",
+    "open": "Ouvrir le dossier",
+    "none": "Pas encore de dossier de conformité pour ce deal.",
+    "destroyed": "Ce dossier a été détruit à la fin de sa durée de conservation ({{at}}).",
+    "kept": "Version {{version}}. Conservé jusqu'au {{until}}.",
+    "untilOpen": "la clôture du deal, plus la durée de conservation",
+    "parties": "Parties et filtrage",
+    "amounts": "Montants",
+    "goods": "Marchandise et pays",
+    "transactions": "Transactions sur chaque chaîne",
+    "deal": "Deal",
+    "close": "Fermer le dossier",
+    "accessLog": "Qui a ouvert ce dossier",
+    "noAccess": "Personne ne l'a ouvert."
   }
 }

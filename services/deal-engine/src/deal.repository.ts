@@ -103,6 +103,9 @@ export class DealRepository {
     sellerCountry?: string;
     governingLawCountry?: string;
     incoterm?: string;
+    hsCode?: string;
+    originCountry?: string;
+    destinationCountry?: string;
     fundingMethod?: string;
     payoutMethod?: string;
     bufferAmount?: string;
@@ -151,6 +154,9 @@ export class DealRepository {
       buyerCountry: input.buyerCountry,
       sellerCountry: input.sellerCountry,
       governingLawCountry: input.governingLawCountry,
+      hsCode: input.hsCode,
+      originCountry: input.originCountry,
+      destinationCountry: input.destinationCountry,
       context: input.context,
       settlementChain: input.settlementChain ?? 'stellar',
       refundDeadline: input.refundDeadline,

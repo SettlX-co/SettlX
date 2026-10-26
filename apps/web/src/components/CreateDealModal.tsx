@@ -53,6 +53,9 @@ type DealForm = {
   buyerCountry: string;
   governingLawCountry: string;
   incoterm: Incoterm | '';
+  hsCode: string;
+  originCountry: string;
+  destinationCountry: string;
 };
 
 export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreated, onInviteSeller, onVerify }: {
@@ -95,6 +98,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     buyerCountry: '',
     governingLawCountry: '',
     incoterm: '',
+    hsCode: '',
+    originCountry: '',
+    destinationCountry: '',
     ...initial,
   }));
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -158,7 +164,11 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // fraction) plus a > 0 check — a mistyped or negative amount should fail
   // right here with a plain "check the amount" hint, not a raw HTTP 400.
   const amountValid = /^\d+(\.\d{1,2})?$/.test(form.totalAmount.trim()) && Number(form.totalAmount) > 0;
-  const step1Valid = !!form.sellerId && !!form.buyerCountry && amountValid;
+  // The goods and where they travel: anti-money-laundering rules require them
+  // of every deal, and the server refuses a deal without them.
+  const hsValid = /^[0-9]{6}([0-9]{2}){0,2}$/.test(form.hsCode);
+  const step1Valid = !!form.sellerId && !!form.buyerCountry && amountValid
+    && hsValid && !!form.originCountry && !!form.destinationCountry;
   const stepValid = { 1: step1Valid, 2: milestonesValid, 3: true } as const;
   const stepTitleKey = { 1: 'deals.step1Title', 2: 'deals.step2Title', 3: 'deals.step3Title' } as const;
   const stepHintKey = { 1: 'deals.step1Hint', 2: 'deals.step2Hint', 3: 'deals.step3Hint' } as const;
@@ -215,6 +225,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
         buyerCountry: form.buyerCountry,
         governingLawCountry: form.governingLawCountry || undefined,
         incoterm: form.incoterm || undefined,
+        hsCode: form.hsCode, originCountry: form.originCountry, destinationCountry: form.destinationCountry,
       });
       await api.setTerms(deal.id, { timelockWindowSecs: form.timelockWindowSecs });
       const finalMilestones = customMilestones
@@ -317,6 +328,24 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                   title={t('deals.buyerCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
                   onChange={(buyerCountry) => setForm({ ...form, buyerCountry })} />
               </Field>
+              <Field label={t('deals.hsCode')}>
+                <input className="field font-mono" value={form.hsCode} placeholder="080131" maxLength={10} inputMode="numeric"
+                  onChange={(e) => setForm({ ...form, hsCode: e.target.value.replace(/[^0-9]/g, '') })} />
+                {form.hsCode.length > 0 && !hsValid && (
+                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('deals.hsCodeInvalid')}</p>
+                )}
+              </Field>
+              <Field label={t('deals.originCountry')}>
+                <SelectModal value={form.originCountry} options={countryOptions} placeholder={t('deals.selectCountry')}
+                  title={t('deals.originCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+                  onChange={(originCountry) => setForm({ ...form, originCountry })} />
+              </Field>
+              <Field label={t('deals.destinationCountry')}>
+                <SelectModal value={form.destinationCountry} options={countryOptions} placeholder={t('deals.selectCountry')}
+                  title={t('deals.destinationCountry')} searchPlaceholder={t('deals.searchCountryPlaceholder')}
+                  onChange={(destinationCountry) => setForm({ ...form, destinationCountry })} />
+              </Field>
+              <p className="sm:col-span-2 text-cream-dim/60 text-xs">{t('deals.complianceHint')}</p>
             </div>
           </>
         )}
@@ -410,6 +439,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
               <ReviewRow label={t('deals.payout')} value={form.payoutCurrency} />
               <ReviewRow label={t('deals.buyerCountry')} value={form.buyerCountry ? (countryLabel(form.buyerCountry) ?? form.buyerCountry) : t('deals.reviewNotSet')} />
               <ReviewRow label={t('deals.destinationPort')} value={form.destinationPort || t('deals.reviewNotSet')} />
+              <ReviewRow label={t('deals.hsCode')} value={form.hsCode} />
+              <ReviewRow label={t('deals.originCountry')} value={countryLabel(form.originCountry) ?? form.originCountry} />
+              <ReviewRow label={t('deals.destinationCountry')} value={countryLabel(form.destinationCountry) ?? form.destinationCountry} />
               <ReviewRow label={t('deals.refundWindow')} value={refundWindowLabel ? t(refundWindowLabel.labelKey) : t('deals.reviewNotSet')} />
               <ReviewRow label={t('deals.fundingMethod')} value={fundingMethodLabel} />
               <ReviewRow label={t('deals.payoutMethod')} value={payoutMethodLabel} />
