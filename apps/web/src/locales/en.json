@@ -1288,7 +1288,24 @@
     "eraseHeading": "Erase this deal",
     "eraseBody": "The deal is closed and you hold nothing on it. Erasing it destroys your share of its key: once nothing is left for either party, its amounts, parties, documents and history are wiped for good, here and on SecureX. Nobody can undo this.",
     "eraseNow": "Erase this deal now",
-    "eraseAsked": "Done. The deal will be erased within a few minutes once nothing is left on it for either party."
+    "eraseAsked": "Done. The deal will be erased within a few minutes once nothing is left on it for either party.",
+    "splitHint": "Still missing once the open deposit arrives: {{missing}} {{asset}}. You can bring it another way.",
+    "bringAmount": "Amount to bring this way ({{asset}})",
+    "railName": {
+      "stellar-testnet": "Stellar",
+      "ethereum-sepolia": "Ethereum (Sepolia)"
+    },
+    "railLabel": "Rail",
+    "availableOn": "{{rail}}: up to {{amount}} {{asset}}",
+    "nothingOn": "{{rail}}: nothing available, no deposits back it",
+    "proposedSplit": "Proposed: your whole balance, through the rails that can pay it.",
+    "noProposal": "The rails cannot pay out your whole balance right now. Withdraw what they can and the rest later.",
+    "addLeg": "Add a destination",
+    "removeLeg": "Remove",
+    "useProposal": "Back to the proposed split",
+    "totalLine": "Total {{total}} {{asset}}, {{net}} paid out after 0.2%",
+    "withdrawNoteSplit": "You sign once with your key vault for every rail. 0.2% is kept as a fee on each. A Stellar account must accept USDC from this issuer.",
+    "leftToAllocate": "{{left}} {{asset}} not yet allocated"
   },
   "escrowLookup": {
     "title": "Look up an escrow record",

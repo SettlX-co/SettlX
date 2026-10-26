@@ -2,13 +2,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
 import { api } from './api';
-import type { Deal, DealFunding, DealWithdrawals, RailDeposit, RailNetwork } from './api';
-import { securexRefusal, signErase, signWithdrawal, withDealKey } from './securex-sign';
+import type { Deal, DealFunding, DealWithdrawals, RailDeposit, RailNetwork, WithdrawalLeg } from './api';
+import { securexRefusal, signErase, signWithdrawalLegs, withDealKey } from './securex-sign';
 import {
   ChooseWalletError, chooseWallet, chosenWalletName, depositFromWallet, hasWallet, walletAddress, type WalletChoice,
 } from './evm-wallet';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
+
+/** How many destinations one withdrawal may be spread across (the server's limit too). */
+const MAX_LEGS = 10;
 
 /** Money as the app shows it, keeping every decimal an amount to send has. */
 const m = (v: string) => fmtMoney(v, 6);
@@ -49,9 +52,10 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
-  const [network, setNetwork] = useState<RailNetwork | ''>('');
-  const [destination, setDestination] = useState('');
-  const [amount, setAmount] = useState('');
+  // How much the buyer brings through the next rail they open (default: what is missing).
+  const [bring, setBring] = useState('');
+  // The withdrawal being prepared: one leg per rail, pre-filled with the proposed split.
+  const [legs, setLegs] = useState<WithdrawalLeg[] | null>(null);
   // Several wallet extensions installed and none chosen: the list to pick
   // from, and the action to carry on with once one is picked.
   const [walletPick, setWalletPick] = useState<{ wallets: WalletChoice[]; retry: () => void } | null>(null);
@@ -100,8 +104,18 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
   if (!funding?.rails.length) return null;
   const rails = funding.rails;
   const railOf = (n: RailNetwork) => rails.find((r) => r.network === n);
-  const chosen = (network || rails[0].network) as RailNetwork;
   const openDeposit = funding.deposits.find((d) => d.status !== 'CREDITED');
+  const availableOn = (n: RailNetwork) => Number(mine?.availability.find((a) => a.network === n)?.available ?? 0);
+  const fed = rails.filter((r) => availableOn(r.network) > 0);
+  // The legs on screen: what the user is editing, else the proposed split,
+  // else one leg on the rail that can pay the most.
+  const proposed: WithdrawalLeg[] = mine?.proposal
+    ? mine.proposal.map((l) => ({ network: l.network, destination: '', amount: l.amount }))
+    : fed.length ? [{ network: fed[0].network, destination: '', amount: '' }] : [];
+  const shown = legs ?? proposed;
+  const setLeg = (i: number, patch: Partial<WithdrawalLeg>) =>
+    setLegs(shown.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const total = shown.reduce((s, l) => s + (Number(l.amount) || 0), 0);
   const shortfall = Number(funding.shortfall);
   const showFunding = me === 'BUYER' && (shortfall > 0 || funding.deposits.length > 0)
     && ['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(String(deal.state));
@@ -164,7 +178,6 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
     );
   };
 
-  const withdrawRail = railOf(chosen);
   return (
     <section className="panel p-6 lc-noprint">
       <h3 className="text-lg mb-1">{t('rails.heading')}</h3>
@@ -175,14 +188,25 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
         <div className="space-y-3">
           <h4 className="font-medium flex items-center gap-1.5"><ArrowDownToLine size={15} className="text-gold" />{t('rails.fundHeading')}</h4>
           <p className="text-sm">{t('rails.position', { balance: m(funding.balance), needed: m(funding.needed), asset: 'USDC' })}</p>
-          {shortfall > 0 && !openDeposit && (
-            <div className="flex flex-wrap gap-2">
-              {rails.map((r) => (
-                <button key={r.network} disabled={!!busy} className="btn-gold"
-                  onClick={() => run(`open-${r.network}`, () => withDealKey(deal.id, () => api.openSecurexDeposit(deal.id, r.network)))}>
-                  {busy === `open-${r.network}` ? <Spinner size={13} /> : t(`rails.open.${r.network}`)}
-                </button>
-              ))}
+          {Number(funding.missing) > 0 && (
+            <div className="space-y-2">
+              {openDeposit && <p className="text-cream-dim text-sm">{t('rails.splitHint', { missing: m(funding.missing), asset: 'USDC' })}</p>}
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="text-sm">
+                  <span className="text-cream-dim">{t('rails.bringAmount', { asset: 'USDC' })}</span>
+                  <input className="field w-44" value={bring} inputMode="decimal" placeholder={funding.missing}
+                    onChange={(e) => setBring(e.target.value.trim())} />
+                </label>
+                {rails.map((r) => (
+                  <button key={r.network} disabled={!!busy} className="btn-gold"
+                    onClick={() => run(`open-${r.network}`, async () => {
+                      await withDealKey(deal.id, () => api.openSecurexDeposit(deal.id, r.network, bring || undefined));
+                      setBring('');
+                    })}>
+                    {busy === `open-${r.network}` ? <Spinner size={13} /> : t(`rails.open.${r.network}`)}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {funding.deposits.map((d) => (
@@ -205,53 +229,91 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
             <p className="text-sm">{t('rails.youHold', { balance: m(mine.balance), asset: 'USDC' })}</p>
             {Number(mine.balance) > 0 && (
               <>
-                {rails.length > 1 && (
-                  <div className="flex flex-wrap gap-4 text-sm">
-                    {rails.map((r) => (
-                      <label key={r.network} className="inline-flex items-center gap-1.5">
-                        <input type="radio" name={`rail-${deal.id}`} checked={chosen === r.network}
-                          onChange={() => { setNetwork(r.network); setDestination(''); }} />
-                        {t(`rails.to.${r.network}`)}
-                      </label>
-                    ))}
-                  </div>
-                )}
-                <div className="grid gap-2 sm:grid-cols-[1fr_10rem_auto] items-end">
-                  <label className="text-sm">
-                    <span className="text-cream-dim">{t(`rails.destinationFor.${chosen}`)}</span>
-                    <input className="field w-full font-mono text-xs" value={destination}
-                      placeholder={chosen === 'stellar-testnet' ? 'G...' : '0x...'}
-                      onChange={(e) => setDestination(e.target.value.trim())} />
-                  </label>
-                  <label className="text-sm">
-                    <span className="text-cream-dim">{t('rails.amount', { asset: 'USDC' })}</span>
-                    <input className="field w-full" value={amount} inputMode="decimal" placeholder={mine.balance}
-                      onChange={(e) => setAmount(e.target.value.trim())} />
-                  </label>
-                  <button disabled={!!busy || !destination || !amount} className="btn-gold"
+                <ul className="text-sm space-y-0.5">
+                  {rails.map((r) => (
+                    <li key={r.network} className={availableOn(r.network) > 0 ? '' : 'text-cream-dim/60'}>
+                      {availableOn(r.network) > 0
+                        ? t('rails.availableOn', { rail: t(`rails.railName.${r.network}`), amount: m(String(availableOn(r.network))), asset: 'USDC' })
+                        : t('rails.nothingOn', { rail: t(`rails.railName.${r.network}`) })}
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-cream-dim text-xs">{mine.proposal ? t('rails.proposedSplit') : t('rails.noProposal')}</p>
+                {shown.map((l, i) => {
+                  const rail = railOf(l.network);
+                  return (
+                    <div key={i} className="rounded-xl border border-ink-600 p-3 space-y-2">
+                      <div className="grid gap-2 sm:grid-cols-[11rem_1fr_9rem_auto] items-end">
+                        <label className="text-sm">
+                          <span className="text-cream-dim">{t('rails.railLabel')}</span>
+                          <select className="field w-full" value={l.network}
+                            onChange={(e) => setLeg(i, { network: e.target.value as RailNetwork, destination: '' })}>
+                            {fed.map((r) => <option key={r.network} value={r.network}>{t(`rails.railName.${r.network}`)}</option>)}
+                          </select>
+                        </label>
+                        <label className="text-sm">
+                          <span className="text-cream-dim">{t(`rails.destinationFor.${l.network}`)}</span>
+                          <input className="field w-full font-mono text-xs" value={l.destination}
+                            placeholder={l.network === 'stellar-testnet' ? 'G...' : '0x...'}
+                            onChange={(e) => setLeg(i, { destination: e.target.value.trim() })} />
+                        </label>
+                        <label className="text-sm">
+                          <span className="text-cream-dim">{t('rails.amount', { asset: 'USDC' })}</span>
+                          <input className="field w-full" value={l.amount} inputMode="decimal"
+                            onChange={(e) => setLeg(i, { amount: e.target.value.trim() })} />
+                        </label>
+                        {shown.length > 1 && (
+                          <button className="btn text-sm" disabled={!!busy} onClick={() => setLegs(shown.filter((_, j) => j !== i))}>
+                            {t('rails.removeLeg')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {l.network === 'stellar-testnet' && rail?.devnet && (
+                          <button disabled={!!busy} className="btn text-sm"
+                            onClick={() => run(`test-account-${i}`, async () => setLeg(i, { destination: (await api.stellarTestAccount()).account }))}>
+                            {busy === `test-account-${i}` ? <Spinner size={13} /> : t('rails.testAccount')}
+                          </button>
+                        )}
+                        {l.network === 'ethereum-sepolia' && hasWallet() && (
+                          <button disabled={!!busy} className="btn text-sm"
+                            onClick={() => run(`my-wallet-${i}`, async () => setLeg(i, { destination: await walletAddress(rail!.chainId!) }))}>
+                            {busy === `my-wallet-${i}` ? <Spinner size={13} /> : t('rails.useMyWallet')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="flex flex-wrap items-center gap-2">
+                  {fed.length > 0 && shown.length < MAX_LEGS && (
+                    <button className="btn text-sm" disabled={!!busy}
+                      onClick={() => setLegs([...shown, {
+                        // A rail not used yet if there is one, else the first fed rail again.
+                        network: (fed.find((r) => !shown.some((l) => l.network === r.network)) ?? fed[0]).network,
+                        destination: '',
+                        amount: String(Math.max(0, Number(mine.balance) - total) || ''),
+                      }])}>
+                      {t('rails.addLeg')}
+                    </button>
+                  )}
+                  {legs && mine.proposal && (
+                    <button className="btn text-sm" disabled={!!busy} onClick={() => setLegs(null)}>{t('rails.useProposal')}</button>
+                  )}
+                  <span className="text-sm text-cream-dim">
+                    {t('rails.totalLine', { total: m(String(total)), net: m(String(total * (1 - (mine.withdrawFeeBps ?? 20) / 10_000))), asset: 'USDC' })}
+                    {Number(mine.balance) - total > 0.0000005 && <> · {t('rails.leftToAllocate', { left: m(String(Number(mine.balance) - total)), asset: 'USDC' })}</>}
+                  </span>
+                  <button disabled={!!busy || !shown.length || shown.some((l) => !l.destination || !(Number(l.amount) > 0))} className="btn-gold ml-auto"
                     onClick={() => run('withdraw', async () => {
-                      const { body } = await signWithdrawal(deal.id, chosen, amount, destination);
-                      await api.requestWithdrawal(deal.id, body);
-                      setAmount('');
+                      const { body } = await signWithdrawalLegs(deal.id, shown);
+                      await api.requestWithdrawals(deal.id, body);
+                      setLegs(null);
                     })}>
                     {busy === 'withdraw' ? <Spinner size={13} /> : t('rails.withdraw')}
                   </button>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {chosen === 'stellar-testnet' && withdrawRail?.devnet && (
-                    <button disabled={!!busy} className="btn text-sm"
-                      onClick={() => run('test-account', async () => setDestination((await api.stellarTestAccount()).account))}>
-                      {busy === 'test-account' ? <Spinner size={13} /> : t('rails.testAccount')}
-                    </button>
-                  )}
-                  {chosen === 'ethereum-sepolia' && hasWallet() && (
-                    <button disabled={!!busy} className="btn text-sm"
-                      onClick={() => run('my-wallet', async () => setDestination(await walletAddress(withdrawRail!.chainId!)))}>
-                      {busy === 'my-wallet' ? <Spinner size={13} /> : t('rails.useMyWallet')}
-                    </button>
-                  )}
-                </div>
-                <p className="text-cream-dim text-xs">{t(`rails.withdrawNoteFor.${chosen}`)}</p>
+                <p className="text-cream-dim text-xs">{t('rails.withdrawNoteSplit')}</p>
               </>
             )}
             {mine.withdrawals.length > 0 && (

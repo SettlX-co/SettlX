@@ -1288,7 +1288,24 @@
     "eraseHeading": "抹除此交易",
     "eraseBody": "该交易已结清，您在其中已没有任何资金。抹除会销毁您持有的那份密钥：一旦双方都没有剩余资金，其金额、各方、文件和历史记录将在此处和 SecureX 上被永久清除。任何人都无法撤销。",
     "eraseNow": "立即抹除此交易",
-    "eraseAsked": "已完成。一旦双方都没有剩余资金，该交易将在几分钟内被抹除。"
+    "eraseAsked": "已完成。一旦双方都没有剩余资金，该交易将在几分钟内被抹除。",
+    "splitHint": "已开启的存款到账后仍差：{{missing}} {{asset}}。您可以通过另一种方式补足。",
+    "bringAmount": "通过此方式存入的金额（{{asset}}）",
+    "railName": {
+      "stellar-testnet": "Stellar",
+      "ethereum-sepolia": "Ethereum（Sepolia）"
+    },
+    "railLabel": "网络",
+    "availableOn": "{{rail}}：最多 {{amount}} {{asset}}",
+    "nothingOn": "{{rail}}：无可用额度，没有存款为其提供支持",
+    "proposedSplit": "建议：通过可以支付的网络提取您的全部余额。",
+    "noProposal": "目前各网络无法支付您的全部余额。请先提取可支付的部分，其余稍后再提。",
+    "addLeg": "添加收款地址",
+    "removeLeg": "移除",
+    "useProposal": "恢复建议的拆分",
+    "totalLine": "合计 {{total}} {{asset}}，扣除 0.2% 后实付 {{net}}",
+    "withdrawNoteSplit": "您只需用密钥保险库为所有网络签名一次。每笔收取 0.2% 手续费。Stellar 账户必须接受此发行方的 USDC。",
+    "leftToAllocate": "尚有 {{left}} {{asset}} 未分配"
   },
   "escrowLookup": {
     "title": "查询托管记录",

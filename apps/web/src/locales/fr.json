@@ -1288,7 +1288,24 @@
     "eraseHeading": "Effacer cette transaction",
     "eraseBody": "La transaction est clôturée et vous n’y détenez plus rien. L’effacer détruit votre part de sa clé : dès qu’il ne reste rien pour aucune des parties, ses montants, ses parties, ses documents et son historique sont effacés définitivement, ici et sur SecureX. Personne ne peut revenir en arrière.",
     "eraseNow": "Effacer cette transaction maintenant",
-    "eraseAsked": "C’est fait. La transaction sera effacée d’ici quelques minutes, dès qu’il ne reste rien pour aucune des parties."
+    "eraseAsked": "C’est fait. La transaction sera effacée d’ici quelques minutes, dès qu’il ne reste rien pour aucune des parties.",
+    "splitHint": "Encore manquant une fois le dépôt ouvert arrivé : {{missing}} {{asset}}. Vous pouvez l’apporter par un autre moyen.",
+    "bringAmount": "Montant à apporter par ce moyen ({{asset}})",
+    "railName": {
+      "stellar-testnet": "Stellar",
+      "ethereum-sepolia": "Ethereum (Sepolia)"
+    },
+    "railLabel": "Réseau",
+    "availableOn": "{{rail}} : jusqu’à {{amount}} {{asset}}",
+    "nothingOn": "{{rail}} : rien de disponible, aucun dépôt ne le couvre",
+    "proposedSplit": "Proposé : tout votre solde, par les réseaux qui peuvent le verser.",
+    "noProposal": "Les réseaux ne peuvent pas verser tout votre solde pour l’instant. Retirez ce qu’ils peuvent, et le reste plus tard.",
+    "addLeg": "Ajouter une destination",
+    "removeLeg": "Retirer",
+    "useProposal": "Revenir à la répartition proposée",
+    "totalLine": "Total {{total}} {{asset}}, {{net}} versés après 0,2 %",
+    "withdrawNoteSplit": "Vous signez une seule fois avec votre coffre de clés pour tous les réseaux. 0,2 % est retenu comme frais sur chacun. Un compte Stellar doit accepter les USDC de cet émetteur.",
+    "leftToAllocate": "{{left}} {{asset}} pas encore répartis"
   },
   "escrowLookup": {
     "title": "Consulter un enregistrement d’escrow",

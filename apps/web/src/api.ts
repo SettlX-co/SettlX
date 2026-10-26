@@ -300,15 +300,28 @@ export interface RailDeposit {
 export interface DealFunding {
   rails: RailInfo[];
   buyerAddress: string | null; needed: string; balance: string; shortfall: string;
+  /** Still missing once every open deposit has fully arrived: what another rail may bring. */
+  missing: string;
   depositFeeBps: number; deposits: RailDeposit[];
 }
 
 export interface DealWithdrawals {
   address: string; balance: string; rails: RailInfo[]; withdrawFeeBps: number;
+  /** What each rail can pay out to me right now: a rail nothing has fed shows 0. */
+  availability: Array<{ network: RailNetwork; available: string }>;
+  /** The split that takes my whole balance out through the rails that can pay it, or null. */
+  proposal: Array<{ network: RailNetwork; amount: string; net: string }> | null;
   withdrawals: Array<{
     id: string; network: RailNetwork; destination: string; amount: string; fee: string; net: string;
     status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
   }>;
+}
+
+export interface WithdrawalLeg { network: RailNetwork; destination: string; amount: string }
+
+export interface WithdrawalBatchTerms {
+  permit: TypedMessage; intents: TypedMessage[]; permitDeadline: string; destroy?: TypedMessage | null;
+  legs: Array<WithdrawalLeg & { fee: string; net: string }>;
 }
 
 export interface WithdrawalTerms {
@@ -670,14 +683,19 @@ export const api = {
     req<{ authorised: boolean; paidTxHash?: string }>('POST', `/v1/deals/${dealId}/securex/charges/${seq}`, { signature }),
   // ---- Rails: real money onto a SecureX deal and back off it (RailsPanel.tsx)
   securexDeposits: (dealId: string) => req<DealFunding>('GET', `/v1/deals/${dealId}/securex/deposits`),
-  openSecurexDeposit: (dealId: string, network: RailNetwork) =>
-    req<RailDeposit>('POST', `/v1/deals/${dealId}/securex/deposits`, { network }),
+  openSecurexDeposit: (dealId: string, network: RailNetwork, amount?: string) =>
+    req<RailDeposit>('POST', `/v1/deals/${dealId}/securex/deposits`, { network, amount }),
   /** Devnet only: the test asset's issuer pays the deposit, on Stellar testnet. */
   devnetPayDeposit: (dealId: string, depositId: string) =>
     req<{ txHash: string }>('POST', `/v1/deals/${dealId}/securex/deposits/${depositId}/devnet-pay`, {}),
   securexWithdrawals: (dealId: string) => req<DealWithdrawals>('GET', `/v1/deals/${dealId}/securex/withdrawals`),
   withdrawalSignPayload: (dealId: string, network: RailNetwork, amount: string, destination: string) =>
     req<WithdrawalTerms>('GET', `/v1/deals/${dealId}/securex/withdrawals/sign?network=${network}&amount=${encodeURIComponent(amount)}&destination=${encodeURIComponent(destination)}`),
+  /** What to sign for a withdrawal of one or several legs. */
+  withdrawalTerms: (dealId: string, legs: WithdrawalLeg[]) =>
+    req<WithdrawalBatchTerms>('POST', `/v1/deals/${dealId}/securex/withdrawals/terms`, { legs }),
+  requestWithdrawals: (dealId: string, body: { legs: WithdrawalLeg[]; permitDeadline: string; permitSignature: string; intentSignatures: string[]; destroySignature?: string }) =>
+    req<{ ids: string[]; status: string }>('POST', `/v1/deals/${dealId}/securex/withdrawals`, body),
   requestWithdrawal: (dealId: string, body: { network: RailNetwork; amount: string; destination: string; permitDeadline: string; permitSignature: string; intentSignature: string; destroySignature?: string }) =>
     req<{ id: string; status: string }>('POST', `/v1/deals/${dealId}/securex/withdrawals`, body),
   /** Devnet only: a fresh Stellar testnet account that accepts the asset. */

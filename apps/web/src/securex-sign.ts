@@ -1,5 +1,5 @@
 import { api } from './api';
-import type { RailNetwork } from './api';
+import type { RailNetwork, WithdrawalLeg } from './api';
 import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal } from './signing';
 
 /**
@@ -60,6 +60,23 @@ export async function withDealKey<T>(dealId: string, fn: () => Promise<T>): Prom
     await api.registerDealKey(dealId, await registrationFor(dealId));
     return fn();
   }
+}
+
+/**
+ * Sign a withdrawal of one or several legs (a split across rails): one permit
+ * for the total, one destination message per leg, and -- once the deal is
+ * closed -- the erase attestation. All with this deal's key, in this browser.
+ */
+export async function signWithdrawalLegs(dealId: string, legs: WithdrawalLeg[]) {
+  if (!isUnlocked()) throw new LockedError();
+  const terms = await withDealKey(dealId, () => api.withdrawalTerms(dealId, legs));
+  const permitSignature = await signTypedDataForDeal(dealId, terms.permit.domain, terms.permit.types, terms.permit.value);
+  const intentSignatures: string[] = [];
+  for (const i of terms.intents) intentSignatures.push(await signTypedDataForDeal(dealId, i.domain, i.types, i.value));
+  const destroySignature = terms.destroy
+    ? await signTypedDataForDeal(dealId, terms.destroy.domain, terms.destroy.types, terms.destroy.value)
+    : undefined;
+  return { terms, body: { legs, permitDeadline: terms.permitDeadline, permitSignature, intentSignatures, destroySignature } };
 }
 
 /**
@@ -130,6 +147,8 @@ export function securexRefusal(e: any): string | null {
       return 'A SecureX deal is paid milestone by milestone. Approve each milestone instead.';
     case 'DEPOSIT_PENDING':
       return e.body.error ?? 'Your deposit has not arrived yet. Approve once it has.';
+    case 'RAIL_SHORT':
+      return e.body.error ?? 'That rail cannot pay that much right now.';
     case 'RAIL_UNAVAILABLE':
       return 'Deposits and withdrawals are not available right now. Try again later.';
     default:
