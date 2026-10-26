@@ -168,7 +168,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
 
       {showFunding && (
         <div className="space-y-3">
-          <h4 className="font-medium inline-flex items-center gap-1.5"><ArrowDownToLine size={15} className="text-gold" />{t('rails.fundHeading')}</h4>
+          <h4 className="font-medium flex items-center gap-1.5"><ArrowDownToLine size={15} className="text-gold" />{t('rails.fundHeading')}</h4>
           <p className="text-sm">{t('rails.position', { balance: m(funding.balance), needed: m(funding.needed), asset: 'USDC' })}</p>
           {shortfall > 0 && !openDeposit && (
             <div className="flex flex-wrap gap-2">
@@ -188,7 +188,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
       )}
 
       <div className={showFunding ? 'mt-6 space-y-3' : 'space-y-3'}>
-        <h4 className="font-medium inline-flex items-center gap-1.5"><ArrowUpFromLine size={15} className="text-gold" />{t('rails.withdrawHeadingAny')}</h4>
+        <h4 className="font-medium flex items-center gap-1.5"><ArrowUpFromLine size={15} className="text-gold" />{t('rails.withdrawHeadingAny')}</h4>
         {needsKey && (
           <button disabled={!!busy} className="btn text-sm"
             onClick={() => run('key', () => withDealKey(deal.id, () => api.securexWithdrawals(deal.id)))}>
