@@ -58,14 +58,19 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
   const [walletName, setWalletName] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    try { setFunding(await api.securexDeposits(deal.id)); } catch { /* shown as absent */ }
+    try {
+      const f = await api.securexDeposits(deal.id);
+      setFunding(f);
+      // "Payment sent, waiting" has said its piece once the deposit is in.
+      if (f.deposits.some((d) => d.status === 'CREDITED')) setNote((n) => (n === t('rails.devnetSent') ? '' : n));
+    } catch { /* shown as absent */ }
     try {
       setMine(await api.securexWithdrawals(deal.id));
       setNeedsKey(false);
     } catch (e: any) {
       if (e?.body?.code === 'DEAL_KEY_REQUIRED') setNeedsKey(true);
     }
-  }, [deal.id]);
+  }, [deal.id, t]);
 
   useEffect(() => {
     void refresh();
