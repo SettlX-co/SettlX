@@ -71,7 +71,20 @@ export async function signWithdrawal(dealId: string, network: RailNetwork, amoun
   const terms = await withDealKey(dealId, () => api.withdrawalSignPayload(dealId, network, amount, destination));
   const permitSignature = await signTypedDataForDeal(dealId, terms.permit.domain, terms.permit.types, terms.permit.value);
   const intentSignature = await signTypedDataForDeal(dealId, terms.intent.domain, terms.intent.types, terms.intent.value);
-  return { terms, body: { network, amount, destination, permitDeadline: terms.permitDeadline, permitSignature, intentSignature } };
+  // Once the deal is closed, the same withdrawal also attests this browser's
+  // share destroyed, so the deal can be erased when nothing is left on it.
+  const destroySignature = terms.destroy
+    ? await signTypedDataForDeal(dealId, terms.destroy.domain, terms.destroy.types, terms.destroy.value)
+    : undefined;
+  return { terms, body: { network, amount, destination, permitDeadline: terms.permitDeadline, permitSignature, intentSignature, destroySignature } };
+}
+
+/** Ask for a closed deal to be erased: sign this browser's share destroyed. */
+export async function signErase(dealId: string) {
+  if (!isUnlocked()) throw new LockedError();
+  const { payload } = await withDealKey(dealId, () => api.securexErasePayload(dealId));
+  const signature = await signTypedDataForDeal(dealId, payload.domain, payload.types, payload.value);
+  return api.securexErase(dealId, signature);
 }
 
 /**

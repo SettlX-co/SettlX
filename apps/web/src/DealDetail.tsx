@@ -323,6 +323,19 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
   if (!deal) return <DealHeaderSkeleton />;
 
+  // Erased: there is nothing left to show, and that is the whole page.
+  if (deal.erasedAt) {
+    return (
+      <div className="space-y-6">
+        <button className="text-gold hover:text-gold-soft text-sm" onClick={onBack}>← {t('common.back')}</button>
+        <section className="panel p-6">
+          <h2 className="text-xl">{t('dealDetail.erasedTitle')}</h2>
+          <p className="text-cream-dim text-sm mt-2">{t('dealDetail.erasedBody', { date: new Date(deal.erasedAt).toLocaleString() })}</p>
+        </section>
+      </div>
+    );
+  }
+
   const cross = deal.fundingCurrency !== deal.payoutCurrency;
   const state = deal.state;
 

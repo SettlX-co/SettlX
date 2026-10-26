@@ -453,7 +453,10 @@ wallets, operators). Three scopes cover everything:
   `role`, `subject_kind`, `institution`, `fx_mode`, `currency`, `kind`.
   The state machine and every list query filter on these.
 - All timestamps — sorted, range-queried, and used for expiry checks.
-- All money and numeric columns: `total_amount`, `fee_amount`, `tranche_amount`,
+- All money and numeric columns *while a deal is live* (on a SecureX deal they are
+  overwritten when the deal is erased at close; see Technical Architecture, "Erasing
+  a closed deal" -- on SecureX the amounts are not public on-chain, so the reasoning
+  below does not hold for it): `total_amount`, `fee_amount`, `tranche_amount`,
   `buffer_amount`, `buffer_used`, `amount`, `pct`, `seq`, `fee_bps`,
   `max_slippage_bps`, `rating`, `trust_score`, `missions_completed`, rating
   counters. Arithmetic and aggregation depend on them — **and the corresponding

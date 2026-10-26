@@ -291,6 +291,37 @@ Ethereum, and leaves to either; 0.2% is taken each way.
 - The Issuer refuses to burn more than an origin backs. The backing is pooled per
   origin, not per holder.
 
+**Erasing a closed deal.** A SecureX deal leaves no readable history behind once it
+is over. When the escrow has closed it (Settled or Refunded), nothing is left on
+either party's deal address and no withdrawal is still running, and a short grace
+period has passed (`SECUREX_ERASE_AFTER_SECS`), SettlX erases it:
+
+- on SecureX, its own seat and one party attest that they destroyed their share
+  (two of three), which marks the deal Shredded, and the escrow record is purged:
+  parties and amounts become zero. The party's attestation is signed with their
+  last withdrawal, or with **Erase this deal now** on the deal page;
+- in SettlX's database, every record that exists because of the deal is deleted
+  (deposits, withdrawals, signatures, deal keys, proposals, amendments, documents,
+  missions, milestones, its audit chain), the amounts, parties and reference on
+  the deal row are overwritten, and the deal's own secret is destroyed. Each deal
+  created since this exists has a random secret its encryption key is derived from
+  together with the root key; without it the key cannot be derived again, so
+  anything still encrypted under it, including in backups once they rotate, is
+  unreadable. What remains is the deal's id, state and dates, and a platform log
+  line saying the id was erased.
+
+What it does not erase: the public chains. A deposit and a withdrawal stay on
+Stellar or Ethereum for ever (the deposit account or contract, the treasury, the
+destination, the amounts). And on SecureX the token ledger keeps its mints,
+transfers and burns between per-deal addresses: those addresses are not linked to
+anyone once SettlX has erased the deal, but the amounts are there for anyone who
+can reach the node.
+
+Erasing is a deliberate product decision and it is final, for SettlX too. A
+regulated intermediary is normally required to keep transaction records for years
+after a relationship ends (in Switzerland, AMLA art. 7: ten years); erasing at close
+does not meet that, and has to be revisited with counsel before production.
+
 On the devnet the rails are the Stellar test network and Ethereum Sepolia, each with
 SettlX's own test USDC: the app can make a deposit for the buyer, hand test USDC to an
 Ethereum wallet, and create a Stellar test account to withdraw to. The Stellar

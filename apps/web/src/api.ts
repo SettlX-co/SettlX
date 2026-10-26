@@ -313,9 +313,13 @@ export interface DealWithdrawals {
 
 export interface WithdrawalTerms {
   permit: TypedMessage; intent: TypedMessage; permitDeadline: string; amount: string; fee: string; net: string;
+  /** Once the deal is closed: the attestation that lets it be erased, signed with the withdrawal. */
+  destroy?: TypedMessage | null;
 }
 
 export interface Deal {
+  /** Set once a closed deal has been erased for good: nothing else about it remains. */
+  erasedAt?: string | null;
   /** Which chain this deal settles on, fixed when it was created. */
   settlementChain?: 'stellar' | 'securex';
   id: string;
@@ -674,10 +678,18 @@ export const api = {
   securexWithdrawals: (dealId: string) => req<DealWithdrawals>('GET', `/v1/deals/${dealId}/securex/withdrawals`),
   withdrawalSignPayload: (dealId: string, network: RailNetwork, amount: string, destination: string) =>
     req<WithdrawalTerms>('GET', `/v1/deals/${dealId}/securex/withdrawals/sign?network=${network}&amount=${encodeURIComponent(amount)}&destination=${encodeURIComponent(destination)}`),
-  requestWithdrawal: (dealId: string, body: { network: RailNetwork; amount: string; destination: string; permitDeadline: string; permitSignature: string; intentSignature: string }) =>
+  requestWithdrawal: (dealId: string, body: { network: RailNetwork; amount: string; destination: string; permitDeadline: string; permitSignature: string; intentSignature: string; destroySignature?: string }) =>
     req<{ id: string; status: string }>('POST', `/v1/deals/${dealId}/securex/withdrawals`, body),
   /** Devnet only: a fresh Stellar testnet account that accepts the asset. */
   stellarTestAccount: () => req<{ account: string }>('POST', '/v1/rails/stellar/test-account', {}),
+  /** The attestation that lets a closed deal be erased, to sign. */
+  securexErasePayload: (dealId: string) => req<{ payload: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/erase`),
+  securexErase: (dealId: string, signature: string) => req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/erase`, { signature }),
+  /** An escrow record as SecureX holds it (see EscrowLookup). */
+  securexEscrow: (escrowId: string) => req<{
+    escrowId: string; state: string; purged: boolean; buyer: string; seller: string; platform: string;
+    total: string; released: string; guarantyFund: string; fee: string; fundSpent: string;
+  }>('GET', `/v1/securex/escrow/${escrowId}`),
   /** Devnet only: test USDC on Sepolia for my own wallet. */
   sepoliaTestUsdc: (address: string) => req<{ txHash: string; amount: string }>('POST', '/v1/rails/sepolia/test-usdc', { address }),
   /** Opens a selfie check: the server picks the instructions and their order. */

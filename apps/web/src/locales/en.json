@@ -494,7 +494,9 @@
     "securexHint": "Buyer and seller approve money steps by signing with their key vault; SettlX cannot sign for them.",
     "approveInspectionFee": "Approve the {{fee}} inspection fee from your guaranty fund",
     "finishNow": "Finish it now",
-    "securexTx": "SecureX tx {{hash}}"
+    "securexTx": "SecureX tx {{hash}}",
+    "erasedTitle": "This deal has been erased",
+    "erasedBody": "It closed with nothing left to pay out, and on {{date}} it was erased for good: its amounts, its parties, its documents and its history. Nobody can read it any more: not you, not the other party, not SettlX."
   },
   "wallet": {
     "title": "Wallet",
@@ -1282,6 +1284,24 @@
     "devnetSent": "Payment sent. It is credited here once the network confirms it, usually within a minute or two.",
     "chooseWallet": "You have more than one wallet in this browser. Which one should this use?",
     "usingWallet": "Using {{name}}.",
-    "changeWallet": "Change wallet"
+    "changeWallet": "Change wallet",
+    "eraseHeading": "Erase this deal",
+    "eraseBody": "The deal is closed and you hold nothing on it. Erasing it destroys your share of its key: once nothing is left for either party, its amounts, parties, documents and history are wiped for good, here and on SecureX. Nobody can undo this.",
+    "eraseNow": "Erase this deal now",
+    "eraseAsked": "Done. The deal will be erased within a few minutes once nothing is left on it for either party."
+  },
+  "escrowLookup": {
+    "title": "Look up an escrow record",
+    "hint": "Paste a deal’s escrow id (shown on the deal page) to see its record exactly as SecureX holds it. A live record is shown only to its parties; an erased one, to anyone.",
+    "look": "Look up",
+    "purged": "Erased: the record keeps its state and nothing else.",
+    "state": "State",
+    "buyer": "Buyer address",
+    "seller": "Seller address",
+    "platform": "SettlX seat",
+    "total": "Price",
+    "released": "Released",
+    "fund": "Guaranty fund",
+    "fee": "Fee"
   }
 }

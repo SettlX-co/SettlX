@@ -4,6 +4,7 @@ import {
   readDeal, relayActivate, relayCreate, relayRelease, securexConfig,
 } from './securex-api';
 import { ethers } from 'ethers';
+import { EscrowLookup } from './EscrowLookup';
 import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
 /**
@@ -331,6 +332,7 @@ export default function SecurexSettlement() {
 
   return (
     <div className="space-y-4">
+      <EscrowLookup />
       <header>
         <h1 className="text-cream text-xl font-semibold">Settlement on SecureX</h1>
         <p className="text-cream-dim text-sm mt-1 max-w-2xl">

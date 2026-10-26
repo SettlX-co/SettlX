@@ -494,7 +494,9 @@
     "securexHint": "买方和卖方用各自的密钥保险库签名来批准资金步骤；SettlX 无法代他们签名。",
     "approveInspectionFee": "从您的担保金中批准 {{fee}} 的检验费",
     "finishNow": "立即完成",
-    "securexTx": "SecureX 交易 {{hash}}"
+    "securexTx": "SecureX 交易 {{hash}}",
+    "erasedTitle": "此交易已被抹除",
+    "erasedBody": "该交易已结清、没有待支付的款项，并于 {{date}} 被永久抹除：金额、各方、文件和历史记录都已不复存在。任何人都无法再读取它：您、对方以及 SettlX 都不能。"
   },
   "wallet": {
     "title": "钱包",
@@ -1282,6 +1284,24 @@
     "devnetSent": "付款已发送。网络确认后即在此入账，通常只需一两分钟。",
     "chooseWallet": "此浏览器中有多个钱包。要使用哪一个？",
     "usingWallet": "正在使用 {{name}}。",
-    "changeWallet": "更换钱包"
+    "changeWallet": "更换钱包",
+    "eraseHeading": "抹除此交易",
+    "eraseBody": "该交易已结清，您在其中已没有任何资金。抹除会销毁您持有的那份密钥：一旦双方都没有剩余资金，其金额、各方、文件和历史记录将在此处和 SecureX 上被永久清除。任何人都无法撤销。",
+    "eraseNow": "立即抹除此交易",
+    "eraseAsked": "已完成。一旦双方都没有剩余资金，该交易将在几分钟内被抹除。"
+  },
+  "escrowLookup": {
+    "title": "查询托管记录",
+    "hint": "粘贴交易的托管 ID（显示在交易页面上），即可查看 SecureX 保存的原始记录。进行中的记录仅对交易各方可见；已抹除的记录对所有人可见。",
+    "look": "查询",
+    "purged": "已抹除：记录只保留了状态。",
+    "state": "状态",
+    "buyer": "买方地址",
+    "seller": "卖方地址",
+    "platform": "SettlX 席位",
+    "total": "价格",
+    "released": "已放款",
+    "fund": "保证金",
+    "fee": "手续费"
   }
 }

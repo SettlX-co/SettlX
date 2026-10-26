@@ -494,7 +494,9 @@
     "securexHint": "L'acheteur et le vendeur approuvent les mouvements de fonds en signant avec leur coffre de clés ; SettlX ne peut pas signer à leur place.",
     "approveInspectionFee": "Approuver les frais d'inspection de {{fee}} prélevés sur votre fonds de garantie",
     "finishNow": "Terminer maintenant",
-    "securexTx": "tx SecureX {{hash}}"
+    "securexTx": "tx SecureX {{hash}}",
+    "erasedTitle": "Cette transaction a été effacée",
+    "erasedBody": "Elle s’est clôturée sans rien à verser, et le {{date}} elle a été effacée définitivement : ses montants, ses parties, ses documents et son historique. Plus personne ne peut la lire : ni vous, ni l’autre partie, ni SettlX."
   },
   "wallet": {
     "title": "Portefeuille",
@@ -1282,6 +1284,24 @@
     "devnetSent": "Paiement envoyé. Il est crédité ici dès que le réseau le confirme, en général en une ou deux minutes.",
     "chooseWallet": "Vous avez plusieurs portefeuilles dans ce navigateur. Lequel utiliser ?",
     "usingWallet": "Portefeuille utilisé : {{name}}.",
-    "changeWallet": "Changer de portefeuille"
+    "changeWallet": "Changer de portefeuille",
+    "eraseHeading": "Effacer cette transaction",
+    "eraseBody": "La transaction est clôturée et vous n’y détenez plus rien. L’effacer détruit votre part de sa clé : dès qu’il ne reste rien pour aucune des parties, ses montants, ses parties, ses documents et son historique sont effacés définitivement, ici et sur SecureX. Personne ne peut revenir en arrière.",
+    "eraseNow": "Effacer cette transaction maintenant",
+    "eraseAsked": "C’est fait. La transaction sera effacée d’ici quelques minutes, dès qu’il ne reste rien pour aucune des parties."
+  },
+  "escrowLookup": {
+    "title": "Consulter un enregistrement d’escrow",
+    "hint": "Collez l’identifiant d’escrow d’une transaction (affiché sur sa page) pour voir son enregistrement tel que SecureX le conserve. Un enregistrement actif n’est montré qu’à ses parties ; un enregistrement effacé, à tous.",
+    "look": "Consulter",
+    "purged": "Effacé : l’enregistrement ne garde que son état.",
+    "state": "État",
+    "buyer": "Adresse de l’acheteur",
+    "seller": "Adresse du vendeur",
+    "platform": "Siège SettlX",
+    "total": "Prix",
+    "released": "Versé",
+    "fund": "Fonds de garantie",
+    "fee": "Frais"
   }
 }

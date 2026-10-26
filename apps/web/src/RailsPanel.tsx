@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
 import { api } from './api';
 import type { Deal, DealFunding, DealWithdrawals, RailDeposit, RailNetwork } from './api';
-import { securexRefusal, signWithdrawal, withDealKey } from './securex-sign';
+import { securexRefusal, signErase, signWithdrawal, withDealKey } from './securex-sign';
 import {
   ChooseWalletError, chooseWallet, chosenWalletName, depositFromWallet, hasWallet, walletAddress, type WalletChoice,
 } from './evm-wallet';
@@ -269,6 +269,18 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
           </>
         )}
       </div>
+
+      {['COMPLETED', 'RELEASED', 'REFUNDED'].includes(String(deal.state)) && mine && Number(mine.balance) === 0
+        && !mine.withdrawals.some((w) => w.status === 'REQUESTED' || w.status === 'BURNED') && (
+        <div className="mt-6 space-y-2">
+          <h4 className="font-medium">{t('rails.eraseHeading')}</h4>
+          <p className="text-cream-dim text-sm">{t('rails.eraseBody')}</p>
+          <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300 text-sm"
+            onClick={() => run('erase', async () => { await signErase(deal.id); setNote(t('rails.eraseAsked')); })}>
+            {busy === 'erase' ? <Spinner size={13} /> : t('rails.eraseNow')}
+          </button>
+        </div>
+      )}
 
       {walletPick && (
         <div className="mt-4 rounded-xl border border-ink-600 p-4 text-sm space-y-2">

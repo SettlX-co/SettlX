@@ -160,6 +160,12 @@ Banque Delubac's approvals are refused (`409 NO_SECUREX_SEAT`), as are the deal-
 | POST | `/v1/deals/:id/securex/withdrawals` | buyer or seller | `{ network, amount, destination, permitDeadline, permitSignature, intentSignature }`. The destination is a Stellar account or an Ethereum address. Both signatures are checked against the caller's deal key (`400 SIGNATURE_INVALID`); a Stellar destination must accept the asset. Paid in the background: REQUESTED, BURNED, PAID (or FAILED, with nothing taken). |
 | POST | `/v1/rails/stellar/test-account` | any customer | Devnet only: a fresh Stellar testnet account that accepts the asset, to withdraw to. |
 
+| GET | `/v1/deals/:id/securex/erase` | buyer or seller | Once the escrow has closed the deal: the "share destroyed" message to sign. |
+| POST | `/v1/deals/:id/securex/erase` | buyer or seller | `{ signature }`. Records the caller's attestation; the deal is erased once nothing is left on it. A withdrawal made after the deal closed carries the same attestation as `destroySignature`. |
+
+An erased deal answers `GET /v1/deals/:id` with `{ id, state, erasedAt }` only, and no
+longer appears in anyone's deal list.
+
 While a deposit the buyer opened has not fully arrived, the buyer's finalisation
 approval is refused with `409 DEPOSIT_PENDING`.
 
