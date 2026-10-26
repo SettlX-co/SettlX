@@ -489,10 +489,11 @@
     "controlDeliveryNote": "Bon de livraison",
     "controlContents": "Contenu du conteneur",
     "controllerPaid": "Inspecteur payé {{amount}} USDC",
-    "thresholdMetNotExecuted": "Les approbations sont complètes mais l’exécution on-chain n’a pas eu lieu. SettlX doit la relancer.",
+    "thresholdMetNotExecuted": "Toutes les approbations sont là, mais l’étape n’a pas encore été exécutée. Toute personne ayant approuvé peut la terminer.",
     "securexBadge": "Réglée sur SecureX",
     "securexHint": "L'acheteur et le vendeur approuvent les mouvements de fonds en signant avec leur coffre de clés ; SettlX ne peut pas signer à leur place.",
-    "approveInspectionFee": "Approuver les frais d'inspection de {{fee}} prélevés sur votre fonds de garantie"
+    "approveInspectionFee": "Approuver les frais d'inspection de {{fee}} prélevés sur votre fonds de garantie",
+    "finishNow": "Terminer maintenant"
   },
   "wallet": {
     "title": "Portefeuille",
@@ -1276,6 +1277,7 @@
     "withdrawNoteFor": {
       "stellar-testnet": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Le compte doit accepter les USDC de cet émetteur.",
       "ethereum-sepolia": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Toute adresse Ethereum peut les recevoir."
-    }
+    },
+    "devnetSent": "Paiement envoyé. Il est crédité ici dès que le réseau le confirme, en général en une ou deux minutes."
   }
 }

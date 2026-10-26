@@ -6,6 +6,10 @@ import type { Deal, DealFunding, DealWithdrawals, RailDeposit, RailNetwork } fro
 import { securexRefusal, signWithdrawal, withDealKey } from './securex-sign';
 import { depositFromWallet, hasWallet, walletAddress } from './evm-wallet';
 import { Spinner } from './components/Loading';
+import { fmtMoney } from './format';
+
+/** Money as the app shows it, keeping every decimal an amount to send has. */
+const m = (v: string) => fmtMoney(v, 6);
 
 /**
  * Real money onto a SecureX deal, and back off it.
@@ -90,19 +94,19 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
     const rail = railOf(d.network);
     const code = rail?.asset.code ?? 'USDC';
     if (d.status === 'CREDITED') {
-      return <p>{t('rails.depositCredited', { credited: d.credited, asset: code })}</p>;
+      return <p>{t('rails.depositCredited', { credited: m(d.credited), asset: code })}</p>;
     }
     return (
       <>
         {d.network === 'stellar-testnet' ? (
           <>
-            <p>{t('rails.sendExactly', { amount: d.amount, asset: code })}</p>
+            <p>{t('rails.sendExactly', { amount: m(d.amount), asset: code })}</p>
             <p className="text-cream-dim">{t('rails.toAccount')} <CopyText value={d.address} /></p>
             <p className="text-cream-dim">{t('rails.assetIssuer', { asset: code })} <CopyText value={rail?.asset.issuer ?? ''} /></p>
           </>
         ) : (
           <>
-            <p>{t('rails.sepoliaDeposit', { amount: d.amount, asset: code })}</p>
+            <p>{t('rails.sepoliaDeposit', { amount: m(d.amount), asset: code })}</p>
             <div className="flex flex-wrap gap-2">
               <button disabled={!!busy || !hasWallet()} className="btn-gold text-sm"
                 onClick={() => run('wallet-deposit', async () => {
@@ -129,11 +133,14 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
             </p>
           </>
         )}
-        <p className="text-cream-dim">{t('rails.feeNote', { fee: d.fee, net: d.net, asset: code })}</p>
-        {Number(d.received) > 0 && <p>{t('rails.received', { received: d.received, asset: code })}</p>}
+        <p className="text-cream-dim">{t('rails.feeNote', { fee: m(d.fee), net: m(d.net), asset: code })}</p>
+        {Number(d.received) > 0 && <p>{t('rails.received', { received: m(d.received), asset: code })}</p>}
         {rail?.devnet && (
           <button disabled={!!busy} className="btn text-sm"
-            onClick={() => run('devnet-pay', () => api.devnetPayDeposit(deal.id, d.id))}>
+            onClick={() => run('devnet-pay', async () => {
+              await api.devnetPayDeposit(deal.id, d.id);
+              setNote(t('rails.devnetSent'));
+            })}>
             {busy === 'devnet-pay' ? <Spinner size={13} /> : t('rails.devnetPay')}
           </button>
         )}
@@ -151,7 +158,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
       {showFunding && (
         <div className="space-y-3">
           <h4 className="font-medium inline-flex items-center gap-1.5"><ArrowDownToLine size={15} className="text-gold" />{t('rails.fundHeading')}</h4>
-          <p className="text-sm">{t('rails.position', { balance: funding.balance, needed: funding.needed, asset: 'USDC' })}</p>
+          <p className="text-sm">{t('rails.position', { balance: m(funding.balance), needed: m(funding.needed), asset: 'USDC' })}</p>
           {shortfall > 0 && !openDeposit && (
             <div className="flex flex-wrap gap-2">
               {rails.map((r) => (
@@ -179,7 +186,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
         )}
         {mine && (
           <>
-            <p className="text-sm">{t('rails.youHold', { balance: mine.balance, asset: 'USDC' })}</p>
+            <p className="text-sm">{t('rails.youHold', { balance: m(mine.balance), asset: 'USDC' })}</p>
             {Number(mine.balance) > 0 && (
               <>
                 {rails.length > 1 && (
@@ -235,7 +242,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
               <ul className="text-sm space-y-1.5">
                 {mine.withdrawals.map((w) => (
                   <li key={w.id}>
-                    {t(`rails.status.${w.status}`)} — {t('rails.withdrawalLine', { amount: w.amount, net: w.net, asset: 'USDC' })}{' '}
+                    {t(`rails.status.${w.status}`)} — {t('rails.withdrawalLine', { amount: m(w.amount), net: m(w.net), asset: 'USDC' })}{' '}
                     <span className="font-mono text-xs">{w.destination.slice(0, 6)}…{w.destination.slice(-4)}</span>
                     {w.payTx && /^(0x)?[0-9a-f]{64}$/i.test(w.payTx) && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={TX_LINK[w.network](w.payTx)}>{t('dealDetail.tx')}</a></>}
                     {w.status === 'FAILED' && w.error && <span className="text-red-600 dark:text-red-400"> · {w.error}</span>}

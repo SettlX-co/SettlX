@@ -1535,9 +1535,9 @@ function Governance({
   const executed = status === 'EXECUTED';
   const iSigned = me ? signedBy.has(me) : true;
   // Enough approvals collected but not executed — the on-chain step failed or
-  // has not run. Offering "co-sign" here is worse than useless: the proposal
-  // does not need another signature, and the click 409s on a duplicate
-  // approver. That is what "2 of 2 approvals · Awaiting co-sign" was.
+  // has not run (most often: the approval was recorded, then the passkey
+  // check stopped the request). It needs no further signature; one of those
+  // who approved sends theirs again, and the server carries on to execute.
   const thresholdMet = collected >= threshold;
   const btnCls = variant === 'gold' ? 'btn-gold' : 'btn border-red-500/40 hover:border-red-400 hover:text-red-300';
 
@@ -1575,7 +1575,14 @@ function Governance({
           </button>
         </div>
       ) : thresholdMet ? (
-        <p className="text-cream-dim text-sm">{t('dealDetail.thresholdMetNotExecuted')}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-cream-dim text-sm">{t('dealDetail.thresholdMetNotExecuted')}</p>
+          {me && signedBy.has(me) && (
+            <button disabled={!!busy} className={btnCls} onClick={onCosign}>
+              {busy.startsWith(`co-sign ${kind.toLowerCase()}`) ? <Spinner size={13} /> : t('dealDetail.finishNow')}
+            </button>
+          )}
+        </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-cream-dim text-sm mr-1">{t('dealDetail.awaitingCosign')}</span>

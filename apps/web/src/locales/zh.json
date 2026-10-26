@@ -489,10 +489,11 @@
     "controlDeliveryNote": "送货单",
     "controlContents": "集装箱内容",
     "controllerPaid": "已向检验员支付 {{amount}} USDC",
-    "thresholdMetNotExecuted": "批准已齐，但链上步骤尚未执行，需要由 SettlX 重试。",
+    "thresholdMetNotExecuted": "所需批准已齐，但该步骤尚未执行。任何已批准的一方都可以完成它。",
     "securexBadge": "在 SecureX 上结算",
     "securexHint": "买方和卖方用各自的密钥保险库签名来批准资金步骤；SettlX 无法代他们签名。",
-    "approveInspectionFee": "从您的担保金中批准 {{fee}} 的检验费"
+    "approveInspectionFee": "从您的担保金中批准 {{fee}} 的检验费",
+    "finishNow": "立即完成"
   },
   "wallet": {
     "title": "钱包",
@@ -1276,6 +1277,7 @@
     "withdrawNoteFor": {
       "stellar-testnet": "您用密钥保险库签名。收取 0.2% 手续费。该账户必须接受此发行方的 USDC。",
       "ethereum-sepolia": "您用密钥保险库签名。收取 0.2% 手续费。任何 Ethereum 地址都可以接收。"
-    }
+    },
+    "devnetSent": "付款已发送。网络确认后即在此入账，通常只需一两分钟。"
   }
 }

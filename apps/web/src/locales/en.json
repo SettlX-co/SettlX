@@ -489,10 +489,11 @@
     "controlDeliveryNote": "Delivery note",
     "controlContents": "Container contents",
     "controllerPaid": "Inspector paid {{amount}} USDC",
-    "thresholdMetNotExecuted": "Approvals are complete but the on-chain step has not executed. It needs to be retried by SettlX.",
+    "thresholdMetNotExecuted": "Everyone needed has approved, but the step has not run yet. Anyone who approved can finish it.",
     "securexBadge": "Settles on SecureX",
     "securexHint": "Buyer and seller approve money steps by signing with their key vault; SettlX cannot sign for them.",
-    "approveInspectionFee": "Approve the {{fee}} inspection fee from your guaranty fund"
+    "approveInspectionFee": "Approve the {{fee}} inspection fee from your guaranty fund",
+    "finishNow": "Finish it now"
   },
   "wallet": {
     "title": "Wallet",
@@ -1276,6 +1277,7 @@
     "withdrawNoteFor": {
       "stellar-testnet": "You sign with your key vault. 0.2% is kept as a fee. The account must accept USDC from this issuer.",
       "ethereum-sepolia": "You sign with your key vault. 0.2% is kept as a fee. Any Ethereum address can receive it."
-    }
+    },
+    "devnetSent": "Payment sent. It is credited here once the network confirms it, usually within a minute or two."
   }
 }
