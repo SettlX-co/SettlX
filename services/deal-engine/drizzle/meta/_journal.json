@@ -197,6 +197,13 @@
                         "when":  1792944000000,
                         "tag":  "0027_deal_erasure",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  28,
+                        "version":  "7",
+                        "when":  1792947600000,
+                        "tag":  "0028_withdrawal_batches",
+                        "breakpoints":  true
                     }
                 ]
 }

@@ -73,9 +73,9 @@ export async function operatorSession(): Promise<Session> {
   return new Session(`${body}.${sig}`);
 }
 
-export async function newDeal(buyer: Session, seller: Session): Promise<string> {
+export async function newDeal(buyer: Session, seller: Session, totalAmount = '1000.00'): Promise<string> {
   const deal = await buyer.call('POST', '/v1/deals', {
-    sellerId: seller.userId, totalAmount: '1000.00', buyerCountry: 'FR', fundingMethod: 'CRYPTO',
+    sellerId: seller.userId, totalAmount, buyerCountry: 'FR', fundingMethod: 'CRYPTO',
     assetDescription: 'E2E cashew, 2 t',
   });
   await buyer.call('PUT', `/v1/deals/${deal.id}/milestones`, {

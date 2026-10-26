@@ -46,13 +46,16 @@ function pendingRows(repo: DealRepository, network: Network) {
     gross: BigInt(w.gross), net: BigInt(w.net), fee: BigInt(w.fee), redemptionRef: w.redemptionRef,
     permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
     payoutNonce: w.payoutNonce ? BigInt(w.payoutNonce) : undefined,
+    permitValue: w.permitValue ? BigInt(w.permitValue) : undefined,
   }));
 }
 
 function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {
   return {
     pending: pendingRows(repo, network),
-    burn: (w: WithdrawalRow) => sx.redeemWithPermit(w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature),
+    burn: (w: WithdrawalRow) => sx.redeemWithPermit(
+      w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature, w.permitValue ?? w.gross,
+    ),
     update: (id: string, patch: Parameters<WithdrawalDeps['update']>[1]) => repo.updateWithdrawal(id, patch),
     log,
   };

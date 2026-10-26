@@ -2267,6 +2267,13 @@ export class DealRepository {
     return rows.map((r) => r.id);
   }
 
+  /** What is already queued to leave on a rail and not yet burned: it is spoken for. */
+  async queuedWithdrawalTotal(network: string): Promise<bigint> {
+    const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
+      .where(and(eq(schema.securexWithdrawals.network, network), eq(schema.securexWithdrawals.status, 'REQUESTED')));
+    return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
+  }
+
   async pendingWithdrawalCount(dealId: string): Promise<number> {
     const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
       .where(and(

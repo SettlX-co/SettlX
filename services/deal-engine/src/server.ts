@@ -20,11 +20,12 @@ import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { verifyPartySignature } from './securex/seats';
-import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset } from './rails/stellar';
+import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance } from './rails/stellar';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startRails, stellarOrigin, sepoliaOrigin, availableRails, type Network } from './rails/runtime';
-import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef } from './rails/sepolia';
+import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat } from './rails/sepolia';
+import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
 import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
@@ -3977,6 +3978,15 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   return reply.send({
     rails: await Promise.all(availableRails().map(describeRail)),
     buyerAddress: pos.buyer,
+    // Still missing once every open deposit has fully arrived: what another rail may bring.
+    missing: await (async () => {
+      const open = (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
+      const onItsWay = open.reduce((s, d) => {
+        const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
+        return s + (left > 0n ? left : 0n);
+      }, 0n);
+      return ethers.formatUnits(pos.shortfall > onItsWay ? pos.shortfall - onItsWay : 0n, pos.env.decimals);
+    })(),
     needed: ethers.formatUnits(pos.toFund, pos.env.decimals),
     balance: ethers.formatUnits(pos.balance, pos.env.decimals),
     shortfall: ethers.formatUnits(pos.shortfall, pos.env.decimals),
@@ -4008,7 +4018,29 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!pos.buyer) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   if (pos.shortfall === 0n) return reply.code(409).send({ error: 'your deal address already holds what the deal needs' });
 
-  const gross = depositGross(pos.shortfall);
+  // A deal can be fed from several rails. What is already on its way through
+  // an open deposit is not asked for twice; the buyer may also choose how
+  // much to bring this way, up to what is still missing.
+  const open = (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
+  const onItsWay = open.reduce((s, d) => {
+    const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
+    return s + (left > 0n ? left : 0n);
+  }, 0n);
+  const missing = pos.shortfall > onItsWay ? pos.shortfall - onItsWay : 0n;
+  const asked = (req.body as any)?.amount;
+  let want = missing;
+  if (asked !== undefined && asked !== null && asked !== '') {
+    try { want = displayToBase(String(asked), pos.env.decimals); } catch { return reply.code(400).send({ error: 'the amount must be a number' }); }
+    if (want <= 0n) return reply.code(400).send({ error: 'the amount must be more than zero' });
+    // Up to the whole shortfall, not just what is missing: a buyer who will
+    // not send the rest of an open deposit can bring it another way.
+    if (want > pos.shortfall) {
+      return reply.code(400).send({ error: `the deal needs only ${ethers.formatUnits(pos.shortfall, pos.env.decimals)} more` });
+    }
+  }
+  if (want === 0n) return reply.code(409).send({ error: 'the deposits already open cover what the deal needs; pay those' });
+
+  const gross = depositGross(want);
   const depositId = randomUUID();
   let account: string;
   let origin: string;
@@ -4178,15 +4210,42 @@ function parseWithdrawal(network: Network, src: any, decimals: number, balance: 
   return { amount, destination };
 }
 
-/** My balance on this deal, the rails I can withdraw through, and my withdrawals. */
+/** What each rail can pay out right now (see rails/availability.ts). */
+async function currentRailLimits(): Promise<RailLimits[]> {
+  const sx = securex()!.sx;
+  const decimals = (await securexEnv()).decimals;
+  return Promise.all(availableRails().map(async (network): Promise<RailLimits> => {
+    if (network === 'stellar-testnet') {
+      const rail = stellarRail()!;
+      return {
+        network, backing: await sx.backing(stellarOrigin(rail)),
+        capacity: await assetBalance(rail, rail.treasury.publicKey(), decimals),
+        queued: await repo.queuedWithdrawalTotal(network), maxPerWithdrawal: null,
+      };
+    }
+    const rail = sepoliaRail()!;
+    return {
+      network, backing: await sx.backing(sepoliaOrigin(rail)), capacity: await payoutFloat(rail),
+      queued: await repo.queuedWithdrawalTotal(network), maxPerWithdrawal: (await rail.payout.maxPayout()) as bigint,
+    };
+  }));
+}
+
+/** My balance on this deal, what each rail can take, the split to propose, and my withdrawals. */
 app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
   const t = await withdrawalTerms(req, reply);
   if (!t) return;
   const rows = (await repo.dealWithdrawals(t.deal.id)).filter((w) => w.userId === t.u.userId);
-  const f = (x: string) => ethers.formatUnits(BigInt(x), t.env.decimals);
+  const f = (x: string | bigint) => ethers.formatUnits(BigInt(x), t.env.decimals);
+  const limits = await currentRailLimits();
+  const proposal = t.balance > 0n ? proposeSplit(limits, t.balance) : null;
   return reply.send({
-    address: t.holder, balance: ethers.formatUnits(t.balance, t.env.decimals),
+    address: t.holder, balance: f(t.balance),
     rails: await Promise.all(availableRails().map(describeRail)),
+    availability: limits.map((l) => ({ network: l.network, available: f(freeOn(l) < t.balance ? freeOn(l) : t.balance) })),
+    // The split that takes everything out through the rails that can pay it;
+    // null when they cannot cover the whole balance right now.
+    proposal: proposal?.map((l) => ({ network: l.network, amount: f(l.amount), net: f(withdrawNet(l.amount)) })) ?? null,
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
     withdrawals: rows.map((w) => ({
       id: w.id, network: w.network, destination: w.destination, amount: f(w.gross), fee: f(w.fee), net: f(w.net),
@@ -4195,78 +4254,137 @@ app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async 
   });
 });
 
-/** The two messages a withdrawal needs signed: the permit to burn, and where the money goes. */
+type Leg = { network: Network; destination: string; amount: bigint };
+
+/** How many destinations one withdrawal may be spread across. */
+const MAX_WITHDRAWAL_LEGS = 10;
+
+/** The legs a request asks for: `legs: [...]`, or the single-leg form. A string is a refusal. */
+function parseLegs(src: any, decimals: number, balance: bigint): Leg[] | string {
+  const raw: any[] = Array.isArray(src?.legs) ? src.legs : [{ network: src?.network, destination: src?.destination, amount: src?.amount }];
+  // Up to ten destinations, on any rails, the same rail several times if
+  // wanted: each leg is its own payout, and each rail is checked against
+  // what it can pay for all of its legs together.
+  if (!raw.length || raw.length > MAX_WITHDRAWAL_LEGS) return `a withdrawal goes to one to ${MAX_WITHDRAWAL_LEGS} destinations`;
+  const legs: Leg[] = [];
+  for (const r of raw) {
+    const network = railNetwork(r?.network);
+    if (!network) return `${r?.network ?? 'that rail'} is not available`;
+    const w = parseWithdrawal(network, r, decimals, balance);
+    if (typeof w === 'string') return w;
+    legs.push({ network, ...w });
+  }
+  return legs;
+}
+
+/** The messages a withdrawal needs signed: one permit for its total, and one destination message per leg. */
+async function withdrawalMessages(t: NonNullable<Awaited<ReturnType<typeof withdrawalTerms>>>, legs: Leg[], permitDeadline: bigint) {
+  const total = legs.reduce((s, l) => s + l.amount, 0n);
+  return {
+    total,
+    permit: await securex()!.sx.redeemPermitDigest(t.holder, total, permitDeadline),
+    intents: legs.map((l) => withdrawIntentPayload(t.env.chainId, {
+      dealId: t.deal.id, network: l.network, destination: l.destination, amount: l.amount, permitDeadline,
+    })),
+  };
+}
+
+/** Why the rails cannot pay these legs right now, or null. */
+async function legsRefusal(t: NonNullable<Awaited<ReturnType<typeof withdrawalTerms>>>, legs: Leg[]): Promise<string | null> {
+  return checkLegs(await currentRailLimits(), legs, t.balance, t.env.decimals, (v) => ethers.formatUnits(v, t.env.decimals));
+}
+
+/** What to sign for a withdrawal of one or several legs. POST because the legs are a list. */
+app.post('/v1/deals/:id/securex/withdrawals/terms', { preHandler: requireAuth }, async (req, reply) => {
+  const t = await withdrawalTerms(req, reply);
+  if (!t) return;
+  const legs = parseLegs(req.body, t.env.decimals, t.balance);
+  if (typeof legs === 'string') return reply.code(400).send({ error: legs });
+  const refusal = await legsRefusal(t, legs);
+  if (refusal) return reply.code(409).send({ error: refusal, code: 'RAIL_SHORT' });
+  const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+  const m = await withdrawalMessages(t, legs, permitDeadline);
+  const f = (v: bigint) => ethers.formatUnits(v, t.env.decimals);
+  return reply.send(bigintsAsStrings({
+    permit: m.permit, intents: m.intents, permitDeadline,
+    destroy: await destroyPayloadFor(t.deal.id, t.party),
+    legs: legs.map((l) => ({ network: l.network, destination: l.destination, amount: f(l.amount), fee: f(l.amount - withdrawNet(l.amount)), net: f(withdrawNet(l.amount)) })),
+  }));
+});
+
+/** The single-leg form of the above, kept for callers that withdraw to one rail. */
 app.get('/v1/deals/:id/securex/withdrawals/sign', { preHandler: requireAuth }, async (req, reply) => {
   const q = req.query as any;
   const t = await withdrawalTerms(req, reply, q?.network);
   if (!t) return;
-  const w = parseWithdrawal(t.network, q, t.env.decimals, t.balance);
-  if (typeof w === 'string') return reply.code(400).send({ error: w });
+  const legs = parseLegs(q, t.env.decimals, t.balance);
+  if (typeof legs === 'string') return reply.code(400).send({ error: legs });
+  const refusal = await legsRefusal(t, legs);
+  if (refusal) return reply.code(409).send({ error: refusal, code: 'RAIL_SHORT' });
   const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-  const permit = await securex()!.sx.redeemPermitDigest(t.holder, w.amount, permitDeadline);
-  const intent = withdrawIntentPayload(t.env.chainId, {
-    dealId: t.deal.id, network: t.network, destination: w.destination, amount: w.amount, permitDeadline,
-  });
+  const m = await withdrawalMessages(t, legs, permitDeadline);
+  const [l] = legs;
   return reply.send(bigintsAsStrings({
-    permit, intent, permitDeadline, network: t.network, destination: w.destination,
+    permit: m.permit, intent: m.intents[0], permitDeadline, network: l.network, destination: l.destination,
     // Once the deal is closed, a withdrawal also carries the holder's
     // attestation that their share is destroyed: what lets the deal be
     // erased once nothing is left to take out (rails/eraser.ts).
     destroy: await destroyPayloadFor(t.deal.id, t.party),
-    amount: ethers.formatUnits(w.amount, t.env.decimals),
-    fee: ethers.formatUnits(w.amount - withdrawNet(w.amount), t.env.decimals),
-    net: ethers.formatUnits(withdrawNet(w.amount), t.env.decimals),
+    amount: ethers.formatUnits(l.amount, t.env.decimals),
+    fee: ethers.formatUnits(l.amount - withdrawNet(l.amount), t.env.decimals),
+    net: ethers.formatUnits(withdrawNet(l.amount), t.env.decimals),
   }));
 });
 
 /**
- * Withdraw from my deal address to Stellar or Sepolia.
+ * Withdraw from my deal address, to one rail or split across several.
  *
- * Both signatures are checked here, against my registered deal key, before
- * anything is recorded: the permit (rebuilt from the token's current nonce,
- * so it must be the one the token will accept) and the destination. The
- * burn and the payout then run in the background, burn first.
+ * Every signature is checked here, against my registered deal key, before
+ * anything is recorded: the permit for the total (rebuilt from the token's
+ * current nonce, so it must be the one the token will accept) and one
+ * destination message per leg. Each leg must fit what its rail can pay right
+ * now; a rail nothing has fed cannot be used at all. The burns and payouts
+ * then run in the background, burn first, leg by leg.
  */
 app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
   const b = (req.body as any) ?? {};
-  const t = await withdrawalTerms(req, reply, b.network);
+  const t = await withdrawalTerms(req, reply, Array.isArray(b.legs) ? undefined : b.network);
   if (!t) return;
-  const w = parseWithdrawal(t.network, b, t.env.decimals, t.balance);
-  if (typeof w === 'string') return reply.code(400).send({ error: w });
+  const legs = parseLegs(b, t.env.decimals, t.balance);
+  if (typeof legs === 'string') return reply.code(400).send({ error: legs });
+  const refusal = await legsRefusal(t, legs);
+  if (refusal) return reply.code(409).send({ error: refusal, code: 'RAIL_SHORT' });
   const permitDeadline = BigInt(Number(b.permitDeadline) || 0);
   const now = BigInt(Math.floor(Date.now() / 1000));
   if (permitDeadline < now + 120n || permitDeadline > now + 7200n) {
     return reply.code(400).send({ error: 'the permit\'s deadline must be between two minutes and two hours away', code: 'SIGNATURE_INVALID' });
   }
-  if (typeof b.permitSignature !== 'string' || typeof b.intentSignature !== 'string') {
+  const intentSignatures: unknown[] = Array.isArray(b.intentSignatures) ? b.intentSignatures : [b.intentSignature];
+  if (typeof b.permitSignature !== 'string' || intentSignatures.length !== legs.length || intentSignatures.some((s) => typeof s !== 'string')) {
     return reply.code(400).send({ error: 'sign the withdrawal first', code: 'SIGNATURE_REQUIRED' });
   }
-  const permit = await securex()!.sx.redeemPermitDigest(t.holder, w.amount, permitDeadline);
-  const intent = withdrawIntentPayload(t.env.chainId, {
-    dealId: t.deal.id, network: t.network, destination: w.destination, amount: w.amount, permitDeadline,
-  });
-  if (!verifyPartySignature(permit as any, b.permitSignature, t.holder) || !signedBy(intent, b.intentSignature, t.holder)) {
+  const m = await withdrawalMessages(t, legs, permitDeadline);
+  if (!verifyPartySignature(m.permit as any, b.permitSignature, t.holder)
+    || m.intents.some((intent, i) => !signedBy(intent, intentSignatures[i] as string, t.holder))) {
     return reply.code(400).send({ error: 'the signatures do not match your key for this deal', code: 'SIGNATURE_INVALID' });
   }
 
   // Each rail's own reference: Stellar carries it as a memo; the Sepolia
   // payout contract derives it from destination, amount and a nonce, and
   // honours only that one -- so the burn must carry exactly it.
-  let redemptionRef: string;
-  let payoutNonce: string | null = null;
-  if (t.network === 'stellar-testnet') {
-    const rail = stellarRail()!;
-    if (!(await trustsAsset(rail, w.destination))) {
-      return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
+  const refs: Array<{ redemptionRef: string; payoutNonce: string | null }> = [];
+  for (const l of legs) {
+    if (l.network === 'stellar-testnet') {
+      const rail = stellarRail()!;
+      if (!(await trustsAsset(rail, l.destination))) {
+        return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
+      }
+      refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
+    } else {
+      const rail = sepoliaRail()!;
+      const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
+      refs.push({ redemptionRef: await evmRedemptionRef(rail, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
     }
-    redemptionRef = ethers.id(`settlx-withdrawal:${randomUUID()}`);
-  } else {
-    const rail = sepoliaRail()!;
-    if (w.amount > ((await rail.payout.maxPayout()) as bigint)) {
-      return reply.code(400).send({ error: 'that is above the most one withdrawal can pay out; withdraw it in parts' });
-    }
-    payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
-    redemptionRef = await evmRedemptionRef(rail, w.destination, w.amount, BigInt(payoutNonce));
   }
   if (typeof b.destroySignature === 'string') {
     const destroy = await destroyPayloadFor(t.deal.id, t.party);
@@ -4275,17 +4393,23 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
     }
     await repo.savePartySignature({ dealId: t.deal.id, action: 'destroy', party: t.party, signature: b.destroySignature });
   }
-  const row = await repo.createWithdrawal({
-    dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: t.network,
-    destination: w.destination, gross: w.amount.toString(),
-    fee: (w.amount - withdrawNet(w.amount)).toString(), net: withdrawNet(w.amount).toString(),
-    redemptionRef, payoutNonce,
-    permitDeadline: permitDeadline.toString(), permitSignature: b.permitSignature, intentSignature: b.intentSignature,
-  });
-  await repo.recordAudit(t.deal.id, t.u.sub, 'WITHDRAWAL_REQUESTED', {
-    network: t.network, destination: w.destination, amount: ethers.formatUnits(w.amount, t.env.decimals),
-  });
-  return reply.code(201).send({ id: row.id, status: row.status });
+  const batchId = legs.length > 1 ? randomUUID() : null;
+  const ids: string[] = [];
+  for (const [i, l] of legs.entries()) {
+    const row = await repo.createWithdrawal({
+      dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: l.network,
+      destination: l.destination, gross: l.amount.toString(),
+      fee: (l.amount - withdrawNet(l.amount)).toString(), net: withdrawNet(l.amount).toString(),
+      redemptionRef: refs[i].redemptionRef, payoutNonce: refs[i].payoutNonce,
+      permitDeadline: permitDeadline.toString(), permitSignature: b.permitSignature, intentSignature: intentSignatures[i] as string,
+      batchId, permitValue: batchId ? m.total.toString() : null,
+    });
+    ids.push(row.id);
+    await repo.recordAudit(t.deal.id, t.u.sub, 'WITHDRAWAL_REQUESTED', {
+      network: l.network, destination: l.destination, amount: ethers.formatUnits(l.amount, t.env.decimals),
+    });
+  }
+  return reply.code(201).send({ id: ids[0], ids, status: 'REQUESTED' });
 });
 
 /** DEVNET: a fresh Stellar testnet account that accepts the asset, to withdraw to. */

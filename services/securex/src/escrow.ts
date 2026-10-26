@@ -177,6 +177,8 @@ export interface Securex {
    */
   redeemWithPermit(
     owner: string, amount: bigint, origin: string, redemptionRef: string, deadline: bigint, signature: string,
+    /** What the permit allows, when one permit covers several withdrawals (a split): their total. */
+    permitValue?: bigint,
   ): Promise<{ txHash: string | null }>;
   /** Has this redemption been burned already? */
   redemptionDone(redemptionRef: string): Promise<boolean>;
@@ -460,7 +462,7 @@ export function connect(cfg: SecurexConfig): Securex {
       return issueUnder(to, amount, origin, depositRef);
     },
 
-    redeemWithPermit: async (owner, amount, origin, redemptionRef, deadline, signature) => {
+    redeemWithPermit: async (owner, amount, origin, redemptionRef, deadline, signature, permitValue = amount) => {
       const iss = issuerContract();
       if ((await iss.redemptionUsed(redemptionRef)) as boolean) return { txHash: null };
       // A crash between the permit and the burn leaves the allowance in
@@ -469,7 +471,7 @@ export function connect(cfg: SecurexConfig): Securex {
       if (allowance < amount) {
         const sig = ethers.Signature.from(signature);
         await send(() =>
-          asRegistrar.permit(owner, cfg.issuer, amount, deadline, sig.v, sig.r, sig.s, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+          asRegistrar.permit(owner, cfg.issuer, permitValue, deadline, sig.v, sig.r, sig.s, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
         );
       }
       try {

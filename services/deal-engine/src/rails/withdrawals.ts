@@ -29,6 +29,8 @@ export interface WithdrawalRow {
   permitSignature: string;
   /** EVM only: the payout contract's nonce for this withdrawal. */
   payoutNonce?: bigint;
+  /** What the signed permit allows, when it covers a whole split; else this leg's gross. */
+  permitValue?: bigint;
 }
 
 export interface WithdrawalDeps {

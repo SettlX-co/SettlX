@@ -759,6 +759,10 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   intentSignature: text('intent_signature').notNull(),
   /** EVM only: the nonce the payout contract's reference is built from. */
   payoutNonce: text('payout_nonce'),
+  /** The legs of one withdrawal split across rails share a batch... */
+  batchId: uuid('batch_id'),
+  /** ...and one permit, for their total. Null: the permit is for this leg alone. */
+  permitValue: text('permit_value'),
   status: text('status').notNull().default('REQUESTED'),
   burnTx: text('burn_tx'),
   payTx: text('pay_tx'),
