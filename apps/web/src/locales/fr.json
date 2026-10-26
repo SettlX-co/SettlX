@@ -975,6 +975,197 @@
     "passkeyRequiredBody": "Ce déploiement exige que les opérateurs se connectent avec une clé de sécurité ou la biométrie. Vous vous êtes connecté avec un mot de passe : les actions d'opérateur sont refusées jusqu'à une nouvelle connexion avec votre clé d'accès.",
     "passkeyRequiredAction": "Se déconnecter et utiliser ma clé d'accès"
   },
+  "howto": {
+    "title": "Comment fonctionne SettlX",
+    "subtitle": "Tout ce qu’il vous faut pour votre première opération, dans l’ordre où vous en aurez besoin.",
+    "glanceLabel": "En un coup d’œil",
+    "glance": [
+      {
+        "title": "Pour commencer",
+        "body": "Inscrivez-vous, faites vérifier votre entreprise, activez l’authentification à deux facteurs et créez votre coffre de clés."
+      },
+      {
+        "title": "Conclure la transaction",
+        "body": "L’acheteur propose les conditions et les jalons. Le vendeur accepte."
+      },
+      {
+        "title": "La financer",
+        "body": "L’acheteur paie le prix plus un fonds de garantie de 10 % dans l’escrow propre à la transaction."
+      },
+      {
+        "title": "Être payé",
+        "body": "Chaque jalon est libéré avec deux approbations sur trois. Personne ne déplace l’argent seul."
+      }
+    ],
+    "sections": [
+      {
+        "id": "setup",
+        "eyebrow": "Nouveau ici ? Commencez ici",
+        "title": "Vos premiers pas",
+        "steps": [
+          {
+            "title": "Créez votre compte",
+            "body": "Ouvrez le lien d’invitation que vous avez reçu, ou choisissez Nouveau sur SettlX ? sur la page de connexion. Votre compte appartient à votre entreprise, et vous vous connectez avec votre e-mail et votre mot de passe."
+          },
+          {
+            "title": "Faites vérifier votre entreprise",
+            "body": "Ouvrez Vérification et passez les contrôles. Vous pouvez effectuer des transactions dès que votre entreprise est vérifiée, et votre contrepartie passe les mêmes contrôles."
+          },
+          {
+            "title": "Activez l’authentification à deux facteurs",
+            "body": "Ouvrez le menu du compte en bas de la barre latérale et choisissez Sécurité. Choisissez UNE méthode : une clé d’accès — votre empreinte, votre visage ou votre code — ou une application d’authentification sur votre téléphone. Pas besoin des deux. Nous recommandons la clé d’accès, car c’est aussi elle qui ouvre votre coffre de clés à l’étape suivante."
+          },
+          {
+            "title": "Créez votre coffre de clés",
+            "body": "Ouvrez Coffre de clés et choisissez Créer le coffre avec une clé d’accès. Le coffre génère les clés avec lesquelles vous signez vos transactions : votre clé d’accès l’ouvre, et SettlX ne le peut pas. Une part de récupération ne s’affiche qu’une seule fois — conservez-la en dehors de ce navigateur, dans un gestionnaire de mots de passe ou sur papier."
+          }
+        ]
+      },
+      {
+        "id": "session",
+        "eyebrow": "À chaque session",
+        "title": "À chaque connexion",
+        "steps": [
+          {
+            "title": "Déverrouillez votre coffre",
+            "body": "Ouvrez Coffre de clés et choisissez Déverrouiller avec la clé d’accès. Le coffre ne s’ouvre que pour cet onglet du navigateur : un nouvel onglet ou un rechargement vous le redemande. C’est voulu : la clé ne reste jamais ouverte plus longtemps que vous ne l’utilisez."
+          }
+        ]
+      },
+      {
+        "id": "agree",
+        "eyebrow": "Acheteur et vendeur",
+        "title": "Conclure une transaction",
+        "steps": [
+          {
+            "title": "Acheteur — créez la transaction",
+            "body": "Dans Transactions, choisissez Nouveau deal. Décrivez la marchandise, le montant et la devise, ainsi que les jalons : les étapes auxquelles l’argent est libéré, par exemple au chargement et à l’arrivée."
+          },
+          {
+            "title": "Acheteur — envoyez-la au vendeur",
+            "body": "Choisissez Soumettre au vendeur. La transaction reste Proposée jusqu’à la réponse du vendeur."
+          },
+          {
+            "title": "Vendeur — acceptez ou refusez",
+            "body": "Le vendeur relit les conditions et choisit Accepter la transaction. En cas de refus, la transaction retourne à l’acheteur pour qu’il la modifie."
+          }
+        ]
+      },
+      {
+        "id": "fund",
+        "eyebrow": "Acheteur",
+        "title": "Financer la transaction",
+        "steps": [
+          {
+            "title": "Ce que vous payez",
+            "body": "Le prix plus un fonds de garantie de 10 % ; la transaction affiche le total exact à payer. Le fonds couvre les frais de plateforme de 2 % et les coûts propres à la transaction, comme l’inspection ou la douane. Ce qu’il n’utilise pas vous revient à la clôture de la transaction."
+          },
+          {
+            "title": "Comment vous payez",
+            "body": "Sur SecureX, ouvrez un dépôt Stellar depuis la page de la transaction et envoyez le montant indiqué (sur le devnet, un clic l’envoie pour vous). Une fois le dépôt arrivé, approuvez la finalisation : vous signez une fois dans votre navigateur, et la transaction est financée et activée, sans portefeuille ni frais de gas. Ensuite, chaque partie peut retirer ce qu’elle détient vers un compte Stellar. Chaque sens coûte 0,2 %. Pour les transactions Stellar, payez par dépôt crypto vers l’escrow de la transaction, ou par virement bancaire pour les transactions prévues en monnaie classique."
+          },
+          {
+            "title": "Où se trouve votre argent",
+            "body": "Dans un escrow propre à cette seule transaction. Pour en déplacer une partie, il faut deux approbations sur trois — l’acheteur, le vendeur et SettlX."
+          }
+        ]
+      },
+      {
+        "id": "deliver",
+        "eyebrow": "Jalon par jalon",
+        "title": "Livraison et paiement",
+        "steps": [
+          {
+            "title": "Vendeur — déclarez la livraison",
+            "body": "Quand un jalon est terminé, le vendeur choisit Déclarer livré sur ce jalon. Il apparaît alors comme Livré — en attente de validation."
+          },
+          {
+            "title": "Acheteur — vérifiez",
+            "body": "L’acheteur contrôle les documents et valide le jalon, ou le conteste en indiquant la raison."
+          },
+          {
+            "title": "Libération",
+            "body": "Un jalon validé est libéré avec deux approbations sur trois. Le vendeur reçoit le montant complet du jalon : les coûts sont prélevés sur le fonds de garantie, jamais sur le prix."
+          },
+          {
+            "title": "Clôture",
+            "body": "Quand le dernier jalon est payé, la transaction se termine et la part inutilisée du fonds de garantie revient à l’acheteur."
+          }
+        ]
+      },
+      {
+        "id": "problems",
+        "eyebrow": "Litiges et remboursements",
+        "title": "En cas de problème",
+        "steps": [
+          {
+            "title": "Contester un jalon",
+            "body": "Chaque partie peut contester un jalon en expliquant pourquoi. SettlX l’examine et tranche entre libérer l’argent au vendeur et rembourser l’acheteur — et cette décision demande encore une seconde approbation avant tout mouvement d’argent."
+          },
+          {
+            "title": "La date de remboursement",
+            "body": "Chaque transaction a une date de remboursement. Si rien n’a été libéré d’ici là, l’acheteur peut choisir Réclamer le remboursement sur la transaction et récupérer son argent."
+          }
+        ]
+      }
+    ],
+    "feesTitle": "Ce que ça coûte",
+    "fees": [
+      {
+        "label": "Frais de plateforme",
+        "value": "2 %",
+        "note": "Sur la transaction, payés par l’acheteur, prélevés sur le fonds de garantie."
+      },
+      {
+        "label": "Fonds de garantie",
+        "value": "10 %",
+        "note": "En plus du prix. Couvre les frais et les coûts de la transaction ; le reste est restitué."
+      },
+      {
+        "label": "Apporter de l’argent sur SecureX depuis une autre chaîne",
+        "value": "0,2 %",
+        "note": ""
+      },
+      {
+        "label": "Le retirer",
+        "value": "0,2 %",
+        "note": ""
+      }
+    ],
+    "feesNote": "Déplacer de l’argent entre les parties au sein d’une transaction ne coûte rien de plus.",
+    "privacyTitle": "Votre confidentialité",
+    "privacy": [
+      "Vos documents sont chiffrés, chacun avec sa propre clé.",
+      "Le registre public montre des montants et des dates — jamais qui vous êtes, ce que vous expédiez, ni où cela va.",
+      "Chaque transaction utilise de nouvelles adresses : vos transactions ne peuvent pas être reliées entre elles.",
+      "SettlX peut ouvrir vos documents, car il le faut pour trancher un litige. Chaque accès est enregistré."
+    ],
+    "demoTitle": "Voir un règlement en action",
+    "demoBody": "Vos vraies transactions se règlent aussi sur SecureX. Cet écran déroule un règlement complet dans un seul onglet, avec l’acheteur, le vendeur et SettlX côte à côte — pratique pour voir qui signe quoi avant votre première transaction.",
+    "helpTitle": "Quand quelque chose semble anormal",
+    "help": [
+      {
+        "q": "« Votre coffre de clés est verrouillé »",
+        "a": "Ouvrez Coffre de clés et choisissez Déverrouiller avec la clé d’accès. Chaque onglet du navigateur se déverrouille séparément."
+      },
+      {
+        "q": "« Enregistrez d’abord une clé d’accès dans Sécurité »",
+        "a": "Votre coffre s’ouvre avec une clé d’accès : ajoutez-en une dans Sécurité avant de créer le coffre."
+      },
+      {
+        "q": "« La configuration de la clé d’accès a été annulée ou a expiré »",
+        "a": "La fenêtre de votre appareil s’est fermée avant votre réponse. Réessayez et répondez tout de suite."
+      },
+      {
+        "q": "« Votre session a expiré »",
+        "a": "Connectez-vous à nouveau. Rien de ce qui est en cours n’est perdu : vos transactions sont conservées sur le serveur et sur la chaîne."
+      },
+      {
+        "q": "J’ai perdu ma clé d’accès",
+        "a": "Ce navigateur et la part de SettlX peuvent ensemble restaurer votre coffre. Si vous avez perdu à la fois votre clé d’accès et ce navigateur, il vous faut la part de récupération enregistrée à la création du coffre."
+      }
+    ]
+  },
   "firstSteps": {
     "title": "Vos premiers pas",
     "progress": "{{done}} sur {{total}} terminées",

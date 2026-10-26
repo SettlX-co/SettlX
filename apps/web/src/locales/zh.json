@@ -16,20 +16,34 @@
     "switchLight": "切换到浅色",
     "switchDark": "切换到深色",
     "menu": "菜单",
+    "tagline": "贸易担保平台",
+    "securityTitle": "非托管型担保",
+    "securityBody": "资金锁定在 2/3 多签的 Soroban 合约中，SettlX 绝不会单独保管资金。",
+    "security": "安全",
+    "options": "选项",
+    "collapse": "收起侧边栏",
+    "expand": "展开侧边栏",
+    "verification": "验证",
+    "kyc": "验证队列",
     "securex": "SecureX",
-    "vault": "密钥保险库"
+    "vault": "密钥保险库",
+    "howto": "如何使用"
   },
   "common": {
     "loading": "加载中…",
     "back": "返回",
+    "continue": "继续",
     "open": "打开",
     "cancel": "取消",
     "save": "保存",
     "remove": "删除",
     "copy": "复制",
     "copied": "已复制到剪贴板。",
+    "sessionExpired": "您的会话已过期，请重新登录。",
     "refresh": "刷新",
     "close": "关闭",
+    "search": "搜索…",
+    "noResults": "没有结果。",
     "showPassword": "显示密码",
     "hidePassword": "隐藏密码"
   },
@@ -57,7 +71,37 @@
     "completed": "已完成",
     "cancelled": "已取消",
     "disputed": "争议中",
-    "refunded": "已退款"
+    "refunded": "已退款",
+    "released": "已释放"
+  },
+  "milestoneState": {
+    "PENDING": "待处理",
+    "CLAIMED": "已交付，等待审核",
+    "ACCEPTED": "已批准",
+    "DISPUTED": "争议中",
+    "RELEASED": "已付款"
+  },
+  "missionStatus": {
+    "ASSIGNED": "已分配",
+    "ACCEPTED": "已接受",
+    "SUBMITTED": "报告已提交",
+    "PAID": "已付款",
+    "DECLINED": "已拒绝"
+  },
+  "amendmentStatus": {
+    "PROPOSED": "待批准",
+    "ACCEPTED": "已接受",
+    "REJECTED": "已拒绝"
+  },
+  "bankTransferStatus": {
+    "PENDING": "待审核",
+    "CONFIRMED": "已确认",
+    "REJECTED": "已拒绝"
+  },
+  "proposalKind": {
+    "RELEASE": "释放资金",
+    "REFUND": "退款",
+    "FINALISE": "完成确认"
   },
   "login": {
     "title": "登录",
@@ -66,8 +110,29 @@
     "submit": "登录",
     "error": "登录失败",
     "signingIn": "登录中…",
+    "mfaTitle": "输入您的验证码",
+    "mfaCodeHint": "打开您的验证器应用，输入 6 位验证码。",
+    "mfaRecoveryHint": "输入您设置双重验证时保存的恢复码之一。",
+    "mfaSubmit": "验证",
+    "mfaBack": "返回",
+    "mfaError": "该验证码无效",
+    "mfaUseRecoveryInstead": "改用恢复码",
+    "mfaUseCodeInstead": "改用验证器应用",
     "quickLogin": "演示快速登录",
     "brandSubtitle": "面向国际贸易的非托管型履约保障基础设施，在 SecureX 上结算。",
+    "createAccount": "创建账户",
+    "haveAccount": "已有账户？",
+    "noAccount": "初次使用 SettlX？",
+    "signUp": "创建账户",
+    "creating": "正在创建账户…",
+    "backToSignIn": "返回登录",
+    "displayName": "您的姓名",
+    "iAm": "我是",
+    "buyer": "买方",
+    "seller": "卖方",
+    "passwordHint": "至少 8 个字符",
+    "signupClosed": "此部署已关闭账户创建。",
+    "signupError": "无法创建账户",
     "mfaPasskeyTitle": "确认是您本人",
     "mfaPasskeyHint": "使用您注册的通行密钥——指纹、面容、设备 PIN 或安全密钥。",
     "mfaPasskeyButton": "使用通行密钥",
@@ -80,13 +145,37 @@
     "createTitle": "创建交易",
     "youAreBuyer": "您是买方",
     "create": "创建草稿",
+    "createAndSend": "创建并发送给卖方",
     "creating": "创建中…",
+    "advancedDetails": "高级详情（港口、国际贸易术语、适用法律、信用证、里程碑拆分）",
+    "stepOf": "第 {{n}} 步，共 {{total}} 步",
+    "step1Title": "基本信息",
+    "step1Hint": "和谁交易、用于什么、金额多少。",
+    "step2Title": "条款",
+    "step2Hint": "资金如何、何时流转。默认设置适用于大多数交易，只需修改您需要的部分。",
+    "step3Title": "审核",
+    "step3Hint": "在发给卖方之前，请检查下面的所有内容。",
+    "reviewNotSet": "未设置",
+    "reviewYes": "是",
+    "reviewNo": "否",
+    "defaultMilestoneTitle": "交付",
+    "splitMilestones": "拆分为多个里程碑",
+    "splitMilestonesHint": "默认关闭：全部金额在一个里程碑中释放。交易发送后里程碑即被锁定，如需分期，请现在设置。",
+    "newDeal": "新建交易",
     "createGetLink": "创建并获取链接",
     "draftCreated": "草稿 {{reference}} 已创建。打开以审核并提交给卖方。",
     "seller": "卖方",
     "selectSeller": "选择卖方…",
     "newSeller": "+ 新建",
+    "pickSellerTitle": "选择卖方",
+    "pickSellerForCategory": "显示 {{category}} 的卖方（以及未设置类别的卖方）。",
+    "noSellersForCategory": "还没有卖方被标记为 {{category}}。",
+    "newSellerForCategory": "{{category}} 的新卖方",
+    "searchSellerPlaceholder": "按名称或国家搜索…",
+    "noSellersFound": "没有符合搜索条件的卖方。",
+    "searchCountryPlaceholder": "搜索国家…",
     "amount": "总金额",
+    "amountInvalid": "请输入正数，例如 100.00",
     "asset": "货物 / 描述",
     "assetPlaceholder": "例如：20吨原味腰果",
     "inspector": "检验员（可选）",
@@ -106,6 +195,8 @@
     "days90": "90 天",
     "onboardingTitle": "初次使用？这是最快的方式。",
     "onboardingBody": "选择卖方，用简单的语言描述货物，然后点击“用 AI 填写”自动完成第一步的其余内容。接下来是里程碑和文件——每完成一步就会自动折叠。",
+    "onboardingTitleSeller": "初次使用？了解它如何运作。",
+    "onboardingBodySeller": "买方会向您发送一笔交易，这里会显示为“已提议”。打开它，查看条款，选择接受或拒绝。您接受后，买方为担保账户注资，您就可以开始了。在双方都同意之前，不会锁定任何资金。",
     "milestonesHeading": "里程碑与付款释放",
     "total": "合计",
     "mustEqual100": "（必须等于 100%）",
@@ -117,6 +208,7 @@
     "noDocuments": "尚未添加文件。",
     "inviteSeller": "邀请新卖方",
     "inviteHint": "对方会立即出现在您的卖方列表中。请将下方链接发送给对方以设置密码。",
+    "inviteCategoryHint": "对方会被标记在 {{category}} 下。",
     "inviteName": "姓名",
     "inviteEmail": "邮箱",
     "sellerCreated": "卖方已创建并已选择。请分享以下注册链接：",
@@ -126,9 +218,20 @@
     "noDeals": "暂无交易。",
     "searchPlaceholder": "搜索编号或货物…",
     "allStates": "所有状态",
+    "filterByState": "按状态筛选",
     "pageSummary": "第 {{from}}–{{to}} 项，共 {{total}} 项",
     "prevPage": "← 上一页",
     "nextPage": "下一页 →",
+    "hint": {
+      "draftIncomplete": "草稿：尚未发送",
+      "awaitingYourResponse": "等待您回应",
+      "awaitingSeller": "等待卖方",
+      "awaitingWireFunding": "等待电汇注资",
+      "awaitingActivation": "等待启用",
+      "inProgress": "进行中",
+      "disputed": "争议中",
+      "claimRefund": "可退款：去申请"
+    },
     "lcMode": "以信用证方式开立",
     "lcModeHint": "为此交易生成正式的跟单信用证。",
     "productType": "产品类型",
@@ -168,8 +271,73 @@
     },
     "goVerify": "验证我的身份"
   },
+  "security": {
+    "title": "安全",
+    "subtitle": "添加第二重验证，这样仅凭密码无法登录。",
+    "statusEnabled_one": "双重验证已开启：已注册 {{count}} 个验证方式。",
+    "statusEnabled_other": "双重验证已开启：已注册 {{count}} 个验证方式。",
+    "statusDisabled": "双重验证未开启。",
+    "appsHeading": "验证器应用",
+    "authenticatorApp": "验证器应用",
+    "addedOn": "添加于 {{date}}",
+    "lastUsed": "上次使用 {{date}}",
+    "setupTitle": "设置验证器应用",
+    "setupHint": "适用于 Google Authenticator、Authy、1Password 或任何 TOTP 应用。",
+    "setupButton": "设置",
+    "scanTitle": "扫描二维码",
+    "qrAlt": "用于绑定验证器应用的二维码",
+    "manualEntryHint": "无法扫描？请手动输入此代码：",
+    "confirmCodeLabel": "输入应用显示的 6 位验证码",
+    "confirmButton": "确认",
+    "codeMismatch": "验证码不匹配，请检查应用后重试。",
+    "enrolledToast": "验证器应用已添加。",
+    "removedToast": "验证方式已移除。",
+    "removeConfirmTitle": "移除此验证方式？",
+    "removeConfirmBody": "登录时将不再接受“{{label}}”。",
+    "recoveryCodesTitle": "保存您的恢复码",
+    "recoveryCodesHint": "如果您无法使用验证器应用，每个恢复码可使用一次。请妥善保存，它们不会再次显示。",
+    "download": "下载",
+    "savedContinue": "我已保存",
+    "recoveryHeading": "恢复码",
+    "recoveryRemaining_one": "还剩 {{count}} 个未使用的恢复码。",
+    "recoveryRemaining_other": "还剩 {{count}} 个未使用的恢复码。",
+    "recoveryNone": "没有剩余的恢复码。请生成一组新的，这样丢失验证器时就不会被锁在外面。",
+    "regenerate": "生成新的恢复码",
+    "regenConfirmTitle": "生成新的恢复码？",
+    "regenConfirmBody": "您现有的恢复码会立即失效，只有新的一组有效。请在关闭此页面之前保存好新的恢复码。",
+    "passwordHeading": "密码",
+    "passwordHint": "其他所有防护都建立在这项凭据之上。有任何疑虑就更换它。",
+    "changePassword": "更改密码",
+    "passwordChanged": "密码已更改。",
+    "passkeysHeading": "通行密钥",
+    "passkey": "通行密钥",
+    "passkeyTitle": "添加通行密钥",
+    "passkeyHint": "使用安全密钥。与验证码不同，它无法被钓鱼骗取。",
+    "passkeyHintPlatform": "使用本设备的指纹、面容或 PIN。与验证码不同，它无法被钓鱼骗取。",
+    "passkeyButton": "添加通行密钥",
+    "passkeyWaiting": "正在等待您的设备…",
+    "passkeyThisDevice": "本设备",
+    "passkeySecurityKey": "安全密钥",
+    "passkeyCeremony": "通行密钥设置",
+    "passkeyFailed": "无法注册该通行密钥，请重试。",
+    "passkeyEnrolledToast": "已添加通行密钥。",
+    "confirmWithPassword": "输入当前密码以确认",
+    "confirmWithPasskey": "改用通行密钥",
+    "removedLastToast": "已移除该因素。此账户的双重验证现已关闭。",
+    "twoFactorTitle": "双重验证",
+    "twoFactorChoose": "二选一：通行密钥或验证器应用。无需两者都选。",
+    "twoFactorChooseMore": "您可以再添加另一种方式作为备用，以防丢失最初设置的设备。",
+    "twoFactorOperator": "运营账户需要通行密钥。验证器应用只能作为备用，不能替代。",
+    "recommended": "推荐",
+    "required": "必需",
+    "backupOnly": "仅作备用",
+    "passkeyVaultNote": "它也用于解锁您的密钥保险库，而交易需要用到保险库。",
+    "or": "或"
+  },
   "control": {
     "title": "检验员工作台",
+    "onboardingTitle": "初次使用？了解任务如何运作。",
+    "onboardingBody": "当您所在港口和产品类别的交易需要检验时，您会被分配一项任务。打开任务，选择接受或拒绝，然后对照清单核实货物，并在提交前附上照片。任务一经接受，报酬立即进入您的钱包。",
     "missions": "任务",
     "trust": "信任度",
     "earned": "已赚取",
@@ -181,6 +349,14 @@
     "lcDeal": "信用证",
     "fee": "费用",
     "acceptMission": "接受任务",
+    "stepOf": "第 {{n}} 步，共 {{total}} 步",
+    "continue": "继续",
+    "stepChecklistTitle": "现场检查",
+    "stepChecklistHint": "现场核实后，逐项确认每个检查项。",
+    "stepPhotosTitle": "照片",
+    "stepPhotosHint": "请至少添加一张照片，作为您检验的证据。",
+    "stepReviewTitle": "评分与备注",
+    "stepReviewHint": "可选：在确认前为各方评分，并补充您的观察。",
     "checklist": "现场检查项",
     "lcRespected": "信用证条款已得到遵守",
     "deliveryNoteOk": "送货单符合要求",
@@ -211,9 +387,29 @@
     "sellerAcceptedHint": "卖方已接受——请在下方完成以配置并注资担保账户。",
     "timelockExpiredHint": "退款窗口期已过，仍未释放资金。",
     "claimTimelockRefund": "申请退款",
+    "banner": {
+      "buyerCanSubmit": "可以发送了：请查看下方详情，然后提交给卖方。",
+      "sellerCanRespond": "这笔交易在等您：接受以继续，或拒绝。",
+      "buyerCanClaimTimelock": "退款窗口期已过，仍未释放资金，您现在可以申请取回资金。",
+      "buyerAwaitingFiatFunding": "请在下方通过银行电汇为此交易注资，以启用担保账户。",
+      "operatorCanFinalise": "卖方已接受：请在“治理”标签页中完成确认，以配置并注资担保账户。",
+      "draft": "草稿：卖方暂时看不到。",
+      "buyerAwaitingSeller": "已发送给卖方，等待对方接受或拒绝。",
+      "awaitingSeller": "等待卖方接受或拒绝。",
+      "sellerAwaitingFunding": "您已接受，等待买方为担保账户注资。",
+      "awaitingActivation": "已接受，等待担保账户启用。",
+      "disputedOperator": "有里程碑存在争议：请到“里程碑”标签页进行仲裁。",
+      "disputedParty": "有里程碑存在争议：运营方将审核并解决。",
+      "active": "进行中：资金存放在担保账户中，直到里程碑通过验证。",
+      "completed": "已完成：所有资金均已结算。",
+      "cancelled": "此交易已取消。",
+      "refunded": "此交易已退款给买方。",
+      "default": "目前无需操作。"
+    },
     "fundByWireHeading": "通过银行电汇为此交易注资",
     "fundByWireSubtitle": "此交易已设置为法币注资方式——电汇确认后担保账户即会激活。",
     "amountDueHint": "应付总额：{{amount}} {{currency}}（发票金额 + 手续费 + 10% 缓冲金）",
+    "amountDueHintFund": "应付总额：{{amount}} {{currency}}（发票金额加 10% 担保金：平台费从担保金中支付，交易未用完的部分会退还）",
     "requestTransfer": "申请银行转账",
     "transferRequested": "银行转账申请已创建——请查看下方电汇信息。",
     "myTransfersForDeal": "本交易的我的转账记录",
@@ -270,11 +466,15 @@
     "auditTrail": "审计轨迹",
     "auditShow": "显示事件",
     "auditHide": "隐藏事件",
+    "supportingDocsHeading": "证明文件",
+    "supportingDocsSubtitle": "可锚定任何与此交易相关的文件，如发票、装箱单、往来函件。只保存文件名和内容哈希，哈希可以证明文件之后没有被改动。",
     "tabDocuments": "文件",
     "tabMilestones": "里程碑与检验",
     "tabGovernance": "治理",
     "tabHistory": "历史记录",
+    "duplicate": "复制",
     "governanceNone": "目前无需任何签署。",
+    "governanceHint": "这些 2/3 批准也会显示在“批准”中。",
     "approvalsOf": "已获 {{collected}} / {{threshold}} 项批准",
     "executed": "已执行 ✓",
     "executedMsg": "{{title}} 已执行。",
@@ -288,10 +488,15 @@
     "controlLc": "信用证",
     "controlDeliveryNote": "送货单",
     "controlContents": "集装箱内容",
-    "controllerPaid": "已向检验员支付 {{amount}} USDC"
+    "controllerPaid": "已向检验员支付 {{amount}} USDC",
+    "thresholdMetNotExecuted": "批准已齐，但链上步骤尚未执行，需要由 SettlX 重试。",
+    "securexBadge": "在 SecureX 上结算",
+    "securexHint": "买方和卖方用各自的密钥保险库签名来批准资金步骤；SettlX 无法代他们签名。",
+    "approveInspectionFee": "从您的担保金中批准 {{fee}} 的检验费"
   },
   "wallet": {
     "title": "钱包",
+    "pageSubtitle": "余额、存款和提款目的地",
     "loading": "正在加载您的钱包…",
     "noBalances": "无余额",
     "tabOverview": "概览",
@@ -321,6 +526,7 @@
     "tabCrypto": "加密货币存款",
     "tabBank": "银行转账",
     "cryptoHint": "从任意外部钱包向此地址发送 USDC 或 EURC（Stellar 测试网）。交易确认后资金将自动到账。",
+    "cryptoHintSecurex": "请将镜像资产发送到 SecureX 上的此地址。不要把 Stellar 或其他链的资产发到这里：此地址只存在于 SecureX，从其他链发来的任何资产都会丢失。",
     "recentDeposits": "近期存款",
     "noDeposits": "暂无存款记录。",
     "bankNote": "备注（可选）",
@@ -332,7 +538,10 @@
     "bankReferenceHint": "您必须在转账中注明此备注，否则无法与您的账户匹配。",
     "bankDemoNotice": "演示/测试网功能——不会执行真实银行转账。运营方会根据（模拟的）银行对账单手动确认到账。",
     "bankNewRequest": "+ 新建申请",
-    "myTransfers": "您的转账申请记录"
+    "myTransfers": "您的转账申请记录",
+    "topUpLabel": "测试资金：",
+    "topUpDone": "已向您的钱包铸造 {{amount}} {{currency}}。",
+    "topUpFailed": "无法铸造测试资金"
   },
   "approvals": {
     "consoleTitle": "审批控制台",
@@ -384,6 +593,8 @@
   "dashboard": {
     "heading": "仪表盘",
     "subtitle": "涵盖交易量、检验员表现、争议与资金库的运营关键指标。",
+    "onboardingTitle": "初次使用？这些最重要。",
+    "onboardingBody": "“批准”和“争议”是您的待办队列，侧边栏的徽标会显示有多少在等您处理。下面的所有内容都是只读快照；点击指标卡片可直接跳到对应页面。",
     "volumeHeading": "交易量与活跃度",
     "totalDeals": "交易总数",
     "totalVolume": "总交易额（所有币种）",
@@ -422,7 +633,8 @@
     "age": "持续时间",
     "amount": "金额",
     "today": "今天",
-    "daysAgo": "{{days}} 天前"
+    "daysAgo": "{{days}} 天前",
+    "stale": "已过时"
   },
   "register": {
     "title": "卖方注册",
@@ -537,6 +749,7 @@
   "admin": {
     "heading": "用户",
     "subtitle": "创建买方、卖方和检验员账户——可逐个创建，也可通过 CSV 批量导入。",
+    "createSectionTitle": "新账户",
     "email": "邮箱",
     "name": "姓名",
     "role": "角色",
@@ -547,6 +760,8 @@
     "homePorts": "常驻港口（UN/LOCODE）",
     "zones": "覆盖区域（国家代码）",
     "productTypes": "产品类型",
+    "sellerProductTypes": "产品类别",
+    "sellerProductTypesHint": "此卖方经营的品类，买方创建交易时用来筛选卖方列表。留空则在所有类别中都显示。",
     "missionFee": "任务费用（USDC）",
     "create": "创建账户",
     "importCsv": "导入 CSV",
@@ -584,30 +799,459 @@
     "sigBeneficiary": "受益人（卖方）",
     "sigDate": "日期"
   },
-  "security": {
-    "passwordHeading": "密码",
-    "passwordHint": "其他所有防护都建立在这项凭据之上。有任何疑虑就更换它。",
-    "changePassword": "更改密码",
-    "passwordChanged": "密码已更改。",
-    "passkeysHeading": "通行密钥",
-    "passkey": "通行密钥",
-    "passkeyTitle": "添加通行密钥",
-    "passkeyHint": "使用安全密钥。与验证码不同，它无法被钓鱼骗取。",
-    "passkeyHintPlatform": "使用本设备的指纹、面容或 PIN。与验证码不同，它无法被钓鱼骗取。",
-    "passkeyButton": "添加通行密钥",
-    "passkeyWaiting": "正在等待您的设备…",
-    "passkeyThisDevice": "本设备",
-    "passkeySecurityKey": "安全密钥",
-    "passkeyCeremony": "通行密钥设置",
-    "passkeyFailed": "无法注册该通行密钥，请重试。",
-    "passkeyEnrolledToast": "已添加通行密钥。",
-    "confirmWithPassword": "输入当前密码以确认",
-    "confirmWithPasskey": "改用通行密钥",
-    "removedLastToast": "已移除该因素。此账户的双重验证现已关闭。"
+  "kyc": {
+    "title": "身份验证",
+    "formTitle": "您的信息",
+    "submit": "提交审核",
+    "submitted": "已提交审核。",
+    "submitFailed": "无法提交",
+    "legalName": "法定名称",
+    "companyName": "公司",
+    "registrationNumber": "注册号",
+    "country": "国家（ISO 代码）",
+    "dateOfBirth": "出生日期",
+    "documentType": "证件类型",
+    "documentNumber": "证件号码",
+    "documentTitle": "身份证件",
+    "documentHint": "护照的照片页，或身份证的正反两面。请提供清晰的照片或扫描件，格式为 PDF、JPEG、PNG 或 WebP。文件加密存储，仅 SettlX 可读取。",
+    "documentOnFile": "已收到文件",
+    "chooseFile": "选择文件",
+    "documentUploaded": "文件已上传。",
+    "uploadFailed": "上传失败",
+    "approvedFor": "已验证为 {{name}}",
+    "doc": {
+      "passport": "护照",
+      "national_id": "身份证"
+    },
+    "status": {
+      "NONE": "未开始",
+      "PENDING": "审核中",
+      "APPROVED": "已验证",
+      "REJECTED": "已拒绝",
+      "NOT_APPLICABLE": "—"
+    },
+    "explain": {
+      "NONE": "验证身份后才能创建交易。只需一分钟，由 SettlX 审核。",
+      "PENDING": "您的信息正等待 SettlX 审核。您仍可浏览，获批后即可创建交易。",
+      "APPROVED": "您已通过验证，可以创建交易。",
+      "REJECTED": "您的提交未被接受。请更正下方信息后重新提交。",
+      "NOT_APPLICABLE": ""
+    },
+    "unsupportedType": "请上传 PDF，或文件的 JPEG、PNG、WebP 照片。",
+    "sideFront": "证件正面",
+    "sideBack": "证件背面（带有 <<< 的那几行）",
+    "sidePassport": "护照照片页",
+    "replaceFile": "替换"
+  },
+  "kycQueue": {
+    "title": "验证队列",
+    "empty": "没有待审核的内容。",
+    "approve": "批准",
+    "reject": "拒绝",
+    "approved": "已批准。",
+    "rejected": "已拒绝。",
+    "failed": "无法记录该决定",
+    "reasonRequired": "拒绝时必须填写原因。",
+    "notePlaceholder": "原因（拒绝时必填）",
+    "documentOnFile": "已存档文件",
+    "noDocument": "无文件",
+    "decidedBy": "由 {{who}} 决定",
+    "filter": {
+      "PENDING": "待处理",
+      "ALL": "全部"
+    },
+    "doc": {
+      "passport": "护照",
+      "national_id": "身份证"
+    },
+    "awaitingSettlx": "等待 SettlX 审核。",
+    "viewDocument": "查看证件",
+    "documentTitle": "身份证件：{{name}}",
+    "documentLogged": "打开此文件的操作会记录在审计日志中。",
+    "documentFailed": "无法打开该文件。",
+    "documentIntegrity": "存储的文件与上传的内容不一致，因此不予显示。请让申请人重新上传。",
+    "erase": "删除身份数据",
+    "eraseTitle": "删除身份数据：{{name}}",
+    "eraseBody": "这会删除证件扫描件以及此申请中的所有个人信息，且无法撤销。审计日志只保留申请曾经存在、决定的时间以及此次删除的记录。该账户在重新通过验证之前无法再进行交易。",
+    "eraseReason": "原因（记录在审计日志中）",
+    "eraseReasonRequired": "必须填写原因。",
+    "eraseConfirm": "永久删除",
+    "cancel": "取消",
+    "erased": "身份数据已删除。",
+    "eraseFailed": "无法删除数据。",
+    "notDeletable": "此文件在存储迁移之前存放在公共网络上，无法在此删除。未删除任何内容。",
+    "erasedNote": "身份数据已删除。仅保留申请曾经存在的记录。",
+    "viewFront": "查看正面",
+    "viewBack": "查看背面",
+    "check": {
+      "title": "文件检查",
+      "running": "正在读取文件…",
+      "error": "无法运行文件检查。请打开扫描件，用肉眼检查。",
+      "rerun": "重新检查",
+      "rerunStarted": "正在重新检查文件。",
+      "rerunFailed": "无法启动检查。",
+      "checkDigitsOk": "MRZ 校验位正确",
+      "checkDigitsFailed": "MRZ 校验位不匹配",
+      "readFrom": {
+        "front": "从正面读取",
+        "back": "从背面读取"
+      },
+      "readOnDocument": "文件上的信息：{{name}}，出生于 {{dob}}，有效期至 {{expiry}}",
+      "unreadableHint": "未找到机器可读区域。照片可能模糊、被裁剪，或拍的是另一面。请用肉眼检查扫描件，或要求提供更清晰的照片。",
+      "verdict": {
+        "consistent": "与填写的信息一致",
+        "needs_attention": "需要仔细查看",
+        "unreadable": "无法读取"
+      },
+      "field": {
+        "name": "姓名",
+        "dateOfBirth": "出生日期",
+        "documentNumber": "号码",
+        "country": "国家",
+        "documentType": "类型",
+        "expiry": "有效期"
+      },
+      "agreement": {
+        "match": "一致",
+        "partial": "部分一致",
+        "mismatch": "不一致",
+        "not_given": "未填写",
+        "not_on_document": "文件上没有"
+      },
+      "expiry": {
+        "valid": "有效",
+        "expired": "已过期",
+        "unknown": "未知"
+      }
+    },
+    "sanctions": {
+      "title": "制裁名单筛查",
+      "status": {
+        "clear": "无匹配",
+        "review": "可能匹配",
+        "unavailable": "名单未加载"
+      },
+      "notScreened": "尚未筛查",
+      "rescreen": "重新筛查",
+      "screenFailed": "无法筛查。",
+      "stale": "有名单已超过三天未更新。",
+      "similarity": "姓名相似度 {{pct}}%",
+      "birthYear": {
+        "match": "出生年份一致",
+        "differs": "出生年份不同",
+        "unknown": "没有可比对的出生年份"
+      },
+      "nationality": {
+        "match": "国籍一致",
+        "differs": "国籍不同",
+        "unknown": "没有可比对的国籍"
+      },
+      "against": "匹配到“{{name}}”",
+      "discounted": "已排除：出生年份不同",
+      "reviewHint": "请在来源处打开每个列出的条目，确认申请人不是该人或该公司。批准时需要填写书面原因，并记录在审计日志中。",
+      "reasonRequired": "此申请可能匹配制裁名单，或尚未筛查。请在原因框中写明您批准的理由。",
+      "listsAsOf": "制裁名单更新至：{{lists}}",
+      "listsNotReady": "制裁名单尚未加载，因此所有申请都显示为未筛查。"
+    },
+    "viewSelfie": "查看自拍",
+    "liveness": {
+      "title": "自拍检查",
+      "notDone": "未完成",
+      "verdict": {
+        "passed": "真人",
+        "failed": "未确认"
+      },
+      "document": {
+        "match": "人脸与证件一致",
+        "uncertain": "人脸可能与证件一致",
+        "no_match": "人脸与证件不一致",
+        "no_document_face": "证件上未找到人脸"
+      },
+      "detail": "已看到 {{steps}}/{{total}} 条指令 · 同一人脸距离 {{same}} · 与证件的距离 {{doc}}（越小越接近）"
+    }
   },
   "auth": {
     "passkeyRequiredTitle": "请使用通行密钥登录",
     "passkeyRequiredBody": "本部署要求操作员使用安全密钥或生物识别登录。您是以密码登录的，因此在重新使用通行密钥登录之前，操作员操作将被拒绝。",
     "passkeyRequiredAction": "退出并使用我的通行密钥"
+  },
+  "howto": {
+    "title": "SettlX 如何运作",
+    "subtitle": "第一笔交易所需的一切，按您用到的顺序排列。",
+    "glanceLabel": "一览",
+    "glance": [
+      {
+        "title": "从这里开始",
+        "body": "注册、验证您的公司、开启双重验证，并创建您的密钥保险库。"
+      },
+      {
+        "title": "达成交易",
+        "body": "买方提出条款和里程碑，卖方接受。"
+      },
+      {
+        "title": "注资",
+        "body": "买方将价款加 10% 的担保金存入该交易专属的担保账户。"
+      },
+      {
+        "title": "收款",
+        "body": "每个里程碑须经三方中的两方批准后释放。任何人都无法单独动用资金。"
+      }
+    ],
+    "sections": [
+      {
+        "id": "setup",
+        "eyebrow": "新用户？从这里开始",
+        "title": "您的第一步",
+        "steps": [
+          {
+            "title": "创建您的账户",
+            "body": "打开您收到的邀请链接，或在登录页选择“初次使用 SettlX？”。账户归属于您的公司，您使用邮箱和密码登录。"
+          },
+          {
+            "title": "验证您的公司",
+            "body": "打开“验证”并完成各项检查。公司通过验证后即可开始交易，您的交易对手也要经过同样的检查。"
+          },
+          {
+            "title": "开启双重验证",
+            "body": "打开侧边栏底部的账户菜单，选择“安全”。只需选择一种方式：通行密钥（指纹、面容或 PIN）或手机上的验证器应用，无需两者都选。推荐使用通行密钥，因为下一步解锁密钥保险库也要用到它。"
+          },
+          {
+            "title": "创建您的密钥保险库",
+            "body": "打开“密钥保险库”，选择“用通行密钥创建保险库”。保险库会生成您签署交易所用的密钥：由您的通行密钥解锁，SettlX 无法解锁。恢复份额只会显示一次，请保存在此浏览器之外，例如密码管理器或纸上。"
+          }
+        ]
+      },
+      {
+        "id": "session",
+        "eyebrow": "每次使用",
+        "title": "每次登录时",
+        "steps": [
+          {
+            "title": "解锁您的保险库",
+            "body": "打开“密钥保险库”，选择“用通行密钥解锁”。保险库只在当前浏览器标签页中打开，所以新开标签页或刷新页面后会再次询问。这是有意为之：密钥不会在您使用之外的时间保持开启。"
+          }
+        ]
+      },
+      {
+        "id": "agree",
+        "eyebrow": "买方和卖方",
+        "title": "达成一笔交易",
+        "steps": [
+          {
+            "title": "买方：创建交易",
+            "body": "在“交易”中选择“新建交易”。描述货物、金额和币种，以及里程碑，也就是释放资金的各个阶段，例如装货时和到货时。"
+          },
+          {
+            "title": "买方：提交给卖方",
+            "body": "选择“提交给卖方”。在卖方回应之前，交易显示为“已提议”。"
+          },
+          {
+            "title": "卖方：接受或拒绝",
+            "body": "卖方查看条款后选择“接受交易”。拒绝会将交易退回买方修改。"
+          }
+        ]
+      },
+      {
+        "id": "fund",
+        "eyebrow": "买方",
+        "title": "为交易注资",
+        "steps": [
+          {
+            "title": "您要支付什么",
+            "body": "价款加 10% 的担保金，交易页面会显示应付的准确总额。担保金用于支付 2% 的平台费和该交易自身的费用，例如检验或清关。没用完的部分会在交易结束时退还给您。"
+          },
+          {
+            "title": "如何付款",
+            "body": "在 SecureX 上，从交易页面发起 Stellar 存款，并发送所示金额（在 devnet 上，点一下即可替您发送）。到账后，批准完成确认：您在浏览器中签名一次，交易即完成注资并启用，无需钱包，也无需 gas。之后任何一方都可以把自己持有的资金提到 Stellar 账户。每次转入或转出收费 0.2%。对于 Stellar 交易，可通过加密货币存款支付到交易的担保账户，或者对设为法币的交易使用银行电汇。"
+          },
+          {
+            "title": "您的资金放在哪里",
+            "body": "放在只属于这一笔交易的担保账户中。动用其中任何资金都需要三方中的两方批准：买方、卖方和 SettlX。"
+          }
+        ]
+      },
+      {
+        "id": "deliver",
+        "eyebrow": "逐个里程碑",
+        "title": "交付与付款",
+        "steps": [
+          {
+            "title": "卖方：申报交付",
+            "body": "里程碑完成后，卖方在该里程碑上选择“申报已交付”。随后它显示为“已交付，等待审核”。"
+          },
+          {
+            "title": "买方：审核",
+            "body": "买方检查文件后批准该里程碑，或提出争议并说明原因。"
+          },
+          {
+            "title": "释放",
+            "body": "获批的里程碑经三方中的两方批准后释放。卖方会收到该里程碑的全额：费用从担保金中扣除，绝不会从价款中扣。"
+          },
+          {
+            "title": "完成",
+            "body": "最后一个里程碑付清后，交易即完成，担保金中未使用的部分退还给买方。"
+          }
+        ]
+      },
+      {
+        "id": "problems",
+        "eyebrow": "争议与退款",
+        "title": "出问题时",
+        "steps": [
+          {
+            "title": "对里程碑提出争议",
+            "body": "任何一方都可以对里程碑提出争议并说明原因。SettlX 会审核，并决定是释放给卖方还是退款给买方；该决定在资金转出前仍需第二方批准。"
+          },
+          {
+            "title": "退款日期",
+            "body": "每笔交易都有退款日期。如果到那时仍未释放任何资金，买方可以在交易中选择“申请退款”并取回资金。"
+          }
+        ]
+      }
+    ],
+    "feesTitle": "费用",
+    "fees": [
+      {
+        "label": "平台费",
+        "value": "2%",
+        "note": "按交易额计算，由买方从担保金中支付。"
+      },
+      {
+        "label": "担保金",
+        "value": "10%",
+        "note": "在价款之外另加。用于支付平台费和交易自身的费用，其余退还。"
+      },
+      {
+        "label": "从其他链把资金转入 SecureX",
+        "value": "0.2%",
+        "note": ""
+      },
+      {
+        "label": "转出",
+        "value": "0.2%",
+        "note": ""
+      }
+    ],
+    "feesNote": "在交易内各方之间转移资金不收取额外费用。",
+    "privacyTitle": "您的隐私",
+    "privacy": [
+      "您的文件都经过加密，每份文件使用各自的密钥。",
+      "公共账本只显示金额和日期，不会显示您是谁、运的是什么货、发往何处。",
+      "每笔交易都使用新地址，因此您的交易之间无法相互关联。",
+      "SettlX 可以打开您的文件，因为解决争议时必须这样做。每次访问都会记录在案。"
+    ],
+    "demoTitle": "看一次结算如何进行",
+    "demoBody": "您的真实交易同样在 SecureX 上结算。此页面在一个标签页中演示完整的结算过程，并排显示买方、卖方和 SettlX，方便您在第一笔交易前了解谁签署什么。",
+    "helpTitle": "遇到异常时",
+    "help": [
+      {
+        "q": "“您的密钥保险库已锁定”",
+        "a": "打开“密钥保险库”，选择“用通行密钥解锁”。每个浏览器标签页需要分别解锁。"
+      },
+      {
+        "q": "“请先在“安全”中注册通行密钥”",
+        "a": "您的保险库由通行密钥打开，所以请先在“安全”中添加一个，再创建保险库。"
+      },
+      {
+        "q": "“通行密钥设置已取消或已超时”",
+        "a": "设备提示在您回应之前就关闭了。请重试，并立即回应。"
+      },
+      {
+        "q": "“您的会话已过期”",
+        "a": "请重新登录。进行中的内容不会丢失：您的交易保存在服务器和链上。"
+      },
+      {
+        "q": "我丢失了通行密钥",
+        "a": "此浏览器和 SettlX 持有的份额可以一起恢复您的保险库。如果通行密钥和此浏览器都丢失了，则需要您创建保险库时保存的恢复份额。"
+      }
+    ]
+  },
+  "firstSteps": {
+    "title": "您的第一步",
+    "progress": "已完成 {{done}}/{{total}}",
+    "hide": "暂时隐藏",
+    "done": "已完成",
+    "inReview": "审核中",
+    "needsAttention": "需要处理",
+    "go": "前往",
+    "account": {
+      "title": "创建您的账户",
+      "body": "您已登录，这一步已完成。"
+    },
+    "verify": {
+      "title": "验证您的公司",
+      "body": "公司通过验证后即可开始交易。提交只需几分钟。"
+    },
+    "twoFactor": {
+      "title": "开启双重验证",
+      "body": "选择通行密钥或验证器应用。推荐使用通行密钥：它也能解锁您的密钥保险库。"
+    },
+    "vault": {
+      "title": "创建您的密钥保险库",
+      "body": "您的保险库会生成您签署交易所用的密钥。只有您的通行密钥能打开它，SettlX 不能。",
+      "needsPasskey": "需要先有通行密钥：请在双重验证中添加一个。"
+    },
+    "firstDealBuyer": {
+      "title": "创建您的第一笔交易",
+      "body": "选择“新建交易”，设置条款和里程碑，然后提交给您的卖方。"
+    },
+    "firstDealSeller": {
+      "title": "接受您的第一笔交易",
+      "body": "买方向您发送交易后，它会显示在这里。请查看条款并接受。"
+    },
+    "guide": "分步了解如何使用"
+  },
+  "selfie": {
+    "title": "自拍检查",
+    "hint": "一项简短的检查，确认您就是证件上的人。相机会打开，并请您正视前方，然后转头。请在光线良好的地方，画面中只保留您的脸。照片由 SettlX 检查，并加密存储。",
+    "start": "开始自拍检查",
+    "tryAgain": "重试",
+    "checking": "检查中…",
+    "done": "自拍检查已完成",
+    "progress": "第 {{step}} 步，共 {{total}} 步",
+    "step": {
+      "straight": "请正视镜头",
+      "turn_left": "请向您的左边转头",
+      "turn_right": "请向您的右边转头"
+    },
+    "retry": {
+      "no_face": "并非每张照片中都能看到您的脸。请改善光线，将相机举到与眼睛齐平，然后重试。",
+      "several_faces": "画面中出现了另一张脸。请确保只有您一个人，然后重试。",
+      "not_confirmed": "无法确认检查。请在倒计时期间按每条指示操作，然后重试。"
+    },
+    "expired": "检查用时过长，请重新开始。",
+    "noCamera": "无法打开相机。请在浏览器中允许此网站使用相机，然后重试。",
+    "documentFirst": "请先上传您的身份证件。",
+    "failed": "自拍检查未能完成，请重试。"
+  },
+  "rails": {
+    "heading": "资金转入与转出",
+    "subtitle": "此交易在 SecureX 上结算。资金从 Stellar 转入，也转回 Stellar，币种为 {{asset}}。每次转入或转出收费 0.2%。",
+    "fundHeading": "为此交易注资",
+    "position": "您的交易地址持有 {{balance}}，此交易需要 {{needed}} {{asset}}（价款加 10% 担保金）。",
+    "openDeposit": "用 Stellar 付款注资",
+    "sendExactly": "请在 Stellar 测试网络上向此账户发送 {{amount}} {{asset}}：",
+    "toAccount": "账户：",
+    "assetIssuer": "{{asset}} 的发行方：",
+    "feeNote": "其中 0.2%（{{fee}}）作为手续费扣除；{{net}} {{asset}} 会到达您的交易地址。",
+    "received": "目前已收到：{{received}} {{asset}}。",
+    "devnetPay": "从 devnet 测试钱包发送",
+    "depositCredited": "已收到存款：{{credited}} {{asset}} 已在您的交易地址上。",
+    "readyToFinalise": "您的存款已到账。请批准完成确认，为交易注资并启动。",
+    "withdrawHeading": "提到 Stellar",
+    "showBalance": "显示我在此交易中持有的金额",
+    "youHold": "您的交易地址持有 {{balance}} {{asset}}。",
+    "destination": "Stellar 账户",
+    "amount": "金额（{{asset}}）",
+    "withdraw": "提款",
+    "testAccount": "创建一个 Stellar 测试账户来接收",
+    "withdrawNote": "您使用密钥保险库签名。会扣除 0.2% 作为手续费。该账户必须接受此发行方的 {{asset}}。",
+    "withdrawalLine": "{{amount}} {{asset}}（实付 {{net}}）至",
+    "status": {
+      "REQUESTED": "等待中",
+      "BURNED": "支付中",
+      "PAID": "已支付",
+      "FAILED": "未完成"
+    }
   }
 }
