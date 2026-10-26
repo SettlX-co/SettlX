@@ -1278,6 +1278,9 @@
       "stellar-testnet": "您用密钥保险库签名。收取 0.2% 手续费。该账户必须接受此发行方的 USDC。",
       "ethereum-sepolia": "您用密钥保险库签名。收取 0.2% 手续费。任何 Ethereum 地址都可以接收。"
     },
-    "devnetSent": "付款已发送。网络确认后即在此入账，通常只需一两分钟。"
+    "devnetSent": "付款已发送。网络确认后即在此入账，通常只需一两分钟。",
+    "chooseWallet": "此浏览器中有多个钱包。要使用哪一个？",
+    "usingWallet": "正在使用 {{name}}。",
+    "changeWallet": "更换钱包"
   }
 }

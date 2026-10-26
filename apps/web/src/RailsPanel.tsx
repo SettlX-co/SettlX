@@ -4,7 +4,9 @@ import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
 import { api } from './api';
 import type { Deal, DealFunding, DealWithdrawals, RailDeposit, RailNetwork } from './api';
 import { securexRefusal, signWithdrawal, withDealKey } from './securex-sign';
-import { depositFromWallet, hasWallet, walletAddress } from './evm-wallet';
+import {
+  ChooseWalletError, chooseWallet, chosenWalletName, depositFromWallet, hasWallet, walletAddress, type WalletChoice,
+} from './evm-wallet';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
 
@@ -50,6 +52,10 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
   const [network, setNetwork] = useState<RailNetwork | ''>('');
   const [destination, setDestination] = useState('');
   const [amount, setAmount] = useState('');
+  // Several wallet extensions installed and none chosen: the list to pick
+  // from, and the action to carry on with once one is picked.
+  const [walletPick, setWalletPick] = useState<{ wallets: WalletChoice[]; retry: () => void } | null>(null);
+  const [walletName, setWalletName] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try { setFunding(await api.securexDeposits(deal.id)); } catch { /* shown as absent */ }
@@ -67,14 +73,19 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
     return () => clearInterval(h);
   }, [refresh]);
 
-  const run = async (label: string, fn: () => Promise<unknown>) => {
+  const run = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
     setBusy(label);
     setError('');
     setNote('');
     try {
       await fn();
+      setWalletName(chosenWalletName());
       await refresh();
     } catch (e: any) {
+      if (e instanceof ChooseWalletError) {
+        setWalletPick({ wallets: e.wallets, retry: () => { void run(label, fn); } });
+        return;
+      }
       setError(securexRefusal(e) ?? e?.body?.error ?? e?.shortMessage ?? e?.message ?? String(e));
     } finally {
       setBusy('');
@@ -254,6 +265,26 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
         )}
       </div>
 
+      {walletPick && (
+        <div className="mt-4 rounded-xl border border-ink-600 p-4 text-sm space-y-2">
+          <p>{t('rails.chooseWallet')}</p>
+          <div className="flex flex-wrap gap-2">
+            {walletPick.wallets.map((w) => (
+              <button key={w.rdns} className="btn text-sm inline-flex items-center gap-2"
+                onClick={() => { chooseWallet(w.rdns); const go = walletPick.retry; setWalletPick(null); go(); }}>
+                {w.icon && <img src={w.icon} alt="" className="w-4 h-4" />}{w.name}
+              </button>
+            ))}
+            <button className="btn text-sm" onClick={() => setWalletPick(null)}>{t('common.cancel')}</button>
+          </div>
+        </div>
+      )}
+      {walletName && (
+        <p className="mt-3 text-cream-dim text-xs">
+          {t('rails.usingWallet', { name: walletName })}{' '}
+          <button className="text-gold hover:text-gold-soft" onClick={() => { chooseWallet(''); setWalletName(null); }}>{t('rails.changeWallet')}</button>
+        </p>
+      )}
       {note && <p className="mt-4 text-sm">{note}</p>}
       {error && <p className="mt-4 text-sm text-red-600 dark:text-red-400">{error}</p>}
     </section>

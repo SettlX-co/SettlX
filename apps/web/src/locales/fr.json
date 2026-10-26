@@ -1278,6 +1278,9 @@
       "stellar-testnet": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Le compte doit accepter les USDC de cet émetteur.",
       "ethereum-sepolia": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Toute adresse Ethereum peut les recevoir."
     },
-    "devnetSent": "Paiement envoyé. Il est crédité ici dès que le réseau le confirme, en général en une ou deux minutes."
+    "devnetSent": "Paiement envoyé. Il est crédité ici dès que le réseau le confirme, en général en une ou deux minutes.",
+    "chooseWallet": "Vous avez plusieurs portefeuilles dans ce navigateur. Lequel utiliser ?",
+    "usingWallet": "Portefeuille utilisé : {{name}}.",
+    "changeWallet": "Changer de portefeuille"
   }
 }

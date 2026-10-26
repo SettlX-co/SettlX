@@ -1,37 +1,104 @@
 import { ethers } from 'ethers';
 
 /**
- * The buyer's own Ethereum wallet (MetaMask or any injected wallet), used
- * for one thing: depositing on Sepolia into the deal's deposit contract.
+ * The buyer's own Ethereum wallet (MetaMask, Core, Rabby...), used for
+ * depositing on Sepolia and for reading an address to withdraw to.
  *
  * This wallet has nothing to do with the deal key the vault derives. It
  * holds the buyer's USDC on Ethereum and pays the gas; the deposit carries
- * the reference that ties it to the deal, and the credit goes to the
- * buyer's deal address on SecureX whatever wallet paid.
+ * the reference that ties it to the deal.
+ *
+ * WHICH WALLET. With several wallet extensions installed, `window.ethereum`
+ * is whichever one grabbed it last -- often not the one the user means. So
+ * the wallets are discovered the standard way (EIP-6963: each announces
+ * itself with a name and an icon), the user picks one, and the choice is
+ * remembered in this browser. `window.ethereum` is only the fallback for an
+ * old wallet that does not announce itself.
  */
 
 declare global {
   interface Window { ethereum?: ethers.Eip1193Provider }
 }
 
+export interface WalletChoice {
+  /** Stable id, e.g. "io.metamask". */
+  rdns: string;
+  name: string;
+  /** A data: URL. */
+  icon: string;
+  provider: ethers.Eip1193Provider;
+}
+
 export class NoWalletError extends Error {
   constructor() { super('No Ethereum wallet found in this browser. Install MetaMask, or use the devnet test wallet.'); }
 }
 
+/** Thrown when more than one wallet is installed and none is chosen yet. */
+export class ChooseWalletError extends Error {
+  constructor(readonly wallets: WalletChoice[]) { super('Choose which wallet to use.'); }
+}
+
+const PICK = 'settlx.evmWallet';
+const announced = new Map<string, WalletChoice>();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('eip6963:announceProvider', (e: any) => {
+    const { info, provider } = e.detail ?? {};
+    if (info?.rdns && provider) announced.set(info.rdns, { rdns: info.rdns, name: info.name, icon: info.icon, provider });
+  });
+  window.dispatchEvent(new Event('eip6963:requestProvider'));
+}
+
+/** Every wallet in this browser. */
+export async function listWallets(): Promise<WalletChoice[]> {
+  window.dispatchEvent(new Event('eip6963:requestProvider'));
+  await new Promise((r) => setTimeout(r, 200));
+  const found = [...announced.values()];
+  if (!found.length && window.ethereum) {
+    found.push({ rdns: 'injected', name: 'Browser wallet', icon: '', provider: window.ethereum });
+  }
+  return found;
+}
+
 export function hasWallet(): boolean {
-  return typeof window !== 'undefined' && !!window.ethereum;
+  return typeof window !== 'undefined' && (announced.size > 0 || !!window.ethereum);
+}
+
+function readPick(): string | null {
+  try { return localStorage.getItem(PICK); } catch { return null; }
+}
+
+/** Use this wallet from now on, in this browser. */
+export function chooseWallet(rdns: string): void {
+  try { localStorage.setItem(PICK, rdns); } catch { /* the choice lasts this page only */ }
+  picked = rdns;
+}
+
+let picked: string | null = typeof window !== 'undefined' ? readPick() : null;
+
+/** The chosen wallet's name, if one is chosen and still installed. */
+export function chosenWalletName(): string | null {
+  return (picked && announced.get(picked)?.name) || null;
+}
+
+async function provider(): Promise<ethers.Eip1193Provider> {
+  const wallets = await listWallets();
+  if (!wallets.length) throw new NoWalletError();
+  const mine = wallets.find((w) => w.rdns === picked);
+  if (mine) return mine.provider;
+  if (wallets.length === 1) return wallets[0].provider;
+  throw new ChooseWalletError(wallets);
 }
 
 /** Connect, and be on the right chain. Returns the signer. */
 export async function connectWallet(chainId: number): Promise<ethers.Signer> {
-  if (!window.ethereum) throw new NoWalletError();
-  const provider = new ethers.BrowserProvider(window.ethereum);
-  await provider.send('eth_requestAccounts', []);
-  const hex = `0x${chainId.toString(16)}`;
-  if ((await provider.getNetwork()).chainId !== BigInt(chainId)) {
-    await provider.send('wallet_switchEthereumChain', [{ chainId: hex }]);
+  const eip = await provider();
+  const p = new ethers.BrowserProvider(eip);
+  await p.send('eth_requestAccounts', []);
+  if ((await p.getNetwork()).chainId !== BigInt(chainId)) {
+    await p.send('wallet_switchEthereumChain', [{ chainId: `0x${chainId.toString(16)}` }]);
   }
-  return new ethers.BrowserProvider(window.ethereum).getSigner();
+  return new ethers.BrowserProvider(eip).getSigner();
 }
 
 export async function walletAddress(chainId: number): Promise<string> {

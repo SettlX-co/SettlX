@@ -1278,6 +1278,9 @@
       "stellar-testnet": "You sign with your key vault. 0.2% is kept as a fee. The account must accept USDC from this issuer.",
       "ethereum-sepolia": "You sign with your key vault. 0.2% is kept as a fee. Any Ethereum address can receive it."
     },
-    "devnetSent": "Payment sent. It is credited here once the network confirms it, usually within a minute or two."
+    "devnetSent": "Payment sent. It is credited here once the network confirms it, usually within a minute or two.",
+    "chooseWallet": "You have more than one wallet in this browser. Which one should this use?",
+    "usingWallet": "Using {{name}}.",
+    "changeWallet": "Change wallet"
   }
 }
