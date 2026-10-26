@@ -10,6 +10,7 @@ import {
 import { stellarRail } from './stellar';
 import { sepoliaRail } from './sepolia';
 import { sepoliaOrigin, stellarOrigin, type Network } from './runtime';
+import { reserveDrivers } from './reserves';
 
 /**
  * A SecureX deal funded by a real deposit on a test network, settled, and the
@@ -48,7 +49,7 @@ async function refusal(fn: () => Promise<unknown>): Promise<string> {
 /** What differs between the rails, as far as checking them goes. */
 interface RailView {
   origin: string;
-  /** Where swept deposits end up. */
+  /** Where swept deposits end up: the hot wallet and every vault the reserves are spread over. */
   treasuryBalance(): Promise<bigint>;
   feeBalance(): Promise<bigint>;
   balanceOf(account: string): Promise<bigint>;
@@ -56,6 +57,14 @@ interface RailView {
   newDestination(seller: Session): Promise<string>;
   /** Somewhere else, to prove a signed withdrawal cannot be redirected. */
   elsewhere: string;
+}
+
+/** What the rail holds in all its vaults (rails/reserves): deposits may already have been parked there. */
+async function inVaults(network: Network, decimals: number): Promise<bigint> {
+  const driver = reserveDrivers(decimals).find((d) => d.network === network);
+  if (!driver) return 0n;
+  const rows = (await new DealRepository().railVaults(network)).filter((v) => v.status !== 'RETIRED');
+  return (await Promise.all(rows.map((v) => driver.vaultBalance(v.address)))).reduce((t, b) => t + b, 0n);
 }
 
 async function railView(network: Network, decimals: number): Promise<RailView> {
@@ -68,7 +77,7 @@ async function railView(network: Network, decimals: number): Promise<RailView> {
     };
     return {
       origin: stellarOrigin(rail),
-      treasuryBalance: () => bal(rail.treasury.publicKey()),
+      treasuryBalance: async () => (await bal(rail.treasury.publicKey())) + (await inVaults(network, decimals)),
       feeBalance: () => bal(rail.feeAccount),
       balanceOf: bal,
       newDestination: async (s) => (await s.call('POST', '/v1/rails/stellar/test-account', {})).account,
@@ -81,7 +90,8 @@ async function railView(network: Network, decimals: number): Promise<RailView> {
   const feeVault = process.env.RAILS_SEPOLIA_FEE_VAULT!;
   return {
     origin: sepoliaOrigin(rail),
-    treasuryBalance: () => tokenBal(treasury),
+    treasuryBalance: async () => (await tokenBal(treasury)) + (await inVaults(network, decimals))
+      + ((await sepoliaRail()!.token.balanceOf(await sepoliaRail()!.escrow.getAddress())) as bigint),
     feeBalance: () => tokenBal(feeVault),
     balanceOf: tokenBal,
     newDestination: async () => ethers.Wallet.createRandom().address,
