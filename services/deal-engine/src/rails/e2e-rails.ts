@@ -8,17 +8,19 @@ import {
   Session, dealWallet, newDeal, operatorSession, register, registerKey, signStep,
 } from '../securex/e2e-helpers';
 import { stellarRail } from './stellar';
-import { stellarOrigin } from './runtime';
+import { sepoliaRail } from './sepolia';
+import { sepoliaOrigin, stellarOrigin, type Network } from './runtime';
 
 /**
- * A SecureX deal funded by a real Stellar testnet payment, settled, and the
- * seller's money withdrawn back out to Stellar -- through the real routes,
- * with the running service's rails doing the watching, minting, sweeping,
- * burning and paying.
+ * A SecureX deal funded by a real deposit on a test network, settled, and the
+ * seller's money withdrawn back out to that network -- through the real
+ * routes, with the running service's rails doing the watching, minting,
+ * sweeping, burning and paying.
  *
- * Run ON THE HOST, against the running service:
+ * Run ON THE HOST, against the running service, once per rail:
  *
- *   tsx src/rails/e2e-stellar.ts
+ *   tsx src/rails/e2e-rails.ts stellar-testnet
+ *   tsx src/rails/e2e-rails.ts ethereum-sepolia
  *
  * Exits non-zero on any failed check.
  */
@@ -29,13 +31,13 @@ const check = (what: string, ok: boolean, detail = '') => {
   else { failures++; console.error(`  FAIL ${what}${detail ? ` -- ${detail}` : ''}`); }
 };
 
-async function until<T>(what: string, fn: () => Promise<T>, ok: (v: T) => boolean, ms = 120_000): Promise<T> {
+async function until<T>(what: string, fn: () => Promise<T>, ok: (v: T) => boolean, ms = 300_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();
     if (ok(v)) return v;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(v)}`);
-    await new Promise((r) => setTimeout(r, 3000));
+    await new Promise((r) => setTimeout(r, 4000));
   }
 }
 
@@ -43,26 +45,66 @@ async function refusal(fn: () => Promise<unknown>): Promise<string> {
   try { await fn(); return ''; } catch (e) { return String((e as Error).message); }
 }
 
+/** What differs between the rails, as far as checking them goes. */
+interface RailView {
+  origin: string;
+  /** Where swept deposits end up. */
+  treasuryBalance(): Promise<bigint>;
+  feeBalance(): Promise<bigint>;
+  balanceOf(account: string): Promise<bigint>;
+  /** A fresh place to withdraw to. */
+  newDestination(seller: Session): Promise<string>;
+  /** Somewhere else, to prove a signed withdrawal cannot be redirected. */
+  elsewhere: string;
+}
+
+async function railView(network: Network, decimals: number): Promise<RailView> {
+  if (network === 'stellar-testnet') {
+    const rail = stellarRail()!;
+    const bal = async (account: string) => {
+      const a: any = await (await fetch(`${rail.horizonUrl}/accounts/${account}`)).json();
+      const b = a.balances?.find((x: any) => x.asset_code === rail.asset.code && x.asset_issuer === rail.asset.issuer);
+      return b ? ethers.parseUnits(Number(b.balance).toFixed(decimals), decimals) : 0n;
+    };
+    return {
+      origin: stellarOrigin(rail),
+      treasuryBalance: () => bal(rail.treasury.publicKey()),
+      feeBalance: () => bal(rail.feeAccount),
+      balanceOf: bal,
+      newDestination: async (s) => (await s.call('POST', '/v1/rails/stellar/test-account', {})).account,
+      elsewhere: rail.treasury.publicKey(),
+    };
+  }
+  const rail = sepoliaRail()!;
+  const tokenBal = async (who: string) => (await rail.token.balanceOf(who)) as bigint;
+  const treasury = process.env.RAILS_SEPOLIA_TREASURY!;
+  const feeVault = process.env.RAILS_SEPOLIA_FEE_VAULT!;
+  return {
+    origin: sepoliaOrigin(rail),
+    treasuryBalance: () => tokenBal(treasury),
+    feeBalance: () => tokenBal(feeVault),
+    balanceOf: tokenBal,
+    newDestination: async () => ethers.Wallet.createRandom().address,
+    elsewhere: ethers.Wallet.createRandom().address,
+  };
+}
+
 async function main() {
+  const network = (process.argv[2] ?? 'stellar-testnet') as Network;
   const cfg = securex();
-  const rail = stellarRail();
-  if (!cfg || !rail) throw new Error('this host has no SecureX or no Stellar rail configured');
+  if (!cfg) throw new Error('this host has no SecureX configuration');
+  if (network === 'stellar-testnet' ? !stellarRail() : !sepoliaRail()) throw new Error(`this host has no ${network} rail`);
+  console.log(`rail: ${network}`);
   const repo = new DealRepository();
   const decimals = await cfg.sx.tokenDecimals();
   const units = (v: bigint) => ethers.formatUnits(v, decimals);
-  const origin = stellarOrigin(rail);
-  const stellarBalance = async (account: string) => {
-    const res = await fetch(`${rail.horizonUrl}/accounts/${account}`);
-    const a: any = await res.json();
-    const b = a.balances?.find((x: any) => x.asset_code === rail.asset.code && x.asset_issuer === rail.asset.issuer);
-    return b ? ethers.parseUnits(Number(b.balance).toFixed(decimals), decimals) : 0n;
-  };
+  const view = await railView(network, decimals);
 
   const buyer = await register('BUYER');
   const seller = await register('SELLER');
   for (const s of [buyer, seller]) {
     const k = await repo.upsertKyc({ userId: s.userId!, legalName: 'E2E Trading', countryCode: 'FR', documentType: 'passport' });
-    await repo.decideKyc(k!.id, { status: 'APPROVED', reviewedBy: 'SETTLX_CLI', note: 'e2e-stellar.ts' });
+    await repo.decideKyc(k!.id, { status: 'APPROVED', reviewedBy: 'SETTLX_CLI', note: 'e2e-rails.ts' });
   }
   const settlx = await operatorSession();
   const buyerVault = randomBytes(32);
@@ -74,29 +116,33 @@ async function main() {
   const buyerAddr = await registerKey(buyer, buyerVault, id);
   console.log('deal created and accepted');
 
-  // ---- the buyer opens a Stellar deposit for what the deal needs ---------
-  const backingBefore = await cfg.sx.backing(origin);
-  const treasuryBefore = await stellarBalance(rail.treasury.publicKey());
-  const dep = await buyer.call('POST', `/v1/deals/${id}/securex/deposits`, {});
-  check('a Stellar deposit account was opened', /^G[A-Z2-7]{55}$/.test(dep.address), dep.address);
-  check('it asks for just enough that, less 0.2%, the price and fund are covered', Number(dep.net) >= 1100 && Number(dep.net) < 1100.001, `${dep.amount} -> ${dep.net}`);
+  // ---- the buyer opens a deposit for what the deal needs -----------------
+  const backingBefore = await cfg.sx.backing(view.origin);
+  const treasuryBefore = await view.treasuryBalance();
+  const dep = await buyer.call('POST', `/v1/deals/${id}/securex/deposits`, { network });
+  check('a deposit was opened on the chosen rail', dep.network === network, dep.network);
+  check('it asks for just enough that, less 0.2%, the price and fund are covered',
+    Number(dep.net) >= 1100 && Number(dep.net) < 1100.001, `${dep.amount} -> ${dep.net}`);
 
   await settlx.call('POST', `/v1/deals/${id}/finalise/propose`, {});
-  const early = await refusal(async () => buyer.call('POST', `/v1/deals/${id}/finalise/cosign`, {
-    activateSignature: (await signStep(buyer, buyerVault, id, 'activate')).signature,
-    ...await (async () => { const p = await signStep(buyer, buyerVault, id, 'permit'); return { permitSignature: p.signature, permitDeadline: p.deadline }; })(),
-  }));
+  const early = await refusal(async () => {
+    const p = await signStep(buyer, buyerVault, id, 'permit');
+    return buyer.call('POST', `/v1/deals/${id}/finalise/cosign`, {
+      activateSignature: (await signStep(buyer, buyerVault, id, 'activate')).signature,
+      permitSignature: p.signature, permitDeadline: p.deadline,
+    });
+  });
   check('finalising before the deposit arrives is refused', /DEPOSIT_PENDING/.test(early), early.slice(0, 160));
 
   const paid = await buyer.call('POST', `/v1/deals/${id}/securex/deposits/${dep.id}/devnet-pay`, {});
-  console.log(`  paid on Stellar testnet: ${paid.txHash}`);
+  console.log(`  paid on ${network}: ${paid.txHash}`);
   const funded = await until('the deposit to be credited',
     () => buyer.call('GET', `/v1/deals/${id}/securex/deposits`), (f: any) => f.deposits[0]?.status === 'CREDITED');
   check('the deposit was credited to the buyer\'s deal address, less 0.2%',
     funded.deposits[0].credited === funded.deposits[0].net && Number(funded.shortfall) === 0, JSON.stringify(funded.deposits[0]));
   const minted = ethers.parseUnits(funded.deposits[0].credited, decimals);
-  check('the Stellar origin now backs what was minted', (await cfg.sx.backing(origin)) - backingBefore === minted);
-  await until('the sweep to the treasury', async () => (await stellarBalance(rail.treasury.publicKey())) - treasuryBefore, (d) => d === minted);
+  check('the origin now backs what was minted', (await cfg.sx.backing(view.origin)) - backingBefore === minted);
+  await until('the sweep to the treasury', async () => (await view.treasuryBalance()) - treasuryBefore, (d) => d === minted);
   check('the treasury holds the deposit, less the fee', true);
 
   // ---- finalise: funded from the deposit, no test money ------------------
@@ -118,17 +164,17 @@ async function main() {
   }
   check('the deal settled', (await cfg.sx.readDeal(chainDealId(id))).state === 'Settled');
 
-  // ---- the seller withdraws the price to Stellar --------------------------
+  // ---- the seller withdraws the price ------------------------------------
   const sellerW = await seller.call('GET', `/v1/deals/${id}/securex/withdrawals`);
   check('the seller holds the price', sellerW.balance === units(onChain.total), sellerW.balance);
-  const { account: dest } = await seller.call('POST', '/v1/rails/stellar/test-account', {});
+  const dest = await view.newDestination(seller);
   const amount = sellerW.balance;
 
   const sellerWallet = await dealWallet(sellerVault, id);
   const signWithdrawal = async (s: Session, w: ethers.Wallet, amt: string, to: string) => {
-    const t = await s.call('GET', `/v1/deals/${id}/securex/withdrawals/sign?amount=${amt}&destination=${to}`);
+    const t = await s.call('GET', `/v1/deals/${id}/securex/withdrawals/sign?network=${network}&amount=${amt}&destination=${to}`);
     return {
-      amount: amt, destination: to, permitDeadline: t.permitDeadline,
+      network, amount: amt, destination: to, permitDeadline: t.permitDeadline,
       permitSignature: await w.signTypedData(t.permit.domain, t.permit.types, t.permit.value),
       intentSignature: await w.signTypedData(t.intent.domain, t.intent.types, t.intent.value),
     };
@@ -137,24 +183,24 @@ async function main() {
   const forged = await signWithdrawal(seller, ethers.Wallet.createRandom() as unknown as ethers.Wallet, amount, dest);
   check('a withdrawal signed with another key is refused',
     /SIGNATURE_INVALID/.test(await refusal(() => seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, forged))));
-  const elsewhere = { ...(await signWithdrawal(seller, sellerWallet, amount, dest)), destination: rail.treasury.publicKey() };
+  const redirected = { ...(await signWithdrawal(seller, sellerWallet, amount, dest)), destination: view.elsewhere };
   check('a signed withdrawal cannot be sent somewhere else',
-    /SIGNATURE_INVALID/.test(await refusal(() => seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, elsewhere))));
+    /SIGNATURE_INVALID/.test(await refusal(() => seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, redirected))));
   check('a withdrawal above the balance is refused',
-    /holds/.test(await refusal(() => seller.call('GET', `/v1/deals/${id}/securex/withdrawals/sign?amount=999999&destination=${dest}`))));
+    /holds/.test(await refusal(() => seller.call('GET', `/v1/deals/${id}/securex/withdrawals/sign?network=${network}&amount=999999&destination=${dest}`))));
 
-  const feeBefore = await stellarBalance(rail.feeAccount);
+  const feeBefore = await view.feeBalance();
   await seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signWithdrawal(seller, sellerWallet, amount, dest));
   const done = await until('the withdrawal to be paid',
     () => seller.call('GET', `/v1/deals/${id}/securex/withdrawals`), (r: any) => ['PAID', 'FAILED'].includes(r.withdrawals[0]?.status));
   const w = done.withdrawals[0];
   check('the withdrawal was paid', w.status === 'PAID', `${w.status} ${w.error ?? ''}`);
   check('the seller\'s SecureX balance was burned', done.balance === '0.0', done.balance);
-  check('the destination received the price less 0.2%', units(await stellarBalance(dest)) === w.net, `${units(await stellarBalance(dest))} vs ${w.net}`);
-  check('the fee account received the 0.2%', units((await stellarBalance(rail.feeAccount)) - feeBefore) === w.fee);
-  check('the Stellar origin no longer backs the burned amount',
-    (await cfg.sx.backing(origin)) - backingBefore === minted - ethers.parseUnits(w.amount, decimals));
-  console.log(`  payout: https://stellar.expert/explorer/testnet/tx/${w.payTx}`);
+  check('the destination received the price less 0.2%', units(await view.balanceOf(dest)) === w.net, `${units(await view.balanceOf(dest))} vs ${w.net}`);
+  check('the fee went to the fee account', units((await view.feeBalance()) - feeBefore) === w.fee);
+  check('the origin no longer backs the burned amount',
+    (await cfg.sx.backing(view.origin)) - backingBefore === minted - ethers.parseUnits(w.amount, decimals));
+  console.log(`  payout tx: ${w.payTx}`);
 }
 
 main()

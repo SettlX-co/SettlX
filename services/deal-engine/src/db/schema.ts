@@ -714,6 +714,14 @@ export const railDepositCredits = pgTable('rail_deposit_credits', {
   byIntent: index('rail_deposit_credits_intent_idx').on(t.intentId),
 }));
 
+/** How far a rail's watcher has read a chain, and the hash it saw there (to catch a reorg). */
+export const railCursors = pgTable('rail_cursors', {
+  name: text('name').primaryKey(),
+  block: integer('block').notNull(),
+  hash: text('hash').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 /**
  * A withdrawal from a SecureX deal address to another chain.
  * REQUESTED -> BURNED -> PAID, or -> FAILED before anything was burned.
@@ -735,6 +743,8 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   permitSignature: text('permit_signature').notNull(),
   /** The holder's signature over where the money goes. */
   intentSignature: text('intent_signature').notNull(),
+  /** EVM only: the nonce the payout contract's reference is built from. */
+  payoutNonce: text('payout_nonce'),
   status: text('status').notNull().default('REQUESTED'),
   burnTx: text('burn_tx'),
   payTx: text('pay_tx'),

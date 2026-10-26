@@ -2089,13 +2089,35 @@ export class DealRepository {
       .where(sql`${schema.railDepositCredits.intentId} IN (${sql.join(intentIds.map((i) => sql`${i}`), sql`, `)})`);
   }
 
-  async unsweptDepositCredits() {
+  async unsweptDepositCredits(network: string) {
     return db.select({
       credit: schema.railDepositCredits,
       account: schema.depositIntents.accountRef,
     }).from(schema.railDepositCredits)
       .innerJoin(schema.depositIntents, eq(schema.depositIntents.id, schema.railDepositCredits.intentId))
-      .where(sql`${schema.railDepositCredits.sweepTx} IS NULL`);
+      .where(and(
+        sql`${schema.railDepositCredits.sweepTx} IS NULL`,
+        eq(schema.depositIntents.network, network),
+      ));
+  }
+
+  /** An EVM escrow is swept as a whole: every credit on that network waiting for it is now swept. */
+  async markNetworkCreditsSwept(network: string, sweepTx: string) {
+    await db.update(schema.railDepositCredits).set({ sweepTx })
+      .where(and(
+        sql`${schema.railDepositCredits.sweepTx} IS NULL`,
+        sql`${schema.railDepositCredits.intentId} IN (SELECT id FROM deposit_intents WHERE network = ${network})`,
+      ));
+  }
+
+  async railCursor(name: string) {
+    const [row] = await db.select().from(schema.railCursors).where(eq(schema.railCursors.name, name)).limit(1);
+    return row ? { block: row.block, hash: row.hash } : null;
+  }
+
+  async saveRailCursor(name: string, cp: { block: number; hash: string }) {
+    await db.insert(schema.railCursors).values({ name, ...cp })
+      .onConflictDoUpdate({ target: schema.railCursors.name, set: { ...cp, updatedAt: new Date() } });
   }
 
   async markDepositSwept(id: string, sweepTx: string) {
@@ -2113,9 +2135,12 @@ export class DealRepository {
       .orderBy(desc(schema.securexWithdrawals.createdAt));
   }
 
-  async pendingWithdrawals() {
+  async pendingWithdrawals(network: string) {
     return db.select().from(schema.securexWithdrawals)
-      .where(sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`)
+      .where(and(
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`,
+        eq(schema.securexWithdrawals.network, network),
+      ))
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 

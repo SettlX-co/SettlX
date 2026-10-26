@@ -2,26 +2,59 @@ import { horizonPaymentSource } from '@securex/core';
 import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { creditStellarDeposits } from './deposits';
-import { runWithdrawals, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
+import { creditEvmDeposits } from './evm-deposits';
+import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
   assetBalance, depositKeypair, payWithdrawal, stellarRail, sweepCredit, type StellarRail,
 } from './stellar';
+import {
+  depositEvent, evmOriginId, payEvmWithdrawal, payoutFloat, sepoliaRail, sweepEscrow, type SepoliaRail,
+} from './sepolia';
 
 /** How often the rails look for deposits and run withdrawals. */
 export const RAILS_EVERY_MS = 15_000;
+
+export type Network = 'stellar-testnet' | 'ethereum-sepolia';
 
 export function stellarOrigin(rail: StellarRail): string {
   return stellarOriginId(rail.passphrase);
 }
 
-/** One pass: credit and sweep deposits, then burn and pay withdrawals. */
-export async function railsTick(repo: DealRepository, log: (msg: string, detail?: unknown) => void) {
-  const rail = stellarRail();
-  const sx = securex()?.sx;
-  if (!rail || !sx) return;
-  const decimals = await sx.tokenDecimals();
+export function sepoliaOrigin(rail: SepoliaRail): string {
+  return evmOriginId(rail.chainId);
+}
 
+/** The rails this deployment has, by network. */
+export function availableRails(): Network[] {
+  return [
+    ...(stellarRail() ? ['stellar-testnet' as const] : []),
+    ...(sepoliaRail() ? ['ethereum-sepolia' as const] : []),
+  ];
+}
+
+type Log = (msg: string, detail?: unknown) => void;
+type Sx = NonNullable<ReturnType<typeof securex>>['sx'];
+
+function pendingRows(repo: DealRepository, network: Network) {
+  return async () => (await repo.pendingWithdrawals(network)).map((w): WithdrawalRow => ({
+    id: w.id, status: w.status as WithdrawalStatus, holder: w.holder, destination: w.destination,
+    gross: BigInt(w.gross), net: BigInt(w.net), fee: BigInt(w.fee), redemptionRef: w.redemptionRef,
+    permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
+    payoutNonce: w.payoutNonce ? BigInt(w.payoutNonce) : undefined,
+  }));
+}
+
+function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {
+  return {
+    pending: pendingRows(repo, network),
+    burn: (w: WithdrawalRow) => sx.redeemWithPermit(w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature),
+    update: (id: string, patch: Parameters<WithdrawalDeps['update']>[1]) => repo.updateWithdrawal(id, patch),
+    log,
+  };
+}
+
+async function stellarTick(repo: DealRepository, sx: Sx, rail: StellarRail, decimals: number, log: Log) {
   const deposits = await creditStellarDeposits({
     open: async () => (await repo.watchedDealDeposits(rail.network)).map((d) => ({
       id: d.id, account: d.accountRef, recipient: d.recipient!, origin: d.origin, cursor: d.cursor,
@@ -33,7 +66,7 @@ export async function railsTick(repo: DealRepository, log: (msg: string, detail?
       intentId: c.intentId, depositRef: c.depositRef,
       gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
     }),
-    unswept: async () => (await repo.unsweptDepositCredits()).map(({ credit, account }) => ({
+    unswept: async () => (await repo.unsweptDepositCredits(rail.network)).map(({ credit, account }) => ({
       id: credit.id, intentId: credit.intentId, depositRef: credit.depositRef, account,
       gross: BigInt(credit.gross), fee: BigInt(credit.fee), net: BigInt(credit.net), mintTx: credit.mintTx,
     })),
@@ -44,29 +77,76 @@ export async function railsTick(repo: DealRepository, log: (msg: string, detail?
     decimals,
     log,
   });
-
-  const origin = stellarOrigin(rail);
   const withdrawals = await runWithdrawals({
-    pending: async () => (await repo.pendingWithdrawals()).map((w): WithdrawalRow => ({
-      id: w.id, status: w.status as WithdrawalStatus, holder: w.holder, destination: w.destination,
-      gross: BigInt(w.gross), net: BigInt(w.net), fee: BigInt(w.fee), redemptionRef: w.redemptionRef,
-      permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
-    })),
-    burn: (w) => sx.redeemWithPermit(w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature),
+    ...withdrawalDeps(repo, sx, rail.network, stellarOrigin(rail), log),
     pay: (w) => payWithdrawal(rail, w.destination, w.net, w.fee, w.redemptionRef),
     treasuryBalance: () => assetBalance(rail, rail.treasury.publicKey(), decimals),
-    update: (id, patch) => repo.updateWithdrawal(id, patch),
+  });
+  return { deposits, withdrawals };
+}
+
+async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log: Log) {
+  const cursorName = `${rail.network}:${await rail.escrow.getAddress()}`;
+  const deposits = await creditEvmDeposits({
+    origin: rail.provider,
+    escrow: rail.escrow,
+    confirmations: rail.confirmations,
+    startBlock: rail.startBlock,
+    originId: sepoliaOrigin(rail),
+    cursor: { read: () => repo.railCursor(cursorName), write: (cp) => repo.saveRailCursor(cursorName, cp) },
+    intentFor: async (accountRef) => {
+      const i = await repo.findDepositIntentByAccountRef(accountRef.toLowerCase());
+      return i && i.network === rail.network && i.recipient ? { id: i.id, recipient: i.recipient } : null;
+    },
+    deposit: (ref) => depositEvent(rail, ref),
+    issueDeposit: (to, amount, origin, ref) => sx.issueDeposit(to, amount, origin, ref),
+    recordCredit: (c) => repo.recordDepositCredit({
+      intentId: c.intentId, depositRef: c.depositRef,
+      gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
+    }),
+    sweep: async () => {
+      const tx = await sweepEscrow(rail);
+      if (tx) await repo.markNetworkCreditsSwept(rail.network, tx);
+      return tx;
+    },
     log,
   });
+  const withdrawals = await runWithdrawals({
+    ...withdrawalDeps(repo, sx, rail.network, sepoliaOrigin(rail), log),
+    pay: (w) => payEvmWithdrawal(rail, w.destination, w.gross, w.payoutNonce!),
+    treasuryBalance: () => payoutFloat(rail),
+  });
+  return { deposits, withdrawals };
+}
 
-  if (deposits.minted || deposits.swept || withdrawals.burned || withdrawals.paid || withdrawals.failed) {
-    log('rails pass', { ...deposits, ...withdrawals });
+/** One pass over every rail: credit and sweep deposits, then burn and pay withdrawals. */
+export async function railsTick(repo: DealRepository, log: Log) {
+  const sx = securex()?.sx;
+  if (!sx) return;
+  const decimals = await sx.tokenDecimals();
+  const stellar = stellarRail();
+  const sepolia = sepoliaRail();
+  for (const [name, run] of [
+    ['stellar-testnet', stellar && (() => stellarTick(repo, sx, stellar, decimals, log))],
+    ['ethereum-sepolia', sepolia && (() => sepoliaTick(repo, sx, sepolia, log))],
+  ] as const) {
+    if (!run) continue;
+    try {
+      const { deposits, withdrawals } = await run();
+      if (deposits.minted || deposits.swept || withdrawals.burned || withdrawals.paid || withdrawals.failed) {
+        log(`rails pass: ${name}`, { ...deposits, ...withdrawals });
+      }
+    } catch (e) {
+      // One network being down does not stop the other.
+      log(`rails pass failed: ${name}`, String(e));
+    }
   }
 }
 
 /** Run the rails every RAILS_EVERY_MS, one pass at a time. */
-export function startRails(repo: DealRepository, log: (msg: string, detail?: unknown) => void): boolean {
-  if (!stellarRail() || !securex()) return false;
+export function startRails(repo: DealRepository, log: Log): Network[] {
+  const rails = availableRails();
+  if (!rails.length || !securex()) return [];
   let running = false;
   const tick = async () => {
     if (running) return;
@@ -77,5 +157,5 @@ export function startRails(repo: DealRepository, log: (msg: string, detail?: unk
   };
   setInterval(() => { void tick(); }, RAILS_EVERY_MS).unref();
   void tick();
-  return true;
+  return rails;
 }

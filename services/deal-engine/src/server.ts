@@ -22,7 +22,9 @@ import { verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset } from './rails/stellar';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
-import { startRails, stellarOrigin } from './rails/runtime';
+import { startRails, stellarOrigin, sepoliaOrigin, availableRails, type Network } from './rails/runtime';
+import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef } from './rails/sepolia';
+import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
@@ -3897,6 +3899,29 @@ function bigintsAsStrings(v: unknown) {
   return JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x)));
 }
 
+const DEVNET_CHAIN_ID = 90210n;
+
+/** Which rail a request names; the first one this deployment has when it names none. */
+function railNetwork(asked: unknown): Network | null {
+  const have = availableRails();
+  if (asked === undefined || asked === null || asked === '') return have[0] ?? null;
+  return have.includes(asked as Network) ? (asked as Network) : null;
+}
+
+/** What the app shows about one rail. */
+async function describeRail(network: Network) {
+  const devnet = (await securexEnv()).chainId === DEVNET_CHAIN_ID;
+  if (network === 'stellar-testnet') {
+    const r = stellarRail()!;
+    return { network, asset: { code: r.asset.code, issuer: r.asset.issuer! }, devnet: devnet && !!r.issuer };
+  }
+  const r = sepoliaRail()!;
+  return {
+    network, chainId: Number(r.chainId), asset: { code: 'USDC', token: await r.token.getAddress() },
+    escrow: await r.escrow.getAddress(), devnet: devnet && r.testToken,
+  };
+}
+
 /** What the buyer's deal address holds against what funding the deal takes. */
 async function fundingPosition(deal: any) {
   const env = await securexEnv();
@@ -3909,35 +3934,41 @@ async function fundingPosition(deal: any) {
 async function depositsView(deal: any, decimals: number) {
   const rows = await repo.dealDeposits(deal.id);
   const credits = await repo.depositCredits(rows.map((r) => r.id));
-  return rows.map((r) => {
+  const sepolia = sepoliaRail();
+  return Promise.all(rows.map(async (r) => {
     const mine = credits.filter((c) => c.intentId === r.id);
     const received = mine.reduce((s, c) => s + BigInt(c.gross), 0n);
     const credited = mine.reduce((s, c) => s + BigInt(c.net), 0n);
     // Every figure through formatUnits, so the same amount always reads the same.
     const fmt = (v: unknown) => ethers.formatUnits(displayToBase(String(v), decimals), decimals);
     return {
-      id: r.id, network: r.network, address: r.accountRef, createdAt: r.createdAt,
+      id: r.id, network: r.network, createdAt: r.createdAt,
+      // Stellar: the account to pay. Sepolia: the reference to deposit with, into `escrow`.
+      address: r.accountRef,
+      ...(r.network === 'ethereum-sepolia' && sepolia
+        ? { escrow: await sepolia.escrow.getAddress(), token: await sepolia.token.getAddress(), chainId: Number(sepolia.chainId) }
+        : {}),
       amount: fmt(r.declaredAmount), fee: fmt(r.quotedFee), net: fmt(r.quotedNet),
+      amountUnits: displayToBase(String(r.declaredAmount), decimals).toString(),
       received: ethers.formatUnits(received, decimals), credited: ethers.formatUnits(credited, decimals),
       status: received === 0n ? 'AWAITING' : credited >= displayToBase(String(r.quotedNet), decimals) ? 'CREDITED' : 'PARTLY_CREDITED',
       payments: mine.map((c) => ({ gross: ethers.formatUnits(BigInt(c.gross), decimals), net: ethers.formatUnits(BigInt(c.net), decimals), mintTx: c.mintTx, swept: !!c.sweepTx })),
     };
-  });
+  }));
 }
 
 /**
- * Where the deal's funding stands, and the deposits opened for it.
- * Readable by anyone who can see the deal.
+ * Where the deal's funding stands, the rails it can be funded through, and
+ * the deposits opened for it. Readable by anyone who can see the deal.
  */
 app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
-  const rail = stellarRail();
   const pos = await fundingPosition(deal);
   return reply.send({
-    rail: rail ? { network: rail.network, asset: { code: rail.asset.code, issuer: rail.asset.issuer! }, devnet: !!rail.issuer && pos.env.chainId === 90210n } : null,
+    rails: await Promise.all(availableRails().map(describeRail)),
     buyerAddress: pos.buyer,
     needed: ethers.formatUnits(pos.toFund, pos.env.decimals),
     balance: ethers.formatUnits(pos.balance, pos.env.decimals),
@@ -3948,12 +3979,14 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
 });
 
 /**
- * The buyer opens a deposit for what the deal still needs.
+ * The buyer opens a deposit for what the deal still needs, on one rail.
  *
- * A Stellar account of its own, created and given its trustline at the
- * platform's expense. Whatever arrives there in the rail's asset is minted,
- * less 0.2%, to the buyer's deal address; the amount asked is the smallest
- * that covers the shortfall after that fee.
+ * Stellar: an account of its own, created and given its trustline at the
+ * platform's expense; whatever arrives there in the rail's asset counts.
+ * Sepolia: a random reference the buyer's wallet passes to the deposit
+ * contract; whatever is deposited with it counts.
+ * Either way it is minted, less 0.2%, to the buyer's deal address, and the
+ * amount asked is the smallest that covers the shortfall after that fee.
  */
 app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -3962,36 +3995,46 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
-  const rail = stellarRail();
-  if (!rail) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
+  const network = railNetwork((req.body as any)?.network);
+  if (!network) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
   const pos = await fundingPosition(deal);
   if (!pos.buyer) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   if (pos.shortfall === 0n) return reply.code(409).send({ error: 'your deal address already holds what the deal needs' });
 
   const gross = depositGross(pos.shortfall);
   const depositId = randomUUID();
-  const kp = depositKeypair(rail, depositId);
-  try {
-    await openDepositAccount(rail, kp);
-  } catch (e: any) {
-    req.log.error({ err: e?.message }, 'could not open a Stellar deposit account');
-    return reply.code(502).send({ error: 'the Stellar network did not accept the new deposit account; try again', code: 'RAIL_UNAVAILABLE' });
+  let account: string;
+  let origin: string;
+  if (network === 'stellar-testnet') {
+    const rail = stellarRail()!;
+    const kp = depositKeypair(rail, depositId);
+    try {
+      await openDepositAccount(rail, kp);
+    } catch (e: any) {
+      req.log.error({ err: e?.message }, 'could not open a Stellar deposit account');
+      return reply.code(502).send({ error: 'the Stellar network did not accept the new deposit account; try again', code: 'RAIL_UNAVAILABLE' });
+    }
+    account = kp.publicKey();
+    origin = stellarOrigin(rail);
+  } else {
+    account = newAccountRef();
+    origin = sepoliaOrigin(sepoliaRail()!);
   }
   await repo.createDealDeposit({
-    id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network: rail.network,
-    account: kp.publicKey(), origin: stellarOrigin(rail),
+    id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network, account, origin,
     gross: ethers.formatUnits(gross, pos.env.decimals),
     fee: ethers.formatUnits(gross - depositNet(gross), pos.env.decimals),
     net: ethers.formatUnits(depositNet(gross), pos.env.decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
   });
-  await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network: rail.network, account: kp.publicKey(), amount: ethers.formatUnits(gross, pos.env.decimals) });
+  await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network, account, amount: ethers.formatUnits(gross, pos.env.decimals) });
   return reply.code(201).send((await depositsView(deal, pos.env.decimals)).find((d) => d.id === depositId));
 });
 
 /**
- * DEVNET: pay a deposit from the test asset's issuer -- a real Stellar
- * testnet payment, for a buyer with no Stellar wallet to hand.
+ * DEVNET: make the deposit for the buyer -- a real payment on the test
+ * network (Stellar testnet, or Sepolia), from SettlX's own test USDC, for a
+ * buyer with no wallet to hand.
  */
 app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -3999,19 +4042,32 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
-  const rail = stellarRail();
-  if (!rail?.issuer || (await securexEnv()).chainId !== 90210n) {
-    return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
-  }
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
-  const decimals = (await securexEnv()).decimals;
-  const txHash = await devnetPay(rail, dep.accountRef, displayToBase(String(dep.declaredAmount), decimals));
+  const env = await securexEnv();
+  const rail = await describeRail(dep.network as Network).catch(() => null);
+  if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  const amount = displayToBase(String(dep.declaredAmount), env.decimals);
+  const txHash = dep.network === 'stellar-testnet'
+    ? await devnetPay(stellarRail()!, dep.accountRef, amount)
+    : await devnetDeposit(sepoliaRail()!, amount, dep.accountRef);
   return reply.send({ txHash });
 });
 
+/** DEVNET: test USDC on Sepolia for a buyer's own wallet, to deposit with. */
+app.post('/v1/rails/sepolia/test-usdc', { preHandler: requireAuth }, async (req, reply) => {
+  const rail = sepoliaRail();
+  if (!rail?.testToken || (await securexEnv()).chainId !== DEVNET_CHAIN_ID) {
+    return reply.code(409).send({ error: 'test USDC is handed out on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  }
+  const to = String((req.body as any)?.address ?? '');
+  if (!ethers.isAddress(to)) return reply.code(400).send({ error: 'that is not an Ethereum address' });
+  const txHash = await devnetMintTo(rail, ethers.getAddress(to), 5_000n * 10n ** 6n);
+  return reply.send({ txHash, amount: '5000' });
+});
+
 /** What withdrawing from my deal address would take, for me to sign. */
-async function withdrawalTerms(req: any, reply: any) {
+async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown) {
   const u = req.user;
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
@@ -4019,18 +4075,23 @@ async function withdrawalTerms(req: any, reply: any) {
   if (chainOf(deal) !== 'securex') { reply.code(404).send({ error: 'this deal does not settle on SecureX' }); return null; }
   const party = partyOf(u, deal);
   if (!party) { reply.code(403).send({ error: 'only the buyer or the seller withdraws from a deal' }); return null; }
-  const rail = stellarRail();
-  if (!rail) { reply.code(409).send({ error: 'withdrawals are not available on this deployment', code: 'RAIL_UNAVAILABLE' }); return null; }
+  const network = railNetwork(askedNetwork);
+  if (!network) { reply.code(409).send({ error: 'withdrawals are not available on this deployment', code: 'RAIL_UNAVAILABLE' }); return null; }
   const holder = await dealKeyAddress(u.userId, id);
   if (!holder) { reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' }); return null; }
   const env = await securexEnv();
   const balance = await securex()!.sx.tokenBalance(holder);
-  return { u, deal, party, rail, holder, env, balance };
+  return { u, deal, party, network, holder, env, balance };
 }
 
-function parseWithdrawal(src: any, decimals: number, balance: bigint): { amount: bigint; destination: string } | string {
-  const destination = String(src?.destination ?? '').trim();
-  if (!/^G[A-Z2-7]{55}$/.test(destination)) return 'the destination must be a Stellar account (G...)';
+function parseWithdrawal(network: Network, src: any, decimals: number, balance: bigint): { amount: bigint; destination: string } | string {
+  let destination = String(src?.destination ?? '').trim();
+  if (network === 'stellar-testnet') {
+    if (!/^G[A-Z2-7]{55}$/.test(destination)) return 'the destination must be a Stellar account (G...)';
+  } else {
+    if (!ethers.isAddress(destination)) return 'the destination must be an Ethereum address (0x...)';
+    destination = ethers.getAddress(destination);
+  }
   let amount: bigint;
   try { amount = displayToBase(String(src?.amount ?? ''), decimals); } catch { return 'the amount must be a number'; }
   if (amount <= 0n) return 'the amount must be more than zero';
@@ -4038,7 +4099,7 @@ function parseWithdrawal(src: any, decimals: number, balance: bigint): { amount:
   return { amount, destination };
 }
 
-/** My balance on this deal and my withdrawals from it. */
+/** My balance on this deal, the rails I can withdraw through, and my withdrawals. */
 app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
   const t = await withdrawalTerms(req, reply);
   if (!t) return;
@@ -4046,11 +4107,10 @@ app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async 
   const f = (x: string) => ethers.formatUnits(BigInt(x), t.env.decimals);
   return reply.send({
     address: t.holder, balance: ethers.formatUnits(t.balance, t.env.decimals),
-    network: t.rail.network, asset: { code: t.rail.asset.code, issuer: t.rail.asset.issuer },
+    rails: await Promise.all(availableRails().map(describeRail)),
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
-    devnet: !!t.rail.issuer && t.env.chainId === 90210n,
     withdrawals: rows.map((w) => ({
-      id: w.id, destination: w.destination, amount: f(w.gross), fee: f(w.fee), net: f(w.net),
+      id: w.id, network: w.network, destination: w.destination, amount: f(w.gross), fee: f(w.fee), net: f(w.net),
       status: w.status, burnTx: w.burnTx, payTx: w.payTx, error: w.error, createdAt: w.createdAt,
     })),
   });
@@ -4058,17 +4118,18 @@ app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async 
 
 /** The two messages a withdrawal needs signed: the permit to burn, and where the money goes. */
 app.get('/v1/deals/:id/securex/withdrawals/sign', { preHandler: requireAuth }, async (req, reply) => {
-  const t = await withdrawalTerms(req, reply);
+  const q = req.query as any;
+  const t = await withdrawalTerms(req, reply, q?.network);
   if (!t) return;
-  const w = parseWithdrawal(req.query, t.env.decimals, t.balance);
+  const w = parseWithdrawal(t.network, q, t.env.decimals, t.balance);
   if (typeof w === 'string') return reply.code(400).send({ error: w });
   const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
   const permit = await securex()!.sx.redeemPermitDigest(t.holder, w.amount, permitDeadline);
   const intent = withdrawIntentPayload(t.env.chainId, {
-    dealId: t.deal.id, network: t.rail.network, destination: w.destination, amount: w.amount, permitDeadline,
+    dealId: t.deal.id, network: t.network, destination: w.destination, amount: w.amount, permitDeadline,
   });
   return reply.send(bigintsAsStrings({
-    permit, intent, permitDeadline,
+    permit, intent, permitDeadline, network: t.network, destination: w.destination,
     amount: ethers.formatUnits(w.amount, t.env.decimals),
     fee: ethers.formatUnits(w.amount - withdrawNet(w.amount), t.env.decimals),
     net: ethers.formatUnits(withdrawNet(w.amount), t.env.decimals),
@@ -4076,7 +4137,7 @@ app.get('/v1/deals/:id/securex/withdrawals/sign', { preHandler: requireAuth }, a
 });
 
 /**
- * Withdraw from my deal address to Stellar.
+ * Withdraw from my deal address to Stellar or Sepolia.
  *
  * Both signatures are checked here, against my registered deal key, before
  * anything is recorded: the permit (rebuilt from the token's current nonce,
@@ -4084,10 +4145,10 @@ app.get('/v1/deals/:id/securex/withdrawals/sign', { preHandler: requireAuth }, a
  * burn and the payout then run in the background, burn first.
  */
 app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
-  const t = await withdrawalTerms(req, reply);
-  if (!t) return;
   const b = (req.body as any) ?? {};
-  const w = parseWithdrawal(b, t.env.decimals, t.balance);
+  const t = await withdrawalTerms(req, reply, b.network);
+  if (!t) return;
+  const w = parseWithdrawal(t.network, b, t.env.decimals, t.balance);
   if (typeof w === 'string') return reply.code(400).send({ error: w });
   const permitDeadline = BigInt(Number(b.permitDeadline) || 0);
   const now = BigInt(Math.floor(Date.now() / 1000));
@@ -4099,23 +4160,40 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
   }
   const permit = await securex()!.sx.redeemPermitDigest(t.holder, w.amount, permitDeadline);
   const intent = withdrawIntentPayload(t.env.chainId, {
-    dealId: t.deal.id, network: t.rail.network, destination: w.destination, amount: w.amount, permitDeadline,
+    dealId: t.deal.id, network: t.network, destination: w.destination, amount: w.amount, permitDeadline,
   });
   if (!verifyPartySignature(permit as any, b.permitSignature, t.holder) || !signedBy(intent, b.intentSignature, t.holder)) {
     return reply.code(400).send({ error: 'the signatures do not match your key for this deal', code: 'SIGNATURE_INVALID' });
   }
-  if (!(await trustsAsset(t.rail, w.destination))) {
-    return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${t.rail.asset.code} from this issuer` });
+
+  // Each rail's own reference: Stellar carries it as a memo; the Sepolia
+  // payout contract derives it from destination, amount and a nonce, and
+  // honours only that one -- so the burn must carry exactly it.
+  let redemptionRef: string;
+  let payoutNonce: string | null = null;
+  if (t.network === 'stellar-testnet') {
+    const rail = stellarRail()!;
+    if (!(await trustsAsset(rail, w.destination))) {
+      return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
+    }
+    redemptionRef = ethers.id(`settlx-withdrawal:${randomUUID()}`);
+  } else {
+    const rail = sepoliaRail()!;
+    if (w.amount > ((await rail.payout.maxPayout()) as bigint)) {
+      return reply.code(400).send({ error: 'that is above the most one withdrawal can pay out; withdraw it in parts' });
+    }
+    payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
+    redemptionRef = await evmRedemptionRef(rail, w.destination, w.amount, BigInt(payoutNonce));
   }
   const row = await repo.createWithdrawal({
-    dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: t.rail.network,
+    dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: t.network,
     destination: w.destination, gross: w.amount.toString(),
     fee: (w.amount - withdrawNet(w.amount)).toString(), net: withdrawNet(w.amount).toString(),
-    redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`),
+    redemptionRef, payoutNonce,
     permitDeadline: permitDeadline.toString(), permitSignature: b.permitSignature, intentSignature: b.intentSignature,
   });
   await repo.recordAudit(t.deal.id, t.u.sub, 'WITHDRAWAL_REQUESTED', {
-    network: t.rail.network, destination: w.destination, amount: ethers.formatUnits(w.amount, t.env.decimals),
+    network: t.network, destination: w.destination, amount: ethers.formatUnits(w.amount, t.env.decimals),
   });
   return reply.code(201).send({ id: row.id, status: row.status });
 });
@@ -4123,7 +4201,7 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
 /** DEVNET: a fresh Stellar testnet account that accepts the asset, to withdraw to. */
 app.post('/v1/rails/stellar/test-account', { preHandler: requireAuth }, async (_req, reply) => {
   const rail = stellarRail();
-  if (!rail?.issuer || (await securexEnv()).chainId !== 90210n) {
+  if (!rail?.issuer || (await securexEnv()).chainId !== DEVNET_CHAIN_ID) {
     return reply.code(409).send({ error: 'test accounts are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   }
   return reply.code(201).send({ account: await devnetReceiver(rail) });
@@ -4819,7 +4897,8 @@ async function start() {
     setInterval(() => { void refreshSanctions(); }, REFRESH_EVERY_MS).unref();
 
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
-    if (startRails(repo, (msg, detail) => app.log.info({ detail }, msg))) app.log.info('rails running: stellar-testnet');
+    const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg));
+    if (rails.length) app.log.info(`rails running: ${rails.join(', ')}`);
   } catch (err) {
     app.log.error(err);
     process.exit(1);

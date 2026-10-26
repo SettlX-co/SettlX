@@ -27,6 +27,8 @@ export interface WithdrawalRow {
   redemptionRef: string;
   permitDeadline: bigint;
   permitSignature: string;
+  /** EVM only: the payout contract's nonce for this withdrawal. */
+  payoutNonce?: bigint;
 }
 
 export interface WithdrawalDeps {

@@ -183,6 +183,13 @@
                         "when":  1792936800000,
                         "tag":  "0025_rails",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  26,
+                        "version":  "7",
+                        "when":  1792940400000,
+                        "tag":  "0026_rails_sepolia",
+                        "breakpoints":  true
                     }
                 ]
 }
