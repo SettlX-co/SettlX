@@ -121,11 +121,11 @@ describe('Stellar withdrawals', () => {
     expect(w.state.get('w1')!.error).toMatch(/horizon down/);
   });
 
-  it('does not burn what the treasury cannot pay', async () => {
+  it('burns at once, and pays only once the hot wallet can', async () => {
     const w = withdrawalWorld([withdrawal()], 10n);
     await runWithdrawals(w.deps);
-    expect(w.calls).toEqual([]);
-    expect(w.state.get('w1')!.status).toBe('REQUESTED');
+    expect(w.calls).toEqual(['burn w1']);
+    expect(w.state.get('w1')!.status).toBe('BURNED');
   });
 
   it('fails, taking nothing, when the permit has expired or the burn is refused', async () => {

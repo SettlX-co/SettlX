@@ -8,8 +8,10 @@
  * the two leaves a BURNED row that the next run pays; a crash after paying
  * is caught by finding the memo on the treasury before paying again.
  *
- * Before burning, the treasury must hold enough to pay. A burn the treasury
- * then cannot honour would leave the holder with neither balance.
+ * The burn does not wait for the hot wallet to hold enough: the permit would
+ * expire first. A burned withdrawal is owed; the reserve planner refills the
+ * hot wallet from the vaults for it, and it is paid as soon as that lands.
+ * Requests are only accepted up to what a rail's reserves hold in total.
  */
 
 export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED';
@@ -59,10 +61,9 @@ export async function runWithdrawals(d: WithdrawalDeps): Promise<{ burned: numbe
         failed++;
         continue;
       }
-      if ((await d.treasuryBalance()) < w.gross) {
-        log(`withdrawal ${w.id}: the treasury cannot pay it yet`);
-        continue;
-      }
+      // Burned at once, while the holder's signed permit is still valid (it
+      // lasts two hours; a refill from a vault can take a day). From here the
+      // payout is owed, and the reserve planner refills the hot wallet for it.
       try {
         const r = await d.burn(w);
         await d.update(w.id, { status: 'BURNED', burnTx: r.txHash, error: null });
@@ -75,6 +76,10 @@ export async function runWithdrawals(d: WithdrawalDeps): Promise<{ burned: numbe
       }
     }
     if (status === 'BURNED') {
+      if ((await d.treasuryBalance()) < w.gross) {
+        log(`withdrawal ${w.id}: waiting for the hot wallet to be refilled`);
+        continue;
+      }
       try {
         await d.update(w.id, { status: 'PAID', payTx: await d.pay(w), error: null });
         paid++;

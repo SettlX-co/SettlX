@@ -62,7 +62,9 @@ export type StepUpOperation =
    * password is not known when the challenge is issued, and binding to it
    * would mean the ceremony had to be re-run for every typo.
    */
-  | { op: 'change-password'; subjectId: string };
+  | { op: 'change-password'; subjectId: string }
+  /** Replacing a rail's vaults now: it moves every vault's reserves to fresh ones. */
+  | { op: 'reserves-rotate'; network: string };
 
 /**
  * Canonical binding for an operation.
@@ -117,6 +119,8 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.requestId ? { op: 'bank-confirm', requestId: String(raw.requestId) } : null;
     case 'remove-factor':
       return raw.factorId ? { op: 'remove-factor', factorId: String(raw.factorId) } : null;
+    case 'reserves-rotate':
+      return raw.network ? { op: 'reserves-rotate', network: String(raw.network) } : null;
     default:
       return null;
   }

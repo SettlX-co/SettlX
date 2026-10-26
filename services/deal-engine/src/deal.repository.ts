@@ -2,7 +2,7 @@ import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray } from '
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
-import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, type DealSecrets } from './crypto';
+import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
 import { deleteBlob } from './blob-store';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
@@ -2256,6 +2256,66 @@ export class DealRepository {
     for (const d of lcDocs) await deleteBlob(d.ref).catch(() => {});
     // That it happened, and nothing else: the platform log keeps the id only.
     await this.writeAudit(null, 'system', 'DEAL_ERASED', { dealId });
+  }
+
+  // =========================================================================
+  // RESERVE VAULTS: where each rail's reserves sit (rails/reserves/)
+  // =========================================================================
+
+  async railVaults(network: string) {
+    return db.select().from(schema.railVaults).where(eq(schema.railVaults.network, network)).orderBy(schema.railVaults.createdAt);
+  }
+
+  async railVaultMoves(network: string, status?: string) {
+    return db.select().from(schema.railVaultMoves).where(status
+      ? and(eq(schema.railVaultMoves.network, network), eq(schema.railVaultMoves.status, status))
+      : eq(schema.railVaultMoves.network, network)).orderBy(desc(schema.railVaultMoves.createdAt));
+  }
+
+  /** DEVNET: a vault's owner keys, decrypted. In production these are not here. */
+  async railVaultSecrets(vaultId: string): Promise<string[]> {
+    const rows = await db.select().from(schema.railVaultKeys).where(eq(schema.railVaultKeys.vaultId, vaultId)).orderBy(schema.railVaultKeys.owner);
+    const vault = (await db.select().from(schema.railVaults).where(eq(schema.railVaults.id, vaultId)).limit(1))[0];
+    const order = (vault?.owners as string[]) ?? [];
+    const out: string[] = [];
+    for (const owner of order) {
+      const r = rows.find((x) => x.owner === owner);
+      if (!r) continue;
+      out.push((await decryptField(keys(), { scope: { kind: 'global' }, table: 'rail_vault_keys', column: 'secret', rowId: `${vaultId}:${owner}` }, r.secret))!);
+    }
+    return out;
+  }
+
+  async addRailVault(v: { network: string; address: string; owners: string[]; secrets: string[]; activeAt: Date; replaces: string | null }) {
+    const id = randomUUID();
+    await db.insert(schema.railVaults).values({
+      id, network: v.network, address: v.address, owners: v.owners, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces,
+    });
+    for (const [i, owner] of v.owners.entries()) {
+      const secret = await encryptField(keys(), { scope: { kind: 'global' }, table: 'rail_vault_keys', column: 'secret', rowId: `${id}:${owner}` }, v.secrets[i]);
+      await db.insert(schema.railVaultKeys).values({ vaultId: id, owner, secret: secret! });
+    }
+    return id;
+  }
+
+  async setRailVaultStatus(id: string, status: string) {
+    await db.update(schema.railVaults).set({ status, ...(status === 'RETIRED' ? { retiredAt: new Date() } : {}) })
+      .where(eq(schema.railVaults.id, id));
+  }
+
+  async addRailVaultMove(m: typeof schema.railVaultMoves.$inferInsert) {
+    await db.insert(schema.railVaultMoves).values(m);
+  }
+
+  async setRailVaultMove(id: string, patch: Partial<typeof schema.railVaultMoves.$inferInsert>) {
+    await db.update(schema.railVaultMoves).set(patch).where(eq(schema.railVaultMoves.id, id));
+  }
+
+  /** Withdrawals burned on a rail and not yet paid: what its hot wallet owes. */
+  async railOwed(network: string): Promise<bigint> {
+    const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
+      .where(and(eq(schema.securexWithdrawals.network, network), eq(schema.securexWithdrawals.status, 'BURNED')));
+    return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
   /** The SecureX deals a customer is a party to. */

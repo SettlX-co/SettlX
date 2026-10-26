@@ -24,6 +24,7 @@ import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetRecei
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startRails, stellarOrigin, sepoliaOrigin, availableRails, type Network } from './rails/runtime';
+import { reserveDrivers, reservePolicy, reserveReport, reservesPass } from './rails/reserves';
 import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat } from './rails/sepolia';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
 import { newAccountRef } from './deposit-intent';
@@ -4210,23 +4211,35 @@ function parseWithdrawal(network: Network, src: any, decimals: number, balance: 
   return { amount, destination };
 }
 
-/** What each rail can pay out right now (see rails/availability.ts). */
-async function currentRailLimits(): Promise<RailLimits[]> {
+/**
+ * What each rail can pay out (see rails/availability.ts): everything it holds
+ * -- hot wallet, vaults, deposits not yet swept -- less what burned
+ * withdrawals are already owed. `now` is the part the hot wallet can pay at
+ * once; the rest is paid after a refill from the vaults (the vault delay).
+ */
+async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>> {
   const sx = securex()!.sx;
   const decimals = (await securexEnv()).decimals;
-  return Promise.all(availableRails().map(async (network): Promise<RailLimits> => {
-    if (network === 'stellar-testnet') {
-      const rail = stellarRail()!;
-      return {
-        network, backing: await sx.backing(stellarOrigin(rail)),
-        capacity: await assetBalance(rail, rail.treasury.publicKey(), decimals),
-        queued: await repo.queuedWithdrawalTotal(network), maxPerWithdrawal: null,
-      };
-    }
-    const rail = sepoliaRail()!;
+  const drivers = reserveDrivers(decimals);
+  return Promise.all(availableRails().map(async (network) => {
+    const driver = drivers.find((d) => d.network === network);
+    const hot = network === 'stellar-testnet'
+      ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), decimals)
+      : await payoutFloat(sepoliaRail()!);
+    const inVaults = driver
+      ? (await Promise.all((await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED').map((v) => driver.vaultBalance(v.address))))
+        .reduce((t, b) => t + b, 0n)
+      : 0n;
+    const inflow = driver ? await driver.inflowBalance() : 0n;
+    const owed = await repo.railOwed(network);
+    const queued = await repo.queuedWithdrawalTotal(network);
+    const capacity = hot + inVaults + inflow - owed;
+    const backing = await sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!));
+    const nowPart = hot - owed - queued;
     return {
-      network, backing: await sx.backing(sepoliaOrigin(rail)), capacity: await payoutFloat(rail),
-      queued: await repo.queuedWithdrawalTotal(network), maxPerWithdrawal: (await rail.payout.maxPayout()) as bigint,
+      network, backing, capacity: capacity > 0n ? capacity : 0n, queued,
+      maxPerWithdrawal: network === 'ethereum-sepolia' ? ((await sepoliaRail()!.payout.maxPayout()) as bigint) : null,
+      now: nowPart > 0n ? nowPart : 0n,
     };
   }));
 }
@@ -4242,7 +4255,10 @@ app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async 
   return reply.send({
     address: t.holder, balance: f(t.balance),
     rails: await Promise.all(availableRails().map(describeRail)),
-    availability: limits.map((l) => ({ network: l.network, available: f(freeOn(l) < t.balance ? freeOn(l) : t.balance) })),
+    availability: limits.map((l) => {
+      const all = freeOn(l) < t.balance ? freeOn(l) : t.balance;
+      return { network: l.network, available: f(all), now: f(l.now < all ? l.now : all) };
+    }),
     // The split that takes everything out through the rails that can pay it;
     // null when they cannot cover the whole balance right now.
     proposal: proposal?.map((l) => ({ network: l.network, amount: f(l.amount), net: f(withdrawNet(l.amount)) })) ?? null,
@@ -4410,6 +4426,36 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
     });
   }
   return reply.code(201).send({ id: ids[0], ids, status: 'REQUESTED' });
+});
+
+/**
+ * Proof of reserves, for operators: every wallet each rail's reserves sit in
+ * (hot wallet, vaults with their owners and age), the transfers between them,
+ * and whether what is held covers everything minted and everything owed.
+ */
+app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, reply) => {
+  const decimals = (await securexEnv()).decimals;
+  const sx = securex()!.sx;
+  const report = await reserveReport(repo, decimals, (network) =>
+    sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)));
+  return reply.send(bigintsAsStrings(report.map((r) => ({
+    ...r,
+    hot: { ...r.hot, balance: ethers.formatUnits(r.hot.balance, decimals), target: ethers.formatUnits(r.hot.target, decimals) },
+    inflow: ethers.formatUnits(r.inflow, decimals), vaultCap: ethers.formatUnits(r.vaultCap, decimals),
+    vaults: r.vaults.map((v) => ({ ...v, balance: ethers.formatUnits(v.balance, decimals) })),
+    moves: r.moves.map((m) => ({ ...m, amount: ethers.formatUnits(BigInt(m.amount), decimals), signed: undefined })),
+    backing: ethers.formatUnits(r.backing, decimals), owed: ethers.formatUnits(r.owed, decimals), held: ethers.formatUnits(r.held, decimals),
+  }))));
+});
+
+/** Replace every active vault on a rail now, instead of at a month (operators; demonstrates rotation). */
+app.post('/v1/rails/reserves/:network/rotate', { preHandler: requireOperator }, async (req, reply) => {
+  const { network } = req.params as any;
+  if (!availableRails().includes(network)) return reply.code(404).send({ error: 'no such rail here' });
+  if (!(await requireStepUp(req, reply, { op: 'reserves-rotate', network }))) return;
+  const decimals = (await securexEnv()).decimals;
+  await reservesPass(repo, decimals, (m, x) => app.log.info({ x }, m), { rotateNow: network });
+  return reply.send({ ok: true });
 });
 
 /** DEVNET: a fresh Stellar testnet account that accepts the asset, to withdraw to. */

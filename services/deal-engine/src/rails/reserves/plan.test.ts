@@ -1,0 +1,88 @@
+import { DEFAULT_POLICY, hotTarget, planReserves, type RailState, type VaultState } from './plan';
+
+const U = 1_000_000n; // 6 decimals
+const K = 1_000n * U;
+const DAY = 24 * 3600 * 1000;
+const now = new Date('2026-11-26T12:00:00Z');
+const policy = DEFAULT_POLICY(U);
+
+function vault(id: string, balance: bigint, over: Partial<VaultState> = {}): VaultState {
+  return {
+    id, status: 'ACTIVE', balance, activeAt: new Date(now.getTime() - DAY), replaces: null,
+    pendingOut: 0n, pendingIn: 0n, hasPendingOut: false, ...over,
+  };
+}
+function state(over: Partial<RailState>): RailState {
+  return { hot: 0n, inflow: 0n, owed: 0n, refillsPending: 0n, vaults: [], now, ...over };
+}
+
+describe('spreading a rail\'s reserves', () => {
+  it('keeps the hot wallet at 5% of reserves, never above 500K', () => {
+    expect(hotTarget(state({ hot: 100n * K, vaults: [vault('a', 400n * K), vault('b', 500n * K)] }), policy)).toBe(50n * K);
+    const big = state({ hot: 0n, vaults: Array.from({ length: 40 }, (_, i) => vault(`v${i}`, 500n * K)) });
+    expect(hotTarget(big, policy)).toBe(500n * K);
+  });
+
+  it('sweeps deposits into the vaults with the most room, never past 500K each', () => {
+    const a = planReserves(state({ hot: 50n * K, inflow: 700n * K, vaults: [vault('a', 400n * K), vault('b', 0n)] }), policy);
+    expect(a.filter((x) => x.kind === 'sweep')).toEqual([
+      { kind: 'sweep', vaultId: 'b', amount: 500n * K },
+      { kind: 'sweep', vaultId: 'a', amount: 100n * K },
+    ]);
+    expect(a).toContainEqual({ kind: 'newVault', replaces: null }); // 100K had nowhere to go
+  });
+
+  it('opens as many vaults as the money needs, counting those already on their way', () => {
+    const full = vault('a', 500n * K);
+    expect(planReserves(state({ inflow: 1_200n * K, vaults: [full] }), policy).filter((x) => x.kind === 'newVault')).toHaveLength(3);
+    const a = planReserves(state({
+      inflow: 900n * K,
+      vaults: [full, vault('n', 0n, { status: 'ANNOUNCED', activeAt: new Date(now.getTime() + 3600_000) })],
+    }), policy);
+    expect(a.filter((x) => x.kind === 'newVault')).toHaveLength(1); // two needed, one already announced
+  });
+
+  it('parks the hot wallet\'s excess in vaults, and keeps what is owed to waiting withdrawals', () => {
+    const a = planReserves(state({ hot: 600n * K, owed: 200n * K, vaults: [vault('a', 100n * K)] }), policy);
+    // reserves 700K -> target 35K; keep 35K + 200K owed; park 365K
+    expect(a).toEqual([{ kind: 'park', vaultId: 'a', amount: 365n * K }]);
+  });
+
+  it('refills the hot wallet from the fullest vault when withdrawals need more than it holds', () => {
+    const a = planReserves(state({ hot: 10n * K, owed: 450n * K, vaults: [vault('a', 300n * K), vault('b', 500n * K)] }), policy);
+    const refills = a.filter((x) => x.kind === 'refill');
+    expect(refills[0]).toEqual({ kind: 'refill', vaultId: 'b', amount: 480_500n * U });
+    expect(refills.reduce((t: bigint, r: any) => t + r.amount, 0n)).toBe(480_500n * U); // target 40.5K + 450K owed - 10K held
+  });
+
+  it('on Stellar, never stacks two transfers out of one vault', () => {
+    const p = { ...policy, oneOutflowPerVault: true };
+    const a = planReserves(state({ hot: 0n, owed: 400n * K, vaults: [vault('a', 500n * K, { hasPendingOut: true, pendingOut: 10n * K }), vault('b', 200n * K)] }), p);
+    expect(a.filter((x) => x.kind === 'refill').map((x: any) => x.vaultId)).toEqual(['b']);
+  });
+
+  describe('monthly rotation', () => {
+    it('a vault a month old gets a fresh replacement, and takes no new money meanwhile', () => {
+      const old = vault('a', 300n * K, { activeAt: new Date(now.getTime() - 31 * DAY) });
+      const a = planReserves(state({ hot: 20n * K, inflow: 100n * K, vaults: [old, vault('b', 0n)] }), policy);
+      expect(a).toContainEqual({ kind: 'newVault', replaces: 'a' });
+      expect(a.filter((x) => x.kind === 'sweep').map((x: any) => x.vaultId)).toEqual(['b']);
+    });
+
+    it('empties into its replacement once that is active, then is retired when empty', () => {
+      const rotating = vault('a', 300n * K, { status: 'ROTATING' });
+      const fresh = vault('n', 0n, { replaces: 'a' });
+      expect(planReserves(state({ hot: 20n * K, vaults: [rotating, fresh] }), policy))
+        .toContainEqual({ kind: 'drain', vaultId: 'a', toVaultId: 'n', amount: 300n * K });
+      const waiting = vault('n', 0n, { replaces: 'a', status: 'ANNOUNCED', activeAt: new Date(now.getTime() + 3600_000) });
+      expect(planReserves(state({ hot: 20n * K, vaults: [rotating, waiting] }), policy).some((x) => x.kind === 'drain')).toBe(false);
+      expect(planReserves(state({ hot: 20n * K, vaults: [vault('a', 0n, { status: 'ROTATING' }), vault('n', 300n * K, { replaces: 'a' })] }), policy))
+        .toContainEqual({ kind: 'retire', vaultId: 'a' });
+    });
+
+    it('activates a vault whose delay has passed', () => {
+      const a = planReserves(state({ vaults: [vault('n', 0n, { status: 'ANNOUNCED', activeAt: new Date(now.getTime() - 1) })] }), policy);
+      expect(a[0]).toEqual({ kind: 'activate', vaultId: 'n' });
+    });
+  });
+});

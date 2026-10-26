@@ -728,6 +728,64 @@ export const dealSecrets = pgTable('deal_secrets', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * The wallets a rail's reserves are spread over: capped, 2-of-3, delayed, and
+ * rotated to fresh ones every month (see rails/reserves/).
+ * ANNOUNCED -> ACTIVE -> ROTATING (its replacement exists) -> RETIRED (empty).
+ */
+export const railVaults = pgTable('rail_vaults', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  network: text('network').notNull(),
+  address: text('address').notNull(),
+  /** The three owner addresses / public keys; two sign a transfer out. */
+  owners: jsonb('owners').notNull(),
+  status: text('status').notNull(),
+  /** When the vault may receive and send: after the registry's delay. */
+  activeAt: timestamp('active_at', { withTimezone: true }).notNull(),
+  /** The vault this one replaces in a rotation. */
+  replaces: uuid('replaces'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  retiredAt: timestamp('retired_at', { withTimezone: true }),
+});
+
+/**
+ * DEVNET ONLY: the owner keys of each vault, encrypted under the platform's
+ * global key. In production each owner key lives with a different holder
+ * (SettlX, a custodian, a trustee) and never in this database.
+ */
+export const railVaultKeys = pgTable('rail_vault_keys', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  vaultId: uuid('vault_id').notNull(),
+  owner: text('owner').notNull(),
+  secret: text('secret').notNull(),
+});
+
+/**
+ * A transfer out of a vault: proposed with two owner signatures, runnable
+ * after the delay, cancellable by one owner until then.
+ * PROPOSED -> EXECUTED | CANCELLED (FAILED when it could not be proposed).
+ */
+export const railVaultMoves = pgTable('rail_vault_moves', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  network: text('network').notNull(),
+  fromVault: uuid('from_vault').notNull(),
+  toAddress: text('to_address').notNull(),
+  toVault: uuid('to_vault'),
+  amount: text('amount').notNull(),
+  /** REFILL (to the payout wallet) | ROTATION (to its replacement) | SPREAD (to another vault). */
+  reason: text('reason').notNull(),
+  status: text('status').notNull(),
+  readyAt: timestamp('ready_at', { withTimezone: true }).notNull(),
+  /** The transfer's salt or memo: what makes it once-only on the chain. */
+  ref: text('ref').notNull(),
+  /** Stellar: the pre-signed transaction, valid only after the delay. */
+  signed: text('signed'),
+  proposeTx: text('propose_tx'),
+  executeTx: text('execute_tx'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 /** How far a rail's watcher has read a chain, and the hash it saw there (to catch a reorg). */
 export const railCursors = pgTable('rail_cursors', {
   name: text('name').primaryKey(),

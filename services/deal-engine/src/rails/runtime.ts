@@ -4,6 +4,7 @@ import { securex } from '../securex.service';
 import { creditStellarDeposits } from './deposits';
 import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
+import { reservesPass } from './reserves';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
 import { platformSigner } from '../securex/seats';
@@ -112,6 +113,14 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
       gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
     }),
     sweep: async () => {
+      // With a vault registry the reserve planner spreads the escrow into
+      // vaults; it is not swept whole into one treasury.
+      if (process.env.RAILS_SEPOLIA_REGISTRY) {
+        if (((await rail.token.balanceOf(await rail.escrow.getAddress())) as bigint) === 0n) {
+          await repo.markNetworkCreditsSwept(rail.network, 'swept-to-vaults');
+        }
+        return null;
+      }
       // A deposit is credited only once it is confirmed, and by then an
       // earlier sweep may already have moved its money. So with nothing left
       // in the escrow, every credit is swept, whichever sweep took it.
@@ -180,6 +189,8 @@ export async function railsTick(repo: DealRepository, log: Log) {
       log(`rails pass failed: ${name}`, String(e));
     }
   }
+  // Then where the reserves sit: spread, refilled, rotated (rails/reserves).
+  await reservesPass(repo, decimals, log);
 }
 
 /** Run the rails every RAILS_EVERY_MS, one pass at a time. */
