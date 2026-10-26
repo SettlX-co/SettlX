@@ -291,6 +291,40 @@ Ethereum, and leaves to either; 0.2% is taken each way.
 - The Issuer refuses to burn more than an origin backs. The backing is pooled per
   origin, not per holder.
 
+**Where the reserves sit.** No single wallet holds a rail's reserves:
+
+- a **hot wallet** (the Stellar treasury account; the Sepolia payout contract) pays
+  withdrawals at once and is kept at a target: 5% of the rail's reserves, at most
+  500,000, plus whatever burned withdrawals are still owed. Its key is the only one
+  the server uses unattended, so a stolen server key loses at most that;
+- the rest is spread over **vaults** of at most 500,000 each. A vault has three owner
+  keys and needs two to start a transfer out; the transfer then waits a delay (24 h;
+  1 h on the devnet), during which any ONE owner can cancel it. On Sepolia a vault is
+  a `ReserveVault` contract and can only pay addresses listed in the `VaultRegistry`
+  (other vaults, the payout contract), and a newly listed address only counts after
+  the same delay -- so two stolen keys still cannot pay anyone outside the platform's
+  own wallets, and never without a visible wait. On Stellar a vault is an account
+  with native multisig (low threshold 1, medium 2): a transfer out is pre-signed with
+  a time bound that only becomes valid after the delay, and any one owner cancels it
+  by moving the account's sequence number on;
+- deposits are swept into the vault with the most room (on Sepolia, straight from the
+  deposit contract with `sweepTo`; on Stellar via the hot wallet); as many new vaults
+  are opened as money without room needs;
+- when withdrawals need more than the hot wallet holds, a refill from the fullest
+  vault is proposed; a large withdrawal is burned at once and paid when the refill
+  lands, so the screen shows per rail what is payable now and what within the delay;
+- **every vault is rotated after a month**: a fresh vault with new keys is opened, the
+  old one is emptied into it through the same delayed 2-of-3 transfer, and is retired
+  once empty. Operators can also rotate a rail at once (Treasury page, passkey).
+
+The Treasury page lists every wallet with its balance, cap, status and age, the
+transfers between them and when each may run, and checks continuously that what is
+held covers everything minted on the rail and everything owed (proof of reserves).
+On the devnet all three owner keys of each vault are generated and kept (encrypted)
+by the server; in production each belongs to a different holder -- SettlX, a
+custodian, a trustee -- and none is in the database. The hot wallet's own key is not
+rotated yet.
+
 **Erasing a closed deal.** A SecureX deal leaves no readable history behind once it
 is over. When the escrow has closed it (Settled or Refunded), nothing is left on
 either party's deal address and no withdrawal is still running, and a short grace
