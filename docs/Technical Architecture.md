@@ -418,9 +418,11 @@ fixed in the bridge contracts and can only change by redeploying them.
   shares and record that on chain (**crypto-shredding**): the terms stay in the
   chain's history but nobody can read them again. The amounts can also be
   **purged**, which zeroes them on chain. The hash of the terms stays, so the
-  record still proves what was agreed.
-- The chain's nodes are not reachable from the internet. Only the SettlX
-  application talks to them.
+  record still proves what was agreed. Who traded, when and how much is kept apart,
+  in the deal's compliance record (see "Nobody but the counterparties can read
+  your deal" above), never the terms.
+- The chain's nodes are not reachable from the internet. Every node is run by
+  SettlX, and only the SettlX application talks to them.
 
 **Keys.** Parties sign with keys generated in their browser and kept in a key vault
 that only their passkey can open. SettlX cannot open it. The user is shown a
@@ -429,6 +431,13 @@ recovery share once, to keep outside the browser.
 ## Compliance and confidentiality
 
 - KYC is a gate: a party must be verified before it can create deals.
+- A deal cannot be opened without the goods' HS code and the countries of origin and
+  destination, and both parties are screened again against the sanctions lists before
+  any money comes in (`SCREENING_REVIEW` holds the funding).
+- Each deal's compliance record (who, when, how much) is kept apart under its own key
+  for the legal retention period, opened by SettlX compliance alone with a reason and a
+  passkey, every opening logged, then destroyed. See "Nobody but the counterparties can
+  read your deal" above.
 - Sensitive columns are encrypted at rest and decrypted per request. Identity checks
   in authorisation code compare `userId`, never email or display name, so no path
   can accidentally compare ciphertext.
@@ -459,6 +468,10 @@ recovery share once, to keep outside the browser.
 | SecureX metadata-free events, one address per deal, purge | Built + tested |
 | SecureX on/off-chain bridge at 0.2% each way | Built + verified on devnet |
 | Browser key vault opened by passkey | Built |
+| Compliance record per deal: own key, reason + passkey to open, access log, retention then destruction | Built + verified on devnet |
+| Sanctions re-screening of both parties before funding; HS code and countries required | Built |
+| SecureX ledger readable by the platform alone (no public RPC) | Built + verified on devnet |
+| Erasure of closed SecureX deals' commercial content | Built, on where compliance records are kept |
 | KYC/KYB vendor integration | Stubbed |
 | Inspection gateway (Vallis / Outspection) | Stubbed |
 | Delubac co-signing model in a regulated custody environment | To confirm with bank |

@@ -58,6 +58,12 @@ attached to a legal entity, a purpose code, and a customs declaration.
 
 **That is the whole argument.** Everything below is detail.
 
+On SecureX, SettlX's own settlement chain, the "Anyone" in the middle column becomes
+"the platform alone": its nodes are run by SettlX and answer nobody outside it (§2.9).
+The middle segment is then the one place where even the amount is out of public view;
+the deposits and payouts that cross the public chains on the way in and out still
+show their amounts, attached to nothing.
+
 One assumption is load-bearing here and is examined in §3.7: this table describes a
 trade that **terminates in fiat at both ends**. A settlement that begins and ends in
 stablecoin has no segments 1 and 3, and the analysis changes.
@@ -168,6 +174,29 @@ SettlX design resolves it deliberately and in the right place: **identity and
 commercial substance private, amounts public.** The amounts are what the bank needs;
 the identities are what the counterparty wants protected. These are different fields,
 and the architecture separates them correctly.
+
+### 2.9 On SecureX: a ledger read by the platform alone
+
+Deals that settle on SecureX settle on a chain SettlX runs. Every node is the
+platform's, and no node answers anyone outside it: the node listens on the server
+only, there is no public RPC endpoint, and no browser queries the ledger. A customer's
+own balance is read for them by the platform, for their own wallet and nothing else;
+the settlement walkthrough that drives the chain from a browser is for SettlX
+operators only and goes through an authenticated, operator-only gateway that passes
+chain calls and nothing else.
+
+What this changes, and what it does not:
+
+- The SecureX token ledger still holds every mint, transfer and burn between per-deal
+  addresses, with amounts. Those addresses are linked to nobody outside SettlX's
+  compliance register (§3.8), and only the platform can read them.
+- Erasing a closed deal purges its escrow record on SecureX (parties and amounts set
+  to zero) and destroys its key, so its commercial content can never be read again.
+- Money still enters and leaves through Stellar or Ethereum, and those legs remain
+  public in the usual way: an amount and a date between addresses that name no one.
+- Anyone who runs a SecureX node holds the chain's data. The protection is that only
+  the platform runs one; a SecureX operated by several parties would need hidden
+  amounts on the ledger itself, which is a separate cryptography programme.
 
 ---
 
@@ -287,6 +316,48 @@ sold to fully crypto-native counterparties who never off-ramp is a **different
 product** from a regulated trade escrow with a bank in the quorum. The two have
 different privacy ceilings and should not be sold with the same script.
 
+### 3.8 The record SettlX itself keeps — for the law, by compliance alone
+
+Anti-money-laundering law requires a regulated intermediary to keep the record of
+each transaction for years after it ends (Switzerland, AMLA art. 7: ten years). So
+SettlX does not forget a deal entirely, and should not claim to. The position is:
+
+> **Nobody but the counterparties can read your deal. Records the law requires are
+> kept by compliance alone, for the legal retention period only, and then destroyed
+> verifiably.**
+
+Each deal is split in two:
+
+- **The compliance record** — who, when, how much: the parties with their verified
+  identities and sanctions screening results, the dates, the amounts and each tranche
+  paid, every deposit and withdrawal on every chain with its addresses and transaction
+  hashes, and the goods only as category, HS code and countries of origin and
+  destination. Nothing commercial.
+- **The commercial content** — description, terms, unit prices, milestone wording,
+  documents, history. Erased with the deal's key once the deal is closed and nothing
+  is left on it.
+
+The record is encrypted under its own root key (`COMPLIANCE_ROOT_KEY`) and a secret of
+its own, never the application's or the deal's key. SettlX operators open it from the
+deal's Compliance tab with a stated reason and a passkey; Banque Delubac cannot. Every
+opening is logged before anything is decrypted, and the log is shown beside the record.
+After the deal's close plus the retention period, the record's secret and payload are
+deleted — it can never be decrypted again — and the platform log records that it was.
+
+Two dependencies follow. The HS code and the countries of origin and destination are
+required to open a deal, because the record needs them. And both parties are screened
+again against the sanctions lists before any money comes into a deal; a potential
+match holds the funding until compliance clears it.
+
+Erasing a closed deal runs only where compliance records are kept: the record is
+brought up to date just before the deal goes, and a deal whose record cannot be kept
+is not erased.
+
+To confirm with counsel: the retention period per jurisdiction, and whether a
+regulator expects the contract or invoice itself to be kept (trade-based
+money-laundering guidance sometimes does). If so, those documents move into the
+compliance record and only the rest is erased.
+
 ---
 
 ## 4. Why migrating to a privacy chain would make the position worse
@@ -330,7 +401,9 @@ in front of a technical reviewer is the asset being protected here.
 - **On-chain amounts and timing are public, and this is not fixable on Stellar.**
   Two independent reasons, either sufficient: the contract must compare values in the
   clear because every validator re-executes it, and SAC token transfers move real
-  balances whose amounts are ledger data. See §4.1 of the spec.
+  balances whose amounts are ledger data. See §4.1 of the spec. On SecureX the
+  settlement ledger is read by the platform alone (§2.9), but the deposits and payouts
+  on the public chains are still public.
 
 - **Anyone who already knows an escrow address belongs to a specific deal can read
   that deal's amounts and schedule.** Contract addresses and per-deal party addresses
@@ -341,13 +414,19 @@ in front of a technical reviewer is the asset being protected here.
   the size of the anonymity set. At current deal volume it is meaningfully weaker
   than it will be at scale. State this rather than implying otherwise.
 
-- **SettlX can decrypt documents and deal content by design** (spec §R2, Tier A).
-  This is not end-to-end encryption and not zero-knowledge. It is a regulated
-  intermediary with authenticated, audited, attributable access.
+- **SettlX can decrypt documents and deal content by design** (spec §R2, Tier A),
+  while the deal runs. This is not end-to-end encryption and not zero-knowledge. It is
+  a regulated intermediary with authenticated, audited, attributable access. Once a
+  closed SecureX deal is erased, nobody can, SettlX included.
 
-- **§R10 is not built.** Wallets today are per-user and reused across deals, so all
-  of one trading house's deals are currently linkable on-chain. Sections 2.3 through
-  2.5 describe the design, not the deployed state.
+- **SettlX does not forget who traded, when, or how much.** The compliance record
+  (§3.8) keeps it for the legal retention period, readable by compliance alone. "Your
+  deal is forgotten" is never the claim; "what you agreed is gone, and what the law
+  requires is kept by compliance alone, then destroyed" is.
+
+- **§R10 applies to new deals only.** Fresh per-deal addresses are live (§6, item 1),
+  but a Stellar deal created before `PER_DEAL_ADDRESSES` was switched on keeps the
+  addresses it was deployed with, and those may be shared with other old deals.
 
 - **The §3 argument assumes a fiat-terminated trade.** For a counterparty who funds
   from an existing stablecoin balance and never off-ramps, segments 1 and 3 do not
@@ -402,4 +481,13 @@ proceeds, the second sentence is false and they will know it. Switch to:
 
 If pressed on whether the amount itself can be hidden: the honest answer is no, not
 on Stellar and not usefully anywhere that still has a bank in the quorum — then §1's
-table and §2.8.
+table and §2.8. On SecureX: the settlement ledger is read by SettlX alone, so the
+amount is out of public view there; the deposit and payout on the public chains are
+not.
+
+**If asked what SettlX keeps once the deal is over:**
+
+> Nobody but you and your counterparty can read your deal. Records the law requires —
+> who traded, when, and how much — are kept by our compliance function alone, for the
+> legal retention period only, and then destroyed verifiably. What you agreed is not
+> part of them.

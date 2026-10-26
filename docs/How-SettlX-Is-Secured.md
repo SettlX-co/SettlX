@@ -14,6 +14,11 @@ SettlX only holds one of them. Your documents are encrypted, each with its own k
 The public ledger records that a payment happened and how much, but **never who you
 are, what you are shipping, or where it is going**.
 
+**Nobody but the counterparties can read your deal. Records the law requires are kept
+by compliance alone, for the legal retention period only, and then destroyed
+verifiably.** Those records are who traded, when, and how much — never what was agreed
+*(section 2)*.
+
 There is a limit to that confidentiality, and this document is specific about where
 it is. Section 4 is the part most vendors leave out.
 
@@ -110,7 +115,7 @@ whether the record is intact.
 
 ## 2. Your information
 
-Information about a deal lives in three places. Each is protected differently.
+Information about a deal lives in four places. Each is protected differently.
 
 ### Documents — contracts, bills of lading, LCs, inspection photos
 
@@ -134,6 +139,34 @@ The test we hold ourselves to: **a complete dump of the production database cont
 no readable business content.** Not descriptions, not names, not emails, not
 locations.
 
+### The compliance register — what the law requires us to keep
+
+Anti-money-laundering law requires an intermediary to keep a record of every
+transaction for years after it ends. So every deal is split in two.
+
+- **The compliance record:** who, when, and how much. The two parties with their
+  verified identities and the result of their sanctions screening; the dates; the
+  amounts, each payment out of the escrow, and every deposit and withdrawal on every
+  chain, with its addresses and transaction reference; the goods only as a category
+  and a customs (HS) code, with the countries they leave and reach. Nothing commercial:
+  not the description, not the prices, not the terms, not the documents.
+- **The commercial content:** everything else. On SecureX it is erased with the deal's
+  key once the deal is closed and nothing is left on it *(section 3.5)*.
+
+The record is encrypted under a key of its own — not the application's key and not
+the deal's key, so destroying a deal never destroys it. Only SettlX compliance can open
+it: not the counterparties, not Banque Delubac. Opening it needs a stated reason and a
+security key, and every opening is logged *before* anything is decrypted. It is kept
+for the legal retention period after the deal closes (ten years by default, the Swiss
+standard), then destroyed: its key material is deleted, so it can never be read again,
+and the deletion is logged.
+
+Because the law asks for it at the start, a deal cannot be opened without the goods'
+HS code and the countries of origin and destination. And both parties are screened
+again against the sanctions lists **before any money comes in** — someone cleared at
+sign-up may have been listed since. A possible match holds the funding until
+compliance clears it.
+
 ### The public ledger — what the world can see
 
 The blockchain record contains **no names, no company identities, no commodity, no
@@ -145,11 +178,17 @@ A useful way to picture it: the public ledger is a bank statement with the payee
 names torn off and the reference line blank. You can see that a payment of a certain
 size happened on a certain date. You cannot see who, or what for.
 
+**On SecureX the settlement ledger is not public at all.** Every SecureX node is run by
+SettlX, and no node answers anyone outside the platform: there is no public access
+point to query it. Your own balance is shown to you by the platform, for your own
+wallet and nothing else. What does stay public is the money entering and leaving
+through Stellar or Ethereum *(section 3.1)*.
+
 ---
 
 ## 3. Where confidentiality stops
 
-Four boundaries. All of them are deliberate, and all of them are things a technical
+Five boundaries. All of them are deliberate, and all of them are things a technical
 reviewer will find anyway — so we state them first.
 
 ### 3.1 Amounts and dates are public
@@ -163,6 +202,10 @@ deal, an auditor included, could check that the escrow did what it was told.
 **What this means for you in practice:** an observer of the ledger sees that some
 amount moved on some date between two anonymous addresses. They cannot connect it to
 you, your counterparty, or your cargo.
+
+*On SecureX* this applies to the deposits and withdrawals on the public chains (a
+deposit arriving on Stellar or Ethereum, a payout leaving it), not to the deal itself:
+the SecureX ledger, where the deal settles, is read by the platform alone.
 
 **The one caution:** anyone who already knows your escrow address can read that
 deal's amounts and schedule. So the address is confidential information. It should
@@ -182,6 +225,10 @@ So the accurate statement is: **your documents are unreadable to everyone outsid
 SettlX and the deal's own participants.** Every access by SettlX is authenticated,
 logged with the person, the document, and the reason, and unusual bulk access raises
 an alert.
+
+On SecureX this lasts while the deal does. Once a closed deal is erased, its documents
+and terms can no longer be opened by anyone, SettlX included; what remains is the
+compliance record *(section 2)*, which holds none of them.
 
 What we will never claim: "end-to-end encrypted" or "zero-knowledge." We hold keys.
 Anyone in this market telling you otherwise while also offering arbitration is
@@ -232,6 +279,22 @@ deals created since the feature was switched on. A deal's escrow addresses are f
 when its contract is deployed, so deals opened before then keep the single address
 they were created with.
 
+### 3.5 The law's record outlives the deal
+
+Erasing a closed deal removes what was agreed — never the fact that it happened.
+Who traded with whom, when, and how much stays in the compliance register for the
+legal retention period, readable by SettlX compliance alone and handed to a regulator
+who asks with legal standing. Then it is destroyed.
+
+Two things are still to be confirmed with counsel before production: the exact
+retention period for each jurisdiction, and whether a regulator expects the contract
+or invoice itself to be kept too (guidance on trade-based money laundering sometimes
+does). If it does, those documents move into the compliance record and only the rest
+is erased.
+
+Erasing runs only where compliance records are being kept. The record is brought up
+to date just before a deal goes, and a deal whose record cannot be kept is not erased.
+
 ---
 
 ## 4. What this adds up to
@@ -253,6 +316,13 @@ honest picture.
 The information that identifies a trade is not on the ledger. What remains is a
 number with nothing to connect it to.
 
+And inside SettlX, after a SecureX deal closes and is erased:
+
+| Could someone find out… | After erasure? |
+|---|---|
+| What was agreed — description, prices, terms, documents | **No one**, SettlX included |
+| Who traded with whom, when, and how much | **SettlX compliance only**, for the retention period, then no one |
+
 ---
 
 ## 5. What is live today, and what is still being built
@@ -272,6 +342,11 @@ Confidence in the above depends on knowing which parts are running.
 | Fresh, single-use address per deal *(section 3.4)* | **Live** — enforced by the escrow on SecureX; on for new deals on Stellar |
 | Buyer and seller hold their own escrow keys *(section 1)* | **Live on SecureX** — derived in your browser from your key vault; SettlX never holds them. **On Stellar, not yet by default** — see below |
 | Platform fee and costs paid out of a guaranty fund, never out of the price | **Live** on both |
+| Compliance register: separate key, reason + security key to open, every opening logged, destroyed after retention *(section 2)* | **Live** on the devnet |
+| Sanctions re-screening of both parties before funding | **Live** |
+| HS code and countries of origin and destination required to open a deal | **Live** |
+| Erasure of a closed SecureX deal's commercial content | **Live on the devnet**, only where compliance records are kept |
+| SecureX ledger readable by the platform alone (no public node access) | **Live** |
 | Key custody moved to HSM/KMS | **Planned** |
 
 **The custody row deserves a plain explanation.** Section 1's promise — *SettlX cannot

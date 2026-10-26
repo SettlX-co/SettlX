@@ -455,9 +455,10 @@ wallets, operators). Four scopes cover everything:
   The state machine and every list query filter on these.
 - All timestamps — sorted, range-queried, and used for expiry checks.
 - All money and numeric columns *while a deal is live* (on a SecureX deal they are
-  overwritten when the deal is erased at close; see Technical Architecture, "Erasing
-  a closed deal" -- on SecureX the amounts are not public on-chain, so the reasoning
-  below does not hold for it): `total_amount`, `fee_amount`, `tranche_amount`,
+  overwritten when the deal is erased at close, after the amounts the law requires
+  have been copied into the deal's compliance record; see Technical Architecture,
+  "Erasing a closed deal" -- on SecureX the amounts are not public on-chain, so the
+  reasoning below does not hold for it): `total_amount`, `fee_amount`, `tranche_amount`,
   `buffer_amount`, `buffer_used`, `amount`, `pct`, `seq`, `fee_bps`,
   `max_slippage_bps`, `rating`, `trust_score`, `missions_completed`, rating
   counters. Arithmetic and aggregation depend on them — **and the corresponding
@@ -468,6 +469,12 @@ wallets, operators). Four scopes cover everything:
 - Transaction hashes (`tx_hash`, `mint_tx_hash`, `paid_tx_hash`) and the
   `sha256` integrity anchors — all already public on the ledger or meaningless
   without the plaintext.
+- Trade classification: `deals.hs_code`, `.origin_country`, `.destination_country`
+  — a customs category and two country codes, required to open a deal for
+  anti-money-laundering, and copied into the compliance record.
+- The compliance access log, `compliance_access` (`actor`, `reason`, `at`): who
+  opened which record and why. It names an operator and a stated reason, not the
+  record's content.
 
 **(B) Deterministic — blind index for lookup, ciphertext for the value**
 
@@ -502,6 +509,10 @@ Everything else that carries content:
   `.reviewed_by`.
 - `signing_keys.public_key_jwk` — public key material, low sensitivity, but it
   links a subject to a deal.
+- *Compliance record* (compliance record key, from `COMPLIANCE_ROOT_KEY` and the
+  record's own `secret`): `compliance_records.payload` — who, when and how much for
+  one deal. Deleting `secret` and `payload` at the end of the retention period is
+  the destruction.
 
 **(D) Neither encrypted nor stored — replace with a one-way hash**
 

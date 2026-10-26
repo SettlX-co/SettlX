@@ -23,18 +23,31 @@ lifecycle calls.
 
 ## Create a deal
 
-`POST /v1/deals`
+`POST /v1/deals` — a verified buyer only (`403 KYC_REQUIRED` otherwise); the buyer is
+the session's user.
 
 ```json
 {
-  "buyerId": "00000000-0000-0000-0000-000000000001",
-  "sellerId": "00000000-0000-0000-0000-000000000002",
+  "sellerId": "<seller user id>",
+  "totalAmount": "100.00",
+  "buyerCountry": "FR",
+  "hsCode": "080131",
+  "originCountry": "CI",
+  "destinationCountry": "FR",
   "fundingCurrency": "USDC",
   "payoutCurrency": "USDC",
-  "totalAmount": "100.00",
   "feeBps": 200
 }
 ```
+
+Required: `sellerId`, `totalAmount` (`^\d+(\.\d{1,2})?$`, above zero), `buyerCountry`,
+and — because anti-money-laundering rules need them in the deal's compliance record —
+`hsCode` (the goods' Harmonized System code, `^\d{6}(\d{2}){0,2}$`: six digits, or the 8
+or 10 of a national tariff), `originCountry` and `destinationCountry` (ISO 3166 alpha-2,
+`^[A-Z]{2}$`: the countries the goods leave and reach). A body without them is a `400`.
+Optional: `reference`, `fundingCurrency` and `payoutCurrency` (`USDC`/`EURC`), `feeBps`,
+`lcMode`, `assetDescription`, `productType`, `destinationPort` (UN/LOCODE),
+`governingLawCountry`, `incoterm`, `fundingMethod` and `payoutMethod` (`CRYPTO`/`FIAT`).
 
 Returns `201` with the created deal (state `DRAFT`).
 
@@ -90,6 +103,12 @@ and never send anything except the buyer's own `fund`. All require a session.
 | POST | `/v1/securex/deals/:dealId/activate` | Relay buyer's and seller's activation signatures; **the platform fee is paid here** |
 | POST | `/v1/securex/deals/:dealId/release` | Relay a two-signature release |
 | GET | `/v1/securex/deals/:dealId` | Read the deal back from the chain |
+| GET | `/v1/securex/my-balance` | The caller's own SecureX wallet balance: `[{ code, balance }]`, or `[]` without one. The only view of the ledger a customer gets |
+| POST | `/v1/securex/rpc` | **SettlX operators only.** JSON-RPC to the SecureX node, for the settlement walkthrough: one call or a batch of up to 50, chain methods only (`eth_*`, `net_version`, `web3_clientVersion`); anything else is `400 RPC_METHOD_REFUSED`. The node's own status and body are passed back |
+
+**The SecureX ledger is read by the platform alone.** The node listens on the server
+only and nginx serves no RPC (`/rpc` answers `404`); every node is run by SettlX. Browsers
+reach the ledger only through the two routes above.
 
 ### Create a SecureX deal
 
@@ -151,8 +170,8 @@ Banque Delubac's approvals are refused (`409 NO_SECUREX_SEAT`), as are the deal-
 
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | `/v1/deals/:id/securex/deposits` | anyone on the deal | What funding takes, what the buyer's deal address holds, and the deposits opened. |
-| POST | `/v1/deals/:id/securex/deposits` | buyer | `{ network }` (`stellar-testnet` or `ethereum-sepolia`). Open a deposit for the shortfall and the amount to send (0.2% added): on Stellar a fresh account to pay; on Sepolia a reference to pass to the deposit contract, with the contract, token and chain. `409 DEAL_KEY_REQUIRED`, `409 RAIL_UNAVAILABLE`. |
+| GET | `/v1/deals/:id/securex/deposits` | anyone on the deal | What funding takes, what the buyer's deal address holds, and the deposits opened. `eraseEnabled` says whether closed deals may be erased on this deployment. |
+| POST | `/v1/deals/:id/securex/deposits` | buyer | `{ network }` (`stellar-testnet` or `ethereum-sepolia`). Open a deposit for the shortfall and the amount to send (0.2% added): on Stellar a fresh account to pay; on Sepolia a reference to pass to the deposit contract, with the contract, token and chain. `409 DEAL_KEY_REQUIRED`, `409 RAIL_UNAVAILABLE`, and the screening refusals below. |
 | POST | `/v1/deals/:id/securex/deposits/:depositId/devnet-pay` | buyer | Devnet only: SettlX makes the deposit itself, a real payment on the test network. |
 | POST | `/v1/rails/sepolia/test-usdc` | any customer | Devnet only: `{ address }` receives 5,000 test USDC on Sepolia. |
 | GET | `/v1/deals/:id/securex/withdrawals` | buyer or seller | My deal address's balance and my withdrawals. |
@@ -163,11 +182,43 @@ Banque Delubac's approvals are refused (`409 NO_SECUREX_SEAT`), as are the deal-
 | GET | `/v1/deals/:id/securex/erase` | buyer or seller | Once the escrow has closed the deal: the "share destroyed" message to sign. |
 | POST | `/v1/deals/:id/securex/erase` | buyer or seller | `{ signature }`. Records the caller's attestation; the deal is erased once nothing is left on it. A withdrawal made after the deal closed carries the same attestation as `destroySignature`. |
 
+Erasing runs only where `SECUREX_ERASE=on` **and** compliance records are kept
+(`COMPLIANCE_ROOT_KEY` set). Otherwise `POST /securex/erase` is `409 RAIL_UNAVAILABLE`,
+`eraseEnabled` is `false`, and withdrawal terms carry no `destroy` message to sign.
+Before a deal is erased its compliance record is brought up to date; a deal whose record
+cannot be kept is not erased.
+
 An erased deal answers `GET /v1/deals/:id` with `{ id, state, erasedAt }` only, and no
-longer appears in anyone's deal list.
+longer appears in anyone's deal list. Its compliance record remains (below).
 
 While a deposit the buyer opened has not fully arrived, the buyer's finalisation
 approval is refused with `409 DEPOSIT_PENDING`.
+
+**Screening before funding.** Opening a deposit (`POST /securex/deposits`) and proposing
+or co-signing finalisation (`/finalise/propose|cosign`) first screen both parties again
+against the sanctions lists:
+
+- `409 KYC_REQUIRED` — a party's identity is not verified;
+- `409 SCREENING_REVIEW` — a party is a potential match; funding waits until compliance
+  discounts the hit;
+- `503 SCREENING_UNAVAILABLE` — the lists cannot be read; funding waits until both
+  parties are screened.
+
+## Compliance records
+
+Each deal has a compliance record: who, when, how much, and nothing commercial — the
+parties with their verified identities and screening results, the dates, the amounts and
+each tranche paid, every deposit and withdrawal on every chain (addresses, amounts,
+transaction hashes), and the goods as category, HS code and countries of origin and
+destination. It is encrypted under its own root (`COMPLIANCE_ROOT_KEY`) and a per-record
+secret, refreshed every minute and just before a deal is erased, and kept until the
+deal's close plus `COMPLIANCE_RETENTION_YEARS` (default 10). Then its secret and payload
+are deleted and the platform log records it.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| POST | `/v1/compliance/deals/:id` | SettlX operator (not Delubac) | Open a deal's record. Body `{ reason }`, at least 10 characters (`400 REASON_REQUIRED`), and a passkey step-up: the first call answers `401 STEP_UP_REQUIRED` with `operation: { op: "compliance-read", dealId }`, and the call is repeated with `stepUp: { challenge, response }`. The opening is written to the access log **before** the record is decrypted. Returns `{ state: "none" }`, `{ state: "destroyed", destroyedAt }`, or `{ state: "kept", version, updatedAt, retainUntil, record }` with `record` = `{ deal, parties, amounts, goods, transactions, takenAt }`. |
+| GET | `/v1/compliance/access` | SettlX operator | Who opened which record and why: `[{ id, recordId, dealId, actor, reason, at }]`, newest first, up to 200. `?dealId=` for one deal. |
 
 ## Identity verification (KYC)
 
@@ -211,3 +262,5 @@ Neither result is ever returned to the applicant: `/v1/kyc/me` omits both.
   search and state filters.
 - ~~No JSON-schema validation on `POST /v1/deals`.~~ Exists — `createDealSchema`
   validates the body and returns a clean `400`.
+- The PowerShell demo above predates sessions and the compliance fields: `POST /v1/deals`
+  now needs a buyer's session, and the body in "Create a deal".
