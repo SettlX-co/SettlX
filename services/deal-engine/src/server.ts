@@ -17,7 +17,8 @@ import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, type SecurexAction } from './securex/actions';
 import { securexEnv, dealKeyLookup } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
-import { amountsOf } from './securex/actions';
+import { amountsOf, chainDealId } from './securex/actions';
+import { NONCE } from './securex/nonces';
 import { verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset } from './rails/stellar';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
@@ -1382,6 +1383,12 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
 
 app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
+  // An erased deal has no parties left to check against and nothing to
+  // show: anyone holding its link learns only that it was erased.
+  const maybeErased = await repo.get(id);
+  if (maybeErased?.erasedAt) {
+    return reply.send({ id, state: maybeErased.state, erasedAt: maybeErased.erasedAt, settlementChain: maybeErased.settlementChain });
+  }
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
@@ -4066,6 +4073,78 @@ app.post('/v1/rails/sepolia/test-usdc', { preHandler: requireAuth }, async (req,
   return reply.send({ txHash, amount: '5000' });
 });
 
+/** The "share destroyed" message for a party, once the escrow has closed the deal; else null. */
+async function destroyPayloadFor(dealId: string, party: 'BUYER' | 'SELLER') {
+  const sx = securex()!.sx;
+  const on = await sx.readDeal(chainDealId(dealId));
+  if (!['Settled', 'Refunded', 'Shredded'].includes(on.state)) return null;
+  return sx.destroyDigest(chainDealId(dealId), NONCE.destroy[party]);
+}
+
+/**
+ * Erase a closed deal now: the caller attests their share destroyed.
+ *
+ * The same attestation a withdrawal carries once the deal is closed, for a
+ * party who has nothing (left) to withdraw. The eraser then does the rest
+ * once nothing is left on the deal (rails/eraser.ts).
+ */
+app.get('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  const party = partyOf(u, deal);
+  if (!party || chainOf(deal) !== 'securex') return reply.code(403).send({ error: 'only the buyer or the seller of a SecureX deal can erase it' });
+  const payload = await destroyPayloadFor(id, party);
+  if (!payload) return reply.code(409).send({ error: 'the deal is not closed yet' });
+  return reply.send(bigintsAsStrings({ payload }));
+});
+
+app.post('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  const party = partyOf(u, deal);
+  if (!party || chainOf(deal) !== 'securex') return reply.code(403).send({ error: 'only the buyer or the seller of a SecureX deal can erase it' });
+  const holder = await dealKeyAddress(u.userId, id);
+  const payload = await destroyPayloadFor(id, party);
+  const signature = (req.body as any)?.signature;
+  if (!payload || !holder) return reply.code(409).send({ error: 'the deal is not closed yet' });
+  if (typeof signature !== 'string' || !verifyPartySignature(payload as any, signature, holder)) {
+    return reply.code(400).send({ error: 'the signature does not match your key for this deal', code: 'SIGNATURE_INVALID' });
+  }
+  await repo.savePartySignature({ dealId: id, action: 'destroy', party, signature });
+  return reply.send({ ok: true });
+});
+
+/**
+ * An escrow record exactly as SecureX holds it.
+ *
+ * A live record is shown only to an operator or to a party of that deal: it
+ * names the parties' addresses and the amounts. A purged record is shown to
+ * anyone, because there is nothing left in it -- which is what it is for.
+ */
+app.get('/v1/securex/escrow/:escrowId', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { escrowId } = req.params as any;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(escrowId))) return reply.code(400).send({ error: 'an escrow id is 0x and 64 hex characters' });
+  const sx = securex()?.sx;
+  if (!sx) return reply.code(409).send({ error: 'this deployment has no SecureX configuration', code: 'RAIL_UNAVAILABLE' });
+  const on = await sx.readDeal(escrowId);
+  const purged = /^0x0+$/.test(on.buyer);
+  if (!purged && u.role !== 'OPERATOR') {
+    const mine = u.role === 'CUSTOMER' && (await repo.securexDealIdsFor(u.userId)).some((id) => chainDealId(id) === escrowId.toLowerCase());
+    if (!mine) return reply.code(403).send({ error: 'only the parties to this deal can read its live record' });
+  }
+  const decimals = (await securexEnv()).decimals;
+  const f = (v: bigint) => ethers.formatUnits(v, decimals);
+  return reply.send({
+    escrowId, state: on.state, purged, buyer: on.buyer, seller: on.seller, platform: on.platform,
+    total: f(on.total), released: f(on.released), guarantyFund: f(on.buffer), fee: f(on.fee), fundSpent: f(on.bufferSpent),
+  });
+});
+
 /** What withdrawing from my deal address would take, for me to sign. */
 async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown) {
   const u = req.user;
@@ -4130,6 +4209,10 @@ app.get('/v1/deals/:id/securex/withdrawals/sign', { preHandler: requireAuth }, a
   });
   return reply.send(bigintsAsStrings({
     permit, intent, permitDeadline, network: t.network, destination: w.destination,
+    // Once the deal is closed, a withdrawal also carries the holder's
+    // attestation that their share is destroyed: what lets the deal be
+    // erased once nothing is left to take out (rails/eraser.ts).
+    destroy: await destroyPayloadFor(t.deal.id, t.party),
     amount: ethers.formatUnits(w.amount, t.env.decimals),
     fee: ethers.formatUnits(w.amount - withdrawNet(w.amount), t.env.decimals),
     net: ethers.formatUnits(withdrawNet(w.amount), t.env.decimals),
@@ -4184,6 +4267,13 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
     }
     payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
     redemptionRef = await evmRedemptionRef(rail, w.destination, w.amount, BigInt(payoutNonce));
+  }
+  if (typeof b.destroySignature === 'string') {
+    const destroy = await destroyPayloadFor(t.deal.id, t.party);
+    if (!destroy || !verifyPartySignature(destroy as any, b.destroySignature, t.holder)) {
+      return reply.code(400).send({ error: 'the erase attestation does not match your key for this deal', code: 'SIGNATURE_INVALID' });
+    }
+    await repo.savePartySignature({ dealId: t.deal.id, action: 'destroy', party: t.party, signature: b.destroySignature });
   }
   const row = await repo.createWithdrawal({
     dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: t.network,

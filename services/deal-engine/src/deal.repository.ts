@@ -2,7 +2,8 @@ import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray } from '
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
-import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows } from './crypto';
+import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, type DealSecrets } from './crypto';
+import { deleteBlob } from './blob-store';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
@@ -62,6 +63,24 @@ export function fromStroops(v: bigint): string {
   return `${neg ? '-' : ''}${whole}.${frac}`;
 }
 
+/**
+ * Each deal's erasable secret, for the key service. Cached: it is read on
+ * every decrypt. A deal with no row is an older one, keyed from the root
+ * alone; that answer is re-checked after a minute rather than trusted forever.
+ */
+const secretCache = new Map<string, { v: Buffer | 'erased' | null; at: number }>();
+const dealSecretStore: DealSecrets = {
+  async secretFor(dealId) {
+    const c = secretCache.get(dealId);
+    if (c && (c.v !== null || Date.now() - c.at < 60_000)) return c.v;
+    const [row] = await db.select().from(schema.dealSecrets).where(eq(schema.dealSecrets.dealId, dealId)).limit(1);
+    const v = !row ? null : row.erasedAt || !row.secret ? 'erased' as const : Buffer.from(row.secret, 'hex');
+    secretCache.set(dealId, { v, at: Date.now() });
+    return v;
+  },
+};
+setDealSecrets(dealSecretStore);
+
 export class DealRepository {
   async create(input: {
     reference: string;
@@ -93,8 +112,13 @@ export class DealRepository {
     // `deals` is scoped to its OWN id, and the id is bound into the AAD, so it
     // has to exist before the encrypt — a database-side gen_random_uuid()
     // default would only be known after the write.
+    const id = randomUUID();
+    // The deal's own secret, before anything is encrypted under its key, so
+    // that destroying it later erases the deal (see crypto/key-service.ts).
+    await db.insert(schema.dealSecrets).values({ dealId: id, secret: randomBytes(32).toString('hex') });
+    secretCache.delete(id);
     const sealed = await sealRow(keys(), 'deals', {
-      id: randomUUID(),
+      id,
       reference: input.reference,
       assetDescription: input.assetDescription,
       productType: input.productType,
@@ -232,6 +256,8 @@ export class DealRepository {
   }
 
   private async writeAudit(dealId: string | null, actor: string, eventType: string, payload: unknown) {
+    // An erased deal stays erased: nothing new is written about it.
+    if (dealId && (await dealSecretStore.secretFor(dealId)) === 'erased') return;
     // `isNull` for platform-level events, not `eq(col, null)`. SQL `= NULL` is
     // never true, so the latter would silently find no predecessor and make
     // every platform event a chain root — leaving the log for signups, factor
@@ -2158,6 +2184,107 @@ export class DealRepository {
   async updateWithdrawal(id: string, patch: Partial<typeof schema.securexWithdrawals.$inferInsert>) {
     await db.update(schema.securexWithdrawals).set({ ...patch, updatedAt: new Date() })
       .where(eq(schema.securexWithdrawals.id, id));
+  }
+
+  // =========================================================================
+  // ERASURE: a closed deal leaves no readable history behind
+  // =========================================================================
+
+  /**
+   * Erase a closed deal for good.
+   *
+   * What goes, in order:
+   *   - every record that exists only because of the deal: deposits and
+   *     their credits, withdrawals, signatures and the deal keys parties
+   *     registered, proposals, amendments, documents (and stored files),
+   *     inspection missions, buffer movements, bank transfer requests;
+   *   - every amount and free-text field on the deal and its milestones,
+   *     overwritten -- which is what erases a deal created before deals had
+   *     their own secret;
+   *   - the deal's secret, so its key can never be derived again and anything
+   *     still encrypted under it (audit payloads, any copy in a backup) is
+   *     unreadable from here on.
+   *
+   * What stays: the deal's id, state and dates -- not who its parties were,
+   * nor any amount. Its milestones and its audit chain are deleted (the chain
+   * is per deal); the platform log records only that the deal id was erased.
+   *
+   * Not reversible, by anyone. That is the point, and it is also why this
+   * runs only on a deal that is closed and owes nobody anything.
+   */
+  async eraseDeal(dealId: string): Promise<void> {
+    const intents = await db.select({ id: schema.depositIntents.id }).from(schema.depositIntents)
+      .where(eq(schema.depositIntents.dealId, dealId));
+    const lcDocs = await db.select({ ref: schema.lcPresentedDocuments.storageRef }).from(schema.lcPresentedDocuments)
+      .where(eq(schema.lcPresentedDocuments.dealId, dealId));
+    await db.transaction(async (tx) => {
+      if (intents.length) {
+        await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
+      }
+      await tx.delete(schema.depositIntents).where(eq(schema.depositIntents.dealId, dealId));
+      await tx.delete(schema.securexWithdrawals).where(eq(schema.securexWithdrawals.dealId, dealId));
+      await tx.delete(schema.securexSignatures).where(eq(schema.securexSignatures.dealId, dealId));
+      await tx.delete(schema.signingKeys).where(eq(schema.signingKeys.dealId, dealId));
+      await tx.delete(schema.releaseProposals).where(eq(schema.releaseProposals.dealId, dealId));
+      await tx.delete(schema.dealAmendments).where(eq(schema.dealAmendments.dealId, dealId));
+      await tx.delete(schema.dealDocuments).where(eq(schema.dealDocuments.dealId, dealId));
+      await tx.delete(schema.generatedDocuments).where(eq(schema.generatedDocuments.dealId, dealId));
+      await tx.delete(schema.lcPresentedDocuments).where(eq(schema.lcPresentedDocuments.dealId, dealId));
+      await tx.delete(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId));
+      await tx.delete(schema.bufferLedger).where(eq(schema.bufferLedger.dealId, dealId));
+      await tx.delete(schema.bankTransferRequests).where(eq(schema.bankTransferRequests.dealId, dealId));
+      // The deal's own audit chain goes too: event names, actors and times
+      // are history. The chain is per deal, so no other chain is broken.
+      await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.dealId, dealId));
+      await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
+      await tx.update(schema.deals).set({
+        totalAmount: '0', feeAmount: null, fundedAmount: null, bufferAmount: null, bufferUsed: '0', partialPct: '0',
+        assetDescription: null, corridor: null, destinationPort: null, incoterm: null, productType: null,
+        buyerCountry: null, sellerCountry: null, governingLawCountry: null,
+        escrowAddress: null, escrowContractId: null, context: {} as any, erasedAt: new Date(),
+        // Who traded with whom is history too. The deal leaves both parties' lists.
+        buyerId: null, sellerId: null,
+        // The reference goes too, in a form that needs no key: a deal created
+        // before deals had their own secret could otherwise still be named.
+        reference: `erased-${dealId}`, referenceBidx: randomBytes(32).toString('hex'),
+      }).where(eq(schema.deals.id, dealId));
+      await tx.insert(schema.dealSecrets).values({ dealId, secret: null, erasedAt: new Date() })
+        .onConflictDoUpdate({ target: schema.dealSecrets.dealId, set: { secret: null, erasedAt: new Date() } });
+    });
+    secretCache.set(dealId, { v: 'erased', at: Date.now() });
+    // Stored files go last: a failure here leaves an unreadable blob, not a readable deal.
+    for (const d of lcDocs) await deleteBlob(d.ref).catch(() => {});
+    // That it happened, and nothing else: the platform log keeps the id only.
+    await this.writeAudit(null, 'system', 'DEAL_ERASED', { dealId });
+  }
+
+  /** The SecureX deals a customer is a party to. */
+  async securexDealIdsFor(userId: string): Promise<string[]> {
+    const rows = await db.select({ id: schema.deals.id }).from(schema.deals).where(and(
+      eq(schema.deals.settlementChain, 'securex'),
+      or(eq(schema.deals.buyerId, userId), eq(schema.deals.sellerId, userId)),
+    ));
+    return rows.map((r) => r.id);
+  }
+
+  async pendingWithdrawalCount(dealId: string): Promise<number> {
+    const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
+      .where(and(
+        eq(schema.securexWithdrawals.dealId, dealId),
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`,
+      ));
+    return rows.length;
+  }
+
+  /** Closed SecureX deals not yet erased: candidates for the eraser. */
+  async closedUnerasedSecurexDeals() {
+    return db.select({ id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt })
+      .from(schema.deals)
+      .where(and(
+        eq(schema.deals.settlementChain, 'securex'),
+        isNull(schema.deals.erasedAt),
+        inArray(schema.deals.state, ['COMPLETED', 'RELEASED', 'REFUNDED']),
+      ));
   }
 
 }

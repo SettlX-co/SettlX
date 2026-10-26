@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import type { KeyService, KeyScope } from './key-service';
+import { DealErasedError, type KeyService, type KeyScope } from './key-service';
 
 /**
  * Field-level encryption for database columns.
@@ -53,7 +53,14 @@ export async function encryptField(
 ): Promise<string | null> {
   if (plaintext === null || plaintext === undefined) return null;
 
-  const key = await keys.dataKey(ctx.scope);
+  let key: Buffer;
+  try {
+    key = await keys.dataKey(ctx.scope);
+  } catch (e) {
+    // Nothing is written about an erased deal: there is no key to write it under.
+    if (e instanceof DealErasedError) return null;
+    throw e;
+  }
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv(ALGO, key, iv);
   cipher.setAAD(aad(ctx));
@@ -78,7 +85,14 @@ export async function decryptField(
   const [, ivB64, payloadB64] = stored.split('.');
   if (!ivB64 || !payloadB64) throw new Error('malformed encrypted field');
 
-  const key = await keys.dataKey(ctx.scope);
+  let key: Buffer;
+  try {
+    key = await keys.dataKey(ctx.scope);
+  } catch (e) {
+    // An erased deal's content is gone, not broken: it reads as nothing.
+    if (e instanceof DealErasedError) return null;
+    throw e;
+  }
   const iv = Buffer.from(ivB64, 'base64url');
   const payload = Buffer.from(payloadB64, 'base64url');
   // Exactly 16 bytes is valid: an empty-string plaintext produces a 0-byte

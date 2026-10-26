@@ -1,0 +1,88 @@
+/**
+ * Erasing closed SecureX deals.
+ *
+ * A deal is erased once it is closed on the escrow (Settled or Refunded),
+ * nothing is left on either party's deal address, no withdrawal is still
+ * running, and a short grace period has passed so the parties see the end.
+ *
+ * On the chain first: SettlX's seat and one party attest they destroyed
+ * their share -- two of three, so the escrow marks the deal Shredded -- and
+ * the record is purged, which blanks its parties and amounts. The party's
+ * attestation is the one they signed with their last withdrawal; without it
+ * the deal waits. Then in SettlX's own database (`eraseDeal`).
+ *
+ * Every step is safe to repeat: an attestation already made, a purge already
+ * done, are skipped by reading the escrow again.
+ */
+
+const ZERO = '0x0000000000000000000000000000000000000000';
+const CLOSED = ['Settled', 'Refunded', 'Shredded'];
+
+/** Deals already reported as waiting, so the log says it once, not every pass. */
+const toldWaiting = new Set<string>();
+
+export interface OnChainDeal {
+  state: string;
+  buyer: string;
+  seller: string;
+}
+
+export interface EraserDeps {
+  candidates(): Promise<Array<{ id: string; closedAt: Date }>>;
+  readDeal(dealId: string): Promise<OnChainDeal>;
+  balance(address: string): Promise<bigint>;
+  pendingWithdrawals(dealId: string): Promise<number>;
+  /** A party's signed attestation, kept from their withdrawal. */
+  partyAttestation(dealId: string): Promise<{ nonce: bigint; signature: string } | null>;
+  /** SettlX's seat's attestation, signed now. */
+  platformAttestation(dealId: string): Promise<{ nonce: bigint; signature: string }>;
+  attest(dealId: string, nonce: bigint, signature: string): Promise<void>;
+  purge(dealId: string): Promise<void>;
+  erase(dealId: string): Promise<void>;
+  graceMs: number;
+  now?: () => number;
+  log?: (msg: string, detail?: unknown) => void;
+}
+
+export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number }> {
+  const log = d.log ?? (() => {});
+  const now = d.now ?? (() => Date.now());
+  let erased = 0;
+  for (const c of await d.candidates()) {
+    if (now() - c.closedAt.getTime() < d.graceMs) continue;
+    try {
+      let on = await d.readDeal(c.id);
+      if (!CLOSED.includes(on.state)) continue;
+      if ((await d.pendingWithdrawals(c.id)) > 0) continue;
+      if (on.buyer !== ZERO) {
+        // Not purged yet: nothing may be left to withdraw.
+        if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) continue;
+        if (on.state !== 'Shredded') {
+          const party = await d.partyAttestation(c.id);
+          if (!party) {
+            if (!toldWaiting.has(c.id)) log(`deal ${c.id}: closed, waiting for a party's attestation to erase it`);
+            toldWaiting.add(c.id);
+            continue;
+          }
+          const platform = await d.platformAttestation(c.id);
+          for (const a of [platform, party]) {
+            // Already attested is fine; re-reading the escrow decides.
+            try { await d.attest(c.id, a.nonce, a.signature); } catch (e) { log(`deal ${c.id}: attestation skipped`, String(e)); }
+          }
+          on = await d.readDeal(c.id);
+          if (on.state !== 'Shredded') {
+            log(`deal ${c.id}: attestations did not shred it; will retry`);
+            continue;
+          }
+        }
+        await d.purge(c.id);
+      }
+      await d.erase(c.id);
+      erased++;
+      log(`deal ${c.id}: erased`);
+    } catch (e) {
+      log(`deal ${c.id}: erase failed, will retry`, String(e));
+    }
+  }
+  return { erased };
+}

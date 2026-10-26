@@ -16,4 +16,6 @@ export const NONCE = {
   dispute: 800n,
   refund: 900n,
   charge: (seq: number): bigint => 1000n + BigInt(seq),
+  // One "share destroyed" attestation per holder once the deal is closed.
+  destroy: { BUYER: 701n, SELLER: 702n, SETTLX: 703n },
 } as const;

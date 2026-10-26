@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
-  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, type TypedPayload,
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, type TypedPayload,
 } from './typed-data';
 
 /**
@@ -144,6 +144,13 @@ export interface Securex {
   /** Close a deal that was created and never funded. Registrar only. */
   cancelDeal(dealId: string): Promise<{ txHash: string }>;
   /**
+   * Record that a holder destroyed their share of a closed deal. The second
+   * attestation marks the deal Shredded. Anyone may relay a holder's signature.
+   */
+  attestShareDestroyed(dealId: string, nonce: bigint, signature: string): Promise<{ txHash: string }>;
+  /** Blank a shredded deal's record: parties and amounts, for good. */
+  purgeDeal(dealId: string): Promise<{ txHash: string }>;
+  /**
    * TEST MONEY, devnet only: issue mirror tokens to `to` through the Issuer,
    * under an origin named for what it is, with no deposit behind them. Refused
    * on any chain other than the devnet (90210). The same `depositRef` twice
@@ -186,6 +193,7 @@ export interface Securex {
   releaseDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
   refundDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  destroyDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   /**
    * The permit a buyer signs so the escrow may pull `value` from `owner`.
    * Carries the token's CURRENT nonce for `owner`: a permit is good once,
@@ -434,6 +442,12 @@ export function connect(cfg: SecurexConfig): Securex {
     cancelDeal: (dealId) =>
       send(() => escrow.cancel(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
 
+    attestShareDestroyed: (dealId, nonce, signature) =>
+      send(() => escrow.attestShareDestroyed(dealId, nonce, signature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    purgeDeal: (dealId) =>
+      send(() => escrow.purge(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
     devnetIssue: async (to, amount, depositRef) => {
       if ((await chainId()) !== DEVNET_CHAIN_ID) {
         throw new Error(`test money is issued on the devnet (${DEVNET_CHAIN_ID}) only`);
@@ -498,6 +512,7 @@ export function connect(cfg: SecurexConfig): Securex {
       releasePayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
 
     refundDigest: async (dealId, nonce) => refundPayload(await chainId(), cfg.escrow, dealId, nonce),
+    destroyDigest: async (dealId, nonce) => destroyPayload(await chainId(), cfg.escrow, dealId, nonce),
 
     chargeBufferDigest: async (dealId, to, amount, nonce) =>
       chargeBufferPayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),

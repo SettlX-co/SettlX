@@ -67,6 +67,8 @@ export const deals = pgTable('deals', {
   // first ancillary payment, and one marked 'POOLED' whose contract holds the
   // money would pay out of a pool that was never funded for it.
   bufferLocation: text('buffer_location').notNull().default('POOLED'),
+  /** When the deal was erased for good: its amounts blanked, its records deleted, its key destroyed. */
+  erasedAt: timestamp('erased_at', { withTimezone: true }),
 });
 
 // Line-item ledger for every debit against a deal's slice of the pooled
@@ -713,6 +715,18 @@ export const railDepositCredits = pgTable('rail_deposit_credits', {
 }, (t) => ({
   byIntent: index('rail_deposit_credits_intent_idx').on(t.intentId),
 }));
+
+/**
+ * Each erasable deal's own secret, which its encryption key is derived from
+ * together with the root key (see crypto/key-service.ts). Erasing the deal
+ * nulls the secret and records when: the key can never be derived again.
+ */
+export const dealSecrets = pgTable('deal_secrets', {
+  dealId: uuid('deal_id').primaryKey(),
+  secret: text('secret'),
+  erasedAt: timestamp('erased_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 /** How far a rail's watcher has read a chain, and the hash it saw there (to catch a reorg). */
 export const railCursors = pgTable('rail_cursors', {

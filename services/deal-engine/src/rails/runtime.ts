@@ -3,6 +3,10 @@ import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { creditStellarDeposits } from './deposits';
 import { creditEvmDeposits } from './evm-deposits';
+import { eraseClosedDeals } from './eraser';
+import { chainDealId } from '../securex/actions';
+import { NONCE } from '../securex/nonces';
+import { platformSigner } from '../securex/seats';
 import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
@@ -122,10 +126,39 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
   return { deposits, withdrawals };
 }
 
+/** How long a closed deal stays readable before it is erased. */
+const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 1000;
+
+/** Erase SecureX deals that are closed and owe nobody anything (see eraser.ts). */
+export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
+  const r = await eraseClosedDeals({
+    candidates: async () => (await repo.closedUnerasedSecurexDeals()).map((d) => ({ id: d.id, closedAt: d.updatedAt })),
+    readDeal: async (id) => sx.readDeal(chainDealId(id)),
+    balance: (address) => sx.tokenBalance(address),
+    pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
+    partyAttestation: async (id) => {
+      const sigs = await repo.partySignatures(id, 'destroy');
+      const party = sigs.SELLER ? 'SELLER' : sigs.BUYER ? 'BUYER' : null;
+      return party ? { nonce: NONCE.destroy[party], signature: sigs[party]!.signature } : null;
+    },
+    platformAttestation: async (id) => {
+      const p = await sx.destroyDigest(chainDealId(id), NONCE.destroy.SETTLX);
+      return { nonce: NONCE.destroy.SETTLX, signature: await platformSigner().signTypedData(p.domain, p.types as any, p.value) };
+    },
+    attest: async (id, nonce, sig) => { await sx.attestShareDestroyed(chainDealId(id), nonce, sig); },
+    purge: async (id) => { await sx.purgeDeal(chainDealId(id)); },
+    erase: (id) => repo.eraseDeal(id),
+    graceMs: ERASE_AFTER_MS,
+    log,
+  });
+  if (r.erased) log('erase pass', r);
+}
+
 /** One pass over every rail: credit and sweep deposits, then burn and pay withdrawals. */
 export async function railsTick(repo: DealRepository, log: Log) {
   const sx = securex()?.sx;
   if (!sx) return;
+  try { await eraseTick(repo, sx, log); } catch (e) { log('erase pass failed', String(e)); }
   const decimals = await sx.tokenDecimals();
   const stellar = stellarRail();
   const sepolia = sepoliaRail();
@@ -148,8 +181,9 @@ export async function railsTick(repo: DealRepository, log: Log) {
 
 /** Run the rails every RAILS_EVERY_MS, one pass at a time. */
 export function startRails(repo: DealRepository, log: Log): Network[] {
+  // Runs with or without a rail: erasing closed deals needs only SecureX.
   const rails = availableRails();
-  if (!rails.length || !securex()) return [];
+  if (!securex()) return [];
   let running = false;
   const tick = async () => {
     if (running) return;

@@ -44,6 +44,8 @@ export {
   refundPayload,
   chargeBufferPayload,
   permitPayload,
+  destroyPayload,
+  DESTROY_TYPES,
   ACTIVATE_TYPES,
   RELEASE_TYPES,
   REFUND_TYPES,

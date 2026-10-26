@@ -177,6 +177,7 @@ async function main() {
       network, amount: amt, destination: to, permitDeadline: t.permitDeadline,
       permitSignature: await w.signTypedData(t.permit.domain, t.permit.types, t.permit.value),
       intentSignature: await w.signTypedData(t.intent.domain, t.intent.types, t.intent.value),
+      ...(t.destroy ? { destroySignature: await w.signTypedData(t.destroy.domain, t.destroy.types, t.destroy.value) } : {}),
     };
   };
 
@@ -201,6 +202,31 @@ async function main() {
   check('the origin no longer backs the burned amount',
     (await cfg.sx.backing(view.origin)) - backingBefore === minted - ethers.parseUnits(w.amount, decimals));
   console.log(`  payout tx: ${w.payTx}`);
+
+  // ---- the buyer takes back what is left of the fund ----------------------
+  const buyerW = await buyer.call('GET', `/v1/deals/${id}/securex/withdrawals`);
+  const buyerWallet = await dealWallet(buyerVault, id);
+  if (Number(buyerW.balance) > 0) {
+    await buyer.call('POST', `/v1/deals/${id}/securex/withdrawals`,
+      await signWithdrawal(buyer, buyerWallet, buyerW.balance, await view.newDestination(buyer)));
+    await until("the buyer's withdrawal to be paid",
+      () => buyer.call('GET', `/v1/deals/${id}/securex/withdrawals`), (r: any) => ['PAID', 'FAILED'].includes(r.withdrawals[0]?.status));
+  }
+
+  // ---- erased: nothing left of the deal, on SecureX or in SettlX ----------
+  await until('the deal to be erased', async () => (await repo.get(id))?.erasedAt ?? null, (v) => !!v, 600_000);
+  const purged = await cfg.sx.readDeal(chainDealId(id));
+  check('the escrow record is shredded and purged',
+    purged.state === 'Shredded' && /^0x0+$/.test(purged.buyer) && purged.total === 0n, `${purged.state} ${purged.buyer} ${purged.total}`);
+  const row = await repo.get(id);
+  check('SettlX keeps no amount and no parties',
+    Number(row!.totalAmount) === 0 && row!.buyerId === null && row!.sellerId === null && row!.feeAmount === null);
+  check("the deal's deposits, withdrawals and audit trail are gone",
+    (await repo.dealDeposits(id)).length === 0 && (await repo.dealWithdrawals(id)).length === 0 && (await repo.getAudit(id)).length === 0);
+  const asBuyer = await buyer.call('GET', `/v1/deals/${id}`);
+  check('the buyer sees only that it was erased', !!asBuyer.erasedAt && asBuyer.totalAmount === undefined, JSON.stringify(asBuyer));
+  const list = await buyer.call('GET', '/v1/deals');
+  check("it is gone from the buyer's deals", !(Array.isArray(list) ? list : list.items ?? []).some((d: any) => d.id === id));
 }
 
 main()

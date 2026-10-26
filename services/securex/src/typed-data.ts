@@ -55,6 +55,14 @@ export const REFUND_TYPES: TypedTypes = {
   ],
 };
 
+/** A holder saying they destroyed their share of a closed deal. Two of three, and the deal is shredded. */
+export const DESTROY_TYPES: TypedTypes = {
+  DestroyShare: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
 /** A cost paid out of the guaranty fund. The escrow requires the buyer among the signers. */
 export const CHARGE_BUFFER_TYPES: TypedTypes = {
   ChargeBuffer: [
@@ -127,6 +135,10 @@ export function refundPayload(chainId: bigint | number, escrow: string, dealId: 
   return { domain: escrowDomain(chainId, escrow), types: REFUND_TYPES, value: { dealId, nonce } };
 }
 
+export function destroyPayload(chainId: bigint | number, escrow: string, dealId: string, nonce: bigint): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: DESTROY_TYPES, value: { dealId, nonce } };
+}
+
 export function chargeBufferPayload(
   chainId: bigint | number, escrow: string, dealId: string, to: string, amount: bigint, nonce: bigint,
 ): TypedPayload {
@@ -158,6 +170,7 @@ export function assertMatchesCore(core: {
   RELEASE_TYPES: unknown;
   REFUND_TYPES?: unknown;
   CHARGE_BUFFER_TYPES?: unknown;
+  DESTROY_TYPES?: unknown;
 }): void {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   if (core.ESCROW_DOMAIN_NAME !== ESCROW_DOMAIN_NAME) {
@@ -184,5 +197,8 @@ export function assertMatchesCore(core: {
   }
   if (!same(core.CHARGE_BUFFER_TYPES, CHARGE_BUFFER_TYPES)) {
     throw new Error(`ChargeBuffer struct drifted from @securex/core: ${JSON.stringify(core.CHARGE_BUFFER_TYPES)}`);
+  }
+  if (!same(core.DESTROY_TYPES, DESTROY_TYPES)) {
+    throw new Error(`DestroyShare struct drifted from @securex/core: ${JSON.stringify(core.DESTROY_TYPES)}`);
   }
 }
