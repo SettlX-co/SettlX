@@ -18,7 +18,7 @@
     "menu": "菜单",
     "tagline": "贸易担保平台",
     "securityTitle": "非托管型担保",
-    "securityBody": "资金锁定在 2/3 多签的 Soroban 合约中，SettlX 绝不会单独保管资金。",
+    "securityBody": "资金存放在托管合约中，需三方中的两方签名才能转出。SettlX 从不单独掌控资金。",
     "security": "安全",
     "options": "选项",
     "collapse": "收起侧边栏",
@@ -493,7 +493,8 @@
     "securexBadge": "在 SecureX 上结算",
     "securexHint": "买方和卖方用各自的密钥保险库签名来批准资金步骤；SettlX 无法代他们签名。",
     "approveInspectionFee": "从您的担保金中批准 {{fee}} 的检验费",
-    "finishNow": "立即完成"
+    "finishNow": "立即完成",
+    "securexTx": "SecureX 交易 {{hash}}"
   },
   "wallet": {
     "title": "钱包",

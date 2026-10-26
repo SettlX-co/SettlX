@@ -599,8 +599,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     }
     if (m.state === 'RELEASED' && m.txHash) {
       return (
-        <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
-          href={`https://stellar.expert/explorer/testnet/tx/${m.txHash}`}>{t('dealDetail.tx')}</a>
+        <TxLink hash={m.txHash} chain={deal.settlementChain} className="text-gold hover:text-gold-soft text-xs" />
       );
     }
     return null;
@@ -725,7 +724,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 <span className="font-medium inline-flex items-center gap-1">
                   {e.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {e.label}
                 </span> — {e.detail}
-                {e.tx && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${e.tx}`}>{t('dealDetail.tx')}</a></>}
+                {e.tx && <> · <TxLink hash={e.tx} chain={deal.settlementChain} className="text-gold hover:text-gold-soft" /></>}
               </li>
             ))}
           </ul>
@@ -1311,8 +1310,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   <p className="text-emerald-700/90 dark:text-emerald-300/90 text-xs mt-3">
                     {t('dealDetail.controllerPaid', { amount: Number(m.feeAmount ?? 0).toFixed(0) })}
                     {' · '}
-                    <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer"
-                      href={`https://stellar.expert/explorer/testnet/tx/${m.paidTxHash}`}>{t('dealDetail.tx')}</a>
+                    <TxLink hash={m.paidTxHash} chain={deal.settlementChain} className="text-gold hover:text-gold-soft" />
                   </p>
                 )}
               </div>
@@ -1354,6 +1352,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       {/* --- finalise: SettlX + the buyer --- */}
       {showFinaliseGov && (
         <Governance
+          chain={deal.settlementChain}
           title={t('dealDetail.finaliseTitle')}
           kind="FINALISE"
           proposal={finalise}
@@ -1374,6 +1373,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
       {showReleaseGov && (
         <Governance
+          chain={deal.settlementChain}
           title={t('dealDetail.releaseLegacy')}
           kind="RELEASE"
           proposal={release}
@@ -1394,6 +1394,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
       {showRefundGov && (
         <Governance
+          chain={deal.settlementChain}
           title={t('dealDetail.refundDispute')}
           kind="REFUND"
           proposal={refund}
@@ -1450,8 +1451,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-cream-dim text-sm">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</p>
-                    <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer"
-                      href={`https://stellar.expert/explorer/testnet/tx/${tx.txHash}`}>{t('dealDetail.tx')}</a>
+                    <TxLink hash={tx.txHash} chain={deal.settlementChain} className="text-gold hover:text-gold-soft text-xs" />
                   </div>
                 </div>
               );
@@ -1515,9 +1515,11 @@ function DocButton({ label, busy, disabled, title, onClick }: {
 }
 
 function Governance({
-  title, kind, proposal, busy, variant, me, onPropose, onCosign,
+  title, kind, proposal, busy, variant, me, onPropose, onCosign, chain,
 }: {
   title: string;
+  /** The deal's chain, for how its transactions are shown. */
+  chain?: string;
   kind: 'RELEASE' | 'REFUND' | 'FINALISE';
   proposal: Proposal | null;
   busy: string;
@@ -1566,7 +1568,7 @@ function Governance({
       {executed ? (
         <p className="text-emerald-700 dark:text-emerald-300 text-sm">
           {t('dealDetail.executedMsg', { title })}
-          {p?.txHash && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${p.txHash}`}>{t('dealDetail.tx')}</a></>}
+          {p?.txHash && <> · <TxLink hash={p.txHash} chain={chain} className="text-gold hover:text-gold-soft" /></>}
         </p>
       ) : status === 'NONE' ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -1599,6 +1601,20 @@ function Governance({
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * A transaction, linked to its explorer. Stellar's is public; SecureX is a
+ * private chain with no public explorer, so its hash is shown, not linked.
+ */
+function TxLink({ hash, chain, className }: { hash: string; chain?: string; className?: string }) {
+  const { t } = useTranslation();
+  if (chain === 'securex') {
+    return <span className={`font-mono ${className ?? ''}`} title={hash}>{t('dealDetail.securexTx', { hash: `${hash.slice(0, 8)}…${hash.slice(-4)}` })}</span>;
+  }
+  return (
+    <a className={className} target="_blank" rel="noreferrer" href={`https://stellar.expert/explorer/testnet/tx/${hash}`}>{t('dealDetail.tx')}</a>
   );
 }
 

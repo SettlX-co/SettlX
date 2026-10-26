@@ -18,7 +18,7 @@
     "menu": "Menu",
     "tagline": "Plateforme d'escrow commercial",
     "securityTitle": "Escrow non-custodial",
-    "securityBody": "Les fonds sont verrouillés dans un contrat Soroban multisig 2-sur-3 — SettlX ne détient jamais seul la garde.",
+    "securityBody": "Les fonds sont dans un contrat d’escrow qui exige deux signatures sur trois pour bouger. SettlX n’en a jamais la garde seule.",
     "security": "Sécurité",
     "options": "Options",
     "collapse": "Réduire la barre latérale",
@@ -493,7 +493,8 @@
     "securexBadge": "Réglée sur SecureX",
     "securexHint": "L'acheteur et le vendeur approuvent les mouvements de fonds en signant avec leur coffre de clés ; SettlX ne peut pas signer à leur place.",
     "approveInspectionFee": "Approuver les frais d'inspection de {{fee}} prélevés sur votre fonds de garantie",
-    "finishNow": "Terminer maintenant"
+    "finishNow": "Terminer maintenant",
+    "securexTx": "tx SecureX {{hash}}"
   },
   "wallet": {
     "title": "Portefeuille",

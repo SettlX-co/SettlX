@@ -18,7 +18,7 @@
     "menu": "Menu",
     "tagline": "Trade Escrow Platform",
     "securityTitle": "Non-custodial escrow",
-    "securityBody": "Funds are locked in a 2-of-3 multisig Soroban contract — SettlX never holds sole custody.",
+    "securityBody": "Funds sit in an escrow contract that needs two of three signatures to move. SettlX never holds sole custody.",
     "security": "Security",
     "options": "Options",
     "collapse": "Collapse sidebar",
@@ -493,7 +493,8 @@
     "securexBadge": "Settles on SecureX",
     "securexHint": "Buyer and seller approve money steps by signing with their key vault; SettlX cannot sign for them.",
     "approveInspectionFee": "Approve the {{fee}} inspection fee from your guaranty fund",
-    "finishNow": "Finish it now"
+    "finishNow": "Finish it now",
+    "securexTx": "SecureX tx {{hash}}"
   },
   "wallet": {
     "title": "Wallet",
