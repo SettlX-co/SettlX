@@ -235,6 +235,9 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
                       {availableOn(r.network) > 0
                         ? t('rails.availableOn', { rail: t(`rails.railName.${r.network}`), amount: m(String(availableOn(r.network))), asset: 'USDC' })
                         : t('rails.nothingOn', { rail: t(`rails.railName.${r.network}`) })}
+                      {availableOn(r.network) > Number(mine?.availability.find((a) => a.network === r.network)?.now ?? 0) && (
+                        <span className="text-cream-dim"> · {t('rails.nowAndLater', { now: m(mine?.availability.find((a) => a.network === r.network)?.now ?? '0') })}</span>
+                      )}
                     </li>
                   ))}
                 </ul>

@@ -1,3 +1,4 @@
+import { ReservesPanel } from './ReservesPanel';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from './api';
@@ -53,6 +54,8 @@ export function Treasury() {
           </button>
         }
       />
+
+      <ReservesPanel />
 
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
       {loading && !data && (

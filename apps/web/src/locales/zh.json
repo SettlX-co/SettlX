@@ -1305,7 +1305,8 @@
     "useProposal": "恢复建议的拆分",
     "totalLine": "合计 {{total}} {{asset}}，扣除 0.2% 后实付 {{net}}",
     "withdrawNoteSplit": "您只需用密钥保险库为所有网络签名一次。每笔收取 0.2% 手续费。Stellar 账户必须接受此发行方的 USDC。",
-    "leftToAllocate": "尚有 {{left}} {{asset}} 未分配"
+    "leftToAllocate": "尚有 {{left}} {{asset}} 未分配",
+    "nowAndLater": "{{now}} 可立即支付，其余 24 小时内支付"
   },
   "escrowLookup": {
     "title": "查询托管记录",
@@ -1320,5 +1321,34 @@
     "released": "已放款",
     "fund": "保证金",
     "fee": "手续费"
+  },
+  "reserves": {
+    "heading": "储备",
+    "subtitle": "各网络储备的存放位置：用于支付的热钱包（储备的 5%，最多 500,000），以及每个最多 500,000 的三选二金库，每月更换为新金库。",
+    "covered": "已覆盖：持有 {{held}}，对应已发行及应付 {{owed}}",
+    "notCovered": "未覆盖：持有 {{held}}，对应已发行及应付 {{owed}}",
+    "hot": "热钱包：{{balance}}（目标 {{target}}）",
+    "inflow": "已存入 {{amount}}，正在分配到各金库",
+    "vault": "金库",
+    "status": "状态",
+    "balance": "余额（上限 {{cap}}）",
+    "age": "时长",
+    "noVaults": "暂无金库：储备到账时会开设一个。",
+    "retired": "已退役金库 {{n}} 个，资金已转入替代金库。",
+    "runsAt": "可于 {{at}} 执行",
+    "rotateNow": "立即更换这些金库",
+    "hours": "{{n}} 小时",
+    "days": "{{n}} 天",
+    "state": {
+      "ANNOUNCED": "已公告（等待中）",
+      "ACTIVE": "启用",
+      "ROTATING": "更换中",
+      "RETIRED": "已退役"
+    },
+    "reason": {
+      "REFILL": "补充热钱包",
+      "ROTATION": "轮换至新金库",
+      "SPREAD": "分散至另一金库"
+    }
   }
 }

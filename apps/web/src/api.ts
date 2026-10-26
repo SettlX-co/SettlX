@@ -308,7 +308,7 @@ export interface DealFunding {
 export interface DealWithdrawals {
   address: string; balance: string; rails: RailInfo[]; withdrawFeeBps: number;
   /** What each rail can pay out to me right now: a rail nothing has fed shows 0. */
-  availability: Array<{ network: RailNetwork; available: string }>;
+  availability: Array<{ network: RailNetwork; available: string; now: string }>;
   /** The split that takes my whole balance out through the rails that can pay it, or null. */
   proposal: Array<{ network: RailNetwork; amount: string; net: string }> | null;
   withdrawals: Array<{
@@ -318,6 +318,15 @@ export interface DealWithdrawals {
 }
 
 export interface WithdrawalLeg { network: RailNetwork; destination: string; amount: string }
+
+export interface RailReserves {
+  network: RailNetwork;
+  hot: { address: string; balance: string; target: string };
+  inflow: string; vaultCap: string;
+  vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED'; balance: string; activeAt: string; createdAt: string; owners: string[] }>;
+  moves: Array<{ id: string; toAddress: string; amount: string; reason: 'REFILL' | 'ROTATION' | 'SPREAD'; status: string; readyAt: string }>;
+  backing: string; owed: string; held: string; covered: boolean;
+}
 
 export interface WithdrawalBatchTerms {
   permit: TypedMessage; intents: TypedMessage[]; permitDeadline: string; destroy?: TypedMessage | null;
@@ -703,6 +712,10 @@ export const api = {
   /** The attestation that lets a closed deal be erased, to sign. */
   securexErasePayload: (dealId: string) => req<{ payload: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/erase`),
   securexErase: (dealId: string, signature: string) => req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/erase`, { signature }),
+  /** Operators: where each rail's reserves sit, and whether they cover what is owed. */
+  railReserves: () => req<RailReserves[]>('GET', '/v1/rails/reserves'),
+  /** Operators: replace a rail's vaults now (passkey). */
+  rotateReserves: (network: string) => withStepUp<{ ok: boolean }>('POST', `/v1/rails/reserves/${network}/rotate`, {}),
   /** An escrow record as SecureX holds it (see EscrowLookup). */
   securexEscrow: (escrowId: string) => req<{
     escrowId: string; state: string; purged: boolean; buyer: string; seller: string; platform: string;

@@ -1305,7 +1305,8 @@
     "useProposal": "Revenir à la répartition proposée",
     "totalLine": "Total {{total}} {{asset}}, {{net}} versés après 0,2 %",
     "withdrawNoteSplit": "Vous signez une seule fois avec votre coffre de clés pour tous les réseaux. 0,2 % est retenu comme frais sur chacun. Un compte Stellar doit accepter les USDC de cet émetteur.",
-    "leftToAllocate": "{{left}} {{asset}} pas encore répartis"
+    "leftToAllocate": "{{left}} {{asset}} pas encore répartis",
+    "nowAndLater": "{{now}} versables maintenant, le reste sous 24 h"
   },
   "escrowLookup": {
     "title": "Consulter un enregistrement d’escrow",
@@ -1320,5 +1321,34 @@
     "released": "Versé",
     "fund": "Fonds de garantie",
     "fee": "Frais"
+  },
+  "reserves": {
+    "heading": "Réserves",
+    "subtitle": "Où se trouvent les réserves de chaque réseau : un portefeuille chaud pour les versements (5 % des réserves, au plus 500 000) et des coffres 2 sur 3 d’au plus 500 000 chacun, remplacés par des coffres neufs chaque mois.",
+    "covered": "Couvert : {{held}} détenus pour {{owed}} émis et dus",
+    "notCovered": "NON couvert : {{held}} détenus pour {{owed}} émis et dus",
+    "hot": "Portefeuille chaud : {{balance}} (cible {{target}})",
+    "inflow": "{{amount}} déposés, en cours de répartition dans les coffres",
+    "vault": "Coffre",
+    "status": "État",
+    "balance": "Solde (plafond {{cap}})",
+    "age": "Âge",
+    "noVaults": "Pas encore de coffre : un coffre s’ouvre à l’arrivée des réserves.",
+    "retired": "{{n}} coffre(s) retiré(s), vidé(s) dans leurs remplaçants.",
+    "runsAt": "exécutable {{at}}",
+    "rotateNow": "Remplacer ces coffres maintenant",
+    "hours": "{{n}} h",
+    "days": "{{n}} j",
+    "state": {
+      "ANNOUNCED": "Annoncé (en attente)",
+      "ACTIVE": "Actif",
+      "ROTATING": "En remplacement",
+      "RETIRED": "Retiré"
+    },
+    "reason": {
+      "REFILL": "Réapprovisionnement du portefeuille chaud",
+      "ROTATION": "Rotation vers un coffre neuf",
+      "SPREAD": "Répartition vers un autre coffre"
+    }
   }
 }

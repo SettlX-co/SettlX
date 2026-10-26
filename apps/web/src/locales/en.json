@@ -1305,7 +1305,8 @@
     "useProposal": "Back to the proposed split",
     "totalLine": "Total {{total}} {{asset}}, {{net}} paid out after 0.2%",
     "withdrawNoteSplit": "You sign once with your key vault for every rail. 0.2% is kept as a fee on each. A Stellar account must accept USDC from this issuer.",
-    "leftToAllocate": "{{left}} {{asset}} not yet allocated"
+    "leftToAllocate": "{{left}} {{asset}} not yet allocated",
+    "nowAndLater": "{{now}} payable now, the rest within 24 h"
   },
   "escrowLookup": {
     "title": "Look up an escrow record",
@@ -1320,5 +1321,34 @@
     "released": "Released",
     "fund": "Guaranty fund",
     "fee": "Fee"
+  },
+  "reserves": {
+    "heading": "Reserves",
+    "subtitle": "Where each rail’s reserves sit: a hot wallet for payouts (5% of reserves, at most 500,000) and 2-of-3 vaults of at most 500,000 each, replaced by fresh vaults every month.",
+    "covered": "Covered: {{held}} held for {{owed}} minted and owed",
+    "notCovered": "NOT covered: {{held}} held for {{owed}} minted and owed",
+    "hot": "Hot wallet: {{balance}} (target {{target}})",
+    "inflow": "{{amount}} deposited, being spread into vaults",
+    "vault": "Vault",
+    "status": "Status",
+    "balance": "Balance (cap {{cap}})",
+    "age": "Age",
+    "noVaults": "No vault yet: one is opened as reserves arrive.",
+    "retired": "{{n}} retired vault(s), emptied into their replacements.",
+    "runsAt": "can run {{at}}",
+    "rotateNow": "Replace these vaults now",
+    "hours": "{{n}} h",
+    "days": "{{n}} d",
+    "state": {
+      "ANNOUNCED": "Announced (waiting)",
+      "ACTIVE": "Active",
+      "ROTATING": "Being replaced",
+      "RETIRED": "Retired"
+    },
+    "reason": {
+      "REFILL": "Refill of the hot wallet",
+      "ROTATION": "Rotation to a fresh vault",
+      "SPREAD": "Spread to another vault"
+    }
   }
 }
