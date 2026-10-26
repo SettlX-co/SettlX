@@ -478,7 +478,13 @@ export class DealRepository {
       // transaction the double-payout guard depends on.
       const opened = await openRow(keys(), 'release_proposals', p as any);
       const approvals = (opened?.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
-      if (approvals.some((a) => a.approver === approver)) throw new Error(`${approver} already approved`);
+      if (approvals.some((a) => a.approver === approver)) {
+        // A retry of the approval that met the quorum -- typically the same
+        // request again after the passkey check it ran into. Hand the
+        // proposal back so the caller can carry on and execute it.
+        if (approvals.length >= p.threshold) return { ...(opened ?? p), approvals };
+        throw new Error(`${approver} already approved`);
+      }
       approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });
       const sealed = await sealRow(keys(), 'release_proposals', { id: p.id, dealId: p.dealId, approvals });
       await tx.update(schema.releaseProposals).set({ approvals: sealed.approvals, updatedAt: new Date() })
@@ -765,6 +771,11 @@ export class DealRepository {
       const opened = await openRow(keys(), 'release_proposals', p as any);
       const approvals = (opened?.approvals as Array<{ approver: string; at: string; rationale?: string }>) ?? [];
       if (approvals.some((a) => a.approver === approver)) {
+        // A retry of the approval that met the quorum -- typically the same
+        // request again after the passkey check it ran into, which comes
+        // after the approval is recorded. Hand the proposal back so the
+        // caller can carry on and execute it, rather than strand it.
+        if (approvals.length >= p.threshold) return { ...(opened ?? p), approvals };
         throw new Error(`${approver} has already approved`);
       }
       approvals.push({ approver, at: new Date().toISOString(), rationale: rationale || undefined });

@@ -105,8 +105,11 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
       gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
     }),
     sweep: async () => {
+      // A deposit is credited only once it is confirmed, and by then an
+      // earlier sweep may already have moved its money. So with nothing left
+      // in the escrow, every credit is swept, whichever sweep took it.
       const tx = await sweepEscrow(rail);
-      if (tx) await repo.markNetworkCreditsSwept(rail.network, tx);
+      await repo.markNetworkCreditsSwept(rail.network, tx ?? 'swept-earlier');
       return tx;
     },
     log,
