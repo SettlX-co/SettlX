@@ -274,7 +274,11 @@
     "hsCodeInvalid": "Un code SH compte 6 chiffres (ou 8 ou 10 pour un tarif national).",
     "originCountry": "Pays de départ de la marchandise",
     "destinationCountry": "Pays de destination de la marchandise",
-    "complianceHint": "Exigé par les règles anti-blanchiment. Conservé dans le dossier de conformité du deal, que seule la conformité peut ouvrir."
+    "complianceHint": "Exigé par les règles anti-blanchiment. Conservé dans le dossier de conformité du deal, que seule la conformité peut ouvrir.",
+    "sortBy": "Trier par",
+    "sortNewest": "Plus récents",
+    "sortBuyer": "Acheteur A–Z",
+    "sortSeller": "Vendeur A–Z"
   },
   "security": {
     "title": "Sécurité",

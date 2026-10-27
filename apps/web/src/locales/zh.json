@@ -274,7 +274,11 @@
     "hsCodeInvalid": "HS 编码为 6 位数字（国家税则为 8 或 10 位）。",
     "originCountry": "货物发出国",
     "destinationCountry": "货物目的国",
-    "complianceHint": "反洗钱规定要求填写。保存在交易的合规记录中，只有合规部门可以打开。"
+    "complianceHint": "反洗钱规定要求填写。保存在交易的合规记录中，只有合规部门可以打开。",
+    "sortBy": "排序",
+    "sortNewest": "最新优先",
+    "sortBuyer": "按买方 A–Z",
+    "sortSeller": "按卖方 A–Z"
   },
   "security": {
     "title": "安全",

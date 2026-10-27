@@ -274,7 +274,11 @@
     "hsCodeInvalid": "An HS code is 6 digits (or 8 or 10 for a national tariff).",
     "originCountry": "Goods leave from",
     "destinationCountry": "Goods go to",
-    "complianceHint": "Required by anti-money-laundering rules. Kept in the deal's compliance record, which only compliance can open."
+    "complianceHint": "Required by anti-money-laundering rules. Kept in the deal's compliance record, which only compliance can open.",
+    "sortBy": "Sort by",
+    "sortNewest": "Newest first",
+    "sortBuyer": "Buyer A–Z",
+    "sortSeller": "Seller A–Z"
   },
   "security": {
     "title": "Security",

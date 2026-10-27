@@ -1392,7 +1392,27 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
   // the platform. That listing was the primitive that made the other IDOR
   // findings practically exploitable, since deal ids are otherwise unguessable.
   if (u.role === 'OPERATOR') {
-    return repo.list({ limit, offset, state, search });
+    // Operators see who is on each side, and may sort by either. Names are
+    // encrypted at rest, so a sort by name loads every matching deal, sorts
+    // them here and then pages; the default (newest first) stays in SQL.
+    const sort = q.sort === 'buyer' || q.sort === 'seller' ? q.sort : null;
+    const page = sort ? await repo.list({ limit: 100_000, offset: 0, state, search }) : await repo.list({ limit, offset, state, search });
+    const names = await repo.partyNames(page.items.flatMap((d: any) => [d.buyerId, d.sellerId]));
+    let items = page.items.map((d: any) => ({
+      ...d, buyerName: d.buyerId ? names[d.buyerId] ?? null : null, sellerName: d.sellerId ? names[d.sellerId] ?? null : null,
+    }));
+    if (sort) {
+      const key = sort === 'buyer' ? 'buyerName' : 'sellerName';
+      // Named parties A to Z, unnamed last; newest first within a party.
+      items = items.sort((a: any, b: any) => {
+        const x = a[key], y = b[key];
+        if (x && !y) return -1;
+        if (!x && y) return 1;
+        const byName = String(x ?? '').localeCompare(String(y ?? ''), undefined, { sensitivity: 'base' });
+        return byName || +new Date(b.createdAt) - +new Date(a.createdAt);
+      }).slice(offset, offset + limit);
+    }
+    return { items, total: page.total };
   }
   if (u.role === 'CUSTOMER' && u.party === 'BUYER') {
     return repo.list({ limit, offset, state, search, buyerId: u.userId });

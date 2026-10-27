@@ -49,7 +49,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
   const initialFilters = (() => {
     try {
       const raw = sessionStorage.getItem(FILTER_KEY);
-      return raw ? JSON.parse(raw) as { q: string; stateFilter: string; offset: number } : null;
+      return raw ? JSON.parse(raw) as { q: string; stateFilter: string; offset: number; sort?: '' | 'buyer' | 'seller' } : null;
     } catch { return null; }
   })();
 
@@ -58,6 +58,9 @@ export function Deals({ onOpen, onVerify, onGo }: {
   const [offset, setOffset] = useState(initialFilters?.offset ?? 0);
   const [q, setQ] = useState(initialFilters?.q ?? '');
   const [stateFilter, setStateFilter] = useState(initialFilters?.stateFilter ?? '');
+  // Operators: newest first (default), or by buyer or seller name, A to Z.
+  const isOperator = session?.role === 'OPERATOR';
+  const [sort, setSort] = useState<'' | 'buyer' | 'seller'>(initialFilters?.sort ?? '');
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -87,19 +90,19 @@ export function Deals({ onOpen, onVerify, onGo }: {
   }, []);
 
   const load = () =>
-    api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE })
+    api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE, sort: (isOperator && sort) || undefined })
       .then((r) => { setDeals(r.items); setTotal(r.total); })
       .catch(() => {})
       .finally(() => setListLoading(false));
   const loadContacts = () => api.contacts().then(setContacts).catch(() => {});
-  useEffect(() => { load(); }, [offset, stateFilter]);
+  useEffect(() => { load(); }, [offset, stateFilter, sort]);
   useEffect(() => { loadContacts(); }, []);
   // Silent — load() never flips listLoading back to true, so this can't
   // flash the skeleton mid-session, only quietly refresh counts/states.
   usePolling(load, 30_000);
   useEffect(() => {
-    sessionStorage.setItem(FILTER_KEY, JSON.stringify({ q, stateFilter, offset }));
-  }, [q, stateFilter, offset]);
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify({ q, stateFilter, offset, sort }));
+  }, [q, stateFilter, offset, sort]);
   // debounce free-text search — reset to page 1 and reload after the user pauses
   // typing. Skipped on the very first run: q there is a restored filter, not a
   // fresh keystroke, and resetting offset would throw away a restored page.
@@ -282,6 +285,18 @@ export function Deals({ onOpen, onVerify, onGo }: {
             placeholder={t('deals.allStates')} title={t('deals.filterByState')}
             onChange={(v) => { setStateFilter(v); setOffset(0); }} />
         </div>
+        {isOperator && (
+          <div className="w-48">
+            <SelectModal value={sort}
+              options={[
+                { value: '', label: t('deals.sortNewest') },
+                { value: 'buyer', label: t('deals.sortBuyer') },
+                { value: 'seller', label: t('deals.sortSeller') },
+              ]}
+              placeholder={t('deals.sortNewest')} title={t('deals.sortBy')}
+              onChange={(v) => { setSort(v as '' | 'buyer' | 'seller'); setOffset(0); }} />
+          </div>
+        )}
       </div>
 
       {/* Dashboard grid — one card per deal: reference/status up top, progress,
@@ -302,7 +317,8 @@ export function Deals({ onOpen, onVerify, onGo }: {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {[...deals].sort((a, b) => Number(needsAction(b)) - Number(needsAction(a))).map((d) => {
+          {/* Deals needing me float up -- except when an operator sorted by party, where the order is the point. */}
+          {(isOperator && sort ? deals : [...deals].sort((a, b) => Number(needsAction(b)) - Number(needsAction(a)))).map((d) => {
             const counterpartId = isBuyer ? d.sellerId : isSeller ? d.buyerId : null;
             const counterpart = counterpartId ? nameFor(counterpartId) : null;
             const hint = nextActionHint(d);
@@ -328,6 +344,13 @@ export function Deals({ onOpen, onVerify, onGo }: {
                     <div className="min-w-0">
                       <div className="font-mono text-xs text-cream-dim truncate">{d.reference}</div>
                       {counterpart && <div className="text-cream text-sm truncate">{counterpart}</div>}
+                      {isOperator && (d.buyerName || d.sellerName) && (
+                        <div className="text-cream text-sm truncate" title={`${d.buyerName ?? '—'} → ${d.sellerName ?? '—'}`}>
+                          <span className={sort === 'buyer' ? 'text-gold' : ''}>{d.buyerName ?? '—'}</span>
+                          <span className="text-cream-dim"> → </span>
+                          <span className={sort === 'seller' ? 'text-gold' : ''}>{d.sellerName ?? '—'}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                   <StatusPill label={dealStateLabel(t, d.state)} tone={dealStateTone(d.state)} />

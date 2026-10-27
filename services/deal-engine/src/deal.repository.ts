@@ -1055,6 +1055,30 @@ export class DealRepository {
     return openRows(keys(), 'contacts', rows);
   }
 
+  /**
+   * How operators see the parties of a deal: the verified company name, else
+   * the verified legal name, else the contact-book name, else the account's
+   * display name or email. Decrypted here,
+   * because names are encrypted at rest and cannot be sorted in SQL.
+   */
+  async partyNames(userIds: string[]): Promise<Record<string, string>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    const out: Record<string, string> = {};
+    if (!ids.length) return out;
+    const contacts = await this.listContacts();
+    for (const id of ids) {
+      const k: any = await this.kycForUser(id).catch(() => null);
+      const c: any = contacts.find((x: any) => x.userId === id);
+      let name = k?.companyName || k?.legalName || c?.name;
+      if (!name) {
+        const cu: any = await this.findCustomerByUserId(id).catch(() => null);
+        name = cu?.displayName || cu?.email;
+      }
+      if (name) out[id] = String(name);
+    }
+    return out;
+  }
+
   async findContactByName(name: string) {
     const [c] = await db.select().from(schema.contacts)
       .where(eq(schema.contacts.nameBidx, await blindIndex(keys(), name, 'ci'))).limit(1);

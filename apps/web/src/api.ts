@@ -438,6 +438,9 @@ export interface Deal {
   sellerAcceptedAt?: string | null;
   activatedAt?: string | null;
   completedAt?: string | null;
+  /** Operators: the parties' verified names. */
+  buyerName?: string | null;
+  sellerName?: string | null;
 }
 
 export const INCOTERMS = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
@@ -1093,8 +1096,9 @@ export const api = {
   controllersRanking: (dealId: string) =>
     req<ControllerRank[]>('GET', `/v1/deals/${dealId}/controllers/ranking`),
   dealMissions: (dealId: string) => req<Mission[]>('GET', `/v1/deals/${dealId}/missions`),
-  listDeals: (opts?: { q?: string; state?: string; offset?: number; limit?: number }) => {
+  listDeals: (opts?: { q?: string; state?: string; offset?: number; limit?: number; sort?: 'buyer' | 'seller' }) => {
     const params = new URLSearchParams();
+    if (opts?.sort) params.set('sort', opts.sort);
     if (opts?.q) params.set('q', opts.q);
     if (opts?.state) params.set('state', opts.state);
     if (opts?.offset) params.set('offset', String(opts.offset));
