@@ -4419,6 +4419,66 @@ app.get('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, repl
 });
 
 /**
+ * My latest withdrawal, every part of it, as it stands on both sides:
+ * burned on SecureX, waiting for the chain's hot wallet to be refilled from
+ * the vaults (and when that refill is ready), paid on the chain, and how deep
+ * that payment is. What the Retrait tab follows until it is all done.
+ */
+app.get('/v1/account/withdrawals/latest', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  const rows = await repo.accountWithdrawals(c.userId);
+  if (!rows.length) return reply.send({ requestedAt: null, legs: [] });
+  const first = rows[0];
+  const group = first.batchId ? rows.filter((r) => r.batchId === first.batchId) : [first];
+  const env = await securexEnv();
+  const f = (v: string | bigint) => ethers.formatUnits(BigInt(v), env.decimals);
+  const hot: Record<string, bigint> = {};
+  const legs = await Promise.all(group.reverse().map(async (w) => {
+    const network = w.network as Network;
+    let paid: { block?: number; at: string | null; confirmations: { have: number; need: number } | null } | null = null;
+    let waitingForFunds: { refillReadyAt: string | null } | null = null;
+    try {
+      if (w.status === 'PAID' && w.payTx && /^(0x)?[0-9a-f]{64}$/i.test(w.payTx)) {
+        if (network === 'ethereum-sepolia') {
+          const rail = sepoliaRail()!;
+          const rc = await rail.provider.getTransactionReceipt(w.payTx);
+          if (rc) {
+            const head = await rail.provider.getBlockNumber();
+            const b = await rail.provider.getBlock(rc.blockNumber);
+            paid = { block: rc.blockNumber, at: b ? new Date(b.timestamp * 1000).toISOString() : null,
+              confirmations: { have: Math.max(0, head - rc.blockNumber + 1), need: rail.confirmations } };
+          }
+        } else {
+          const tx: any = await stellarRail()!.horizon.transactions().transaction(w.payTx).call();
+          // The SDK's `ledger` is a link to follow; the number is `ledger_attr`.
+          paid = { block: tx?.ledger_attr, at: tx?.created_at ?? null, confirmations: null };
+        }
+      } else if (w.status === 'BURNED') {
+        // Paid as soon as the chain's hot wallet holds this part (the payer's
+        // own rule, rails/withdrawals.ts); else after a refill from the vaults.
+        hot[network] ??= network === 'stellar-testnet'
+          ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), env.decimals)
+          : await payoutFloat(sepoliaRail()!);
+        if (hot[network] < BigInt(w.gross)) {
+          const refill = (await repo.railVaultMoves(network)).filter((m) => m.reason === 'REFILL' && m.status === 'PROPOSED')
+            .sort((a, b) => +new Date(a.readyAt) - +new Date(b.readyAt))[0];
+          waitingForFunds = { refillReadyAt: refill ? new Date(refill.readyAt).toISOString() : null };
+        }
+      }
+    } catch (e: any) {
+      req.log.warn({ err: e?.message }, 'withdrawal progress: chain read failed');
+    }
+    return {
+      id: w.id, network, destination: w.destination, amount: f(w.gross), net: f(w.net), status: w.status,
+      burnTx: w.burnTx, payTx: w.payTx, error: w.error, attempts: w.attempts, updatedAt: w.updatedAt,
+      paid, waitingForFunds, blockSeconds: network === 'ethereum-sepolia' ? 12 : 5,
+    };
+  }));
+  return reply.send({ requestedAt: first.createdAt, legs, passSeconds: Math.round(RAILS_EVERY_MS / 1000) });
+});
+
+/**
  * Take money out of my account, to one rail or split across up to ten
  * destinations. Confirmed with my passkey (step-up bound to the legs). The
  * balance is debited first, then each leg is burned from the hot wallet and

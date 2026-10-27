@@ -1538,5 +1538,22 @@
     "exchangeWay": "交易所、手机或硬件钱包：向专属地址普通转账。",
     "fromWhich": "从哪条链？",
     "continue": "继续"
+  },
+  "withdrawProgress": {
+    "title": "您的提取进度（实时，{{count}} 部分）",
+    "done": "提取完成，每一部分都已在其链上确认。",
+    "someStuck": "有一部分延迟；SettlX 正在处理。",
+    "elapsed": "自请求以来已过时间",
+    "asked": "已请求",
+    "burned": "已在 SecureX 上销毁",
+    "failed": "在销毁前被拒绝：金额已退回您的账户。",
+    "refill": "等待从金库补充 {{rail}} 的热钱包",
+    "refillIn": "补充将在 {{time}} 后就绪",
+    "refillDue": "正在执行补充",
+    "refillPlanned": "正在准备补充",
+    "paid": "已在 {{rail}} 上支付",
+    "retrying": "重试中（{{count}} 次）",
+    "received": "已收到：{{net}} USDC",
+    "newOne": "新的提取"
   }
 }

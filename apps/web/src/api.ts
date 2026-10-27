@@ -357,6 +357,17 @@ export interface DepositProgress {
   forwarded?: { tx: string; block: number; confirmations: { have: number; need: number } } | null;
   blockSeconds: number; passSeconds: number;
 }
+export interface WithdrawalLatest {
+  requestedAt: string | null; passSeconds: number;
+  legs: Array<{
+    id: string; network: RailNetwork; destination: string; amount: string; net: string;
+    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED';
+    burnTx: string | null; payTx: string | null; error: string | null; attempts: number; updatedAt: string;
+    paid: { block?: number; at: string | null; confirmations: { have: number; need: number } | null } | null;
+    waitingForFunds: { refillReadyAt: string | null } | null;
+    blockSeconds: number;
+  }>;
+}
 export interface AccountAvailability {
   balance: string; withdrawFeeBps: number;
   availability: Array<{ network: RailNetwork; available: string; now: string }>;
@@ -800,6 +811,7 @@ export const api = {
   accountDevnetTransfer: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-transfer`, {}),
   accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
   accountDevnetTopup: () => req<{ amount: string; txHash: string | null }>('POST', '/v1/account/devnet-topup', {}),
+  accountWithdrawalLatest: () => req<WithdrawalLatest>('GET', '/v1/account/withdrawals/latest'),
   accountAvailability: () => req<AccountAvailability>('GET', '/v1/account/withdrawals'),
   /** Take money out, split over up to ten destinations on any chains (passkey). */
   accountWithdraw: (legs: WithdrawalLeg[]) => withStepUp<{ ids: string[]; status: string }>('POST', '/v1/account/withdrawals', { legs }),

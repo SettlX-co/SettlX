@@ -1538,5 +1538,22 @@
     "exchangeWay": "An exchange, a mobile or hardware wallet: a plain transfer to an address of its own.",
     "fromWhich": "From which chain?",
     "continue": "Continue"
+  },
+  "withdrawProgress": {
+    "title": "Your withdrawal, live ({{count}} part(s))",
+    "done": "Withdrawal done. Every part is confirmed on its chain.",
+    "someStuck": "A part is delayed; SettlX is on it.",
+    "elapsed": "Time since you asked",
+    "asked": "Asked",
+    "burned": "Burned on SecureX",
+    "failed": "Refused before anything was burned: the amount is back in your account.",
+    "refill": "Waiting for {{rail}}'s hot wallet to be refilled from the vaults",
+    "refillIn": "refill ready in {{time}}",
+    "refillDue": "refill being executed",
+    "refillPlanned": "refill being planned",
+    "paid": "Paid on {{rail}}",
+    "retrying": "retrying ({{count}} attempt(s))",
+    "received": "Received: {{net}} USDC",
+    "newOne": "New withdrawal"
   }
 }

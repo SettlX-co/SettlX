@@ -7,9 +7,9 @@ import { securexRefusal } from './securex-sign';
 import {
   ChooseWalletError, chooseWallet, chosenWalletName, hasWallet, walletAddress, type WalletChoice,
 } from './evm-wallet';
-import { TX_LINK } from './RailsPanel';
 import { Spinner } from './components/Loading';
 import { BringIn } from './BringIn';
+import { WithdrawProgress } from './WithdrawProgress';
 import { fmtMoney } from './format';
 
 /** How many destinations one withdrawal may be spread across (the server's limit too). */
@@ -33,6 +33,10 @@ export function AccountPanel() {
   const [avail, setAvail] = useState<AccountAvailability | null>(null);
   const [tab, setTab] = useState<'in' | 'out' | 'history'>('in');
   const [legs, setLegs] = useState<WithdrawalLeg[] | null>(null);
+  // Retrait shows the form, or -- while a withdrawal is under way -- only its
+  // tracker; once it is all done, a summary and "New withdrawal".
+  const [following, setFollowing] = useState<boolean | null>(null);
+  const [finished, setFinished] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -62,6 +66,12 @@ export function AccountPanel() {
   };
 
   if (!acct) return null;
+  if (following === null) {
+    const latest = acct.withdrawals[0];
+    // First look: a withdrawal still on its way is followed, not hidden behind a form.
+    if (latest && ['REQUESTED', 'BURNED', 'STUCK'].includes(latest.status)) setFollowing(true);
+    else setFollowing(false);
+  }
   const rails = acct.rails;
   const railOf = (n: RailNetwork) => rails.find((r) => r.network === n);
   const availableOn = (n: RailNetwork) => Number(avail?.availability.find((a) => a.network === n)?.available ?? 0);
@@ -111,6 +121,16 @@ export function AccountPanel() {
 
       {tab === 'out' && (
         <div className="space-y-3">
+          {following ? (
+            <>
+              <WithdrawProgress onAllDone={() => setFinished(true)} />
+              {finished && (
+                <button className="btn-gold text-sm" onClick={() => { setFollowing(false); setFinished(false); setLegs(null); setNote(''); }}>
+                  {t('withdrawProgress.newOne')}
+                </button>
+              )}
+            </>
+          ) : (<>
           <p className="text-cream-dim text-sm">{t('account.takeOutHint', { max: MAX_LEGS, fee: (acct.withdrawFeeBps / 100).toFixed(1) })}</p>
           {Number(acct.balance) > 0 ? (
             <>
@@ -201,7 +221,7 @@ export function AccountPanel() {
                   {Number(acct.balance) - total > 0.0000005 && <> · {t('account.leftInAccount', { left: m(String(Number(acct.balance) - total)), asset: 'USDC' })}</>}
                 </span>
                 <button disabled={!!busy || !!blocked} title={blocked ?? undefined} className="btn-gold ml-auto"
-                  onClick={() => run('withdraw', async () => { await api.accountWithdraw(shown); setLegs(null); setNote(t('account.withdrawSent')); })}>
+                  onClick={() => run('withdraw', async () => { await api.accountWithdraw(shown); setLegs(null); setNote(''); setFinished(false); setFollowing(true); })}>
                   {busy === 'withdraw' ? <Spinner size={13} /> : t('rails.withdraw')}
                 </button>
               </div>
@@ -212,19 +232,7 @@ export function AccountPanel() {
               <p className="text-cream-dim text-xs">{t('account.withdrawNote')}</p>
             </>
           ) : <p className="text-sm text-cream-dim">{t('account.nothingToTake')}</p>}
-          {acct.withdrawals.length > 0 && (
-            <ul className="text-sm space-y-1.5">
-              {acct.withdrawals.map((w) => (
-                <li key={w.id}>
-                  {t(`rails.status.${w.status}`)} — {t('rails.withdrawalLine', { amount: m(w.amount), net: m(w.net), asset: 'USDC' })}{' '}
-                  <span className="text-cream-dim">{t(`rails.railName.${w.network}`)}</span>{' '}
-                  <span className="font-mono text-xs">{w.destination.slice(0, 6)}…{w.destination.slice(-4)}</span>
-                  {w.payTx && /^(0x)?[0-9a-f]{64}$/i.test(w.payTx) && <> · <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={TX_LINK[w.network](w.payTx)}>{t('dealDetail.tx')}</a></>}
-                  {w.status === 'FAILED' && w.error && <span className="text-red-600 dark:text-red-400"> · {w.error}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
+          </>)}
         </div>
       )}
 

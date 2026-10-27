@@ -1538,5 +1538,22 @@
     "exchangeWay": "Une plateforme d'échange, un portefeuille mobile ou matériel : un simple virement vers une adresse dédiée.",
     "fromWhich": "Depuis quelle chaîne ?",
     "continue": "Continuer"
+  },
+  "withdrawProgress": {
+    "title": "Votre retrait, en direct ({{count}} part(s))",
+    "done": "Retrait terminé. Chaque part est confirmée sur sa chaîne.",
+    "someStuck": "Une part est retardée ; SettlX s'en occupe.",
+    "elapsed": "Temps écoulé depuis la demande",
+    "asked": "Demandé",
+    "burned": "Brûlé sur SecureX",
+    "failed": "Refusé avant tout brûlage : le montant est revenu sur votre compte.",
+    "refill": "En attente du réapprovisionnement du portefeuille chaud de {{rail}} depuis les coffres",
+    "refillIn": "réapprovisionnement prêt dans {{time}}",
+    "refillDue": "réapprovisionnement en cours",
+    "refillPlanned": "réapprovisionnement en préparation",
+    "paid": "Versé sur {{rail}}",
+    "retrying": "nouvelle tentative ({{count}})",
+    "received": "Reçu : {{net}} USDC",
+    "newOne": "Nouveau retrait"
   }
 }
