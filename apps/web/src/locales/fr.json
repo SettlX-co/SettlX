@@ -1278,7 +1278,7 @@
     "sepoliaDetails": "Contrat de dépôt :",
     "reference": "référence :",
     "token": "jeton USDC :",
-    "withdrawHeadingAny": "Retirer",
+    "withdrawHeadingAny": "Retrait",
     "to": {
       "stellar-testnet": "Vers Stellar",
       "ethereum-sepolia": "Vers Ethereum (Sepolia)"
@@ -1312,7 +1312,7 @@
     "proposedSplit": "Proposé : tout votre solde, par les réseaux qui peuvent le verser.",
     "noProposal": "Les réseaux ne peuvent pas verser tout votre solde pour l’instant. Retirez ce qu’ils peuvent, et le reste plus tard.",
     "addLeg": "Ajouter une destination",
-    "removeLeg": "Retirer",
+    "removeLeg": "Supprimer",
     "useProposal": "Revenir à la répartition proposée",
     "totalLine": "Total {{total}} {{asset}}, {{net}} versés après 0,2 %",
     "withdrawNoteSplit": "Vous signez une seule fois avec votre coffre de clés pour tous les réseaux. 0,2 % est retenu comme frais sur chacun. Un compte Stellar doit accepter les USDC de cet émetteur.",
@@ -1383,10 +1383,10 @@
   },
   "account": {
     "title": "Compte SecureX",
-    "subtitle": "Le solde de votre société sur SecureX. Faites entrer l'argent depuis n'importe quelle chaîne une seule fois, financez vos deals avec, et retirez-le vers n'importe quelle chaîne.",
+    "subtitle": "Le solde de votre société sur SecureX. Déposez des fonds depuis n'importe quelle chaîne une seule fois, financez vos deals avec, et retirez-les vers n'importe quelle chaîne.",
     "balance": "Solde",
-    "bringIn": "Faire entrer",
-    "takeOut": "Retirer",
+    "bringIn": "Dépôt",
+    "takeOut": "Retrait",
     "history": "Historique",
     "bringInHint": "Choisissez la chaîne depuis laquelle vous payez. Vous payez une adresse de dépôt sur cette chaîne ; l'argent y reste en garantie et votre solde ici est crédité, moins {{fee}} %.",
     "amountToSend": "Montant que vous envoyez ({{asset}})",
@@ -1405,7 +1405,7 @@
     "nothingToTake": "Votre compte est vide.",
     "noHistory": "Aucun mouvement pour l'instant.",
     "kind": {
-      "DEPOSIT": "Entrée",
+      "DEPOSIT": "Dépôt",
       "DEAL_FUND": "Deal financé",
       "DEAL_RETURN": "Reversé par un deal",
       "WITHDRAW": "Retrait",
@@ -1414,7 +1414,7 @@
     },
     "dealSubtitle": "Ce deal est financé depuis le compte SecureX de votre société, et ce qu'il verse y revient. L'argent entre et sort de SecureX depuis votre Portefeuille.",
     "dealNeeds": "Le deal nécessite {{needed}} {{asset}} (le prix et le fonds de garantie de 10 %). Votre compte SecureX détient {{balance}} {{asset}}.",
-    "dealShort": "Faites entrer {{missing}} {{asset}} de plus sur votre compte depuis votre Portefeuille avant d'approuver la finalisation.",
+    "dealShort": "Déposez {{missing}} {{asset}} de plus sur votre compte depuis votre Portefeuille avant d'approuver la finalisation.",
     "dealCovered": "Votre compte le couvre : le deal en est financé quand vous approuvez la finalisation.",
     "returnsHeading": "Versements",
     "returnsHint": "Ce que ce deal vous verse (chaque tranche, un remboursement, le fonds de garantie non utilisé) revient seul sur votre compte SecureX.",
@@ -1426,7 +1426,21 @@
     "lastUsed": "dernier utilisé",
     "sepoliaPay": "Envoyez {{amount}} {{asset}} sur Ethereum (Sepolia).",
     "payWithWalletApp": "Payer avec une application de portefeuille",
-    "payFromExchange": "Envoyer depuis une plateforme d'échange ou tout portefeuille"
+    "payFromExchange": "Envoyer depuis une plateforme d'échange ou tout portefeuille",
+    "legTooMuch": "{{rail}} peut verser au plus {{max}} USDC au total ; vos parts dessus demandent {{asked}}.",
+    "legLater": "{{rail}} verse {{now}} USDC tout de suite ; le reste suit après un réapprovisionnement depuis les coffres.",
+    "badDestination": {
+      "stellar-testnet": "Un compte Stellar commence par G et compte 56 caractères.",
+      "ethereum-sepolia": "Une adresse Ethereum commence par 0x et compte 42 caractères."
+    },
+    "blocked": {
+      "noLeg": "Ajoutez une destination.",
+      "amount": "Indiquez un montant pour chaque part.",
+      "balance": "Plus que votre solde ({{balance}} USDC).",
+      "rail": "Une chaîne est sollicitée au-delà de ce qu'elle peut verser : réduisez cette part ou déplacez-en une partie vers une autre chaîne.",
+      "destination": "Renseignez chaque destination.",
+      "badDestination": "Une destination n'est pas une adresse valide."
+    }
   },
   "bridgeMap": {
     "title": "Où est l'argent",
@@ -1506,6 +1520,23 @@
     "watching": "Adresse surveillée : il est crédité dès son arrivée.",
     "simulate": "Devnet : simuler le virement de la plateforme",
     "simulated": "Virement de test envoyé à l'adresse, comme le ferait une plateforme d'échange.",
-    "noAddress": "Ce dépôt n'a pas d'adresse de réception sur ce déploiement."
+    "noAddress": "Ce dépôt n'a pas d'adresse de réception sur ce déploiement.",
+    "chooseTitle": "Choisissez votre application de portefeuille",
+    "chooseSubtitle": "Elle vous demandera d'autoriser, puis de déposer {{amount}} USDC."
+  },
+  "bringIn": {
+    "step1": "Montant et chaîne",
+    "step2": "Payer",
+    "step3": "Suivre",
+    "more": "Nouveau dépôt",
+    "showDetails": "Détails du paiement",
+    "hideDetails": "Masquer les détails",
+    "sendWhat": "Envoyez {{amount}} USDC depuis {{chain}}",
+    "receiveAddress": "Adresse de réception :",
+    "cancel": "Annuler ce dépôt",
+    "walletWay": "MetaMask, Core, Phantom... dans ce navigateur : autoriser puis déposer.",
+    "exchangeWay": "Une plateforme d'échange, un portefeuille mobile ou matériel : un simple virement vers une adresse dédiée.",
+    "fromWhich": "Depuis quelle chaîne ?",
+    "continue": "Continuer"
   }
 }

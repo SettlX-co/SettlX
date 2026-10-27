@@ -1426,7 +1426,21 @@
     "lastUsed": "上次使用",
     "sepoliaPay": "在 Ethereum（Sepolia）上发送 {{amount}} {{asset}}。",
     "payWithWalletApp": "使用钱包应用付款",
-    "payFromExchange": "从交易所或任意钱包发送"
+    "payFromExchange": "从交易所或任意钱包发送",
+    "legTooMuch": "{{rail}} 最多可支付 {{max}} USDC；您在该链上的各部分共请求 {{asked}}。",
+    "legLater": "{{rail}} 立即支付 {{now}} USDC；其余在金库补充后支付。",
+    "badDestination": {
+      "stellar-testnet": "Stellar 账户以 G 开头，共 56 个字符。",
+      "ethereum-sepolia": "Ethereum 地址以 0x 开头，共 42 个字符。"
+    },
+    "blocked": {
+      "noLeg": "请添加一个目的地。",
+      "amount": "请为每一部分填写金额。",
+      "balance": "超过您的余额（{{balance}} USDC）。",
+      "rail": "某条链被请求的金额超过其可支付额：请减少该部分或将部分金额移到其他链。",
+      "destination": "请填写所有目的地。",
+      "badDestination": "有一个目的地不是有效地址。"
+    }
   },
   "bridgeMap": {
     "title": "资金在哪里",
@@ -1506,6 +1520,23 @@
     "watching": "正在监控该地址：到账后立即入账。",
     "simulate": "Devnet：模拟交易所转账",
     "simulated": "已向该地址发送测试转账，与交易所的转账方式相同。",
-    "noAddress": "此部署中该存款没有收款地址。"
+    "noAddress": "此部署中该存款没有收款地址。",
+    "chooseTitle": "选择您的钱包应用",
+    "chooseSubtitle": "它会先请求授权，再请求存入 {{amount}} USDC。"
+  },
+  "bringIn": {
+    "step1": "金额和链",
+    "step2": "付款",
+    "step3": "跟踪",
+    "more": "再次转入",
+    "showDetails": "付款详情",
+    "hideDetails": "隐藏详情",
+    "sendWhat": "从 {{chain}} 发送 {{amount}} USDC",
+    "receiveAddress": "收款地址：",
+    "cancel": "取消此存款",
+    "walletWay": "此浏览器中的 MetaMask、Core、Phantom……：授权后存款。",
+    "exchangeWay": "交易所、手机或硬件钱包：向专属地址普通转账。",
+    "fromWhich": "从哪条链？",
+    "continue": "继续"
   }
 }

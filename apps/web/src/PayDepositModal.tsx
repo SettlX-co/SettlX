@@ -19,8 +19,10 @@ import { fmtMoney } from './format';
  *    forwards into the deposit contract once it is confirmed. Nothing to
  *    connect.
  */
-export function PayDepositModal({ deposit, devnet, initial, onClose, onSent }: {
+export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSent }: {
   deposit: RailDeposit; devnet: boolean; initial: 'wallet' | 'exchange';
+  /** Just the wallet apps: no tabs (Bring in shows the exchange way itself). */
+  only?: 'wallet';
   onClose: () => void;
   /** The payment left (or a test one was made): start the tracker's clock. */
   onSent: (note?: string) => void;
@@ -56,13 +58,15 @@ export function PayDepositModal({ deposit, devnet, initial, onClose, onSent }: {
     <Modal onClose={onClose} maxWidth="max-w-lg">
       <div className="space-y-4">
         <div>
-          <h3 className="text-lg text-cream">{t('payModal.title', { amount })}</h3>
-          <p className="text-cream-dim text-sm">{t('payModal.subtitle')}</p>
+          <h3 className="text-lg text-cream">{only ? t('payModal.chooseTitle') : t('payModal.title', { amount })}</h3>
+          <p className="text-cream-dim text-sm">{only ? t('payModal.chooseSubtitle', { amount }) : t('payModal.subtitle')}</p>
         </div>
-        <div className="flex gap-1 p-1 rounded-xl border border-ink-600">
-          {tabBtn('wallet', <WalletIcon size={15} />, t('payModal.tabWallet'))}
-          {tabBtn('exchange', <Building2 size={15} />, t('payModal.tabExchange'))}
-        </div>
+        {!only && (
+          <div className="flex gap-1 p-1 rounded-xl border border-ink-600">
+            {tabBtn('wallet', <WalletIcon size={15} />, t('payModal.tabWallet'))}
+            {tabBtn('exchange', <Building2 size={15} />, t('payModal.tabExchange'))}
+          </div>
+        )}
 
         {tab === 'wallet' && (
           <div className="space-y-3">

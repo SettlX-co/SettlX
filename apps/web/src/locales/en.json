@@ -1426,7 +1426,21 @@
     "lastUsed": "last used",
     "sepoliaPay": "Send {{amount}} {{asset}} on Ethereum (Sepolia).",
     "payWithWalletApp": "Pay with a wallet app",
-    "payFromExchange": "Send from an exchange or any wallet"
+    "payFromExchange": "Send from an exchange or any wallet",
+    "legTooMuch": "{{rail}} can pay at most {{max}} USDC in all; your parts on it ask for {{asked}}.",
+    "legLater": "{{rail}} pays {{now}} USDC at once; the rest follows after a refill from the vaults.",
+    "badDestination": {
+      "stellar-testnet": "A Stellar account starts with G and has 56 characters.",
+      "ethereum-sepolia": "An Ethereum address starts with 0x and has 42 characters."
+    },
+    "blocked": {
+      "noLeg": "Add a destination.",
+      "amount": "Give each part an amount.",
+      "balance": "More than your balance ({{balance}} USDC).",
+      "rail": "One chain is asked for more than it can pay: lower that part or move some to another chain.",
+      "destination": "Fill in every destination.",
+      "badDestination": "One destination is not a valid address."
+    }
   },
   "bridgeMap": {
     "title": "Where the money is",
@@ -1506,6 +1520,23 @@
     "watching": "Watching the address: it is credited as soon as it arrives.",
     "simulate": "Devnet: simulate the exchange transfer",
     "simulated": "Test transfer sent to the address, as an exchange would.",
-    "noAddress": "This deposit has no receiving address on this deployment."
+    "noAddress": "This deposit has no receiving address on this deployment.",
+    "chooseTitle": "Choose your wallet app",
+    "chooseSubtitle": "It will ask you to approve, then to deposit {{amount}} USDC."
+  },
+  "bringIn": {
+    "step1": "Amount and chain",
+    "step2": "Pay",
+    "step3": "Follow",
+    "more": "Bring in more",
+    "showDetails": "Payment details",
+    "hideDetails": "Hide the details",
+    "sendWhat": "Send {{amount}} USDC from {{chain}}",
+    "receiveAddress": "Receiving address:",
+    "cancel": "Cancel this deposit",
+    "walletWay": "MetaMask, Core, Phantom... in this browser: approve and deposit.",
+    "exchangeWay": "An exchange, a mobile or hardware wallet: a plain transfer to an address of its own.",
+    "fromWhich": "From which chain?",
+    "continue": "Continue"
   }
 }

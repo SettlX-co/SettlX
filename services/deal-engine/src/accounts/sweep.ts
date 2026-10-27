@@ -25,6 +25,7 @@ import { credit } from './ledger';
  */
 
 const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
+const warned = new Set<string>();
 
 export async function accountsTick(repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void) {
   const hw = hotWallet();
@@ -58,7 +59,11 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
       let balance = await sx.tokenBalance(address);
       if (balance > 0n && mayCollect) {
         if (!(await canCollect(hw, address))) {
-          log('deal address holds money but its owner has not let the account collect it', { dealId: k.deal_id });
+          // Said once per address per process, not every pass.
+          if (!warned.has(address)) {
+            warned.add(address);
+            log('deal address holds money but its owner has not let the account collect it', { dealId: k.deal_id });
+          }
         } else {
           await collect(hw, address, balance);
           collected++;

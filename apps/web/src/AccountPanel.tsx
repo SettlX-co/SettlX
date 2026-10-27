@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDownToLine, ArrowUpFromLine, Building2, History, Wallet as WalletIcon } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, History } from 'lucide-react';
 import { api } from './api';
-import type { AccountAvailability, RailDeposit, RailNetwork, SecurexAccount, WithdrawalLeg } from './api';
+import type { AccountAvailability, RailNetwork, SecurexAccount, WithdrawalLeg } from './api';
 import { securexRefusal } from './securex-sign';
 import {
   ChooseWalletError, chooseWallet, chosenWalletName, hasWallet, walletAddress, type WalletChoice,
 } from './evm-wallet';
-import { CopyText, TX_LINK } from './RailsPanel';
+import { TX_LINK } from './RailsPanel';
 import { Spinner } from './components/Loading';
-import { DepositProgress } from './DepositProgress';
-import { PayDepositModal } from './PayDepositModal';
+import { BringIn } from './BringIn';
 import { fmtMoney } from './format';
 
 /** How many destinations one withdrawal may be spread across (the server's limit too). */
@@ -33,32 +32,12 @@ export function AccountPanel() {
   const [acct, setAcct] = useState<SecurexAccount | null>(null);
   const [avail, setAvail] = useState<AccountAvailability | null>(null);
   const [tab, setTab] = useState<'in' | 'out' | 'history'>('in');
-  const [bring, setBring] = useState('');
   const [legs, setLegs] = useState<WithdrawalLeg[] | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [walletPick, setWalletPick] = useState<{ wallets: WalletChoice[]; retry: () => void } | null>(null);
   const [walletName, setWalletName] = useState<string | null>(null);
-  // When this browser sent each deposit's payment: the tracker's clock starts there.
-  const SENT_KEY = 'settlx.account.depositSentAt';
-  const [sentAt, setSentAt] = useState<Record<string, number>>(() => {
-    try { return JSON.parse(sessionStorage.getItem(SENT_KEY) ?? '{}'); } catch { return {}; }
-  });
-  // The pay window of an Ethereum deposit: a wallet app, or an exchange / any wallet.
-  const [paying, setPaying] = useState<{ deposit: RailDeposit; tab: 'wallet' | 'exchange' } | null>(null);
-  // When this browser saw each deposit credited: its finished tracker stays a minute.
-  const [justCredited, setJustCredited] = useState<Record<string, number>>({});
-  useEffect(() => {
-    if (!Object.keys(justCredited).length) return;
-    const h = setTimeout(() => setJustCredited((m) => ({ ...m })), 61_000);
-    return () => clearTimeout(h);
-  }, [justCredited]);
-  const markSent = (id: string) => setSentAt((m) => {
-    const next = { ...m, [id]: m[id] ?? Date.now() };
-    try { sessionStorage.setItem(SENT_KEY, JSON.stringify(next)); } catch { /* fine without */ }
-    return next;
-  });
 
   const refresh = useCallback(async () => {
     try { setAcct(await api.account()); } catch { /* shown as absent */ }
@@ -94,55 +73,17 @@ export function AccountPanel() {
   const shown = legs ?? proposed;
   const setLeg = (i: number, patch: Partial<WithdrawalLeg>) => setLegs(shown.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const total = shown.reduce((s, l) => s + (Number(l.amount) || 0), 0);
-  // Only the latest deposit, and only until it is credited (plus a minute to
-  // see it finish): once done it belongs to History.
-  const latest = acct.deposits[0];
-  const latestOpen = latest && latest.status !== 'CREDITED' ? latest : null;
-  const latestJustDone = latest && latest.status === 'CREDITED' && justCredited[latest.id]
-    && Date.now() - justCredited[latest.id] < 60_000 ? latest : null;
-
-  const depositCard = (d: RailDeposit) => {
-    const rail = railOf(d.network);
-    const code = rail?.asset.code ?? 'USDC';
-    return (
-      <div key={d.id} className="rounded-xl border border-ink-600 p-4 text-sm space-y-2">
-        <p className="text-cream-dim text-xs">{t(`rails.railName.${d.network}`)} · {new Date(d.createdAt).toLocaleString()}</p>
-        {d.network === 'stellar-testnet' ? (
-          <>
-            <p>{t('rails.sendExactly', { amount: m(d.amount), asset: code })}</p>
-            <p className="text-cream-dim">{t('rails.toAccount')} <CopyText value={d.address} /></p>
-            <p className="text-cream-dim">{t('rails.assetIssuer', { asset: code })} <CopyText value={rail?.asset.issuer ?? ''} /></p>
-          </>
-        ) : (
-          <>
-            <p>{t('account.sepoliaPay', { amount: m(d.amount), asset: code })}</p>
-            <div className="flex flex-wrap gap-2">
-              <button disabled={!!busy} className="btn-gold text-sm inline-flex items-center gap-2" onClick={() => setPaying({ deposit: d, tab: 'wallet' })}>
-                <WalletIcon size={14} />{t('account.payWithWalletApp')}
-              </button>
-              <button disabled={!!busy} className="btn text-sm inline-flex items-center gap-2" onClick={() => setPaying({ deposit: d, tab: 'exchange' })}>
-                <Building2 size={14} />{t('account.payFromExchange')}
-              </button>
-            </div>
-            <p className="text-cream-dim text-xs">
-              {t('rails.sepoliaDetails')} <CopyText value={d.escrow ?? ''} /> · {t('rails.reference')} <CopyText value={d.address} /> · {t('rails.token')} <CopyText value={d.token ?? ''} />
-            </p>
-          </>
-        )}
-        <p className="text-cream-dim">{t('account.feeNote', { fee: m(d.fee), net: m(d.net), asset: code })}</p>
-        {Number(d.received) > 0 && <p>{t('rails.received', { received: m(d.received), asset: code })}</p>}
-        <DepositProgress depositId={d.id} network={d.network} sentAt={sentAt[d.id]}
-          onCredited={() => { setJustCredited((m) => ({ ...m, [d.id]: Date.now() })); void refresh(); }} />
-        {rail?.devnet && !sentAt[d.id] && (
-          <button disabled={!!busy} className="btn text-sm"
-            onClick={() => { markSent(d.id); void run(`devnet-${d.id}`, async () => { await api.accountDevnetPay(d.id); }); }}>
-            {busy === `devnet-${d.id}` ? <Spinner size={13} /> : t('rails.devnetPay')}
-          </button>
-        )}
-      </div>
-    );
-  };
-
+  const legsOn = (n: RailNetwork) => shown.filter((l) => l.network === n).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+  const validDestination = (l: WithdrawalLeg) => l.network === 'stellar-testnet'
+    ? /^G[A-Z2-7]{55}$/.test(l.destination) : /^0x[0-9a-fA-F]{40}$/.test(l.destination);
+  // The first thing stopping the withdrawal, said in words; null when it can go.
+  const blocked: string | null = !shown.length ? t('account.blocked.noLeg')
+    : shown.some((l) => !(Number(l.amount) > 0)) ? t('account.blocked.amount')
+    : total > Number(acct.balance) + 0.0000005 ? t('account.blocked.balance', { balance: m(acct.balance) })
+    : shown.some((l) => legsOn(l.network) > availableOn(l.network) + 0.0000005) ? t('account.blocked.rail')
+    : shown.some((l) => !l.destination) ? t('account.blocked.destination')
+    : shown.some((l) => !validDestination(l)) ? t('account.blocked.badDestination')
+    : null;
   const tabBtn = (k: typeof tab, icon: React.ReactNode, label: string) => (
     <button className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm ${tab === k ? 'bg-gold/15 text-gold' : 'text-cream-dim hover:text-cream'}`}
       onClick={() => setTab(k)}>{icon}{label}</button>
@@ -166,34 +107,7 @@ export function AccountPanel() {
         {tabBtn('history', <History size={14} />, t('account.history'))}
       </div>
 
-      {tab === 'in' && (
-        <div className="space-y-3">
-          <p className="text-cream-dim text-sm">{t('account.bringInHint', { fee: (acct.depositFeeBps / 100).toFixed(1) })}</p>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="text-sm">
-              <span className="text-cream-dim">{t('account.amountToSend', { asset: 'USDC' })}</span>
-              <input className="field w-44" value={bring} inputMode="decimal" placeholder="10000"
-                onChange={(e) => setBring(e.target.value.trim())} />
-            </label>
-            {rails.map((r) => (
-              <button key={r.network} disabled={!!busy || !(Number(bring) > 0)} className="btn-gold"
-                onClick={() => run(`open-${r.network}`, async () => { await api.openAccountDeposit(r.network, bring); setBring(''); })}>
-                {busy === `open-${r.network}` ? <Spinner size={13} /> : t(`account.from.${r.network}`)}
-              </button>
-            ))}
-            {acct.devnet && (
-              <button disabled={!!busy} className="btn text-sm"
-                onClick={() => run('topup', async () => { const r = await api.accountDevnetTopup(); setNote(t('account.toppedUp', { amount: m(r.amount) })); })}>
-                {busy === 'topup' ? <Spinner size={13} /> : t('account.devnetTopup')}
-              </button>
-            )}
-          </div>
-          {latestOpen && depositCard(latestOpen)}
-          {latestJustDone && (
-            <DepositProgress key={`done-${latestJustDone.id}`} depositId={latestJustDone.id} network={latestJustDone.network} sentAt={sentAt[latestJustDone.id]} />
-          )}
-        </div>
-      )}
+      {tab === 'in' && <BringIn acct={acct} refresh={refresh} />}
 
       {tab === 'out' && (
         <div className="space-y-3">
@@ -213,6 +127,9 @@ export function AccountPanel() {
               <p className="text-cream-dim text-xs">{avail?.proposal ? t('rails.proposedSplit') : t('rails.noProposal')}</p>
               {shown.map((l, i) => {
                 const rail = railOf(l.network);
+                const onChain = legsOn(l.network);
+                const tooMuch = onChain > availableOn(l.network) + 0.0000005;
+                const later = !tooMuch && onChain > Number(nowOn(l.network)) + 0.0000005;
                 return (
                   <div key={i} className="rounded-xl border border-ink-600 p-3 space-y-2">
                     <div className="grid gap-2 sm:grid-cols-[11rem_1fr_9rem_auto] items-end">
@@ -238,6 +155,19 @@ export function AccountPanel() {
                         <button className="btn text-sm" disabled={!!busy} onClick={() => setLegs(shown.filter((_, j) => j !== i))}>{t('rails.removeLeg')}</button>
                       )}
                     </div>
+                    {tooMuch && (
+                      <p className="text-xs text-red-600 dark:text-red-400">
+                        {t('account.legTooMuch', { rail: t(`rails.railName.${l.network}`), max: m(String(availableOn(l.network))), asked: m(String(onChain)) })}
+                      </p>
+                    )}
+                    {later && (
+                      <p className="text-xs text-amber-700 dark:text-amber-300">
+                        {t('account.legLater', { rail: t(`rails.railName.${l.network}`), now: m(nowOn(l.network)) })}
+                      </p>
+                    )}
+                    {l.destination && !validDestination(l) && (
+                      <p className="text-xs text-red-600 dark:text-red-400">{t(`account.badDestination.${l.network}`)}</p>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {l.network === 'stellar-testnet' && rail?.devnet && (
                         <button disabled={!!busy} className="btn text-sm"
@@ -270,11 +200,15 @@ export function AccountPanel() {
                   {t('rails.totalLine', { total: m(String(total)), net: m(String(total * (1 - acct.withdrawFeeBps / 10_000))), asset: 'USDC' })}
                   {Number(acct.balance) - total > 0.0000005 && <> · {t('account.leftInAccount', { left: m(String(Number(acct.balance) - total)), asset: 'USDC' })}</>}
                 </span>
-                <button disabled={!!busy || !shown.length || shown.some((l) => !l.destination || !(Number(l.amount) > 0))} className="btn-gold ml-auto"
+                <button disabled={!!busy || !!blocked} title={blocked ?? undefined} className="btn-gold ml-auto"
                   onClick={() => run('withdraw', async () => { await api.accountWithdraw(shown); setLegs(null); setNote(t('account.withdrawSent')); })}>
                   {busy === 'withdraw' ? <Spinner size={13} /> : t('rails.withdraw')}
                 </button>
               </div>
+              {/* Why it cannot go yet, or what the server answered: right by the button, not at the bottom of the page. */}
+              {blocked && <p className="text-sm text-amber-700 dark:text-amber-300 text-right">{blocked}</p>}
+              {error && <p className="text-sm text-red-600 dark:text-red-400 text-right">{error}</p>}
+              {note && <p className="text-sm text-right">{note}</p>}
               <p className="text-cream-dim text-xs">{t('account.withdrawNote')}</p>
             </>
           ) : <p className="text-sm text-cream-dim">{t('account.nothingToTake')}</p>}
@@ -314,11 +248,6 @@ export function AccountPanel() {
         )
       )}
 
-      {paying && (
-        <PayDepositModal deposit={paying.deposit} devnet={acct.devnet} initial={paying.tab}
-          onClose={() => setPaying(null)}
-          onSent={(n) => { markSent(paying.deposit.id); if (n) setNote(n); setWalletName(chosenWalletName()); void refresh(); }} />
-      )}
       {walletPick && (
         <div className="rounded-xl border border-ink-600 p-4 text-sm space-y-2">
           <p>{t('rails.chooseWallet')}</p>
@@ -339,8 +268,8 @@ export function AccountPanel() {
           <button className="text-gold hover:text-gold-soft" onClick={() => { chooseWallet(''); setWalletName(null); }}>{t('rails.changeWallet')}</button>
         </p>
       )}
-      {note && <p className="text-sm">{note}</p>}
-      {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {tab !== 'out' && note && <p className="text-sm">{note}</p>}
+      {tab !== 'out' && error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
     </section>
   );
 }
