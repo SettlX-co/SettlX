@@ -1420,7 +1420,10 @@
     "returnsHint": "此交易支付给您的款项（每一期、退款、未使用的保证金）会自动返回您的 SecureX 账户。",
     "returnPermitNeeded": "允许此交易的付款返回您的账户：用您的密钥库签名一次。",
     "returnPermitSign": "签名一次",
-    "returnPermitDone": "完成：此交易的付款将返回您的账户。"
+    "returnPermitDone": "完成：此交易的付款将返回您的账户。",
+    "chooseWalletApp": "选择用于付款的钱包应用：",
+    "payWith": "使用 {{name}} 付款",
+    "lastUsed": "上次使用"
   },
   "bridgeMap": {
     "title": "资金在哪里",

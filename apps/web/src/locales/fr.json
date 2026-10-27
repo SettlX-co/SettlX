@@ -1420,7 +1420,10 @@
     "returnsHint": "Ce que ce deal vous verse (chaque tranche, un remboursement, le fonds de garantie non utilisé) revient seul sur votre compte SecureX.",
     "returnPermitNeeded": "Laissez les versements de ce deal revenir sur votre compte : signez une fois avec votre coffre de clés.",
     "returnPermitSign": "Signer une fois",
-    "returnPermitDone": "C'est fait : les versements de ce deal reviendront sur votre compte."
+    "returnPermitDone": "C'est fait : les versements de ce deal reviendront sur votre compte.",
+    "chooseWalletApp": "Choisissez l'application de portefeuille pour payer :",
+    "payWith": "Payer avec {{name}}",
+    "lastUsed": "dernier utilisé"
   },
   "bridgeMap": {
     "title": "Où est l'argent",

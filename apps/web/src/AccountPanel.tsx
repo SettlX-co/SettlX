@@ -5,7 +5,7 @@ import { api } from './api';
 import type { AccountAvailability, RailDeposit, RailNetwork, SecurexAccount, WithdrawalLeg } from './api';
 import { securexRefusal } from './securex-sign';
 import {
-  ChooseWalletError, chooseWallet, chosenWalletName, depositFromWallet, hasWallet, walletAddress, type WalletChoice,
+  ChooseWalletError, chooseWallet, chosenWalletName, depositFromWallet, hasWallet, listWallets, walletAddress, type WalletChoice,
 } from './evm-wallet';
 import { CopyText, TX_LINK } from './RailsPanel';
 import { Spinner } from './components/Loading';
@@ -44,6 +44,10 @@ export function AccountPanel() {
   const [sentAt, setSentAt] = useState<Record<string, number>>(() => {
     try { return JSON.parse(sessionStorage.getItem(SENT_KEY) ?? '{}'); } catch { return {}; }
   });
+  // The wallet apps installed in this browser (EIP-6963): an Ethereum deposit
+  // offers each one, rather than paying with whichever answered first.
+  const [wallets, setWallets] = useState<WalletChoice[]>([]);
+  useEffect(() => { void listWallets().then(setWallets).catch(() => {}); }, []);
   // When this browser saw each deposit credited: its finished tracker stays a minute.
   const [justCredited, setJustCredited] = useState<Record<string, number>>({});
   useEffect(() => {
@@ -113,15 +117,25 @@ export function AccountPanel() {
         ) : (
           <>
             <p>{t('rails.sepoliaDeposit', { amount: m(d.amount), asset: code })}</p>
+            {wallets.length > 0 && <p className="text-cream-dim text-xs">{t('account.chooseWalletApp')}</p>}
             <div className="flex flex-wrap gap-2">
-              <button disabled={!!busy || !hasWallet()} className="btn-gold text-sm"
-                onClick={() => run(`wallet-${d.id}`, async () => {
-                  markSent(d.id);
-                  const tx = await depositFromWallet({ chainId: d.chainId!, token: d.token!, escrow: d.escrow!, reference: d.address, amountUnits: d.amountUnits });
-                  setNote(t('rails.walletDeposited', { tx }));
-                })}>
-                {busy === `wallet-${d.id}` ? <Spinner size={13} /> : t('rails.payFromWallet')}
-              </button>
+              {wallets.map((w) => (
+                <button key={w.rdns} disabled={!!busy} className={`${chosenWalletName() === w.name ? 'btn-gold' : 'btn'} text-sm inline-flex items-center gap-2`}
+                  onClick={() => run(`wallet-${d.id}-${w.rdns}`, async () => {
+                    chooseWallet(w.rdns);
+                    markSent(d.id);
+                    const tx = await depositFromWallet({ chainId: d.chainId!, token: d.token!, escrow: d.escrow!, reference: d.address, amountUnits: d.amountUnits });
+                    setNote(t('rails.walletDeposited', { tx }));
+                  })}>
+                  {busy === `wallet-${d.id}-${w.rdns}` ? <Spinner size={13} /> : (
+                    <>
+                      {w.icon && <img src={w.icon} alt="" className="w-4 h-4" />}
+                      {t('account.payWith', { name: w.name })}
+                      {chosenWalletName() === w.name && <span className="text-[10px] opacity-70">· {t('account.lastUsed')}</span>}
+                    </>
+                  )}
+                </button>
+              ))}
               {rail?.devnet && hasWallet() && (
                 <button disabled={!!busy} className="btn text-sm"
                   onClick={() => run('test-usdc', async () => {

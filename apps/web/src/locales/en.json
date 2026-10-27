@@ -1420,7 +1420,10 @@
     "returnsHint": "What this deal pays you (each tranche, a refund, the unused guaranty fund) comes back to your SecureX account by itself.",
     "returnPermitNeeded": "Let this deal's payouts come back to your account: sign once with your key vault.",
     "returnPermitSign": "Sign once",
-    "returnPermitDone": "Done: payouts from this deal will come back to your account."
+    "returnPermitDone": "Done: payouts from this deal will come back to your account.",
+    "chooseWalletApp": "Choose the wallet app to pay from:",
+    "payWith": "Pay with {{name}}",
+    "lastUsed": "last used"
   },
   "bridgeMap": {
     "title": "Where the money is",
