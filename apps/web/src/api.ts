@@ -23,7 +23,8 @@ export type StepUpOperation =
   | { op: 'remove-factor'; factorId: string }
   | { op: 'reserves-rotate'; network: string }
   | { op: 'compliance-read'; dealId: string }
-  | { op: 'account-withdraw'; userId: string; legs: string };
+  | { op: 'account-withdraw'; userId: string; legs: string }
+  | { op: 'withdrawal-return'; withdrawalId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -333,7 +334,7 @@ export interface AccountEntry {
 }
 export interface AccountWithdrawal {
   id: string; network: RailNetwork; destination: string; amount: string; fee: string; net: string;
-  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
 }
 export interface SecurexAccount {
   balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
@@ -349,13 +350,18 @@ export interface BridgeMap {
   chains: Array<{
     network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string;
     mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string }>;
+    stuckPayouts: number; stuckAmount: string;
   }>;
   securex: {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
     inEscrow: string; onDealAddresses: string; testMoney: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
   };
-  checks: { everythingMintedIsBacked: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
+  checks: { everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
+}
+export interface StuckPayout {
+  id: string; network: RailNetwork; destination: string; amount: string; net: string;
+  attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
 }
 
 export type ComplianceRead =
@@ -782,6 +788,11 @@ export const api = {
     req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/return-permit`, { signature, deadline }),
   /** Operators: where every unit is across the bridges, and whether it reconciles. */
   bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
+  /** Operators: payouts that keep failing after their burn. */
+  stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
+  retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
+  /** Give a stuck payout back to the account it came from (passkey). */
+  returnPayout: (id: string) => withStepUp<{ ok: boolean; txHash: string | null }>('POST', `/v1/rails/withdrawals/${id}/return`, {}),
   /** SettlX operators: open a deal's compliance record (reason + passkey; logged). */
   complianceRecord: (dealId: string, reason: string) => withStepUp<ComplianceRead>('POST', `/v1/compliance/deals/${dealId}`, { reason }),
   complianceAccess: (dealId?: string) => req<ComplianceAccess[]>('GET', `/v1/compliance/access${dealId ? `?dealId=${dealId}` : ''}`),

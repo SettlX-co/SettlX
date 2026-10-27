@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
+import { returnStuckPayout } from './accounts/returns';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
@@ -22,7 +23,7 @@ import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { keyAddress, verifyPartySignature } from './securex/seats';
-import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance } from './rails/stellar';
+import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance, findByMemo } from './rails/stellar';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
@@ -4804,11 +4805,13 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const f = (v: bigint) => ethers.formatUnits(v, env.decimals);
   const sx = cfg.sx;
   const drivers = reserveDrivers(env.decimals);
+  const stuckAll = await repo.stuckWithdrawals();
   const chains = await Promise.all(availableRails().map(async (network) => {
     const driver = drivers.find((d) => d.network === network);
     const hot = network === 'stellar-testnet'
       ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), env.decimals)
       : await payoutFloat(sepoliaRail()!);
+    const stuck = stuckAll.filter((w) => w.network === network);
     const vaults = driver ? (await Promise.all((await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED')
       .map(async (v) => ({ address: v.address, status: v.status, balance: await driver.vaultBalance(v.address) })))) : [];
     const inVaults = vaults.reduce((t, v) => t + v.balance, 0n);
@@ -4819,6 +4822,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     return {
       network, inDepositAddresses: f(inDepositAddresses), hot: f(hot), vaults: vaults.map((v) => ({ ...v, balance: f(v.balance) })),
       inVaults: f(inVaults), held: f(held), owed: f(owed), mintedOnSecurex: f(minted), covered: held - owed >= minted,
+      stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
     };
   }));
   const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
@@ -4861,10 +4865,48 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     },
     checks: {
       everythingMintedIsBacked: supply === backed,
+      noStuckPayouts: stuckAll.length === 0,
       hotWalletEqualsAccounts: inHot === accounts,
       hotWalletMinusAccounts: f(inHot - accounts),
     },
   });
+});
+
+/**
+ * Payouts that keep failing after their burn (rails/withdrawals.ts: STUCK).
+ * Still owed -- the collateral never left the chain -- and no longer retried
+ * until an operator decides: try again, or give it back to the account.
+ */
+app.get('/v1/rails/withdrawals/stuck', { preHandler: requireSettlx }, async (_req, reply) => {
+  const env = await securexEnv();
+  const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
+  return reply.send((await repo.stuckWithdrawals()).map((w) => ({
+    id: w.id, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net),
+    attempts: w.attempts, error: w.error, createdAt: w.createdAt, updatedAt: w.updatedAt, fromAccount: w.dealId === null,
+  })));
+});
+
+app.post('/v1/rails/withdrawals/:id/retry', { preHandler: requireSettlx }, async (req, reply) => {
+  const w = await repo.withdrawalById((req.params as any).id);
+  if (!w || w.status !== 'STUCK') return reply.code(409).send({ error: 'only a stuck payout can be retried' });
+  await repo.updateWithdrawal(w.id, { status: 'BURNED', attempts: 0, error: null });
+  await repo.recordAudit(w.dealId, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
+  return reply.send({ ok: true });
+});
+
+/**
+ * Give a stuck payout back: proven unpaid on its chain first, then the
+ * amount is minted again on SecureX into the platform hot wallet, under the
+ * same chain's origin -- the collateral that backed it never left -- and the
+ * company's account is credited. The leg is RETURNED and can never be paid.
+ */
+app.post('/v1/rails/withdrawals/:id/return', { preHandler: requireSettlx }, async (req, reply) => {
+  const w = await repo.withdrawalById((req.params as any).id);
+  if (!w || w.status !== 'STUCK') return reply.code(409).send({ error: 'only a stuck payout can be returned' });
+  if (!(await requireStepUp(req, reply, { op: 'withdrawal-return', withdrawalId: w.id }))) return;
+  const r = await returnStuckPayout(repo, w.id, (req as any).user.sub);
+  if (r.alreadyPaid) return reply.code(409).send({ error: 'it was paid after all: marked paid, nothing returned', code: 'ALREADY_PAID' });
+  return reply.send({ ok: true, txHash: r.txHash });
 });
 
 /** Replace every active vault on a rail now, instead of at a month (operators; demonstrates rotation). */

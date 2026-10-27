@@ -1256,7 +1256,9 @@
       "REQUESTED": "En attente",
       "BURNED": "Versement en cours",
       "PAID": "Versé",
-      "FAILED": "Non effectué"
+      "FAILED": "Non effectué",
+      "STUCK": "Retardé, SettlX s'en occupe",
+      "RETURNED": "Recrédité sur votre compte"
     },
     "subtitleBoth": "Cette transaction se règle sur SecureX. L’argent arrive depuis Stellar ou Ethereum et repart vers l’un ou l’autre, en USDC. Chaque sens coûte 0,2 %.",
     "open": {
@@ -1437,6 +1439,16 @@
     "onDealAddresses": "Sur les adresses des deals",
     "testMoney": "Argent de test",
     "earlierOrigins": "Couvert par des déploiements antérieurs",
-    "mintedOutsideIssuer": "Émis hors de l'Issuer (robinet du devnet)"
+    "mintedOutsideIssuer": "Émis hors de l'Issuer (robinet du devnet)",
+    "noStuck": "Aucun versement bloqué",
+    "someStuck": "{{count}} versement(s) bloqué(s) après leur brûlage",
+    "stuckTitle": "Versements bloqués",
+    "stuckHint": "Brûlés sur SecureX, toujours dus sur leur chaîne, et en échec. Réessayez une fois la cause corrigée, ou rendez le montant au compte d'origine : on vérifie d'abord sur sa chaîne qu'il n'a pas été payé, puis il est réémis sur la garantie qui n'a jamais bougé.",
+    "attempts": "{{count}} tentatives",
+    "retry": "Réessayer",
+    "returnToAccount": "Rendre au compte",
+    "retried": "Remis dans la file : nouvel essai au prochain passage.",
+    "returned": "Rendu au compte.",
+    "alreadyPaid": "Il avait en fait été payé : marqué payé, rien n'est rendu."
   }
 }

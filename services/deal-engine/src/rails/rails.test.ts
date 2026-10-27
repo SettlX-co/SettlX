@@ -121,6 +121,23 @@ describe('Stellar withdrawals', () => {
     expect(w.state.get('w1')!.error).toMatch(/horizon down/);
   });
 
+  it('marks a payout STUCK after repeated failures, and stops retrying it', async () => {
+    const w = withdrawalWorld([withdrawal({ status: 'BURNED', attempts: 19 } as any)]);
+    w.deps.pay = async () => { throw new Error('horizon down'); };
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 0, stuck: 1 });
+    expect(w.state.get('w1')!.status).toBe('STUCK');
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('STUCK');
+  });
+
+  it('marks a payout STUCK at once when the destination cannot receive', async () => {
+    const w = withdrawalWorld([withdrawal()]);
+    w.deps.pay = async () => { throw new Error('tx_failed: op_no_trust'); };
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('STUCK');
+    expect(w.calls).toEqual(['burn w1']);
+  });
+
   it('burns at once, and pays only once the hot wallet can', async () => {
     const w = withdrawalWorld([withdrawal()], 10n);
     await runWithdrawals(w.deps);

@@ -2249,6 +2249,16 @@ export class DealRepository {
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
+  async stuckWithdrawals() {
+    return db.select().from(schema.securexWithdrawals)
+      .where(eq(schema.securexWithdrawals.status, 'STUCK')).orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  async withdrawalById(id: string) {
+    const [row] = await db.select().from(schema.securexWithdrawals).where(eq(schema.securexWithdrawals.id, id)).limit(1);
+    return row ?? null;
+  }
+
   async updateWithdrawal(id: string, patch: Partial<typeof schema.securexWithdrawals.$inferInsert>) {
     await db.update(schema.securexWithdrawals).set({ ...patch, updatedAt: new Date() })
       .where(eq(schema.securexWithdrawals.id, id));
@@ -2382,9 +2392,10 @@ export class DealRepository {
   }
 
   /** Withdrawals burned on a rail and not yet paid: what its hot wallet owes. */
+  /** Burned and not paid yet, stuck included: what the chain still owes. */
   async railOwed(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), eq(schema.securexWithdrawals.status, 'BURNED')));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2408,7 +2419,7 @@ export class DealRepository {
     const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
       .where(and(
         eq(schema.securexWithdrawals.dealId, dealId),
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
       ));
     return rows.length;
   }

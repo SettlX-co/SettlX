@@ -222,6 +222,9 @@ Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
 | POST | `/v1/account/withdrawals` | `{ legs: [{ network, destination, amount }] }`, 1 to 10 legs, any chains, the same chain several times allowed. Passkey step-up `account-withdraw` bound to every leg. Debits the account, then burns from the hot wallet and pays each leg on its chain, net of 0.2%; a leg whose burn is refused is credited back (`WITHDRAW_REVERSED`). `RAIL_SHORT` when a chain cannot pay its legs; `ACCOUNT_SHORT` when the balance cannot. |
 | GET | `/v1/deals/:id/securex/return-permit` | The one-time permit (EIP-2612, deal address → platform hot wallet) that lets what the deal pays this party return to their account; `{ needed: false }` once given. |
 | POST | `/v1/deals/:id/securex/return-permit` | `{ signature, deadline }`, signed with the party's deal key; applied at once. |
+| GET | `/v1/rails/withdrawals/stuck` | SettlX operators. Payouts burned and failing (`STUCK`): still owed, no longer retried. |
+| POST | `/v1/rails/withdrawals/:id/retry` | SettlX operators. Back into the payout queue. |
+| POST | `/v1/rails/withdrawals/:id/return` | SettlX operators, passkey step-up `withdrawal-return`. Proven unpaid on its chain first (`ALREADY_PAID`, 409, when it was: marked paid, nothing returned); then closed (`RETURNED`), minted again on SecureX against that chain's collateral, and credited to the account (`WITHDRAW_REVERSED`). |
 | GET | `/v1/rails/map` | Operators. Per chain: deposit addresses, hot wallet, vaults, owed, minted against it; on SecureX: minted, platform hot wallet, company accounts, escrow, deal addresses; and the checks `everythingMintedIsBacked`, `hotWalletEqualsAccounts`. |
 
 Finalising a SecureX deal (buyer) is refused with `ACCOUNT_SHORT` (409) when the

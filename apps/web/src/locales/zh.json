@@ -1256,7 +1256,9 @@
       "REQUESTED": "等待中",
       "BURNED": "支付中",
       "PAID": "已支付",
-      "FAILED": "未完成"
+      "FAILED": "未完成",
+      "STUCK": "已延迟，SettlX 正在处理",
+      "RETURNED": "已退回您的账户"
     },
     "subtitleBoth": "本交易在 SecureX 上结算。资金以 USDC 从 Stellar 或 Ethereum 转入，也可转出到其中任一网络。每次转入或转出收费 0.2%。",
     "open": {
@@ -1437,6 +1439,16 @@
     "onDealAddresses": "交易地址上",
     "testMoney": "测试资金",
     "earlierOrigins": "由早期部署支持",
-    "mintedOutsideIssuer": "Issuer 之外发行（devnet 水龙头）"
+    "mintedOutsideIssuer": "Issuer 之外发行（devnet 水龙头）",
+    "noStuck": "没有卡住的付款",
+    "someStuck": "{{count}} 笔付款在销毁后卡住",
+    "stuckTitle": "卡住的付款",
+    "stuckHint": "已在 SecureX 上销毁，仍欠付于其链上，且一直失败。原因解决后可重试，或将金额退回原账户：先在其链上确认未支付，再以从未移动的抵押重新发行。",
+    "attempts": "已尝试 {{count}} 次",
+    "retry": "重试",
+    "returnToAccount": "退回账户",
+    "retried": "已重新排队：下次处理时重试。",
+    "returned": "已退回账户。",
+    "alreadyPaid": "其实已经支付：已标记为已支付，未退回任何金额。"
   }
 }

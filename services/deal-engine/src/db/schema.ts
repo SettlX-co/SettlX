@@ -861,6 +861,8 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   /** ...and one permit, for their total. Null: the permit is for this leg alone. */
   permitValue: text('permit_value'),
   status: text('status').notNull().default('REQUESTED'),
+  /** Failed payout attempts; STUCK after enough (rails/withdrawals.ts). */
+  attempts: integer('attempts').notNull().default(0),
   burnTx: text('burn_tx'),
   payTx: text('pay_tx'),
   error: text('error'),

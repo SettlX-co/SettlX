@@ -1256,7 +1256,9 @@
       "REQUESTED": "Waiting",
       "BURNED": "Paying out",
       "PAID": "Paid",
-      "FAILED": "Not done"
+      "FAILED": "Not done",
+      "STUCK": "Delayed, SettlX is on it",
+      "RETURNED": "Returned to your account"
     },
     "subtitleBoth": "This deal settles on SecureX. Money comes in from Stellar or Ethereum and goes back out to either, in USDC. Each way costs 0.2%.",
     "open": {
@@ -1437,6 +1439,16 @@
     "onDealAddresses": "On deal addresses",
     "testMoney": "Test money",
     "earlierOrigins": "Backed by earlier deployments",
-    "mintedOutsideIssuer": "Minted outside the Issuer (devnet faucet)"
+    "mintedOutsideIssuer": "Minted outside the Issuer (devnet faucet)",
+    "noStuck": "No payout is stuck",
+    "someStuck": "{{count}} payout(s) stuck after their burn",
+    "stuckTitle": "Stuck payouts",
+    "stuckHint": "Burned on SecureX, still owed on their chain, and failing. Retry once the cause is fixed, or return the amount to the account it came from: it is checked unpaid on its chain first, then minted again against the collateral that never left.",
+    "attempts": "{{count}} attempts",
+    "retry": "Retry",
+    "returnToAccount": "Return to account",
+    "retried": "Back in the queue: it is tried again on the next pass.",
+    "returned": "Returned to the account.",
+    "alreadyPaid": "It was paid after all: marked paid, nothing returned."
   }
 }

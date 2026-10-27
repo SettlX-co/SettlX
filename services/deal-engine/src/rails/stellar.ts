@@ -76,12 +76,21 @@ function fee(n: number): string {
 }
 
 async function submit(rail: StellarRail, tx: Transaction, feePayer?: Keypair): Promise<string> {
-  if (feePayer) {
-    const bump = TransactionBuilder.buildFeeBumpTransaction(feePayer, fee(10), tx, rail.passphrase);
-    bump.sign(feePayer);
-    return (await rail.horizon.submitTransaction(bump)).hash;
+  try {
+    if (feePayer) {
+      const bump = TransactionBuilder.buildFeeBumpTransaction(feePayer, fee(10), tx, rail.passphrase);
+      bump.sign(feePayer);
+      return (await rail.horizon.submitTransaction(bump)).hash;
+    }
+    return (await rail.horizon.submitTransaction(tx)).hash;
+  } catch (e: any) {
+    // Horizon's own reason (tx_failed, op_no_destination, op_no_trust...) is
+    // in the response, not the message ("status code 400"). Carried up so a
+    // payout that can never succeed is recognised at once (rails/withdrawals.ts).
+    const codes = e?.response?.data?.extras?.result_codes;
+    if (codes) throw new Error(`${e.message}: ${codes.transaction ?? ''} ${(codes.operations ?? []).join(' ')}`.trim());
+    throw e;
   }
-  return (await rail.horizon.submitTransaction(tx)).hash;
 }
 
 /** Does `account` exist and trust the rail's asset? */

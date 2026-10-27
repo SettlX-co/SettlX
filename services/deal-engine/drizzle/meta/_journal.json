@@ -225,6 +225,13 @@
       "when": 1793059200000,
       "tag": "0031_securex_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793091600000,
+      "tag": "0032_withdrawal_attempts",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
-import { api, type BridgeMap as Map } from './api';
+import { api, type BridgeMap as Map, type StuckPayout } from './api';
+import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
 
 const m = (v: string) => fmtMoney(v, 2);
@@ -17,9 +18,21 @@ const m = (v: string) => fmtMoney(v, 2);
 export function BridgeMap() {
   const { t } = useTranslation();
   const [map, setMap] = useState<Map | null>(null);
+  const [stuck, setStuck] = useState<StuckPayout[]>([]);
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const act = async (label: string, fn: () => Promise<unknown>, done: string) => {
+    setBusy(label); setNote('');
+    try { await fn(); setNote(done); }
+    catch (e: any) { setNote(e?.body?.code === 'ALREADY_PAID' ? t('bridgeMap.alreadyPaid') : (e?.body?.error ?? e?.message ?? String(e))); }
+    finally { setBusy(''); void api.stuckPayouts().then(setStuck).catch(() => {}); }
+  };
   useEffect(() => {
-    const load = () => api.bridgeMap().then((x) => { setMap(x); setError(''); }).catch((e) => setError(e?.body?.error ?? e?.message ?? String(e)));
+    const load = () => {
+      void api.stuckPayouts().then(setStuck).catch(() => {});
+      return api.bridgeMap().then((x) => { setMap(x); setError(''); }).catch((e) => setError(e?.body?.error ?? e?.message ?? String(e)));
+    };
     void load();
     const h = setInterval(load, 15_000);
     return () => clearInterval(h);
@@ -44,6 +57,7 @@ export function BridgeMap() {
       </div>
       <div className="space-y-1">
         {check(map.checks.everythingMintedIsBacked, t('bridgeMap.backed'))}
+        {check(map.checks.noStuckPayouts, map.checks.noStuckPayouts ? t('bridgeMap.noStuck') : t('bridgeMap.someStuck', { count: stuck.length }))}
         {check(map.checks.hotWalletEqualsAccounts, t('bridgeMap.accountsMatch'),
           map.checks.hotWalletEqualsAccounts ? undefined : t('bridgeMap.difference', { diff: map.checks.hotWalletMinusAccounts }))}
       </div>
@@ -73,6 +87,30 @@ export function BridgeMap() {
           <p className="mt-2 font-mono text-[11px] text-cream-dim break-all">{map.securex.hotWallet.address}</p>
         </div>
       </div>
+      {stuck.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-cream font-medium">{t('bridgeMap.stuckTitle')}</h3>
+          <p className="text-cream-dim text-sm">{t('bridgeMap.stuckHint')}</p>
+          {stuck.map((w) => (
+            <div key={w.id} className="rounded-xl border border-red-500/40 p-3 text-sm space-y-1">
+              <p>
+                {m(w.amount)} USDC · {t(`rails.railName.${w.network}`)} → <span className="font-mono text-xs">{w.destination}</span>
+                <span className="text-cream-dim"> · {t('bridgeMap.attempts', { count: w.attempts })} · {new Date(w.updatedAt).toLocaleString()}</span>
+              </p>
+              {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
+              <div className="flex gap-2">
+                <button className="btn text-sm" disabled={!!busy} onClick={() => act(`retry-${w.id}`, () => api.retryPayout(w.id), t('bridgeMap.retried'))}>
+                  {busy === `retry-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.retry')}
+                </button>
+                <button className="btn-gold text-sm" disabled={!!busy} onClick={() => act(`return-${w.id}`, () => api.returnPayout(w.id), t('bridgeMap.returned'))}>
+                  {busy === `return-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.returnToAccount')}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {note && <p className="text-sm">{note}</p>}
     </section>
   );
 }

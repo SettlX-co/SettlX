@@ -75,8 +75,8 @@ from the account to any chain. The platform keeps one map of where every unit is
 
 ## Migration order
 
-`0031_securex_accounts` is applied on the devnet and pushed (4411842). Any later
-SettlX migration (e.g. the payer and source transaction on `rail_deposit_credits`,
-from the compliance-record task) is `0032` or later, rebased on
+`0031_securex_accounts` and `0032_withdrawal_attempts` are applied on the devnet and
+pushed. Any later SettlX migration (e.g. the payer and source transaction on
+`rail_deposit_credits`, from the compliance-record task) is `0033` or later, rebased on
 `origin/vault-foundations`. Account deposits (`deposit_intents.deal_id IS NULL`,
 recipient = the platform hot wallet) need the same payer and source transaction.

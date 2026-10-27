@@ -1,0 +1,49 @@
+import { ethers } from 'ethers';
+import type { DealRepository } from '../deal.repository';
+import { securex } from '../securex.service';
+import { securexEnv } from '../securex/runtime';
+import { findByMemo, stellarRail } from '../rails/stellar';
+import { evmRedemptionRef, sepoliaRail } from '../rails/sepolia';
+import { sepoliaOrigin, stellarOrigin } from '../rails/runtime';
+import { hotWallet } from './hot-wallet';
+import { credit } from './ledger';
+
+/**
+ * Give a STUCK payout back to the account it came from (rails/withdrawals.ts).
+ *
+ * Proven unpaid on its chain first -- a payout that went through after all
+ * is marked PAID and nothing is returned. Then the leg is closed (RETURNED,
+ * so the payout runner can never pick it up), the amount is minted again on
+ * SecureX into the platform hot wallet under the same chain's origin -- the
+ * collateral that backed it never left that chain -- and the company's
+ * account is credited back.
+ */
+export async function returnStuckPayout(repo: DealRepository, withdrawalId: string, actor: string)
+  : Promise<{ alreadyPaid: boolean; txHash: string | null }> {
+  const w = await repo.withdrawalById(withdrawalId);
+  if (!w || w.status !== 'STUCK') throw new Error('only a stuck payout can be returned');
+  const hw = hotWallet();
+  const sx = securex()?.sx;
+  if (!hw || !sx) throw new Error('this deployment has no SecureX accounts');
+  const gross = BigInt(w.gross);
+  let paidTx: string | null = null;
+  if (w.network === 'stellar-testnet') {
+    const rail = stellarRail()!;
+    paidTx = await findByMemo(rail, rail.treasury.publicKey(), w.redemptionRef);
+  } else {
+    const rail = sepoliaRail()!;
+    const ref = await evmRedemptionRef(rail, w.destination, gross, BigInt(w.payoutNonce!));
+    if (await rail.payout.paid(ref)) paidTx = `paid:${ref}`;
+  }
+  if (paidTx) {
+    await repo.updateWithdrawal(w.id, { status: 'PAID', payTx: paidTx, error: null });
+    return { alreadyPaid: true, txHash: null };
+  }
+  const origin = w.network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!);
+  await repo.updateWithdrawal(w.id, { status: 'RETURNED', error: 'returned to the account by an operator' });
+  const env = await securexEnv();
+  const minted = await sx.issueDeposit(hw.address, gross, origin, ethers.id(`returned:${w.redemptionRef}`));
+  await credit({ userId: w.userId, kind: 'WITHDRAW_REVERSED', amount: ethers.formatUnits(gross, env.decimals), ref: w.id, network: w.network, tx: minted.txHash });
+  await repo.recordAudit(w.dealId, actor, 'PAYOUT_RETURNED', { withdrawalId: w.id, network: w.network, amount: ethers.formatUnits(gross, env.decimals) });
+  return { alreadyPaid: false, txHash: minted.txHash };
+}

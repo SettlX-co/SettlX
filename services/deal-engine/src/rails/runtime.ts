@@ -51,6 +51,7 @@ function pendingRows(repo: DealRepository, network: Network) {
     permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
     payoutNonce: w.payoutNonce ? BigInt(w.payoutNonce) : undefined,
     permitValue: w.permitValue ? BigInt(w.permitValue) : undefined,
+    attempts: w.attempts,
   }));
 }
 

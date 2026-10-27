@@ -303,6 +303,15 @@ deposit addresses, vaults and backing line. 0.2% is taken each way.
   afterwards paid on its chain, net of 0.2%: from the Stellar treasury with the burn's
   reference as memo, or by `RedemptionPayout` on Ethereum, which honours each
   reference once. A leg whose burn is refused is credited back.
+- *A payout that cannot be made.* Once burned, a leg is owed on its chain (the
+  collateral never left it) and is retried every pass. A payout that fails 20 times,
+  or at once on an error that cannot clear (no such destination, no trustline, a
+  payout contract declared compromised), is STUCK: still owed, no longer retried,
+  shown to operators on the map. An operator either retries it, or returns it
+  (passkey): the payout is first proven unpaid on its chain (a payout found there is
+  marked paid instead), the leg is closed for good, the amount is minted again on
+  SecureX into the hot wallet under the same chain's origin, and the account is
+  credited back.
 - *The global map.* Operators see, on the Treasury screen, where every unit is: per
   chain, deposit addresses not yet swept, the hot wallet, the vaults, what is owed to
   withdrawals and what SecureX minted against that chain; on SecureX, the total

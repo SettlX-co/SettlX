@@ -14,7 +14,17 @@
  * Requests are only accepted up to what a rail's reserves hold in total.
  */
 
-export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED';
+export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED';
+
+/**
+ * A burned withdrawal whose payout keeps failing is STUCK after this many
+ * tries (one per pass, every 15 s: about five minutes), or at once on an
+ * error that cannot clear by itself. It stays owed -- the collateral never
+ * left the chain -- and stops being retried: an operator either retries it or
+ * returns it to the account (POST /v1/rails/withdrawals/:id/return).
+ */
+export const STUCK_AFTER_ATTEMPTS = 20;
+export const PERMANENT_PAYOUT_ERROR = /op_no_trust|op_no_destination|op_line_full|op_not_authorized|DeclaredCompromised|NotADestination|invalid address|bad address/i;
 
 export interface WithdrawalRow {
   id: string;
@@ -33,6 +43,8 @@ export interface WithdrawalRow {
   payoutNonce?: bigint;
   /** What the signed permit allows, when it covers a whole split; else this leg's gross. */
   permitValue?: bigint;
+  /** Failed payout attempts so far. */
+  attempts?: number;
 }
 
 export interface WithdrawalDeps {
@@ -43,16 +55,16 @@ export interface WithdrawalDeps {
   /** What the treasury can pay, in mirror base units. */
   treasuryBalance(): Promise<bigint>;
   update(id: string, patch: {
-    status?: WithdrawalStatus; burnTx?: string | null; payTx?: string; error?: string | null;
+    status?: WithdrawalStatus; burnTx?: string | null; payTx?: string; error?: string | null; attempts?: number;
   }): Promise<void>;
   now?: () => number;
   log?: (msg: string, detail?: unknown) => void;
 }
 
-export async function runWithdrawals(d: WithdrawalDeps): Promise<{ burned: number; paid: number; failed: number }> {
+export async function runWithdrawals(d: WithdrawalDeps): Promise<{ burned: number; paid: number; failed: number; stuck?: number }> {
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
-  let burned = 0, paid = 0, failed = 0;
+  let burned = 0, paid = 0, failed = 0, stuck = 0;
   for (const w of await d.pending()) {
     let status = w.status;
     if (status === 'REQUESTED') {
@@ -84,11 +96,20 @@ export async function runWithdrawals(d: WithdrawalDeps): Promise<{ burned: numbe
         await d.update(w.id, { status: 'PAID', payTx: await d.pay(w), error: null });
         paid++;
       } catch (e) {
-        // The balance is already burned: keep trying until it is paid.
-        await d.update(w.id, { error: `payment pending: ${(e as Error)?.message ?? e}` });
-        log(`withdrawal ${w.id}: payment failed, will retry`, String(e));
+        // The balance is already burned: keep trying until it is paid, or
+        // until it is clear that trying again will not help.
+        const message = (e as Error)?.message ?? String(e);
+        const attempts = (w.attempts ?? 0) + 1;
+        if (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS) {
+          await d.update(w.id, { status: 'STUCK', attempts, error: `payout stuck after ${attempts} attempt(s): ${message}` });
+          log(`withdrawal ${w.id}: payout STUCK, needs an operator`, message);
+          stuck++;
+        } else {
+          await d.update(w.id, { attempts, error: `payment pending: ${message}` });
+          log(`withdrawal ${w.id}: payment failed, will retry`, message);
+        }
       }
     }
   }
-  return { burned, paid, failed };
+  return stuck ? { burned, paid, failed, stuck } : { burned, paid, failed };
 }
