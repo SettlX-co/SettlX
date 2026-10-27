@@ -1454,5 +1454,26 @@
     "retried": "Back in the queue: it is tried again on the next pass.",
     "returned": "Returned to the account.",
     "alreadyPaid": "It was paid after all: marked paid, nothing returned."
+  },
+  "depositProgress": {
+    "title": "Your deposit, live",
+    "done": "Deposit credited. Every step is done.",
+    "sent": "Payment sent",
+    "waitingForPayment": "Waiting for your payment to the deposit address",
+    "onChain": {
+      "stellar-testnet": "Received on Stellar",
+      "ethereum-sepolia": "Included on Ethereum (Sepolia)"
+    },
+    "inBlock": "in block {{block}}",
+    "final": "final at once on Stellar",
+    "waitingForBlock": "a new block comes about every {{seconds}} s",
+    "confirmations": "Confirmations {{have}} of {{need}}",
+    "minted": "Minted on SecureX",
+    "waitingForWatcher": "picked up at the next pass (every {{seconds}} s)",
+    "credited": "Credited to your account",
+    "elapsed": "Time since the payment left",
+    "remaining": "Estimated time left",
+    "left": "≈ {{time}} left",
+    "anyMoment": "any moment now"
   }
 }

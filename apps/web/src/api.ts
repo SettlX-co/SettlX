@@ -341,6 +341,16 @@ export interface SecurexAccount {
   depositFeeBps: number; withdrawFeeBps: number;
   entries: AccountEntry[]; deposits: RailDeposit[]; withdrawals: AccountWithdrawal[];
 }
+export interface DepositProgress {
+  id: string; network: RailNetwork; openedAt: string; amount: string;
+  /** Seen on its chain: when, which transaction, and (Ethereum) which block. */
+  paid: { at: string | null; tx: string; block?: number } | null;
+  /** Ethereum only: how deep the payment is, and how deep it must be. */
+  confirmations: { have: number; need: number } | null;
+  minted: { tx: string | null; at: string } | null;
+  credited: { at: string } | null;
+  blockSeconds: number; passSeconds: number;
+}
 export interface AccountAvailability {
   balance: string; withdrawFeeBps: number;
   availability: Array<{ network: RailNetwork; available: string; now: string }>;
@@ -780,6 +790,7 @@ export const api = {
   account: () => req<SecurexAccount>('GET', '/v1/account'),
   /** Bring money in: a deposit address on a chain, for the amount I will send. */
   openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
+  depositProgress: (depositId: string) => req<DepositProgress>('GET', `/v1/account/deposits/${depositId}/progress`),
   accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
   accountDevnetTopup: () => req<{ amount: string; txHash: string | null }>('POST', '/v1/account/devnet-topup', {}),
   accountAvailability: () => req<AccountAvailability>('GET', '/v1/account/withdrawals'),

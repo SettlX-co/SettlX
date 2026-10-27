@@ -53,6 +53,12 @@ export async function debit(e: Entry): Promise<boolean> {
   });
 }
 
+export async function hasEntry(kind: EntryKind, ref: string): Promise<{ at: Date } | null> {
+  const [row] = await db.select({ at: schema.accountEntries.createdAt }).from(schema.accountEntries)
+    .where(and(eq(schema.accountEntries.kind, kind), eq(schema.accountEntries.ref, ref))).limit(1);
+  return row ? { at: row.at } : null;
+}
+
 export async function balanceOf(userId: string): Promise<string> {
   const [{ total }] = await db.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` })
     .from(schema.accountEntries).where(eq(schema.accountEntries.userId, userId));

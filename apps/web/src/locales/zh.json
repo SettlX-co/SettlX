@@ -1454,5 +1454,26 @@
     "retried": "已重新排队：下次处理时重试。",
     "returned": "已退回账户。",
     "alreadyPaid": "其实已经支付：已标记为已支付，未退回任何金额。"
+  },
+  "depositProgress": {
+    "title": "您的存款进度（实时）",
+    "done": "存款已入账，所有步骤已完成。",
+    "sent": "付款已发送",
+    "waitingForPayment": "等待您向存款地址付款",
+    "onChain": {
+      "stellar-testnet": "已在 Stellar 收到",
+      "ethereum-sepolia": "已打包到 Ethereum（Sepolia）"
+    },
+    "inBlock": "区块 {{block}}",
+    "final": "在 Stellar 上即时最终确认",
+    "waitingForBlock": "大约每 {{seconds}} 秒出一个新区块",
+    "confirmations": "确认 {{have}}/{{need}}",
+    "minted": "已在 SecureX 上发行",
+    "waitingForWatcher": "将在下一轮处理（每 {{seconds}} 秒）",
+    "credited": "已存入您的账户",
+    "elapsed": "付款发出后已过时间",
+    "remaining": "预计剩余时间",
+    "left": "约剩 {{time}}",
+    "anyMoment": "马上就好"
   }
 }

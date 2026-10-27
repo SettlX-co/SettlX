@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
-import { AccountShortError, balanceOf, credit, debit, entriesOf, totalBalances } from './accounts/ledger';
+import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
 import { DealContext } from '@settlx/shared';
@@ -27,7 +27,7 @@ import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetRecei
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
-import { startRails, stellarOrigin, sepoliaOrigin, availableRails, type Network } from './rails/runtime';
+import { startRails, stellarOrigin, sepoliaOrigin, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass } from './rails/reserves';
 import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat } from './rails/sepolia';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
@@ -4313,6 +4313,57 @@ app.post('/v1/account/devnet-topup', { preHandler: requireAuth }, async (req, re
   const r = await securex()!.sx.devnetIssue(hotWallet()!.address, amount, ethers.id(ref));
   await credit({ userId: c.userId, kind: 'DEVNET_TOPUP', amount: ethers.formatUnits(amount, env.decimals), ref, tx: r.txHash });
   return reply.send({ amount: ethers.formatUnits(amount, env.decimals), txHash: r.txHash });
+});
+
+/**
+ * Where my deposit is, step by step, read from the chains as it happens:
+ * paid (and in which block), how deep (confirmations, Ethereum only: a
+ * Stellar payment is final at once), minted on SecureX, credited to my
+ * account. With the timings the screen counts down from.
+ */
+app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
+  if (!dep) return reply.code(404).send({ error: 'no such deposit on your account' });
+  const env = await securexEnv();
+  const [creditRow] = await repo.depositCredits([dep.id]);
+  const credited = creditRow ? await hasEntry('DEPOSIT', creditRow.depositRef) : null;
+  let paid: { at: string | null; tx: string; block?: number } | null = null;
+  let confirmations: { have: number; need: number } | null = null;
+  let blockSeconds = 5;
+  try {
+    if (dep.network === 'ethereum-sepolia') {
+      const rail = sepoliaRail()!;
+      blockSeconds = 12;
+      const head = await rail.provider.getBlockNumber();
+      const elapsed = Math.max(0, (Date.now() - new Date(dep.createdAt).getTime()) / 1000);
+      const from = Math.max(rail.startBlock, head - Math.ceil(elapsed / 12) - 30);
+      const [ev] = await rail.escrow.queryFilter(rail.escrow.filters.Deposited(null, dep.accountRef), from, head);
+      if (ev) {
+        const b = await rail.provider.getBlock(ev.blockNumber);
+        paid = { at: b ? new Date(b.timestamp * 1000).toISOString() : null, tx: ev.transactionHash, block: ev.blockNumber };
+        confirmations = { have: Math.max(0, head - ev.blockNumber + 1), need: rail.confirmations };
+      } else {
+        confirmations = { have: 0, need: rail.confirmations };
+      }
+    } else {
+      const rail = stellarRail()!;
+      const page: any = await rail.horizon.payments().forAccount(dep.accountRef).order('asc').limit(20).call();
+      const p = page.records.find((r: any) => r.type === 'payment' && r.to === dep.accountRef && r.asset_code === rail.asset.code);
+      if (p) paid = { at: p.created_at, tx: p.transaction_hash };
+    }
+  } catch (e: any) {
+    req.log.warn({ err: e?.message }, 'deposit progress: chain read failed');
+  }
+  return reply.send({
+    id: dep.id, network: dep.network, openedAt: dep.createdAt,
+    amount: ethers.formatUnits(displayToBase(String(dep.declaredAmount), env.decimals), env.decimals),
+    paid, confirmations,
+    minted: creditRow ? { tx: creditRow.mintTx, at: creditRow.createdAt } : null,
+    credited: credited ? { at: credited.at } : null,
+    blockSeconds, passSeconds: Math.round(RAILS_EVERY_MS / 1000),
+  });
 });
 
 /** What my balance can take out, rail by rail, and the split that takes it all. */

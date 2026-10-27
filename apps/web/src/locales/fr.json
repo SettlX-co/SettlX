@@ -1454,5 +1454,26 @@
     "retried": "Remis dans la file : nouvel essai au prochain passage.",
     "returned": "Rendu au compte.",
     "alreadyPaid": "Il avait en fait été payé : marqué payé, rien n'est rendu."
+  },
+  "depositProgress": {
+    "title": "Votre dépôt, en direct",
+    "done": "Dépôt crédité. Toutes les étapes sont faites.",
+    "sent": "Paiement envoyé",
+    "waitingForPayment": "En attente de votre paiement vers l'adresse de dépôt",
+    "onChain": {
+      "stellar-testnet": "Reçu sur Stellar",
+      "ethereum-sepolia": "Inclus sur Ethereum (Sepolia)"
+    },
+    "inBlock": "dans le bloc {{block}}",
+    "final": "définitif immédiatement sur Stellar",
+    "waitingForBlock": "un nouveau bloc arrive environ toutes les {{seconds}} s",
+    "confirmations": "Confirmations {{have}} sur {{need}}",
+    "minted": "Émis sur SecureX",
+    "waitingForWatcher": "pris en compte au prochain passage (toutes les {{seconds}} s)",
+    "credited": "Crédité sur votre compte",
+    "elapsed": "Temps écoulé depuis le paiement",
+    "remaining": "Temps restant estimé",
+    "left": "≈ {{time}} restantes",
+    "anyMoment": "d'un instant à l'autre"
   }
 }

@@ -1458,5 +1458,26 @@
     "retried": "Снова в очереди: повтор при следующем проходе.",
     "returned": "Возвращено на счёт.",
     "alreadyPaid": "Выплата всё же прошла: отмечена оплаченной, ничего не возвращено."
+  },
+  "depositProgress": {
+    "title": "Ваш депозит в реальном времени",
+    "done": "Депозит зачислен. Все шаги выполнены.",
+    "sent": "Платёж отправлен",
+    "waitingForPayment": "Ожидаем ваш платёж на депозитный адрес",
+    "onChain": {
+      "stellar-testnet": "Получено в Stellar",
+      "ethereum-sepolia": "Включено в Ethereum (Sepolia)"
+    },
+    "inBlock": "в блоке {{block}}",
+    "final": "в Stellar окончательно сразу",
+    "waitingForBlock": "новый блок примерно каждые {{seconds}} с",
+    "confirmations": "Подтверждения: {{have}} из {{need}}",
+    "minted": "Выпущено в SecureX",
+    "waitingForWatcher": "будет учтено при следующем проходе (каждые {{seconds}} с)",
+    "credited": "Зачислено на ваш счёт",
+    "elapsed": "Прошло с момента платежа",
+    "remaining": "Осталось примерно",
+    "left": "≈ осталось {{time}}",
+    "anyMoment": "вот-вот"
   }
 }

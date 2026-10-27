@@ -9,6 +9,7 @@ import {
 } from './evm-wallet';
 import { CopyText, TX_LINK } from './RailsPanel';
 import { Spinner } from './components/Loading';
+import { DepositProgress } from './DepositProgress';
 import { fmtMoney } from './format';
 
 /** How many destinations one withdrawal may be spread across (the server's limit too). */
@@ -38,6 +39,16 @@ export function AccountPanel() {
   const [note, setNote] = useState('');
   const [walletPick, setWalletPick] = useState<{ wallets: WalletChoice[]; retry: () => void } | null>(null);
   const [walletName, setWalletName] = useState<string | null>(null);
+  // When this browser sent each deposit's payment: the tracker's clock starts there.
+  const SENT_KEY = 'settlx.account.depositSentAt';
+  const [sentAt, setSentAt] = useState<Record<string, number>>(() => {
+    try { return JSON.parse(sessionStorage.getItem(SENT_KEY) ?? '{}'); } catch { return {}; }
+  });
+  const markSent = (id: string) => setSentAt((m) => {
+    const next = { ...m, [id]: m[id] ?? Date.now() };
+    try { sessionStorage.setItem(SENT_KEY, JSON.stringify(next)); } catch { /* fine without */ }
+    return next;
+  });
 
   const refresh = useCallback(async () => {
     try { setAcct(await api.account()); } catch { /* shown as absent */ }
@@ -93,6 +104,7 @@ export function AccountPanel() {
             <div className="flex flex-wrap gap-2">
               <button disabled={!!busy || !hasWallet()} className="btn-gold text-sm"
                 onClick={() => run(`wallet-${d.id}`, async () => {
+                  markSent(d.id);
                   const tx = await depositFromWallet({ chainId: d.chainId!, token: d.token!, escrow: d.escrow!, reference: d.address, amountUnits: d.amountUnits });
                   setNote(t('rails.walletDeposited', { tx }));
                 })}>
@@ -116,9 +128,10 @@ export function AccountPanel() {
         )}
         <p className="text-cream-dim">{t('account.feeNote', { fee: m(d.fee), net: m(d.net), asset: code })}</p>
         {Number(d.received) > 0 && <p>{t('rails.received', { received: m(d.received), asset: code })}</p>}
-        {rail?.devnet && (
+        <DepositProgress depositId={d.id} network={d.network} sentAt={sentAt[d.id]} onCredited={() => { void refresh(); }} />
+        {rail?.devnet && !sentAt[d.id] && (
           <button disabled={!!busy} className="btn text-sm"
-            onClick={() => run(`devnet-${d.id}`, async () => { await api.accountDevnetPay(d.id); setNote(t('rails.devnetSent')); })}>
+            onClick={() => { markSent(d.id); void run(`devnet-${d.id}`, async () => { await api.accountDevnetPay(d.id); }); }}>
             {busy === `devnet-${d.id}` ? <Spinner size={13} /> : t('rails.devnetPay')}
           </button>
         )}
@@ -172,6 +185,10 @@ export function AccountPanel() {
             )}
           </div>
           {open.map(depositCard)}
+          {/* Just credited: the tracker stays up a little, showing every step done. */}
+          {acct.deposits.filter((d) => d.status === 'CREDITED' && sentAt[d.id] && Date.now() - sentAt[d.id] < 10 * 60_000).map((d) => (
+            <DepositProgress key={`done-${d.id}`} depositId={d.id} network={d.network} sentAt={sentAt[d.id]} />
+          ))}
           {acct.deposits.filter((d) => d.status === 'CREDITED').slice(0, 5).map((d) => (
             <p key={d.id} className="text-sm text-cream-dim">{t('account.depositDone', { rail: t(`rails.railName.${d.network}`), credited: m(d.credited) })}</p>
           ))}
