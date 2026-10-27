@@ -44,6 +44,13 @@ export function AccountPanel() {
   const [sentAt, setSentAt] = useState<Record<string, number>>(() => {
     try { return JSON.parse(sessionStorage.getItem(SENT_KEY) ?? '{}'); } catch { return {}; }
   });
+  // When this browser saw each deposit credited: its finished tracker stays a minute.
+  const [justCredited, setJustCredited] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!Object.keys(justCredited).length) return;
+    const h = setTimeout(() => setJustCredited((m) => ({ ...m })), 61_000);
+    return () => clearTimeout(h);
+  }, [justCredited]);
   const markSent = (id: string) => setSentAt((m) => {
     const next = { ...m, [id]: m[id] ?? Date.now() };
     try { sessionStorage.setItem(SENT_KEY, JSON.stringify(next)); } catch { /* fine without */ }
@@ -84,7 +91,12 @@ export function AccountPanel() {
   const shown = legs ?? proposed;
   const setLeg = (i: number, patch: Partial<WithdrawalLeg>) => setLegs(shown.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const total = shown.reduce((s, l) => s + (Number(l.amount) || 0), 0);
-  const open = acct.deposits.filter((d) => d.status !== 'CREDITED');
+  // Only the latest deposit, and only until it is credited (plus a minute to
+  // see it finish): once done it belongs to History.
+  const latest = acct.deposits[0];
+  const latestOpen = latest && latest.status !== 'CREDITED' ? latest : null;
+  const latestJustDone = latest && latest.status === 'CREDITED' && justCredited[latest.id]
+    && Date.now() - justCredited[latest.id] < 60_000 ? latest : null;
 
   const depositCard = (d: RailDeposit) => {
     const rail = railOf(d.network);
@@ -128,7 +140,8 @@ export function AccountPanel() {
         )}
         <p className="text-cream-dim">{t('account.feeNote', { fee: m(d.fee), net: m(d.net), asset: code })}</p>
         {Number(d.received) > 0 && <p>{t('rails.received', { received: m(d.received), asset: code })}</p>}
-        <DepositProgress depositId={d.id} network={d.network} sentAt={sentAt[d.id]} onCredited={() => { void refresh(); }} />
+        <DepositProgress depositId={d.id} network={d.network} sentAt={sentAt[d.id]}
+          onCredited={() => { setJustCredited((m) => ({ ...m, [d.id]: Date.now() })); void refresh(); }} />
         {rail?.devnet && !sentAt[d.id] && (
           <button disabled={!!busy} className="btn text-sm"
             onClick={() => { markSent(d.id); void run(`devnet-${d.id}`, async () => { await api.accountDevnetPay(d.id); }); }}>
@@ -184,14 +197,10 @@ export function AccountPanel() {
               </button>
             )}
           </div>
-          {open.map(depositCard)}
-          {/* Just credited: the tracker stays up a little, showing every step done. */}
-          {acct.deposits.filter((d) => d.status === 'CREDITED' && sentAt[d.id] && Date.now() - sentAt[d.id] < 10 * 60_000).map((d) => (
-            <DepositProgress key={`done-${d.id}`} depositId={d.id} network={d.network} sentAt={sentAt[d.id]} />
-          ))}
-          {acct.deposits.filter((d) => d.status === 'CREDITED').slice(0, 5).map((d) => (
-            <p key={d.id} className="text-sm text-cream-dim">{t('account.depositDone', { rail: t(`rails.railName.${d.network}`), credited: m(d.credited) })}</p>
-          ))}
+          {latestOpen && depositCard(latestOpen)}
+          {latestJustDone && (
+            <DepositProgress key={`done-${latestJustDone.id}`} depositId={latestJustDone.id} network={latestJustDone.network} sentAt={sentAt[latestJustDone.id]} />
+          )}
         </div>
       )}
 
