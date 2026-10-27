@@ -17,7 +17,7 @@ import {
   assetBalance, depositKeypair, payWithdrawal, stellarRail, sweepCredit, type StellarRail,
 } from './stellar';
 import {
-  depositEvent, evmOriginId, payEvmWithdrawal, payoutFloat, sepoliaRail, sweepEscrow, type SepoliaRail,
+  depositEvent, evmOriginId, forwardReceived, payEvmWithdrawal, payoutFloat, sepoliaRail, sweepEscrow, type SepoliaRail,
 } from './sepolia';
 
 /** How often the rails look for deposits and run withdrawals. */
@@ -98,6 +98,19 @@ async function stellarTick(repo: DealRepository, sx: Sx, rail: StellarRail, deci
 }
 
 async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log: Log) {
+  // Plain transfers to a deposit's own receiving address (from an exchange,
+  // any wallet): forwarded into the deposit contract once confirmed, so the
+  // watcher below credits them like any deposit.
+  if (rail.depositSeed) {
+    for (const i of await repo.watchedDealDeposits(rail.network)) {
+      try {
+        const tx = await forwardReceived(rail, i.id, i.accountRef);
+        if (tx) log('sepolia: forwarded a transfer to a receiving address into the deposit contract', { depositId: i.id, tx });
+      } catch (e) {
+        log('sepolia: could not forward a received transfer, will retry', { depositId: i.id, error: String(e) });
+      }
+    }
+  }
   const cursorName = `${rail.network}:${await rail.escrow.getAddress()}`;
   const deposits = await creditEvmDeposits({
     origin: rail.provider,

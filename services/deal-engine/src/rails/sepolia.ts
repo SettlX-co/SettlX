@@ -1,3 +1,4 @@
+import { hkdfSync } from 'node:crypto';
 import { ethers } from 'ethers';
 import { secretOrUndefined } from '../secrets';
 
@@ -30,6 +31,8 @@ const PAYOUT_ABI = [
 ];
 const TOKEN_ABI = [
   'function balanceOf(address) view returns (uint256)',
+  'function allowance(address owner, address spender) view returns (uint256)',
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
   'function approve(address spender, uint256 amount) returns (bool)',
   'function mint(address to, uint256 amount)',
 ];
@@ -53,6 +56,12 @@ export interface SepoliaRail {
   confirmations: number;
   /** The deployment minted its own test USDC, so the app may hand some out. */
   testToken: boolean;
+  /**
+   * Seed of the per-deposit receiving addresses (RAILS_SEPOLIA_DEPOSIT_SEED):
+   * an address anyone can pay with a plain transfer, from an exchange or any
+   * wallet. Null: deposits are made through the deposit contract only.
+   */
+  depositSeed: Buffer | null;
 }
 
 let cached: SepoliaRail | null | undefined;
@@ -84,6 +93,7 @@ export function sepoliaRail(): SepoliaRail | null {
     startBlock: Number(process.env.RAILS_SEPOLIA_START_BLOCK ?? 0),
     confirmations: Number(process.env.RAILS_SEPOLIA_CONFIRMATIONS ?? 3),
     testToken: process.env.RAILS_SEPOLIA_TEST_TOKEN === '1',
+    depositSeed: secretOrUndefined('RAILS_SEPOLIA_DEPOSIT_SEED') ? Buffer.from(secretOrUndefined('RAILS_SEPOLIA_DEPOSIT_SEED')!, 'hex') : null,
   };
   return cached;
 }
@@ -165,4 +175,52 @@ export async function devnetDeposit(rail: SepoliaRail, amount: bigint, accountRe
 export async function devnetMintTo(rail: SepoliaRail, to: string, amount: bigint): Promise<string> {
   if (!rail.testToken) throw new Error('this deployment cannot hand out test USDC');
   return send(rail, () => rail.token.mint(to, amount));
+}
+
+/**
+ * The receiving address of one deposit: derived from the seed and the
+ * deposit's id, so no key is stored. Paid with a plain transfer from anywhere
+ * (an exchange cannot call the deposit contract); the platform then forwards
+ * it into the deposit contract with the deposit's reference.
+ */
+export function depositWallet(rail: SepoliaRail, depositId: string): ethers.Wallet | null {
+  if (!rail.depositSeed) return null;
+  const raw = Buffer.from(hkdfSync('sha256', rail.depositSeed, 'settlx-sepolia-deposit', depositId, 32));
+  return new ethers.Wallet(ethers.hexlify(raw), rail.provider);
+}
+
+/** Plain transfers of the token into a receiving address, recent ones first found. */
+export async function transfersInto(rail: SepoliaRail, address: string, fromBlock: number, toBlock: number) {
+  const evs = await rail.token.queryFilter(rail.token.filters.Transfer(null, address), fromBlock, toBlock);
+  return evs.map((e) => ({ tx: e.transactionHash, block: e.blockNumber, amount: (e as ethers.EventLog).args[2] as bigint }));
+}
+
+/**
+ * Forward what a receiving address holds, once it is `confirmations` deep,
+ * into the deposit contract under the deposit's reference: from there the
+ * watcher credits it like any deposit. Gives the address a little ETH for
+ * gas first. Nothing confirmed there: null. Safe to rerun: an approval is
+ * reused, and a forwarded balance is no longer there to forward.
+ */
+export async function forwardReceived(rail: SepoliaRail, depositId: string, accountRef: string): Promise<string | null> {
+  const w = depositWallet(rail, depositId);
+  if (!w) return null;
+  const head = await rail.provider.getBlockNumber();
+  const confirmed = (await rail.token.balanceOf(w.address, { blockTag: head - (rail.confirmations - 1) })) as bigint;
+  const now = (await rail.token.balanceOf(w.address)) as bigint;
+  const amount = confirmed < now ? confirmed : now;
+  if (amount === 0n) return null;
+  const escrowAddr = await rail.escrow.getAddress();
+  const gas = ethers.parseEther('0.003');
+  if ((await rail.provider.getBalance(w.address)) < gas) {
+    await (await rail.operator.sendTransaction({ to: w.address, value: ethers.parseEther('0.006') })).wait();
+  }
+  const token = new ethers.Contract(await rail.token.getAddress(), TOKEN_ABI, w);
+  if (((await token.allowance(w.address, escrowAddr)) as bigint) < amount) {
+    await (await token.approve(escrowAddr, ethers.MaxUint256)).wait();
+  }
+  const escrow = new ethers.Contract(escrowAddr, ESCROW_ABI, w);
+  const tx = await escrow.deposit(amount, accountRef);
+  await tx.wait();
+  return tx.hash;
 }

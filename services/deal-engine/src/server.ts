@@ -29,7 +29,7 @@ import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
 import { startRails, stellarOrigin, sepoliaOrigin, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass } from './rails/reserves';
-import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat } from './rails/sepolia';
+import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat, depositWallet, transfersInto } from './rails/sepolia';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
 import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
@@ -4038,7 +4038,11 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
       // Stellar: the account to pay. Sepolia: the reference to deposit with, into `escrow`.
       address: r.accountRef,
       ...(r.network === 'ethereum-sepolia' && sepolia
-        ? { escrow: await sepolia.escrow.getAddress(), token: await sepolia.token.getAddress(), chainId: Number(sepolia.chainId) }
+        ? {
+          escrow: await sepolia.escrow.getAddress(), token: await sepolia.token.getAddress(), chainId: Number(sepolia.chainId),
+          // An address of its own, for a plain transfer from an exchange or any wallet.
+          receiveAddress: depositWallet(sepolia, r.id)?.address ?? null,
+        }
         : {}),
       amount: fmt(r.declaredAmount), fee: fmt(r.quotedFee), net: fmt(r.quotedNet),
       amountUnits: displayToBase(String(r.declaredAmount), decimals).toString(),
@@ -4302,6 +4306,20 @@ app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth
   return reply.send({ txHash });
 });
 
+/** DEVNET: a plain transfer of test USDC to my deposit's receiving address, as an exchange would make. */
+app.post('/v1/account/deposits/:depositId/devnet-transfer', { preHandler: requireAuth }, async (req, reply) => {
+  const c = accountCaller(req, reply);
+  if (!c) return;
+  const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
+  const rail = sepoliaRail();
+  if (!dep || dep.network !== 'ethereum-sepolia' || !rail) return reply.code(404).send({ error: 'no such Ethereum deposit on your account' });
+  const to = depositWallet(rail, dep.id);
+  if (!to || !rail.testToken) return reply.code(409).send({ error: 'test transfers are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
+  const env = await securexEnv();
+  const txHash = await devnetMintTo(rail, to.address, displayToBase(String(dep.declaredAmount), env.decimals));
+  return reply.send({ txHash });
+});
+
 /** DEVNET: test money straight into my account, with no deposit behind it (the devnet origin). */
 app.post('/v1/account/devnet-topup', { preHandler: requireAuth }, async (req, reply) => {
   const c = accountCaller(req, reply);
@@ -4331,6 +4349,8 @@ app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth },
   const credited = creditRow ? await hasEntry('DEPOSIT', creditRow.depositRef) : null;
   let paid: { at: string | null; tx: string; block?: number } | null = null;
   let confirmations: { have: number; need: number } | null = null;
+  let via: 'wallet' | 'address' | null = null;
+  let forwarded: { tx: string; block: number; confirmations: { have: number; need: number } } | null = null;
   let blockSeconds = 5;
   try {
     if (dep.network === 'ethereum-sepolia') {
@@ -4340,9 +4360,21 @@ app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth },
       const elapsed = Math.max(0, (Date.now() - new Date(dep.createdAt).getTime()) / 1000);
       const from = Math.max(rail.startBlock, head - Math.ceil(elapsed / 12) - 30);
       const [ev] = await rail.escrow.queryFilter(rail.escrow.filters.Deposited(null, dep.accountRef), from, head);
-      if (ev) {
-        const b = await rail.provider.getBlock(ev.blockNumber);
-        paid = { at: b ? new Date(b.timestamp * 1000).toISOString() : null, tx: ev.transactionHash, block: ev.blockNumber };
+      const receiver = depositWallet(rail, dep.id);
+      const received = receiver ? (await transfersInto(rail, receiver.address, from, head))[0] : undefined;
+      const at = async (block: number) => {
+        const b = await rail.provider.getBlock(block);
+        return b ? new Date(b.timestamp * 1000).toISOString() : null;
+      };
+      if (received) {
+        // A plain transfer to the receiving address: confirmed there, then forwarded.
+        via = 'address';
+        paid = { at: await at(received.block), tx: received.tx, block: received.block };
+        confirmations = { have: Math.max(0, head - received.block + 1), need: rail.confirmations };
+        if (ev) forwarded = { tx: ev.transactionHash, block: ev.blockNumber, confirmations: { have: Math.max(0, head - ev.blockNumber + 1), need: rail.confirmations } };
+      } else if (ev) {
+        via = 'wallet';
+        paid = { at: await at(ev.blockNumber), tx: ev.transactionHash, block: ev.blockNumber };
         confirmations = { have: Math.max(0, head - ev.blockNumber + 1), need: rail.confirmations };
       } else {
         confirmations = { have: 0, need: rail.confirmations };
@@ -4359,7 +4391,7 @@ app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth },
   return reply.send({
     id: dep.id, network: dep.network, openedAt: dep.createdAt,
     amount: ethers.formatUnits(displayToBase(String(dep.declaredAmount), env.decimals), env.decimals),
-    paid, confirmations,
+    paid, confirmations, via, forwarded,
     minted: creditRow ? { tx: creditRow.mintTx, at: creditRow.createdAt } : null,
     credited: credited ? { at: credited.at } : null,
     blockSeconds, passSeconds: Math.round(RAILS_EVERY_MS / 1000),

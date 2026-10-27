@@ -31,6 +31,8 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
   // When each confirmation count was first seen, to count down from the latest block.
   const lastBlockSeenAt = useRef<{ have: number; at: number } | null>(null);
   const creditedOnce = useRef(false);
+  // When the payment was first seen deep enough: the forwarding countdown runs from there.
+  const deepSince = useRef<number | null>(null);
 
   useEffect(() => {
     let stop = false;
@@ -55,6 +57,12 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
   const stellar = network === 'stellar-testnet';
   const conf = p.confirmations;
   const confirmedDeep = stellar ? !!p.paid : !!conf && conf.have >= conf.need;
+  // A plain transfer to the receiving address is forwarded into the deposit
+  // contract once confirmed, and that deposit is confirmed in turn.
+  const viaAddress = p.via === 'address';
+  const fwd = p.forwarded;
+  const readyToMint = viaAddress ? !!fwd && fwd.confirmations.have >= fwd.confirmations.need : confirmedDeep;
+  if (confirmedDeep && deepSince.current === null) deepSince.current = now;
   const paidAt = p.paid?.at ? new Date(p.paid.at).getTime() : null;
   const start = sentAt ?? paidAt ?? null;
   const end = p.credited ? new Date(p.credited.at).getTime() : now;
@@ -63,9 +71,15 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
   let left: number | null = null;
   if (!p.credited && p.paid) {
     const pass = p.passSeconds / 2 + 2;
+    const sinceBlock = lastBlockSeenAt.current ? (now - lastBlockSeenAt.current.at) / 1000 : 0;
+    // Forwarding: a little gas, an approval and the deposit, about three blocks; then its own confirmations.
+    const forwardLeg = viaAddress && conf ? 3 * p.blockSeconds + conf.need * p.blockSeconds : 0;
     if (!confirmedDeep && conf) {
-      const sinceBlock = lastBlockSeenAt.current ? (now - lastBlockSeenAt.current.at) / 1000 : 0;
-      left = (conf.need - conf.have) * p.blockSeconds - sinceBlock + pass;
+      left = (conf.need - conf.have) * p.blockSeconds - sinceBlock + pass + forwardLeg;
+    } else if (viaAddress && !fwd && conf) {
+      left = forwardLeg + pass - (now - (deepSince.current ?? now)) / 1000;
+    } else if (viaAddress && fwd && !readyToMint) {
+      left = (fwd.confirmations.need - fwd.confirmations.have) * p.blockSeconds + pass;
     } else if (!p.minted) {
       left = pass - (lastBlockSeenAt.current ? (now - lastBlockSeenAt.current.at) / 1000 : 0);
     } else {
@@ -81,7 +95,7 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
   });
   steps.push({
     key: 'onchain', state: p.paid ? 'done' : sentAt ? 'active' : 'waiting',
-    label: t(`depositProgress.onChain.${network}`),
+    label: viaAddress ? t('depositProgress.receivedAtAddress') : t(`depositProgress.onChain.${network}`),
     detail: p.paid ? (
       <>
         {p.paid.block ? t('depositProgress.inBlock', { block: p.paid.block.toLocaleString() }) : t('depositProgress.final')}
@@ -103,10 +117,22 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
       ),
     });
   }
+  if (viaAddress) {
+    steps.push({
+      key: 'forwarded', state: fwd ? (readyToMint ? 'done' : 'active') : confirmedDeep ? 'active' : 'waiting',
+      label: t('depositProgress.forwarded'),
+      detail: fwd ? (
+        <>
+          {t('depositProgress.forwardedIn', { block: fwd.block.toLocaleString(), have: Math.min(fwd.confirmations.have, fwd.confirmations.need), need: fwd.confirmations.need })}
+          {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={TX_LINK[network](fwd.tx)}>{t('dealDetail.tx')}</a>
+        </>
+      ) : confirmedDeep ? t('depositProgress.forwarding') : undefined,
+    });
+  }
   steps.push({
-    key: 'minted', state: p.minted ? 'done' : confirmedDeep ? 'active' : 'waiting',
+    key: 'minted', state: p.minted ? 'done' : readyToMint ? 'active' : 'waiting',
     label: t('depositProgress.minted'),
-    detail: confirmedDeep && !p.minted ? t('depositProgress.waitingForWatcher', { seconds: p.passSeconds }) : undefined,
+    detail: readyToMint && !p.minted ? t('depositProgress.waitingForWatcher', { seconds: p.passSeconds }) : undefined,
   });
   steps.push({
     key: 'credited', state: p.credited ? 'done' : p.minted ? 'active' : 'waiting',

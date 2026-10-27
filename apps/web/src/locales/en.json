@@ -1423,7 +1423,10 @@
     "returnPermitDone": "Done: payouts from this deal will come back to your account.",
     "chooseWalletApp": "Choose the wallet app to pay from:",
     "payWith": "Pay with {{name}}",
-    "lastUsed": "last used"
+    "lastUsed": "last used",
+    "sepoliaPay": "Send {{amount}} {{asset}} on Ethereum (Sepolia).",
+    "payWithWalletApp": "Pay with a wallet app",
+    "payFromExchange": "Send from an exchange or any wallet"
   },
   "bridgeMap": {
     "title": "Where the money is",
@@ -1477,6 +1480,32 @@
     "elapsed": "Time since the payment left",
     "remaining": "Estimated time left",
     "left": "≈ {{time}} left",
-    "anyMoment": "any moment now"
+    "anyMoment": "any moment now",
+    "receivedAtAddress": "Received at your deposit address",
+    "forwarded": "Forwarded into SettlX's deposit contract",
+    "forwardedIn": "in block {{block}}, {{have}} of {{need}} confirmations",
+    "forwarding": "gas, approval and deposit, about three blocks"
+  },
+  "payModal": {
+    "title": "Pay {{amount}} USDC on Ethereum (Sepolia)",
+    "subtitle": "Choose how you send it. Either way, it is credited to your SecureX account less 0.2%.",
+    "tabWallet": "Wallet app",
+    "tabExchange": "Exchange or any wallet",
+    "walletHint": "Choose the wallet app in this browser to pay from. It will ask you to approve, then to deposit.",
+    "noWallet": "No wallet app found in this browser. Use the other tab: send from an exchange or any wallet.",
+    "pay": "Pay",
+    "testUsdcHint": "Devnet: get test USDC into a wallet first.",
+    "testUsdcInto": "Test USDC into {{name}}",
+    "exchangeHint": "From an exchange, a mobile or hardware wallet: send a normal USDC transfer to this deposit's own address. Nothing to connect.",
+    "sendExactly": "Send exactly {{amount}} USDC to:",
+    "copyAddress": "Copy the address",
+    "networkWarning": "Ethereum Sepolia network only. USDC sent on another network cannot be credited.",
+    "tokenIs": "USDC token contract:",
+    "detected": "We detect it on its own: once it is 3 blocks deep we forward it into SettlX's deposit contract and credit your account.",
+    "iSent": "I have sent it",
+    "watching": "Watching the address: it is credited as soon as it arrives.",
+    "simulate": "Devnet: simulate the exchange transfer",
+    "simulated": "Test transfer sent to the address, as an exchange would.",
+    "noAddress": "This deposit has no receiving address on this deployment."
   }
 }

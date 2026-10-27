@@ -299,6 +299,8 @@ export interface RailDeposit {
   amount: string; fee: string; net: string; received: string; credited: string;
   status: 'AWAITING' | 'PARTLY_CREDITED' | 'CREDITED';
   payments: Array<{ gross: string; net: string; mintTx: string | null; swept: boolean }>;
+  /** Ethereum: this deposit's own address, for a plain transfer from an exchange or any wallet. */
+  receiveAddress?: string | null;
 }
 
 export interface DealFunding {
@@ -349,6 +351,10 @@ export interface DepositProgress {
   confirmations: { have: number; need: number } | null;
   minted: { tx: string | null; at: string } | null;
   credited: { at: string } | null;
+  /** Ethereum: paid with a wallet app into the deposit contract, or by a plain transfer to the receiving address. */
+  via?: 'wallet' | 'address' | null;
+  /** A plain transfer, once forwarded into the deposit contract. */
+  forwarded?: { tx: string; block: number; confirmations: { have: number; need: number } } | null;
   blockSeconds: number; passSeconds: number;
 }
 export interface AccountAvailability {
@@ -791,6 +797,7 @@ export const api = {
   /** Bring money in: a deposit address on a chain, for the amount I will send. */
   openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
   depositProgress: (depositId: string) => req<DepositProgress>('GET', `/v1/account/deposits/${depositId}/progress`),
+  accountDevnetTransfer: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-transfer`, {}),
   accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
   accountDevnetTopup: () => req<{ amount: string; txHash: string | null }>('POST', '/v1/account/devnet-topup', {}),
   accountAvailability: () => req<AccountAvailability>('GET', '/v1/account/withdrawals'),

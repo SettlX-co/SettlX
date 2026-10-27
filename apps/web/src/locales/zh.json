@@ -1423,7 +1423,10 @@
     "returnPermitDone": "完成：此交易的付款将返回您的账户。",
     "chooseWalletApp": "选择用于付款的钱包应用：",
     "payWith": "使用 {{name}} 付款",
-    "lastUsed": "上次使用"
+    "lastUsed": "上次使用",
+    "sepoliaPay": "在 Ethereum（Sepolia）上发送 {{amount}} {{asset}}。",
+    "payWithWalletApp": "使用钱包应用付款",
+    "payFromExchange": "从交易所或任意钱包发送"
   },
   "bridgeMap": {
     "title": "资金在哪里",
@@ -1477,6 +1480,32 @@
     "elapsed": "付款发出后已过时间",
     "remaining": "预计剩余时间",
     "left": "约剩 {{time}}",
-    "anyMoment": "马上就好"
+    "anyMoment": "马上就好",
+    "receivedAtAddress": "已到达您的存款地址",
+    "forwarded": "已转入 SettlX 的存款合约",
+    "forwardedIn": "区块 {{block}}，确认 {{have}}/{{need}}",
+    "forwarding": "Gas、授权和存款，约三个区块"
+  },
+  "payModal": {
+    "title": "在 Ethereum（Sepolia）上支付 {{amount}} USDC",
+    "subtitle": "选择发送方式。无论哪种方式，扣除 0.2% 后都会存入您的 SecureX 账户。",
+    "tabWallet": "钱包应用",
+    "tabExchange": "交易所或任意钱包",
+    "walletHint": "选择此浏览器中用于付款的钱包应用。它会先请求授权，再请求存款。",
+    "noWallet": "此浏览器中没有钱包应用。请使用另一个标签页：从交易所或任意钱包发送。",
+    "pay": "支付",
+    "testUsdcHint": "Devnet：先向钱包领取测试 USDC。",
+    "testUsdcInto": "向 {{name}} 发送测试 USDC",
+    "exchangeHint": "从交易所、手机钱包或硬件钱包：向此存款专属地址普通转账 USDC。无需连接任何东西。",
+    "sendExactly": "请准确发送 {{amount}} USDC 至：",
+    "copyAddress": "复制地址",
+    "networkWarning": "仅限 Ethereum Sepolia 网络。在其他网络发送的 USDC 无法入账。",
+    "tokenIs": "USDC 代币合约：",
+    "detected": "我们会自动检测：达到 3 个区块确认后，转入 SettlX 的存款合约并存入您的账户。",
+    "iSent": "我已发送",
+    "watching": "正在监控该地址：到账后立即入账。",
+    "simulate": "Devnet：模拟交易所转账",
+    "simulated": "已向该地址发送测试转账，与交易所的转账方式相同。",
+    "noAddress": "此部署中该存款没有收款地址。"
   }
 }

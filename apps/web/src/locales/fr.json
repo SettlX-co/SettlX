@@ -1423,7 +1423,10 @@
     "returnPermitDone": "C'est fait : les versements de ce deal reviendront sur votre compte.",
     "chooseWalletApp": "Choisissez l'application de portefeuille pour payer :",
     "payWith": "Payer avec {{name}}",
-    "lastUsed": "dernier utilisé"
+    "lastUsed": "dernier utilisé",
+    "sepoliaPay": "Envoyez {{amount}} {{asset}} sur Ethereum (Sepolia).",
+    "payWithWalletApp": "Payer avec une application de portefeuille",
+    "payFromExchange": "Envoyer depuis une plateforme d'échange ou tout portefeuille"
   },
   "bridgeMap": {
     "title": "Où est l'argent",
@@ -1477,6 +1480,32 @@
     "elapsed": "Temps écoulé depuis le paiement",
     "remaining": "Temps restant estimé",
     "left": "≈ {{time}} restantes",
-    "anyMoment": "d'un instant à l'autre"
+    "anyMoment": "d'un instant à l'autre",
+    "receivedAtAddress": "Reçu sur votre adresse de dépôt",
+    "forwarded": "Transféré dans le contrat de dépôt de SettlX",
+    "forwardedIn": "dans le bloc {{block}}, {{have}} confirmations sur {{need}}",
+    "forwarding": "gaz, autorisation et dépôt, environ trois blocs"
+  },
+  "payModal": {
+    "title": "Payer {{amount}} USDC sur Ethereum (Sepolia)",
+    "subtitle": "Choisissez comment l'envoyer. Dans les deux cas, il est crédité sur votre compte SecureX moins 0,2 %.",
+    "tabWallet": "Application de portefeuille",
+    "tabExchange": "Plateforme d'échange ou tout portefeuille",
+    "walletHint": "Choisissez l'application de portefeuille de ce navigateur avec laquelle payer. Elle vous demandera d'autoriser, puis de déposer.",
+    "noWallet": "Aucune application de portefeuille dans ce navigateur. Utilisez l'autre onglet : envoyez depuis une plateforme d'échange ou tout portefeuille.",
+    "pay": "Payer",
+    "testUsdcHint": "Devnet : obtenez d'abord des USDC de test dans un portefeuille.",
+    "testUsdcInto": "USDC de test dans {{name}}",
+    "exchangeHint": "Depuis une plateforme d'échange, un portefeuille mobile ou matériel : faites un simple virement d'USDC vers l'adresse propre à ce dépôt. Rien à connecter.",
+    "sendExactly": "Envoyez exactement {{amount}} USDC à :",
+    "copyAddress": "Copier l'adresse",
+    "networkWarning": "Réseau Ethereum Sepolia uniquement. Des USDC envoyés sur un autre réseau ne peuvent pas être crédités.",
+    "tokenIs": "Contrat du jeton USDC :",
+    "detected": "Nous le détectons tout seuls : à 3 blocs de profondeur, nous le transférons dans le contrat de dépôt de SettlX et créditons votre compte.",
+    "iSent": "Je l'ai envoyé",
+    "watching": "Adresse surveillée : il est crédité dès son arrivée.",
+    "simulate": "Devnet : simuler le virement de la plateforme",
+    "simulated": "Virement de test envoyé à l'adresse, comme le ferait une plateforme d'échange.",
+    "noAddress": "Ce dépôt n'a pas d'adresse de réception sur ce déploiement."
   }
 }
