@@ -193,6 +193,8 @@
     "days30": "30 days",
     "days60": "60 days",
     "days90": "90 days",
+    "days120": "120 days",
+    "days180": "180 days (6 months)",
     "onboardingTitle": "New here? Here's the fast path.",
     "onboardingBody": "Hit \"New deal\", pick your seller, describe the goods — or use \"Fill with AI\" to auto-complete the form. That's enough to send it to the seller; anything else (Incoterm, multiple milestones, supporting documents) can be added from the deal's page once they've accepted.",
     "onboardingTitleSeller": "New here? Here's how it works.",

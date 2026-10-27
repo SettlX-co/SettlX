@@ -15,6 +15,8 @@ const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days30', secs: 30 * 86400 },
   { labelKey: 'deals.days60', secs: 60 * 86400 },
   { labelKey: 'deals.days90', secs: 90 * 86400 },
+  { labelKey: 'deals.days120', secs: 120 * 86400 },
+  { labelKey: 'deals.days180', secs: 180 * 86400 },
 ];
 
 const PRODUCT_TYPES = ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'];

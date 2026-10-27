@@ -193,6 +193,8 @@
     "days30": "30 jours",
     "days60": "60 jours",
     "days90": "90 jours",
+    "days120": "120 jours",
+    "days180": "180 jours (6 mois)",
     "onboardingTitle": "Nouveau ici ? Le chemin le plus rapide.",
     "onboardingBody": "Clique sur « Nouveau deal », choisis ton vendeur, décris la marchandise — ou utilise « Remplir avec l'IA » pour compléter le formulaire automatiquement. C'est suffisant pour l'envoyer au vendeur ; le reste (Incoterm, plusieurs jalons, documents justificatifs) s'ajoute depuis la page du deal une fois qu'il a accepté.",
     "onboardingTitleSeller": "Nouveau ici ? Voici comment ça marche.",

@@ -67,7 +67,7 @@ const AUTOFILL_SCHEMA = {
     payoutCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
     fundingMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
     payoutMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
-    timelockWindowSecs: { type: 'integer', enum: [1209600, 2592000, 5184000, 7776000], description: '14/30/60/90 days in seconds' },
+    timelockWindowSecs: { type: 'integer', enum: [1209600, 2592000, 5184000, 7776000, 10368000, 15552000], description: '14/30/60/90/120/180 days in seconds' },
     productType: { type: 'string', enum: ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'] },
     destinationPort: { type: 'string', description: '5-letter UN/LOCODE, e.g. SNDKR' },
     lcMode: { type: 'boolean' },

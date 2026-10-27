@@ -458,7 +458,7 @@ const emptyContext: DealContext = {
   sellerAccepted: false, escrowFunded: false, allMilestonesReleased: false,
 };
 
-const TIMELOCK_PRESETS = [14, 30, 60, 90].map((d) => d * 24 * 3600);
+const TIMELOCK_PRESETS = [14, 30, 60, 90, 120, 180].map((d) => d * 24 * 3600);
 
 function computeFee(totalAmount: string | number, feeBps: number): string {
   return ((Number(totalAmount) * feeBps) / 10_000).toFixed(7);
@@ -2000,7 +2000,7 @@ app.post('/v1/deals/:id/terms', { preHandler: requireAuth }, async (req, reply) 
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'terms editable only in DRAFT' });
   const { timelockWindowSecs, inspectorId, governingLawCountry, incoterm } = (req.body as any) ?? {};
   if (timelockWindowSecs !== undefined && !TIMELOCK_PRESETS.includes(Number(timelockWindowSecs))) {
-    return reply.code(400).send({ error: 'timelockWindowSecs must be a 14/30/60/90-day preset' });
+    return reply.code(400).send({ error: 'timelockWindowSecs must be a 14/30/60/90/120/180-day preset' });
   }
   if (governingLawCountry !== undefined && !/^[A-Z]{2}$/.test(governingLawCountry)) {
     return reply.code(400).send({ error: 'governingLawCountry must be an ISO-3166 alpha-2 code' });
