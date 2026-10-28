@@ -39,14 +39,18 @@
  *   - migration window only: the legacy Treasury is empty
  *     (RAILS_SEPOLIA_LEGACY_TREASURY) and the legacy escrow, payout and
  *     previous escrow are paused (R-08: RAILS_SEPOLIA_LEGACY_ESCROW,
- *     RAILS_SEPOLIA_LEGACY_PAYOUT, RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS).
- *     Each optional check whose variable is unset prints "not checked".
+ *     RAILS_SEPOLIA_LEGACY_PAYOUT, RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS);
+ *     and on each of those four, no forbidden address holds any role the
+ *     contract defines: DEFAULT_ADMIN, PAUSER (which could unpause), SWEEPER
+ *     on an escrow, PAYER and FUNDER on a payout, EXECUTOR on the Treasury,
+ *     each role id read from the contract's own getter.
+ *     Each optional check whose variable is unset, and each role a legacy
+ *     contract has no getter for, prints "not checked".
  *
  * Not checked: who else holds a role. Neither chain lists role holders or
  * guardians, so keys are asked by name; an unknown holder is the monitor's
- * to report (RoleGranted, grd_add). Also not checked: R-08's deployer roles
- * on the legacy contracts themselves, and that each stored secret derives to
- * its recorded owner (the check never decrypts a key).
+ * to report (RoleGranted, grd_add). Also not checked: that each stored
+ * secret derives to its recorded owner (the check never decrypts a key).
  *
  * Rehearsal opt-ins (never for acceptance; each prints a WARNING line):
  *   CUSTODY_MIN_DELAY_SECS  lowers the delay floor, honoured only on a test
@@ -218,6 +222,11 @@ function str(v: unknown, what: string): string {
   if (typeof v !== 'string' || !v) throw new Error(`${what}: expected an address, got ${String(v)}`);
   return v;
 }
+function bytes32(v: unknown, what: string): string {
+  const s = str(v, what);
+  if (!/^0x[0-9a-fA-F]{64}$/.test(s)) throw new Error(`${what}: expected a bytes32 role id, got ${s}`);
+  return s;
+}
 function strs(v: unknown, what: string): string[] {
   if (!Array.isArray(v)) throw new Error(`${what}: expected a list, got ${String(v)}`);
   return v.map((x, i) => str(x, `${what}[${i}]`));
@@ -251,8 +260,8 @@ export interface SepoliaCheckDeps {
     /** CUSTODY_FORBIDDEN_ADDRESSES: must hold no role on any v2 contract. */
     forbidden: string[];
     legacyTreasury?: string;
-    /** R-08: legacy contracts that must be paused; address undefined when its variable is unset. */
-    legacyPausable: { what: string; env: string; address?: string }[];
+    /** R-08: legacy contracts that must be paused and free of forbidden roles; address undefined when its variable is unset. */
+    legacyPausable: { what: string; env: string; kind: 'escrow' | 'payout'; address?: string }[];
     /** In whole tokens, as RAILS_SEPOLIA_HOT_CEILING. */
     hotCeiling?: string;
     governanceKeyInEnv: boolean; requiredDelay: number;
@@ -267,12 +276,21 @@ export interface SepoliaCheckDeps {
   payout: Access & { PAYER_ROLE: Read<[]>; FUNDER_ROLE: Read<[]>; PAUSER_ROLE: Read<[]>; guard: Read<[]>; maxPayout: Read<[]> };
   vaultAt(address: string): { owner0: Read<[]>; owner1: Read<[]>; owner2: Read<[]>; delay: Read<[]>; healthyOwners: Read<[]> };
   pausedAt(address: string): Promise<unknown>;
+  /** A legacy contract's role id from its own getter (e.g. PAUSER_ROLE()); null when it has no such getter (see legacyRoleId). */
+  legacyRoleId(address: string, roleName: string): Promise<unknown>;
+  legacyHasRole(address: string, role: string, who: string): Promise<unknown>;
   balanceOf(address: string): Promise<unknown>;
   tokenDecimals(): Promise<unknown>;
   repo: CustodyRepo;
 }
 
 const ADMIN_ROLE = ethers.ZeroHash;
+/** Every role each legacy contract defines (contracts/origin/ in the private blockchain repo). */
+const LEGACY_ROLES = {
+  escrow: ['DEFAULT_ADMIN_ROLE', 'SWEEPER_ROLE', 'PAUSER_ROLE'],
+  payout: ['DEFAULT_ADMIN_ROLE', 'PAYER_ROLE', 'FUNDER_ROLE', 'PAUSER_ROLE'],
+  treasury: ['DEFAULT_ADMIN_ROLE', 'EXECUTOR_ROLE', 'PAUSER_ROLE'],
+} as const;
 
 /** The database's key rows and the retired vaults, the same on both chains. */
 async function vaultRows(repo: CustodyRepo, network: string, balanceOf: (a: string) => Promise<bigint>) {
@@ -362,11 +380,33 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
 
   const notChecked: string[] = [];
   if (c.forbidden.length === 0) notChecked.push('forbidden addresses hold no role (CUSTODY_FORBIDDEN_ADDRESSES unset)');
-  if (!c.legacyTreasury) notChecked.push('legacy Treasury is empty (RAILS_SEPOLIA_LEGACY_TREASURY unset)');
+  if (!c.legacyTreasury) notChecked.push('legacy Treasury is empty and holds no forbidden role (RAILS_SEPOLIA_LEGACY_TREASURY unset)');
   const legacyPaused: CustodyFacts['legacyPaused'] = [];
   for (const p of c.legacyPausable) {
-    if (!p.address) { notChecked.push(`${p.what} is paused (${p.env} unset)`); continue; }
+    if (!p.address) { notChecked.push(`${p.what} is paused and holds no forbidden role (${p.env} unset)`); continue; }
     legacyPaused.push({ what: p.what, address: p.address, paused: bool(await d.pausedAt(p.address), `${p.what}.paused`) });
+  }
+
+  // R-08: renouncing admin leaves PAUSER (unpause), SWEEPER, PAYER, FUNDER and EXECUTOR in place.
+  const legacy: { what: string; kind: keyof typeof LEGACY_ROLES; address: string }[] = [
+    ...c.legacyPausable.flatMap((p) => (p.address ? [{ what: p.what, kind: p.kind, address: p.address }] : [])),
+    ...(c.legacyTreasury ? [{ what: 'legacy Treasury', kind: 'treasury' as const, address: c.legacyTreasury }] : []),
+  ];
+  const forbidden = distinct(c.forbidden);
+  if (forbidden.length) {
+    for (const l of legacy) {
+      const where = `${l.what} ${l.address}`;
+      for (const roleName of LEGACY_ROLES[l.kind]) {
+        const raw = await d.legacyRoleId(l.address, roleName);
+        if (raw === null) { notChecked.push(`${where}: ${roleName} (the contract has no ${roleName}() getter)`); continue; }
+        const id = bytes32(raw, `${where}.${roleName}`);
+        for (const who of forbidden) {
+          if (bool(await d.legacyHasRole(l.address, id, who), `${where}.hasRole(${roleName}, ${who})`)) {
+            roleHits.push({ who, label: 'forbidden address', contract: where, role: roleName });
+          }
+        }
+      }
+    }
   }
 
   let minDelayOverride: CustodyFacts['minDelayOverride'];
@@ -471,6 +511,21 @@ export async function stellarFacts(d: StellarCheckDeps): Promise<CustodyFacts> {
 }
 
 /**
+ * A legacy contract's role id, through its own getter. A call that reverts
+ * with no data means the contract has no such function: null, reported as
+ * "not checked". Any other failure (a revert with data, an RPC error) is thrown.
+ */
+export async function legacyRoleId(call: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return await call();
+  } catch (e) {
+    const err = e as { code?: string; data?: unknown };
+    if (err?.code === 'CALL_EXCEPTION' && (err.data === null || err.data === undefined || err.data === '0x')) return null;
+    throw e;
+  }
+}
+
+/**
  * A retired Stellar vault's balance (only > 0 matters, so units do not): a
  * vault contract's token balance, or a pre-v2 vault account's from Horizon.
  * An account Horizon does not know was merged and holds nothing; any other
@@ -546,6 +601,10 @@ const ESCROW_VIEWS = [
   'function SWEEPER_ROLE() view returns (bytes32)', 'function PAUSER_ROLE() view returns (bytes32)',
 ];
 const PAUSED = ['function paused() view returns (bool)'];
+const LEGACY_VIEWS = [
+  'function hasRole(bytes32,address) view returns (bool)',
+  ...[...new Set(Object.values(LEGACY_ROLES).flat())].map((r) => `function ${r}() view returns (bytes32)`),
+];
 
 async function main() {
   const env = process.env;
@@ -565,7 +624,7 @@ async function main() {
       const p = rail.provider;
       const registry = env.RAILS_SEPOLIA_REGISTRY!;
       const token = new ethers.Contract(rail.token.target as string, ['function decimals() view returns (uint8)', 'function balanceOf(address) view returns (uint256)'], p);
-      const pausable = (what: string, k: string) => ({ what, env: k, address: env[k] || undefined });
+      const pausable = (what: string, k: string, kind: 'escrow' | 'payout') => ({ what, env: k, kind, address: env[k] || undefined });
       return sepoliaFacts({
         operator: await rail.operator.getAddress(),
         registryAddress: registry,
@@ -574,9 +633,9 @@ async function main() {
           admin: env.CUSTODY_ADMIN!, guardians: list(env, 'CUSTODY_GUARDIANS'), forbidden: list(env, 'CUSTODY_FORBIDDEN_ADDRESSES'),
           legacyTreasury: env.RAILS_SEPOLIA_LEGACY_TREASURY || undefined,
           legacyPausable: [
-            pausable('legacy escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW'),
-            pausable('legacy payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT'),
-            pausable('previous escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS'),
+            pausable('legacy escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW', 'escrow'),
+            pausable('legacy payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT', 'payout'),
+            pausable('previous escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', 'escrow'),
           ],
           hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
@@ -588,6 +647,8 @@ async function main() {
         payout: new ethers.Contract(rail.payout.target as string, abi('RedemptionPayout'), p) as any,
         vaultAt: (v) => new ethers.Contract(v, abi('ReserveVault'), p) as any,
         pausedAt: (x) => new ethers.Contract(x, PAUSED, p).paused(),
+        legacyRoleId: (x, name) => legacyRoleId(() => new ethers.Contract(x, LEGACY_VIEWS, p).getFunction(name)()),
+        legacyHasRole: (x, role, who) => new ethers.Contract(x, LEGACY_VIEWS, p).hasRole(role, who),
         balanceOf: (x) => token.balanceOf(x),
         tokenDecimals: () => token.decimals(),
         repo,
