@@ -32,7 +32,9 @@
     "mint": "dotenv -e .env -- tsx src/mint.ts",
     "kyc:approve": "dotenv -e .env -- tsx src/kyc-approve.ts",
     "vault:recover": "dotenv -e .env -- tsx src/vault-recover.ts",
-    "rails:stellar:setup": "tsx src/rails/stellar-setup.ts"
+    "rails:stellar:setup": "tsx src/rails/stellar-setup.ts",
+    "custody:stellar:deploy": "dotenv -e .env -- tsx src/rails/reserves/deploy-stellar-custody.ts",
+    "custody:check": "dotenv -e .env -- tsx src/rails/reserves/custody-check.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
