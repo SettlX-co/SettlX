@@ -46,7 +46,7 @@ pub enum Key {
 
 /// Where reserves on Stellar may go, and the only way a vault is born.
 /// Same rules as the EVM VaultRegistry + VaultFactory: additions wait the
-/// delay, removals are immediate (a guardian's waits it too), a guardian declaration is final, and every
+/// delay, listing removals are immediate (a guardian's removal waits the delay), a guardian declaration is final, and every
 /// vault is owned by [owner0, cosigner, cold] with the last two set here.
 #[contract]
 pub struct VaultRegistry;
@@ -119,6 +119,9 @@ impl VaultRegistry {
         let owners: Vec<Address> = soroban_sdk::vec![&env, owner0, c.cosigner.clone(), c.cold.clone()];
         let vault = env.deployer().with_current_contract(salt)
             .deploy_v2(c.vault_wasm.clone(), (c.token.clone(), env.current_contract_address(), c.delay, owners));
+        // The address is predictable from the salt; one the admin already
+        // protected through set_keys would be a vault guardians cannot judge.
+        if flag(&env, Key::Protected(vault.clone())) { panic!("vault address is protected"); }
         set_flag(&env, Key::FromRegistry(vault.clone()));
         list(&env, &vault, KIND_VAULT, env.ledger().timestamp() + c.delay);
         env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
@@ -168,9 +171,15 @@ impl VaultRegistry {
     /// A guardian carries the ledger time it joined; adding one that already
     /// is does not move it, so seniority cannot be reset (or earned) by re-adding.
     pub fn add_guardian(env: Env, who: Address) {
-        config(&env).admin.require_auth();
+        let admin = config(&env).admin;
+        admin.require_auth();
+        // The admin vouching for itself, or for a stamped key, would make the
+        // co-signature the admin's own.
+        if who == admin || flag(&env, Key::Protected(who.clone())) { panic!("cannot be a guardian"); }
+        // Already a guardian: nothing changes, and nothing is announced.
+        if is_guardian(&env, &who) { return; }
         let k = Key::Guardian(who.clone());
-        if !is_guardian(&env, &who) { env.storage().persistent().set(&k, &env.ledger().timestamp()); }
+        env.storage().persistent().set(&k, &env.ledger().timestamp());
         bump(&env, &k);
         env.events().publish((symbol_short!("grd_add"), who), ());
     }
@@ -207,6 +216,11 @@ impl VaultRegistry {
         // A rotation is public before it runs; a key a guardian declared in
         // the meantime must not be stamped into new vaults.
         if flag(&env, Key::Compromised(cosigner.clone())) || flag(&env, Key::Compromised(cold.clone())) { panic!("key is compromised"); }
+        // Protecting an address takes it out of a single guardian's reach, so a
+        // guardian, a vault or a listed address cannot be made a key.
+        for k in [&cosigner, &cold] {
+            if is_guardian(&env, k) || flag(&env, Key::FromRegistry(k.clone())) || entry(&env, k).is_some() { panic!("not a key"); }
+        }
         c.cosigner = cosigner.clone();
         c.cold = cold.clone();
         set_flag(&env, Key::Protected(cosigner.clone()));
@@ -220,7 +234,10 @@ impl VaultRegistry {
         let is_admin = by == config(&env).admin;
         // One guardian must not be able to leave every vault with a single
         // usable owner, so the shared keys are the admin's alone to declare.
-        if flag(&env, Key::Protected(who.clone())) && !is_admin { panic!("only the admin declares a stamped key"); }
+        // A vault is never a stamped key, so protecting its address (as the admin
+        // can through set_keys) must not take it out of the guardians' reach.
+        let vault_like = flag(&env, Key::FromRegistry(who.clone())) || entry(&env, &who).is_some();
+        if flag(&env, Key::Protected(who.clone())) && !is_admin && !vault_like { panic!("only the admin declares a stamped key"); }
         if !is_guardian(&env, &by) && !is_admin { panic!("not a guardian"); }
         set_flag(&env, Key::Compromised(who.clone()));
         env.storage().persistent().remove(&Key::Entry(who.clone()));
@@ -238,11 +255,11 @@ impl VaultRegistry {
     pub fn is_compromised(env: Env, who: Address) -> bool { flag(&env, Key::Compromised(who)) }
     pub fn is_protected(env: Env, who: Address) -> bool { flag(&env, Key::Protected(who)) }
     pub fn is_guardian(env: Env, who: Address) -> bool { is_guardian(&env, &who) }
-    /// A guardian for at least the registry delay and not declared: the only
+    /// A guardian for at least the registry delay, not declared and not a stamped key: the only
     /// kind whose co-signature the admin's fallback rescue accepts.
     pub fn is_senior_guardian(env: Env, who: Address) -> bool {
         match guardian_since(&env, &who) {
-            Some(since) => since + config(&env).delay <= env.ledger().timestamp() && !flag(&env, Key::Compromised(who)),
+            Some(since) => since + config(&env).delay <= env.ledger().timestamp() && !flag(&env, Key::Compromised(who.clone())) && !flag(&env, Key::Protected(who)),
             None => false,
         }
     }

@@ -495,13 +495,6 @@ fn a_guardian_still_declares_a_destination_or_a_server_key() {
     assert!(t.reg.is_compromised(&t.hot));
 }
 
-#[test]
-fn the_admin_listed_as_a_guardian_still_declares_a_stamped_key() {
-    let t = setup(DAY);
-    t.reg.add_guardian(&t.admin);
-    t.reg.declare_compromised(&t.admin, &t.cold);
-    assert!(t.reg.is_compromised(&t.cold));
-}
 
 #[test]
 fn set_keys_protects_the_new_pair_and_never_unprotects_the_old_one() {
@@ -754,6 +747,9 @@ fn a_declared_guardian_is_not_senior_but_stays_a_guardian() {
     t.reg.declare_compromised(&t.admin, &g);
     assert!(!t.reg.is_senior_guardian(&g));
     assert!(t.reg.is_guardian(&g));
+    // Declared, it can still declare a target.
+    t.reg.declare_compromised(&g, &t.hot);
+    assert!(t.reg.is_compromised(&t.hot));
 }
 
 #[test]
@@ -946,4 +942,124 @@ fn removing_every_guardian_does_not_open_the_fallback_to_the_admin_alone() {
     // No guardian left: the admin cannot name one, not even itself.
     assert!(a.try_admin_rescue(&g, &healthy, &1, &salt(&t, 57)).is_err());
     assert!(a.try_admin_rescue(&t.admin, &healthy, &1, &salt(&t, 57)).is_err());
+}
+
+// ---- protecting an address must not take it out of the guardians' reach ----
+
+/// Marks `who` protected as a corrupted or legacy state would, which no public call can do for a vault.
+fn force_protected(t: &T, who: &Address) {
+    t.env.as_contract(&t.reg.address, || set_flag(&t.env, Key::Protected(who.clone())));
+}
+
+#[test]
+fn a_guardian_declares_a_protected_registry_vault() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 60));
+    force_protected(&t, &v);
+    t.reg.declare_compromised(&g, &v);
+    assert!(t.reg.is_compromised(&v));
+}
+
+#[test]
+fn a_guardian_declares_a_protected_listed_address_but_never_a_stamped_key() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    // The admin protects a fresh pair, then lists one of them as a destination.
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    t.reg.set_keys(&c2, &k2);
+    // Unlisted stamped keys stay the admin's alone, old pair and new.
+    assert!(t.reg.try_declare_compromised(&g, &c2).is_err());
+    assert!(t.reg.try_declare_compromised(&g, &k2).is_err());
+    assert!(t.reg.try_declare_compromised(&g, &t.cosigner).is_err());
+    assert!(!t.reg.is_compromised(&c2));
+    // Once listed, an address is one guardians can judge.
+    t.reg.announce(&c2, &KIND_HOT);
+    t.reg.declare_compromised(&g, &c2);
+    assert!(t.reg.is_compromised(&c2));
+    assert!(!t.reg.is_destination(&c2));
+}
+
+#[test]
+fn a_protected_key_cannot_be_added_as_a_guardian_and_is_never_senior() {
+    let t = setup(DAY);
+    assert!(t.reg.try_add_guardian(&t.cosigner).is_err());
+    assert!(t.reg.try_add_guardian(&t.cold).is_err());
+    assert!(!t.reg.is_guardian(&t.cosigner));
+    // Even a guardian record that got protected some other way is not senior.
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, DAY);
+    assert!(t.reg.is_senior_guardian(&g));
+    force_protected(&t, &g);
+    assert!(t.reg.is_guardian(&g));
+    assert!(!t.reg.is_senior_guardian(&g));
+}
+
+#[test]
+#[should_panic(expected = "cannot be a guardian")]
+fn the_admin_cannot_be_a_guardian() {
+    let t = setup(DAY);
+    t.reg.add_guardian(&t.admin);
+}
+
+#[test]
+fn set_keys_refuses_a_guardian_a_vault_and_a_listed_address() {
+    let t = setup(DAY);
+    let fresh = Address::generate(&t.env);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 61));
+    // As the co-signer or as the cold key: a guardian (even one aging for a delay), a vault, the hot wallet.
+    for bad in [&g, &v, &t.hot] {
+        assert!(t.reg.try_set_keys(bad, &fresh).is_err());
+        assert!(t.reg.try_set_keys(&fresh, bad).is_err());
+    }
+    assert_eq!(t.reg.keys(), (t.cosigner.clone(), t.cold.clone()));
+    assert!(!t.reg.is_protected(&g));
+    assert!(!t.reg.is_protected(&v));
+    assert!(!t.reg.is_protected(&fresh));
+    // A guardian removed after its delay is just an address again.
+    t.reg.remove_guardian(&g);
+    at(&t, DAY);
+    t.reg.finalize_guardian_removal(&g);
+    t.reg.set_keys(&g, &fresh);
+    assert!(t.reg.is_protected(&g));
+}
+
+#[test]
+#[should_panic(expected = "vault address is protected")]
+fn a_vault_cannot_be_created_at_an_address_already_protected() {
+    let t = setup(DAY);
+    let s = salt(&t, 62);
+    let predicted = t.env.deployer().with_address(t.reg.address.clone(), s.clone()).deployed_address();
+    force_protected(&t, &predicted);
+    t.reg.create_vault(&t.creator, &Address::generate(&t.env), &s);
+}
+
+#[test]
+fn a_guardian_vetoes_an_admin_rescue_target_even_if_the_admin_protected_it() {
+    let t = setup(DAY);
+    let (a, healthy, g, _owner0) = stranded(&t);
+    let id = a.admin_rescue(&g, &healthy, &500, &salt(&t, 63));
+    // The admin protects the target; the guardian declares it anyway.
+    force_protected(&t, &healthy);
+    t.reg.declare_compromised(&g, &healthy);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(a.try_execute(&id).is_err());
+    let tok = token::Client::new(&t.env, &t.token);
+    assert_eq!(tok.balance(&healthy), 0);
+    assert_eq!(tok.balance(&a.address), 500);
+}
+
+#[test]
+fn adding_an_existing_guardian_publishes_nothing() {
+    use soroban_sdk::testutils::Events;
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.add_guardian(&g);
+    assert_eq!(t.env.events().all().filter_by_contract(&t.reg.address).events().len(), 0);
 }
