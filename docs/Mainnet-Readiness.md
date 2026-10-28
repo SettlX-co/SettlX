@@ -98,7 +98,7 @@ contract and vault registry, a funded gas wallet, and its vaults.
 
 | # | Chain | USDC | Status | Notes |
 |---|---|---|---|---|
-| G1.0 | Generic EVM rail and chain registry | | Open | Unlocks every chain below. |
+| G1.0 | Generic EVM rail and chain registry | | Open | Unlocks every chain below, and BNB, Metis and Robinhood (G3). Token decimals per chain. |
 | G1.1 | Ethereum | Native | Open | Built on Sepolia today. Gas is costly: see E6. |
 | G1.2 | Base | Native | Open | |
 | G1.3 | Arbitrum | Native | Open | |
@@ -128,18 +128,22 @@ multisig or an audited program) and its own payout code, and its own audit (B1).
 | G2.6 | Hedera | Native | Open | USDC is a Hedera token, not an ERC-20, though Hedera runs EVM contracts: accounts must be associated with it first. Native threshold keys. |
 | G2.7 | NEAR | Native | Open | A receiving account must be registered with the USDC contract (a small storage deposit). |
 
-### G3. Chains without native USDC: a decision first
+### G3. Chains whose dollar is not Circle's USDC: decided, included
 
-On these, the dollar is someone else's token. Accepting it means SecureX tokens
-backed partly by a different issuer or by a bridge, with that risk carried by
-every account. Each needs a decision (SettlX + counsel) before any code.
+Decided 2026-10-28: these are bridged like the others. Each chain's vaults hold
+that chain's dollar, SecureX mints 1:1 on the way in and burns on the way out,
+nothing moves between chains. What this accepts: a SecureX token is no longer
+backed by USDC alone but by each chain's dollar, and an account can come in with
+one dollar and go out with another (in with USDT on Tron, out with USDC on Base)
+at 1:1. The bridge map should show the backing per issuer.
 
-| # | Chain | Dollar available | Status | Notes |
+| # | Chain | Dollar held | Status | Notes |
 |---|---|---|---|---|
-| G3.1 | BNB Chain | Binance-Peg USDC (bridged, not Circle) | Decision | EVM: code as G1 once decided. |
-| G3.2 | Metis | Bridged USDC | Decision | EVM: code as G1 once decided. |
-| G3.3 | Robinhood Chain | USDG (Paxos); USDC arrives converted to USDG | Decision | EVM (Arbitrum based), mainnet since July 2026. |
-| G3.4 | Tron | USDT only: Circle ended USDC on Tron in 2024, citing risk management | Decision | Contracts port (Solidity), but it means a second stablecoin, and the compliance view of Tron flows needs counsel. |
+| G3.1 | BNB Chain | Binance-Peg USDC | Open | EVM: a G1 entry. It has 18 decimals, not 6, which the generic rail must handle. |
+| G3.2 | Metis | Bridged USDC | Open | EVM: a G1 entry. |
+| G3.3 | Robinhood Chain | USDG (Paxos) | Open | EVM: a G1 entry. USDC sent there arrives as USDG. |
+| G3.4 | Tron | USDT | Open | Its own rail: contracts port from Solidity, but addresses and tooling are Tron's. Counsel to look at Tron flows for screening (C, A2). |
+| G3.5 | Backing per issuer on the bridge map, and a limit per issuer if wanted | Platform | Open | So the share of SecureX money behind each dollar is always visible. |
 
 ### The principle, on every chain
 
