@@ -109,6 +109,9 @@ contract and vault registry, a funded gas wallet, and its vaults.
 | G1.8 | Monad | Native | Open | |
 | G1.9 | Sonic | Native | Open | |
 | G1.10 | Injective (its EVM) | Native | Open | |
+| G1.11 | Cronos | Native | Open | |
+| G1.12 | Plasma | Native | Open | A stablecoin chain built mostly around USDT; USDC is there too. |
+| G1.13 | World Chain | Native | Open | |
 
 ### G2. Chains outside the EVM with native USDC: one rail each
 
@@ -121,6 +124,9 @@ multisig or an audited program) and its own payout code, and its own audit (B1).
 | G2.2 | Solana | Native | Open | SPL token; vaults on an audited multisig program. |
 | G2.3 | Sui | Native | Open | Move; native multisig accounts. |
 | G2.4 | Aptos | Native | Open | Move; native multisig accounts. |
+| G2.5 | Algorand | Native | Open | A receiving account must opt in to USDC first, as a Stellar account needs a trustline. Native multisig. |
+| G2.6 | Hedera | Native | Open | USDC is a Hedera token, not an ERC-20, though Hedera runs EVM contracts: accounts must be associated with it first. Native threshold keys. |
+| G2.7 | NEAR | Native | Open | A receiving account must be registered with the USDC contract (a small storage deposit). |
 
 ### G3. Chains without native USDC: a decision first
 
