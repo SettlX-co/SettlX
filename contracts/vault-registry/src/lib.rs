@@ -100,6 +100,8 @@ fn list(env: &Env, who: &Address, kind: u32, active_at: u64) {
 impl VaultRegistry {
     pub fn __constructor(env: Env, admin: Address, delay: u64, vault_wasm: BytesN<32>, token: Address, cosigner: Address, cold: Address, hot: Address) {
         if delay < MIN_DELAY && !on_testnet(&env) { panic!("delay below one day"); }
+        // A stamped key listed as a destination could be declared by one guardian.
+        if hot == cosigner || hot == cold { panic!("key is protected"); }
         set_flag(&env, Key::Protected(cosigner.clone()));
         set_flag(&env, Key::Protected(cold.clone()));
         env.storage().instance().set(&Key::Config, &Config { admin, delay, vault_wasm, token, cosigner, cold });
@@ -145,6 +147,9 @@ impl VaultRegistry {
         // Vault kind belongs to what this registry built; the admin cannot
         // dress an arbitrary address up as a vault.
         if kind == KIND_VAULT && !flag(&env, Key::FromRegistry(who.clone())) { panic!("not from this registry"); }
+        // A listed address is one a single guardian may declare, so a stamped
+        // key (admin-only to declare) can never be listed.
+        if flag(&env, Key::Protected(who.clone())) { panic!("key is protected"); }
         let c = config(&env);
         list(&env, &who, kind, env.ledger().timestamp() + c.delay);
     }
@@ -176,8 +181,8 @@ impl VaultRegistry {
         // The admin vouching for itself, or for a stamped key, would make the
         // co-signature the admin's own.
         if who == admin || flag(&env, Key::Protected(who.clone())) { panic!("cannot be a guardian"); }
-        // Already a guardian: nothing changes, and nothing is announced.
-        if is_guardian(&env, &who) { return; }
+        // Already a guardian: its record is kept alive, nothing else changes, nothing is announced.
+        if is_guardian(&env, &who) { bump(&env, &Key::Guardian(who)); return; }
         let k = Key::Guardian(who.clone());
         env.storage().persistent().set(&k, &env.ledger().timestamp());
         bump(&env, &k);

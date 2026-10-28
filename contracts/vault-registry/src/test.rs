@@ -967,19 +967,56 @@ fn a_guardian_declares_a_protected_listed_address_but_never_a_stamped_key() {
     let t = setup(DAY);
     let g = Address::generate(&t.env);
     t.reg.add_guardian(&g);
-    // The admin protects a fresh pair, then lists one of them as a destination.
     let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
     t.reg.set_keys(&c2, &k2);
-    // Unlisted stamped keys stay the admin's alone, old pair and new.
+    // Stamped keys stay the admin's alone, old pair and new...
     assert!(t.reg.try_declare_compromised(&g, &c2).is_err());
     assert!(t.reg.try_declare_compromised(&g, &k2).is_err());
     assert!(t.reg.try_declare_compromised(&g, &t.cosigner).is_err());
     assert!(!t.reg.is_compromised(&c2));
-    // Once listed, an address is one guardians can judge.
-    t.reg.announce(&c2, &KIND_HOT);
-    t.reg.declare_compromised(&g, &c2);
-    assert!(t.reg.is_compromised(&c2));
+    // ...and can no longer be listed as a destination to open them to a guardian.
+    assert!(t.reg.try_announce(&c2, &KIND_HOT).is_err());
+    assert!(t.reg.try_announce(&t.cold, &KIND_HOT).is_err());
     assert!(!t.reg.is_destination(&c2));
+    // A listed address that is protected nonetheless (forced: no public call
+    // produces it) is one a guardian can judge.
+    let listed = Address::generate(&t.env);
+    t.reg.announce(&listed, &KIND_HOT);
+    force_protected(&t, &listed);
+    t.reg.declare_compromised(&g, &listed);
+    assert!(t.reg.is_compromised(&listed));
+    assert!(!t.reg.is_destination(&listed));
+}
+
+#[test]
+#[should_panic(expected = "key is protected")]
+fn the_constructor_refuses_a_hot_wallet_that_is_a_stamped_key() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let (cosigner, cold) = (Address::generate(&env), Address::generate(&env));
+    let wasm = env.deployer().upload_contract_wasm(vault::WASM);
+    env.register(VaultRegistry, (admin, DAY, wasm, sac.address(), cosigner.clone(), cold, cosigner));
+}
+
+#[test]
+fn re_adding_an_existing_guardian_refreshes_its_ttl_but_announces_nothing() {
+    use soroban_sdk::testutils::storage::Persistent as _;
+    use soroban_sdk::testutils::Events;
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    let ttl = |t: &T| t.env.as_contract(&t.reg.address, || t.env.storage().persistent().get_ttl(&Key::Guardian(g.clone())));
+    let fresh = ttl(&t);
+    // Run the ledger most of the way to expiry (inside the extension threshold).
+    t.env.ledger().with_mut(|l| l.sequence_number += TTL_EXTEND_TO - 1_000);
+    let aged = ttl(&t);
+    assert!(aged < TTL_THRESHOLD);
+    t.reg.add_guardian(&g);
+    assert_eq!(t.env.events().all().filter_by_contract(&t.reg.address).events().len(), 0);
+    let refreshed = ttl(&t);
+    assert!(refreshed > aged && refreshed >= TTL_EXTEND_TO - 1, "{fresh} {aged} {refreshed}");
 }
 
 #[test]
