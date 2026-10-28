@@ -1,0 +1,103 @@
+import { ethers } from 'ethers';
+import type { ChainFacts } from './policy';
+
+/** Chain facts without the pending-refill total, which the server derives from the audit log. */
+export type BaseFacts = Omit<ChainFacts, 'pendingRefills'>;
+
+/**
+ * The EIP-712 message ReserveVault.transferDigest hashes: domain
+ * ("SettlX reserve vault", "1", chainId, vault) and
+ * Transfer(address to,uint256 amount,bytes32 salt). Nothing else is ever
+ * signed with the co-signer's EVM key.
+ */
+export function evmTransferTypedData(chainId: bigint, vault: string, to: string, amount: bigint, salt: string) {
+  return {
+    domain: { name: 'SettlX reserve vault', version: '1', chainId, verifyingContract: vault },
+    types: { Transfer: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }, { name: 'salt', type: 'bytes32' }] },
+    value: { to, amount, salt },
+  };
+}
+
+/** ReserveVault.transferId: keccak256(abi.encode(to, amount, salt)). */
+export function evmTransferId(to: string, amount: bigint, salt: string): string {
+  return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['address', 'uint256', 'bytes32'], [to, amount, salt]));
+}
+
+// Minimal fragments of the contracts in contract-deltas.md; the deal-engine's ABI files are not ours to depend on.
+const REGISTRY = [
+  'function factoryBuilt(address) view returns (bool)',
+  'function entries(address) view returns (uint8 kind, uint64 activeAt)',
+  'function isDestination(address) view returns (bool)',
+  'function isCompromised(address) view returns (bool)',
+];
+const VAULT = [
+  'function owner1() view returns (address)',
+  'function owner2() view returns (address)',
+  'function spent(bytes32) view returns (bool)',
+];
+const ERC20 = ['function balanceOf(address) view returns (uint256)'];
+
+const KIND_VAULT = 1;
+const KIND_PAYOUT = 2;
+
+/** What this co-signer is configured with, never what a request says. */
+export interface EvmChain {
+  registry: string;
+  token: string;
+  /** The RedemptionPayout contract: the only "hot" destination a refill may go to. */
+  hot: string;
+  /** The cold key: owner 2 of every vault this co-signer will move money into. */
+  cold: string;
+  /** This co-signer's own address: owner 1 of every vault it co-signs for. */
+  me: string;
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Everything the policy needs about a move, read from the co-signer's own RPC.
+ * Liveness of the destination comes from the registry's own `isDestination`
+ * (the chain's clock, not ours). A vault's owners are read only from a vault
+ * the factory built: anything else could answer whatever it likes.
+ */
+export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, vault: string, to: string): Promise<BaseFacts> {
+  const r = new ethers.Contract(c.registry, REGISTRY, runner);
+  const [vaultBuilt, vaultEntry, toBuilt, toEntry, toLive, toCompromised, hotBalance] = await Promise.all([
+    r.factoryBuilt(vault) as Promise<boolean>,
+    r.entries(vault) as Promise<ethers.Result>,
+    r.factoryBuilt(to) as Promise<boolean>,
+    r.entries(to) as Promise<ethers.Result>,
+    r.isDestination(to) as Promise<boolean>,
+    r.isCompromised(to) as Promise<boolean>,
+    new ethers.Contract(c.token, ERC20, runner).balanceOf(c.hot) as Promise<bigint>,
+  ]);
+  const owners = async (v: string): Promise<[string, string]> => {
+    const k = new ethers.Contract(v, VAULT, runner);
+    return Promise.all([k.owner1() as Promise<string>, k.owner2() as Promise<string>]);
+  };
+  const [vaultOwners, toOwners] = await Promise.all([vaultBuilt ? owners(vault) : null, toBuilt ? owners(to) : null]);
+  const toKind = Number(toEntry[0]);
+  return {
+    vaultFromRegistry: vaultBuilt,
+    // Listed even while its delay runs, so a draining vault still qualifies; a not-yet-active one holds nothing.
+    vaultListed: Number(vaultEntry[0]) === KIND_VAULT,
+    iAmOwner: vaultOwners !== null && same(vaultOwners[0], c.me),
+    destinationKind: !toLive ? 'none'
+      : toKind === KIND_VAULT ? 'vault'
+      : toKind === KIND_PAYOUT && same(to, c.hot) ? 'hot'
+      : 'none',
+    destinationFromRegistry: toBuilt,
+    destinationOwnersOk: toOwners !== null && same(toOwners[0], c.me) && same(toOwners[1], c.cold),
+    destinationCompromised: toCompromised,
+    hotBalance,
+  };
+}
+
+/**
+ * A signed refill stops counting toward the hot ceiling once the vault marks
+ * its id spent (executed or cancelled). Until then it may still be proposed:
+ * an EVM signature does not expire.
+ */
+export async function evmRefillSettled(runner: ethers.ContractRunner, vault: string, transferId: string): Promise<boolean> {
+  return (await new ethers.Contract(vault, VAULT, runner).spent(transferId)) as boolean;
+}

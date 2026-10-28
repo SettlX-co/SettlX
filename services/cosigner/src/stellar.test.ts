@@ -1,0 +1,118 @@
+import { Address, Keypair, nativeToScVal, xdr, StrKey } from '@stellar/stellar-sdk';
+import { parseProposeEntry, readStellarFacts, stellarRefillSettled, type StellarChain, type View } from './stellar';
+import { proposeEntry } from './entry-fixture';
+
+function entry(fn: string, credential: string, nested = 0) {
+  return proposeEntry({ fn, credential, nested });
+}
+
+test('parses a propose authorisation', () => {
+  const me = Keypair.random().publicKey();
+  const e = entry('propose', me);
+  const p = parseProposeEntry(e.xdr);
+  expect(p).toMatchObject({ vault: e.vault, a: e.a, b: me, to: e.to, amount: 5n, credential: me, nested: 0, fn: 'propose' });
+  expect(p.salt).toBe('01'.repeat(32));
+});
+
+test('reports the function and nested calls so the caller can refuse them', () => {
+  const me = Keypair.random().publicKey();
+  expect(parseProposeEntry(entry('cancel', me).xdr).fn).toBe('cancel');
+  expect(parseProposeEntry(entry('propose', me, 1).xdr).nested).toBe(1);
+});
+
+test('a propose whose arguments are not (address, address, address, i128, bytes32) is refused', () => {
+  const me = Keypair.random().publicKey();
+  const A = (k = Keypair.random().publicKey()) => new Address(k).toScVal();
+  const bad: xdr.ScVal[][] = [
+    [A(), A(me), A(), nativeToScVal(5n, { type: 'i128' })], // missing salt
+    [A(), A(me), A(), nativeToScVal(5n, { type: 'u64' }), nativeToScVal(Buffer.alloc(32))], // amount not i128
+    [A(), A(me), A(), nativeToScVal(5n, { type: 'i128' }), nativeToScVal(Buffer.alloc(31))], // short salt
+    [A(), A(me), nativeToScVal('x', { type: 'symbol' }), nativeToScVal(5n, { type: 'i128' }), nativeToScVal(Buffer.alloc(32))],
+    [A(), A(me), A(), nativeToScVal(5n, { type: 'i128' }), nativeToScVal(Buffer.alloc(32)), A()], // extra arg
+  ];
+  for (const args of bad) expect(() => parseProposeEntry(proposeEntry({ credential: me, args }).xdr)).toThrow();
+});
+
+test('a source-account credential is refused', () => {
+  const e = xdr.SorobanAuthorizationEntry.fromXDR(entry('propose', Keypair.random().publicKey()).xdr, 'base64');
+  e.credentials(xdr.SorobanCredentials.sorobanCredentialsSourceAccount());
+  expect(() => parseProposeEntry(e.toXDR('base64'))).toThrow();
+});
+
+// ---- chain facts through a stub view ----
+
+const C = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n));
+const G = () => Keypair.random().publicKey();
+const me = G(); const cold = G(); const hot = G(); const registry = C(1); const asset = C(2);
+const chain: StellarChain = { registry, asset, hot, cold, me };
+
+function stubView(w: {
+  fromRegistry?: string[]; kinds?: Record<string, number>; live?: string[]; compromised?: string[];
+  owners?: Record<string, string[]>; hotBalance?: bigint;
+}): View & { calls: string[] } {
+  const calls: string[] = [];
+  const f = async (contract: string, fn: string, args: xdr.ScVal[]) => {
+    const arg = args[0] ? Address.fromScVal(args[0]).toString() : '';
+    calls.push(`${contract}.${fn}(${arg})`);
+    if (contract === registry) {
+      if (fn === 'from_registry') return (w.fromRegistry ?? []).includes(arg);
+      if (fn === 'kind_of') return w.kinds?.[arg] ?? 0;
+      if (fn === 'is_destination') return (w.live ?? []).includes(arg);
+      if (fn === 'is_compromised') return (w.compromised ?? []).includes(arg);
+    }
+    if (contract === asset && fn === 'balance') return arg === hot ? (w.hotBalance ?? 0n) : 0n;
+    if (fn === 'owners' && w.owners?.[contract]) return w.owners[contract];
+    throw new Error(`no ${fn} on ${contract}`);
+  };
+  return Object.assign(f, { calls });
+}
+
+test('a refill from a co-owned registry vault to the configured hot wallet', async () => {
+  const vault = C(3);
+  const v = stubView({ fromRegistry: [vault], kinds: { [vault]: 1, [hot]: 2 }, live: [vault, hot], owners: { [vault]: [G(), me, cold] }, hotBalance: 7n });
+  expect(await readStellarFacts(v, chain, vault, hot)).toEqual({
+    vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
+    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
+    destinationCompromised: false, hotBalance: 7n,
+  });
+});
+
+test('a rotation needs the destination built by the registry and owned [*, me, cold]', async () => {
+  const vault = C(3); const dest = C(4); const rogue = C(5);
+  const base = { fromRegistry: [vault, dest, rogue], kinds: { [vault]: 1, [dest]: 1, [rogue]: 1 }, live: [vault, dest, rogue] };
+  const v = stubView({ ...base, owners: { [vault]: [G(), me, cold], [dest]: [G(), me, cold], [rogue]: [G(), me, G()] } });
+  expect(await readStellarFacts(v, chain, vault, dest)).toMatchObject({ destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: true });
+  expect(await readStellarFacts(v, chain, vault, rogue)).toMatchObject({ destinationKind: 'vault', destinationOwnersOk: false });
+});
+
+test('a vault not built by the registry is never asked for its owners', async () => {
+  const vault = C(3); const dest = C(6);
+  const v = stubView({ fromRegistry: [vault], kinds: { [vault]: 1, [dest]: 1 }, live: [vault, dest], owners: { [vault]: [G(), me, cold] } });
+  expect(await readStellarFacts(v, chain, vault, dest)).toMatchObject({ destinationFromRegistry: false, destinationOwnersOk: false });
+  expect(v.calls.some((c) => c.startsWith(`${dest}.owners`))).toBe(false);
+});
+
+test('another key in owner slot 1, another hot wallet, a declared destination', async () => {
+  const vault = C(3); const otherHot = G();
+  const v = stubView({
+    fromRegistry: [vault], kinds: { [vault]: 1, [otherHot]: 2, [hot]: 2 }, live: [vault, otherHot, hot],
+    compromised: [hot], owners: { [vault]: [me, G(), cold] },
+  });
+  expect(await readStellarFacts(v, chain, vault, otherHot)).toMatchObject({ iAmOwner: false, destinationKind: 'none' });
+  expect(await readStellarFacts(v, chain, vault, hot)).toMatchObject({ destinationKind: 'hot', destinationCompromised: true });
+});
+
+test('a signed refill counts until it is spent, or until its authorisation expired unused', async () => {
+  const vault = C(3);
+  const state = { spent: false, pending: null as null | object, ledger: 100 };
+  const view: View = async (_c, fn) => (fn === 'spent' ? state.spent : fn === 'pending' ? state.pending : undefined);
+  const latest = async () => state.ledger;
+  const id = 'ab'.repeat(32);
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(false); // still usable
+  state.ledger = 121;
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(true); // expired, never proposed
+  state.pending = { to: 'x', amount: 5n, ready_at: 1n };
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(false); // proposed, waiting
+  state.pending = null; state.spent = true;
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(true); // executed or cancelled
+});

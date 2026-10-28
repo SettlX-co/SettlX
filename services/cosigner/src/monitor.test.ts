@@ -1,0 +1,182 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ethers } from 'ethers';
+import { Address, Contract, Keypair, nativeToScVal, rpc, StrKey, xdr } from '@stellar/stellar-sdk';
+import { AuditLog } from './audit';
+import { pollEvm, pollStellar } from './monitor';
+
+const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
+type Page = { text: string; urgent: boolean };
+const pager = () => { const pages: Page[] = []; return { pages, page: async (text: string, urgent: boolean) => { pages.push({ text, urgent }); } }; };
+
+// ---------------- EVM ----------------
+
+const REG = new ethers.Interface([
+  'event Announced(address indexed who, uint8 kind, uint64 activeAt)',
+  'event Removed(address indexed who)',
+  'event Compromised(address indexed who, address indexed by)',
+  'event KeyProtected(address indexed who)',
+  'event GuardianRemovalScheduled(address indexed who, uint64 at)',
+  'event RoleGranted(bytes32 indexed role, address indexed account, address indexed sender)',
+  'event RoleRevoked(bytes32 indexed role, address indexed account, address indexed sender)',
+]);
+const FAC = new ethers.Interface([
+  'event KeysChanged(address cosigner, address cold)',
+  'event RoleGranted(bytes32 indexed role, address indexed account, address indexed sender)',
+  'event VaultCreated(address indexed vault, address owner0, address cosigner, address cold, uint64 activeAt)',
+]);
+const VAULT = new ethers.Interface([
+  'event Proposed(bytes32 indexed id, address indexed to, uint256 amount, uint64 readyAt)',
+  'event RescueProposed(bytes32 indexed id, address indexed signer)',
+  'event AdminRescueCosigned(bytes32 indexed id, address indexed guardian)',
+]);
+const a = () => ethers.Wallet.createRandom().address;
+const registry = a(); const factory = a(); const vault = a(); const stranger = a();
+
+function log(iface: ethers.Interface, address: string, name: string, args: unknown[]): ethers.Log {
+  const { data, topics } = iface.encodeEventLog(name, args);
+  return { address, data, topics, transactionHash: '0x' + 'ee'.repeat(32), blockNumber: 5 } as unknown as ethers.Log;
+}
+
+function evmSource(logs: ethers.Log[]) {
+  const filters: ethers.Filter[] = [];
+  return {
+    filters,
+    getLogs: async (f: ethers.Filter) => {
+      filters.push(f);
+      const addrs = f.address ? (Array.isArray(f.address) ? f.address : [f.address]).map((x) => String(x).toLowerCase()) : null;
+      const topics = (f.topics?.[0] ?? null) as string[] | string | null;
+      return logs.filter((l) => (!addrs || addrs.includes(l.address.toLowerCase()))
+        && (!topics || (Array.isArray(topics) ? topics : [topics]).includes(l.topics[0])));
+    },
+  };
+}
+
+test('every registry and factory event pages the guardians urgently, except routine vault creation', async () => {
+  const guardian = ethers.id('GUARDIAN_ROLE');
+  const src = evmSource([
+    log(REG, registry, 'Announced', [a(), 2, 100]),
+    log(REG, registry, 'Removed', [a()]),
+    log(REG, registry, 'Compromised', [a(), a()]),
+    log(REG, registry, 'KeyProtected', [a()]),
+    log(REG, registry, 'GuardianRemovalScheduled', [a(), 100]),
+    log(REG, registry, 'RoleGranted', [guardian, a(), a()]),
+    log(REG, registry, 'RoleRevoked', [guardian, a(), a()]),
+    log(FAC, factory, 'KeysChanged', [a(), a()]),
+    log(FAC, factory, 'RoleGranted', [ethers.id('CREATOR_ROLE'), a(), a()]),
+    log(FAC, factory, 'VaultCreated', [a(), a(), a(), a(), 100]),
+  ]);
+  const { pages, page } = pager();
+  await pollEvm(src, { registry, factory, factoryBuilt: async () => true }, audit(), page, 1, 10);
+  const names = ['Announced', 'Removed', 'Compromised', 'KeyProtected', 'GuardianRemovalScheduled', 'RoleGranted', 'RoleRevoked', 'KeysChanged', 'RoleGranted'];
+  expect(pages.filter((p) => p.urgent).map((p) => p.text.match(/ (\w+)\(/)![1])).toEqual(names);
+  expect(pages.find((p) => p.text.includes('RoleGranted'))!.text).toContain('GUARDIAN_ROLE');
+  expect(pages.filter((p) => !p.urgent).map((p) => p.text)).toEqual([expect.stringContaining('VaultCreated')]);
+});
+
+test('a vault proposal is paged; one this co-signer did not sign, and every rescue, urgently', async () => {
+  const ours = '0x' + '11'.repeat(32); const theirs = '0x' + '22'.repeat(32);
+  const log1 = audit();
+  log1.append({ at: 1, network: 'ethereum-sepolia', kind: 'evm', reason: 'REFILL', vault, to: a(), amount: '5', id: `${vault.toLowerCase()}:${ours}`, decision: 'signed' });
+  const src = evmSource([
+    log(VAULT, vault, 'Proposed', [ours, a(), 5n, 1_700_000_000n]),
+    log(VAULT, vault, 'Proposed', [theirs, a(), 9n, 1_700_000_000n]),
+    log(VAULT, vault, 'RescueProposed', [theirs, a()]),
+    log(VAULT, vault, 'AdminRescueCosigned', [theirs, a()]),
+    log(VAULT, stranger, 'Proposed', [theirs, a(), 9n, 1_700_000_000n]), // not a factory vault: ignored
+  ]);
+  const { pages, page } = pager();
+  await pollEvm(src, { registry, factory, factoryBuilt: async (x) => x.toLowerCase() === vault.toLowerCase() }, log1, page, 1, 10);
+  expect(pages.map((p) => [p.urgent, /NOT co-signed/.test(p.text), p.text.split(' ')[3].split('(')[0]])).toEqual([
+    [false, false, 'proposed'],
+    [true, true, 'proposed'],
+    [true, false, 'RescueProposed'],
+    [true, false, 'AdminRescueCosigned'],
+  ]);
+  expect(pages.every((p) => !p.text.includes(stranger))).toBe(true);
+});
+
+test('a proposal signed for one vault does not cover the same id on another vault', async () => {
+  const id = '0x' + '33'.repeat(32); const other = a();
+  const log1 = audit();
+  log1.append({ at: 1, network: 'ethereum-sepolia', kind: 'evm', reason: 'REFILL', vault, to: a(), amount: '5', id: `${vault.toLowerCase()}:${id}`, decision: 'signed' });
+  const { pages, page } = pager();
+  await pollEvm(evmSource([log(VAULT, other, 'Proposed', [id, a(), 5n, 1n])]), { registry, factory, factoryBuilt: async () => true }, log1, page, 1, 10);
+  expect(pages).toEqual([{ text: expect.stringContaining('NOT co-signed'), urgent: true }]);
+});
+
+// ---------------- Stellar ----------------
+
+const C = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n));
+const sreg = C(1); const svault = C(2); const sstranger = C(3);
+const sym = (s: string) => nativeToScVal(s, { type: 'symbol' });
+const addr = (s: string) => new Address(s).toScVal();
+
+function ev(contract: string, topic: xdr.ScVal[], value: xdr.ScVal, ledger = 10): rpc.Api.EventResponse {
+  return {
+    id: `${ledger}-${Math.random()}`, type: 'contract', ledger, ledgerClosedAt: '', transactionIndex: 0, operationIndex: 0,
+    inSuccessfulContractCall: true, txHash: 'ab'.repeat(32), contractId: new Contract(contract), topic, value,
+  } as rpc.Api.EventResponse;
+}
+
+function stellarSource(events: rpc.Api.EventResponse[]) {
+  const reqs: rpc.Api.GetEventsRequest[] = [];
+  const match = (e: rpc.Api.EventResponse, f: rpc.Api.EventFilter) =>
+    (!f.contractIds || f.contractIds.includes(e.contractId!.contractId()))
+    && (!f.topics || f.topics.some((t) => t[0] === e.topic[0].toXDR('base64')));
+  return {
+    reqs,
+    getEvents: async (r: rpc.Api.GetEventsRequest): Promise<rpc.Api.GetEventsResponse> => {
+      reqs.push(r);
+      const all = events.filter((e) => r.filters.some((f) => match(e, f)));
+      const from = r.cursor ? Number(r.cursor) : all.findIndex((e) => e.ledger >= r.startLedger!);
+      const start = from < 0 ? all.length : from;
+      const out = all.slice(start, start + (r.limit ?? 100));
+      return { events: out, cursor: String(start + out.length), latestLedger: 99, oldestLedger: 1, latestLedgerCloseTime: '', oldestLedgerCloseTime: '' };
+    },
+  };
+}
+
+test('every Stellar registry event pages the guardians urgently', async () => {
+  const k = () => Keypair.random().publicKey();
+  const names = ['announced', 'removed', 'compromis', 'crt_add', 'crt_rm', 'grd_add', 'grd_rm', 'grd_out'];
+  const events = names.map((n) => ev(sreg, [sym(n), addr(k())], xdr.ScVal.scvVoid()));
+  events.push(ev(sreg, [sym('keys')], nativeToScVal([new Address(k()), new Address(k())])));
+  const { pages, page } = pager();
+  await pollStellar(stellarSource(events), { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 50);
+  expect(pages.map((p) => [p.urgent, p.text.split(' ')[2].replace(':', '')])).toEqual([...names, 'keys'].map((n) => [true, n]));
+});
+
+test('Stellar vault proposals and rescues from registry vaults are paged', async () => {
+  const ours = Buffer.alloc(32, 0x11); const theirs = Buffer.alloc(32, 0x22);
+  const to = Keypair.random().publicKey();
+  const log1 = audit();
+  log1.append({ at: 1, network: 'stellar-testnet', kind: 'stellar', reason: 'REFILL', vault: svault, to, amount: '5', id: `${svault}:${ours.toString('hex')}`, decision: 'signed' });
+  const proposed = (id: Buffer, c = svault) => ev(c, [sym('proposed'), nativeToScVal(id)],
+    nativeToScVal([new Address(to), nativeToScVal(5n, { type: 'i128' }), nativeToScVal(1_700_000_000n, { type: 'u64' })]));
+  const events = [
+    proposed(ours), proposed(theirs),
+    ev(svault, [sym('rescue'), nativeToScVal(theirs)], addr(to)),
+    ev(svault, [sym('cosigned'), nativeToScVal(theirs)], addr(to)),
+    proposed(theirs, sstranger),
+  ];
+  const { pages, page } = pager();
+  await pollStellar(stellarSource(events), { registry: sreg, fromRegistry: async (c) => c === svault }, log1, page, 1, 50);
+  expect(pages.map((p) => [p.urgent, /NOT co-signed/.test(p.text), p.text.split(' ')[3]])).toEqual([
+    [false, false, 'proposed'],
+    [true, true, 'proposed'],
+    [true, false, 'rescue'],
+    [true, false, 'cosigned'],
+  ]);
+});
+
+test('Stellar events are read page by page up to the head, and nothing past it', async () => {
+  const k = () => Keypair.random().publicKey();
+  const events = Array.from({ length: 7 }, (_, i) => ev(sreg, [sym('grd_add'), addr(k())], xdr.ScVal.scvVoid(), 10 + i));
+  const src = stellarSource(events);
+  const { pages, page } = pager();
+  await pollStellar(src, { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 14, 2);
+  expect(pages.length).toBe(5); // ledgers 10..14
+  expect(src.reqs.some((r) => r.cursor)).toBe(true);
+});
