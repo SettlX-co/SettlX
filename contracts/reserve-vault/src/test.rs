@@ -242,9 +242,11 @@ fn views_report_the_configuration() {
 
 // ---- rescue: a vault left with fewer than two healthy owners ----
 
-/// A second registry vault to rescue into.
+/// A second registry vault to rescue into: a real vault on the same registry,
+/// so its health can be asked, listed as a vault and a destination.
 fn sibling(t: &T) -> Address {
-    let other = Address::generate(&t.env);
+    let owners = soroban_sdk::vec![&t.env, Address::generate(&t.env), Address::generate(&t.env), Address::generate(&t.env)];
+    let other = t.env.register(ReserveVault, (t.tok.address.clone(), t.reg.address.clone(), DAY, owners));
     t.reg.list_vault(&other);
     other
 }
@@ -442,4 +444,57 @@ fn rescue_publishes_proposed_and_rescue_events() {
         (t.v.address.clone(), t1, (other.clone(), 5i128, ready).into_val(&t.env)),
         (t.v.address.clone(), t2, t.o[2].clone().into_val(&t.env)),
     ]);
+}
+
+#[test]
+#[should_panic(expected = "target vault not healthy")]
+fn rescue_into_a_vault_with_one_healthy_owner_is_refused() {
+    let t = setup();
+    let other = sibling(&t);
+    let theirs = ReserveVaultClient::new(&t.env, &other).owners();
+    t.reg.declare(&theirs.get(0).unwrap());
+    assert_eq!(ReserveVaultClient::new(&t.env, &other).healthy_owners(), 2);
+    t.reg.declare(&theirs.get(1).unwrap());
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &other, &1, &salt(&t.env, 50));
+}
+
+#[test]
+fn rescue_into_a_vault_with_two_healthy_owners_is_accepted() {
+    let t = setup();
+    let other = sibling(&t);
+    let theirs = ReserveVaultClient::new(&t.env, &other).owners();
+    t.reg.declare(&theirs.get(0).unwrap());
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &other, &1, &salt(&t.env, 51));
+}
+
+#[test]
+fn a_rescue_whose_target_turns_unhealthy_during_the_delay_is_not_paid() {
+    let t = setup();
+    let other = sibling(&t);
+    let theirs = ReserveVaultClient::new(&t.env, &other).owners();
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let id = t.v.rescue(&t.o[2], &other, &5, &salt(&t.env, 52));
+    t.reg.declare(&theirs.get(0).unwrap());
+    t.reg.declare(&theirs.get(1).unwrap());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.v.try_execute(&id).is_err());
+    assert_eq!(t.tok.balance(&other), 0);
+    // It can still be cancelled, and then it is spent for good.
+    t.v.cancel(&t.o[2], &id);
+    assert!(t.v.spent(&id));
+}
+
+#[test]
+fn an_ordinary_transfer_is_not_held_back_by_the_target_health_check() {
+    // propose to a destination that is no contract at all still executes.
+    let t = setup();
+    let id = t.v.propose(&t.o[0], &t.o[1], &t.hot, &7, &salt(&t.env, 53));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.v.execute(&id);
+    assert_eq!(t.tok.balance(&t.hot), 7);
 }

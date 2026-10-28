@@ -599,3 +599,19 @@ fn a_rescue_into_a_vault_not_yet_live_is_refused() {
     t.env.ledger().with_mut(|l| l.timestamp += DAY);
     a.rescue(&t.cold, &fresh, &500, &salt(&t, 25));
 }
+
+#[test]
+fn a_rescue_into_a_vault_with_no_usable_owner_is_refused_end_to_end() {
+    let t = setup(DAY);
+    let (a, b, owner0) = two_vaults(&t, 500);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    t.reg.declare_compromised(&g, &owner0);
+    // b's own server key is declared too: with the cosigner gone it has one
+    // healthy owner (cold), so it is no place to park a stranded balance.
+    let b_owner0 = b.owners().get(0).unwrap();
+    t.reg.declare_compromised(&g, &b_owner0);
+    assert_eq!(b.healthy_owners(), 1);
+    assert!(a.try_rescue(&t.cold, &b.address, &500, &salt(&t, 26)).is_err());
+}

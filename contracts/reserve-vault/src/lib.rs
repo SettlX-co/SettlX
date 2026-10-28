@@ -12,6 +12,13 @@ pub trait Registry {
     fn is_vault(env: Env, who: Address) -> bool;
 }
 
+/// The one thing asked of another vault: how many of its owners are healthy.
+/// Only ever called on an address the registry lists as a vault it built.
+#[contractclient(name = "VaultClient")]
+pub trait Vault {
+    fn healthy_owners(env: Env) -> u32;
+}
+
 #[derive(Clone)]
 #[contracttype]
 pub struct Pending {
@@ -29,6 +36,8 @@ pub enum Key {
     Owners,
     Pending(BytesN<32>),
     Spent(BytesN<32>),
+    /// Marks a pending transfer as a rescue, so execute re-checks the target's health.
+    Rescue(BytesN<32>),
 }
 
 /// One of several Stellar wallets the reserves are spread over. Two of three
@@ -52,6 +61,12 @@ fn is_owner(env: &Env, who: &Address) -> bool { owners(env).contains(who) }
 
 fn not_compromised(env: &Env, who: &Address) {
     if registry(env).is_compromised(who) { panic!("signer compromised"); }
+}
+
+/// A stranded balance may only move to a vault that can itself act: at least
+/// two healthy owners, so its funds are neither frozen nor one key from theft.
+fn target_is_healthy(env: &Env, to: &Address) {
+    if VaultClient::new(env, to).healthy_owners() < 2 { panic!("target vault not healthy"); }
 }
 
 fn healthy_owners(env: &Env) -> u32 {
@@ -118,7 +133,11 @@ impl ReserveVault {
         not_compromised(&env, &owner);
         if healthy_owners(&env) >= 2 { panic!("not stranded"); }
         if to == env.current_contract_address() || !registry(&env).is_vault(&to) { panic!("not a vault"); }
+        target_is_healthy(&env, &to);
         let id = queue(&env, to, amount, salt);
+        let rk = Key::Rescue(id.clone());
+        env.storage().persistent().set(&rk, &true);
+        env.storage().persistent().extend_ttl(&rk, TTL_THRESHOLD, TTL_EXTEND_TO);
         env.events().publish((symbol_short!("rescue"), id.clone()), owner);
         id
     }
@@ -130,6 +149,11 @@ impl ReserveVault {
         let p: Pending = env.storage().persistent().get(&pk).unwrap_or_else(|| panic!("not proposed"));
         if env.ledger().timestamp() < p.ready_at { panic!("not ready"); }
         if !registry(&env).is_destination(&p.to) { panic!("not a destination"); }
+        let rk = Key::Rescue(id.clone());
+        if env.storage().persistent().has(&rk) {
+            target_is_healthy(&env, &p.to);
+            env.storage().persistent().remove(&rk);
+        }
         env.storage().persistent().remove(&pk);
         let sk = Key::Spent(id.clone());
         env.storage().persistent().set(&sk, &true);
@@ -145,6 +169,7 @@ impl ReserveVault {
         let pk = Key::Pending(id.clone());
         if !env.storage().persistent().has(&pk) { panic!("not proposed"); }
         env.storage().persistent().remove(&pk);
+        env.storage().persistent().remove(&Key::Rescue(id.clone()));
         let sk = Key::Spent(id.clone());
         env.storage().persistent().set(&sk, &true);
         env.storage().persistent().extend_ttl(&sk, TTL_THRESHOLD, TTL_EXTEND_TO);
