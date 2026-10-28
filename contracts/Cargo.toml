@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["escrow"]
+members = ["escrow", "reserve-vault"]
 
 [profile.release]
 opt-level = "z"
