@@ -14,6 +14,9 @@ impl FakeRegistry {
     pub fn list_vault(env: Env, who: Address) { Self::list(env.clone(), who.clone()); let mut m: Map<Address, bool> = env.storage().instance().get(&2u32).unwrap_or(Map::new(&env)); m.set(who, true); env.storage().instance().set(&2u32, &m); }
     pub fn set_admin(env: Env, who: Address) { env.storage().instance().set(&3u32, &who); }
     pub fn admin(env: Env) -> Address { env.storage().instance().get(&3u32).unwrap() }
+    /// Marks `who` a senior guardian (a guardian of a full delay's standing, not declared).
+    pub fn set_senior(env: Env, who: Address) { let mut m: Map<Address, bool> = env.storage().instance().get(&4u32).unwrap_or(Map::new(&env)); m.set(who, true); env.storage().instance().set(&4u32, &m); }
+    pub fn is_senior_guardian(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&4u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_vault(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&2u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_destination(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&0u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_compromised(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&1u32).map(|m| m.contains_key(who)).unwrap_or(false) }
@@ -21,7 +24,7 @@ impl FakeRegistry {
 
 const DAY: u64 = 86_400;
 
-struct T { admin: Address, env: Env, v: ReserveVaultClient<'static>, reg: FakeRegistryClient<'static>, tok: token::Client<'static>, o: [Address; 3], hot: Address }
+struct T { admin: Address, env: Env, v: ReserveVaultClient<'static>, reg: FakeRegistryClient<'static>, tok: token::Client<'static>, o: [Address; 3], hot: Address, g: Address }
 
 fn setup() -> T {
     let env = Env::default();
@@ -39,7 +42,9 @@ fn setup() -> T {
     reg.list(&hot);
     let reg_admin = Address::generate(&env);
     reg.set_admin(&reg_admin);
-    T { admin: reg_admin, tok: token::Client::new(&env, &sac.address()), env, v, reg, o, hot }
+    let g = Address::generate(&env);
+    reg.set_senior(&g);
+    T { admin: reg_admin, tok: token::Client::new(&env, &sac.address()), env, v, reg, o, hot, g }
 }
 
 fn salt(env: &Env, n: u8) -> BytesN<32> { BytesN::from_array(env, &[n; 32]) }
@@ -514,7 +519,7 @@ fn the_admin_rescues_a_vault_with_no_healthy_owner_after_the_delay() {
     strand(&t);
     assert_eq!(t.v.healthy_owners(), 0);
     let s = salt(&t.env, 60);
-    let id = t.v.admin_rescue(&other, &1_000, &s);
+    let id = t.v.admin_rescue(&t.g, &other, &1_000, &s);
     assert_eq!(id, t.v.transfer_id(&other, &1_000, &s));
     assert_eq!(t.v.pending(&id).unwrap().ready_at, t.env.ledger().timestamp() + DAY);
     assert!(t.v.try_execute(&id).is_err());
@@ -534,7 +539,7 @@ fn admin_rescue_is_refused_while_one_owner_is_healthy() {
     let other = sibling(&t);
     t.reg.declare(&t.o[0]);
     t.reg.declare(&t.o[1]);
-    t.v.admin_rescue(&other, &1, &salt(&t.env, 61));
+    t.v.admin_rescue(&t.g, &other, &1, &salt(&t.env, 61));
 }
 
 #[test]
@@ -542,42 +547,100 @@ fn admin_rescue_is_refused_while_one_owner_is_healthy() {
 fn admin_rescue_is_refused_while_all_owners_are_healthy() {
     let t = setup();
     let other = sibling(&t);
-    t.v.admin_rescue(&other, &1, &salt(&t.env, 62));
+    t.v.admin_rescue(&t.g, &other, &1, &salt(&t.env, 62));
 }
 
 #[test]
-fn admin_rescue_needs_the_admins_own_auth() {
+fn admin_rescue_needs_the_admins_and_the_guardians_own_auth() {
     use soroban_sdk::{testutils::{MockAuth, MockAuthInvoke}, IntoVal};
     let t = setup();
     let other = sibling(&t);
     strand(&t);
     let s = salt(&t.env, 63);
     t.env.set_auths(&[]);
-    let call = |who: &Address| t.v.mock_auths(&[MockAuth {
-        address: who,
-        invoke: &MockAuthInvoke { contract: &t.v.address, fn_name: "admin_rescue", args: (other.clone(), 5i128, s.clone()).into_val(&t.env), sub_invokes: &[] },
-    }]).try_admin_rescue(&other, &5, &s);
-    // An owner, a stranger: refused. The admin: accepted.
-    assert!(call(&t.o[2]).is_err());
-    assert!(call(&Address::generate(&t.env)).is_err());
-    assert!(t.v.pending(&t.v.transfer_id(&other, &5, &s)).is_none());
-    assert!(call(&t.admin).is_ok());
+    let id = t.v.transfer_id(&other, &5, &s);
+    let call = |who: &[&Address]| {
+        let invoke = MockAuthInvoke { contract: &t.v.address, fn_name: "admin_rescue", args: (t.g.clone(), other.clone(), 5i128, s.clone()).into_val(&t.env), sub_invokes: &[] };
+        match who {
+            [a] => t.v.mock_auths(&[MockAuth { address: a, invoke: &invoke }]).try_admin_rescue(&t.g, &other, &5, &s),
+            [a, b] => t.v.mock_auths(&[MockAuth { address: a, invoke: &invoke }, MockAuth { address: b, invoke: &invoke }]).try_admin_rescue(&t.g, &other, &5, &s),
+            _ => unreachable!(),
+        }
+    };
+    // The admin alone, the guardian alone, an owner or a stranger in the admin's place: refused.
+    assert!(call(&[&t.admin]).is_err());
+    assert!(call(&[&t.g]).is_err());
+    assert!(call(&[&t.o[2], &t.g]).is_err());
+    assert!(call(&[&Address::generate(&t.env), &t.g]).is_err());
+    // Another address's auth does not stand in for the named guardian's.
+    assert!(call(&[&t.admin, &Address::generate(&t.env)]).is_err());
+    assert!(t.v.pending(&id).is_none());
+    assert!(call(&[&t.admin, &t.g]).is_ok());
+    assert!(t.v.pending(&id).is_some());
 }
 
 #[test]
-fn the_admin_rescue_auth_is_its_own_call() {
+fn the_guardians_auth_binds_this_vault_and_these_exact_arguments() {
+    use soroban_sdk::{testutils::{MockAuth, MockAuthInvoke}, IntoVal};
+    let t = setup();
+    let other = sibling(&t);
+    let elsewhere = sibling(&t);
+    strand(&t);
+    let s = salt(&t.env, 73);
+    t.env.set_auths(&[]);
+    // The admin authorises the real call; the guardian's auth is for another amount, salt, target, contract or function: refused.
+    let try_with = |fn_name: &'static str, contract: &Address, to: &Address, amount: i128, salt: &BytesN<32>| {
+        let invoke = MockAuthInvoke { contract, fn_name, args: (t.g.clone(), to.clone(), amount, salt.clone()).into_val(&t.env), sub_invokes: &[] };
+        let real = MockAuthInvoke { contract: &t.v.address, fn_name: "admin_rescue", args: (t.g.clone(), other.clone(), 5i128, s.clone()).into_val(&t.env), sub_invokes: &[] };
+        t.v.mock_auths(&[MockAuth { address: &t.admin, invoke: &real }, MockAuth { address: &t.g, invoke: &invoke }])
+            .try_admin_rescue(&t.g, &other, &5, &s)
+    };
+    assert!(try_with("admin_rescue", &t.v.address, &other, 6, &s).is_err());
+    assert!(try_with("admin_rescue", &t.v.address, &other, 5, &salt(&t.env, 74)).is_err());
+    assert!(try_with("admin_rescue", &t.v.address, &elsewhere, 5, &s).is_err());
+    assert!(try_with("admin_rescue", &t.reg.address, &other, 5, &s).is_err());
+    assert!(try_with("rescue", &t.v.address, &other, 5, &s).is_err());
+    assert!(t.v.pending(&t.v.transfer_id(&other, &5, &s)).is_none());
+    assert!(try_with("admin_rescue", &t.v.address, &other, 5, &s).is_ok());
+}
+
+#[test]
+fn the_admin_rescue_auths_are_the_admins_and_the_guardians_own_calls() {
     use soroban_sdk::{testutils::AuthorizedFunction, Symbol};
     let t = setup();
     let other = sibling(&t);
     strand(&t);
-    t.v.admin_rescue(&other, &5, &salt(&t.env, 64));
+    t.v.admin_rescue(&t.g, &other, &5, &salt(&t.env, 64));
     let auths = t.env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, t.admin);
-    match &auths[0].1.function {
-        AuthorizedFunction::Contract((addr, f, _)) => { assert_eq!(addr, &t.v.address); assert_eq!(f, &Symbol::new(&t.env, "admin_rescue")); }
-        _ => panic!("expected a contract call"),
+    assert_eq!(auths.len(), 2);
+    let who = soroban_sdk::vec![&t.env, auths[0].0.clone(), auths[1].0.clone()];
+    assert!(who.contains(&t.admin) && who.contains(&t.g));
+    for (_, inv) in auths.iter() {
+        match &inv.function {
+            AuthorizedFunction::Contract((addr, f, _)) => { assert_eq!(addr, &t.v.address); assert_eq!(f, &Symbol::new(&t.env, "admin_rescue")); }
+            _ => panic!("expected a contract call"),
+        }
     }
+}
+
+#[test]
+#[should_panic(expected = "not a senior guardian")]
+fn admin_rescue_is_refused_for_a_guardian_who_is_not_senior() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    // A fresh or declared guardian, or a stranger: the registry does not call it senior.
+    t.v.admin_rescue(&Address::generate(&t.env), &other, &5, &salt(&t.env, 75));
+}
+
+#[test]
+fn a_refused_admin_rescue_for_want_of_a_senior_guardian_queues_nothing() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    let s = salt(&t.env, 76);
+    assert!(t.v.try_admin_rescue(&Address::generate(&t.env), &other, &5, &s).is_err());
+    assert!(t.v.pending(&t.v.transfer_id(&other, &5, &s)).is_none());
 }
 
 #[test]
@@ -589,7 +652,7 @@ fn admin_rescue_into_an_unhealthy_vault_is_refused() {
     t.reg.declare(&theirs.get(0).unwrap());
     t.reg.declare(&theirs.get(1).unwrap());
     strand(&t);
-    t.v.admin_rescue(&other, &1, &salt(&t.env, 65));
+    t.v.admin_rescue(&t.g, &other, &1, &salt(&t.env, 65));
 }
 
 #[test]
@@ -597,7 +660,7 @@ fn admin_rescue_into_an_unhealthy_vault_is_refused() {
 fn admin_rescue_to_a_plain_destination_is_refused() {
     let t = setup();
     strand(&t);
-    t.v.admin_rescue(&t.hot, &1, &salt(&t.env, 66));
+    t.v.admin_rescue(&t.g, &t.hot, &1, &salt(&t.env, 66));
 }
 
 #[test]
@@ -606,7 +669,7 @@ fn admin_rescue_to_itself_is_refused() {
     let t = setup();
     t.reg.list_vault(&t.v.address);
     strand(&t);
-    t.v.admin_rescue(&t.v.address, &1, &salt(&t.env, 67));
+    t.v.admin_rescue(&t.g, &t.v.address, &1, &salt(&t.env, 67));
 }
 
 #[test]
@@ -615,7 +678,7 @@ fn a_zero_admin_rescue_is_refused() {
     let t = setup();
     let other = sibling(&t);
     strand(&t);
-    t.v.admin_rescue(&other, &0, &salt(&t.env, 68));
+    t.v.admin_rescue(&t.g, &other, &0, &salt(&t.env, 68));
 }
 
 #[test]
@@ -624,14 +687,14 @@ fn an_admin_rescue_target_declared_or_unhealthy_during_the_delay_is_not_paid() {
     strand(&t);
     // declared during the delay
     let a = sibling(&t);
-    let id = t.v.admin_rescue(&a, &5, &salt(&t.env, 69));
+    let id = t.v.admin_rescue(&t.g, &a, &5, &salt(&t.env, 69));
     t.reg.declare(&a);
     t.env.ledger().with_mut(|l| l.timestamp += DAY);
     assert!(t.v.try_execute(&id).is_err());
     // owners declared during the delay
     let b = sibling(&t);
     let theirs = ReserveVaultClient::new(&t.env, &b).owners();
-    let id2 = t.v.admin_rescue(&b, &5, &salt(&t.env, 70));
+    let id2 = t.v.admin_rescue(&t.g, &b, &5, &salt(&t.env, 70));
     t.reg.declare(&theirs.get(0).unwrap());
     t.reg.declare(&theirs.get(1).unwrap());
     t.env.ledger().with_mut(|l| l.timestamp += DAY);
@@ -640,19 +703,21 @@ fn an_admin_rescue_target_declared_or_unhealthy_during_the_delay_is_not_paid() {
 }
 
 #[test]
-fn admin_rescue_publishes_proposed_and_rescue_events_with_the_admin_as_data() {
+fn admin_rescue_publishes_proposed_rescue_and_cosigned_events() {
     use soroban_sdk::{testutils::Events, vec, IntoVal, Val, Vec as SVec};
     let t = setup();
     let other = sibling(&t);
     strand(&t);
-    let id = t.v.admin_rescue(&other, &5, &salt(&t.env, 71));
+    let id = t.v.admin_rescue(&t.g, &other, &5, &salt(&t.env, 71));
     let ready = t.env.ledger().timestamp() + DAY;
     let ev = t.env.events().all().filter_by_contract(&t.v.address);
     let t1: SVec<Val> = (symbol_short!("proposed"), id.clone()).into_val(&t.env);
     let t2: SVec<Val> = (symbol_short!("rescue"), id.clone()).into_val(&t.env);
+    let t3: SVec<Val> = (symbol_short!("cosigned"), id.clone()).into_val(&t.env);
     assert_eq!(ev, vec![&t.env,
         (t.v.address.clone(), t1, (other.clone(), 5i128, ready).into_val(&t.env)),
         (t.v.address.clone(), t2, t.admin.clone().into_val(&t.env)),
+        (t.v.address.clone(), t3, t.g.clone().into_val(&t.env)),
     ]);
 }
 
@@ -662,6 +727,6 @@ fn an_admin_rescue_id_cannot_be_reused() {
     let other = sibling(&t);
     strand(&t);
     let s = salt(&t.env, 72);
-    t.v.admin_rescue(&other, &5, &s);
-    assert!(t.v.try_admin_rescue(&other, &5, &s).is_err());
+    t.v.admin_rescue(&t.g, &other, &5, &s);
+    assert!(t.v.try_admin_rescue(&t.g, &other, &5, &s).is_err());
 }

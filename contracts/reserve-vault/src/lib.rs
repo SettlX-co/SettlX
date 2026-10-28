@@ -11,6 +11,7 @@ pub trait Registry {
     fn is_compromised(env: Env, who: Address) -> bool;
     fn is_vault(env: Env, who: Address) -> bool;
     fn admin(env: Env) -> Address;
+    fn is_senior_guardian(env: Env, who: Address) -> bool;
 }
 
 /// The one thing asked of another vault: how many of its owners are healthy.
@@ -152,12 +153,20 @@ impl ReserveVault {
     /// The last way out: when every owner has been declared, the registry
     /// admin (a multisig) can queue the balance to a healthy vault, under the
     /// same target rules and delay as `rescue`. While any owner is healthy it
-    /// is refused, so the admin does not stand in for the owners.
-    pub fn admin_rescue(env: Env, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
-        let admin = registry(&env).admin();
+    /// is refused, so the admin does not stand in for the owners. The admin
+    /// does not act alone: a guardian who has held the role for a full registry
+    /// delay and is not declared must authorise this same call, so the admin
+    /// cannot first dismiss or outwait every guardian who could object.
+    pub fn admin_rescue(env: Env, guardian: Address, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
+        let r = registry(&env);
+        let admin = r.admin();
         admin.require_auth();
+        guardian.require_auth();
         if healthy_owners(&env) != 0 { panic!("not stranded"); }
-        queue_rescue(&env, to, amount, salt, admin)
+        if !r.is_senior_guardian(&guardian) { panic!("not a senior guardian"); }
+        let id = queue_rescue(&env, to, amount, salt, admin);
+        env.events().publish((symbol_short!("cosigned"), id.clone()), guardian);
+        id
     }
 
     pub fn healthy_owners(env: Env) -> u32 { healthy_owners(&env) }

@@ -202,6 +202,8 @@ fn a_removed_guardian_can_no_longer_declare() {
     t.reg.add_guardian(&g);
     assert!(t.reg.is_guardian(&g));
     t.reg.remove_guardian(&g);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.reg.finalize_guardian_removal(&g);
     assert!(!t.reg.is_guardian(&g));
     t.reg.declare_compromised(&g, &t.hot);
 }
@@ -416,7 +418,11 @@ fn every_configuration_change_publishes_an_event() {
     t.reg.add_guardian(&who);
     assert_eq!(seen(), expect((symbol_short!("grd_add"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
     t.reg.remove_guardian(&who);
-    assert_eq!(seen(), expect((symbol_short!("grd_rm"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
+    let due = t.env.ledger().timestamp() + DAY;
+    assert_eq!(seen(), expect((symbol_short!("grd_rm"), who.clone()).into_val(&t.env), due.into_val(&t.env)));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.reg.finalize_guardian_removal(&who);
+    assert_eq!(seen(), expect((symbol_short!("grd_out"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
     t.reg.set_keys(&c2, &k2);
     assert_eq!(seen(), expect((symbol_short!("keys"),).into_val(&t.env), (c2, k2).into_val(&t.env)));
 }
@@ -663,9 +669,9 @@ fn a_vault_cannot_be_created_while_the_configured_cold_key_is_declared_until_key
 #[test]
 fn the_admin_rescues_a_vault_whose_three_owners_are_all_declared() {
     let t = setup(DAY);
-    let (a, _b, owner0) = two_vaults(&t, 500);
     let g = Address::generate(&t.env);
     t.reg.add_guardian(&g);
+    let (a, _b, owner0) = two_vaults(&t, 500);
     // Admin declares both stamped keys, then rotates to a fresh pair.
     t.reg.declare_compromised(&t.admin, &t.cosigner);
     t.reg.declare_compromised(&t.admin, &t.cold);
@@ -683,7 +689,8 @@ fn the_admin_rescues_a_vault_whose_three_owners_are_all_declared() {
     let s = salt(&t, 41);
     assert!(a.try_rescue(&owner0, &h.address, &500, &s).is_err());
     assert!(a.try_rescue(&t.cold, &h.address, &500, &s).is_err());
-    let id = a.admin_rescue(&h.address, &500, &s);
+    assert!(t.reg.is_senior_guardian(&g));
+    let id = a.admin_rescue(&g, &h.address, &500, &s);
     assert!(a.try_execute(&id).is_err());
     t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
     assert!(a.try_execute(&id).is_err());
@@ -698,13 +705,245 @@ fn the_admin_rescues_a_vault_whose_three_owners_are_all_declared() {
 #[test]
 fn admin_rescue_is_closed_while_any_owner_is_healthy() {
     let t = setup(DAY);
-    let (a, b, owner0) = two_vaults(&t, 500);
     let g = Address::generate(&t.env);
     t.reg.add_guardian(&g);
+    let (a, b, owner0) = two_vaults(&t, 500);
+    assert!(t.reg.is_senior_guardian(&g));
     t.reg.declare_compromised(&g, &owner0);
     // cosigner and cold healthy: not stranded
-    assert!(a.try_admin_rescue(&b.address, &500, &salt(&t, 42)).is_err());
+    assert!(a.try_admin_rescue(&g, &b.address, &500, &salt(&t, 42)).is_err());
     t.reg.declare_compromised(&t.admin, &t.cosigner);
     assert_eq!(a.healthy_owners(), 1);
-    assert!(a.try_admin_rescue(&b.address, &500, &salt(&t, 42)).is_err());
+    assert!(a.try_admin_rescue(&g, &b.address, &500, &salt(&t, 42)).is_err());
+}
+
+// ---- guardians: seniority, and removal only after the delay ----
+
+fn at(t: &T, secs: u64) { t.env.ledger().with_mut(|l| l.timestamp = secs); }
+
+#[test]
+fn a_fresh_guardian_is_not_senior_until_a_full_delay_has_passed() {
+    let t = setup(DAY);
+    at(&t, 1_000);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    assert!(t.reg.is_guardian(&g));
+    assert!(!t.reg.is_senior_guardian(&g));
+    at(&t, 1_000 + DAY - 1);
+    assert!(!t.reg.is_senior_guardian(&g));
+    at(&t, 1_000 + DAY);
+    assert!(t.reg.is_senior_guardian(&g));
+}
+
+#[test]
+fn a_stranger_is_not_a_senior_guardian_however_long_ago() {
+    let t = setup(DAY);
+    at(&t, 10 * DAY);
+    assert!(!t.reg.is_senior_guardian(&Address::generate(&t.env)));
+    // Neither is the admin, unless it was added as a guardian.
+    assert!(!t.reg.is_senior_guardian(&t.admin));
+}
+
+#[test]
+fn a_declared_guardian_is_not_senior_but_stays_a_guardian() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, DAY);
+    assert!(t.reg.is_senior_guardian(&g));
+    t.reg.declare_compromised(&t.admin, &g);
+    assert!(!t.reg.is_senior_guardian(&g));
+    assert!(t.reg.is_guardian(&g));
+}
+
+#[test]
+fn adding_an_existing_guardian_does_not_reset_its_seniority() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, DAY);
+    assert!(t.reg.is_senior_guardian(&g));
+    t.reg.add_guardian(&g);
+    assert!(t.reg.is_senior_guardian(&g));
+}
+
+#[test]
+fn removing_a_guardian_only_schedules_it_and_it_keeps_all_its_powers() {
+    use soroban_sdk::{symbol_short, testutils::Events, vec, Val, Vec as SVec};
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, DAY);
+    t.reg.remove_guardian(&g);
+    let due = DAY + DAY;
+    let topics: SVec<Val> = (symbol_short!("grd_rm"), g.clone()).into_val(&t.env);
+    assert_eq!(t.env.events().all().filter_by_contract(&t.reg.address), vec![&t.env, (t.reg.address.clone(), topics, due.into_val(&t.env))]);
+    assert!(t.reg.is_guardian(&g));
+    assert!(t.reg.is_senior_guardian(&g));
+    // It still declares, in the meantime.
+    t.reg.declare_compromised(&g, &t.hot);
+    assert!(t.reg.is_compromised(&t.hot));
+    at(&t, due - 1);
+    assert!(t.reg.is_guardian(&g));
+}
+
+#[test]
+#[should_panic(expected = "not a guardian")]
+fn only_a_guardian_can_be_scheduled_for_removal() {
+    let t = setup(DAY);
+    t.reg.remove_guardian(&Address::generate(&t.env));
+}
+
+#[test]
+#[should_panic(expected = "removal already scheduled")]
+fn a_removal_already_scheduled_is_not_restarted() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.remove_guardian(&g);
+    t.reg.remove_guardian(&g);
+}
+
+#[test]
+#[should_panic(expected = "removal not due")]
+fn finalizing_a_removal_that_was_never_scheduled_panics() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, 10 * DAY);
+    t.reg.finalize_guardian_removal(&g);
+}
+
+#[test]
+fn finalizing_before_it_is_due_panics_and_after_it_removes_the_guardian() {
+    use soroban_sdk::{symbol_short, testutils::Events, vec, Val, Vec as SVec};
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.remove_guardian(&g);
+    assert!(t.reg.try_finalize_guardian_removal(&g).is_err());
+    at(&t, DAY - 1);
+    assert!(t.reg.try_finalize_guardian_removal(&g).is_err());
+    assert!(t.reg.is_guardian(&g));
+    at(&t, DAY);
+    // Anyone may finalize: no auth at all is needed.
+    t.env.set_auths(&[]);
+    t.reg.finalize_guardian_removal(&g);
+    let topics: SVec<Val> = (symbol_short!("grd_out"), g.clone()).into_val(&t.env);
+    assert_eq!(t.env.events().all().filter_by_contract(&t.reg.address), vec![&t.env, (t.reg.address.clone(), topics, ().into_val(&t.env))]);
+    assert!(!t.reg.is_guardian(&g));
+    assert!(!t.reg.is_senior_guardian(&g));
+    // The schedule is gone with it: nothing left to finalize.
+    assert!(t.reg.try_finalize_guardian_removal(&g).is_err());
+    assert!(t.reg.try_declare_compromised(&g, &t.hot).is_err());
+}
+
+#[test]
+fn re_adding_a_removed_guardian_restarts_its_seniority() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, DAY);
+    assert!(t.reg.is_senior_guardian(&g));
+    t.reg.remove_guardian(&g);
+    at(&t, 2 * DAY);
+    t.reg.finalize_guardian_removal(&g);
+    t.reg.add_guardian(&g);
+    assert!(t.reg.is_guardian(&g));
+    assert!(!t.reg.is_senior_guardian(&g));
+    at(&t, 3 * DAY - 1);
+    assert!(!t.reg.is_senior_guardian(&g));
+    at(&t, 3 * DAY);
+    assert!(t.reg.is_senior_guardian(&g));
+}
+
+#[test]
+fn re_adding_while_a_removal_is_scheduled_neither_resets_seniority_nor_hastens_the_exit() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    at(&t, DAY);
+    t.reg.remove_guardian(&g);
+    at(&t, DAY + DAY / 2);
+    t.reg.add_guardian(&g);
+    // Same standing as before, and the schedule is still the original one.
+    assert!(t.reg.is_senior_guardian(&g));
+    assert!(t.reg.try_finalize_guardian_removal(&g).is_err());
+    at(&t, 2 * DAY);
+    t.reg.finalize_guardian_removal(&g);
+    assert!(!t.reg.is_guardian(&g));
+}
+
+#[test]
+fn no_sequence_of_admin_calls_removes_a_guardian_before_the_delay() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.remove_guardian(&g);
+    t.reg.add_guardian(&g);
+    assert!(t.reg.try_remove_guardian(&g).is_err());
+    assert!(t.reg.try_finalize_guardian_removal(&g).is_err());
+    at(&t, DAY - 1);
+    assert!(t.reg.try_finalize_guardian_removal(&g).is_err());
+    assert!(t.reg.is_guardian(&g));
+}
+
+/// The stranded vault `a` (every owner declared), a healthy sibling to rescue into, and a guardian
+/// added before everything else so it is senior once `two_vaults` has moved the clock a day.
+fn stranded(t: &T) -> (vault::Client<'static>, Address, Address, Address) {
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    let (a, _b, owner0) = two_vaults(t, 500);
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    t.reg.declare_compromised(&t.admin, &t.cold);
+    t.reg.declare_compromised(&t.admin, &owner0);
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    t.reg.set_keys(&c2, &k2);
+    let healthy = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(t, 50));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert_eq!(a.healthy_owners(), 0);
+    (a, healthy, g, owner0)
+}
+
+#[test]
+fn admin_rescue_is_refused_for_a_guardian_without_a_full_delays_standing() {
+    let t = setup(DAY);
+    let (a, healthy, g, owner0) = stranded(&t);
+    assert!(t.reg.is_senior_guardian(&g));
+    // Added one second short of the delay ago: refused, and accepted the second after.
+    let fresh = Address::generate(&t.env);
+    t.reg.add_guardian(&fresh);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
+    assert!(a.try_admin_rescue(&fresh, &healthy, &500, &salt(&t, 51)).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += 1);
+    assert!(a.try_admin_rescue(&fresh, &healthy, &500, &salt(&t, 51)).is_ok());
+    // A stranger and an owner of the vault are never accepted.
+    assert!(a.try_admin_rescue(&Address::generate(&t.env), &healthy, &500, &salt(&t, 52)).is_err());
+    assert!(a.try_admin_rescue(&owner0, &healthy, &500, &salt(&t, 52)).is_err());
+    // Nor is a declared guardian.
+    t.reg.declare_compromised(&t.admin, &g);
+    assert!(a.try_admin_rescue(&g, &healthy, &500, &salt(&t, 53)).is_err());
+}
+
+#[test]
+fn a_guardian_scheduled_for_removal_still_cosigns_until_the_delay_is_out() {
+    let t = setup(DAY);
+    let (a, healthy, g, _owner0) = stranded(&t);
+    t.reg.remove_guardian(&g);
+    assert!(a.try_admin_rescue(&g, &healthy, &1, &salt(&t, 55)).is_ok());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.reg.finalize_guardian_removal(&g);
+    assert!(a.try_admin_rescue(&g, &healthy, &1, &salt(&t, 56)).is_err());
+}
+
+#[test]
+fn removing_every_guardian_does_not_open_the_fallback_to_the_admin_alone() {
+    let t = setup(DAY);
+    let (a, healthy, g, _owner0) = stranded(&t);
+    t.reg.remove_guardian(&g);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.reg.finalize_guardian_removal(&g);
+    // No guardian left: the admin cannot name one, not even itself.
+    assert!(a.try_admin_rescue(&g, &healthy, &1, &salt(&t, 57)).is_err());
+    assert!(a.try_admin_rescue(&t.admin, &healthy, &1, &salt(&t, 57)).is_err());
 }

@@ -34,7 +34,10 @@ pub enum Key {
     Config,
     Entry(Address),
     Compromised(Address),
+    /// Holds the ledger timestamp (u64) at which the address became a guardian.
     Guardian(Address),
+    /// Holds the time (u64) a scheduled guardian removal becomes final.
+    GuardianRemoval(Address),
     Creator(Address),
     FromRegistry(Address),
     /// The shared co-signer and cold keys stamped into every vault.
@@ -43,7 +46,7 @@ pub enum Key {
 
 /// Where reserves on Stellar may go, and the only way a vault is born.
 /// Same rules as the EVM VaultRegistry + VaultFactory: additions wait the
-/// delay, removals are immediate, a guardian declaration is final, and every
+/// delay, removals are immediate (a guardian's waits it too), a guardian declaration is final, and every
 /// vault is owned by [owner0, cosigner, cold] with the last two set here.
 #[contract]
 pub struct VaultRegistry;
@@ -72,6 +75,16 @@ fn flag(env: &Env, k: Key) -> bool {
 fn set_flag(env: &Env, k: Key) {
     env.storage().persistent().set(&k, &true);
     bump(env, &k);
+}
+
+/// When `who` became a guardian, if it is one. Guardian is not a bare flag, so
+/// presence is tested with `has`, never read as a bool.
+fn guardian_since(env: &Env, who: &Address) -> Option<u64> {
+    env.storage().persistent().get(&Key::Guardian(who.clone()))
+}
+
+fn is_guardian(env: &Env, who: &Address) -> bool {
+    env.storage().persistent().has(&Key::Guardian(who.clone()))
 }
 
 fn list(env: &Env, who: &Address, kind: u32, active_at: u64) {
@@ -140,7 +153,8 @@ impl VaultRegistry {
     }
 
     // Configuration changes each publish an event so a monitor can alert on
-    // them: crt_add, crt_rm, grd_add, grd_rm, keys.
+    // them: crt_add, crt_rm, grd_add, grd_rm (scheduled, with its due time),
+    // grd_out (final), keys.
     pub fn add_creator(env: Env, who: Address) {
         config(&env).admin.require_auth();
         set_flag(&env, Key::Creator(who.clone()));
@@ -151,15 +165,38 @@ impl VaultRegistry {
         env.storage().persistent().remove(&Key::Creator(who.clone()));
         env.events().publish((symbol_short!("crt_rm"), who), ());
     }
+    /// A guardian carries the ledger time it joined; adding one that already
+    /// is does not move it, so seniority cannot be reset (or earned) by re-adding.
     pub fn add_guardian(env: Env, who: Address) {
         config(&env).admin.require_auth();
-        set_flag(&env, Key::Guardian(who.clone()));
+        let k = Key::Guardian(who.clone());
+        if !is_guardian(&env, &who) { env.storage().persistent().set(&k, &env.ledger().timestamp()); }
+        bump(&env, &k);
         env.events().publish((symbol_short!("grd_add"), who), ());
     }
+    /// Only schedules the removal, a full delay out: until
+    /// `finalize_guardian_removal` the guardian keeps every power, so the admin
+    /// cannot dismiss the people who could object to what it is about to do.
     pub fn remove_guardian(env: Env, who: Address) {
-        config(&env).admin.require_auth();
+        let c = config(&env);
+        c.admin.require_auth();
+        if !is_guardian(&env, &who) { panic!("not a guardian"); }
+        let k = Key::GuardianRemoval(who.clone());
+        // A second call must not push the exit further out, nor pull it in.
+        if env.storage().persistent().has(&k) { panic!("removal already scheduled"); }
+        let due = env.ledger().timestamp() + c.delay;
+        env.storage().persistent().set(&k, &due);
+        bump(&env, &k);
+        env.events().publish((symbol_short!("grd_rm"), who), due);
+    }
+    /// Anyone may complete a removal once its delay is out.
+    pub fn finalize_guardian_removal(env: Env, who: Address) {
+        let k = Key::GuardianRemoval(who.clone());
+        let due: u64 = env.storage().persistent().get(&k).unwrap_or_else(|| panic!("removal not due"));
+        if env.ledger().timestamp() < due { panic!("removal not due"); }
         env.storage().persistent().remove(&Key::Guardian(who.clone()));
-        env.events().publish((symbol_short!("grd_rm"), who), ());
+        env.storage().persistent().remove(&k);
+        env.events().publish((symbol_short!("grd_out"), who), ());
     }
 
     /// For vaults created from now on. The new pair is protected like the old
@@ -184,7 +221,7 @@ impl VaultRegistry {
         // One guardian must not be able to leave every vault with a single
         // usable owner, so the shared keys are the admin's alone to declare.
         if flag(&env, Key::Protected(who.clone())) && !is_admin { panic!("only the admin declares a stamped key"); }
-        if !flag(&env, Key::Guardian(by.clone())) && !is_admin { panic!("not a guardian"); }
+        if !is_guardian(&env, &by) && !is_admin { panic!("not a guardian"); }
         set_flag(&env, Key::Compromised(who.clone()));
         env.storage().persistent().remove(&Key::Entry(who.clone()));
         env.events().publish((symbol_short!("compromis"), who), by);
@@ -200,7 +237,15 @@ impl VaultRegistry {
 
     pub fn is_compromised(env: Env, who: Address) -> bool { flag(&env, Key::Compromised(who)) }
     pub fn is_protected(env: Env, who: Address) -> bool { flag(&env, Key::Protected(who)) }
-    pub fn is_guardian(env: Env, who: Address) -> bool { flag(&env, Key::Guardian(who)) }
+    pub fn is_guardian(env: Env, who: Address) -> bool { is_guardian(&env, &who) }
+    /// A guardian for at least the registry delay and not declared: the only
+    /// kind whose co-signature the admin's fallback rescue accepts.
+    pub fn is_senior_guardian(env: Env, who: Address) -> bool {
+        match guardian_since(&env, &who) {
+            Some(since) => since + config(&env).delay <= env.ledger().timestamp() && !flag(&env, Key::Compromised(who)),
+            None => false,
+        }
+    }
     pub fn admin(env: Env) -> Address { config(&env).admin }
     pub fn from_registry(env: Env, who: Address) -> bool { flag(&env, Key::FromRegistry(who)) }
     pub fn delay(env: Env) -> u64 { config(&env).delay }
