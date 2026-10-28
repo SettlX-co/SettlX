@@ -1190,6 +1190,8 @@
     "needsAttention": "需要处理",
     "go": "前往",
     "account": {
+      "chainOption": "{{rail}} · 最多 {{amount}} USDC",
+      "chainOptionNow": "{{rail}} · 最多 {{amount}} USDC（{{now}} 立即）",
       "title": "创建您的账户",
       "body": "您已登录，这一步已完成。"
     },

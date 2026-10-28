@@ -1190,6 +1190,8 @@
     "needsAttention": "Needs attention",
     "go": "Go",
     "account": {
+      "chainOption": "{{rail}} · up to {{amount}} USDC",
+      "chainOptionNow": "{{rail}} · up to {{amount}} USDC ({{now}} at once)",
       "title": "Create your account",
       "body": "You are signed in — this one is done."
     },

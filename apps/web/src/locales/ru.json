@@ -1194,6 +1194,8 @@
     "needsAttention": "Требует внимания",
     "go": "Перейти",
     "account": {
+      "chainOption": "{{rail}} · до {{amount}} USDC",
+      "chainOptionNow": "{{rail}} · до {{amount}} USDC ({{now}} сразу)",
       "title": "Создайте учётную запись",
       "body": "Вы вошли в систему — этот шаг выполнен."
     },

@@ -134,16 +134,6 @@ export function AccountPanel() {
           <p className="text-cream-dim text-sm">{t('account.takeOutHint', { max: MAX_LEGS, fee: (acct.withdrawFeeBps / 100).toFixed(1) })}</p>
           {Number(acct.balance) > 0 ? (
             <>
-              <ul className="text-sm space-y-0.5">
-                {rails.map((r) => (
-                  <li key={r.network} className={availableOn(r.network) > 0 ? '' : 'text-cream-dim/60'}>
-                    {availableOn(r.network) > 0
-                      ? t('rails.availableOn', { rail: t(`rails.railName.${r.network}`), amount: m(String(availableOn(r.network))), asset: 'USDC' })
-                      : t('rails.nothingOn', { rail: t(`rails.railName.${r.network}`) })}
-                    {availableOn(r.network) > Number(nowOn(r.network)) && <span className="text-cream-dim"> · {t('rails.nowAndLater', { now: m(nowOn(r.network)) })}</span>}
-                  </li>
-                ))}
-              </ul>
               <p className="text-cream-dim text-xs">{avail?.proposal ? t('rails.proposedSplit') : t('rails.noProposal')}</p>
               {shown.map((l, i) => {
                 const rail = railOf(l.network);
@@ -152,12 +142,20 @@ export function AccountPanel() {
                 const later = !tooMuch && onChain > Number(nowOn(l.network)) + 0.0000005;
                 return (
                   <div key={i} className="rounded-xl border border-ink-600 p-3 space-y-2">
-                    <div className="grid gap-2 sm:grid-cols-[11rem_1fr_9rem_auto] items-end">
+                    <div className="grid gap-2 sm:grid-cols-[16rem_1fr_9rem_auto] items-end">
                       <label className="text-sm">
                         <span className="text-cream-dim">{t('rails.railLabel')}</span>
+                        {/* Only the chains holding money, each with how much can go out there. */}
                         <select className="field w-full" value={l.network}
                           onChange={(e) => setLeg(i, { network: e.target.value as RailNetwork, destination: '' })}>
-                          {fed.map((r) => <option key={r.network} value={r.network}>{t(`rails.railName.${r.network}`)}</option>)}
+                          {fed.map((r) => {
+                            const opts = { rail: t(`rails.railName.${r.network}`), amount: m(String(availableOn(r.network))), now: m(nowOn(r.network)) };
+                            return (
+                              <option key={r.network} value={r.network}>
+                                {availableOn(r.network) > Number(nowOn(r.network)) ? t('account.chainOptionNow', opts) : t('account.chainOption', opts)}
+                              </option>
+                            );
+                          })}
                         </select>
                       </label>
                       <label className="text-sm">

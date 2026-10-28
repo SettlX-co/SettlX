@@ -1190,6 +1190,8 @@
     "needsAttention": "À reprendre",
     "go": "Y aller",
     "account": {
+      "chainOption": "{{rail}} · jusqu'à {{amount}} USDC",
+      "chainOptionNow": "{{rail}} · jusqu'à {{amount}} USDC ({{now}} tout de suite)",
       "title": "Créer votre compte",
       "body": "Vous êtes connecté — cette étape est faite."
     },
