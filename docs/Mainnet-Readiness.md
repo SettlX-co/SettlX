@@ -67,7 +67,7 @@ any score it likes). A reviewer still makes every decision.
 
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
-| E1 | Mainnet networks in the code: Stellar with Circle's USDC, Ethereum mainnet, then the first other EVM chains | Platform | Open | The code knows only `stellar-testnet` and `ethereum-sepolia`. |
+| E1 | Mainnet networks in the code, per section G | Platform | Open | The code knows only `stellar-testnet` and `ethereum-sepolia`. |
 | E2 | Deposit contract and vault registry deployed on each chain | Platform | Open | Vault delays return to the one-hour minimum automatically off test networks. |
 | E3 | A new SecureX chain with its own chain ID (not 90210), fresh secrets, no test data | Platform | Open | |
 | E4 | Confirm every test shortcut is refused on the new chain: test money, simulated deposits and transfers, test USDC, "create a Stellar test account" | Platform | Open | They are gated on chain ID 90210. |
@@ -81,3 +81,62 @@ any score it likes). A reviewer still makes every decision.
 | F1 | Cash into and out of company accounts | Platform | Waiting | On the bank's API (A7). |
 | F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0033 or later. |
 | F3 | Emails reaching inboxes, not spam: SPF, DKIM and DMARC on the sending domain | Platform | Open | |
+
+## G. Chains to bridge
+
+The SecureX token is backed 1:1 by USDC, so what decides the work for a chain is
+whether Circle issues USDC on it natively (checked against Circle's list of USDC
+contracts, October 2026), then whether it runs the EVM.
+
+### G1. EVM chains with native USDC: one generic EVM rail, then configuration
+
+Built once: the Sepolia rail turned into a generic EVM rail driven by a chain
+registry (chain ID, RPC endpoints, USDC address, confirmations, block time,
+explorer), the wallet asking to switch or add the network, explorer links per
+chain. Then each chain is a registry entry plus a deployment of the deposit
+contract and vault registry, a funded gas wallet, and its vaults.
+
+| # | Chain | USDC | Status | Notes |
+|---|---|---|---|---|
+| G1.0 | Generic EVM rail and chain registry | | Open | Unlocks every chain below. |
+| G1.1 | Ethereum | Native | Open | Built on Sepolia today. Gas is costly: see E6. |
+| G1.2 | Base | Native | Open | |
+| G1.3 | Arbitrum | Native | Open | |
+| G1.4 | OP Mainnet | Native | Open | |
+| G1.5 | Polygon PoS | Native | Open | |
+| G1.6 | Avalanche C-Chain | Native | Open | |
+| G1.7 | Arc (Circle) | Native | Open | USDC is the gas token: receiving addresses are topped up in USDC, not a second coin. Validators are permissioned. |
+| G1.8 | Monad | Native | Open | |
+| G1.9 | Sonic | Native | Open | |
+| G1.10 | Injective (its EVM) | Native | Open | |
+
+### G2. Chains outside the EVM with native USDC: one rail each
+
+Each needs its own deposit detection, its own 2-of-3 vaults (the chain's native
+multisig or an audited program) and its own payout code, and its own audit (B1).
+
+| # | Chain | USDC | Status | Notes |
+|---|---|---|---|---|
+| G2.1 | Stellar | Native | In progress | Built on testnet; mainnet is configuration plus vaults. |
+| G2.2 | Solana | Native | Open | SPL token; vaults on an audited multisig program. |
+| G2.3 | Sui | Native | Open | Move; native multisig accounts. |
+| G2.4 | Aptos | Native | Open | Move; native multisig accounts. |
+
+### G3. Chains without native USDC: a decision first
+
+On these, the dollar is someone else's token. Accepting it means SecureX tokens
+backed partly by a different issuer or by a bridge, with that risk carried by
+every account. Each needs a decision (SettlX + counsel) before any code.
+
+| # | Chain | Dollar available | Status | Notes |
+|---|---|---|---|---|
+| G3.1 | BNB Chain | Binance-Peg USDC (bridged, not Circle) | Decision | EVM: code as G1 once decided. |
+| G3.2 | Metis | Bridged USDC | Decision | EVM: code as G1 once decided. |
+| G3.3 | Robinhood Chain | USDG (Paxos); USDC arrives converted to USDG | Decision | EVM (Arbitrum based), mainnet since July 2026. |
+| G3.4 | Tron | USDT only: Circle ended USDC on Tron in 2024, citing risk management | Decision | Contracts port (Solidity), but it means a second stablecoin, and the compliance view of Tron flows needs counsel. |
+
+### G4. Moving reserves between chains
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| G4.1 | Refill one chain's hot wallet from another chain's reserves with Circle's CCTP (native burn and mint, no bridge risk), where both chains support it | Platform | Open | Without it, each chain's reserves only come from deposits on that chain. |
