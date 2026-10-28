@@ -1,0 +1,83 @@
+# Mainnet Readiness
+
+What has to be true before SettlX moves real money. One line per item, with who
+moves it and where it stands. Update the status in place as things close.
+
+Status: **Open** (not started), **In progress**, **Waiting** (on someone outside
+SettlX), **Done**. Last reviewed 2026-10-28.
+
+Sections A to C block mainnet outright. D to F are the work to get there.
+
+---
+
+## A. Legal and the bank
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| A1 | Licence position for holding and moving client money (Switzerland, and each market served) | Counsel | Open | Company accounts and the pooled hot wallet make SettlX hold client balances between deals. |
+| A2 | Travel Rule on the crypto legs: what data is sent with deposits and withdrawals, above what threshold, to whom | Counsel + platform | Open | Applies whatever the chain. |
+| A3 | Compliance record retention period per jurisdiction | Counsel | Open | Set by `COMPLIANCE_RETENTION_YEARS` (10 today). |
+| A4 | Whether a regulator expects the contract or invoice itself to be kept | Counsel | Open | If yes, those documents move into the compliance record and only the rest is erased. |
+| A5 | Delubac co-signing model: where the bank's key is held, and how it co-signs (hand-off or policy engine) | Bank | Waiting | |
+| A6 | Fiat escrow structure: account holder, allocation per transaction, interest and fees, insolvency treatment | Bank | Waiting | |
+| A7 | On/off-ramp integration surface and its reconciliation record | Bank | Waiting | Also the API for cash into and out of accounts (F1). |
+| A8 | An independent arbitration operator, so the second approval on a refund is not the buyer | SettlX | Open | |
+| A9 | Client terms updated for what was built: company accounts, pooled hot wallet, 0.2% each way, split withdrawals, refund window up to 180 days | Counsel | Open | |
+
+## B. Security
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| B1 | External audit of the contracts: SecureX `DealEscrow`, the bridge token and issuer, the reserve vault and vault registry, the deposit contract, the Soroban escrow | Auditor | Open | Book first: it takes the longest. |
+| B2 | External review and penetration test of the engine and web app: accounts ledger, withdrawals and stuck payouts, bridge, auth, passkey step-up | Auditor | Open | |
+| B3 | Re-check the August internal assessment: 14 High and 7 Medium findings are still marked open there; mark each fixed or not | Platform | Open | `docs/Security-Assessment-2026-08.md`. Much has changed since; nobody has re-checked. |
+| B4 | Rotate the two original operator passwords in the database | Platform | Open | Outstanding per the assessment, §10.1. |
+
+## C. Identity checks (KYC / KYB)
+
+Person KYC is built in house on the RWA-Experts principle, with one change: the
+checks run on the server, not in the applicant's browser (a browser can post back
+any score it likes). A reviewer still makes every decision.
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| C1 | Identity document: OCR of the machine-readable zone, check digits, comparison with what was typed | Platform | Done | `kyc/ocr.ts`, `kyc/mrz-check.ts`, bundled OCR, nothing fetched. |
+| C2 | Selfie: liveness challenges (head turns) and face match against the document | Platform | Done | `kyc/face/`. |
+| C3 | Sanctions screening of the person and the company name, against OFAC, EU, UK and UN lists | Platform | Done | `kyc/sanctions/`. Parties are screened again before each deal is funded. |
+| C4 | Counsel confirms in-house checks plus human review are acceptable without a licensed KYC vendor | Counsel | Open | |
+| C5 | KYB: company documents (registry extract, articles), checked by the reviewer | Platform | Open | Today a company is a typed name and registration number. |
+| C6 | KYB: beneficial owners (25% and over) and directors collected, each identified and screened | Platform | Open | |
+| C7 | KYB: registration number checked against the company registry | Platform | Open | |
+| C8 | PEP screening (politically exposed persons), which the sanctions lists do not cover | Platform | Open | Needs a PEP data source. |
+| C9 | Ongoing screening: every customer re-screened when a list changes, not only before funding | Platform | Done | `rescreenAll` in `server.ts`, run after each list refresh that changed something. |
+
+## D. Infrastructure
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| D1 | SecureX on at least 4 validators on separate machines, so one can fail without stopping the chain | Platform | Open | Today: one Besu node, the only copy of the ledger. |
+| D2 | Dedicated servers for SettlX | Platform | Open | Today the VPS is shared with BookRunner and Supabase. |
+| D3 | Database backups, chain data backups, and a restore actually tested | Platform | Open | None found on the server. |
+| D4 | Monitoring and alerts: engine, nodes, rails, and the bridge map checks (everything minted is backed, no stuck payouts, hot wallet equals accounts) | Platform | Open | |
+| D5 | Secrets out of `.env` into a key management service or HSM: hot wallet key, compliance root key, deposit seed, JWT secret, column encryption keys | Platform | Open | |
+| D6 | The 2-of-3 vault keys given to three separate holders, on hardware | SettlX | Open | |
+| D7 | Incident runbook: pausing deposits and withdrawals, rotating a compromised key, handling stuck payouts | Platform | Open | |
+
+## E. Moving to real networks
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| E1 | Mainnet networks in the code: Stellar with Circle's USDC, Ethereum mainnet, then the first other EVM chains | Platform | Open | The code knows only `stellar-testnet` and `ethereum-sepolia`. |
+| E2 | Deposit contract and vault registry deployed on each chain | Platform | Open | Vault delays return to the one-hour minimum automatically off test networks. |
+| E3 | A new SecureX chain with its own chain ID (not 90210), fresh secrets, no test data | Platform | Open | |
+| E4 | Confirm every test shortcut is refused on the new chain: test money, simulated deposits and transfers, test USDC, "create a Stellar test account" | Platform | Open | They are gated on chain ID 90210. |
+| E5 | Hot wallet caps and refill thresholds set for real amounts; vaults funded | SettlX + platform | Open | |
+| E6 | Cost of per-deposit receiving addresses on Ethereum: each one is topped up with gas to forward the money | Platform | Open | Free on Sepolia, real ETH on mainnet. Set a minimum deposit, or favour cheaper EVM chains. |
+
+## F. Product work still open
+
+| # | Item | Who | Status | Notes |
+|---|---|---|---|---|
+| F1 | Cash into and out of company accounts | Platform | Waiting | On the bank's API (A7). |
+| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0033 or later. |
+| F3 | Emails reaching inboxes, not spam: SPF, DKIM and DMARC on the sending domain | Platform | Open | |

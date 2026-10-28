@@ -507,12 +507,13 @@ recovery share once, to keep outside the browser.
 | Sanctions re-screening of both parties before funding; HS code and countries required | Built |
 | SecureX ledger readable by the platform alone (no public RPC) | Built + verified on devnet |
 | Erasure of closed SecureX deals' commercial content | Built, on where compliance records are kept |
-| KYC/KYB vendor integration | Stubbed |
+| KYC in house, checked on the server: document OCR and check digits, selfie liveness and face match, sanctions lists | Built |
+| KYB: company documents, beneficial owners, registry check; PEP screening | Not started |
 | Inspection gateway (Vallis / Outspection) | Stubbed |
 | Delubac co-signing model in a regulated custody environment | To confirm with bank |
 | Delubac on-ramp/off-ramp application integration | To confirm with bank |
 | Fiat Escrow with Delubac as *tiers de confiance* | To confirm with bank |
-| Mainnet operation | Not started |
+| Mainnet operation | Not started; see `docs/Mainnet-Readiness.md` |
 
 ## Open dependencies
 
