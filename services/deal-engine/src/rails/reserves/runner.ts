@@ -93,6 +93,8 @@ export interface ReserveStore {
   serverSecret(vaultId: string): Promise<string>;
   addVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }): Promise<string>;
   setVaultStatus(id: string, status: VaultState['status']): Promise<void>;
+  /** Delete a retired vault's owner-key rows: nothing is kept for a vault that holds nothing. */
+  deleteVaultKeys(vaultId: string): Promise<void>;
   addMove(m: Omit<MoveRow, 'status'> & { network: string }): Promise<void>;
   setMove(id: string, patch: Partial<Pick<MoveRow, 'status' | 'readyAt' | 'signed' | 'unconfirmed'>> & { proposeTx?: string; executeTx?: string; error?: string | null }): Promise<void>;
   /** Burned withdrawals on this rail not yet paid. */
@@ -203,6 +205,9 @@ export async function reservesTick(
         case 'retire':
           await d.retire(v!);
           await s.setVaultStatus(a.vaultId, 'RETIRED');
+          // Planned only for an empty vault with nothing pending, and only after the chain retired it:
+          // its owner-0 key has nothing left to sign (custody-check.ts expects no rows for a retired vault).
+          await s.deleteVaultKeys(a.vaultId);
           break;
       }
       done.push(a);

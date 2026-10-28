@@ -2485,10 +2485,20 @@ export class DealRepository {
       : eq(schema.railVaultMoves.network, network)).orderBy(desc(schema.railVaultMoves.createdAt));
   }
 
-  /** How many owner-key rows the database holds for a vault. custody-check.ts expects 1 for a live vault and 0 for a retired one. */
-  async railVaultKeyCount(vaultId: string): Promise<number> {
-    const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.railVaultKeys).where(eq(schema.railVaultKeys.vaultId, vaultId));
-    return r?.n ?? 0;
+  /**
+   * The owner address of every key row the database holds for a vault, as
+   * recorded in rail_vault_keys.owner (bound into each secret's encryption
+   * context, so a row whose owner was rewritten no longer decrypts).
+   * custody-check.ts expects exactly [owner 0] for a live vault, none for a retired one.
+   */
+  async railVaultKeyOwners(vaultId: string): Promise<string[]> {
+    const rows = await db.select({ owner: schema.railVaultKeys.owner }).from(schema.railVaultKeys).where(eq(schema.railVaultKeys.vaultId, vaultId));
+    return rows.map((r) => r.owner);
+  }
+
+  /** Delete every owner-key row of a vault: the runner, once a vault is retired, and migrate-custody-v2.ts. */
+  async deleteRailVaultKeys(vaultId: string): Promise<void> {
+    await db.delete(schema.railVaultKeys).where(eq(schema.railVaultKeys.vaultId, vaultId));
   }
 
   /** The deal-engine's own owner key of a vault (owner 0). The other two are never here. */

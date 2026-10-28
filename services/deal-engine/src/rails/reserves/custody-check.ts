@@ -1,43 +1,63 @@
 /**
- * Custody check: a read-only acceptance test of every reserve custody
- * invariant, on both chains. It sends nothing and signs nothing.
+ * Custody check: a read-only acceptance test of the reserve custody
+ * invariants, on both chains. It sends nothing and signs nothing.
  *
  *   corepack pnpm --filter @settlx/deal-engine custody:check
  *
- * Exit 0: every configured network was read and every invariant holds.
+ * Exit 0: every network not skipped was read and every invariant holds.
  * Exit 1: at least one finding, or a network that is not configured.
  * Exit 2: a network could not be read (RPC or database error). A read that
  *         fails, or answers something that is not the expected type, is never
  *         taken as "false": it stops that network's check.
+ * The last line is the verdict: PASS, FAIL or ERROR, followed by
+ * "REHEARSAL ... not an acceptance result" whenever an opt-in below is set.
  *
- * What is checked (audit rev 2026-10-28-2, section 8: R-01..R-05, R-08; and
- * contract-deltas.md for Tasks 6b-6d):
+ * Checked on both chains (audit rev 2026-10-28-2 section 8, contract-deltas.md):
  *   - the registry and every live vault wait at least a day (and at least
  *     what this deployment asks for);
- *   - the multisig is the only admin, and the operator key holds no admin
- *     role (nor, on Sepolia, the registry's FACTORY_ROLE);
- *   - at least two guardians and two senior guardians, each distinct from
- *     the co-signer, the cold key, the admin and every operator key; every
- *     configured guardian actually holds the role;
+ *   - admin: on Sepolia the multisig (CUSTODY_ADMIN) holds DEFAULT_ADMIN on
+ *     each of registry, factory, escrow and payout, and no other key the
+ *     check knows of holds it on any of them; on Stellar the registry admin
+ *     is CUSTODY_STELLAR_ADMIN; no operator key is admin;
  *   - the co-signer and the cold key are distinct and protected (stamped);
+ *   - guardians: every configured guardian holds the role; at least two, and
+ *     two senior; none is the co-signer, the cold key, the admin or an
+ *     operator key; and the operator keys, co-signer, cold key and admin are
+ *     each asked whether they hold the guardian role (any hit is a finding);
  *   - every live vault: built by the registry, owners [the key kept here,
- *     the co-signer, the cold key], all three healthy, exactly one key in the
- *     database, listed once ACTIVE;
- *   - no retired vault keeps a key row or a balance; the legacy Treasury is
- *     empty; the governance key is gone from the environment;
- *   - Sepolia: the escrow and the payout are wired to the registry, and
- *     maxPayout does not exceed the hot ceiling.
+ *     the co-signer, the cold key], all three healthy, listed once ACTIVE,
+ *     and the database holds exactly one key row for it, owner 0's;
+ *   - every retired vault: no key row in the database and no balance.
+ * Sepolia only:
+ *   - the operator holds no FACTORY_ROLE; the escrow and the payout point at
+ *     the registry; maxPayout does not exceed RAILS_SEPOLIA_HOT_CEILING;
+ *     RAILS_SEPOLIA_GOVERNANCE_KEY is gone from the environment;
+ *   - CUSTODY_FORBIDDEN_ADDRESSES (old deployer, old governance: permanent)
+ *     hold no role on the v2 contracts: DEFAULT_ADMIN everywhere, registry
+ *     FACTORY/GUARDIAN, factory CREATOR, escrow SWEEPER/PAUSER, payout
+ *     PAYER/FUNDER/PAUSER;
+ *   - migration window only: the legacy Treasury is empty
+ *     (RAILS_SEPOLIA_LEGACY_TREASURY) and the legacy escrow, payout and
+ *     previous escrow are paused (R-08: RAILS_SEPOLIA_LEGACY_ESCROW,
+ *     RAILS_SEPOLIA_LEGACY_PAYOUT, RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS).
+ *     Each optional check whose variable is unset prints "not checked".
  *
- * Guardians cannot be enumerated from either registry, so the expected list
- * comes from the environment (CUSTODY_GUARDIANS, CUSTODY_STELLAR_GUARDIANS).
- * EVM admin roles likewise cannot be enumerated: every key the check knows
- * of (the multisig, the operator, legacy deployers, guardians, co-signer,
- * cold) is asked; any other holder is the monitor's to report (RoleGranted).
+ * Not checked: who else holds a role. Neither chain lists role holders or
+ * guardians, so keys are asked by name; an unknown holder is the monitor's
+ * to report (RoleGranted, grd_add). Also not checked: R-08's deployer roles
+ * on the legacy contracts themselves, and that each stored secret derives to
+ * its recorded owner (the check never decrypts a key).
+ *
+ * Rehearsal opt-ins (never for acceptance; each prints a WARNING line):
+ *   CUSTODY_MIN_DELAY_SECS  lowers the delay floor, honoured only on a test
+ *                           chain (Sepolia, Hardhat 31337/31338, Stellar
+ *                           testnet); set on any other chain it is a finding.
+ *   CUSTODY_SKIP_NETWORKS   comma-separated networks not to check.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
-import { Address, NotFoundError, StrKey, type xdr } from '@stellar/stellar-sdk';
+import { Address, Networks, NotFoundError, StrKey, type xdr } from '@stellar/stellar-sdk';
 import { DealRepository } from '../../deal.repository';
 import { sepoliaRail } from '../sepolia';
 import { assetBalance, stellarRail } from '../stellar';
@@ -45,42 +65,53 @@ import { readContract } from '../soroban';
 import { vaultDelaySecs } from './delay';
 
 const DAY = 86400;
+/** Chains where CUSTODY_MIN_DELAY_SECS may lower the floor: Sepolia and the local Hardhat pair. */
+const EVM_TEST_CHAINS = [11155111n, 31337n, 31338n];
+const HOLDS = '(guardians and admins asked by name; unknown holders are the monitor\'s job)';
 
 export interface GuardianFact { address: string; guardian: boolean; senior: boolean }
 export interface VaultFact {
   address: string; status: string;
   /** On-chain owners, in their fixed order [server, cosigner, cold]. */
   owners: string[];
-  /** owners[0] as the database recorded it: the key kept here. */
+  /** owners[0] as rail_vaults recorded it: the key the runner signs with. */
   dbOwner0: string;
-  delay: number; listed: boolean; registryBuilt: boolean; healthyOwners: number; keysInDb: number;
+  /** The owner of every key row rail_vault_keys holds for this vault. */
+  keyOwners: string[];
+  delay: number; listed: boolean; registryBuilt: boolean; healthyOwners: number;
 }
+/** A known key holding a role it must not hold. */
+export interface RoleHit { who: string; label: string; contract: string; role: string }
 export interface CustodyFacts {
   network: string;
-  /** What this deployment asks for (vaultDelaySecs). Never taken below a day. */
+  /** What this deployment asks for (vaultDelaySecs). Never taken below a day, unless a rehearsal floor is honoured. */
   requiredDelay: number;
+  /** CUSTODY_MIN_DELAY_SECS, and whether this chain is a test chain (only then is it honoured). */
+  minDelayOverride?: { secs: number; testnet: boolean };
   registryDelay: number;
-  /** Who holds DEFAULT_ADMIN on registry/factory/escrow/payout (EVM), or the registry admin (Stellar). */
-  adminHolders: string[];
+  /** DEFAULT_ADMIN holders per contract, among the keys asked (Stellar: the registry's one admin). */
+  admins: { contract: string; holders: string[] }[];
   expectedAdmin: string;
-  operatorHasAdmin: boolean;
-  operatorHasFactoryRole: boolean;
   /** Keys the deal-engine host holds (Sepolia operator; Stellar sponsor, hot wallet, fee account). */
   operatorKeys: string[];
+  operatorHasFactoryRole: boolean;
   /** The configured guardians and what the registry says of each. */
   guardians: GuardianFact[];
+  /** Forbidden addresses holding any role, and known keys holding the guardian role. */
+  roleHits: RoleHit[];
   cosigner: string; cold: string;
   cosignerProtected: boolean; coldProtected: boolean;
   vaults: VaultFact[];
-  /** RETIRED vaults that still hold a balance. */
-  retired: { address: string; balance: bigint }[];
-  /** rail_vault_keys rows for RETIRED vaults. */
-  legacyKeysInDb: number;
+  retired: { address: string; balance: bigint; keyOwners: string[] }[];
   legacyTreasuryBalance: bigint;
+  /** R-08: legacy contracts that must be paused. */
+  legacyPaused: { what: string; address: string; paused: boolean }[];
   governanceKeyInEnv: boolean;
   /** Contracts that must point at the registry (Sepolia escrow and payout). */
   wiring: { what: string; actual: string; expected: string }[];
   maxPayout?: bigint; hotCeiling?: bigint;
+  /** Optional checks skipped because their variable is unset: printed, not failing. */
+  notChecked: string[];
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -90,17 +121,23 @@ const distinct = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x
 export function evaluate(f: CustodyFacts): string[] {
   const out: string[] = [];
   const n = f.network;
-  const floor = Math.max(f.requiredDelay, DAY);
+  const o = f.minDelayOverride;
+  if (o && !o.testnet) out.push(`${n}: CUSTODY_MIN_DELAY_SECS is set but ${n}'s chain is not a test network; ignored`);
+  const floor = o?.testnet ? o.secs : Math.max(f.requiredDelay, DAY);
 
   // R-03: delays.
   if (f.registryDelay < floor) out.push(`${n}: registry delay ${f.registryDelay}s < ${floor}s`);
 
-  // R-01: the multisig alone administers; the host's keys do not.
-  if (f.adminHolders.length !== 1 || !same(f.adminHolders[0], f.expectedAdmin)) {
-    out.push(`${n}: admin is ${f.adminHolders.join(', ') || 'nobody'}, expected only ${f.expectedAdmin}`);
+  // R-01: the multisig administers every contract, and nothing else does.
+  if (f.admins.length === 0) out.push(`${n}: no contract's admin was checked`);
+  for (const a of f.admins) {
+    if (!a.holders.some((h) => same(h, f.expectedAdmin))) out.push(`${n}: ${f.expectedAdmin} is not admin of the ${a.contract}`);
+    const others = a.holders.filter((h) => !same(h, f.expectedAdmin));
+    if (others.length) out.push(`${n}: ${a.contract} admin is also held by ${others.join(', ')}; only ${f.expectedAdmin} may be admin`);
+    if (others.some((h) => f.operatorKeys.some((k) => same(k, h)))) out.push(`${n}: the operator key holds an admin role on the ${a.contract}`);
   }
-  if (f.operatorHasAdmin) out.push(`${n}: the operator key holds an admin role`);
   if (f.operatorHasFactoryRole) out.push(`${n}: the operator key holds the registry's FACTORY_ROLE`);
+  for (const h of f.roleHits) out.push(`${n}: ${h.label} ${h.who} holds ${h.role} on the ${h.contract}`);
 
   // The stamped pair.
   if (same(f.cosigner, f.cold)) out.push(`${n}: the co-signer and the cold key are the same key`);
@@ -108,11 +145,12 @@ export function evaluate(f: CustodyFacts): string[] {
   if (!f.coldProtected) out.push(`${n}: cold key ${f.cold} is not protected on the registry`);
 
   // R-05: guardians, off this host and distinct from every other role.
+  const adminKeys = [f.expectedAdmin, ...f.admins.flatMap((a) => a.holders)];
   for (const g of f.guardians) {
     if (!g.guardian) out.push(`${n}: ${g.address} is configured as a guardian but holds no guardian role`);
     if (same(g.address, f.cosigner)) out.push(`${n}: guardian ${g.address} is the co-signer`);
     if (same(g.address, f.cold)) out.push(`${n}: guardian ${g.address} is the cold key`);
-    if (same(g.address, f.expectedAdmin) || f.adminHolders.some((h) => same(h, g.address))) out.push(`${n}: guardian ${g.address} is the admin`);
+    if (adminKeys.some((k) => same(k, g.address))) out.push(`${n}: guardian ${g.address} is the admin`);
     if (f.operatorKeys.some((k) => same(k, g.address))) out.push(`${n}: guardian ${g.address} is an operator key`);
   }
   const guardians = distinct(f.guardians.filter((g) => g.guardian).map((g) => g.address)).length;
@@ -124,9 +162,13 @@ export function evaluate(f: CustodyFacts): string[] {
   const live = f.vaults.filter((x) => x.status !== 'RETIRED');
   if (live.length === 0) out.push(`${n}: no live vault to check; the reserves are not in custody v2 vaults`);
   for (const v of live) {
+    const owner0 = v.owners[0] ?? '';
     if (v.delay < floor) out.push(`${n}: vault ${v.address} delay ${v.delay}s < ${floor}s`);
-    if (v.keysInDb !== 1) out.push(`${n}: vault ${v.address} has ${v.keysInDb} keys in the database (exactly 1)`);
-    if (!same(v.owners[0] ?? '', v.dbOwner0)) out.push(`${n}: vault ${v.address} owner 0 is not the key the database holds`);
+    if (v.keyOwners.length !== 1) out.push(`${n}: vault ${v.address} has ${v.keyOwners.length} keys in the database (exactly 1, owner 0's)`);
+    for (const k of v.keyOwners) {
+      if (!same(k, owner0)) out.push(`${n}: vault ${v.address} holds a key for ${k} in the database; only owner 0 (${owner0}) may be kept here`);
+    }
+    if (!same(owner0, v.dbOwner0)) out.push(`${n}: vault ${v.address} owner 0 is not the key the database holds`);
     if (!same(v.owners[1] ?? '', f.cosigner)) out.push(`${n}: vault ${v.address} owner 1 is not the co-signer`);
     if (!same(v.owners[2] ?? '', f.cold)) out.push(`${n}: vault ${v.address} owner 2 is not the cold key`);
     if (v.owners.length !== 3) out.push(`${n}: vault ${v.address} has ${v.owners.length} owners (exactly 3)`);
@@ -135,10 +177,12 @@ export function evaluate(f: CustodyFacts): string[] {
     if (!v.listed && v.status === 'ACTIVE') out.push(`${n}: vault ${v.address} is ACTIVE but not listed`);
   }
 
-  // R-01, R-04: what the migration leaves behind.
-  if (f.legacyKeysInDb > 0) out.push(`${n}: ${f.legacyKeysInDb} legacy vault key row(s) still in the database (retired vaults)`);
+  // R-01, R-04, R-08: what the migration leaves behind.
+  const legacyRows = f.retired.reduce((s, r) => s + r.keyOwners.length, 0);
+  if (legacyRows > 0) out.push(`${n}: ${legacyRows} legacy vault key row(s) still in the database (retired vaults)`);
   for (const r of f.retired) if (r.balance > 0n) out.push(`${n}: retired vault ${r.address} still holds ${r.balance}`);
   if (f.legacyTreasuryBalance > 0n) out.push(`${n}: legacy Treasury still holds ${f.legacyTreasuryBalance}`);
+  for (const p of f.legacyPaused) if (!p.paused) out.push(`${n}: ${p.what} ${p.address} is not paused (R-08)`);
   if (f.governanceKeyInEnv) out.push(`${n}: RAILS_SEPOLIA_GOVERNANCE_KEY (the old governance key) is still in the environment`);
 
   // O-04 and the audit's live check: the money paths go through the registry.
@@ -179,10 +223,19 @@ function strs(v: unknown, what: string): string[] {
   return v.map((x, i) => str(x, `${what}[${i}]`));
 }
 
+/** CUSTODY_MIN_DELAY_SECS: unset, or a positive whole number of seconds. */
+export function minDelayFromEnv(env: Record<string, string | undefined>): number | undefined {
+  const v = env.CUSTODY_MIN_DELAY_SECS;
+  if (v === undefined || v === '') return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`CUSTODY_MIN_DELAY_SECS=${v} is not a delay`);
+  return n;
+}
+
 /** What the check needs from the database. */
 export interface CustodyRepo {
   railVaults(network: string): Promise<{ id: string; address: string; status: string; owners: unknown }[]>;
-  railVaultKeyCount(vaultId: string): Promise<number>;
+  railVaultKeyOwners(vaultId: string): Promise<string[]>;
 }
 
 type Read<A extends unknown[] = any[]> = (...a: A) => Promise<unknown>;
@@ -191,20 +244,29 @@ interface Access { hasRole: Read<[string, string]> }
 export interface SepoliaCheckDeps {
   operator: string;
   registryAddress: string;
+  /** eth_chainId (bigint or hex), read only when a rehearsal floor is asked for. */
+  chainId(): Promise<unknown>;
   config: {
-    admin: string; guardians: string[]; legacyDeployers: string[]; legacyTreasury?: string;
+    admin: string; guardians: string[];
+    /** CUSTODY_FORBIDDEN_ADDRESSES: must hold no role on any v2 contract. */
+    forbidden: string[];
+    legacyTreasury?: string;
+    /** R-08: legacy contracts that must be paused; address undefined when its variable is unset. */
+    legacyPausable: { what: string; env: string; address?: string }[];
     /** In whole tokens, as RAILS_SEPOLIA_HOT_CEILING. */
     hotCeiling?: string;
     governanceKeyInEnv: boolean; requiredDelay: number;
+    minDelay?: number;
   };
   registry: Access & {
     GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; isVault: Read<[string]>; factoryBuilt: Read<[string]>;
     protectedKey: Read<[string]>; isSeniorGuardian: Read<[string]>;
   };
-  factory: Access & { cosigner: Read<[]>; cold: Read<[]> };
-  escrow: Access & { registry: Read<[]> };
-  payout: Access & { guard: Read<[]>; maxPayout: Read<[]> };
+  factory: Access & { CREATOR_ROLE: Read<[]>; cosigner: Read<[]>; cold: Read<[]> };
+  escrow: Access & { SWEEPER_ROLE: Read<[]>; PAUSER_ROLE: Read<[]>; registry: Read<[]> };
+  payout: Access & { PAYER_ROLE: Read<[]>; FUNDER_ROLE: Read<[]>; PAUSER_ROLE: Read<[]>; guard: Read<[]>; maxPayout: Read<[]> };
   vaultAt(address: string): { owner0: Read<[]>; owner1: Read<[]>; owner2: Read<[]>; delay: Read<[]>; healthyOwners: Read<[]> };
+  pausedAt(address: string): Promise<unknown>;
   balanceOf(address: string): Promise<unknown>;
   tokenDecimals(): Promise<unknown>;
   repo: CustodyRepo;
@@ -212,68 +274,118 @@ export interface SepoliaCheckDeps {
 
 const ADMIN_ROLE = ethers.ZeroHash;
 
+/** The database's key rows and the retired vaults, the same on both chains. */
+async function vaultRows(repo: CustodyRepo, network: string, balanceOf: (a: string) => Promise<bigint>) {
+  const live: { id: string; address: string; status: string; dbOwner0: string; keyOwners: string[] }[] = [];
+  const retired: CustodyFacts['retired'] = [];
+  for (const row of await repo.railVaults(network)) {
+    const keyOwners = strs(await repo.railVaultKeyOwners(row.id), `rail_vault_keys(${row.address})`);
+    if (row.status === 'RETIRED') {
+      retired.push({ address: row.address, balance: await balanceOf(row.address), keyOwners });
+      continue;
+    }
+    live.push({ id: row.id, address: row.address, status: row.status, dbOwner0: String((row.owners as string[] | null)?.[0] ?? ''), keyOwners });
+  }
+  return { live, retired };
+}
+
 export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
   const network = 'ethereum-sepolia';
   const c = d.config;
   const cosigner = str(await d.factory.cosigner(), 'factory.cosigner');
   const cold = str(await d.factory.cold(), 'factory.cold');
+  const role = async (get: Read<[]>, what: string) => str(await get(), what);
 
-  // Admin roles cannot be enumerated: ask every key the check knows of.
-  const candidates = distinct([c.admin, d.operator, ...c.legacyDeployers, ...c.guardians, cosigner, cold].filter(Boolean));
-  const holders: string[] = [];
-  let operatorHasAdmin = false;
-  for (const [name, contract] of [['registry', d.registry], ['factory', d.factory], ['escrow', d.escrow], ['payout', d.payout]] as const) {
-    for (const who of candidates) {
-      if (!bool(await contract.hasRole(ADMIN_ROLE, who), `${name}.hasRole(admin, ${who})`)) continue;
-      if (!holders.some((h) => same(h, who))) holders.push(who);
-      if (same(who, d.operator)) operatorHasAdmin = true;
+  // Every role that exists on each contract's ABI, by name.
+  const contracts: [string, Access, [string, string][]][] = [
+    ['registry', d.registry, [['DEFAULT_ADMIN_ROLE', ADMIN_ROLE],
+      ['FACTORY_ROLE', await role(d.registry.FACTORY_ROLE, 'registry.FACTORY_ROLE')],
+      ['GUARDIAN_ROLE', await role(d.registry.GUARDIAN_ROLE, 'registry.GUARDIAN_ROLE')]]],
+    ['factory', d.factory, [['DEFAULT_ADMIN_ROLE', ADMIN_ROLE], ['CREATOR_ROLE', await role(d.factory.CREATOR_ROLE, 'factory.CREATOR_ROLE')]]],
+    ['escrow', d.escrow, [['DEFAULT_ADMIN_ROLE', ADMIN_ROLE],
+      ['SWEEPER_ROLE', await role(d.escrow.SWEEPER_ROLE, 'escrow.SWEEPER_ROLE')],
+      ['PAUSER_ROLE', await role(d.escrow.PAUSER_ROLE, 'escrow.PAUSER_ROLE')]]],
+    ['payout', d.payout, [['DEFAULT_ADMIN_ROLE', ADMIN_ROLE],
+      ['PAYER_ROLE', await role(d.payout.PAYER_ROLE, 'payout.PAYER_ROLE')],
+      ['FUNDER_ROLE', await role(d.payout.FUNDER_ROLE, 'payout.FUNDER_ROLE')],
+      ['PAUSER_ROLE', await role(d.payout.PAUSER_ROLE, 'payout.PAUSER_ROLE')]]],
+  ];
+  const has = async (contract: string, a: Access, roleName: string, id: string, who: string) =>
+    bool(await a.hasRole(id, who), `${contract}.hasRole(${roleName}, ${who})`);
+
+  // Admin, per contract: every key the check knows of is asked.
+  const candidates = distinct([c.admin, d.operator, ...c.forbidden, ...c.guardians, cosigner, cold].filter(Boolean));
+  const admins: CustodyFacts['admins'] = [];
+  for (const [name, a] of contracts) {
+    const holders: string[] = [];
+    for (const who of candidates) if (await has(name, a, 'DEFAULT_ADMIN_ROLE', ADMIN_ROLE, who)) holders.push(who);
+    admins.push({ contract: name, holders });
+  }
+
+  const roleHits: RoleHit[] = [];
+  // Forbidden addresses: no role at all.
+  for (const who of distinct(c.forbidden)) {
+    for (const [name, a, roles] of contracts) {
+      for (const [roleName, id] of roles) if (await has(name, a, roleName, id, who)) roleHits.push({ who, label: 'forbidden address', contract: name, role: roleName });
     }
   }
-  const factoryRole = str(await d.registry.FACTORY_ROLE(), 'registry.FACTORY_ROLE');
-  const operatorHasFactoryRole = bool(await d.registry.hasRole(factoryRole, d.operator), 'registry.hasRole(factory, operator)');
+  // Known keys that are not guardians, whatever CUSTODY_GUARDIANS says.
+  const guardianRole = contracts[0][2][2][1];
+  const known: [string, string][] = [['operator key', d.operator], ['co-signer', cosigner], ['cold key', cold], ['admin', c.admin]];
+  for (const [label, who] of known) {
+    if (await has('registry', d.registry, 'GUARDIAN_ROLE', guardianRole, who)) roleHits.push({ who, label, contract: 'registry', role: 'GUARDIAN_ROLE' });
+  }
+  const operatorHasFactoryRole = await has('registry', d.registry, 'FACTORY_ROLE', contracts[0][2][1][1], d.operator);
 
-  const guardianRole = str(await d.registry.GUARDIAN_ROLE(), 'registry.GUARDIAN_ROLE');
   const guardians: GuardianFact[] = [];
   for (const g of c.guardians) {
     guardians.push({
       address: g,
-      guardian: bool(await d.registry.hasRole(guardianRole, g), `registry.hasRole(guardian, ${g})`),
+      guardian: await has('registry', d.registry, 'GUARDIAN_ROLE', guardianRole, g),
       senior: bool(await d.registry.isSeniorGuardian(g), `registry.isSeniorGuardian(${g})`),
     });
   }
 
+  const rows = await vaultRows(d.repo, network, async (x) => big(await d.balanceOf(x), `balanceOf(${x})`));
   const vaults: VaultFact[] = [];
-  const retired: CustodyFacts['retired'] = [];
-  let legacyKeysInDb = 0;
-  for (const row of await d.repo.railVaults(network)) {
-    const keysInDb = await d.repo.railVaultKeyCount(row.id);
-    if (row.status === 'RETIRED') {
-      legacyKeysInDb += keysInDb;
-      retired.push({ address: row.address, balance: big(await d.balanceOf(row.address), `balanceOf(${row.address})`) });
-      continue;
-    }
+  for (const row of rows.live) {
     const v = d.vaultAt(row.address);
     vaults.push({
-      address: row.address, status: row.status,
+      address: row.address, status: row.status, dbOwner0: row.dbOwner0, keyOwners: row.keyOwners,
       owners: [str(await v.owner0(), `${row.address}.owner0`), str(await v.owner1(), `${row.address}.owner1`), str(await v.owner2(), `${row.address}.owner2`)],
-      dbOwner0: String((row.owners as string[] | null)?.[0] ?? ''),
       delay: num(await v.delay(), `${row.address}.delay`),
       listed: bool(await d.registry.isVault(row.address), `registry.isVault(${row.address})`),
       registryBuilt: bool(await d.registry.factoryBuilt(row.address), `registry.factoryBuilt(${row.address})`),
       healthyOwners: num(await v.healthyOwners(), `${row.address}.healthyOwners`),
-      keysInDb,
     });
+  }
+
+  const notChecked: string[] = [];
+  if (c.forbidden.length === 0) notChecked.push('forbidden addresses hold no role (CUSTODY_FORBIDDEN_ADDRESSES unset)');
+  if (!c.legacyTreasury) notChecked.push('legacy Treasury is empty (RAILS_SEPOLIA_LEGACY_TREASURY unset)');
+  const legacyPaused: CustodyFacts['legacyPaused'] = [];
+  for (const p of c.legacyPausable) {
+    if (!p.address) { notChecked.push(`${p.what} is paused (${p.env} unset)`); continue; }
+    legacyPaused.push({ what: p.what, address: p.address, paused: bool(await d.pausedAt(p.address), `${p.what}.paused`) });
+  }
+
+  let minDelayOverride: CustodyFacts['minDelayOverride'];
+  if (c.minDelay !== undefined) {
+    const raw = await d.chainId();
+    if (typeof raw !== 'bigint' && typeof raw !== 'string') throw new Error(`eth_chainId: expected a chain id, got ${String(raw)}`);
+    minDelayOverride = { secs: c.minDelay, testnet: EVM_TEST_CHAINS.includes(BigInt(raw)) };
   }
 
   const decimals = num(await d.tokenDecimals(), 'token.decimals');
   return {
-    network, requiredDelay: c.requiredDelay, registryDelay: num(await d.registry.delay(), 'registry.delay'),
-    adminHolders: holders, expectedAdmin: c.admin, operatorHasAdmin, operatorHasFactoryRole, operatorKeys: [d.operator],
-    guardians, cosigner, cold,
+    network, requiredDelay: c.requiredDelay, minDelayOverride, registryDelay: num(await d.registry.delay(), 'registry.delay'),
+    admins, expectedAdmin: c.admin, operatorKeys: [d.operator], operatorHasFactoryRole,
+    guardians, roleHits, cosigner, cold,
     cosignerProtected: bool(await d.registry.protectedKey(cosigner), 'registry.protectedKey(cosigner)'),
     coldProtected: bool(await d.registry.protectedKey(cold), 'registry.protectedKey(cold)'),
-    vaults, retired, legacyKeysInDb,
+    vaults, retired: rows.retired,
     legacyTreasuryBalance: c.legacyTreasury ? big(await d.balanceOf(c.legacyTreasury), 'legacy Treasury balance') : 0n,
+    legacyPaused,
     governanceKeyInEnv: c.governanceKeyInEnv,
     wiring: [
       { what: 'escrow registry', actual: str(await d.escrow.registry(), 'escrow.registry'), expected: d.registryAddress },
@@ -281,6 +393,7 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
     ],
     maxPayout: big(await d.payout.maxPayout(), 'payout.maxPayout'),
     hotCeiling: c.hotCeiling ? ethers.parseUnits(c.hotCeiling, decimals) : undefined,
+    notChecked,
   };
 }
 
@@ -290,7 +403,9 @@ export interface StellarCheckDeps {
   registry: string;
   /** The keys the deal-engine host holds: sponsor (vault creator), hot wallet, fee account. */
   operatorKeys: string[];
-  config: { admin: string; guardians: string[]; requiredDelay: number };
+  /** The rail's passphrase is the Stellar testnet's. */
+  testnet: boolean;
+  config: { admin: string; guardians: string[]; requiredDelay: number; minDelay?: number };
   /** A retired vault's balance: a contract's token balance, or a classic account's (0 once merged). */
   balanceOf(address: string): Promise<bigint>;
   repo: CustodyRepo;
@@ -304,47 +419,54 @@ export async function stellarFacts(d: StellarCheckDeps): Promise<CustodyFacts> {
   if (keys.length !== 2) throw new Error(`registry.keys: expected (cosigner, cold), got ${keys.length} values`);
   const [cosigner, cold] = keys;
   const admin = str(await reg('admin'), 'registry.admin');
+  const isGuardian = async (who: string) => bool(await reg('is_guardian', [a(who)]), `registry.is_guardian(${who})`);
 
   const guardians: GuardianFact[] = [];
   for (const g of d.config.guardians) {
     guardians.push({
       address: g,
-      guardian: bool(await reg('is_guardian', [a(g)]), `registry.is_guardian(${g})`),
+      guardian: await isGuardian(g),
       senior: bool(await reg('is_senior_guardian', [a(g)]), `registry.is_senior_guardian(${g})`),
     });
   }
 
+  // Known keys that are not guardians, whatever CUSTODY_STELLAR_GUARDIANS says.
+  const roleHits: RoleHit[] = [];
+  const known: [string, string][] = [
+    ...d.operatorKeys.map((k): [string, string] => ['operator key', k]),
+    ['co-signer', cosigner], ['cold key', cold], ['admin', d.config.admin], ['admin', admin],
+  ];
+  const asked = new Set<string>();
+  for (const [label, who] of known) {
+    if (asked.has(who)) continue;
+    asked.add(who);
+    if (await isGuardian(who)) roleHits.push({ who, label, contract: 'registry', role: 'the guardian role' });
+  }
+
+  const rows = await vaultRows(d.repo, network, d.balanceOf);
   const vaults: VaultFact[] = [];
-  const retired: CustodyFacts['retired'] = [];
-  let legacyKeysInDb = 0;
-  for (const row of await d.repo.railVaults(network)) {
-    const keysInDb = await d.repo.railVaultKeyCount(row.id);
-    if (row.status === 'RETIRED') {
-      legacyKeysInDb += keysInDb;
-      retired.push({ address: row.address, balance: await d.balanceOf(row.address) });
-      continue;
-    }
+  for (const row of rows.live) {
     const at = (fn: string) => d.read(row.address, fn, []);
     vaults.push({
-      address: row.address, status: row.status,
+      address: row.address, status: row.status, dbOwner0: row.dbOwner0, keyOwners: row.keyOwners,
       owners: strs(await at('owners'), `${row.address}.owners`),
-      dbOwner0: String((row.owners as string[] | null)?.[0] ?? ''),
       delay: num(await at('delay'), `${row.address}.delay`),
       listed: bool(await reg('is_vault', [a(row.address)]), `registry.is_vault(${row.address})`),
       registryBuilt: bool(await reg('from_registry', [a(row.address)]), `registry.from_registry(${row.address})`),
       healthyOwners: num(await at('healthy_owners'), `${row.address}.healthy_owners`),
-      keysInDb,
     });
   }
 
   return {
     network, requiredDelay: d.config.requiredDelay, registryDelay: num(await reg('delay'), 'registry.delay'),
-    adminHolders: [admin], expectedAdmin: d.config.admin,
-    operatorHasAdmin: d.operatorKeys.some((k) => same(k, admin)), operatorHasFactoryRole: false, operatorKeys: d.operatorKeys,
-    guardians, cosigner, cold,
+    minDelayOverride: d.config.minDelay !== undefined ? { secs: d.config.minDelay, testnet: d.testnet } : undefined,
+    admins: [{ contract: 'registry', holders: [admin] }], expectedAdmin: d.config.admin,
+    operatorKeys: d.operatorKeys, operatorHasFactoryRole: false,
+    guardians, roleHits, cosigner, cold,
     cosignerProtected: bool(await reg('is_protected', [a(cosigner)]), 'registry.is_protected(cosigner)'),
     coldProtected: bool(await reg('is_protected', [a(cold)]), 'registry.is_protected(cold)'),
-    vaults, retired, legacyKeysInDb, legacyTreasuryBalance: 0n, governanceKeyInEnv: false, wiring: [],
+    vaults, retired: rows.retired, legacyTreasuryBalance: 0n, legacyPaused: [], governanceKeyInEnv: false, wiring: [],
+    notChecked: [],
   };
 }
 
@@ -370,10 +492,24 @@ export async function retiredStellarBalance(address: string, tokenBalance: () =>
 
 export interface CheckSource { network: string; facts(): Promise<CustodyFacts | { missing: string[] }> }
 
-/** Check every network; 0 all hold, 1 findings or a network not configured, 2 a network could not be read. */
-export async function runChecks(sources: CheckSource[], log: (line: string) => void): Promise<number> {
+/**
+ * Check every network; 0 all hold, 1 findings or a network not configured,
+ * 2 a network could not be read. The last line is the verdict, marked
+ * REHEARSAL whenever a rehearsal opt-in was used.
+ */
+export async function runChecks(
+  sources: CheckSource[], log: (line: string) => void,
+  opts: { skip?: string[]; rehearsal?: string[] } = {},
+): Promise<number> {
   let code = 0;
+  const rehearsal = new Set(opts.rehearsal ?? []);
+  const skip = opts.skip ?? [];
+  if (skip.length) rehearsal.add('CUSTODY_SKIP_NETWORKS');
   for (const s of sources) {
+    if (skip.includes(s.network)) {
+      log(`WARNING: REHEARSAL: ${s.network} NOT CHECKED (CUSTODY_SKIP_NETWORKS)`);
+      continue;
+    }
     let f: CustodyFacts | { missing: string[] };
     try {
       f = await s.facts();
@@ -387,22 +523,35 @@ export async function runChecks(sources: CheckSource[], log: (line: string) => v
       code = Math.max(code, 1);
       continue;
     }
+    if (f.minDelayOverride?.testnet) {
+      rehearsal.add('CUSTODY_MIN_DELAY_SECS');
+      log(`WARNING: REHEARSAL: ${f.network}: delay floor lowered to ${f.minDelayOverride.secs}s by CUSTODY_MIN_DELAY_SECS`);
+    }
+    for (const x of f.notChecked) log(`${f.network}: not checked: ${x}`);
     const findings = evaluate(f);
-    log(`${s.network}: ${findings.length ? `${findings.length} finding(s)` : 'all custody invariants hold'}`);
+    log(`${f.network}: ${findings.length ? `${findings.length} finding(s)` : `all custody invariants hold ${HOLDS}`}`);
     for (const x of findings) log(`  - ${x}`);
     if (findings.length) code = Math.max(code, 1);
   }
+  const verdict = code === 0 ? 'PASS' : code === 1 ? 'FAIL' : 'ERROR';
+  log(`custody check: ${verdict}${rehearsal.size ? ` -- REHEARSAL (${[...rehearsal].join(', ')} set): not an acceptance result` : ''}`);
   return code;
 }
 
 const list = (env: NodeJS.ProcessEnv, k: string) => (env[k] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const abi = (name: string) => JSON.parse(readFileSync(join(__dirname, 'abi', `${name}.json`), 'utf8')).abi;
-/** No DepositEscrow ABI is committed here; these two views are all the check needs. */
-const ESCROW_VIEWS = ['function hasRole(bytes32,address) view returns (bool)', 'function registry() view returns (address)'];
+/** No DepositEscrow ABI is committed here; these views are all the check needs (contracts/origin/DepositEscrow.sol). */
+const ESCROW_VIEWS = [
+  'function hasRole(bytes32,address) view returns (bool)', 'function registry() view returns (address)',
+  'function SWEEPER_ROLE() view returns (bytes32)', 'function PAUSER_ROLE() view returns (bytes32)',
+];
+const PAUSED = ['function paused() view returns (bool)'];
 
 async function main() {
   const env = process.env;
   const repo = new DealRepository();
+  const minDelay = minDelayFromEnv(env);
+  const skip = list(env, 'CUSTODY_SKIP_NETWORKS');
 
   const sepolia: CheckSource = {
     network: 'ethereum-sepolia',
@@ -416,19 +565,29 @@ async function main() {
       const p = rail.provider;
       const registry = env.RAILS_SEPOLIA_REGISTRY!;
       const token = new ethers.Contract(rail.token.target as string, ['function decimals() view returns (uint8)', 'function balanceOf(address) view returns (uint256)'], p);
+      const pausable = (what: string, k: string) => ({ what, env: k, address: env[k] || undefined });
       return sepoliaFacts({
         operator: await rail.operator.getAddress(),
         registryAddress: registry,
+        chainId: () => p.send('eth_chainId', []),
         config: {
-          admin: env.CUSTODY_ADMIN!, guardians: list(env, 'CUSTODY_GUARDIANS'), legacyDeployers: list(env, 'RAILS_SEPOLIA_LEGACY_DEPLOYER'),
-          legacyTreasury: env.RAILS_SEPOLIA_LEGACY_TREASURY || undefined, hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
+          admin: env.CUSTODY_ADMIN!, guardians: list(env, 'CUSTODY_GUARDIANS'), forbidden: list(env, 'CUSTODY_FORBIDDEN_ADDRESSES'),
+          legacyTreasury: env.RAILS_SEPOLIA_LEGACY_TREASURY || undefined,
+          legacyPausable: [
+            pausable('legacy escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW'),
+            pausable('legacy payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT'),
+            pausable('previous escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS'),
+          ],
+          hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
+          minDelay,
         },
         registry: new ethers.Contract(registry, abi('VaultRegistry'), p) as any,
         factory: new ethers.Contract(env.RAILS_SEPOLIA_FACTORY!, abi('VaultFactory'), p) as any,
         escrow: new ethers.Contract(rail.escrow.target as string, ESCROW_VIEWS, p) as any,
         payout: new ethers.Contract(rail.payout.target as string, abi('RedemptionPayout'), p) as any,
         vaultAt: (v) => new ethers.Contract(v, abi('ReserveVault'), p) as any,
+        pausedAt: (x) => new ethers.Contract(x, PAUSED, p).paused(),
         balanceOf: (x) => token.balanceOf(x),
         tokenDecimals: () => token.decimals(),
         repo,
@@ -451,14 +610,17 @@ async function main() {
       return stellarFacts({
         read, registry: env.RAILS_STELLAR_REGISTRY!,
         operatorKeys: [rail.sponsor.publicKey(), rail.treasury.publicKey(), rail.feeAccount],
-        config: { admin: env.CUSTODY_STELLAR_ADMIN!, guardians: list(env, 'CUSTODY_STELLAR_GUARDIANS'), requiredDelay: vaultDelaySecs('stellar-testnet', env) },
+        testnet: rail.passphrase === Networks.TESTNET,
+        config: { admin: env.CUSTODY_STELLAR_ADMIN!, guardians: list(env, 'CUSTODY_STELLAR_GUARDIANS'), requiredDelay: vaultDelaySecs('stellar-testnet', env), minDelay },
         balanceOf: (x) => retiredStellarBalance(x, () => read(sac, 'balance', [new Address(x).toScVal()]), () => assetBalance(rail, x, 7)),
         repo,
       });
     },
   };
 
-  const code = await runChecks([sepolia, stellar], (l) => console.log(l));
+  const rehearsal = ['CUSTODY_MIN_DELAY_SECS', 'CUSTODY_SKIP_NETWORKS'].filter((k) => env[k]);
+  for (const k of rehearsal) console.log(`WARNING: REHEARSAL: ${k} is set; this run is not an acceptance result`);
+  const code = await runChecks([sepolia, stellar], (l) => console.log(l), { skip, rehearsal });
   process.exit(code);
 }
 

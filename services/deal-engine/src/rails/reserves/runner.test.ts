@@ -14,6 +14,8 @@ function world(opts: {
   propose?: 'ok' | 'notSent' | 'unknown';
   /** What the chain says about a proposal whose outcome was unknown. */
   found?: (m: MoveRow) => Finding;
+  /** Retiring on the chain fails. */
+  retireFails?: boolean;
 }) {
   const calls: string[] = [];
   const vaults = opts.vaults.map((v) => ({ ...v }));
@@ -37,14 +39,15 @@ function world(opts: {
     },
     findProposal: async (_v, m) => { calls.push(`find ${m.id}`); return opts.found ? opts.found(m) : { state: 'absent' }; },
     executeMove: async (_v, m) => { calls.push(`execute ${m.id}`); return 'exec'; },
-    retire: async (v) => { calls.push(`retire ${v.address}`); },
+    retire: async (v) => { calls.push(`retire ${v.address}`); if (opts.retireFails) throw new Error('rpc down'); },
   };
   const store: ReserveStore = {
     vaults: async () => vaults,
     moves: async (_n, status) => moves.filter((m) => m.status === status),
     serverSecret: async () => 's0',
     addVault: async (v) => { added.push({ address: v.address, owners: v.owners, serverSecret: v.serverSecret }); vaults.push({ id: v.address, address: v.address, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces, balance: 0n }); return v.address; },
-    setVaultStatus: async (id, status) => { vaults.find((v) => v.id === id)!.status = status; },
+    setVaultStatus: async (id, status) => { calls.push(`status ${id} ${status}`); vaults.find((v) => v.id === id)!.status = status; },
+    deleteVaultKeys: async (id) => { calls.push(`deleteKeys ${id}`); },
     addMove: async (m) => { moves.push({ ...m, status: 'PROPOSED' }); },
     setMove: async (id, patch) => { Object.assign(moves.find((m) => m.id === id)!, patch); },
     owed: async () => opts.owed ?? 0n,
@@ -143,6 +146,30 @@ describe('carrying out the reserve plan', () => {
     await tick(w);
     const drain = w.proposed.find((p) => p.vault === 'A' && p.to === 'B');
     expect(drain).toEqual(expect.objectContaining({ serverSecret: 's0', reason: 'ROTATION' }));
+  });
+
+  it('retiring an empty vault deletes its key rows, right after it is marked RETIRED', async () => {
+    const w = world({ hot: 20n * K, vaults: [vault('A', 0n, { status: 'ROTATING' }), vault('B', 300n * K, { replaces: 'A' })] });
+    await tick(w);
+    const i = w.calls.indexOf('retire A');
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(w.calls.slice(i, i + 3)).toEqual(['retire A', 'status A RETIRED', 'deleteKeys A']);
+    expect(w.calls.filter((c) => c.startsWith('deleteKeys'))).toEqual(['deleteKeys A']);
+  });
+
+  it('a vault whose retirement failed keeps its key', async () => {
+    const w = world({ hot: 20n * K, vaults: [vault('A', 0n, { status: 'ROTATING' }), vault('B', 300n * K, { replaces: 'A' })], retireFails: true });
+    await tick(w);
+    expect(w.calls).toContain('retire A');
+    expect(w.calls.some((c) => c.startsWith('deleteKeys'))).toBe(false);
+    expect(w.vaults.find((v) => v.id === 'A')!.status).toBe('ROTATING');
+  });
+
+  it('a vault that still holds money is not retired and keeps its key', async () => {
+    const w = world({ hot: 20n * K, vaults: [vault('A', 5n * K, { status: 'ROTATING' }), vault('B', 300n * K, { replaces: 'A' })] });
+    await tick(w);
+    expect(w.calls).not.toContain('retire A');
+    expect(w.calls.some((c) => c.startsWith('deleteKeys'))).toBe(false);
   });
 
   it('runs a transfer whose delay has passed, and only then', async () => {

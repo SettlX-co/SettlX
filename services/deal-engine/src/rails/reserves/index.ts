@@ -63,6 +63,7 @@ export function reserveStore(repo: DealRepository): ReserveStore {
     serverSecret: (id) => repo.railVaultServerSecret(id),
     addVault: (v) => repo.addRailVault(v),
     setVaultStatus: (id, status) => repo.setRailVaultStatus(id, status),
+    deleteVaultKeys: (id) => repo.deleteRailVaultKeys(id),
     addMove: ({ unconfirmed, ...m }) => repo.addRailVaultMove({
       ...m, amount: m.amount.toString(), status: 'PROPOSED', error: unconfirmed ? `${UNCONFIRMED}proposing` : null,
     }),

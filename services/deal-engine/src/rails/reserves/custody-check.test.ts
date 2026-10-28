@@ -2,21 +2,24 @@ import { randomBytes } from 'node:crypto';
 import { Keypair, NotFoundError, StrKey, scValToNative } from '@stellar/stellar-sdk';
 import { ethers } from 'ethers';
 import {
-  evaluate, retiredStellarBalance, runChecks, sepoliaFacts, stellarFacts,
+  evaluate, minDelayFromEnv, retiredStellarBalance, runChecks, sepoliaFacts, stellarFacts,
   type CustodyFacts, type CustodyRepo, type SepoliaCheckDeps, type StellarCheckDeps,
 } from './custody-check';
 
 const DAY = 86400;
+const EVM_CONTRACTS = ['registry', 'factory', 'escrow', 'payout'];
 
 const good = (): CustodyFacts => ({
   network: 'ethereum-sepolia', requiredDelay: DAY, registryDelay: DAY,
-  adminHolders: ['0xSAFE'], expectedAdmin: '0xSAFE', operatorHasAdmin: false, operatorHasFactoryRole: false, operatorKeys: ['0xOP'],
+  admins: EVM_CONTRACTS.map((contract) => ({ contract, holders: ['0xSAFE'] })), expectedAdmin: '0xSAFE',
+  operatorKeys: ['0xOP'], operatorHasFactoryRole: false,
   guardians: [{ address: '0xG1', guardian: true, senior: true }, { address: '0xG2', guardian: true, senior: true }],
+  roleHits: [],
   cosigner: '0xCO', cold: '0xCOLD', cosignerProtected: true, coldProtected: true,
-  vaults: [{ address: '0xV', status: 'ACTIVE', owners: ['0xS', '0xCO', '0xCOLD'], dbOwner0: '0xS', delay: DAY, listed: true, registryBuilt: true, healthyOwners: 3, keysInDb: 1 }],
-  retired: [], legacyKeysInDb: 0, legacyTreasuryBalance: 0n, governanceKeyInEnv: false,
+  vaults: [{ address: '0xV', status: 'ACTIVE', owners: ['0xS', '0xCO', '0xCOLD'], dbOwner0: '0xS', keyOwners: ['0xS'], delay: DAY, listed: true, registryBuilt: true, healthyOwners: 3 }],
+  retired: [], legacyTreasuryBalance: 0n, legacyPaused: [], governanceKeyInEnv: false,
   wiring: [{ what: 'payout guard', actual: '0xREG', expected: '0xREG' }],
-  maxPayout: 10n, hotCeiling: 100n,
+  maxPayout: 10n, hotCeiling: 100n, notChecked: [],
 });
 
 test('a correct deployment has no findings', () => {
@@ -27,13 +30,13 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   // The brief's list.
   ['short registry delay', (f) => { f.registryDelay = 300; }, /registry delay/],
   ['short vault delay', (f) => { f.vaults[0].delay = 300; }, /vault 0xV delay/],
-  ['two keys in the database', (f) => { f.vaults[0].keysInDb = 2; }, /0xV.*keys in the database/],
+  ['two keys in the database', (f) => { f.vaults[0].keyOwners = ['0xS', '0xCO']; }, /0xV.*keys in the database/],
   ['wrong owner 1', (f) => { f.vaults[0].owners[1] = '0xX'; }, /0xV.*co-signer/],
   ['wrong owner 2', (f) => { f.vaults[0].owners[2] = '0xX'; }, /0xV.*cold/],
-  ['admin not the multisig', (f) => { f.adminHolders = ['0xSAFE', '0xEOA']; }, /admin/],
-  ['operator is admin', (f) => { f.operatorHasAdmin = true; }, /operator/],
+  ['admin not the multisig', (f) => { f.admins[0].holders = ['0xSAFE', '0xEOA']; }, /admin/],
+  ['operator is admin', (f) => { f.admins[3].holders.push('0xOP'); }, /operator key holds an admin role on the payout/],
   ['one guardian', (f) => { f.guardians = f.guardians.slice(0, 1); }, /guardian/],
-  ['legacy keys left', (f) => { f.legacyKeysInDb = 3; }, /legacy/],
+  ['legacy keys left', (f) => { f.retired = [{ address: '0xOLD', balance: 0n, keyOwners: ['a', 'b', 'c'] }]; }, /3 legacy vault key row/],
   ['treasury not empty', (f) => { f.legacyTreasuryBalance = 5n; }, /Treasury/],
   ['governance key still in env', (f) => { f.governanceKeyInEnv = true; }, /governance/],
   ['payout cap above the hot ceiling', (f) => { f.maxPayout = 1000n; }, /maxPayout/],
@@ -49,17 +52,27 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['a configured guardian holds no role', (f) => { f.guardians.push({ address: '0xG3', guardian: false, senior: false }); }, /0xG3 is configured as a guardian but holds no guardian role/],
   ['the same guardian listed twice', (f) => { f.guardians[1].address = '0xg1'; }, /at least 2 required/],
   ['short delays allowed by config', (f) => { f.requiredDelay = 300; f.registryDelay = 300; f.vaults[0].delay = 300; }, /registry delay 300s < 86400s[\s\S]*vault 0xV delay 300s < 86400s/],
-  ['no key in the database', (f) => { f.vaults[0].keysInDb = 0; }, /0xV has 0 keys in the database \(exactly 1\)/],
+  ['no key in the database', (f) => { f.vaults[0].keyOwners = []; }, /0xV has 0 keys in the database \(exactly 1/],
   ['owner 0 is not the key kept here', (f) => { f.vaults[0].owners[0] = '0xOTHER'; }, /0xV owner 0 is not the key the database holds/],
   ['vault not built by the registry', (f) => { f.vaults[0].registryBuilt = false; }, /0xV was not built by the registry/],
   ['a vault owner declared compromised', (f) => { f.vaults[0].healthyOwners = 2; }, /0xV has 2 healthy owner\(s\)/],
   ['an ACTIVE vault not listed', (f) => { f.vaults[0].listed = false; }, /0xV is ACTIVE but not listed/],
   ['no live vault at all', (f) => { f.vaults = []; }, /no live vault/],
-  ['a retired vault still holds money', (f) => { f.retired = [{ address: '0xOLD', balance: 7n }]; }, /retired vault 0xOLD still holds 7/],
+  ['a retired vault still holds money', (f) => { f.retired = [{ address: '0xOLD', balance: 7n, keyOwners: [] }]; }, /retired vault 0xOLD still holds 7/],
   ['co-signer and cold key the same', (f) => { f.cold = '0xco'; f.vaults[0].owners[2] = '0xco'; }, /co-signer and the cold key are the same key/],
   ['operator holds the factory role', (f) => { f.operatorHasFactoryRole = true; }, /operator key holds the registry's FACTORY_ROLE/],
   ['payout guard not the registry', (f) => { f.wiring[0].actual = ethers.ZeroAddress; }, /payout guard is 0x0+, expected 0xREG/],
   ['hot ceiling not configured', (f) => { f.hotCeiling = undefined; }, /hot ceiling is not configured/],
+  // Fix round 1.
+  ['the one key row is owner 1, not owner 0', (f) => { f.vaults[0].keyOwners = ['0xCO']; }, /0xV holds a key for 0xCO in the database; only owner 0 \(0xS\)/],
+  ['the one key row is owner 2, not owner 0', (f) => { f.vaults[0].keyOwners = ['0xCOLD']; }, /0xV holds a key for 0xCOLD/],
+  ['the database owner 0 is not the chain owner 0', (f) => { f.vaults[0].dbOwner0 = '0xOTHER'; f.vaults[0].keyOwners = ['0xOTHER']; }, /0xV owner 0 is not the key the database holds/],
+  ['the Safe is admin of the registry but not the payout', (f) => { f.admins[3].holders = []; }, /0xSAFE is not admin of the payout/],
+  ['a second admin on the factory', (f) => { f.admins[1].holders.push('0xEOA'); }, /factory admin is also held by 0xEOA/],
+  ['a forbidden address holds a role', (f) => { f.roleHits = [{ who: '0xDEP', label: 'forbidden address', contract: 'escrow', role: 'SWEEPER_ROLE' }]; }, /forbidden address 0xDEP holds SWEEPER_ROLE on the escrow/],
+  ['the co-signer holds the guardian role', (f) => { f.roleHits = [{ who: '0xCO', label: 'co-signer', contract: 'registry', role: 'GUARDIAN_ROLE' }]; }, /co-signer 0xCO holds GUARDIAN_ROLE on the registry/],
+  ['a legacy contract is not paused', (f) => { f.legacyPaused = [{ what: 'legacy escrow', address: '0xLE', paused: false }]; }, /legacy escrow 0xLE is not paused/],
+  ['a rehearsal delay floor on a chain that is not a testnet', (f) => { f.minDelayOverride = { secs: 120, testnet: false }; }, /CUSTODY_MIN_DELAY_SECS is set but .* is not a test network/],
 ])('flags %s', (_n, mutate, re) => {
   const f = good(); mutate(f);
   expect(evaluate(f).join('\n')).toMatch(re);
@@ -67,14 +80,32 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
 
 test('addresses compare without regard to case', () => {
   const f = good();
-  f.adminHolders = ['0xsafe']; f.vaults[0].owners = ['0xs', '0xco', '0xcold'];
+  f.admins.forEach((a) => { a.holders = ['0xsafe']; });
+  f.vaults[0].owners = ['0xs', '0xco', '0xcold'];
+  f.vaults[0].keyOwners = ['0XS'];
   expect(evaluate(f)).toEqual([]);
 });
 
 test('a retired vault is not held to the live vault rules', () => {
   const f = good();
-  f.vaults.push({ address: '0xR', status: 'RETIRED', owners: [], dbOwner0: '', delay: 0, listed: false, registryBuilt: false, healthyOwners: 0, keysInDb: 0 });
+  f.vaults.push({ address: '0xR', status: 'RETIRED', owners: [], dbOwner0: '', keyOwners: [], delay: 0, listed: false, registryBuilt: false, healthyOwners: 0 });
   expect(evaluate(f)).toEqual([]);
+});
+
+test('a rehearsal delay floor is honoured only on a test network', () => {
+  const f = good();
+  f.registryDelay = 120; f.vaults[0].delay = 120;
+  f.minDelayOverride = { secs: 120, testnet: true };
+  expect(evaluate(f)).toEqual([]);
+  f.vaults[0].delay = 60;
+  expect(evaluate(f).join('\n')).toMatch(/vault 0xV delay 60s < 120s/);
+});
+
+test('minDelayFromEnv: unset, a positive integer, or an error', () => {
+  expect(minDelayFromEnv({})).toBeUndefined();
+  expect(minDelayFromEnv({ CUSTODY_MIN_DELAY_SECS: '120' })).toBe(120);
+  expect(() => minDelayFromEnv({ CUSTODY_MIN_DELAY_SECS: 'soon' })).toThrow(/CUSTODY_MIN_DELAY_SECS/);
+  expect(() => minDelayFromEnv({ CUSTODY_MIN_DELAY_SECS: '0' })).toThrow(/CUSTODY_MIN_DELAY_SECS/);
 });
 
 // ---------------------------------------------------------------------------
@@ -82,49 +113,58 @@ test('a retired vault is not held to the live vault rules', () => {
 // ---------------------------------------------------------------------------
 
 const ADMIN_ROLE = ethers.ZeroHash;
-const GUARDIAN_ROLE = ethers.id('GUARDIAN_ROLE');
-const FACTORY_ROLE = ethers.id('FACTORY_ROLE');
+const ROLE = (name: string) => ethers.id(name);
 const a = (n: number) => ethers.getAddress('0x' + n.toString(16).padStart(40, '0'));
 const SAFE = a(1); const OP = a(2); const CO = a(3); const COLD = a(4); const G1 = a(5); const G2 = a(6);
 const REG = a(7); const V1 = a(8); const S1 = a(9); const VOLD = a(10); const TREAS = a(11); const DEPLOYER = a(12);
+const GOV = a(13); const LESC = a(14); const LPAY = a(15); const LPREV = a(16);
 
-const repoOf = (rows: { id: string; address: string; status: string; owners: string[] }[], keys: Record<string, number>): CustodyRepo => ({
+const repoOf = (rows: { id: string; address: string; status: string; owners: string[] }[], keys: Record<string, string[]>): CustodyRepo => ({
   railVaults: async () => rows,
-  railVaultKeyCount: async (id) => keys[id] ?? 0,
+  railVaultKeyOwners: async (id) => keys[id] ?? [],
 });
 
 /** A Sepolia deployment as the plan leaves it. `roles[contract]` lists [role, holder] pairs. */
 function sepoliaWorld() {
   const roles: Record<string, [string, string][]> = {
-    registry: [[ADMIN_ROLE, SAFE], [GUARDIAN_ROLE, G1], [GUARDIAN_ROLE, G2]],
-    factory: [[ADMIN_ROLE, SAFE]], escrow: [[ADMIN_ROLE, SAFE]], payout: [[ADMIN_ROLE, SAFE]],
+    registry: [[ADMIN_ROLE, SAFE], [ROLE('GUARDIAN_ROLE'), G1], [ROLE('GUARDIAN_ROLE'), G2], [ROLE('FACTORY_ROLE'), a(30)]],
+    factory: [[ADMIN_ROLE, SAFE], [ROLE('CREATOR_ROLE'), OP]],
+    escrow: [[ADMIN_ROLE, SAFE], [ROLE('SWEEPER_ROLE'), OP], [ROLE('PAUSER_ROLE'), G1]],
+    payout: [[ADMIN_ROLE, SAFE], [ROLE('PAYER_ROLE'), OP], [ROLE('PAUSER_ROLE'), G1]],
   };
   const has = (c: string) => async (role: string, who: string) => roles[c].some(([r, h]) => r === role && h.toLowerCase() === who.toLowerCase());
+  const named = (...names: string[]) => Object.fromEntries(names.map((n) => [n, async () => ROLE(n)]));
   const balances: Record<string, bigint> = { [VOLD]: 0n, [TREAS]: 0n };
+  const paused: Record<string, boolean> = { [LESC]: true, [LPAY]: true, [LPREV]: true };
   const deps: SepoliaCheckDeps = {
     operator: OP,
     registryAddress: REG,
-    config: { admin: SAFE, guardians: [G1, G2], legacyDeployers: [DEPLOYER], legacyTreasury: TREAS, hotCeiling: '500000', governanceKeyInEnv: false, requiredDelay: DAY },
+    chainId: async () => 11155111n,
+    config: {
+      admin: SAFE, guardians: [G1, G2], forbidden: [DEPLOYER, GOV], legacyTreasury: TREAS, hotCeiling: '500000', governanceKeyInEnv: false, requiredDelay: DAY,
+      legacyPausable: [{ what: 'legacy escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW', address: LESC }, { what: 'legacy payout', env: 'RAILS_SEPOLIA_LEGACY_PAYOUT', address: LPAY }, { what: 'previous escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', address: LPREV }],
+    },
     registry: {
-      hasRole: has('registry'), GUARDIAN_ROLE: async () => GUARDIAN_ROLE, FACTORY_ROLE: async () => FACTORY_ROLE,
+      hasRole: has('registry'), ...named('GUARDIAN_ROLE', 'FACTORY_ROLE') as any,
       delay: async () => BigInt(DAY), isVault: async (v: string) => v === V1, factoryBuilt: async (v: string) => v === V1,
       protectedKey: async (k: string) => k === CO || k === COLD, isSeniorGuardian: async (g: string) => g === G1 || g === G2,
     },
-    factory: { hasRole: has('factory'), cosigner: async () => CO, cold: async () => COLD },
-    escrow: { hasRole: has('escrow'), registry: async () => REG },
-    payout: { hasRole: has('payout'), guard: async () => REG, maxPayout: async () => 25_000n * 10n ** 6n },
+    factory: { hasRole: has('factory'), ...named('CREATOR_ROLE') as any, cosigner: async () => CO, cold: async () => COLD },
+    escrow: { hasRole: has('escrow'), ...named('SWEEPER_ROLE', 'PAUSER_ROLE') as any, registry: async () => REG },
+    payout: { hasRole: has('payout'), ...named('PAYER_ROLE', 'FUNDER_ROLE', 'PAUSER_ROLE') as any, guard: async () => REG, maxPayout: async () => 25_000n * 10n ** 6n },
     vaultAt: (v: string) => ({
       owner0: async () => (v === V1 ? S1 : ethers.ZeroAddress), owner1: async () => CO, owner2: async () => COLD,
       delay: async () => BigInt(DAY), healthyOwners: async () => 3n,
     }),
+    pausedAt: async (x: string) => paused[x],
     balanceOf: async (x: string) => balances[x] ?? 0n,
     tokenDecimals: async () => 6n,
     repo: repoOf([
       { id: 'live', address: V1, status: 'ACTIVE', owners: [S1, CO, COLD] },
       { id: 'old', address: VOLD, status: 'RETIRED', owners: [a(20), a(21), a(22)] },
-    ], { live: 1, old: 0 }),
+    ], { live: [S1] }),
   };
-  return { deps, roles, balances };
+  return { deps, roles, balances, paused };
 }
 
 test('sepoliaFacts: a correct deployment reads as no findings', async () => {
@@ -132,34 +172,92 @@ test('sepoliaFacts: a correct deployment reads as no findings', async () => {
   const f = await sepoliaFacts(deps);
   expect(f.network).toBe('ethereum-sepolia');
   expect(f.hotCeiling).toBe(500_000n * 10n ** 6n);
+  expect(f.notChecked).toEqual([]);
   expect(evaluate(f)).toEqual([]);
 });
 
-test('sepoliaFacts: an admin held by the operator, a legacy deployer or a guardian is found', async () => {
+test('sepoliaFacts: admin is recorded per contract; the Safe missing on one contract is a finding', async () => {
+  const { deps, roles } = sepoliaWorld();
+  roles.payout = roles.payout.filter(([r]) => r !== ADMIN_ROLE);
+  const f = await sepoliaFacts(deps);
+  expect(f.admins.map((x) => x.contract)).toEqual(EVM_CONTRACTS);
+  expect(f.admins.find((x) => x.contract === 'payout')!.holders).toEqual([]);
+  expect(evaluate(f).join('\n')).toMatch(new RegExp(`${SAFE} is not admin of the payout`));
+});
+
+test('sepoliaFacts: an admin held by the operator, a forbidden address or a guardian is found', async () => {
   const { deps, roles } = sepoliaWorld();
   roles.payout.push([ADMIN_ROLE, OP]);
   roles.escrow.push([ADMIN_ROLE, DEPLOYER]);
   roles.factory.push([ADMIN_ROLE, G2]);
-  roles.registry.push([FACTORY_ROLE, OP]);
+  roles.registry.push([ROLE('FACTORY_ROLE'), OP]);
   const out = evaluate(await sepoliaFacts(deps)).join('\n');
-  expect(out).toMatch(new RegExp(`admin is .*${OP}`));
-  expect(out).toMatch(new RegExp(`admin is .*${DEPLOYER}`));
-  expect(out).toMatch(new RegExp(`admin is .*${G2}`));
-  expect(out).toMatch(/operator key holds an admin role/);
+  expect(out).toMatch(new RegExp(`payout admin is also held by ${OP}`));
+  expect(out).toMatch(new RegExp(`escrow admin is also held by ${DEPLOYER}`));
+  expect(out).toMatch(new RegExp(`factory admin is also held by ${G2}`));
+  expect(out).toMatch(/operator key holds an admin role on the payout/);
   expect(out).toMatch(/FACTORY_ROLE/);
 });
 
-test('sepoliaFacts: retired vault keys and balances, and the legacy Treasury, are counted', async () => {
+test.each<[string, string]>([
+  ['registry', 'FACTORY_ROLE'], ['registry', 'GUARDIAN_ROLE'], ['factory', 'CREATOR_ROLE'],
+  ['escrow', 'SWEEPER_ROLE'], ['escrow', 'PAUSER_ROLE'], ['payout', 'PAYER_ROLE'], ['payout', 'FUNDER_ROLE'], ['payout', 'PAUSER_ROLE'],
+])('sepoliaFacts: a forbidden address holding %s %s is found', async (contract, role) => {
+  const { deps, roles } = sepoliaWorld();
+  roles[contract].push([ROLE(role), GOV]);
+  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`forbidden address ${GOV} holds ${role} on the ${contract}`));
+});
+
+test.each<[string, () => string]>([
+  ['operator key', () => OP], ['co-signer', () => CO], ['cold key', () => COLD], ['admin', () => SAFE],
+])('sepoliaFacts: the %s holding the guardian role is found, whatever CUSTODY_GUARDIANS says', async (label, who) => {
+  const { deps, roles } = sepoliaWorld();
+  roles.registry.push([ROLE('GUARDIAN_ROLE'), who()]);
+  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`${label} ${who()} holds GUARDIAN_ROLE on the registry`));
+});
+
+test('sepoliaFacts: the one key row must be owner 0\'s; retired vaults must hold none', async () => {
   const { deps, balances } = sepoliaWorld();
   balances[VOLD] = 3n; balances[TREAS] = 9n;
   deps.repo = repoOf([
     { id: 'live', address: V1, status: 'ACTIVE', owners: [S1, CO, COLD] },
     { id: 'old', address: VOLD, status: 'RETIRED', owners: [a(20), a(21), a(22)] },
-  ], { live: 1, old: 3 });
+  ], { live: [CO], old: [a(20), a(21), a(22)] });
   const out = evaluate(await sepoliaFacts(deps)).join('\n');
+  expect(out).toMatch(new RegExp(`${V1} holds a key for ${CO} in the database`));
   expect(out).toMatch(/3 legacy vault key row/);
   expect(out).toMatch(new RegExp(`retired vault ${VOLD} still holds 3`));
   expect(out).toMatch(/legacy Treasury still holds 9/);
+});
+
+test('sepoliaFacts: R-08, a legacy contract that is not paused is found', async () => {
+  const { deps, paused } = sepoliaWorld();
+  paused[LPREV] = false;
+  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`previous escrow ${LPREV} is not paused`));
+});
+
+test('sepoliaFacts: optional checks whose env is unset are listed as not checked', async () => {
+  const { deps } = sepoliaWorld();
+  deps.config.forbidden = [];
+  deps.config.legacyTreasury = undefined;
+  deps.config.legacyPausable = deps.config.legacyPausable.map((p) => (p.what === 'legacy payout' ? { ...p, address: undefined } : p));
+  const f = await sepoliaFacts(deps);
+  expect(f.notChecked).toEqual([
+    'forbidden addresses hold no role (CUSTODY_FORBIDDEN_ADDRESSES unset)',
+    'legacy Treasury is empty (RAILS_SEPOLIA_LEGACY_TREASURY unset)',
+    'legacy payout is paused (RAILS_SEPOLIA_LEGACY_PAYOUT unset)',
+  ]);
+  expect(evaluate(f)).toEqual([]);
+});
+
+test('sepoliaFacts: the rehearsal floor knows whether the chain is a test network', async () => {
+  const { deps } = sepoliaWorld();
+  deps.config.minDelay = 120;
+  expect((await sepoliaFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: true });
+  deps.chainId = async () => 31337n;
+  expect((await sepoliaFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: true });
+  deps.chainId = async () => 1n;
+  expect((await sepoliaFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: false });
 });
 
 test('sepoliaFacts: an RPC failure is thrown, never read as "false"', async () => {
@@ -168,17 +266,21 @@ test('sepoliaFacts: an RPC failure is thrown, never read as "false"', async () =
   await expect(sepoliaFacts(deps)).rejects.toThrow('rpc down');
 });
 
-test('sepoliaFacts: a malformed answer is thrown, never read as "false"', async () => {
+test.each<[string, (d: SepoliaCheckDeps) => void, RegExp]>([
+  ['isVault', (d) => { d.registry.isVault = async () => undefined as any; }, /isVault/],
+  ['hasRole', (d) => { d.payout.hasRole = async () => null as any; }, /payout.hasRole/],
+  ['paused', (d) => { d.pausedAt = async () => undefined as any; }, /paused/],
+])('sepoliaFacts: a malformed %s answer is thrown, never read as "false"', async (_n, mutate, re) => {
   const { deps } = sepoliaWorld();
-  deps.registry.isVault = async () => undefined as any;
-  await expect(sepoliaFacts(deps)).rejects.toThrow(/isVault/);
+  mutate(deps);
+  await expect(sepoliaFacts(deps)).rejects.toThrow(re);
 });
 
 // --- Stellar ---------------------------------------------------------------
 
 const G = () => Keypair.random().publicKey();
 const C = () => StrKey.encodeContract(randomBytes(32));
-const SREG = C(); const SAC = C(); const SV = C(); const SOLD = G();
+const SREG = C(); const SV = C(); const SOLD = G();
 const SADMIN = G(); const SCO = G(); const SCOLD = G(); const SG1 = G(); const SG2 = G(); const SOWNER0 = G();
 const SPONSOR = G(); const HOT = G(); const FEE = G();
 
@@ -214,13 +316,13 @@ function stellarWorld() {
   };
   const balances: Record<string, bigint> = { [SOLD]: 0n };
   const deps: StellarCheckDeps = {
-    read, registry: SREG, operatorKeys: [SPONSOR, HOT, FEE],
+    read, registry: SREG, operatorKeys: [SPONSOR, HOT, FEE], testnet: true,
     config: { admin: SADMIN, guardians: [SG1, SG2], requiredDelay: DAY },
     balanceOf: async (x) => balances[x] ?? 0n,
     repo: repoOf([
       { id: 'live', address: SV, status: 'ACTIVE', owners: [SOWNER0, SCO, SCOLD] },
       { id: 'old', address: SOLD, status: 'RETIRED', owners: [G(), G(), G()] },
-    ], { live: 1 }),
+    ], { live: [SOWNER0] }),
   };
   return { deps, state, balances };
 }
@@ -242,12 +344,13 @@ test('stellarFacts: the deltas\' invariants are read from the registry', async (
   const out = evaluate(await stellarFacts(deps)).join('\n');
   expect(out).toMatch(/cold key .* is not protected/);
   expect(out).toMatch(/1 senior guardian/);
-  expect(out).toMatch(/operator key holds an admin role/);
+  expect(out).toMatch(/operator key holds an admin role on the registry/);
+  expect(out).toMatch(new RegExp(`${SADMIN} is not admin of the registry`));
   expect(out).toMatch(/was not built by the registry/);
   expect(out).toMatch(/2 healthy owner/);
 });
 
-test('stellarFacts: a guardian that is the co-signer or an operator key is found', async () => {
+test('stellarFacts: a configured guardian that is the co-signer or an operator key is found', async () => {
   const { deps, state } = stellarWorld();
   deps.config.guardians = [SG1, SG2, SCO, HOT];
   state.guardians.add(SCO); state.guardians.add(HOT);
@@ -256,13 +359,36 @@ test('stellarFacts: a guardian that is the co-signer or an operator key is found
   expect(out).toMatch(new RegExp(`guardian ${HOT} is an operator key`));
 });
 
-test('stellarFacts: a retired vault that still holds money is found', async () => {
-  const { deps, balances } = stellarWorld();
-  balances[SOLD] = 4n;
-  expect(evaluate(await stellarFacts(deps)).join('\n')).toMatch(new RegExp(`retired vault ${SOLD} still holds 4`));
+test.each<[string, () => string]>([
+  ['operator key', () => SPONSOR], ['operator key', () => FEE], ['co-signer', () => SCO], ['cold key', () => SCOLD], ['admin', () => SADMIN],
+])('stellarFacts: the %s holding the guardian role is found, whatever CUSTODY_STELLAR_GUARDIANS says', async (label, who) => {
+  const { deps, state } = stellarWorld();
+  state.guardians.add(who());
+  expect(evaluate(await stellarFacts(deps)).join('\n')).toMatch(new RegExp(`${label} ${who()} holds the guardian role on the registry`));
 });
 
-test.each(['is_protected', 'is_guardian', 'is_vault', 'from_registry', 'delay', 'healthy_owners', 'admin'])(
+test('stellarFacts: the one key row must be owner 0\'s; a retired vault\'s rows and balance are found', async () => {
+  const { deps, balances } = stellarWorld();
+  balances[SOLD] = 4n;
+  deps.repo = repoOf([
+    { id: 'live', address: SV, status: 'ACTIVE', owners: [SOWNER0, SCO, SCOLD] },
+    { id: 'old', address: SOLD, status: 'RETIRED', owners: [G(), G(), G()] },
+  ], { live: [SCOLD], old: ['x'] });
+  const out = evaluate(await stellarFacts(deps)).join('\n');
+  expect(out).toMatch(new RegExp(`${SV} holds a key for ${SCOLD} in the database`));
+  expect(out).toMatch(/1 legacy vault key row/);
+  expect(out).toMatch(new RegExp(`retired vault ${SOLD} still holds 4`));
+});
+
+test('stellarFacts: the rehearsal floor knows whether the network is a testnet', async () => {
+  const { deps } = stellarWorld();
+  deps.config.minDelay = 120;
+  expect((await stellarFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: true });
+  deps.testnet = false;
+  expect((await stellarFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: false });
+});
+
+test.each(['keys', 'owners', 'is_protected', 'is_guardian', 'is_senior_guardian', 'is_vault', 'from_registry', 'delay', 'healthy_owners', 'admin'])(
   'stellarFacts: a %s read that comes back empty is thrown, never read as a value', async (fn) => {
     const { deps, state } = stellarWorld();
     state.nullFor = fn;
@@ -271,14 +397,19 @@ test.each(['is_protected', 'is_guardian', 'is_vault', 'from_registry', 'delay', 
 
 // --- the run ---------------------------------------------------------------
 
-test('runChecks: exit 0 only when every network was read and holds', async () => {
+const both = (f: () => CustodyFacts = good) => [
+  { network: 'ethereum-sepolia', facts: async () => f() },
+  { network: 'stellar-testnet', facts: async () => ({ ...f(), network: 'stellar-testnet' }) },
+];
+
+test('runChecks: exit 0 only when every network was read and holds, and says how admins and guardians were found', async () => {
   const lines: string[] = [];
-  const code = await runChecks([
-    { network: 'ethereum-sepolia', facts: async () => good() },
-    { network: 'stellar-testnet', facts: async () => ({ ...good(), network: 'stellar-testnet' }) },
-  ], (l) => lines.push(l));
+  const code = await runChecks(both(), (l) => lines.push(l));
   expect(code).toBe(0);
-  expect(lines.join('\n')).toMatch(/ethereum-sepolia: all custody invariants hold[\s\S]*stellar-testnet: all custody invariants hold/);
+  const out = lines.join('\n');
+  expect(out).toMatch(/ethereum-sepolia: all custody invariants hold \(guardians and admins asked by name; unknown holders are the monitor's job\)/);
+  expect(out).toMatch(/stellar-testnet: all custody invariants hold/);
+  expect(lines[lines.length - 1]).toBe('custody check: PASS');
 });
 
 test('runChecks: a network that is not configured fails the check instead of being skipped', async () => {
@@ -289,6 +420,7 @@ test('runChecks: a network that is not configured fails the check instead of bei
   ], (l) => lines.push(l));
   expect(code).toBe(1);
   expect(lines.join('\n')).toMatch(/stellar-testnet: not configured \(RAILS_STELLAR_REGISTRY\)/);
+  expect(lines[lines.length - 1]).toBe('custody check: FAIL');
 });
 
 test('runChecks: findings exit 1, an unreadable network exits 2, and the other network is still checked', async () => {
@@ -302,6 +434,35 @@ test('runChecks: findings exit 1, an unreadable network exits 2, and the other n
   const out = lines.join('\n');
   expect(out).toMatch(/ethereum-sepolia: could not be read: rpc down/);
   expect(out).toMatch(/stellar-testnet: \d+ finding\(s\)/);
+  expect(lines[lines.length - 1]).toBe('custody check: ERROR');
+});
+
+test('runChecks: every optional check that was skipped is printed', async () => {
+  const lines: string[] = [];
+  const f = () => ({ ...good(), notChecked: ['legacy Treasury is empty (RAILS_SEPOLIA_LEGACY_TREASURY unset)'] });
+  expect(await runChecks(both(f), (l) => lines.push(l))).toBe(0);
+  expect(lines).toContain('ethereum-sepolia: not checked: legacy Treasury is empty (RAILS_SEPOLIA_LEGACY_TREASURY unset)');
+});
+
+test('runChecks: a skipped network warns loudly and the summary says REHEARSAL', async () => {
+  const lines: string[] = [];
+  const stellar = jest.fn(async () => good());
+  const code = await runChecks([
+    { network: 'ethereum-sepolia', facts: async () => good() },
+    { network: 'stellar-testnet', facts: stellar },
+  ], (l) => lines.push(l), { skip: ['stellar-testnet'], rehearsal: ['CUSTODY_SKIP_NETWORKS'] });
+  expect(code).toBe(0);
+  expect(stellar).not.toHaveBeenCalled();
+  expect(lines).toContain('WARNING: REHEARSAL: stellar-testnet NOT CHECKED (CUSTODY_SKIP_NETWORKS)');
+  expect(lines[lines.length - 1]).toMatch(/^custody check: PASS -- REHEARSAL \(CUSTODY_SKIP_NETWORKS set\): not an acceptance result$/);
+});
+
+test('runChecks: a lowered delay floor warns loudly and the summary says REHEARSAL', async () => {
+  const lines: string[] = [];
+  const f = () => ({ ...good(), registryDelay: 120, minDelayOverride: { secs: 120, testnet: true }, vaults: good().vaults.map((v) => ({ ...v, delay: 120 })) });
+  expect(await runChecks(both(f), (l) => lines.push(l), { rehearsal: ['CUSTODY_MIN_DELAY_SECS'] })).toBe(0);
+  expect(lines).toContain('WARNING: REHEARSAL: ethereum-sepolia: delay floor lowered to 120s by CUSTODY_MIN_DELAY_SECS');
+  expect(lines[lines.length - 1]).toMatch(/REHEARSAL \(CUSTODY_MIN_DELAY_SECS set\)/);
 });
 
 // --- a retired Stellar vault's balance -------------------------------------
