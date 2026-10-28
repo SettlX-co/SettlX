@@ -636,6 +636,53 @@ export interface GeneratedDocument {
 
 export type Role = 'OPERATOR' | 'CUSTOMER';
 
+/** A file posted as multipart; the refusal comes back with its body, like req's. */
+async function uploadFile<T>(path: string, file: File): Promise<T> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const res = await fetch(`${BASE}${path}`, { method: 'POST', credentials: 'include', body: fd });
+  const data = await res.json().catch(() => undefined);
+  if (!res.ok) {
+    const err = new Error(data?.error ?? `HTTP ${res.status}`);
+    (err as any).status = res.status;
+    (err as any).body = data;
+    throw err;
+  }
+  return data as T;
+}
+
+/**
+ * A stored document, for a SettlX reviewer. Returned as a Blob so it can be
+ * shown from memory and dropped when the viewer closes: it is never written
+ * to disk or to the browser cache (the server sends no-store too). Every call
+ * is an audited viewing on the server.
+ */
+async function fetchDocument(path: string): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { credentials: 'include', cache: 'no-store' });
+  } catch {
+    throw new Error('Network error — check your connection and try again.');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => undefined);
+    if (res.status === 401) reportUnauthorized(path, data?.code);
+    const err = new Error(data?.error ?? `HTTP ${res.status}`);
+    (err as any).status = res.status;
+    (err as any).body = data;
+    throw err;
+  }
+  return res.blob();
+}
+
+export type CompanyDocumentKind = 'REGISTRY_EXTRACT' | 'ARTICLES' | 'OWNERSHIP';
+export interface KybPersonInput {
+  id?: string;
+  isOwner: boolean; isDirector: boolean; sharePct: number | null;
+  legalName: string; dateOfBirth: string; nationality: string;
+  documentType: 'passport' | 'national_id'; documentNumber?: string;
+}
+
 export const api = {
   // auth
   login: (email: string, password: string) =>
@@ -716,54 +763,36 @@ export const api = {
   // --- KYC ---
   kycMe: () => req<any>('GET', '/v1/kyc/me'),
   submitKyc: (input: {
-    legalName: string; companyName?: string; registrationNumber?: string;
+    legalName: string; companyName: string; registrationNumber: string; companyCountry: string; lei?: string;
     dateOfBirth?: string; countryCode: string; documentType: string; documentNumber?: string;
   }) => req<{ status: string; tier: number }>('POST', '/v1/kyc', input),
+  // --- KYB: the company's documents, owners and directors
+  uploadCompanyDocument: (file: File, kind: CompanyDocumentKind) =>
+    uploadFile<{ uploaded: boolean; kind: CompanyDocumentKind }>(`/v1/kyc/company-document?kind=${kind}`, file),
+  saveKybPerson: (p: KybPersonInput) => req<{ id: string }>('POST', '/v1/kyc/people', p),
+  deleteKybPerson: (id: string) => req<{ removed: boolean }>('DELETE', `/v1/kyc/people/${encodeURIComponent(id)}`),
+  uploadKybPersonDocument: (id: string, file: File, side: 'front' | 'back' = 'front') =>
+    uploadFile<{ uploaded: boolean }>(`/v1/kyc/people/${encodeURIComponent(id)}/document${side === 'back' ? '?side=back' : ''}`, file),
+  declareOwners: (declared: boolean) => req<{ declared: boolean }>('POST', '/v1/kyc/owners-declaration', { declared }),
+  /** For SettlX reviewers: audited viewings, like kycDocument. */
+  kybCompanyDocument: (submissionId: string, kind: CompanyDocumentKind) =>
+    fetchDocument(`/v1/kyc/${encodeURIComponent(submissionId)}/company-document?kind=${kind}`),
+  kybPersonDocument: (personId: string, side: 'front' | 'back' = 'front') =>
+    fetchDocument(`/v1/kyc/people/${encodeURIComponent(personId)}/document${side === 'back' ? '?side=back' : ''}`),
+  recheckRegistry: (submissionId: string) => req<unknown>('POST', `/v1/kyc/${encodeURIComponent(submissionId)}/registry`),
+  recheckKybPerson: (personId: string) => req<{ state: 'running' }>('POST', `/v1/kyc/people/${encodeURIComponent(personId)}/check`),
+  pepStatus: () => req<{ enabled: boolean; ready: boolean; stale: boolean; fetchedAt: string | null; entries: number; lastError: string | null }>(
+    'GET', '/v1/kyc/pep'),
   listKyc: (status?: string) =>
     req<any[]>('GET', `/v1/kyc${status ? `?status=${status}` : ''}`),
   decideKyc: (id: string, decision: 'APPROVE' | 'REJECT', note?: string) =>
     req<{ status: string; tier: number }>('POST', `/v1/kyc/${id}/decision`, { decision, note }),
   /** `side` is 'back' for the reverse of an ID card, where its MRZ is printed. */
-  uploadKycDocument: async (file: File, side: 'front' | 'back' = 'front') => {
-    const fd = new FormData();
-    fd.append('file', file);
-    const res = await fetch(`${BASE}/v1/kyc/document${side === 'back' ? '?side=back' : ''}`, {
-      method: 'POST', credentials: 'include', body: fd,
-    });
-    const data = await res.json().catch(() => undefined);
-    if (!res.ok) {
-      const err = new Error(data?.error ?? `HTTP ${res.status}`);
-      (err as any).status = res.status;
-      (err as any).body = data;
-      throw err;
-    }
-    return data as { uploaded: boolean; sha256: string };
-  },
-  /**
-   * The applicant's ID scan, for a SettlX reviewer. Returned as a Blob so it
-   * can be shown from memory and dropped when the viewer closes: it is never
-   * written to disk or to the browser cache (the server sends no-store too).
-   * Every call is an audited viewing on the server.
-   */
-  kycDocument: async (submissionId: string, side: 'front' | 'back' | 'selfie' = 'front'): Promise<Blob> => {
-    let res: Response;
-    try {
-      res = await fetch(`${BASE}/v1/kyc/${encodeURIComponent(submissionId)}/document${side === 'front' ? '' : `?side=${side}`}`, {
-        credentials: 'include', cache: 'no-store',
-      });
-    } catch {
-      throw new Error('Network error — check your connection and try again.');
-    }
-    if (!res.ok) {
-      const data = await res.json().catch(() => undefined);
-      if (res.status === 401) reportUnauthorized(`/v1/kyc/${submissionId}/document`, data?.code);
-      const err = new Error(data?.error ?? `HTTP ${res.status}`);
-      (err as any).status = res.status;
-      (err as any).body = data;
-      throw err;
-    }
-    return res.blob();
-  },
+  uploadKycDocument: (file: File, side: 'front' | 'back' = 'front') =>
+    uploadFile<{ uploaded: boolean; sha256: string }>(`/v1/kyc/document${side === 'back' ? '?side=back' : ''}`, file),
+  /** The applicant's ID scan or selfie, for a SettlX reviewer (see fetchDocument). */
+  kycDocument: (submissionId: string, side: 'front' | 'back' | 'selfie' = 'front'): Promise<Blob> =>
+    fetchDocument(`/v1/kyc/${encodeURIComponent(submissionId)}/document${side === 'front' ? '' : `?side=${side}`}`),
   // ---- SecureX: the parties' own signatures (see securex-sign.ts)
   /** Register the key this browser derived for one deal. */
   registerDealKey: (dealId: string, publicKeyJwk: unknown) =>

@@ -596,6 +596,13 @@ export const kycSubmissions = pgTable('kyc_submissions', {
   selfieSha256: text('selfie_sha256'),
   livenessCheck: text('liveness_check'),
 
+  // Know your business (kyc/kyb.ts). The country and LEI are compared and
+  // looked up, so they stay readable; what the registry said is encrypted.
+  companyCountry: text('company_country'),
+  lei: text('lei'),
+  registryCheck: text('registry_check'),
+  ownersDeclaredAt: timestamp('owners_declared_at', { withTimezone: true }),
+
   reviewedBy: text('reviewed_by'),
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
   reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
@@ -604,6 +611,74 @@ export const kycSubmissions = pgTable('kyc_submissions', {
 }, (t) => ({
   byStatus: index('kyc_submissions_status_idx').on(t.status),
 }));
+
+/**
+ * A company's documents for KYB (kyc/kyb.ts): registry extract, articles,
+ * ownership register. One of each kind; a new upload replaces the old.
+ * The files are sealed and stored exactly like identity documents.
+ */
+export const kybDocuments = pgTable('kyb_documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  submissionId: uuid('submission_id').notNull().references(() => kycSubmissions.id, { onDelete: 'cascade' }),
+  // The applicant: their key seals the file.
+  userId: uuid('user_id').notNull(),
+  kind: text('kind').notNull(),
+  documentRef: text('document_ref').notNull(),
+  documentSha256: text('document_sha256').notNull(),
+  uploadedAt: timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  oneOfEachKind: unique('kyb_documents_submission_kind_unique').on(t.submissionId, t.kind),
+}));
+
+/**
+ * A company's beneficial owners and directors (kyc/kyb.ts), each with an
+ * identity document. Encrypted under the applicant's key, like the
+ * applicant's own details; `nationality` stays readable because the
+ * screening compares it.
+ */
+export const kybPeople = pgTable('kyb_people', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  submissionId: uuid('submission_id').notNull().references(() => kycSubmissions.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull(),
+  isOwner: boolean('is_owner').notNull().default(false),
+  isDirector: boolean('is_director').notNull().default(false),
+  sharePct: numeric('share_pct', { precision: 5, scale: 2 }),
+  legalName: text('legal_name'),
+  dateOfBirth: text('date_of_birth'),
+  nationality: text('nationality'),
+  documentType: text('document_type'),
+  documentNumber: text('document_number'),
+  documentRef: text('document_ref'),
+  documentSha256: text('document_sha256'),
+  documentBackRef: text('document_back_ref'),
+  documentBackSha256: text('document_back_sha256'),
+  documentCheck: text('document_check'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  bySubmission: index('kyb_people_submission_idx').on(t.submissionId),
+}));
+
+/**
+ * Politically exposed persons from OpenSanctions (kyc/pep/). Loaded into a
+ * staging table and swapped in whole on each refresh; written and read with
+ * raw SQL only.
+ */
+export const pepEntries = pgTable('pep_entries', {
+  ref: text('ref').primaryKey(),
+  names: text('names').array().notNull(),
+  birthYears: integer('birth_years').array().notNull().default(sql`'{}'`),
+  countries: text('countries').array().notNull().default(sql`'{}'`),
+  positions: text('positions').notNull().default(''),
+  keys: text('keys').array().notNull(),
+});
+
+export const pepMeta = pgTable('pep_meta', {
+  id: integer('id').primaryKey(),
+  fetchedAt: timestamp('fetched_at', { withTimezone: true }),
+  etag: text('etag'),
+  entries: integer('entries').notNull().default(0),
+});
 
 /**
  * One key vault per user: the passphrase-wrapped vault secret, plus the three

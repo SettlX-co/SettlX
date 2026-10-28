@@ -983,6 +983,59 @@
         "no_document_face": "No face found on document"
       },
       "detail": "{{steps}} of {{total}} instructions seen · same face distance {{same}} · document distance {{doc}} (lower is closer)"
+    },
+    "kyb": {
+      "applicant": "Applicant: {{name}}",
+      "registry": "Company register",
+      "notChecked": "Not checked",
+      "checking": "Checking…",
+      "foundIn": "Found: {{source}}",
+      "source": {
+        "GLEIF": "GLEIF (LEI)",
+        "SIRENE": "French register (SIRENE)",
+        "COMPANIES_HOUSE": "Companies House",
+        "null": "—"
+      },
+      "companyStatus": {
+        "active": "Active",
+        "inactive": "No longer active",
+        "unknown": "Status unknown"
+      },
+      "name": "Name",
+      "number": "Number",
+      "agree": {
+        "match": "matches",
+        "partial": "close",
+        "mismatch": "differs",
+        "unknown": "not compared",
+        "undefined": "not compared"
+      },
+      "reason": {
+        "not_found": "Not found in a free registry",
+        "lookup_failed": "Registry could not be reached",
+        "no_identifier": "Nothing to look up"
+      },
+      "recheck": "Look up again",
+      "readExtract": "Check the company against the registry extract it uploaded.",
+      "noDocuments": "none yet",
+      "declared": "The applicant declared that the owners listed are everyone holding 25% or more.",
+      "notDeclared": "The applicant has not declared that the owners listed are complete.",
+      "noPeople": "No owner or director listed yet.",
+      "incomplete": "Company file incomplete: missing {{items}}.",
+      "registryReasonRequired": "No registry confirmed this company: write how you confirmed it from its registry extract before approving."
+    },
+    "pep": {
+      "title": "Politically exposed persons",
+      "status": {
+        "clear": "No match",
+        "review": "Possible PEP",
+        "unavailable": "Not screened"
+      },
+      "reviewHint": "A PEP is allowed, with more care: check who it is, where the money comes from, and record why you approve.",
+      "reasonRequired": "Someone here may be a politically exposed person, or was not screened: write who it is and why you approve.",
+      "dataAsOf": "PEP data (OpenSanctions) from {{date}} · {{count}} people",
+      "notReady": "PEP data not loaded yet",
+      "disabled": "PEP screening is switched off"
     }
   },
   "auth": {
@@ -1557,5 +1610,44 @@
     "retrying": "retrying ({{count}} attempt(s))",
     "received": "Received: {{net}} USDC",
     "newOne": "New withdrawal"
+  },
+  "kyb": {
+    "companyTitle": "Your company",
+    "youTitle": "You",
+    "companyCountry": "Country of registration (2 letters)",
+    "lei": "LEI (optional)",
+    "documentsTitle": "Company documents",
+    "documentsHint": "PDF or photo. The registry extract and the articles are required.",
+    "doc": {
+      "REGISTRY_EXTRACT": "Trade registry extract (under 3 months old)",
+      "ARTICLES": "Articles of association",
+      "OWNERSHIP": "Shareholder or beneficial owner register (optional)"
+    },
+    "peopleTitle": "Beneficial owners and directors",
+    "peopleHint": "Everyone who holds 25% or more of the company, directly or indirectly, and every director. An identity document for each.",
+    "owner": "Beneficial owner",
+    "director": "Director",
+    "share": "Share held (%)",
+    "sharePct": "{{pct}}%",
+    "nationality": "Nationality (2 letters)",
+    "addPerson": "Add a person",
+    "edit": "Edit",
+    "remove": "Remove",
+    "save": "Save",
+    "cancel": "Cancel",
+    "totalShares": "Shares listed: {{pct}}%",
+    "declaration": "I declare that the people above are everyone who holds 25% or more of the company, directly or indirectly.",
+    "missingTitle": "Still needed",
+    "missing": {
+      "company_details": "the company details",
+      "registry_extract": "the registry extract",
+      "articles": "the articles of association",
+      "director": "at least one director",
+      "owners_declaration": "the declaration about beneficial owners",
+      "person_document": "an identity document for each owner and director",
+      "shares_over_100": "shares adding up to 100% at most"
+    },
+    "saved": "Saved",
+    "uploaded": "Document uploaded"
   }
 }

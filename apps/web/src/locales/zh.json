@@ -983,6 +983,59 @@
         "no_document_face": "证件上未找到人脸"
       },
       "detail": "已看到 {{steps}}/{{total}} 条指令 · 同一人脸距离 {{same}} · 与证件的距离 {{doc}}（越小越接近）"
+    },
+    "kyb": {
+      "applicant": "申请人：{{name}}",
+      "registry": "公司登记",
+      "notChecked": "未核查",
+      "checking": "核查中…",
+      "foundIn": "已找到：{{source}}",
+      "source": {
+        "GLEIF": "GLEIF (LEI)",
+        "SIRENE": "法国登记处 (SIRENE)",
+        "COMPANIES_HOUSE": "Companies House",
+        "null": "—"
+      },
+      "companyStatus": {
+        "active": "存续",
+        "inactive": "已不存续",
+        "unknown": "状态未知"
+      },
+      "name": "名称",
+      "number": "编号",
+      "agree": {
+        "match": "一致",
+        "partial": "接近",
+        "mismatch": "不一致",
+        "unknown": "未比较",
+        "undefined": "未比较"
+      },
+      "reason": {
+        "not_found": "免费登记处中未找到",
+        "lookup_failed": "无法连接登记处",
+        "no_identifier": "无可查询信息"
+      },
+      "recheck": "重新查询",
+      "readExtract": "请根据其上传的工商登记摘录核实该公司。",
+      "noDocuments": "暂无",
+      "declared": "申请人已声明所列受益所有人即为持股 25% 或以上的全部人员。",
+      "notDeclared": "申请人尚未声明受益所有人名单完整。",
+      "noPeople": "尚未列出受益所有人或董事。",
+      "incomplete": "公司资料不完整：缺少 {{items}}。",
+      "registryReasonRequired": "没有登记处确认该公司：批准前请写明您如何根据登记摘录确认了它。"
+    },
+    "pep": {
+      "title": "政治公众人物",
+      "status": {
+        "clear": "无匹配",
+        "review": "可能是 PEP",
+        "unavailable": "未筛查"
+      },
+      "reviewHint": "PEP 可以接受，但需更加谨慎：核实其身份和资金来源，并写明批准理由。",
+      "reasonRequired": "申请中有人可能是政治公众人物，或未经筛查：请写明是谁以及批准理由。",
+      "dataAsOf": "PEP 数据（OpenSanctions），{{date}} · {{count}} 人",
+      "notReady": "PEP 数据尚未加载",
+      "disabled": "PEP 筛查已关闭"
     }
   },
   "auth": {
@@ -1557,5 +1610,44 @@
     "retrying": "重试中（{{count}} 次）",
     "received": "已收到：{{net}} USDC",
     "newOne": "新的提取"
+  },
+  "kyb": {
+    "companyTitle": "您的公司",
+    "youTitle": "您本人",
+    "companyCountry": "注册国家（2 个字母）",
+    "lei": "LEI（可选）",
+    "documentsTitle": "公司文件",
+    "documentsHint": "PDF 或照片。工商登记摘录和公司章程为必需文件。",
+    "doc": {
+      "REGISTRY_EXTRACT": "工商登记摘录（3 个月内）",
+      "ARTICLES": "公司章程",
+      "OWNERSHIP": "股东或受益所有人名册（可选）"
+    },
+    "peopleTitle": "受益所有人和董事",
+    "peopleHint": "直接或间接持有公司 25% 或以上股份的每个人，以及每位董事。每人需提供身份证件。",
+    "owner": "受益所有人",
+    "director": "董事",
+    "share": "持股比例 (%)",
+    "sharePct": "{{pct}}%",
+    "nationality": "国籍（2 个字母）",
+    "addPerson": "添加人员",
+    "edit": "修改",
+    "remove": "移除",
+    "save": "保存",
+    "cancel": "取消",
+    "totalShares": "已列持股：{{pct}}%",
+    "declaration": "本人声明，以上人员即为直接或间接持有公司 25% 或以上股份的全部人员。",
+    "missingTitle": "仍需提供",
+    "missing": {
+      "company_details": "公司信息",
+      "registry_extract": "工商登记摘录",
+      "articles": "公司章程",
+      "director": "至少一位董事",
+      "owners_declaration": "关于受益所有人的声明",
+      "person_document": "每位受益所有人和董事的身份证件",
+      "shares_over_100": "合计不超过 100% 的持股"
+    },
+    "saved": "已保存",
+    "uploaded": "文件已上传"
   }
 }

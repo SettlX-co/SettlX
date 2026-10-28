@@ -983,6 +983,59 @@
         "no_document_face": "Aucun visage sur le document"
       },
       "detail": "{{steps}} instructions sur {{total}} constatées · écart entre selfies {{same}} · écart avec le document {{doc}} (plus bas = plus proche)"
+    },
+    "kyb": {
+      "applicant": "Demandeur : {{name}}",
+      "registry": "Registre des sociétés",
+      "notChecked": "Non vérifié",
+      "checking": "Vérification…",
+      "foundIn": "Trouvée : {{source}}",
+      "source": {
+        "GLEIF": "GLEIF (LEI)",
+        "SIRENE": "registre français (SIRENE)",
+        "COMPANIES_HOUSE": "Companies House",
+        "null": "—"
+      },
+      "companyStatus": {
+        "active": "Active",
+        "inactive": "N'est plus active",
+        "unknown": "Statut inconnu"
+      },
+      "name": "Nom",
+      "number": "Numéro",
+      "agree": {
+        "match": "concorde",
+        "partial": "proche",
+        "mismatch": "diffère",
+        "unknown": "non comparé",
+        "undefined": "non comparé"
+      },
+      "reason": {
+        "not_found": "Introuvable dans un registre gratuit",
+        "lookup_failed": "Registre injoignable",
+        "no_identifier": "Rien à rechercher"
+      },
+      "recheck": "Vérifier à nouveau",
+      "readExtract": "Vérifiez la société avec l'extrait du registre qu'elle a envoyé.",
+      "noDocuments": "aucun pour le moment",
+      "declared": "Le demandeur a déclaré que les bénéficiaires listés sont tous ceux qui détiennent 25 % ou plus.",
+      "notDeclared": "Le demandeur n'a pas déclaré que la liste des bénéficiaires est complète.",
+      "noPeople": "Aucun bénéficiaire ni dirigeant pour le moment.",
+      "incomplete": "Dossier société incomplet : il manque {{items}}.",
+      "registryReasonRequired": "Aucun registre n'a confirmé cette société : indiquez comment vous l'avez confirmée avec l'extrait du registre avant d'approuver."
+    },
+    "pep": {
+      "title": "Personnes politiquement exposées",
+      "status": {
+        "clear": "Aucune correspondance",
+        "review": "PPE possible",
+        "unavailable": "Non contrôlé"
+      },
+      "reviewHint": "Une PPE est acceptée, avec plus de vigilance : vérifiez de qui il s'agit, l'origine des fonds, et indiquez pourquoi vous approuvez.",
+      "reasonRequired": "Une personne du dossier est peut-être politiquement exposée, ou n'a pas été contrôlée : indiquez qui et pourquoi vous approuvez.",
+      "dataAsOf": "Données PPE (OpenSanctions) du {{date}} · {{count}} personnes",
+      "notReady": "Données PPE pas encore chargées",
+      "disabled": "Le contrôle PPE est désactivé"
     }
   },
   "auth": {
@@ -1557,5 +1610,44 @@
     "retrying": "nouvelle tentative ({{count}})",
     "received": "Reçu : {{net}} USDC",
     "newOne": "Nouveau retrait"
+  },
+  "kyb": {
+    "companyTitle": "Votre société",
+    "youTitle": "Vous",
+    "companyCountry": "Pays d'immatriculation (2 lettres)",
+    "lei": "LEI (facultatif)",
+    "documentsTitle": "Documents de la société",
+    "documentsHint": "PDF ou photo. L'extrait du registre et les statuts sont obligatoires.",
+    "doc": {
+      "REGISTRY_EXTRACT": "Extrait du registre du commerce (moins de 3 mois)",
+      "ARTICLES": "Statuts",
+      "OWNERSHIP": "Registre des actionnaires ou des bénéficiaires effectifs (facultatif)"
+    },
+    "peopleTitle": "Bénéficiaires effectifs et dirigeants",
+    "peopleHint": "Toute personne qui détient 25 % ou plus de la société, directement ou indirectement, et chaque dirigeant. Une pièce d'identité pour chacun.",
+    "owner": "Bénéficiaire effectif",
+    "director": "Dirigeant",
+    "share": "Part détenue (%)",
+    "sharePct": "{{pct}} %",
+    "nationality": "Nationalité (2 lettres)",
+    "addPerson": "Ajouter une personne",
+    "edit": "Modifier",
+    "remove": "Retirer",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "totalShares": "Parts déclarées : {{pct}} %",
+    "declaration": "Je déclare que les personnes ci-dessus sont toutes celles qui détiennent 25 % ou plus de la société, directement ou indirectement.",
+    "missingTitle": "Encore à fournir",
+    "missing": {
+      "company_details": "les informations de la société",
+      "registry_extract": "l'extrait du registre",
+      "articles": "les statuts",
+      "director": "au moins un dirigeant",
+      "owners_declaration": "la déclaration sur les bénéficiaires effectifs",
+      "person_document": "une pièce d'identité pour chaque bénéficiaire et dirigeant",
+      "shares_over_100": "des parts ne dépassant pas 100 % au total"
+    },
+    "saved": "Enregistré",
+    "uploaded": "Document envoyé"
   }
 }

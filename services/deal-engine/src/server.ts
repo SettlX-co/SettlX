@@ -39,7 +39,11 @@ import { sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocume
 import { runDocumentCheck, type DocumentCheck, type KycRowForCheck } from './kyc/document-check';
 import { readMrz, pdfPages } from './kyc/ocr';
 import { SanctionsLists, REFRESH_EVERY_MS } from './kyc/sanctions/lists';
-import { screenApplicant, type SanctionsCheck } from './kyc/sanctions/applicant';
+import { screenApplicant, screenPeps, type SanctionsCheck } from './kyc/sanctions/applicant';
+import { PepStore, PEP_REFRESH_EVERY_MS } from './kyc/pep/store';
+import { lookupCompany, type RegistryCheck } from './kyc/registry';
+import { COMPANY_DOCUMENT_KINDS, MAX_PEOPLE, kybMissing, parsePerson, type CompanyDocumentKind } from './kyc/kyb';
+import { pg } from './db/client';
 import { findFaces, type FaceFound } from './kyc/face/engine';
 import { LivenessSessions, judge } from './kyc/face/liveness';
 import * as ctrl from './controller.service';
@@ -2223,15 +2227,33 @@ app.get('/v1/kyc/me', { preHandler: requireAuth }, async (req, reply) => {
   //
   // And never the sanctions screen: telling an applicant they are being
   // looked at as a possible sanctions match is tipping off.
-  const { documentNumber, documentRef, documentBackRef, documentCheck, sanctionsCheck, selfieRef, livenessCheck, ...safe } = row as any;
+  //
+  // The registry lookup stays with the reviewer too, and so does what was
+  // read off each owner's document, for the same reason as the applicant's.
+  const { documentNumber, documentRef, documentBackRef, documentCheck, sanctionsCheck, selfieRef, livenessCheck, registryCheck, ...safe } = row as any;
+  const kyb = await kybOf(row);
   return reply.send({
     ...safe,
     documentOnFile: !!documentRef,
     documentBackOnFile: !!documentBackRef,
     // That the selfie check passed, and nothing about how the face compared.
     selfieDone: livenessCheck?.verdict === 'passed',
+    companyDocuments: kyb.documents.map((d) => ({ kind: d.kind, uploadedAt: d.uploadedAt })),
+    people: kyb.people.map((p: any) => ({
+      id: p.id, isOwner: p.isOwner, isDirector: p.isDirector, sharePct: p.sharePct === null ? null : Number(p.sharePct),
+      legalName: p.legalName, dateOfBirth: p.dateOfBirth, nationality: p.nationality, documentType: p.documentType,
+      documentOnFile: !!p.documentRef, documentBackOnFile: !!p.documentBackRef,
+    })),
+    ownersDeclared: !!row.ownersDeclaredAt,
+    missing: kyb.missing,
   });
 });
+
+/** A submission's company documents and people, and what is still missing. */
+async function kybOf(row: any) {
+  const [documents, people] = await Promise.all([repo.kybDocuments(row.id), repo.kybPeople(row.id)]);
+  return { documents, people, missing: kybMissing({ ...row, documents, people }) };
+}
 
 // ---------------------------------------------------------------------------
 // The server's own check of the identity document (kyc/document-check.ts).
@@ -2277,11 +2299,29 @@ const sanctionsDir = process.env.SANCTIONS_PATH
   ?? (process.env.DOC_STORAGE_PATH ? join(resolvePath(process.env.DOC_STORAGE_PATH), 'sanctions-lists') : null);
 const sanctions = new SanctionsLists(sanctionsDir, fetch, app.log);
 
-/** Screens one application and records it; audits a NEW potential match. */
+// Politically exposed persons (kyc/pep/): OpenSanctions' collection, in
+// Postgres, refreshed daily. PEP_SCREENING=off leaves it unloaded, and every
+// PEP screen then says `unavailable` rather than `clear`.
+const pepStore = new PepStore(pg, fetch, app.log);
+const pepEnabled = process.env.PEP_SCREENING !== 'off';
+
+/**
+ * Screens one application -- the applicant, the company, and its owners and
+ * directors -- against the sanctions lists and the PEP collection, and
+ * records it; audits a NEW potential match of either kind.
+ */
 async function screenSubmission(submissionId: string): Promise<SanctionsCheck | null> {
   const row: any = await repo.kycById(submissionId);
   if (!row || row.status === 'ERASED') return null;
-  const check = screenApplicant(sanctions, row);
+  const people: any[] = await repo.kybPeople(row.id);
+  const applicant = { ...row, people };
+  const check: SanctionsCheck = {
+    ...screenApplicant(sanctions, applicant),
+    pep: await screenPeps(pepStore, applicant).catch((e) => {
+      app.log.warn({ err: e, submissionId }, 'PEP screening failed');
+      return { status: 'unavailable' as const, hits: [], fetchedAt: pepStore.status().fetchedAt, stale: pepStore.stale() };
+    }),
+  };
   await repo.setSanctionsCheck(row.id, row.userId, check);
   if (check.status === 'review' && row.sanctionsCheck?.status !== 'review') {
     await repo.recordAudit(null, row.userId, 'SANCTIONS_POTENTIAL_MATCH', {
@@ -2289,7 +2329,52 @@ async function screenSubmission(submissionId: string): Promise<SanctionsCheck | 
       hits: check.hits.filter((h) => !h.discounted).map((h) => h.ref),
     }).catch(() => undefined);
   }
+  if (check.pep?.status === 'review' && row.sanctionsCheck?.pep?.status !== 'review') {
+    await repo.recordAudit(null, row.userId, 'PEP_POTENTIAL_MATCH', {
+      submissionId: row.id,
+      hits: check.pep.hits.filter((h) => !h.discounted).map((h) => h.ref),
+    }).catch(() => undefined);
+  }
   return check;
+}
+
+async function refreshPeps() {
+  if (!pepEnabled) return;
+  if (await pepStore.refresh()) await rescreenAll();
+}
+
+// ---------------------------------------------------------------------------
+// The company register (kyc/registry.ts): a free official source, when one
+// knows the company, read for the reviewer after every change of details.
+// ---------------------------------------------------------------------------
+
+async function checkRegistry(submissionId: string): Promise<RegistryCheck | null> {
+  const row: any = await repo.kycById(submissionId);
+  if (!row || row.status === 'ERASED') return null;
+  await repo.setRegistryCheck(row.id, row.userId, { state: 'running', startedAt: new Date().toISOString() });
+  const check = await lookupCompany(row, {
+    fetch, companiesHouseKey: process.env.COMPANIES_HOUSE_API_KEY || null, now: () => new Date(),
+  });
+  await repo.setRegistryCheck(row.id, row.userId, check);
+  await repo.recordAudit(null, row.userId, 'KYB_REGISTRY_CHECKED', {
+    submissionId: row.id, source: check.state === 'done' ? check.source : null,
+    found: check.state === 'done' ? check.found : null,
+  }).catch(() => undefined);
+  return check;
+}
+
+function checkRegistryInBackground(submissionId: string) {
+  void checkRegistry(submissionId).catch((e) => app.log.error({ err: e, submissionId }, 'company registry check failed'));
+}
+
+/** Why the company's registration is not confirmed, or null when it is. */
+function registryUnconfirmed(check: RegistryCheck | null | undefined): string | null {
+  if (!check || check.state !== 'done') return 'the company register has not been checked';
+  if (!check.found) return 'no free registry found the company';
+  if (check.status === 'inactive') return 'the register says the company is no longer active';
+  if (check.name !== 'match') return 'the registered name differs from the one given';
+  if (check.number === 'mismatch') return 'the registered number differs from the one given';
+  return null;
 }
 
 /**
@@ -2362,6 +2447,15 @@ app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
   if (documentType !== 'national_id' && documentType !== 'passport') {
     return reply.code(400).send({ error: 'documentType must be national_id or passport' });
   }
+  // The company: every customer trades as one (kyc/kyb.ts).
+  const companyName = String(b.companyName ?? '').trim().slice(0, 200);
+  const registrationNumber = String(b.registrationNumber ?? '').trim().slice(0, 100);
+  const companyCountry = String(b.companyCountry ?? '').trim().toUpperCase();
+  const lei = String(b.lei ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  if (companyName.length < 2) return reply.code(400).send({ error: 'the company name is required' });
+  if (registrationNumber.length < 2) return reply.code(400).send({ error: 'the company registration number is required' });
+  if (!/^[A-Z]{2}$/.test(companyCountry)) return reply.code(400).send({ error: 'the company country must be an ISO-3166 alpha-2 code' });
+  if (lei && !/^[A-Z0-9]{18}\d{2}$/.test(lei)) return reply.code(400).send({ error: 'an LEI is 20 characters, ending in two digits' });
 
   const existing = await repo.kycForUser(u.userId);
   // An approved party cannot quietly rewrite the identity behind its approval.
@@ -2376,12 +2470,14 @@ app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
   const row = await repo.upsertKyc({
     userId: u.userId,
     legalName,
-    companyName: b.companyName ? String(b.companyName).trim().slice(0, 200) : undefined,
-    registrationNumber: b.registrationNumber ? String(b.registrationNumber).trim().slice(0, 100) : undefined,
+    companyName,
+    registrationNumber,
     dateOfBirth: b.dateOfBirth ? String(b.dateOfBirth).slice(0, 40) : undefined,
     countryCode,
     documentType,
     documentNumber: b.documentNumber ? String(b.documentNumber).trim().slice(0, 100) : undefined,
+    companyCountry,
+    lei: lei || null,
   });
 
   await repo.recordAudit(null, u.userId, 'KYC_SUBMITTED', {
@@ -2391,6 +2487,7 @@ app.post('/v1/kyc', { preHandler: requireAuth }, async (req, reply) => {
   // The typed details are half of what the check compares.
   if (row && ((row as any).documentRef || (row as any).documentBackRef)) checkDocumentInBackground(row.id);
   if (row) screenInBackground(row.id);
+  if (row) checkRegistryInBackground(row.id);
 
   return reply.code(201).send({ status: row?.status ?? 'PENDING', tier: row?.tier ?? 0 });
 });
@@ -2410,48 +2507,220 @@ app.post('/v1/kyc/document', { preHandler: requireAuth }, async (req, reply) => 
     });
   }
 
-  const file = await (req as any).file();
-  if (!file) return reply.code(400).send({ error: 'no file' });
-  const plaintext = await file.toBuffer();
-
-  // Judged by its first bytes, not by the name or type the client declared.
-  // A reviewer's browser will display this file, so only formats it shows
-  // inline -- and never HTML or SVG, which it would run -- are accepted.
-  const kind = sniffIdDocument(plaintext);
-  if (!kind) {
-    return reply.code(415).send({
-      error: 'upload a PDF, JPEG, PNG or WebP image of the document',
-      code: 'UNSUPPORTED_DOCUMENT_TYPE',
-    });
-  }
-
-  // Encrypted under this customer's own key (see kyc-document.ts), then into
-  // the private blob store. An identity document is the single worst thing to
-  // put somewhere permanently retrievable, which is why nothing here can
-  // reach IPFS.
   // An ID card has two sides and its MRZ is on the back; a passport has one
   // page that matters. `?side=back` stores the second side.
   const side = (req.query as any)?.side === 'back' ? 'back' : 'front';
   const previous = side === 'back' ? submission.documentBackRef : submission.documentRef;
 
-  const sealed = await sealIdDocument(keys(), u.userId, plaintext);
-  const storageRef = await putBlob(sealed.ciphertext);
-  await repo.attachKycDocument(u.userId, sealed.reference(storageRef), sealed.sha256, side);
+  const up = await sealUpload(req, reply, u.userId);
+  if (!up) return;
+  await repo.attachKycDocument(u.userId, up.ref, up.sha256, side);
+  await dropReplaced(req, previous, up.ref);
 
-  // A replaced scan is not kept. Nothing reads it any more, and an identity
-  // document nobody can see from the app is one nobody remembers to erase.
-  if (previous && storageRefOf(previous) !== storageRef) {
-    await deleteBlob(storageRefOf(previous)).catch((e) =>
-      req.log.warn({ err: e }, 'could not delete the replaced KYC document'));
-  }
-
-  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: sealed.sha256, type: kind.contentType, side })
+  await repo.recordAudit(null, u.userId, 'KYC_DOCUMENT_UPLOADED', { sha256: up.sha256, type: up.contentType, side })
     .catch(() => undefined);
 
   checkDocumentInBackground(submission.id);
 
-  return reply.code(201).send({ uploaded: true, sha256: sealed.sha256, side });
+  return reply.code(201).send({ uploaded: true, sha256: up.sha256, side });
 });
+
+/**
+ * An uploaded file, sealed and stored; null when the refusal was already sent.
+ *
+ * Judged by its first bytes, not by the name or type the client declared. A
+ * reviewer's browser will display this file, so only formats it shows inline
+ * -- and never HTML or SVG, which it would run -- are accepted. Encrypted
+ * under the applicant's own key (kyc-document.ts), then into the private
+ * blob store: an identity document is the single worst thing to put
+ * somewhere permanently retrievable, which is why nothing here can reach IPFS.
+ */
+async function sealUpload(req: any, reply: any, userId: string): Promise<{ ref: string; sha256: string; contentType: string } | null> {
+  const file = await req.file();
+  if (!file) { reply.code(400).send({ error: 'no file' }); return null; }
+  const plaintext = await file.toBuffer();
+  const kind = sniffIdDocument(plaintext);
+  if (!kind) {
+    reply.code(415).send({ error: 'upload a PDF, JPEG, PNG or WebP image of the document', code: 'UNSUPPORTED_DOCUMENT_TYPE' });
+    return null;
+  }
+  const sealed = await sealIdDocument(keys(), userId, plaintext);
+  const storageRef = await putBlob(sealed.ciphertext);
+  return { ref: sealed.reference(storageRef), sha256: sealed.sha256, contentType: kind.contentType };
+}
+
+/**
+ * A replaced scan is not kept. Nothing reads it any more, and an identity
+ * document nobody can see from the app is one nobody remembers to erase.
+ */
+async function dropReplaced(req: any, previous: string | null | undefined, current: string) {
+  if (previous && storageRefOf(previous) !== storageRefOf(current)) {
+    await deleteBlob(storageRefOf(previous)).catch((e) => req.log.warn({ err: e }, 'could not delete a replaced document'));
+  }
+}
+
+/**
+ * A sealed document, opened for a SettlX reviewer and logged. Shown inline
+ * in a sandbox: even a PDF viewer gets no scripts, forms or navigation.
+ */
+async function sendSealedDocument(req: any, reply: any, d: {
+  ownerUserId: string; ref: string | null | undefined; sha256: string | null | undefined; filename: string;
+  auditAction: string; audit: Record<string, unknown>;
+}) {
+  const u = req.user;
+  if (!d.ref) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
+  let plaintext: Buffer;
+  try {
+    plaintext = await openIdDocument(keys(), d.ownerUserId, d.ref, d.sha256 ?? null, getBlob);
+  } catch (e) {
+    if (e instanceof IdDocumentIntegrityError) {
+      req.log.error({ err: e, ...d.audit }, 'a stored document failed its integrity check');
+      return reply.code(502).send({ error: 'the stored document failed its integrity check', code: 'DOCUMENT_INTEGRITY' });
+    }
+    throw e;
+  }
+  const kind = sniffIdDocument(plaintext);
+  if (!kind) return reply.code(415).send({ error: 'the stored document is not a viewable format' });
+
+  await repo.recordAudit(null, u.sub, d.auditAction, { ...d.audit, viewer: u.sub, sha256: d.sha256 });
+
+  reply.header('Content-Type', kind.contentType);
+  reply.header('Content-Disposition', contentDisposition('inline', `${d.filename}.${kind.ext}`));
+  reply.header('Cache-Control', 'no-store, private');
+  reply.header('X-Content-Type-Options', 'nosniff');
+  reply.header('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'");
+  return reply.send(plaintext);
+}
+
+// ---------------------------------------------------------------------------
+// Know your business (kyc/kyb.ts): the company's documents, its owners and
+// directors, and the applicant's declaration that the owners are all listed.
+// Like the applicant's own details, none of it can change after approval.
+// ---------------------------------------------------------------------------
+
+/** The caller's own submission, open to changes; null when the refusal was sent. */
+async function editableSubmission(req: any, reply: any): Promise<any | null> {
+  const u = req.user;
+  if (u.role !== 'CUSTOMER') { reply.code(403).send({ error: 'customers only' }); return null; }
+  const s: any = await repo.kycForUser(u.userId);
+  if (!s) { reply.code(409).send({ error: 'submit your details first' }); return null; }
+  if (s.status === 'APPROVED') {
+    reply.code(409).send({ error: 'this account is already verified; contact SettlX to change the details on file', code: 'ALREADY_VERIFIED' });
+    return null;
+  }
+  if (s.status === 'ERASED') { reply.code(409).send({ error: 'this application was erased' }); return null; }
+  return s;
+}
+
+app.post('/v1/kyc/company-document', { preHandler: requireAuth }, async (req, reply) => {
+  const s = await editableSubmission(req, reply);
+  if (!s) return;
+  const kind = String((req.query as any)?.kind ?? '') as CompanyDocumentKind;
+  if (!COMPANY_DOCUMENT_KINDS.includes(kind)) {
+    return reply.code(400).send({ error: `kind must be one of ${COMPANY_DOCUMENT_KINDS.join(', ')}` });
+  }
+  const up = await sealUpload(req, reply, s.userId);
+  if (!up) return;
+  const previous = await repo.attachKybDocument({ submissionId: s.id, userId: s.userId, kind, documentRef: up.ref, sha256: up.sha256 });
+  await dropReplaced(req, previous, up.ref);
+  await repo.recordAudit(null, s.userId, 'KYB_DOCUMENT_UPLOADED', { submissionId: s.id, kind, sha256: up.sha256, type: up.contentType })
+    .catch(() => undefined);
+  return reply.code(201).send({ uploaded: true, kind });
+});
+
+app.post('/v1/kyc/people', { preHandler: requireAuth }, async (req, reply) => {
+  const s = await editableSubmission(req, reply);
+  if (!s) return;
+  const b = (req.body as any) ?? {};
+  const p = parsePerson(b);
+  if (typeof p === 'string') return reply.code(400).send({ error: p });
+  const id = b.id ? String(b.id) : undefined;
+  if (id) {
+    const existing: any = await repo.kybPersonById(id);
+    if (!existing || existing.submissionId !== s.id) return reply.code(404).send({ error: 'not found' });
+    // The number is never sent back to the browser, so an edit that leaves it blank keeps it.
+    if (p.documentNumber === null) p.documentNumber = existing.documentNumber ?? null;
+  } else if ((await repo.kybPeople(s.id)).length >= MAX_PEOPLE) {
+    return reply.code(409).send({ error: `at most ${MAX_PEOPLE} owners and directors` });
+  }
+  const row: any = await repo.saveKybPerson({ id, submissionId: s.id, userId: s.userId, ...p });
+  await repo.recordAudit(null, s.userId, id ? 'KYB_PERSON_CHANGED' : 'KYB_PERSON_ADDED', {
+    submissionId: s.id, personId: row.id, isOwner: p.isOwner, isDirector: p.isDirector,
+  }).catch(() => undefined);
+  if (row.documentRef || row.documentBackRef) checkPersonDocumentInBackground(row.id);
+  screenInBackground(s.id);
+  return reply.code(id ? 200 : 201).send({ id: row.id });
+});
+
+app.delete('/v1/kyc/people/:personId', { preHandler: requireAuth }, async (req, reply) => {
+  const s = await editableSubmission(req, reply);
+  if (!s) return;
+  const removed = await repo.deleteKybPerson(String((req.params as any).personId), s.id);
+  if (!removed) return reply.code(404).send({ error: 'not found' });
+  for (const ref of [removed.documentRef, removed.documentBackRef]) {
+    if (ref) await deleteBlob(storageRefOf(ref)).catch((e) => req.log.warn({ err: e }, 'could not delete a removed person\'s document'));
+  }
+  await repo.recordAudit(null, s.userId, 'KYB_PERSON_REMOVED', { submissionId: s.id }).catch(() => undefined);
+  screenInBackground(s.id);
+  return reply.send({ removed: true });
+});
+
+app.post('/v1/kyc/people/:personId/document', { preHandler: requireAuth }, async (req, reply) => {
+  const s = await editableSubmission(req, reply);
+  if (!s) return;
+  const person: any = await repo.kybPersonById(String((req.params as any).personId));
+  if (!person || person.submissionId !== s.id) return reply.code(404).send({ error: 'not found' });
+  const side = (req.query as any)?.side === 'back' ? 'back' : 'front';
+  const previous = side === 'back' ? person.documentBackRef : person.documentRef;
+  const up = await sealUpload(req, reply, s.userId);
+  if (!up) return;
+  await repo.attachKybPersonDocument(person.id, up.ref, up.sha256, side);
+  await dropReplaced(req, previous, up.ref);
+  await repo.recordAudit(null, s.userId, 'KYB_PERSON_DOCUMENT_UPLOADED', { submissionId: s.id, personId: person.id, sha256: up.sha256, side })
+    .catch(() => undefined);
+  checkPersonDocumentInBackground(person.id);
+  return reply.code(201).send({ uploaded: true, side });
+});
+
+app.post('/v1/kyc/owners-declaration', { preHandler: requireAuth }, async (req, reply) => {
+  const s = await editableSubmission(req, reply);
+  if (!s) return;
+  const declared = (req.body as any)?.declared === true;
+  await repo.setOwnersDeclared(s.id, declared);
+  await repo.recordAudit(null, s.userId, 'KYB_OWNERS_DECLARED', { submissionId: s.id, declared }).catch(() => undefined);
+  return reply.send({ declared });
+});
+
+// An owner's or director's document, read and checked like the applicant's
+// (kyc/document-check.ts), then everyone screened again with the name read.
+const personCheckDeps = {
+  // A getter, as for the applicant's: the key service is installed at boot.
+  get keys() { return keys(); },
+  fetchBlob: getBlob,
+  readMrz,
+  now: () => new Date(),
+  log: app.log,
+  loadRow: async (id: string): Promise<KycRowForCheck | null> => {
+    const p: any = await repo.kybPersonById(id);
+    return p ? { ...p, countryCode: p.nationality } : null;
+  },
+  store: (row: KycRowForCheck, check: DocumentCheck) => repo.setKybPersonCheck(row.id, row.userId, check, {
+    front: row.documentSha256 ?? null, back: row.documentBackSha256 ?? null,
+  }),
+  audit: (row: KycRowForCheck, verdict: string) => repo.recordAudit(null, row.userId, 'KYB_PERSON_DOCUMENT_CHECKED', {
+    personId: row.id, verdict,
+  }).then(() => undefined).catch(() => undefined),
+};
+
+function checkPersonDocumentInBackground(personId: string) {
+  void runDocumentCheck(personCheckDeps, personId)
+    .then(async (check) => {
+      if (check?.state !== 'done' || !check.mrz) return;
+      const p: any = await repo.kybPersonById(personId);
+      if (p) await screenSubmission(p.submissionId);
+    })
+    .catch((e) => app.log.error({ err: e, personId }, 'KYB person document check crashed'));
+}
 
 // ---------------------------------------------------------------------------
 // The selfie check (kyc/face/). The browser takes the photos; this decides.
@@ -2550,7 +2819,6 @@ app.post('/v1/kyc/liveness/:sessionId', { preHandler: requireAuth, config: liven
 // screen and nowhere else: no caching anywhere on the way, and the browser is
 // told not to treat it as anything but the declared type.
 app.get('/v1/kyc/:id/document', { preHandler: requireSettlx }, async (req, reply) => {
-  const u = (req as any).user;
   const { id } = req.params as any;
   const row = await repo.kycById(String(id));
   if (!row) return reply.code(404).send({ error: 'not found' });
@@ -2558,32 +2826,32 @@ app.get('/v1/kyc/:id/document', { preHandler: requireSettlx }, async (req, reply
   const side = q === 'back' ? 'back' : q === 'selfie' ? 'selfie' : 'front';
   const ref = side === 'back' ? row.documentBackRef : side === 'selfie' ? (row as any).selfieRef : row.documentRef;
   const sha = side === 'back' ? row.documentBackSha256 : side === 'selfie' ? (row as any).selfieSha256 : row.documentSha256;
-  if (!ref) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
-
-  let plaintext: Buffer;
-  try {
-    plaintext = await openIdDocument(keys(), row.userId, ref, sha ?? null, getBlob);
-  } catch (e) {
-    if (e instanceof IdDocumentIntegrityError) {
-      req.log.error({ err: e, submissionId: row.id }, 'KYC document failed its integrity check');
-      return reply.code(502).send({ error: 'the stored document failed its integrity check', code: 'DOCUMENT_INTEGRITY' });
-    }
-    throw e;
-  }
-  const kind = sniffIdDocument(plaintext);
-  if (!kind) return reply.code(415).send({ error: 'the stored document is not a viewable format' });
-
-  await repo.recordAudit(null, u.sub, 'KYC_DOCUMENT_VIEWED', {
-    submissionId: row.id, subject: row.userId, viewer: u.sub, sha256: sha, side,
+  return sendSealedDocument(req, reply, {
+    ownerUserId: row.userId, ref, sha256: sha, filename: 'identity-document',
+    auditAction: 'KYC_DOCUMENT_VIEWED', audit: { submissionId: row.id, subject: row.userId, side },
   });
+});
 
-  reply.header('Content-Type', kind.contentType);
-  reply.header('Content-Disposition', contentDisposition('inline', `identity-document.${kind.ext}`));
-  reply.header('Cache-Control', 'no-store, private');
-  reply.header('X-Content-Type-Options', 'nosniff');
-  // Even a PDF viewer gets no scripts, forms or navigation from this file.
-  reply.header('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'");
-  return reply.send(plaintext);
+app.get('/v1/kyc/:id/company-document', { preHandler: requireSettlx }, async (req, reply) => {
+  const row: any = await repo.kycById(String((req.params as any).id));
+  if (!row) return reply.code(404).send({ error: 'not found' });
+  const kind = String((req.query as any)?.kind ?? '');
+  const doc = (await repo.kybDocuments(row.id)).find((d) => d.kind === kind);
+  return sendSealedDocument(req, reply, {
+    ownerUserId: row.userId, ref: doc?.documentRef, sha256: doc?.documentSha256, filename: kind.toLowerCase(),
+    auditAction: 'KYB_DOCUMENT_VIEWED', audit: { submissionId: row.id, subject: row.userId, kind },
+  });
+});
+
+app.get('/v1/kyc/people/:personId/document', { preHandler: requireSettlx }, async (req, reply) => {
+  const p: any = await repo.kybPersonById(String((req.params as any).personId));
+  if (!p) return reply.code(404).send({ error: 'not found' });
+  const side = (req.query as any)?.side === 'back' ? 'back' : 'front';
+  return sendSealedDocument(req, reply, {
+    ownerUserId: p.userId, ref: side === 'back' ? p.documentBackRef : p.documentRef,
+    sha256: side === 'back' ? p.documentBackSha256 : p.documentSha256, filename: 'identity-document',
+    auditAction: 'KYB_PERSON_DOCUMENT_VIEWED', audit: { submissionId: p.submissionId, personId: p.id, side },
+  });
 });
 
 // Erasure. For a data-subject request, or a submission that should never have
@@ -2602,8 +2870,14 @@ app.post('/v1/kyc/:id/erase', { preHandler: requireSettlx }, async (req, reply) 
   if (!row) return reply.code(404).send({ error: 'not found' });
   if (row.status === 'ERASED') return reply.send({ status: 'ERASED' });
 
+  // The company's documents and its people's go too.
+  const kyb = await kybOf(row);
+  const kybRefs = [
+    ...kyb.documents.map((d) => d.documentRef),
+    ...kyb.people.flatMap((p: any) => [p.documentRef, p.documentBackRef]),
+  ];
   let fileDeleted = false;
-  for (const ref of [row.documentRef, row.documentBackRef, (row as any).selfieRef]) {
+  for (const ref of [row.documentRef, row.documentBackRef, (row as any).selfieRef, ...kybRefs]) {
     if (!ref) continue;
     let deleted: boolean;
     try {
@@ -2637,16 +2911,48 @@ app.get('/v1/kyc', { preHandler: requireOperator }, async (req, reply) => {
   const rows = await repo.listKyc(status);
   // The document number stays out of the queue, typed or as read off the
   // document: the comparison says whether they agree, which is what review
-  // needs, and the number itself is one more copy to leak.
-  return reply.send(rows.map(({ documentNumber, documentRef, documentBackRef, documentCheck, selfieRef, ...safe }: any) => ({
-    ...safe,
-    documentOnFile: !!documentRef,
-    documentBackOnFile: !!documentBackRef,
-    selfieOnFile: !!selfieRef,
-    documentCheck: documentCheck?.mrz
-      ? { ...documentCheck, mrz: { ...documentCheck.mrz, documentNumber: undefined } }
-      : documentCheck ?? null,
+  // needs, and the number itself is one more copy to leak. The same for
+  // every owner and director.
+  const withoutNumber = (check: any) => (check?.mrz ? { ...check, mrz: { ...check.mrz, documentNumber: undefined } } : check ?? null);
+  return reply.send(await Promise.all(rows.map(async (r: any) => {
+    const { documentNumber, documentRef, documentBackRef, documentCheck, selfieRef, ...safe } = r;
+    const kyb = r.status === 'ERASED' ? { documents: [], people: [], missing: [] } : await kybOf(r);
+    return {
+      ...safe,
+      documentOnFile: !!documentRef,
+      documentBackOnFile: !!documentBackRef,
+      selfieOnFile: !!selfieRef,
+      documentCheck: withoutNumber(documentCheck),
+      companyDocuments: kyb.documents.map((d) => ({ kind: d.kind, uploadedAt: d.uploadedAt })),
+      people: kyb.people.map((p: any) => ({
+        id: p.id, isOwner: p.isOwner, isDirector: p.isDirector, sharePct: p.sharePct === null ? null : Number(p.sharePct),
+        legalName: p.legalName, dateOfBirth: p.dateOfBirth, nationality: p.nationality, documentType: p.documentType,
+        documentOnFile: !!p.documentRef, documentBackOnFile: !!p.documentBackRef, documentCheck: withoutNumber(p.documentCheck),
+      })),
+      missing: kyb.missing,
+    };
   })));
+});
+
+/** The PEP collection's state, beside the sanctions lists'. */
+app.get('/v1/kyc/pep', { preHandler: requireOperator }, async () => ({
+  enabled: pepEnabled, ready: pepStore.ready, stale: pepStore.stale(), ...pepStore.status(),
+}));
+
+// Look the company up again, e.g. after the applicant corrected its number.
+app.post('/v1/kyc/:id/registry', { preHandler: requireSettlx }, async (req, reply) => {
+  const check = await checkRegistry(String((req.params as any).id));
+  if (!check) return reply.code(404).send({ error: 'not found' });
+  return reply.send(check);
+});
+
+// Read an owner's or director's document again.
+app.post('/v1/kyc/people/:personId/check', { preHandler: requireSettlx }, async (req, reply) => {
+  const p: any = await repo.kybPersonById(String((req.params as any).personId));
+  if (!p) return reply.code(404).send({ error: 'not found' });
+  if (!p.documentRef && !p.documentBackRef) return reply.code(404).send({ error: 'no document on file', code: 'NO_DOCUMENT' });
+  checkPersonDocumentInBackground(p.id);
+  return reply.code(202).send({ state: 'running' });
 });
 
 /** Which lists the screen is using, and how old each is. */
@@ -2694,15 +3000,43 @@ app.post('/v1/kyc/:id/decision', { preHandler: requireOperator }, async (req, re
   // allowed -- most name matches are someone else -- but never silently: the
   // reviewer writes down why, and the audit log keeps it.
   let sanctionsStatus: string = 'none';
+  let pepStatus: string = 'none';
+  let registry: string | null = null;
   if (decision === 'APPROVE') {
     const current: any = await repo.kycById(String(id));
-    sanctionsStatus = current?.sanctionsCheck?.status ?? 'none';
-    if (sanctionsStatus !== 'clear' && !String(note ?? '').trim()) {
+    if (!current) return reply.code(404).send({ error: 'not found' });
+    // An incomplete company file cannot be approved at all, note or not:
+    // there would be nothing behind the approval to check later.
+    const { missing } = await kybOf(current);
+    if (missing.length) {
+      return reply.code(409).send({ error: `the company file is incomplete: ${missing.join(', ')}`, code: 'KYB_INCOMPLETE', missing });
+    }
+    const noted = !!String(note ?? '').trim();
+    sanctionsStatus = current.sanctionsCheck?.status ?? 'none';
+    if (sanctionsStatus !== 'clear' && !noted) {
       return reply.code(409).send({
         error: sanctionsStatus === 'review'
           ? 'this applicant resembles a listed name; record why they are not that person before approving'
           : 'this applicant has not been screened against the sanctions lists; record why you are approving anyway',
         code: 'SANCTIONS_UNRESOLVED',
+      });
+    }
+    // A PEP is allowed, with more care: the reviewer records who it is and why
+    // the business is acceptable. Unscreened needs the same note.
+    pepStatus = current.sanctionsCheck?.pep?.status ?? 'none';
+    if (pepStatus !== 'clear' && !noted) {
+      return reply.code(409).send({
+        error: pepStatus === 'review'
+          ? 'someone in this application resembles a politically exposed person; record who they are and why you approve'
+          : 'this application has not been screened for politically exposed persons; record why you are approving anyway',
+        code: 'PEP_UNRESOLVED',
+      });
+    }
+    registry = registryUnconfirmed(current.registryCheck);
+    if (registry && !noted) {
+      return reply.code(409).send({
+        error: `${registry}; record how you confirmed the company from its registry extract`,
+        code: 'REGISTRY_UNCONFIRMED',
       });
     }
   }
@@ -2715,7 +3049,7 @@ app.post('/v1/kyc/:id/decision', { preHandler: requireOperator }, async (req, re
   if (!row) return reply.code(404).send({ error: 'not found' });
 
   await repo.recordAudit(null, u.sub, 'KYC_DECIDED', {
-    submissionId: id, subject: row.userId, decision, reviewedBy: u.institution, sanctionsStatus,
+    submissionId: id, subject: row.userId, decision, reviewedBy: u.institution, sanctionsStatus, pepStatus, registry,
   }).catch(() => undefined);
 
   return reply.send({ status: row.status, tier: row.tier });
@@ -5835,6 +6169,15 @@ async function start() {
       .then(() => { if (sanctions.olderThan(REFRESH_EVERY_MS)) return refreshSanctions(); })
       .catch((e) => app.log.error({ err: e }, 'sanctions lists could not be loaded'));
     setInterval(() => { void refreshSanctions(); }, REFRESH_EVERY_MS).unref();
+
+    // The PEP collection: what the last load left in the database serves at
+    // once; a new download follows when it is a day old, then daily.
+    if (pepEnabled) {
+      void pepStore.init()
+        .then(() => { if (!pepStore.ready || pepStore.stale(new Date(Date.now() - (72 - 24) * 3600_000))) return refreshPeps(); })
+        .catch((e) => app.log.error({ err: e }, 'PEP collection could not be loaded'));
+      setInterval(() => { void refreshPeps(); }, PEP_REFRESH_EVERY_MS).unref();
+    }
 
     // What anti-money-laundering rules require be kept, kept apart (compliance/record.ts).
     startCompliance(repo, (msg, detail) => app.log.info({ detail }, msg));

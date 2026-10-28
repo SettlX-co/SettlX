@@ -34,7 +34,8 @@ export interface Subject {
 }
 
 export interface Hit {
-  source: SourceId;
+  /** A sanctions list, or 'PEP' for the politically exposed persons screen (kyc/pep/). */
+  source: SourceId | 'PEP';
   ref: string;
   /** The listed name that matched. */
   listedName: string;
@@ -112,7 +113,8 @@ export class SanctionsIndex {
   }
 }
 
-function keysFor(t: string[]): string[] {
+/** The lookup keys of a name's tokens: exact, 4-letter prefix, consonant skeleton. */
+export function keysFor(t: string[]): string[] {
   const keys: string[] = [];
   for (const x of t) {
     keys.push('=' + x);

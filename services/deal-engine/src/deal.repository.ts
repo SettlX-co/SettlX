@@ -869,6 +869,7 @@ export class DealRepository {
     legalName: string; companyName?: string; registrationNumber?: string;
     dateOfBirth?: string; countryCode: string;
     documentType: string; documentNumber?: string;
+    companyCountry?: string | null; lei?: string | null;
   }) {
     const [existing] = await db.select({ id: schema.kycSubmissions.id })
       .from(schema.kycSubmissions).where(eq(schema.kycSubmissions.userId, input.userId)).limit(1);
@@ -876,11 +877,15 @@ export class DealRepository {
     // Sealed against the id the row will ACTUALLY have — the AAD binds to it,
     // so sealing against a fresh id and then hitting the conflict branch would
     // write ciphertext bound to an id the row never gets.
-    const sealed = await sealRow(keys(), 'kyc_submissions', { id: existing?.id, ...input });
+    const { companyCountry, lei, ...secret } = input;
+    const sealed = await sealRow(keys(), 'kyc_submissions', { id: existing?.id, ...secret });
     const values = {
       id: sealed.id, userId: input.userId,
       status: 'PENDING', tier: 1,
       countryCode: input.countryCode, documentType: input.documentType,
+      companyCountry: companyCountry ?? null, lei: lei ?? null,
+      // The details it was run on may have changed: looked up again after the save.
+      registryCheck: null,
       legalName: sealed.legalName, companyName: sealed.companyName,
       registrationNumber: sealed.registrationNumber, dateOfBirth: sealed.dateOfBirth,
       documentNumber: sealed.documentNumber,
@@ -1004,11 +1009,115 @@ export class DealRepository {
         documentRef: null, documentSha256: null,
         documentBackRef: null, documentBackSha256: null, documentCheck: null, sanctionsCheck: null,
         selfieRef: null, selfieSha256: null, livenessCheck: null,
+        registryCheck: null, lei: null,
         updatedAt: new Date(),
       })
       .where(eq(schema.kycSubmissions.id, id))
       .returning({ id: schema.kycSubmissions.id, userId: schema.kycSubmissions.userId });
+    // The company's documents and its people go with it (the caller deletes their files first).
+    await db.delete(schema.kybDocuments).where(eq(schema.kybDocuments.submissionId, id));
+    await db.delete(schema.kybPeople).where(eq(schema.kybPeople.submissionId, id));
     return updated ?? null;
+  }
+
+  // --- KYB (kyc/kyb.ts) ----------------------------------------------------
+
+  async setRegistryCheck(id: string, userId: string, check: unknown) {
+    const sealed = await sealRow(keys(), 'kyc_submissions', { id, userId, registryCheck: check });
+    await db.update(schema.kycSubmissions).set({ registryCheck: sealed.registryCheck })
+      .where(eq(schema.kycSubmissions.id, id));
+  }
+
+  async setOwnersDeclared(id: string, declared: boolean) {
+    await db.update(schema.kycSubmissions)
+      .set({ ownersDeclaredAt: declared ? new Date() : null, updatedAt: new Date() })
+      .where(eq(schema.kycSubmissions.id, id));
+  }
+
+  async kybDocuments(submissionId: string) {
+    return db.select().from(schema.kybDocuments)
+      .where(eq(schema.kybDocuments.submissionId, submissionId))
+      .orderBy(asc(schema.kybDocuments.uploadedAt));
+  }
+
+  /** Stores a company document; returns the reference it replaced, if any. */
+  async attachKybDocument(input: { submissionId: string; userId: string; kind: string; documentRef: string; sha256: string }): Promise<string | null> {
+    const [prev] = await db.select({ ref: schema.kybDocuments.documentRef }).from(schema.kybDocuments)
+      .where(and(eq(schema.kybDocuments.submissionId, input.submissionId), eq(schema.kybDocuments.kind, input.kind))).limit(1);
+    const values = {
+      submissionId: input.submissionId, userId: input.userId, kind: input.kind,
+      documentRef: input.documentRef, documentSha256: input.sha256, uploadedAt: new Date(),
+    };
+    await db.insert(schema.kybDocuments).values(values)
+      .onConflictDoUpdate({ target: [schema.kybDocuments.submissionId, schema.kybDocuments.kind], set: values });
+    return prev?.ref ?? null;
+  }
+
+  async kybPeople(submissionId: string) {
+    const rows = await db.select().from(schema.kybPeople)
+      .where(eq(schema.kybPeople.submissionId, submissionId))
+      .orderBy(asc(schema.kybPeople.createdAt));
+    return openRows(keys(), 'kyb_people', rows);
+  }
+
+  async kybPersonById(id: string) {
+    const [row] = await db.select().from(schema.kybPeople).where(eq(schema.kybPeople.id, id)).limit(1);
+    return openRow(keys(), 'kyb_people', row);
+  }
+
+  /**
+   * Adds a person, or changes one. A change of details clears what was read
+   * off their document: it compared the old details.
+   */
+  async saveKybPerson(input: {
+    id?: string; submissionId: string; userId: string;
+    isOwner: boolean; isDirector: boolean; sharePct: number | null;
+    legalName: string; dateOfBirth: string; nationality: string;
+    documentType: string; documentNumber: string | null;
+  }) {
+    const { id, submissionId, userId, isOwner, isDirector, sharePct, nationality, documentType, ...secret } = input;
+    const sealed = await sealRow(keys(), 'kyb_people', { id, userId, ...secret });
+    const values = {
+      submissionId, userId, isOwner, isDirector, nationality, documentType,
+      sharePct: sharePct === null ? null : String(sharePct),
+      legalName: sealed.legalName, dateOfBirth: sealed.dateOfBirth, documentNumber: sealed.documentNumber,
+      documentCheck: null, updatedAt: new Date(),
+    };
+    const [row] = id
+      ? await db.update(schema.kybPeople).set(values as any)
+          .where(and(eq(schema.kybPeople.id, id), eq(schema.kybPeople.submissionId, submissionId))).returning()
+      : await db.insert(schema.kybPeople).values({ id: sealed.id, ...values } as any).returning();
+    return openRow(keys(), 'kyb_people', row);
+  }
+
+  async deleteKybPerson(id: string, submissionId: string) {
+    const [row] = await db.delete(schema.kybPeople)
+      .where(and(eq(schema.kybPeople.id, id), eq(schema.kybPeople.submissionId, submissionId)))
+      .returning({ documentRef: schema.kybPeople.documentRef, documentBackRef: schema.kybPeople.documentBackRef });
+    return row ?? null;
+  }
+
+  async attachKybPersonDocument(id: string, documentRef: string, sha256: string, side: 'front' | 'back') {
+    await db.update(schema.kybPeople)
+      .set(side === 'back'
+        ? { documentBackRef: documentRef, documentBackSha256: sha256, updatedAt: new Date() }
+        : { documentRef, documentSha256: sha256, updatedAt: new Date() })
+      .where(eq(schema.kybPeople.id, id));
+  }
+
+  /** As setKycCheck: only if the documents it read are still the ones on file. */
+  async setKybPersonCheck(id: string, userId: string, check: unknown, readFingerprints: { front: string | null; back: string | null }) {
+    const sealed = await sealRow(keys(), 'kyb_people', { id, userId, documentCheck: check });
+    const p = schema.kybPeople;
+    const [updated] = await db.update(p)
+      .set({ documentCheck: sealed.documentCheck })
+      .where(and(
+        eq(p.id, id),
+        readFingerprints.front === null ? isNull(p.documentSha256) : eq(p.documentSha256, readFingerprints.front),
+        readFingerprints.back === null ? isNull(p.documentBackSha256) : eq(p.documentBackSha256, readFingerprints.back),
+      ))
+      .returning({ id: p.id });
+    return !!updated;
   }
 
   /** The gate. Plain boolean so call sites cannot get the comparison wrong. */

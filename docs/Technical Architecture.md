@@ -508,7 +508,7 @@ recovery share once, to keep outside the browser.
 | SecureX ledger readable by the platform alone (no public RPC) | Built + verified on devnet |
 | Erasure of closed SecureX deals' commercial content | Built, on where compliance records are kept |
 | KYC in house, checked on the server: document OCR and check digits, selfie liveness and face match, sanctions lists | Built |
-| KYB: company documents, beneficial owners, registry check; PEP screening | Not started |
+| KYB: company documents, beneficial owners and directors (each identified and screened), registry check (GLEIF, SIRENE, Companies House); PEP screening (OpenSanctions) | Built on devnet (October 2026) |
 | Inspection gateway (Vallis / Outspection) | Stubbed |
 | Delubac co-signing model in a regulated custody environment | To confirm with bank |
 | Delubac on-ramp/off-ramp application integration | To confirm with bank |

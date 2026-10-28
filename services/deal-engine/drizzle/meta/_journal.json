@@ -232,6 +232,13 @@
       "when": 1793091600000,
       "tag": "0032_withdrawal_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793178000000,
+      "tag": "0033_kyb",
+      "breakpoints": true
     }
   ]
 }

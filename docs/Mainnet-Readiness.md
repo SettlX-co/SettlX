@@ -45,10 +45,12 @@ any score it likes). A reviewer still makes every decision.
 | C2 | Selfie: liveness challenges (head turns) and face match against the document | Platform | Done | `kyc/face/`. |
 | C3 | Sanctions screening of the person and the company name, against OFAC, EU, UK and UN lists | Platform | Done | `kyc/sanctions/`. Parties are screened again before each deal is funded. |
 | C4 | Counsel confirms in-house checks plus human review are acceptable without a licensed KYC vendor | Counsel | Open | |
-| C5 | KYB: company documents (registry extract, articles), checked by the reviewer | Platform | Open | Today a company is a typed name and registration number. |
-| C6 | KYB: beneficial owners (25% and over) and directors collected, each identified and screened | Platform | Open | |
-| C7 | KYB: registration number checked against the company registry | Platform | Open | |
-| C8 | PEP screening (politically exposed persons), which the sanctions lists do not cover | Platform | Open | Needs a PEP data source. |
+| C5 | KYB: company documents (registry extract, articles; ownership register optional), viewed by the reviewer | Platform | Done | `kyc/kyb.ts`. Sealed and stored like identity documents. Approval refused while the file is incomplete. |
+| C6 | KYB: beneficial owners (25% and over) and directors collected, each with an identity document read and checked, and screened; the applicant declares the list complete | Platform | Done | No selfie for them: they are not at the screen. |
+| C7 | KYB: registration checked against a free official register: GLEIF (LEI, worldwide), France (SIRENE), UK Companies House (needs `COMPANIES_HOUSE_API_KEY`) | Platform | Done | `kyc/registry.ts`. Elsewhere the reviewer confirms from the extract and writes how. |
+| C7b | Paid registry coverage for the corridors' countries (Senegal, Côte d'Ivoire, India...) if reviewers spend too long on extracts | SettlX | Open | e.g. OpenCorporates. |
+| C8 | PEP screening of everyone named, against OpenSanctions' PEP collection (about 720,000 people, daily) | Platform | Done | `kyc/pep/`. A match needs the reviewer's note; it never holds funding. |
+| C8b | OpenSanctions data licence for business use (the data is CC BY-NC 4.0) | SettlX | Open | Required before mainnet. |
 | C9 | Ongoing screening: every customer re-screened when a list changes, not only before funding | Platform | Done | `rescreenAll` in `server.ts`, run after each list refresh that changed something. |
 
 ## D. Infrastructure
@@ -56,7 +58,7 @@ any score it likes). A reviewer still makes every decision.
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
 | D1 | SecureX on at least 4 validators on separate machines, so one can fail without stopping the chain | Platform | Open | Today: one Besu node, the only copy of the ledger. |
-| D2 | Dedicated servers for SettlX | Platform | Open | Today the VPS is shared with BookRunner and Supabase. |
+| D2 | Dedicated servers for SettlX | Platform | Open | Today the VPS is shared with BookRunner and Supabase. Its disk was 92% full on 2026-10-28, before the PEP data was added. |
 | D3 | Database backups, chain data backups, and a restore actually tested | Platform | Open | None found on the server. |
 | D4 | Monitoring and alerts: engine, nodes, rails, and the bridge map checks (everything minted is backed, no stuck payouts, hot wallet equals accounts) | Platform | Open | |
 | D5 | Secrets out of `.env` into a key management service or HSM: hot wallet key, compliance root key, deposit seed, JWT secret, column encryption keys | Platform | Open | |
@@ -79,7 +81,7 @@ any score it likes). A reviewer still makes every decision.
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
 | F1 | Cash into and out of company accounts | Platform | Waiting | On the bank's API (A7). |
-| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0033 or later. |
+| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0034 or later (0033 is KYB). |
 | F3 | Emails reaching inboxes, not spam: SPF, DKIM and DMARC on the sending domain | Platform | Open | |
 
 ## G. Chains to bridge

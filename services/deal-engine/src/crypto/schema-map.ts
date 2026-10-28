@@ -197,7 +197,17 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // The sanctions screen names the listed entries the applicant resembles.
     // The selfie check records how alike the applicant's face and the
     // document's are.
-    json: ['documentCheck', 'sanctionsCheck', 'livenessCheck'],
+    // What the company registry said: the company's official name and address.
+    json: ['documentCheck', 'sanctionsCheck', 'livenessCheck', 'registryCheck'],
+  },
+  // A company's owners and directors: the same treatment as the applicant.
+  // `nationality`, `documentType` and the roles stay readable -- screening and
+  // the completeness check compare them.
+  kyb_people: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'userId' },
+    text: ['legalName', 'dateOfBirth', 'documentNumber'],
+    json: ['documentCheck'],
   },
   seller_invites: {
     idColumn: 'id',
