@@ -1,0 +1,340 @@
+#![cfg(test)]
+use super::*;
+use soroban_sdk::{
+    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
+    token, Address, Bytes, BytesN, Env, IntoVal,
+};
+
+mod vault {
+    soroban_sdk::contractimport!(file = "../target/wasm32v1-none/release/reserve_vault.wasm");
+}
+
+const DAY: u64 = 86_400;
+
+struct T { env: Env, reg: VaultRegistryClient<'static>, token: Address, hot: Address, cosigner: Address, cold: Address, creator: Address, admin: Address }
+
+fn testnet(env: &Env) {
+    let h = env.crypto().sha256(&Bytes::from_slice(env, TESTNET_PASSPHRASE.as_bytes()));
+    env.ledger().set_network_id(h.to_array());
+}
+
+fn setup(delay: u64) -> T {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let hot = Address::generate(&env);
+    let cosigner = Address::generate(&env);
+    let cold = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let wasm = env.deployer().upload_contract_wasm(vault::WASM);
+    let id = env.register(VaultRegistry, (admin.clone(), delay, wasm, sac.address(), cosigner.clone(), cold.clone(), hot.clone()));
+    let reg = VaultRegistryClient::new(&env, &id);
+    reg.add_creator(&creator);
+    T { env, reg, token: sac.address(), hot, cosigner, cold, creator, admin }
+}
+
+fn salt(t: &T, n: u8) -> BytesN<32> { BytesN::from_array(&t.env, &[n; 32]) }
+
+#[test]
+fn hot_wallet_is_listed_at_once_and_a_new_vault_waits_the_delay() {
+    let t = setup(DAY);
+    assert!(t.reg.is_destination(&t.hot));
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &BytesN::from_array(&t.env, &[1; 32]));
+    assert!(!t.reg.is_vault(&v));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.reg.is_vault(&v));
+    assert!(t.reg.from_registry(&v));
+}
+
+#[test]
+fn a_created_vault_is_owned_by_owner0_cosigner_cold() {
+    let t = setup(DAY);
+    let owner0 = Address::generate(&t.env);
+    let v = t.reg.create_vault(&t.creator, &owner0, &BytesN::from_array(&t.env, &[2; 32]));
+    let owners = vault::Client::new(&t.env, &v).owners();
+    assert_eq!(owners, soroban_sdk::vec![&t.env, owner0, t.cosigner.clone(), t.cold.clone()]);
+}
+
+#[test]
+#[should_panic(expected = "not a creator")]
+fn only_a_creator_may_create() {
+    let t = setup(DAY);
+    let stranger = Address::generate(&t.env);
+    t.reg.create_vault(&stranger, &stranger, &BytesN::from_array(&t.env, &[3; 32]));
+}
+
+#[test]
+#[should_panic(expected = "delay below one day")]
+fn refuses_a_short_delay_off_testnet() {
+    setup(60);
+}
+
+#[test]
+fn testnet_may_run_a_short_delay() {
+    let env = Env::default();
+    testnet(&env);
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let wasm = env.deployer().upload_contract_wasm(vault::WASM);
+    env.register(VaultRegistry, (admin.clone(), 60u64, wasm, sac.address(), Address::generate(&env), Address::generate(&env), Address::generate(&env)));
+}
+
+#[test]
+fn a_guardian_declaration_is_final_and_unlists() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&g, &t.hot);
+    assert!(t.reg.is_compromised(&t.hot));
+    assert!(!t.reg.is_destination(&t.hot));
+}
+
+#[test]
+#[should_panic(expected = "not a guardian")]
+fn a_stranger_cannot_declare() {
+    let t = setup(DAY);
+    let s = Address::generate(&t.env);
+    t.reg.declare_compromised(&s, &t.hot);
+}
+
+#[test]
+#[should_panic(expected = "vault not empty")]
+fn retire_refuses_a_vault_with_money() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &BytesN::from_array(&t.env, &[4; 32]));
+    token::StellarAssetClient::new(&t.env, &t.token).mint(&v, &5);
+    t.reg.retire_vault(&t.creator, &v);
+}
+
+#[test]
+fn retire_unlists_an_empty_vault() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &BytesN::from_array(&t.env, &[5; 32]));
+    t.reg.retire_vault(&t.creator, &v);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(!t.reg.is_vault(&v));
+    let _ = &t.admin;
+}
+
+// ---- additions beyond the brief: the security properties ----
+
+#[test]
+#[should_panic(expected = "address is compromised")]
+fn a_declared_address_can_never_be_announced_again() {
+    let t = setup(DAY);
+    let x = Address::generate(&t.env);
+    t.reg.declare_compromised(&t.admin, &x);
+    t.reg.announce(&x, &KIND_HOT);
+}
+
+#[test]
+fn a_declared_address_is_unlisted_and_compromised() {
+    let t = setup(DAY);
+    let x = Address::generate(&t.env);
+    t.reg.announce(&x, &KIND_HOT);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.reg.is_destination(&x));
+    t.reg.declare_compromised(&t.admin, &x);
+    assert!(!t.reg.is_destination(&x));
+    assert!(t.reg.is_compromised(&x));
+    assert_eq!(t.reg.kind_of(&x), 0);
+}
+
+#[test]
+fn an_announced_address_waits_the_delay_and_a_hot_one_is_not_a_vault() {
+    let t = setup(DAY);
+    let x = Address::generate(&t.env);
+    t.reg.announce(&x, &KIND_HOT);
+    assert!(!t.reg.is_destination(&x));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.reg.is_destination(&x));
+    assert!(!t.reg.is_vault(&x));
+    assert_eq!(t.reg.kind_of(&x), KIND_HOT);
+}
+
+#[test]
+#[should_panic(expected = "already listed")]
+fn listing_twice_is_refused() {
+    let t = setup(DAY);
+    t.reg.announce(&t.hot, &KIND_HOT);
+}
+
+#[test]
+#[should_panic(expected = "unknown kind")]
+fn an_unknown_kind_is_refused() {
+    let t = setup(DAY);
+    t.reg.announce(&Address::generate(&t.env), &9);
+}
+
+#[test]
+fn remove_unlists_at_once() {
+    let t = setup(DAY);
+    assert!(t.reg.is_destination(&t.hot));
+    t.reg.remove(&t.hot);
+    assert!(!t.reg.is_destination(&t.hot));
+}
+
+#[test]
+fn a_removed_address_waits_the_delay_again_when_relisted() {
+    let t = setup(DAY);
+    t.reg.remove(&t.hot);
+    t.reg.announce(&t.hot, &KIND_HOT);
+    assert!(!t.reg.is_destination(&t.hot));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.reg.is_destination(&t.hot));
+}
+
+#[test]
+fn the_admin_may_declare_too() {
+    let t = setup(DAY);
+    t.reg.declare_compromised(&t.admin, &t.hot);
+    assert!(t.reg.is_compromised(&t.hot));
+    assert!(!t.reg.is_destination(&t.hot));
+}
+
+#[test]
+#[should_panic(expected = "not a guardian")]
+fn a_removed_guardian_can_no_longer_declare() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    assert!(t.reg.is_guardian(&g));
+    t.reg.remove_guardian(&g);
+    assert!(!t.reg.is_guardian(&g));
+    t.reg.declare_compromised(&g, &t.hot);
+}
+
+#[test]
+#[should_panic(expected = "not from this registry")]
+fn the_admin_cannot_announce_a_stranger_as_a_vault() {
+    let t = setup(DAY);
+    t.reg.announce(&Address::generate(&t.env), &KIND_VAULT);
+}
+
+#[test]
+fn a_retired_registry_vault_may_be_announced_again_as_a_vault() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 14));
+    t.reg.retire_vault(&t.creator, &v);
+    t.reg.announce(&v, &KIND_VAULT);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.reg.is_vault(&v));
+}
+
+#[test]
+fn only_registry_built_addresses_are_vault_kind() {
+    let t = setup(DAY);
+    assert!(!t.reg.from_registry(&t.hot));
+    assert_eq!(t.reg.kind_of(&t.hot), KIND_HOT);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 15));
+    assert_eq!(t.reg.kind_of(&v), KIND_VAULT);
+}
+
+#[test]
+fn a_declared_vault_is_unlisted_and_cannot_return() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 16));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.reg.declare_compromised(&t.admin, &v);
+    assert!(!t.reg.is_destination(&v));
+    assert!(t.reg.try_announce(&v, &KIND_VAULT).is_err());
+}
+
+#[test]
+#[should_panic(expected = "not from this registry")]
+fn retire_refuses_a_vault_not_built_here() {
+    let t = setup(DAY);
+    t.reg.retire_vault(&t.creator, &t.hot);
+}
+
+#[test]
+#[should_panic(expected = "not a creator")]
+fn only_a_creator_may_retire() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 6));
+    t.reg.retire_vault(&Address::generate(&t.env), &v);
+}
+
+#[test]
+fn set_keys_applies_to_vaults_created_afterwards_only() {
+    let t = setup(DAY);
+    let before = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 7));
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    t.reg.set_keys(&c2, &k2);
+    assert_eq!(t.reg.keys(), (c2.clone(), k2.clone()));
+    let o = Address::generate(&t.env);
+    let after = t.reg.create_vault(&t.creator, &o, &salt(&t, 8));
+    assert_eq!(vault::Client::new(&t.env, &after).owners(), soroban_sdk::vec![&t.env, o, c2, k2]);
+    let old = vault::Client::new(&t.env, &before).owners();
+    assert_eq!(old.get(1).unwrap(), t.cosigner);
+    assert_eq!(old.get(2).unwrap(), t.cold);
+}
+
+#[test]
+fn a_created_vault_trusts_this_registry() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 9));
+    assert_eq!(vault::Client::new(&t.env, &v).registry(), t.reg.address);
+    assert_eq!(t.reg.delay(), DAY);
+    assert_eq!(t.reg.admin(), t.admin);
+}
+
+#[test]
+fn a_vault_is_born_unlisted_for_the_whole_delay() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 12));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
+    assert!(!t.reg.is_destination(&v));
+    t.env.ledger().with_mut(|l| l.timestamp += 1);
+    assert!(t.reg.is_destination(&v));
+}
+
+// The default test network id is not the testnet's, so the floor applies;
+// setting the testnet passphrase hash (see testnet_may_run_a_short_delay)
+// lifts exactly that floor, and one second under it is still refused here.
+#[test]
+#[should_panic(expected = "delay below one day")]
+fn one_second_under_the_floor_is_refused_off_testnet() {
+    setup(DAY - 1);
+}
+
+// Auth: when only a stranger authorises, admin-gated and creator-gated calls fail.
+#[test]
+fn gated_calls_fail_without_the_right_auth() {
+    let t = setup(DAY);
+    let (env, reg, id) = (&t.env, &t.reg, t.reg.address.clone());
+    let x = Address::generate(env);
+    let stranger = Address::generate(env);
+    let s = salt(&t, 13);
+    env.set_auths(&[]);
+
+    // Positive control: the same mocking with the admin's auth does succeed.
+    let ok = reg
+        .mock_auths(&[MockAuth { address: &t.admin, invoke: &MockAuthInvoke { contract: &id, fn_name: "announce", args: (x.clone(), KIND_HOT).into_val(env), sub_invokes: &[] } }])
+        .try_announce(&x, &KIND_HOT);
+    assert!(ok.is_ok());
+    let x = Address::generate(env);
+
+    macro_rules! only_stranger {
+        ($name:literal, $args:expr, $m:ident($($a:expr),*)) => {{
+            let r = reg
+                .mock_auths(&[MockAuth { address: &stranger, invoke: &MockAuthInvoke { contract: &id, fn_name: $name, args: $args.into_val(env), sub_invokes: &[] } }])
+                .$m($($a),*);
+            assert!(r.is_err(), $name);
+        }};
+    }
+    only_stranger!("announce", (x.clone(), KIND_HOT), try_announce(&x, &KIND_HOT));
+    only_stranger!("remove", (x.clone(),), try_remove(&x));
+    only_stranger!("add_creator", (x.clone(),), try_add_creator(&x));
+    only_stranger!("add_guardian", (x.clone(),), try_add_guardian(&x));
+    only_stranger!("remove_guardian", (x.clone(),), try_remove_guardian(&x));
+    only_stranger!("set_keys", (x.clone(), x.clone()), try_set_keys(&x, &x));
+    // Impersonating a real creator: the creator's own auth is absent.
+    only_stranger!("create_vault", (t.creator.clone(), x.clone(), s.clone()), try_create_vault(&t.creator, &x, &s));
+    // Impersonating a guardian/admin on declare.
+    only_stranger!("declare_compromised", (t.admin.clone(), t.hot.clone()), try_declare_compromised(&t.admin, &t.hot));
+    assert!(!t.reg.is_compromised(&t.hot));
+    assert!(t.reg.is_destination(&t.hot));
+}

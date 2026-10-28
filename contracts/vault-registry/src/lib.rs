@@ -1,0 +1,174 @@
+#![no_std]
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, token, Address, Bytes, BytesN, Env, Vec};
+
+pub const KIND_VAULT: u32 = 1;
+pub const KIND_HOT: u32 = 2;
+pub const MIN_DELAY: u64 = 86_400;
+pub const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
+
+const LEDGERS_PER_DAY: u32 = 17_280;
+const TTL_THRESHOLD: u32 = 30 * LEDGERS_PER_DAY;
+const TTL_EXTEND_TO: u32 = 120 * LEDGERS_PER_DAY;
+
+#[derive(Clone)]
+#[contracttype]
+pub struct Config {
+    pub admin: Address,
+    pub delay: u64,
+    pub vault_wasm: BytesN<32>,
+    pub token: Address,
+    pub cosigner: Address,
+    pub cold: Address,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct Entry {
+    pub kind: u32,
+    pub active_at: u64,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub enum Key {
+    Config,
+    Entry(Address),
+    Compromised(Address),
+    Guardian(Address),
+    Creator(Address),
+    FromRegistry(Address),
+}
+
+/// Where reserves on Stellar may go, and the only way a vault is born.
+/// Same rules as the EVM VaultRegistry + VaultFactory: additions wait the
+/// delay, removals are immediate, a guardian declaration is final, and every
+/// vault is owned by [owner0, cosigner, cold] with the last two set here.
+#[contract]
+pub struct VaultRegistry;
+
+fn config(env: &Env) -> Config {
+    env.storage().instance().get(&Key::Config).unwrap()
+}
+
+fn bump(env: &Env, k: &Key) {
+    env.storage().persistent().extend_ttl(k, TTL_THRESHOLD, TTL_EXTEND_TO);
+}
+
+fn on_testnet(env: &Env) -> bool {
+    let h = env.crypto().sha256(&Bytes::from_slice(env, TESTNET_PASSPHRASE.as_bytes()));
+    env.ledger().network_id() == h.to_bytes()
+}
+
+fn entry(env: &Env, who: &Address) -> Option<Entry> {
+    env.storage().persistent().get(&Key::Entry(who.clone()))
+}
+
+fn flag(env: &Env, k: Key) -> bool {
+    env.storage().persistent().get::<Key, bool>(&k).unwrap_or(false)
+}
+
+fn set_flag(env: &Env, k: Key) {
+    env.storage().persistent().set(&k, &true);
+    bump(env, &k);
+}
+
+fn list(env: &Env, who: &Address, kind: u32, active_at: u64) {
+    if flag(env, Key::Compromised(who.clone())) { panic!("address is compromised"); }
+    if entry(env, who).is_some() { panic!("already listed"); }
+    let k = Key::Entry(who.clone());
+    env.storage().persistent().set(&k, &Entry { kind, active_at });
+    bump(env, &k);
+    env.events().publish((symbol_short!("announced"), who.clone()), (kind, active_at));
+}
+
+#[contractimpl]
+impl VaultRegistry {
+    pub fn __constructor(env: Env, admin: Address, delay: u64, vault_wasm: BytesN<32>, token: Address, cosigner: Address, cold: Address, hot: Address) {
+        if delay < MIN_DELAY && !on_testnet(&env) { panic!("delay below one day"); }
+        env.storage().instance().set(&Key::Config, &Config { admin, delay, vault_wasm, token, cosigner, cold });
+        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        // The hot wallet is the deployment's first destination, live at once.
+        list(&env, &hot, KIND_HOT, env.ledger().timestamp());
+    }
+
+    pub fn create_vault(env: Env, creator: Address, owner0: Address, salt: BytesN<32>) -> Address {
+        creator.require_auth();
+        if !flag(&env, Key::Creator(creator.clone())) { panic!("not a creator"); }
+        let c = config(&env);
+        let owners: Vec<Address> = soroban_sdk::vec![&env, owner0, c.cosigner.clone(), c.cold.clone()];
+        let vault = env.deployer().with_current_contract(salt)
+            .deploy_v2(c.vault_wasm.clone(), (c.token.clone(), env.current_contract_address(), c.delay, owners));
+        set_flag(&env, Key::FromRegistry(vault.clone()));
+        list(&env, &vault, KIND_VAULT, env.ledger().timestamp() + c.delay);
+        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        vault
+    }
+
+    pub fn retire_vault(env: Env, creator: Address, vault: Address) {
+        creator.require_auth();
+        if !flag(&env, Key::Creator(creator.clone())) { panic!("not a creator"); }
+        if !flag(&env, Key::FromRegistry(vault.clone())) { panic!("not from this registry"); }
+        let held = token::Client::new(&env, &config(&env).token).balance(&vault);
+        if held != 0 { panic!("vault not empty"); }
+        env.storage().persistent().remove(&Key::Entry(vault.clone()));
+        env.events().publish((symbol_short!("removed"), vault), ());
+    }
+
+    pub fn announce(env: Env, who: Address, kind: u32) {
+        config(&env).admin.require_auth();
+        if kind != KIND_VAULT && kind != KIND_HOT { panic!("unknown kind"); }
+        // Vault kind belongs to what this registry built; the admin cannot
+        // dress an arbitrary address up as a vault.
+        if kind == KIND_VAULT && !flag(&env, Key::FromRegistry(who.clone())) { panic!("not from this registry"); }
+        let c = config(&env);
+        list(&env, &who, kind, env.ledger().timestamp() + c.delay);
+    }
+
+    pub fn remove(env: Env, who: Address) {
+        config(&env).admin.require_auth();
+        env.storage().persistent().remove(&Key::Entry(who.clone()));
+        env.events().publish((symbol_short!("removed"), who), ());
+    }
+
+    pub fn add_creator(env: Env, who: Address) { config(&env).admin.require_auth(); set_flag(&env, Key::Creator(who)); }
+    pub fn add_guardian(env: Env, who: Address) { config(&env).admin.require_auth(); set_flag(&env, Key::Guardian(who)); }
+    pub fn remove_guardian(env: Env, who: Address) {
+        config(&env).admin.require_auth();
+        env.storage().persistent().remove(&Key::Guardian(who));
+    }
+
+    /// For vaults created from now on.
+    pub fn set_keys(env: Env, cosigner: Address, cold: Address) {
+        let mut c = config(&env);
+        c.admin.require_auth();
+        c.cosigner = cosigner;
+        c.cold = cold;
+        env.storage().instance().set(&Key::Config, &c);
+    }
+
+    pub fn declare_compromised(env: Env, by: Address, who: Address) {
+        by.require_auth();
+        if !flag(&env, Key::Guardian(by.clone())) && by != config(&env).admin { panic!("not a guardian"); }
+        set_flag(&env, Key::Compromised(who.clone()));
+        env.storage().persistent().remove(&Key::Entry(who.clone()));
+        env.events().publish((symbol_short!("compromis"), who), by);
+    }
+
+    pub fn is_vault(env: Env, who: Address) -> bool {
+        matches!(entry(&env, &who), Some(e) if e.kind == KIND_VAULT && e.active_at <= env.ledger().timestamp())
+    }
+
+    pub fn is_destination(env: Env, who: Address) -> bool {
+        matches!(entry(&env, &who), Some(e) if e.active_at <= env.ledger().timestamp())
+    }
+
+    pub fn is_compromised(env: Env, who: Address) -> bool { flag(&env, Key::Compromised(who)) }
+    pub fn is_guardian(env: Env, who: Address) -> bool { flag(&env, Key::Guardian(who)) }
+    pub fn admin(env: Env) -> Address { config(&env).admin }
+    pub fn from_registry(env: Env, who: Address) -> bool { flag(&env, Key::FromRegistry(who)) }
+    pub fn delay(env: Env) -> u64 { config(&env).delay }
+    pub fn keys(env: Env) -> (Address, Address) { let c = config(&env); (c.cosigner, c.cold) }
+    pub fn kind_of(env: Env, who: Address) -> u32 { entry(&env, &who).map(|e| e.kind).unwrap_or(0) }
+}
+
+mod test;
