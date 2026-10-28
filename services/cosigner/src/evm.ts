@@ -94,10 +94,20 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
 }
 
 /**
+ * Where a signed transfer stands on chain:
+ *   - `spent`: the vault executed or cancelled this id. Final for the id: no
+ *     signature over it can ever be used again.
+ *   - `expired`: (Stellar only) this one authorisation ran out unproposed.
+ *     Final for that signature only; the same id may be signed again.
+ *   - `open`: it may still be proposed or executed, so it counts.
+ */
+export type Settlement = 'spent' | 'expired' | 'open';
+
+/**
  * A signed refill stops counting toward the hot ceiling once the vault marks
  * its id spent (executed or cancelled). Until then it may still be proposed:
  * an EVM signature does not expire.
  */
-export async function evmRefillSettled(runner: ethers.ContractRunner, vault: string, transferId: string): Promise<boolean> {
-  return (await new ethers.Contract(vault, VAULT, runner).spent(transferId)) as boolean;
+export async function evmRefillSettled(runner: ethers.ContractRunner, vault: string, transferId: string): Promise<Settlement> {
+  return (await new ethers.Contract(vault, VAULT, runner).spent(transferId)) === true ? 'spent' : 'open';
 }

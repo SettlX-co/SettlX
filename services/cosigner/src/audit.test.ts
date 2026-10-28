@@ -1,7 +1,7 @@
 import { mkdtempSync, appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AuditLog, AuditBroken, type AuditRecord } from './audit';
+import { AuditLog, AuditBroken, AuditPoisoned, type AuditRecord } from './audit';
 
 const path = () => join(mkdtempSync(join(tmpdir(), 'cosig-')), 'audit.jsonl');
 const rec = (p: Partial<AuditRecord> = {}): AuditRecord => ({
@@ -84,4 +84,27 @@ test('signed refills are listed with what is needed to check them on chain', () 
   a.append(rec({ id: 'v:3', decision: 'refused: no' }));
   expect(a.signedRefills('n').map((r) => [r.id, r.validUntil])).toEqual([['v:1', 99]]);
   expect(AuditLog.open((a as any).path).signedRefills('n')[0].validUntil).toBe(99);
+});
+
+test('after a failed append the log is poisoned and refuses every further append until restart', () => {
+  const { rmSync, mkdirSync } = require('node:fs') as typeof import('node:fs');
+  const p = path();
+  const a = AuditLog.open(p);
+  a.append(rec({ id: 'i1' }));
+  rmSync(p);
+  mkdirSync(p); // the path is now a directory: the next write fails
+  expect(() => a.append(rec({ id: 'i2' }))).toThrow();
+  expect(a.isPoisoned()).toBe(true);
+  rmSync(p, { recursive: true });
+  expect(() => a.append(rec({ id: 'i3' }))).toThrow(AuditPoisoned); // even though the path would work again
+  expect(a.proposalsSigned('n')).toEqual(new Set(['i1']));
+});
+
+test('signed refills carry their own line hash, and every record of a network can be read back', () => {
+  const a = AuditLog.open(path());
+  const h1 = a.append(rec({ id: 'v:1' }));
+  const h2 = a.append(rec({ id: 'v:1' }));
+  a.append(rec({ id: 'v:2', decision: 'refused: no' }));
+  expect(a.signedRefills('n').map((r) => r.hash)).toEqual([h1, h2]);
+  expect(a.records('n').map((r) => [r.id, r.decision])).toEqual([['v:1', 'signed'], ['v:1', 'signed'], ['v:2', 'refused: no']]);
 });

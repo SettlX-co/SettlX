@@ -157,7 +157,7 @@ test('a signed refill is settled once the vault marks its id spent', async () =>
   const id = '0x' + 'ab'.repeat(32);
   const spent = new Set<string>();
   const r = fakeRunner({ [vault.toLowerCase()]: { spent: ([x]) => [spent.has(x)] } });
-  expect(await evmRefillSettled(r, vault, id)).toBe(false);
+  expect(await evmRefillSettled(r, vault, id)).toBe('open');
   spent.add(id);
-  expect(await evmRefillSettled(r, vault, id)).toBe(true);
+  expect(await evmRefillSettled(r, vault, id)).toBe('spent');
 });

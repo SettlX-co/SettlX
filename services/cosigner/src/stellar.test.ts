@@ -108,11 +108,11 @@ test('a signed refill counts until it is spent, or until its authorisation expir
   const view: View = async (_c, fn) => (fn === 'spent' ? state.spent : fn === 'pending' ? state.pending : undefined);
   const latest = async () => state.ledger;
   const id = 'ab'.repeat(32);
-  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(false); // still usable
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe('open'); // still usable
   state.ledger = 121;
-  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(true); // expired, never proposed
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe('expired'); // this authorisation expired, never proposed
   state.pending = { to: 'x', amount: 5n, ready_at: 1n };
-  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(false); // proposed, waiting
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe('open'); // proposed, waiting
   state.pending = null; state.spent = true;
-  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe(true); // executed or cancelled
+  expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe('spent'); // executed or cancelled: final for the id
 });

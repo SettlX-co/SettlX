@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { Address, Contract, Keypair, nativeToScVal, rpc, StrKey, xdr } from '@stellar/stellar-sdk';
 import { AuditLog } from './audit';
-import { pollEvm, pollStellar } from './monitor';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { alert, evmStep, pollEvm, pollStellar, stellarStep, ticker } from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
 type Page = { text: string; urgent: boolean };
@@ -179,4 +181,103 @@ test('Stellar events are read page by page up to the head, and nothing past it',
   await pollStellar(src, { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 14, 2);
   expect(pages.length).toBe(5); // ledgers 10..14
   expect(src.reqs.some((r) => r.cursor)).toBe(true);
+});
+
+// ---------------- delivery and stalls ----------------
+
+test('alert throws when the webhook answers non-2xx or cannot be reached', async () => {
+  const srv = createServer((_req, res) => { res.writeHead(500); res.end(); });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  try {
+    await expect(alert(`http://127.0.0.1:${port}/hook`, 'x', true)).rejects.toThrow(/500/);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+  await expect(alert(`http://127.0.0.1:${port}/hook`, 'x', true)).rejects.toThrow(); // nobody listening now
+});
+
+test('a page that cannot be delivered leaves the EVM cursor where it was', async () => {
+  const src = { ...evmSource([log(REG, registry, 'Removed', [a()])]), getBlockNumber: async () => 100 };
+  const saved: number[] = [];
+  const cur = { lastDone: 10 };
+  const failing = async () => { throw new Error('webhook down'); };
+  await expect(evmStep(src, { registry, factory, factoryBuilt: async () => true }, audit(), failing, cur, (n) => saved.push(n))).rejects.toThrow('webhook down');
+  expect(cur.lastDone).toBe(10);
+  expect(saved).toEqual([]);
+  const { pages, page } = pager();
+  expect(await evmStep(src, { registry, factory, factoryBuilt: async () => true }, audit(), page, cur, (n) => saved.push(n))).toBe(true);
+  expect(pages).toHaveLength(1);
+  expect(cur.lastDone).toBe(100 - 12);
+  expect(saved).toEqual([88]);
+});
+
+test('a page that cannot be delivered leaves the Stellar cursor where it was', async () => {
+  const k = Keypair.random().publicKey();
+  const src = {
+    ...stellarSource([ev(sreg, [sym('grd_add'), addr(k)], xdr.ScVal.scvVoid(), 20)]),
+    getLatestLedger: async () => ({ sequence: 30 }), getHealth: async () => ({ oldestLedger: 1 }),
+  };
+  const cur = { lastDone: 10 };
+  const saved: number[] = [];
+  await expect(stellarStep(src, { registry: sreg, fromRegistry: async () => true }, audit(), async () => { throw new Error('down'); }, cur, (n) => saved.push(n))).rejects.toThrow();
+  expect([cur.lastDone, saved]).toEqual([10, []]);
+});
+
+test('a Stellar cursor older than the RPC keeps is paged as a gap, then the watch resumes at the oldest ledger', async () => {
+  const k = Keypair.random().publicKey();
+  const src = {
+    ...stellarSource([ev(sreg, [sym('grd_add'), addr(k)], xdr.ScVal.scvVoid(), 600)]),
+    getLatestLedger: async () => ({ sequence: 700 }), getHealth: async () => ({ oldestLedger: 500 }),
+  };
+  const cur = { lastDone: 100 };
+  const { pages, page } = pager();
+  await stellarStep(src, { registry: sreg, fromRegistry: async () => true }, audit(), page, cur, () => undefined);
+  expect(pages[0]).toEqual({ urgent: true, text: expect.stringMatching(/ledgers 101\.\.499 .*never watched/) });
+  expect(src.reqs[0].startLedger).toBe(500);
+  expect(pages[1].text).toContain('grd_add');
+  expect(cur.lastDone).toBe(700);
+});
+
+test('a failing poll pages a stall once per episode, and once more on recovery', async () => {
+  const { pages, page } = pager();
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let fail = true;
+  const tick = ticker('Sepolia', async () => { if (fail) throw new Error('rpc down'); return true; }, page, 30 * 60_000);
+  await tick(); await tick(); await tick();
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(/Sepolia monitor stalled: poll failed: rpc down/) }]);
+  fail = false;
+  await tick(); await tick();
+  expect(pages.slice(1)).toEqual([{ urgent: true, text: expect.stringMatching(/Sepolia monitor recovered/) }]);
+  fail = true;
+  await tick();
+  expect(pages).toHaveLength(3); // a new episode pages again
+  expect(quiet).toHaveBeenCalledWith('Sepolia watch:', 'poll failed: rpc down');
+  quiet.mockRestore();
+});
+
+test('a cursor that stays behind the head for longer than the limit pages a stall', async () => {
+  const { pages, page } = pager();
+  let t = 0;
+  let caughtUp = false;
+  const tick = ticker('Stellar', async () => caughtUp, page, 30 * 60_000, () => t);
+  t = 29 * 60_000; await tick();
+  expect(pages).toEqual([]);
+  t = 31 * 60_000; await tick(); t = 40 * 60_000; await tick();
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(/Stellar monitor stalled: .*behind the head/) }]);
+  caughtUp = true; await tick();
+  expect(pages[1].text).toMatch(/recovered/);
+});
+
+test('a stall page that cannot be delivered is tried again on the next tick', async () => {
+  const pages: string[] = [];
+  let up = false;
+  const page = async (text: string) => { if (!up) throw new Error('webhook down'); pages.push(text); };
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const tick = ticker('Sepolia', async () => { throw new Error('rpc down'); }, page, 1000);
+  await tick();
+  up = true;
+  await tick(); await tick();
+  expect(pages).toHaveLength(1);
+  quiet.mockRestore();
 });

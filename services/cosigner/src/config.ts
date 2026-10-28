@@ -14,6 +14,11 @@ import type { Limits } from './policy';
  * Limits are written in whole tokens and converted to each network's token
  * units: SEPOLIA_DECIMALS (default 6, test USDC) and STELLAR_DECIMALS
  * (default 7: Stellar Asset Contract amounts are in stroops).
+ *
+ * ALERT_WEBHOOK_URL is required. Only COSIGNER_DEV_NO_WEBHOOK=1 (exactly "1")
+ * lets the service start without it, printing pages to the console instead;
+ * never set it on the real host. MONITOR_STALL_MINUTES (default 30) is how
+ * long a watch may stay behind the chain head before it pages a stall.
  */
 const FORBIDDEN = ['COSIGNER_HMAC_KEY', 'SEPOLIA_COSIGNER_KEY', 'STELLAR_COSIGNER_SECRET'];
 
@@ -27,6 +32,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     }
   };
   const int = (k: string) => { const n = Number(need(k)); if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${k} must be a whole number`); return n; };
+  const positive = (k: string) => { const n = int(k); if (n === 0) throw new Error(`${k} must be at least 1`); return n; };
   const evmAddress = (k: string) => { try { return ethers.getAddress(need(k)); } catch { throw new Error(`${k} is not an EVM address`); } };
   const stellarAddress = (k: string) => {
     const v = need(k);
@@ -73,7 +79,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     listen: { host: need('COSIGNER_HOST'), port },
     hmacKey: Buffer.from(hmacHex, 'hex'),
     auditPath: need('COSIGNER_AUDIT_PATH'),
-    webhook: env.ALERT_WEBHOOK_URL,
+    // The monitor exists to page someone: without a webhook it would only write to a log nobody reads.
+    webhook: env.COSIGNER_DEV_NO_WEBHOOK === '1' && !env.ALERT_WEBHOOK_URL ? undefined : need('ALERT_WEBHOOK_URL'),
+    stallMs: (env.MONITOR_STALL_MINUTES ? positive('MONITOR_STALL_MINUTES') : 30) * 60_000,
     sepolia,
     stellar,
   };

@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -30,10 +30,10 @@ function deps(overrides: Partial<Deps> = {}): Deps {
       'ethereum-sepolia': { perMove: 10n, per24h: 20n, hotCeiling: 100n },
       'stellar-testnet': { perMove: 10n, per24h: 20n, hotCeiling: 100n },
     },
-    evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(), settled: async () => false },
+    evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(), settled: async () => 'open' as const },
     stellar: {
       keypair: stellarKey, passphrase: Networks.TESTNET,
-      facts: async () => hotFacts(), settled: async () => false,
+      facts: async () => hotFacts(), settled: async () => 'open' as const,
       transferId: async () => 'cd'.repeat(32), latestLedger: async () => 1000,
     },
     now: () => Date.now(),
@@ -152,7 +152,7 @@ test('facts come from the chain reader, never from the request', async () => {
   const seen: [string, string][] = [];
   const d = deps({
     evm: {
-      chainId: 11155111n, wallet: evmKey, settled: async () => false,
+      chainId: 11155111n, wallet: evmKey, settled: async () => 'open' as const,
       facts: async (vault, to) => { seen.push([vault, to]); return hotFacts({ iAmOwner: false }); },
     },
   });
@@ -168,7 +168,7 @@ test('concurrent refills cannot both spend the same 24 h allowance', async () =>
   const all3 = barrier(3);
   const d = deps({
     evm: {
-      chainId: 11155111n, wallet: evmKey, settled: async () => true,
+      chainId: 11155111n, wallet: evmKey, settled: async () => 'spent' as const,
       facts: async () => { await all3(); return hotFacts(); },
     },
   });
@@ -182,7 +182,7 @@ test('refills signed but not yet executed count against the hot ceiling until th
   const spent = new Set<string>();
   const d = deps({
     limits: { 'ethereum-sepolia': { perMove: 10n, per24h: 1000n, hotCeiling: 15n } },
-    evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(), settled: async (_v, id) => spent.has(id) },
+    evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(), settled: async (_v, id) => (spent.has(id) ? 'spent' : 'open') },
   });
   const port = await start(d);
   const first = evmBody({ amount: '10' });
@@ -195,7 +195,7 @@ test('refills signed but not yet executed count against the hot ceiling until th
 });
 
 test('a failing chain read answers 500 and signs nothing', async () => {
-  const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, settled: async () => false, facts: async () => { throw new Error('rpc down'); } } });
+  const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, settled: async () => 'open' as const, facts: async () => { throw new Error('rpc down'); } } });
   const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   const port = await start(d);
   const r = await call(port, EVM, evmBody());
@@ -284,13 +284,91 @@ test('a Stellar policy violation is refused and logged under the vault transfer 
   expect(r.status).toBe(403);
   expect(r.json.error).toBe('destination not listed');
   expect(d.audit.proposalsSigned('stellar-testnet').size).toBe(0);
+  expect(d.audit.records('stellar-testnet').map((x) => [x.id, x.decision]))
+    .toEqual([[`${e.vault}:${'cd'.repeat(32)}`, 'refused: destination not listed']]);
+});
+
+test('an expired authorisation frees only itself: the same transfer signed again counts as pending', async () => {
+  let latest = 1000;
+  const d = deps({ limits: { 'stellar-testnet': { perMove: 10n, per24h: 1000n, hotCeiling: 15n } } });
+  d.stellar!.latestLedger = async () => latest;
+  // Same (vault, to, amount, salt) -> same id, as on chain.
+  d.stellar!.transferId = async (vault, to, amount, salt) => createHash('sha256').update(`${vault}${to}${amount}${salt}`).digest('hex');
+  d.stellar!.settled = async (_v, _id, validUntil) => (validUntil !== undefined && latest > validUntil ? 'expired' : 'open');
+  const port = await start(d);
+  const same = proposeEntry({ credential: me, amount: 10n, salt: Buffer.alloc(32, 9) });
+  expect((await call(port, XLM, xlmBody(same.xdr, { validUntilLedger: 1050 }))).status).toBe(200);
+  latest = 1100; // the first authorisation expired unused
+  expect((await call(port, XLM, xlmBody(same.xdr, { validUntilLedger: 1150 }))).status).toBe(200); // re-signed: allowed
+  const another = proposeEntry({ credential: me, amount: 10n, salt: Buffer.alloc(32, 8) });
+  const r = await call(port, XLM, xlmBody(another.xdr, { validUntilLedger: 1150 }));
+  expect(r.status).toBe(403); // the re-signed 10 is still pending: 10 + 10 > 15
+  expect(r.json.error).toBe('refill would overfill the hot wallet');
+});
+
+test('a spent id settles every record of it, on EVM too', async () => {
+  const spent = new Set<string>();
+  const d = deps({
+    limits: { 'ethereum-sepolia': { perMove: 10n, per24h: 1000n, hotCeiling: 25n } },
+    evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(), settled: async (_v, id) => (spent.has(id) ? 'spent' : 'open') },
+  });
+  const port = await start(d);
+  const b = evmBody({ amount: '10' });
+  expect((await call(port, EVM, b)).status).toBe(200);
+  expect((await call(port, EVM, b)).status).toBe(200); // the same tuple twice: both count (20)
+  expect((await call(port, EVM, evmBody({ amount: '10' }))).status).toBe(403);
+  spent.add(evmTransferId(b.to, 10n, b.salt)); // only one can ever run; once spent, neither counts
+  expect((await call(port, EVM, evmBody({ amount: '10' }))).status).toBe(200);
+});
+
+test('once an audit append fails, nothing more is signed until restart', async () => {
+  const p = join(mkdtempSync(join(tmpdir(), 'cs-')), 'a.jsonl');
+  const d = deps({ audit: AuditLog.open(p) });
+  const port = await start(d);
+  expect((await call(port, EVM, evmBody())).status).toBe(200);
+  rmSync(p);
+  mkdirSync(p); // the log path is now a directory: the next append fails
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const r = await call(port, EVM, evmBody());
+  expect(r.status).toBe(500);
+  expect(r.json.signature).toBeUndefined();
+  rmSync(p, { recursive: true }); // the disk "recovers"; the service must not
+  const after = await call(port, EVM, evmBody());
+  expect(after.status).toBe(503);
+  expect(after.json.signature).toBeUndefined();
+  expect((await call(port, XLM, xlmBody(proposeEntry({ credential: me }).xdr))).status).toBe(503);
+  quiet.mockRestore();
+});
+
+test('a hung chain read times out, refuses, and does not block the queue', async () => {
+  let hang = true;
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const d = deps({
+    rpcTimeoutMs: 50,
+    evm: {
+      chainId: 11155111n, wallet: evmKey, settled: async () => 'open' as const,
+      facts: () => (hang ? new Promise<BaseFacts>(() => undefined) : Promise.resolve(hotFacts())),
+    },
+  });
+  d.stellar!.latestLedger = () => new Promise<number>(() => undefined);
+  const port = await start(d);
+  const r = await call(port, EVM, evmBody());
+  expect(r.status).toBe(503);
+  expect(r.json.signature).toBeUndefined();
+  hang = false;
+  expect((await call(port, EVM, evmBody())).status).toBe(200);
+  expect((await call(port, XLM, xlmBody(proposeEntry({ credential: me }).xdr))).status).toBe(503);
+  expect(d.audit.proposalsSigned('ethereum-sepolia').size).toBe(1);
+  expect(d.audit.proposalsSigned('stellar-testnet').size).toBe(0);
+  expect(quiet).toHaveBeenCalledTimes(2);
+  quiet.mockRestore();
 });
 
 test('Stellar refills share one allowance under concurrency', async () => {
   const d = deps();
   const all3 = barrier(3);
   d.stellar!.facts = async () => { await all3(); return hotFacts(); };
-  d.stellar!.settled = async () => true;
+  d.stellar!.settled = async () => 'spent';
   let n = 0;
   d.stellar!.transferId = async () => (n++).toString(16).padStart(64, '0');
   const port = await start(d);

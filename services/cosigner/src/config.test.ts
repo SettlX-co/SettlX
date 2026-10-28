@@ -15,6 +15,7 @@ const C = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n));
 
 const env = (p: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => ({
   COSIGNER_HOST: '127.0.0.1', COSIGNER_PORT: '8787', COSIGNER_HMAC_KEY_FILE: hmac, COSIGNER_AUDIT_PATH: join(dir, 'audit.jsonl'),
+  ALERT_WEBHOOK_URL: 'https://hooks.invalid/x',
   SEPOLIA_RPC: 'http://sepolia.invalid', SEPOLIA_REGISTRY: addr(), SEPOLIA_FACTORY: addr(), SEPOLIA_TOKEN: addr(),
   SEPOLIA_PAYOUT: addr(), SEPOLIA_COLD: addr(), SEPOLIA_START_BLOCK: '10',
   SEPOLIA_COSIGNER_KEY_FILE: file('evm', evmKey.privateKey + '\n'),
@@ -63,4 +64,17 @@ test('a short HMAC key is refused', () => {
 
 test('a key value in the environment itself is refused, so it cannot leak through /proc/<pid>/environ', () => {
   expect(() => loadConfig(env({ SEPOLIA_COSIGNER_KEY: evmKey.privateKey }))).toThrow(/SEPOLIA_COSIGNER_KEY/);
+});
+
+test('the alert webhook is required unless the explicit dev flag is set', () => {
+  expect(() => loadConfig(env({ ALERT_WEBHOOK_URL: undefined }))).toThrow(/ALERT_WEBHOOK_URL is required/);
+  expect(() => loadConfig(env({ ALERT_WEBHOOK_URL: undefined, COSIGNER_DEV_NO_WEBHOOK: 'yes' }))).toThrow(/ALERT_WEBHOOK_URL/);
+  expect(loadConfig(env({ ALERT_WEBHOOK_URL: undefined, COSIGNER_DEV_NO_WEBHOOK: '1' })).webhook).toBeUndefined();
+  expect(loadConfig(env()).webhook).toBe('https://hooks.invalid/x');
+});
+
+test('the stall window defaults to 30 minutes and can be set', () => {
+  expect(loadConfig(env()).stallMs).toBe(30 * 60_000);
+  expect(loadConfig(env({ MONITOR_STALL_MINUTES: '5' })).stallMs).toBe(5 * 60_000);
+  expect(() => loadConfig(env({ MONITOR_STALL_MINUTES: '0' }))).toThrow(/MONITOR_STALL_MINUTES/);
 });

@@ -3,11 +3,12 @@ import { ethers } from 'ethers';
 import { authorizeEntry, Keypair, xdr } from '@stellar/stellar-sdk';
 import { verifyRequest, CosignerAuthError } from '@settlx/shared';
 import { decide, type Limits, type Reason } from './policy';
-import { evmTransferTypedData, evmTransferId, type BaseFacts } from './evm';
+import { evmTransferTypedData, evmTransferId, type BaseFacts, type Settlement } from './evm';
 import { parseProposeEntry, BadEntry } from './stellar';
 import type { AuditLog, AuditRecord } from './audit';
+import { RPC_TIMEOUT_MS, timed, TimedOut } from './timeout';
 
-export type { BaseFacts };
+export type { BaseFacts, Settlement };
 
 export interface Deps {
   hmacKey: Buffer;
@@ -17,8 +18,8 @@ export interface Deps {
     chainId: bigint;
     wallet: ethers.Wallet | ethers.HDNodeWallet;
     facts: (vault: string, to: string) => Promise<BaseFacts>;
-    /** True once `vault` marks transfer `id` spent (executed or cancelled). */
-    settled: (vault: string, id: string) => Promise<boolean>;
+    /** `spent` once `vault` marks transfer `id` spent (executed or cancelled), else `open`. */
+    settled: (vault: string, id: string) => Promise<Settlement>;
   } | null;
   stellar: {
     keypair: Keypair;
@@ -26,11 +27,13 @@ export interface Deps {
     facts: (vault: string, to: string) => Promise<BaseFacts>;
     /** The vault's own transfer_id for (to, amount, salt), hex: the key the monitor matches on-chain proposals against. */
     transferId: (vault: string, to: string, amount: bigint, saltHex: string) => Promise<string>;
-    /** True once the transfer is spent, or its authorisation expired unproposed. */
-    settled: (vault: string, id: string, validUntil: number | undefined) => Promise<boolean>;
+    /** `spent` (final for the id), `expired` (this authorisation ran out unproposed: final for this record only) or `open`. */
+    settled: (vault: string, id: string, validUntil: number | undefined) => Promise<Settlement>;
     latestLedger: () => Promise<number>;
   } | null;
   now: () => number;
+  /** Limit on each chain read made while a network's queue is held (default RPC_TIMEOUT_MS). */
+  rpcTimeoutMs?: number;
 }
 
 export const EVM_NETWORK = 'ethereum-sepolia';
@@ -85,16 +88,35 @@ const MAX_UINT256 = (1n << 256n) - 1n;
 
 export function startServer(d: Deps, port: number, host: string): Promise<Server> {
   const seen = new Set<string>(); // one replay set for the one HMAC key
-  const serial = serialiser();
-  const settledIds = new Set<string>(); // spent or expired is final: never asked again
+  const serialised = serialiser();
+  const limitMs = d.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
+  /** A chain read inside the queue: a hung RPC refuses the request instead of holding the queue. */
+  const read = <T>(p: Promise<T>, what: string) => timed(p, limitMs, what);
+  /**
+   * The check-and-record for one network, one request at a time. Refused
+   * outright once the audit log is poisoned: a signature must never exist
+   * that the log could not record.
+   */
+  const serial = <T>(network: string, task: () => Promise<T>) => serialised(network, async () => {
+    if (d.audit.isPoisoned()) throw new Refusal(503, 'audit log unavailable; restart required');
+    return task();
+  });
+
+  // What is final is never asked again. A spent id is final for every record
+  // of it (that id can never run again); an expired authorisation is final
+  // only for its own record (line hash): the same id may be signed again later.
+  const spentIds = new Set<string>();
+  const expiredRecords = new Set<string>();
 
   /** Refills this co-signer signed on `network` that are not settled on chain. */
-  async function pendingRefills(network: string, settled: (r: AuditRecord) => Promise<boolean>): Promise<bigint> {
-    const open = d.audit.signedRefills(network).filter((r) => !settledIds.has(`${network}|${r.id}`));
-    const done = await Promise.all(open.map(settled));
+  async function pendingRefills(network: string, settled: (r: AuditRecord) => Promise<Settlement>): Promise<bigint> {
+    const open = d.audit.signedRefills(network)
+      .filter((r) => !spentIds.has(`${network}|${r.id}`) && !expiredRecords.has(r.hash));
+    const states = await Promise.all(open.map((r) => read(settled(r), 'settlement read')));
     let sum = 0n;
     open.forEach((r, i) => {
-      if (done[i]) settledIds.add(`${network}|${r.id}`);
+      if (states[i] === 'spent') spentIds.add(`${network}|${r.id}`);
+      else if (states[i] === 'expired') expiredRecords.add(r.hash);
       else sum += BigInt(r.amount);
     });
     return sum;
@@ -121,7 +143,7 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
     return serial(network, async () => {
       const id = `${vault.toLowerCase()}:${evmTransferId(to, amount, salt)}`;
       const base = { at: d.now(), network, kind: 'evm' as const, reason, vault, to, amount: amount.toString(), id };
-      const facts = await d.evm!.facts(vault, to);
+      const facts = await read(e.facts(vault, to), 'facts read');
       const pending = await pendingRefills(network, (r) => e.settled(r.vault, transferIdOf(r)));
       const decision = decide({ network, vault, to, amount, reason }, { ...facts, pendingRefills: pending },
         limits, d.audit.signedSince(network, d.now() - DAY));
@@ -160,11 +182,11 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
         : p.nested !== 0 ? 'nested calls are not co-signed'
         : p.credential !== me || p.b !== me ? 'this key is not the second signer' : null;
       if (shape) refuse(shape);
-      const latest = await s.latestLedger();
+      const latest = await read(s.latestLedger(), 'latest ledger read');
       if (validUntil <= latest || validUntil > latest + MAX_VALID_LEDGERS) refuse('validUntilLedger outside the allowed window');
 
-      base.id = `${p.vault}:${await s.transferId(p.vault, p.to, p.amount, p.salt)}`;
-      const facts = await s.facts(p.vault, p.to);
+      base.id = `${p.vault}:${await read(s.transferId(p.vault, p.to, p.amount, p.salt), 'transfer id read')}`;
+      const facts = await read(s.facts(p.vault, p.to), 'facts read');
       const pending = await pendingRefills(network, (r) => s.settled(r.vault, transferIdOf(r), r.validUntil));
       const decision = decide({ network, vault: p.vault, to: p.to, amount: p.amount, reason }, { ...facts, pendingRefills: pending },
         limits, d.audit.signedSince(network, d.now() - DAY));
@@ -211,6 +233,10 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
     } catch (e) {
       if (e instanceof Refusal) return reply(e.status, { error: e.message });
       if (e instanceof BadEntry) return reply(400, { error: 'bad entry' });
+      if (e instanceof TimedOut) {
+        console.error('cosigner chain read timed out:', e.message);
+        return reply(503, { error: 'chain read timed out' });
+      }
       console.error('cosigner request failed:', e instanceof Error ? e.message : 'unknown error');
       return reply(500, { error: 'internal' });
     }

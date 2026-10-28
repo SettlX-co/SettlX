@@ -20,6 +20,8 @@ import { createHash } from 'node:crypto';
  * refuses the file (fail closed) and a human decides.
  */
 export class AuditBroken extends Error {}
+/** A write to the log failed earlier: nothing more is signed until the service restarts and re-reads the file. */
+export class AuditPoisoned extends Error {}
 
 export interface AuditRecord {
   at: number; network: string; kind: 'evm' | 'stellar'; reason: string;
@@ -37,6 +39,8 @@ const GENESIS = '0'.repeat(64);
 const hashOf = (r: AuditRecord, prev: string) => createHash('sha256').update(prev + JSON.stringify(r)).digest('hex');
 
 export class AuditLog {
+  private poisoned = false;
+
   private constructor(private readonly path: string, private readonly lines: Line[]) {}
 
   static open(path: string): AuditLog {
@@ -56,21 +60,36 @@ export class AuditLog {
     return new AuditLog(path, lines);
   }
 
-  /** Writes and fsyncs the record; returns its hash. */
+  /**
+   * Writes and fsyncs the record; returns its hash. Any failure poisons the
+   * log for this process: the file may now hold a partial line, or a line
+   * this object does not know about, so every later append -- and with it
+   * every signature -- is refused until a restart re-reads and re-checks it.
+   */
   append(rec: AuditRecord): string {
+    if (this.poisoned) throw new AuditPoisoned('an audit log write failed earlier; restart required');
     const prev = this.lines.at(-1)?.hash ?? GENESIS;
     const clean: AuditRecord = { ...rec };
     if (clean.validUntil === undefined) delete clean.validUntil;
     const line: Line = { ...clean, prev, hash: hashOf(clean, prev) };
-    const fd = openSync(this.path, 'a', 0o600);
     try {
-      writeSync(fd, JSON.stringify(line) + '\n');
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+      const fd = openSync(this.path, 'a', 0o600);
+      try {
+        writeSync(fd, JSON.stringify(line) + '\n');
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } catch (e) {
+      this.poisoned = true;
+      throw e;
     }
     this.lines.push(line);
     return line.hash;
+  }
+
+  isPoisoned(): boolean {
+    return this.poisoned;
   }
 
   private signed(network: string): Line[] {
@@ -84,9 +103,14 @@ export class AuditLog {
       .reduce((t, l) => t + BigInt(l.amount), 0n);
   }
 
-  /** Every REFILL ever signed on `network`, oldest first. */
-  signedRefills(network: string): AuditRecord[] {
-    return this.signed(network).filter((l) => l.reason === 'REFILL').map(({ prev: _p, hash: _h, ...rec }) => rec);
+  /** Every REFILL ever signed on `network`, oldest first, each with its own line hash (unique per signature). */
+  signedRefills(network: string): (AuditRecord & { hash: string })[] {
+    return this.signed(network).filter((l) => l.reason === 'REFILL').map(({ prev: _p, ...rec }) => rec);
+  }
+
+  /** Every record of `network`, signed or refused, oldest first. */
+  records(network: string): AuditRecord[] {
+    return this.lines.filter((l) => l.network === network).map(({ prev: _p, hash: _h, ...rec }) => rec);
   }
 
   /** Ids of every transfer signed on `network`, whatever the reason. */

@@ -1,5 +1,5 @@
 import { Account, Address, BASE_FEE, Contract, Keypair, nativeToScVal, rpc, scValToNative, TransactionBuilder, xdr } from '@stellar/stellar-sdk';
-import type { BaseFacts } from './evm';
+import type { BaseFacts, Settlement } from './evm';
 
 export interface ParsedEntry {
   fn: string; vault: string; a: string; b: string; to: string; amount: bigint;
@@ -110,18 +110,19 @@ export async function stellarTransferId(view: View, vault: string, to: string, a
 
 /**
  * A signed refill stops counting toward the hot ceiling once its id is spent
- * (executed or cancelled), or once its authorisation expired without ever
- * being proposed. The latest ledger is read FIRST: if it is already past
- * `validUntil`, any proposal must have landed earlier and the pending/spent
- * reads that follow will see it.
+ * (executed or cancelled: final for the id), or once THIS authorisation
+ * expired without ever being proposed (final for this signature only -- the
+ * same id may be authorised again). The latest ledger is read FIRST: if it is
+ * already past `validUntil`, any proposal must have landed earlier and the
+ * pending/spent reads that follow will see it.
  */
 export async function stellarRefillSettled(
   view: View, latestLedger: () => Promise<number>, vault: string, idHex: string, validUntil: number | undefined,
-): Promise<boolean> {
+): Promise<Settlement> {
   const latest = await latestLedger();
   const id = nativeToScVal(Buffer.from(idHex, 'hex'));
   const [spent, pending] = await Promise.all([view(vault, 'spent', [id]), view(vault, 'pending', [id])]);
-  if (spent === true) return true;
-  if (pending !== null && pending !== undefined) return false;
-  return validUntil !== undefined && latest > validUntil;
+  if (spent === true) return 'spent';
+  if (pending !== null && pending !== undefined) return 'open';
+  return validUntil !== undefined && latest > validUntil ? 'expired' : 'open';
 }

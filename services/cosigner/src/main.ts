@@ -39,7 +39,10 @@ async function main() {
   const stellar = c.stellar;
   const soroban = stellar ? new rpc.Server(stellar.rpc) : null;
   const view = stellar && soroban ? rpcView(soroban, stellar.passphrase) : null;
-  if (stellar && view) {
+  if (stellar && soroban && view) {
+    // Same idea as the EVM chain-id check: signatures are bound to the passphrase, and facts must come from that network.
+    const { passphrase } = await soroban.getNetwork();
+    if (passphrase !== stellar.passphrase) throw new Error(`STELLAR_RPC serves "${passphrase}", not STELLAR_PASSPHRASE "${stellar.passphrase}"`);
     const [onChainCosigner, onChainCold] = (await view(stellar.registry, 'keys', [])) as [string, string];
     if (onChainCosigner !== stellar.keypair.publicKey() || onChainCold !== stellar.cold) {
       await page(`Stellar registry stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${stellar.keypair.publicKey()} / cold ${stellar.cold}`, true);
@@ -71,14 +74,14 @@ async function main() {
     const reg = new ethers.Contract(sepolia.registry, ['function factoryBuilt(address) view returns (bool)'], provider);
     const k = cursor(`${c.auditPath}.sepolia-cursor`, sepolia.startBlock);
     void watchEvm(provider, { registry: sepolia.registry, factory: sepolia.factory, factoryBuilt: (a) => reg.factoryBuilt(a) as Promise<boolean> },
-      audit, page, k.lastDone, k.save);
+      audit, page, k.lastDone, k.save, c.stallMs);
   }
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
     void watchStellar(soroban, {
       registry: stellar.registry,
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
-    }, audit, page, k.lastDone, k.save);
+    }, audit, page, k.lastDone, k.save, c.stallMs);
   }
 }
 
