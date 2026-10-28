@@ -1190,8 +1190,6 @@
     "needsAttention": "Needs attention",
     "go": "Go",
     "account": {
-      "chainOption": "{{rail}} · up to {{amount}} USDC",
-      "chainOptionNow": "{{rail}} · up to {{amount}} USDC ({{now}} at once)",
       "title": "Create your account",
       "body": "You are signed in — this one is done."
     },
@@ -1288,8 +1286,8 @@
       "ethereum-sepolia": "To Ethereum (Sepolia)"
     },
     "destinationFor": {
-      "stellar-testnet": "Stellar account",
-      "ethereum-sepolia": "Ethereum address"
+      "stellar-testnet": "Wallet address",
+      "ethereum-sepolia": "Wallet address"
     },
     "useMyWallet": "Use my wallet’s address",
     "withdrawNoteFor": {
@@ -1310,9 +1308,7 @@
       "stellar-testnet": "Stellar",
       "ethereum-sepolia": "Ethereum (Sepolia)"
     },
-    "railLabel": "Rail",
-    "availableOn": "{{rail}}: up to {{amount}} {{asset}}",
-    "nothingOn": "{{rail}}: nothing available, no deposits back it",
+    "railLabel": "Choose the blockchain",
     "proposedSplit": "Proposed: your whole balance, through the rails that can pay it.",
     "noProposal": "The rails cannot pay out your whole balance right now. Withdraw what they can and the rest later.",
     "addLeg": "Add a destination",
@@ -1386,6 +1382,8 @@
     "noAccess": "Nobody has opened it."
   },
   "account": {
+    "chainOption": "{{rail}} · up to {{amount}} USDC",
+    "chainOptionNow": "{{rail}} · up to {{amount}} USDC ({{now}} at once)",
     "title": "SecureX account",
     "subtitle": "Your company's balance on SecureX. Bring money in from any chain once, fund deals from it, and take it out to any chain.",
     "balance": "Balance",

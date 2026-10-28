@@ -142,8 +142,8 @@ export function AccountPanel() {
                 const later = !tooMuch && onChain > Number(nowOn(l.network)) + 0.0000005;
                 return (
                   <div key={i} className="rounded-xl border border-ink-600 p-3 space-y-2">
-                    <div className="grid gap-2 sm:grid-cols-[16rem_1fr_9rem_auto] items-end">
-                      <label className="text-sm">
+                    <div className="grid gap-2 sm:grid-cols-[1fr_9rem_auto] items-end">
+                      <label className="text-sm sm:col-span-3 sm:max-w-md">
                         <span className="text-cream-dim">{t('rails.railLabel')}</span>
                         {/* Only the chains holding money, each with how much can go out there. */}
                         <select className="field w-full" value={l.network}

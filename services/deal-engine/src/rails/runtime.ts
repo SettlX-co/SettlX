@@ -35,9 +35,10 @@ export function sepoliaOrigin(rail: SepoliaRail): string {
 
 /** The rails this deployment has, by network. */
 export function availableRails(): Network[] {
+  // Ethereum first: it is the default chain wherever one is picked.
   return [
-    ...(stellarRail() ? ['stellar-testnet' as const] : []),
     ...(sepoliaRail() ? ['ethereum-sepolia' as const] : []),
+    ...(stellarRail() ? ['stellar-testnet' as const] : []),
   ];
 }
 

@@ -19,6 +19,15 @@ describe('what each rail can pay, and the split', () => {
     expect(legs.every((l) => l.amount <= M)).toBe(true);
   });
 
+  it('Ethereum is proposed first even when another rail holds more, and the rest goes elsewhere', () => {
+    expect(proposeSplit(rails(3n * M, M), 2n * M)).toEqual([
+      { network: 'ethereum-sepolia', amount: M },
+      { network: 'stellar-testnet', amount: M },
+    ]);
+    expect(proposeSplit(rails(3n * M, M), M / 2n)).toEqual([{ network: 'ethereum-sepolia', amount: M / 2n }]);
+    expect(proposeSplit(rails(M, M), 3n * M)).toBeNull();
+  });
+
   it('a rail nothing fed is never offered, and asking for it is refused', () => {
     const r = rails(2n * M, 0n);
     expect(proposeSplit(r, M)).toEqual([{ network: 'stellar-testnet', amount: M }]);

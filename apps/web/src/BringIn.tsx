@@ -30,7 +30,9 @@ const save = (k: string, v: unknown) => { try { sessionStorage.setItem(k, JSON.s
 export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () => Promise<void> | void }) {
   const { t } = useTranslation();
   const [amount, setAmount] = useState('');
-  const [chain, setChain] = useState<RailNetwork | null>(acct.rails[0]?.network ?? null);
+  // Ethereum unless it is not offered.
+  const [chain, setChain] = useState<RailNetwork | null>(
+    (acct.rails.find((r) => r.network.startsWith('ethereum')) ?? acct.rails[0])?.network ?? null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [sentAt, setSentAt] = useState<Record<string, number>>(() => load(SENT_KEY, {}));
@@ -223,17 +225,12 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
         <input className="field w-full text-lg" value={amount} inputMode="decimal" placeholder="10000" autoFocus
           onChange={(e) => setAmount(e.target.value.trim())} />
       </label>
-      <div className="space-y-1">
-        <p className="text-cream-dim text-sm">{t('bringIn.fromWhich')}</p>
-        <div className="flex flex-wrap gap-2">
-          {acct.rails.map((r) => (
-            <button key={r.network} className={`rounded-xl border px-4 py-2.5 text-sm transition-colors ${chain === r.network ? 'border-gold/70 bg-gold/[0.08] text-cream' : 'border-ink-600 text-cream-dim hover:border-gold/40'}`}
-              onClick={() => setChain(r.network)}>
-              {t(`rails.railName.${r.network}`)}
-            </button>
-          ))}
-        </div>
-      </div>
+      <label className="block text-sm max-w-xs">
+        <span className="text-cream-dim">{t('bringIn.fromWhich')}</span>
+        <select className="field w-full" value={chain ?? ''} onChange={(e) => setChain(e.target.value as RailNetwork)}>
+          {acct.rails.map((r) => <option key={r.network} value={r.network}>{t(`rails.railName.${r.network}`)}</option>)}
+        </select>
+      </label>
       <p className="text-cream-dim text-xs">{t('account.bringInHint', { fee: (acct.depositFeeBps / 100).toFixed(1) })}</p>
       <div className="flex flex-wrap items-center gap-3">
         <button disabled={!!busy || !chain || !(Number(amount) > 0)} className="btn-gold"

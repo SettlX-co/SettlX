@@ -1194,8 +1194,6 @@
     "needsAttention": "Требует внимания",
     "go": "Перейти",
     "account": {
-      "chainOption": "{{rail}} · до {{amount}} USDC",
-      "chainOptionNow": "{{rail}} · до {{amount}} USDC ({{now}} сразу)",
       "title": "Создайте учётную запись",
       "body": "Вы вошли в систему — этот шаг выполнен."
     },
@@ -1292,8 +1290,8 @@
       "ethereum-sepolia": "В Ethereum (Sepolia)"
     },
     "destinationFor": {
-      "stellar-testnet": "Счёт Stellar",
-      "ethereum-sepolia": "Адрес Ethereum"
+      "stellar-testnet": "Адрес кошелька",
+      "ethereum-sepolia": "Адрес кошелька"
     },
     "useMyWallet": "Взять адрес моего кошелька",
     "withdrawNoteFor": {
@@ -1314,9 +1312,7 @@
       "stellar-testnet": "Stellar",
       "ethereum-sepolia": "Ethereum (Sepolia)"
     },
-    "railLabel": "Сеть",
-    "availableOn": "{{rail}}: до {{amount}} {{asset}}",
-    "nothingOn": "{{rail}}: ничего не доступно, нет обеспечивающих депозитов",
+    "railLabel": "Выберите блокчейн",
     "proposedSplit": "Предложено: весь ваш баланс через сети, которые могут его выплатить.",
     "noProposal": "Сейчас сети не могут выплатить весь ваш баланс. Выведите то, что они могут, а остальное позже.",
     "addLeg": "Добавить получателя",
@@ -1390,6 +1386,8 @@
     "noAccess": "Никто её не открывал."
   },
   "account": {
+    "chainOption": "{{rail}} · до {{amount}} USDC",
+    "chainOptionNow": "{{rail}} · до {{amount}} USDC ({{now}} сразу)",
     "title": "Счёт SecureX",
     "subtitle": "Баланс вашей компании в SecureX. Внесите деньги с любой сети один раз, финансируйте из них сделки и выводите в любую сеть.",
     "balance": "Баланс",
