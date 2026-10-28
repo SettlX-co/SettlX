@@ -2485,6 +2485,12 @@ export class DealRepository {
       : eq(schema.railVaultMoves.network, network)).orderBy(desc(schema.railVaultMoves.createdAt));
   }
 
+  /** How many owner-key rows the database holds for a vault. custody-check.ts expects 1 for a live vault and 0 for a retired one. */
+  async railVaultKeyCount(vaultId: string): Promise<number> {
+    const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.railVaultKeys).where(eq(schema.railVaultKeys.vaultId, vaultId));
+    return r?.n ?? 0;
+  }
+
   /** The deal-engine's own owner key of a vault (owner 0). The other two are never here. */
   async railVaultServerSecret(vaultId: string): Promise<string> {
     const vault = (await db.select().from(schema.railVaults).where(eq(schema.railVaults.id, vaultId)).limit(1))[0];
