@@ -141,8 +141,10 @@ every account. Each needs a decision (SettlX + counsel) before any code.
 | G3.3 | Robinhood Chain | USDG (Paxos); USDC arrives converted to USDG | Decision | EVM (Arbitrum based), mainnet since July 2026. |
 | G3.4 | Tron | USDT only: Circle ended USDC on Tron in 2024, citing risk management | Decision | Contracts port (Solidity), but it means a second stablecoin, and the compliance view of Tron flows needs counsel. |
 
-### G4. Moving reserves between chains
+### The principle, on every chain
 
-| # | Item | Who | Status | Notes |
-|---|---|---|---|---|
-| G4.1 | Refill one chain's hot wallet from another chain's reserves with Circle's CCTP (native burn and mint, no bridge risk), where both chains support it | Platform | Open | Without it, each chain's reserves only come from deposits on that chain. |
+Each chain has its own 2-of-3 vaults holding what was deposited on that chain,
+and SecureX mints on the way in and burns on the way out. USDC is never moved
+between chains by SettlX. A withdrawal to a chain is therefore limited to what
+that chain's vaults hold, which the Retrait tab already shows per chain and
+uses to propose a split.
