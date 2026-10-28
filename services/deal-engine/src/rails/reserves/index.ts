@@ -37,11 +37,24 @@ export function reserveDrivers(decimals: number): ReserveDriver[] {
   return out;
 }
 
+/**
+ * How a move whose proposal is not yet confirmed (runner.ts) is marked in
+ * its record: a prefix on rail_vault_moves.error, so no column is added. The
+ * rest of the error says why. Only the store reads or writes the mark.
+ */
+export const UNCONFIRMED = '[unconfirmed] ';
+
 export function reserveStore(repo: DealRepository): ReserveStore {
   const toMove = (m: any): MoveRow => ({
     id: m.id, fromVault: m.fromVault, toAddress: m.toAddress, toVault: m.toVault, amount: BigInt(m.amount),
     reason: m.reason, status: m.status, readyAt: m.readyAt, ref: m.ref, signed: m.signed,
+    unconfirmed: typeof m.error === 'string' && m.error.startsWith(UNCONFIRMED),
   });
+  const errorOf = (unconfirmed: boolean | undefined, error: string | null | undefined): { error?: string | null } =>
+    unconfirmed === true ? { error: `${UNCONFIRMED}${error ?? 'outcome unknown'}` }
+      : error !== undefined ? { error }
+      : unconfirmed === false ? { error: null }
+      : {};
   return {
     vaults: async (network) => (await repo.railVaults(network)).map((v): VaultRow => ({
       id: v.id, address: v.address, status: v.status as VaultRow['status'], activeAt: v.activeAt, replaces: v.replaces,
@@ -50,8 +63,10 @@ export function reserveStore(repo: DealRepository): ReserveStore {
     serverSecret: (id) => repo.railVaultServerSecret(id),
     addVault: (v) => repo.addRailVault(v),
     setVaultStatus: (id, status) => repo.setRailVaultStatus(id, status),
-    addMove: (m) => repo.addRailVaultMove({ ...m, amount: m.amount.toString(), status: 'PROPOSED' }),
-    setMove: (id, patch) => repo.setRailVaultMove(id, patch as any),
+    addMove: ({ unconfirmed, ...m }) => repo.addRailVaultMove({
+      ...m, amount: m.amount.toString(), status: 'PROPOSED', error: unconfirmed ? `${UNCONFIRMED}proposing` : null,
+    }),
+    setMove: (id, { unconfirmed, error, ...patch }) => repo.setRailVaultMove(id, { ...patch, ...errorOf(unconfirmed, error) }),
     owed: (network) => repo.railOwed(network),
   };
 }

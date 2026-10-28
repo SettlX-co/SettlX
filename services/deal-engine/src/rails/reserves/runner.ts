@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { NotSent } from '../outcome';
 import { planReserves, type Action, type Policy, type RailState, type VaultState } from './plan';
 
 /**
@@ -10,6 +11,15 @@ import { planReserves, type Action, type Policy, type RailState, type VaultState
  * A pass that dies half-way is repeated: the plan is recomputed from what the
  * chain and the records say, and a reference already proposed or executed is
  * recognised as such by the driver.
+ *
+ * A transfer out is recorded UNCONFIRMED, with `readyAt` set to a deadline
+ * past which its proposal can no longer land. It stays unconfirmed until the
+ * chain answers: a confirmed proposal takes the chain's own ready time; a
+ * proposal that certainly never reached the chain (NotSent) is FAILED at
+ * once; any other failure leaves the outcome unknown, and the next pass looks
+ * the transfer up on the chain. Pending: an ordinary proposed move. Spent:
+ * done. Absent past the deadline: FAILED. Until then its amount keeps
+ * counting as pending, so it is never planned twice, and it is never executed.
  */
 
 export interface VaultRow {
@@ -31,12 +41,25 @@ export interface MoveRow {
   readyAt: Date;
   ref: string;
   signed: string | null;
+  /**
+   * Proposed, but whether the proposal reached the chain is not known yet.
+   * While set, `readyAt` is the deadline after which it can no longer land.
+   */
+  unconfirmed: boolean;
 }
+
+/** Where a proposal stands on the chain, looked up by its (to, amount, ref). */
+export type Finding =
+  | { state: 'pending'; readyAt: Date; signed?: string }
+  | { state: 'spent'; id: string }
+  | { state: 'absent' };
 
 /** What a rail must be able to do for its reserves. */
 export interface ReserveDriver {
   network: string;
   oneOutflowPerVault: boolean;
+  /** How long after a proposal is started it may still land on the chain: its deadline. */
+  proposalWindowMs: number;
   hotAddress(): string;
   hotBalance(): Promise<bigint>;
   /** Deposits landed and not yet swept (Sepolia's deposit contract); 0 where deposits land in the hot wallet. */
@@ -50,8 +73,15 @@ export interface ReserveDriver {
   createVault(): Promise<{ address: string; owners: string[]; serverSecret: string; activeAt: Date }>;
   sweep(vault: string, amount: bigint): Promise<string>;
   park(vault: string, amount: bigint): Promise<string>;
-  /** Sign as owner 0 with `serverSecret` and obtain the co-signer's signature for `reason`. */
-  proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason']): Promise<{ readyAt: Date; signed?: string; tx?: string }>;
+  /**
+   * Sign as owner 0 with `serverSecret` and obtain the co-signer's signature
+   * for `reason`. Throws NotSent when the proposal certainly never reached the
+   * chain; any other throw means its outcome is unknown. Nothing may land
+   * after `notAfter` (where the chain can bound it).
+   */
+  proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date): Promise<{ readyAt: Date; signed?: string; tx?: string }>;
+  /** Look a move's proposal up on the chain. */
+  findProposal(vault: VaultRow, move: MoveRow): Promise<Finding>;
   executeMove(vault: VaultRow, move: MoveRow): Promise<string>;
   retire(vault: VaultRow): Promise<void>;
 }
@@ -64,7 +94,7 @@ export interface ReserveStore {
   addVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }): Promise<string>;
   setVaultStatus(id: string, status: VaultState['status']): Promise<void>;
   addMove(m: Omit<MoveRow, 'status'> & { network: string }): Promise<void>;
-  setMove(id: string, patch: Partial<Pick<MoveRow, 'status' | 'readyAt' | 'signed'>> & { proposeTx?: string; executeTx?: string; error?: string | null }): Promise<void>;
+  setMove(id: string, patch: Partial<Pick<MoveRow, 'status' | 'readyAt' | 'signed' | 'unconfirmed'>> & { proposeTx?: string; executeTx?: string; error?: string | null }): Promise<void>;
   /** Burned withdrawals on this rail not yet paid. */
   owed(network: string): Promise<bigint>;
 }
@@ -73,11 +103,30 @@ export async function reservesTick(
   d: ReserveDriver, s: ReserveStore, policy: Policy, log: (m: string, x?: unknown) => void, now = new Date(),
 ): Promise<{ done: Action[]; executed: number }> {
   const rows = (await s.vaults(d.network)).filter((v) => v.status !== 'RETIRED');
+  const errorText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 500);
+
+  // ---- proposals whose outcome is not known yet --------------------------------
+  for (const m of (await s.moves(d.network, 'PROPOSED')).filter((x) => x.unconfirmed)) {
+    const from = rows.find((v) => v.id === m.fromVault);
+    if (!from) continue;
+    try {
+      const f = await d.findProposal(from, m);
+      if (f.state === 'pending') {
+        await s.setMove(m.id, { unconfirmed: false, readyAt: f.readyAt, signed: f.signed ?? m.signed, error: null });
+      } else if (f.state === 'spent') {
+        await s.setMove(m.id, { unconfirmed: false, status: 'EXECUTED', executeTx: `already-done:${f.id}`, error: null });
+      } else if (now.getTime() > m.readyAt.getTime()) {
+        await s.setMove(m.id, { unconfirmed: false, status: 'FAILED', error: 'never reached the chain before its deadline' });
+      }
+    } catch (e) {
+      log(`${d.network}: move ${m.id} could not be looked up`, errorText(e));
+    }
+  }
   const pending = await s.moves(d.network, 'PROPOSED');
 
   // ---- moves whose delay has passed ------------------------------------------
   let executed = 0;
-  for (const m of pending.filter((x) => x.readyAt.getTime() <= now.getTime())) {
+  for (const m of pending.filter((x) => !x.unconfirmed && x.readyAt.getTime() <= now.getTime())) {
     const from = rows.find((v) => v.id === m.fromVault);
     if (!from) continue;
     try {
@@ -85,7 +134,7 @@ export async function reservesTick(
       await s.setMove(m.id, { status: 'EXECUTED', executeTx: tx, error: null });
       executed++;
     } catch (e) {
-      await s.setMove(m.id, { error: String((e as Error)?.message ?? e).slice(0, 500) });
+      await s.setMove(m.id, { error: errorText(e) });
       log(`${d.network}: move ${m.id} could not run yet`, String(e));
     }
   }
@@ -126,18 +175,21 @@ export async function reservesTick(
         case 'drain': {
           const to = a.kind === 'refill' ? d.hotAddress() : rows.find((r) => r.id === a.toVaultId)!.address;
           const ref = `0x${randomBytes(32).toString('hex')}`;
-          // Recorded first: a transfer proposed on the chain must never be one no record knows of.
+          // Recorded first, unconfirmed: a transfer proposed on the chain must never be one no record knows of.
           const id = randomUUID();
+          const deadline = new Date(now.getTime() + d.proposalWindowMs);
           await s.addMove({
             id, network: d.network, fromVault: v!.id, toAddress: to, toVault: a.kind === 'drain' ? a.toVaultId : null,
             amount: a.amount, reason: a.kind === 'refill' ? 'REFILL' : 'ROTATION',
-            readyAt: new Date(now.getTime() + 7 * 24 * 3600 * 1000), ref, signed: null,
+            readyAt: deadline, ref, signed: null, unconfirmed: true,
           });
           try {
-            const p = await d.proposeMove(v!, await s.serverSecret(v!.id), to, a.amount, ref, a.kind === 'refill' ? 'REFILL' : 'ROTATION');
-            await s.setMove(id, { readyAt: p.readyAt, signed: p.signed ?? null, proposeTx: p.tx });
+            const p = await d.proposeMove(v!, await s.serverSecret(v!.id), to, a.amount, ref, a.kind === 'refill' ? 'REFILL' : 'ROTATION', deadline);
+            await s.setMove(id, { unconfirmed: false, readyAt: p.readyAt, signed: p.signed ?? null, proposeTx: p.tx, error: null });
           } catch (e) {
-            await s.setMove(id, { status: 'FAILED', error: String((e as Error)?.message ?? e).slice(0, 500) });
+            if (e instanceof NotSent) await s.setMove(id, { unconfirmed: false, status: 'FAILED', error: errorText(e) });
+            // Otherwise it may still land: left unconfirmed for the next pass to look up.
+            else await s.setMove(id, { unconfirmed: true, error: errorText(e) });
             throw e;
           }
           break;

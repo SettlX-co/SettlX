@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Keypair, StrKey, scValToNative } from '@stellar/stellar-sdk';
+import { NotSent } from '../outcome';
 import { stellarReserveDriver } from './stellar-vaults';
 
 // Real-format addresses: the driver encodes every one of them as an ScAddress.
@@ -45,7 +46,7 @@ test('createVault refuses a vault whose owner 0 is not the key it keeps', async 
 
 test('proposeMove signs as owner 0 and passes the co-signer callback', async () => {
   let seen: any;
-  const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[], cosign: any) => { seen = { contract, fn, args, signers, cosign }; return { hash: 'h', value: Buffer.alloc(32, 3) }; }) as any;
+  const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[], cosign: any, notAfter: any) => { seen = { contract, fn, args, signers, cosign, notAfter }; return { hash: 'h', value: Buffer.alloc(32, 3) }; }) as any;
   const reads: string[] = [];
   const readFn = (async (_d: any, _c: string, fn: string) => { reads.push(fn); return fn === 'owners' ? [GOWNER0, GCO, GCOLD] : { ready_at: 1000n }; }) as any;
   const owner0 = Keypair.random();
@@ -53,8 +54,10 @@ test('proposeMove signs as owner 0 and passes the co-signer callback', async () 
   const authorize = async (b: any) => { authorized.push(b); return { entry: 'SIGNED' }; };
   const ref = '0x' + '01'.repeat(32);
   const r = await stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn, authorize)
-    .proposeMove(vaultRow(CVAULT), owner0.secret(), GHOT, 5n, ref, 'REFILL');
+    .proposeMove(vaultRow(CVAULT), owner0.secret(), GHOT, 5n, ref, 'REFILL', new Date(1_900_000_000_500));
   expect(seen.contract).toBe(CVAULT);
+  // The runner's deadline bounds the envelope: nothing lands after it (unix seconds, rounded down).
+  expect(seen.notAfter).toBe(1_900_000_000);
   expect(seen.fn).toBe('propose');
   expect(seen.signers.map((k: Keypair) => k.publicKey())).toEqual([owner0.publicKey()]);
   // propose(a, b, to, amount, salt): a is owner 0, b the vault's owner 1 (the co-signer), the amount in stroops.
@@ -66,6 +69,58 @@ test('proposeMove signs as owner 0 and passes the co-signer callback', async () 
   expect(authorized).toEqual([{ entry: 'ENTRY', validUntilLedger: 160, reason: 'REFILL' }]);
   expect(r).toEqual({ readyAt: new Date(1_000_000), signed: '03'.repeat(32), tx: 'h' });
   expect(reads).toEqual(['owners', 'pending']);
+});
+
+test('proposeMove: a failure before the vault is invoked certainly sent nothing', async () => {
+  const invokeFn = (async () => { throw new Error('must not invoke'); }) as any;
+  const readFn = (async () => { throw new Error('rpc down'); }) as any;
+  const r = stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn).proposeMove(vaultRow(CVAULT), Keypair.random().secret(), GHOT, 5n, '0x' + '01'.repeat(32), 'REFILL');
+  await expect(r).rejects.toThrow(/rpc down/);
+  await expect(r).rejects.toBeInstanceOf(NotSent);
+});
+
+/** A vault whose transfer_id view answers for (to, amount, salt), and whose pending/spent are set by the test. */
+function vaultView(state: { pending?: object | null; spent?: boolean }) {
+  const reads: any[] = [];
+  const id = Buffer.alloc(32, 7);
+  const readFn = (async (_d: any, c: string, fn: string, args: any[]) => {
+    reads.push({ c, fn, args: native(args) });
+    if (fn === 'transfer_id') return id;
+    if (fn === 'pending') return state.pending ?? null;
+    if (fn === 'spent') return state.spent ?? false;
+    return null;
+  }) as any;
+  return { reads, readFn, idHex: id.toString('hex') };
+}
+const recorded = (over: object = {}) => ({ id: 'm', fromVault: 'v', toAddress: GHOT, toVault: null, amount: 5n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x' + '01'.repeat(32), signed: null, unconfirmed: true, ...over });
+
+test('findProposal derives the id from the vault\'s own transfer_id, with the amount in stroops', async () => {
+  const state: { pending?: object | null; spent?: boolean } = {};
+  const v = vaultView(state);
+  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, v.readFn);
+  await expect(d.findProposal(vaultRow(CVAULT), recorded())).resolves.toEqual({ state: 'absent' });
+  const derive = v.reads.find((r) => r.fn === 'transfer_id');
+  expect(derive.c).toBe(CVAULT);
+  expect([derive.args[0], derive.args[1], Buffer.from(derive.args[2]).toString('hex')]).toEqual([GHOT, 50n, '01'.repeat(32)]);
+  state.pending = { to: GHOT, amount: 50n, ready_at: 2_000n };
+  await expect(d.findProposal(vaultRow(CVAULT), recorded())).resolves.toEqual({ state: 'pending', readyAt: new Date(2_000_000), signed: v.idHex });
+  state.pending = null; state.spent = true;
+  await expect(d.findProposal(vaultRow(CVAULT), recorded())).resolves.toEqual({ state: 'spent', id: v.idHex });
+  expect(d.proposalWindowMs).toBe(600_000);
+});
+
+test('executeMove of a move whose id was never recorded uses the id the vault derives', async () => {
+  const v = vaultView({ spent: false });
+  const invoked: any[] = [];
+  const invokeFn = (async (_d: any, contract: string, fn: string, args: any[]) => { invoked.push({ contract, fn, args: native(args) }); return { hash: 'hx', value: null }; }) as any;
+  const d = stellarReserveDriver(rail(), CREG, 6, invokeFn, v.readFn);
+  await expect(d.executeMove(vaultRow(CVAULT), recorded({ signed: null, unconfirmed: false }))).resolves.toBe('hx');
+  expect(invoked).toHaveLength(1);
+  expect(invoked[0].fn).toBe('execute');
+  expect(Buffer.from(invoked[0].args[0]).toString('hex')).toBe(v.idHex);
+  // A custody v1 move's `signed` (a transaction, not an id) is not taken for an id either.
+  await d.executeMove(vaultRow(CVAULT), recorded({ signed: 'AAAAAgAAAAB...', unconfirmed: false }));
+  expect(Buffer.from(invoked[1].args[0]).toString('hex')).toBe(v.idHex);
 });
 
 test('vault balances come back in the rail units, amounts go out in stroops', async () => {
@@ -99,13 +154,12 @@ test('executeMove runs the vault transfer by its id, once', async () => {
   let spent = false;
   const readFn = (async (_d: any, _c: string, fn: string) => (fn === 'spent' ? spent : null)) as any;
   const d = stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn);
-  const move = { id: 'm', fromVault: 'v', toAddress: GHOT, toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: '03'.repeat(32) };
+  const move = { id: 'm', fromVault: 'v', toAddress: GHOT, toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: '03'.repeat(32), unconfirmed: false };
   await expect(d.executeMove(vaultRow(CVAULT), move)).resolves.toBe('hx');
   expect(invoked[0]).toMatchObject({ contract: CVAULT, fn: 'execute', signers: [] });
   expect(Buffer.from(native(invoked[0].args)[0]).toString('hex')).toBe('03'.repeat(32));
   spent = true;
   await expect(d.executeMove(vaultRow(CVAULT), move)).resolves.toBe(`already-done:${'03'.repeat(32)}`);
-  await expect(d.executeMove(vaultRow(CVAULT), { ...move, signed: null })).rejects.toThrow(/no transfer id/);
   expect(invoked).toHaveLength(1);
 });
 

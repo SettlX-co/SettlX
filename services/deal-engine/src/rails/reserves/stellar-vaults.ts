@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { Address, Keypair, nativeToScVal } from '@stellar/stellar-sdk';
+import { notSent } from '../outcome';
 import { assetBalance, type StellarRail } from '../stellar';
 import { invoke, readContract, type InvokeDeps } from '../soroban';
 import { cosignerPost } from './cosigner';
-import type { MoveRow, ReserveDriver, VaultRow } from './runner';
+import type { Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
 
 /**
  * Reserve vaults on Stellar, custody v2: Soroban vault contracts built by the
@@ -13,7 +14,9 @@ import type { MoveRow, ReserveDriver, VaultRow } from './runner';
  * spare float is parked into vaults with a token transfer. Guardians act
  * from their own wallets, never through this service.
  *
- * `move.signed` carries the vault's transfer id (hex) for Stellar moves.
+ * `move.signed` carries the vault's transfer id (hex) for Stellar moves. When
+ * it was never recorded (a pass died after proposing), the id is derived
+ * again from the vault's own transfer_id(to, amount, salt) view.
  */
 
 /** What the co-signer is asked for at /v1/stellar/authorize, and what it answers. */
@@ -21,6 +24,14 @@ export type StellarAuthorize = (body: { entry: string; validUntilLedger: number;
 
 const TOKEN_DECIMALS = 7; // a Stellar Asset Contract counts in stroops
 const KIND_NONE = 0;
+/**
+ * A proposal's deadline: the runner records it, and the envelope's maxTime
+ * never passes it (soroban.ts), so a proposal not found on the chain after
+ * it never will be. Covers the co-signer's answer (75 s at most) and the
+ * envelope's two minutes, with room to spare.
+ */
+const PROPOSAL_WINDOW_MS = 10 * 60_000;
+const TRANSFER_ID = /^[0-9a-f]{64}$/;
 
 export function stellarReserveDriver(
   rail: StellarRail, registry: string, decimals: number,
@@ -44,10 +55,17 @@ export function stellarReserveDriver(
     if (b.length !== 32) throw new Error('expected 32 bytes');
     return nativeToScVal(b);
   };
+  /** A move's transfer id: as recorded, or as the vault itself computes it from (to, amount, salt). */
+  const idOf = async (vault: VaultRow, move: MoveRow): Promise<string> => {
+    if (move.signed && TRANSFER_ID.test(move.signed)) return move.signed;
+    const id = await readFn(d, vault.address, 'transfer_id', [addr(move.toAddress), i128(move.amount), bytes32(move.ref)]);
+    return Buffer.from(id as Uint8Array).toString('hex');
+  };
 
   return {
     network: 'stellar-testnet',
     oneOutflowPerVault: false,
+    proposalWindowMs: PROPOSAL_WINDOW_MS,
     hotAddress: () => rail.treasury.publicKey(),
     hotBalance: () => assetBalance(rail, rail.treasury.publicKey(), decimals),
     inflowBalance: async () => 0n,
@@ -71,20 +89,35 @@ export function stellarReserveDriver(
     park: async (vault, amount) => (await invokeFn(d, sac, 'transfer',
       [addr(rail.treasury.publicKey()), addr(vault), i128(amount)], [rail.treasury])).hash,
 
-    async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason']) {
-      const owner0 = Keypair.fromSecret(serverSecret);
-      const [, cosigner] = (await readFn(d, vault.address, 'owners', [])) as string[];
-      const { hash, value } = await invokeFn(d, vault.address, 'propose',
-        [addr(owner0.publicKey()), addr(cosigner), addr(to), i128(amount), bytes32(ref)], [owner0],
-        async (entry, validUntilLedger) => (await authorize({ entry, validUntilLedger, reason })).entry);
+    async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date) {
+      let owner0: Keypair; let args: ReturnType<typeof addr>[];
+      try {
+        owner0 = Keypair.fromSecret(serverSecret);
+        const [, cosigner] = (await readFn(d, vault.address, 'owners', [])) as string[];
+        args = [addr(owner0.publicKey()), addr(cosigner), addr(to), i128(amount), bytes32(ref)];
+      } catch (e) {
+        throw notSent(e); // the vault has not been invoked yet
+      }
+      // invoke throws NotSent itself for everything that certainly never reached the chain.
+      const { hash, value } = await invokeFn(d, vault.address, 'propose', args, [owner0],
+        async (entry, validUntilLedger) => (await authorize({ entry, validUntilLedger, reason })).entry,
+        notAfter ? Math.floor(notAfter.getTime() / 1000) : undefined);
       const id = Buffer.from(value as Uint8Array).toString('hex');
       const p = await readFn(d, vault.address, 'pending', [bytes32(id)]);
       return { readyAt: new Date(Number(p?.ready_at ?? 0) * 1000), signed: id, tx: hash };
     },
 
+    async findProposal(vault: VaultRow, move: MoveRow): Promise<Finding> {
+      const id = await idOf(vault, move);
+      // Pending first, then spent: a transfer moves only from pending to spent.
+      const p = await readFn(d, vault.address, 'pending', [bytes32(id)]);
+      if (p) return { state: 'pending', readyAt: new Date(Number(p.ready_at) * 1000), signed: id };
+      if (await readFn(d, vault.address, 'spent', [bytes32(id)])) return { state: 'spent', id };
+      return { state: 'absent' };
+    },
+
     async executeMove(vault: VaultRow, move: MoveRow) {
-      const id = move.signed;
-      if (!id) throw new Error('move has no transfer id');
+      const id = await idOf(vault, move);
       if (await readFn(d, vault.address, 'spent', [bytes32(id)])) return `already-done:${id}`;
       return (await invokeFn(d, vault.address, 'execute', [bytes32(id)], [])).hash;
     },

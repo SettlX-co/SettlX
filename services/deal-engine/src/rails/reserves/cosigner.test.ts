@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { verifyRequest, CosignerAuthError } from '@settlx/shared';
-import { cosignerPost, CosignerRefused } from './cosigner';
+import { COSIGNER_TIMEOUT_MS, cosignerPost, CosignerRefused } from './cosigner';
 
 /**
  * A stand-in for services/cosigner/src/server.ts: it verifies the HMAC the
@@ -85,6 +85,41 @@ test('a wrong key, a server error or a bad request is a plain Error, never a ref
     // One request per call: a co-signer that signed but answered badly is never asked twice.
     expect(f.got).toHaveLength(3);
   } finally {
+    await f.close();
+  }
+});
+
+test('RAILS_COSIGNER_URL is an origin only: a path, query or fragment is refused before anything is sent', async () => {
+  const key = randomBytes(32);
+  const f = await fakeCosigner(key, () => ({ status: 200, json: { ok: true } }));
+  try {
+    for (const bad of [`${f.base}/cosigner`, `${f.base}/v1/`, `${f.base}/?x=1`, `${f.base}/#frag`, 'not a url']) {
+      await expect(cosignerPost('/v1/x', {}, { RAILS_COSIGNER_URL: bad, RAILS_COSIGNER_HMAC_KEY: key.toString('hex') }))
+        .rejects.toThrow(/RAILS_COSIGNER_URL must be an origin/);
+    }
+    expect(f.got).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('waits longer than the co-signer\'s worst case by default, and gives up after the configured time, once', async () => {
+  // The co-signer's chain reads time out at 15 s each, and a Stellar request makes up to four.
+  expect(COSIGNER_TIMEOUT_MS).toBe(75_000);
+  const key = randomBytes(32);
+  const f = await fakeCosigner(key, () => ({ status: 200, json: {} }));
+  const hang = createServer(() => { /* never answers */ });
+  await new Promise<void>((r) => hang.listen(0, '127.0.0.1', () => r()));
+  const env = { RAILS_COSIGNER_URL: `http://127.0.0.1:${(hang.address() as AddressInfo).port}`, RAILS_COSIGNER_HMAC_KEY: key.toString('hex'), RAILS_COSIGNER_TIMEOUT_MS: '200' };
+  try {
+    const started = Date.now();
+    const e: any = await cosignerPost('/v1/x', {}, env).catch((x) => x);
+    expect(e?.name).toMatch(/TimeoutError|AbortError/);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await expect(cosignerPost('/v1/x', {}, { ...env, RAILS_COSIGNER_TIMEOUT_MS: 'soon' })).rejects.toThrow(/RAILS_COSIGNER_TIMEOUT_MS/);
+  } finally {
+    hang.closeAllConnections();
+    await new Promise<void>((r) => hang.close(() => r()));
     await f.close();
   }
 });

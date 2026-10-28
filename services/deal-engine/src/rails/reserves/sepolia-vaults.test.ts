@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
+import { NotSent } from '../outcome';
 import { sepoliaReserveDriver, type SepoliaVaultDeps } from './sepolia-vaults';
 
 function fakeRail() {
@@ -100,9 +101,10 @@ test('a co-signer refusal sends nothing to the chain', async () => {
       propose: async () => { proposed++; return { hash: '0xt', wait: async () => ({ status: 1 }) }; },
     }) as any,
   };
-  await expect(sepoliaReserveDriver(rail, deps).proposeMove(vaultRow(ethers.Wallet.createRandom().address),
-    ethers.Wallet.createRandom().privateKey, ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'REFILL'))
-    .rejects.toThrow(/per-move limit/);
+  const r = sepoliaReserveDriver(rail, deps).proposeMove(vaultRow(ethers.Wallet.createRandom().address),
+    ethers.Wallet.createRandom().privateKey, ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'REFILL');
+  await expect(r).rejects.toThrow(/per-move limit/);
+  await expect(r).rejects.toBeInstanceOf(NotSent);
   expect(proposed).toBe(0);
 });
 
@@ -124,17 +126,78 @@ test('a reverted transaction resyncs the operator nonce and fails', async () => 
   const { rail, calls } = fakeRail();
   rail.payout.park = async () => ({ hash: '0xp', wait: async () => ({ status: 0 }) });
   const deps = { factory: {}, registry: {}, vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0) } as any;
-  await expect(sepoliaReserveDriver(rail, deps).park('0xV', 7n)).rejects.toThrow(/reverted/);
+  const r = sepoliaReserveDriver(rail, deps).park('0xV', 7n);
+  await expect(r).rejects.toThrow(/reverted/);
+  await expect(r).rejects.toBeInstanceOf(NotSent);
   expect(calls).toContain('reset');
 });
 
-test('retire goes through the factory, and only for a vault the registry still lists', async () => {
+const plainDeps = () => ({ factory: {}, registry: {}, vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0) } as any);
+const ethersError = (code: string, extra: object = {}) => Object.assign(new Error(code), { code, ...extra });
+
+test('which failures certainly never reached the chain, and which leave the outcome unknown', async () => {
+  const cases: Array<[string, () => any, boolean]> = [
+    // Refused before broadcast: gas estimation reverted, or the node rejected the transaction.
+    ['estimate reverted', () => Promise.reject(ethersError('CALL_EXCEPTION')), true],
+    ['insufficient funds', () => Promise.reject(ethersError('INSUFFICIENT_FUNDS')), true],
+    ['nonce too low', () => Promise.reject(ethersError('NONCE_EXPIRED')), true],
+    // Included and reverted: changed nothing.
+    ['reverted receipt', () => Promise.resolve({ hash: '0xp', wait: () => Promise.reject(ethersError('CALL_EXCEPTION', { receipt: { status: 0 } })) }), true],
+    // Handed to the network, answer lost: unknown.
+    ['send timed out', () => Promise.reject(ethersError('TIMEOUT')), false],
+    ['send network error', () => Promise.reject(ethersError('NETWORK_ERROR')), false],
+    ['receipt wait failed', () => Promise.resolve({ hash: '0xp', wait: () => Promise.reject(ethersError('SERVER_ERROR')) }), false],
+    ['no receipt', () => Promise.resolve({ hash: '0xp', wait: async () => null }), false],
+  ];
+  for (const [what, park, definite] of cases) {
+    const { rail } = fakeRail();
+    rail.payout.park = park;
+    const e = await sepoliaReserveDriver(rail, plainDeps()).park('0xV', 7n).catch((x) => x);
+    expect([what, e instanceof NotSent]).toEqual([what, definite]);
+  }
+});
+
+test('proposeMove: a proposal too close to its deadline is not sent, and the co-signer is not asked', async () => {
+  const { rail } = fakeRail();
+  let cosigned = 0;
+  const deps: SepoliaVaultDeps = {
+    factory: {} as any, registry: {} as any, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(10_000_000),
+    cosign: async () => { cosigned++; return { signature: '0x' }; },
+    vaultAt: () => ({ transferId: async () => '0xid', pending: async () => ({ readyAt: 0n }), propose: async () => { throw new Error('must not propose'); } }) as any,
+  };
+  const r = sepoliaReserveDriver(rail, deps).proposeMove(vaultRow(ethers.Wallet.createRandom().address), ethers.Wallet.createRandom().privateKey,
+    ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'REFILL', new Date(10_000_000 + 60_000));
+  await expect(r).rejects.toBeInstanceOf(NotSent);
+  expect(cosigned).toBe(0);
+});
+
+test('findProposal looks a move up by (to, amount, ref): pending, spent or absent', async () => {
+  const { rail } = fakeRail();
+  const state: { readyAt: bigint; spent: boolean } = { readyAt: 0n, spent: false };
+  const asked: any[] = [];
+  const deps = { ...plainDeps(), vaultAt: () => ({
+    transferId: async (...a: any[]) => { asked.push(a); return '0xid'; },
+    pending: async () => ({ readyAt: state.readyAt }), spent: async () => state.spent,
+  }) } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  const move = { id: 'm', fromVault: 'v', toAddress: '0xHOT', toVault: null, amount: 9n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x02', signed: null, unconfirmed: true };
+  await expect(d.findProposal(vaultRow('0xA'), move)).resolves.toEqual({ state: 'absent' });
+  expect(asked[0]).toEqual(['0xHOT', 9n, '0x02']);
+  state.readyAt = 5_000n;
+  await expect(d.findProposal(vaultRow('0xA'), move)).resolves.toEqual({ state: 'pending', readyAt: new Date(5_000_000) });
+  state.readyAt = 0n; state.spent = true;
+  await expect(d.findProposal(vaultRow('0xA'), move)).resolves.toEqual({ state: 'spent', id: '0xid' });
+  expect(d.proposalWindowMs).toBe(3600_000);
+});
+
+test('retire goes through the factory, and only for a vault the registry still lists, active or not', async () => {
   const { rail } = fakeRail();
   const retired: string[] = [];
-  const listed = new Set(['0xA']);
+  // The raw listing (kind), not isVault: a listed vault still inside its delay is retired too.
+  const kinds: Record<string, bigint> = { '0xA': 1n, '0xB': 0n };
   const deps = {
     factory: { retire: async (v: string) => { retired.push(v); return { hash: '0xr', wait: async () => ({ status: 1 }) }; } },
-    registry: { isVault: async (v: string) => listed.has(v) },
+    registry: { isVault: async () => false, entries: async (v: string) => ({ kind: kinds[v], activeAt: 99_999_999_999n }) },
     vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
   } as any;
   const d = sepoliaReserveDriver(rail, deps);
@@ -154,7 +217,7 @@ test('executeMove runs a due transfer once', async () => {
     }),
   } as any;
   const d = sepoliaReserveDriver(rail, deps);
-  const move = { id: 'm', fromVault: 'v', toAddress: '0xHOT', toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: null };
+  const move = { id: 'm', fromVault: 'v', toAddress: '0xHOT', toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: null, unconfirmed: false };
   await expect(d.executeMove(vaultRow('0xA'), move)).resolves.toBe('0xe');
   await expect(d.executeMove(vaultRow('0xA'), move)).resolves.toBe('already-done:0xid');
 });
