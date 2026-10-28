@@ -1513,6 +1513,54 @@ Commit message: `On Stellar too, only the admin declares a stamped key, and a va
 
 ---
 
+### Task 6d (both repos): the multisig's fallback rescue needs a long-standing guardian, and guardians leave only after the delay
+
+> Amendment of 2026-10-28, after the 6c re-review. With the 6b/6c fallback, the admin multisig alone could move reserves: declare every owner of a vault, rotate in keys it controls, build a vault, admin-rescue into it — and remove the guardians first so no one could veto by declaring the target. Decision (2026-10-28): **an admin rescue also needs the authorisation of one guardian who has held the role for at least the registry delay and is not declared; removing a guardian takes effect only after the registry delay.**
+
+#### 6d-EVM (private blockchain)
+
+**Files:** `contracts/origin/VaultRegistry.sol`, `contracts/origin/ReserveVault.sol`, tests in `test/origin/` (VaultFactory/registry tests, ReserveVault tests, CustodyV2Deploy if affected). Re-copy the four ABI JSONs into SettlX `services/deal-engine/src/rails/reserves/abi/` (uncommitted).
+
+**VaultRegistry:**
+- `mapping(address => uint64) public guardianSince` — set to `block.timestamp` when `GUARDIAN_ROLE` is newly granted (override `_grantRole`; only when the role was not already held), cleared when it is revoked.
+- `mapping(address => uint64) public guardianRemovalAt`.
+- `revokeRole(GUARDIAN_ROLE, who)` reverts `GuardianRemovalIsDelayed()` — every other role revokes as before. `renounceRole` by the guardian itself stays immediate (its own choice).
+- `scheduleGuardianRemoval(address who)` — `DEFAULT_ADMIN_ROLE`; requires `who` to hold `GUARDIAN_ROLE`; sets `guardianRemovalAt[who] = now + delay`; emits `GuardianRemovalScheduled(who, at)`.
+- `removeGuardian(address who)` — anyone; requires `guardianRemovalAt[who] != 0 && now >= guardianRemovalAt[who]` else `GuardianRemovalNotDue()`; revokes the role (internal `_revokeRole`), clears both mappings.
+- A guardian whose removal is scheduled keeps every guardian power until it is removed.
+- `isSeniorGuardian(address who) -> bool`: holds `GUARDIAN_ROLE`, `guardianSince[who] != 0`, `guardianSince[who] + delay <= now`, and not `compromised[who]`.
+
+**ReserveVault:**
+- `ADMIN_RESCUE_TYPEHASH = keccak256("AdminRescue(address to,uint256 amount,bytes32 salt)")`; `adminRescueDigest(to, amount, salt)` (EIP-712, same domain, so it is bound to this vault).
+- `adminRescue(address to, uint256 amount, bytes32 salt, bytes guardianSig)`: everything it checks today, plus: recover the guardian from `adminRescueDigest`; revert `NotASeniorGuardian(recovered)` unless `registry.isSeniorGuardian(recovered)`. `RescueProposed(id, msg.sender)` stays; add `AdminRescueCosigned(id, guardian)`.
+- The vault's registry interface gains `isSeniorGuardian(address)`.
+
+**Tests (must exist):** a fresh guardian cannot co-sign until the delay has passed; a senior guardian can; a declared senior guardian cannot; a transfer or rescue signature is not a valid admin-rescue co-signature; the admin rescue without a valid co-signature reverts; `revokeRole(GUARDIAN_ROLE, …)` reverts; a scheduled guardian keeps declaring until removal is due; `removeGuardian` before due reverts and after due works; a removed and re-granted guardian starts its seniority again; `renounceRole` by a guardian is immediate; the full end-to-end admin rescue (from 6b) still passes with a senior guardian's co-signature.
+
+Commit message: `The multisig's fallback rescue needs a guardian who has held the role for a full delay, and a guardian leaves only after the delay`
+
+#### 6d-Stellar (SettlX)
+
+**Files:** `contracts/vault-registry/src/lib.rs`, `src/test.rs`; `contracts/reserve-vault/src/lib.rs`, `src/test.rs`. Rebuild the vault wasm before the registry tests; build both release wasms at the end.
+
+**Registry:**
+- Guardian storage records when it became a guardian: `Key::Guardian(addr)` holds the ledger timestamp `since: u64` (instead of a bare flag). `is_guardian` is unchanged in meaning.
+- `remove_guardian(who)` (admin) no longer removes: it sets `Key::GuardianRemoval(who) = now + delay` and publishes `grd_rm` with the due time. The guardian keeps all powers until removed.
+- `finalize_guardian_removal(who)` — anyone; panics `"removal not due"` unless scheduled and due; removes `Guardian(who)` and `GuardianRemoval(who)`; publishes `grd_out`.
+- `add_guardian(who)` on an existing guardian does not reset `since`; after removal, adding again starts a new `since`.
+- view `is_senior_guardian(who) -> bool`: is a guardian, `since + delay <= now`, and not compromised.
+
+**Vault:**
+- `admin_rescue(env, guardian: Address, to: Address, amount: i128, salt: BytesN<32>)`: today's checks, plus `guardian.require_auth()` and `registry.is_senior_guardian(guardian)` (panic `"not a senior guardian"`). Registry client gains `is_senior_guardian`. The rescue event data stays the admin; add an event `("cosigned", id)` with the guardian.
+
+**Tests (must exist):** the Stellar equivalents of the EVM list — fresh guardian refused until the delay, senior guardian accepted, declared guardian refused, missing guardian auth refused, `remove_guardian` schedules and the guardian keeps declaring, `finalize_guardian_removal` before due panics and after due removes, re-adding restarts seniority, end-to-end admin rescue in the registry crate with the real wasm.
+
+Commit message: `On Stellar too, the admin's fallback rescue needs a guardian of a full delay's standing, and a guardian leaves only after the delay`
+
+**Downstream:** Task 9's monitor also alerts on `GuardianRemovalScheduled` / `grd_rm`, `grd_out` and `AdminRescueCosigned` / `cosigned`. Task 16's runbook documents that guardian removal takes a full delay and that the fallback needs a senior guardian's co-signature.
+
+---
+
 ### Task 7 (SettlX): shared co-signer request auth
 
 **Files:**
