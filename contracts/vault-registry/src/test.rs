@@ -338,3 +338,85 @@ fn gated_calls_fail_without_the_right_auth() {
     assert!(!t.reg.is_compromised(&t.hot));
     assert!(t.reg.is_destination(&t.hot));
 }
+
+// ---- fix round 1: revoking a creator, and events on configuration changes ----
+
+#[test]
+#[should_panic(expected = "not a creator")]
+fn a_removed_creator_can_no_longer_create() {
+    let t = setup(DAY);
+    t.reg.remove_creator(&t.creator);
+    t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 20));
+}
+
+#[test]
+#[should_panic(expected = "not a creator")]
+fn a_removed_creator_can_no_longer_retire() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 21));
+    t.reg.remove_creator(&t.creator);
+    t.reg.retire_vault(&t.creator, &v);
+}
+
+#[test]
+#[should_panic(expected = "creator is compromised")]
+fn a_compromised_creator_can_no_longer_create() {
+    let t = setup(DAY);
+    t.reg.declare_compromised(&t.admin, &t.creator);
+    t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 22));
+}
+
+#[test]
+#[should_panic(expected = "creator is compromised")]
+fn a_compromised_creator_can_no_longer_retire() {
+    let t = setup(DAY);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 23));
+    t.reg.declare_compromised(&t.admin, &t.creator);
+    t.reg.retire_vault(&t.creator, &v);
+}
+
+#[test]
+#[should_panic(expected = "owner is compromised")]
+fn a_vault_cannot_be_created_for_a_compromised_owner() {
+    let t = setup(DAY);
+    let o = Address::generate(&t.env);
+    t.reg.declare_compromised(&t.admin, &o);
+    t.reg.create_vault(&t.creator, &o, &salt(&t, 24));
+}
+
+#[test]
+fn only_the_admin_may_remove_a_creator() {
+    let t = setup(DAY);
+    let (env, id) = (&t.env, t.reg.address.clone());
+    let stranger = Address::generate(env);
+    env.set_auths(&[]);
+    let r = t.reg
+        .mock_auths(&[MockAuth { address: &stranger, invoke: &MockAuthInvoke { contract: &id, fn_name: "remove_creator", args: (t.creator.clone(),).into_val(env), sub_invokes: &[] } }])
+        .try_remove_creator(&t.creator);
+    assert!(r.is_err());
+    t.reg.mock_auths(&[MockAuth { address: &t.admin, invoke: &MockAuthInvoke { contract: &id, fn_name: "remove_creator", args: (t.creator.clone(),).into_val(env), sub_invokes: &[] } }])
+        .remove_creator(&t.creator);
+}
+
+#[test]
+fn every_configuration_change_publishes_an_event() {
+    use soroban_sdk::{symbol_short, testutils::Events, vec, Val, Vec as SVec};
+    let t = setup(DAY);
+    let id = t.reg.address.clone();
+    let who = Address::generate(&t.env);
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+
+    let expect = |topics: SVec<Val>, data: Val| vec![&t.env, (id.clone(), topics, data)];
+    let seen = || t.env.events().all().filter_by_contract(&id);
+
+    t.reg.add_creator(&who);
+    assert_eq!(seen(), expect((symbol_short!("crt_add"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
+    t.reg.remove_creator(&who);
+    assert_eq!(seen(), expect((symbol_short!("crt_rm"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
+    t.reg.add_guardian(&who);
+    assert_eq!(seen(), expect((symbol_short!("grd_add"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
+    t.reg.remove_guardian(&who);
+    assert_eq!(seen(), expect((symbol_short!("grd_rm"), who.clone()).into_val(&t.env), ().into_val(&t.env)));
+    t.reg.set_keys(&c2, &k2);
+    assert_eq!(seen(), expect((symbol_short!("keys"),).into_val(&t.env), (c2, k2).into_val(&t.env)));
+}

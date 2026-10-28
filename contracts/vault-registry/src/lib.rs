@@ -94,6 +94,8 @@ impl VaultRegistry {
     pub fn create_vault(env: Env, creator: Address, owner0: Address, salt: BytesN<32>) -> Address {
         creator.require_auth();
         if !flag(&env, Key::Creator(creator.clone())) { panic!("not a creator"); }
+        if flag(&env, Key::Compromised(creator.clone())) { panic!("creator is compromised"); }
+        if flag(&env, Key::Compromised(owner0.clone())) { panic!("owner is compromised"); }
         let c = config(&env);
         let owners: Vec<Address> = soroban_sdk::vec![&env, owner0, c.cosigner.clone(), c.cold.clone()];
         let vault = env.deployer().with_current_contract(salt)
@@ -107,6 +109,7 @@ impl VaultRegistry {
     pub fn retire_vault(env: Env, creator: Address, vault: Address) {
         creator.require_auth();
         if !flag(&env, Key::Creator(creator.clone())) { panic!("not a creator"); }
+        if flag(&env, Key::Compromised(creator.clone())) { panic!("creator is compromised"); }
         if !flag(&env, Key::FromRegistry(vault.clone())) { panic!("not from this registry"); }
         let held = token::Client::new(&env, &config(&env).token).balance(&vault);
         if held != 0 { panic!("vault not empty"); }
@@ -130,20 +133,37 @@ impl VaultRegistry {
         env.events().publish((symbol_short!("removed"), who), ());
     }
 
-    pub fn add_creator(env: Env, who: Address) { config(&env).admin.require_auth(); set_flag(&env, Key::Creator(who)); }
-    pub fn add_guardian(env: Env, who: Address) { config(&env).admin.require_auth(); set_flag(&env, Key::Guardian(who)); }
+    // Configuration changes each publish an event so a monitor can alert on
+    // them: crt_add, crt_rm, grd_add, grd_rm, keys.
+    pub fn add_creator(env: Env, who: Address) {
+        config(&env).admin.require_auth();
+        set_flag(&env, Key::Creator(who.clone()));
+        env.events().publish((symbol_short!("crt_add"), who), ());
+    }
+    pub fn remove_creator(env: Env, who: Address) {
+        config(&env).admin.require_auth();
+        env.storage().persistent().remove(&Key::Creator(who.clone()));
+        env.events().publish((symbol_short!("crt_rm"), who), ());
+    }
+    pub fn add_guardian(env: Env, who: Address) {
+        config(&env).admin.require_auth();
+        set_flag(&env, Key::Guardian(who.clone()));
+        env.events().publish((symbol_short!("grd_add"), who), ());
+    }
     pub fn remove_guardian(env: Env, who: Address) {
         config(&env).admin.require_auth();
-        env.storage().persistent().remove(&Key::Guardian(who));
+        env.storage().persistent().remove(&Key::Guardian(who.clone()));
+        env.events().publish((symbol_short!("grd_rm"), who), ());
     }
 
     /// For vaults created from now on.
     pub fn set_keys(env: Env, cosigner: Address, cold: Address) {
         let mut c = config(&env);
         c.admin.require_auth();
-        c.cosigner = cosigner;
-        c.cold = cold;
+        c.cosigner = cosigner.clone();
+        c.cold = cold.clone();
         env.storage().instance().set(&Key::Config, &c);
+        env.events().publish((symbol_short!("keys"),), (cosigner, cold));
     }
 
     pub fn declare_compromised(env: Env, by: Address, who: Address) {
