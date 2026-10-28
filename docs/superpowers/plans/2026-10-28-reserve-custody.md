@@ -1505,6 +1505,12 @@ Commit message: `On Stellar too, only the admin declares a stamped key, and a va
 
 **Downstream (later tasks must honour):** the co-signer monitor (Task 9) alerts on `RescueProposed` / `rescue` and on `KeyProtected`; the custody check (Task 14) asserts cosigner and cold are protected on both registries; the runbook (Task 16) documents who declares what and the rescue procedure.
 
+**Added during review of 6b/6c (2026-10-28, user-approved "multisig fallback"):**
+- A declared key can never be stamped: `setKeys`/`set_keys` and `create`/`create_vault` refuse a declared cosigner, cold or owner0 (EVM `KeyCompromised(address)`, Stellar `"key is compromised"`).
+- A rescue target must be a live vault this factory/registry built (EVM `registry.factoryBuilt(to)`, set only by `announceVault`; Stellar `is_vault`, which already implies registry-built), not the vault itself, and must itself have at least two healthy owners (EVM `TargetNotHealthy(to)`, Stellar `"target vault not healthy"`). Rescues are flagged (EVM `isRescue[id]`, Stellar `Key::Rescue(id)`), and `execute` re-checks the target's listing and health for them.
+- Multisig fallback: a vault with **zero** healthy owners lets the registry admin propose a rescue (EVM `adminRescue(to, amount, salt)`, gated on the registry's `DEFAULT_ADMIN_ROLE`, `NotAdmin()`; Stellar `admin_rescue(to, amount, salt)` with the registry admin's `require_auth`) under exactly the same target, id and delay rules. No cancel path: guardians stop a bad rescue by declaring its target.
+- The co-signer monitor (Task 9) also alerts on admin rescues (same `RescueProposed` / `rescue` events, with the admin as signer).
+
 ---
 
 ### Task 7 (SettlX): shared co-signer request auth
