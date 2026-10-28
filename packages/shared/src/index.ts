@@ -9,3 +9,4 @@ export * from './device-holder';
 export * from './prf';
 export * from './strkey';
 export * from './ed25519';
+export * from './cosigner-auth';
