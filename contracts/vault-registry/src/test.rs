@@ -420,3 +420,182 @@ fn every_configuration_change_publishes_an_event() {
     t.reg.set_keys(&c2, &k2);
     assert_eq!(seen(), expect((symbol_short!("keys"),).into_val(&t.env), (c2, k2).into_val(&t.env)));
 }
+
+// ---- stamped keys: only the admin declares the shared co-signer and cold key ----
+
+#[test]
+fn the_constructor_protects_the_cosigner_and_the_cold_key_and_nothing_else() {
+    let t = setup(DAY);
+    assert!(t.reg.is_protected(&t.cosigner));
+    assert!(t.reg.is_protected(&t.cold));
+    assert!(!t.reg.is_protected(&t.hot));
+    assert!(!t.reg.is_protected(&Address::generate(&t.env)));
+}
+
+#[test]
+#[should_panic(expected = "only the admin declares a stamped key")]
+fn a_guardian_cannot_declare_the_cosigner() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&g, &t.cosigner);
+}
+
+#[test]
+#[should_panic(expected = "only the admin declares a stamped key")]
+fn a_guardian_cannot_declare_the_cold_key() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&g, &t.cold);
+}
+
+#[test]
+fn a_refused_guardian_declaration_changes_nothing() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    assert!(t.reg.try_declare_compromised(&g, &t.cosigner).is_err());
+    assert!(t.reg.try_declare_compromised(&g, &t.cold).is_err());
+    assert!(!t.reg.is_compromised(&t.cosigner));
+    assert!(!t.reg.is_compromised(&t.cold));
+}
+
+#[test]
+fn a_stranger_cannot_declare_a_stamped_key_either() {
+    let t = setup(DAY);
+    assert!(t.reg.try_declare_compromised(&Address::generate(&t.env), &t.cold).is_err());
+    assert!(!t.reg.is_compromised(&t.cold));
+}
+
+#[test]
+fn the_admin_declares_a_stamped_key() {
+    let t = setup(DAY);
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    assert!(t.reg.is_compromised(&t.cosigner));
+    t.reg.declare_compromised(&t.admin, &t.cold);
+    assert!(t.reg.is_compromised(&t.cold));
+}
+
+#[test]
+fn a_guardian_still_declares_a_destination_or_a_server_key() {
+    let t = setup(DAY);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    let owner0 = Address::generate(&t.env);
+    t.reg.declare_compromised(&g, &owner0);
+    t.reg.declare_compromised(&g, &t.hot);
+    assert!(t.reg.is_compromised(&owner0));
+    assert!(t.reg.is_compromised(&t.hot));
+}
+
+#[test]
+fn the_admin_listed_as_a_guardian_still_declares_a_stamped_key() {
+    let t = setup(DAY);
+    t.reg.add_guardian(&t.admin);
+    t.reg.declare_compromised(&t.admin, &t.cold);
+    assert!(t.reg.is_compromised(&t.cold));
+}
+
+#[test]
+fn set_keys_protects_the_new_pair_and_never_unprotects_the_old_one() {
+    let t = setup(DAY);
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    assert!(!t.reg.is_protected(&c2));
+    t.reg.set_keys(&c2, &k2);
+    assert!(t.reg.is_protected(&c2));
+    assert!(t.reg.is_protected(&k2));
+    assert!(t.reg.is_protected(&t.cosigner));
+    assert!(t.reg.is_protected(&t.cold));
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    assert!(t.reg.try_declare_compromised(&g, &c2).is_err());
+    assert!(t.reg.try_declare_compromised(&g, &t.cosigner).is_err());
+}
+
+#[test]
+fn declaring_a_stamped_key_needs_the_admins_own_auth() {
+    let t = setup(DAY);
+    let (env, id) = (&t.env, t.reg.address.clone());
+    let g = Address::generate(env);
+    t.reg.add_guardian(&g);
+    env.set_auths(&[]);
+    // A guardian authorising a call that names the admin as `by` is not enough.
+    let r = t.reg
+        .mock_auths(&[MockAuth { address: &g, invoke: &MockAuthInvoke { contract: &id, fn_name: "declare_compromised", args: (t.admin.clone(), t.cold.clone()).into_val(env), sub_invokes: &[] } }])
+        .try_declare_compromised(&t.admin, &t.cold);
+    assert!(r.is_err());
+    assert!(!t.reg.is_compromised(&t.cold));
+    t.reg
+        .mock_auths(&[MockAuth { address: &t.admin, invoke: &MockAuthInvoke { contract: &id, fn_name: "declare_compromised", args: (t.admin.clone(), t.cold.clone()).into_val(env), sub_invokes: &[] } }])
+        .declare_compromised(&t.admin, &t.cold);
+    assert!(t.reg.is_compromised(&t.cold));
+}
+
+/// Two registry vaults, both live, the first holding `held`.
+fn two_vaults(t: &T, held: i128) -> (vault::Client<'static>, vault::Client<'static>, Address) {
+    let owner0 = Address::generate(&t.env);
+    let a = t.reg.create_vault(&t.creator, &owner0, &salt(t, 20));
+    let b = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(t, 21));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    token::StellarAssetClient::new(&t.env, &t.token).mint(&a, &held);
+    (vault::Client::new(&t.env, &a), vault::Client::new(&t.env, &b), owner0)
+}
+
+#[test]
+fn a_stranded_vault_is_rescued_into_another_registry_vault_end_to_end() {
+    let t = setup(DAY);
+    let (a, b, owner0) = two_vaults(&t, 500);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    // The guardian alone cannot take the shared keys; the admin can.
+    assert!(t.reg.try_declare_compromised(&g, &t.cosigner).is_err());
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    // A guardian declares the vault's own server key.
+    t.reg.declare_compromised(&g, &owner0);
+    assert_eq!(a.healthy_owners(), 1);
+
+    let s = salt(&t, 22);
+    // A compromised key cannot rescue; the healthy cold key can.
+    assert!(a.try_rescue(&owner0, &b.address, &500, &s).is_err());
+    assert!(a.try_rescue(&t.cosigner, &b.address, &500, &s).is_err());
+    // Nowhere but a vault: not the hot wallet.
+    assert!(a.try_rescue(&t.cold, &t.hot, &500, &s).is_err());
+    let id = a.rescue(&t.cold, &b.address, &500, &s);
+    assert!(a.try_execute(&id).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
+    assert!(a.try_execute(&id).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += 1);
+    a.execute(&id);
+    let tok = token::Client::new(&t.env, &t.token);
+    assert_eq!(tok.balance(&b.address), 500);
+    assert_eq!(tok.balance(&a.address), 0);
+}
+
+#[test]
+fn a_guardian_alone_cannot_strand_a_vault_so_rescue_stays_closed() {
+    let t = setup(DAY);
+    let (a, b, owner0) = two_vaults(&t, 500);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&g, &owner0);
+    assert!(t.reg.try_declare_compromised(&g, &t.cosigner).is_err());
+    assert!(t.reg.try_declare_compromised(&g, &t.cold).is_err());
+    assert_eq!(a.healthy_owners(), 2);
+    // Neither the healthy owners nor the declared one can rescue.
+    assert!(a.try_rescue(&t.cold, &b.address, &500, &salt(&t, 23)).is_err());
+    assert!(a.try_rescue(&t.cosigner, &b.address, &500, &salt(&t, 23)).is_err());
+    assert!(a.try_rescue(&owner0, &b.address, &500, &salt(&t, 23)).is_err());
+}
+
+#[test]
+fn a_rescue_into_a_vault_not_yet_live_is_refused() {
+    let t = setup(DAY);
+    let (a, _b, owner0) = two_vaults(&t, 500);
+    let fresh = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 24));
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    t.reg.declare_compromised(&t.admin, &owner0);
+    assert!(a.try_rescue(&t.cold, &fresh, &500, &salt(&t, 25)).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    a.rescue(&t.cold, &fresh, &500, &salt(&t, 25));
+}

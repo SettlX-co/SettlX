@@ -10,6 +10,9 @@ impl FakeRegistry {
     pub fn list(env: Env, who: Address) { let mut m: Map<Address, bool> = env.storage().instance().get(&0u32).unwrap_or(Map::new(&env)); m.set(who, true); env.storage().instance().set(&0u32, &m); }
     pub fn declare(env: Env, who: Address) { let mut m: Map<Address, bool> = env.storage().instance().get(&1u32).unwrap_or(Map::new(&env)); m.set(who.clone(), true); env.storage().instance().set(&1u32, &m);
         let mut l: Map<Address, bool> = env.storage().instance().get(&0u32).unwrap_or(Map::new(&env)); l.remove(who); env.storage().instance().set(&0u32, &l); }
+    /// Lists `who` as a destination and as a vault, as the real registry does for its own vaults.
+    pub fn list_vault(env: Env, who: Address) { Self::list(env.clone(), who.clone()); let mut m: Map<Address, bool> = env.storage().instance().get(&2u32).unwrap_or(Map::new(&env)); m.set(who, true); env.storage().instance().set(&2u32, &m); }
+    pub fn is_vault(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&2u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_destination(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&0u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_compromised(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&1u32).map(|m| m.contains_key(who)).unwrap_or(false) }
 }
@@ -235,4 +238,208 @@ fn views_report_the_configuration() {
     assert_eq!(t.v.owners().get(0).unwrap(), t.o[0]);
     assert_eq!(t.v.token(), t.tok.address);
     assert_eq!(t.v.registry(), t.reg.address);
+}
+
+// ---- rescue: a vault left with fewer than two healthy owners ----
+
+/// A second registry vault to rescue into.
+fn sibling(t: &T) -> Address {
+    let other = Address::generate(&t.env);
+    t.reg.list_vault(&other);
+    other
+}
+
+#[test]
+fn healthy_owners_counts_the_owners_not_declared() {
+    let t = setup();
+    assert_eq!(t.v.healthy_owners(), 3);
+    t.reg.declare(&t.o[0]);
+    assert_eq!(t.v.healthy_owners(), 2);
+    t.reg.declare(&t.o[2]);
+    assert_eq!(t.v.healthy_owners(), 1);
+    t.reg.declare(&t.o[1]);
+    assert_eq!(t.v.healthy_owners(), 0);
+}
+
+#[test]
+fn one_healthy_owner_rescues_into_another_vault_after_the_delay() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let s = salt(&t.env, 30);
+    let id = t.v.rescue(&t.o[2], &other, &1_000, &s);
+    assert_eq!(id, t.v.transfer_id(&other, &1_000, &s));
+    assert_eq!(t.v.pending(&id).unwrap().ready_at, t.env.ledger().timestamp() + DAY);
+    assert!(t.v.try_execute(&id).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
+    assert!(t.v.try_execute(&id).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += 1);
+    t.v.execute(&id);
+    assert_eq!(t.tok.balance(&other), 1_000);
+    assert_eq!(t.tok.balance(&t.v.address), 0);
+    assert!(t.v.spent(&id));
+}
+
+#[test]
+fn only_a_healthy_owner_can_rescue_when_one_is_left() {
+    // two declared, the third is the only healthy signer; a declared one cannot.
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[1]);
+    t.reg.declare(&t.o[2]);
+    assert!(t.v.try_rescue(&t.o[1], &other, &1, &salt(&t.env, 31)).is_err());
+    t.v.rescue(&t.o[0], &other, &1, &salt(&t.env, 31));
+}
+
+#[test]
+#[should_panic(expected = "not stranded")]
+fn rescue_is_refused_while_three_owners_are_healthy() {
+    let t = setup();
+    let other = sibling(&t);
+    t.v.rescue(&t.o[0], &other, &1, &salt(&t.env, 32));
+}
+
+#[test]
+#[should_panic(expected = "not stranded")]
+fn rescue_is_refused_while_two_owners_are_healthy_even_for_the_server_key() {
+    // One declared owner leaves two healthy; the stolen-key case: the server
+    // key alone cannot rescue, whichever key is declared.
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[0], &other, &1, &salt(&t.env, 33));
+}
+
+#[test]
+#[should_panic(expected = "not a vault")]
+fn rescue_to_a_plain_destination_is_refused() {
+    let t = setup();
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &t.hot, &1, &salt(&t.env, 34));
+}
+
+#[test]
+#[should_panic(expected = "not a vault")]
+fn rescue_to_an_unlisted_address_is_refused() {
+    let t = setup();
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &Address::generate(&t.env), &1, &salt(&t.env, 35));
+}
+
+#[test]
+#[should_panic(expected = "not a vault")]
+fn rescue_to_itself_is_refused() {
+    let t = setup();
+    t.reg.list_vault(&t.v.address);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &t.v.address, &1, &salt(&t.env, 36));
+}
+
+#[test]
+#[should_panic(expected = "signer compromised")]
+fn a_declared_owner_cannot_rescue() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[0], &other, &1, &salt(&t.env, 37));
+}
+
+#[test]
+#[should_panic(expected = "not an owner")]
+fn a_stranger_cannot_rescue() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&Address::generate(&t.env), &other, &1, &salt(&t.env, 38));
+}
+
+#[test]
+#[should_panic(expected = "zero amount")]
+fn a_zero_rescue_is_refused() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &other, &0, &salt(&t.env, 39));
+}
+
+#[test]
+fn a_rescue_id_cannot_be_reused_pending_or_spent() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let s = salt(&t.env, 40);
+    let id = t.v.rescue(&t.o[2], &other, &5, &s);
+    assert!(t.v.try_rescue(&t.o[2], &other, &5, &s).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.v.execute(&id);
+    assert!(t.v.try_rescue(&t.o[2], &other, &5, &s).is_err());
+}
+
+#[test]
+fn a_rescue_is_cancelled_by_a_healthy_owner() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let id = t.v.rescue(&t.o[2], &other, &5, &salt(&t.env, 41));
+    t.v.cancel(&t.o[2], &id);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.v.try_execute(&id).is_err());
+}
+
+#[test]
+fn a_rescue_target_delisted_before_execution_is_not_paid() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let id = t.v.rescue(&t.o[2], &other, &5, &salt(&t.env, 42));
+    t.reg.declare(&other);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.v.try_execute(&id).is_err());
+}
+
+#[test]
+fn rescue_needs_only_the_one_owner_auth_and_is_its_own_call() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.rescue(&t.o[2], &other, &5, &salt(&t.env, 43));
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.o[2]);
+    // The authorised invocation is `rescue` itself, which a `propose`
+    // signature (a different function name and argument list) can never satisfy.
+    use soroban_sdk::{testutils::AuthorizedFunction, Symbol};
+    match &auths[0].1.function {
+        AuthorizedFunction::Contract((addr, f, _)) => { assert_eq!(addr, &t.v.address); assert_eq!(f, &Symbol::new(&t.env, "rescue")); }
+        _ => panic!("expected a contract call"),
+    }
+}
+
+#[test]
+fn rescue_publishes_proposed_and_rescue_events() {
+    use soroban_sdk::{testutils::Events, vec, IntoVal, Val, Vec as SVec};
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let id = t.v.rescue(&t.o[2], &other, &5, &salt(&t.env, 44));
+    let ready = t.env.ledger().timestamp() + DAY;
+    let ev = t.env.events().all().filter_by_contract(&t.v.address);
+    let t1: SVec<Val> = (symbol_short!("proposed"), id.clone()).into_val(&t.env);
+    let t2: SVec<Val> = (symbol_short!("rescue"), id.clone()).into_val(&t.env);
+    assert_eq!(ev, vec![&t.env,
+        (t.v.address.clone(), t1, (other.clone(), 5i128, ready).into_val(&t.env)),
+        (t.v.address.clone(), t2, t.o[2].clone().into_val(&t.env)),
+    ]);
 }

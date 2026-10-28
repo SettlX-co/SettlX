@@ -37,6 +37,8 @@ pub enum Key {
     Guardian(Address),
     Creator(Address),
     FromRegistry(Address),
+    /// The shared co-signer and cold keys stamped into every vault.
+    Protected(Address),
 }
 
 /// Where reserves on Stellar may go, and the only way a vault is born.
@@ -85,6 +87,8 @@ fn list(env: &Env, who: &Address, kind: u32, active_at: u64) {
 impl VaultRegistry {
     pub fn __constructor(env: Env, admin: Address, delay: u64, vault_wasm: BytesN<32>, token: Address, cosigner: Address, cold: Address, hot: Address) {
         if delay < MIN_DELAY && !on_testnet(&env) { panic!("delay below one day"); }
+        set_flag(&env, Key::Protected(cosigner.clone()));
+        set_flag(&env, Key::Protected(cold.clone()));
         env.storage().instance().set(&Key::Config, &Config { admin, delay, vault_wasm, token, cosigner, cold });
         env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
         // The hot wallet is the deployment's first destination, live at once.
@@ -156,19 +160,26 @@ impl VaultRegistry {
         env.events().publish((symbol_short!("grd_rm"), who), ());
     }
 
-    /// For vaults created from now on.
+    /// For vaults created from now on. The new pair is protected like the old
+    /// one, and the old pair stays protected: vaults already built keep it.
     pub fn set_keys(env: Env, cosigner: Address, cold: Address) {
         let mut c = config(&env);
         c.admin.require_auth();
         c.cosigner = cosigner.clone();
         c.cold = cold.clone();
+        set_flag(&env, Key::Protected(cosigner.clone()));
+        set_flag(&env, Key::Protected(cold.clone()));
         env.storage().instance().set(&Key::Config, &c);
         env.events().publish((symbol_short!("keys"),), (cosigner, cold));
     }
 
     pub fn declare_compromised(env: Env, by: Address, who: Address) {
         by.require_auth();
-        if !flag(&env, Key::Guardian(by.clone())) && by != config(&env).admin { panic!("not a guardian"); }
+        let is_admin = by == config(&env).admin;
+        // One guardian must not be able to leave every vault with a single
+        // usable owner, so the shared keys are the admin's alone to declare.
+        if flag(&env, Key::Protected(who.clone())) && !is_admin { panic!("only the admin declares a stamped key"); }
+        if !flag(&env, Key::Guardian(by.clone())) && !is_admin { panic!("not a guardian"); }
         set_flag(&env, Key::Compromised(who.clone()));
         env.storage().persistent().remove(&Key::Entry(who.clone()));
         env.events().publish((symbol_short!("compromis"), who), by);
@@ -183,6 +194,7 @@ impl VaultRegistry {
     }
 
     pub fn is_compromised(env: Env, who: Address) -> bool { flag(&env, Key::Compromised(who)) }
+    pub fn is_protected(env: Env, who: Address) -> bool { flag(&env, Key::Protected(who)) }
     pub fn is_guardian(env: Env, who: Address) -> bool { flag(&env, Key::Guardian(who)) }
     pub fn admin(env: Env) -> Address { config(&env).admin }
     pub fn from_registry(env: Env, who: Address) -> bool { flag(&env, Key::FromRegistry(who)) }

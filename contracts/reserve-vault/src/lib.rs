@@ -9,6 +9,7 @@ const TTL_EXTEND_TO: u32 = 120 * LEDGERS_PER_DAY;
 pub trait Registry {
     fn is_destination(env: Env, who: Address) -> bool;
     fn is_compromised(env: Env, who: Address) -> bool;
+    fn is_vault(env: Env, who: Address) -> bool;
 }
 
 #[derive(Clone)]
@@ -53,6 +54,26 @@ fn not_compromised(env: &Env, who: &Address) {
     if registry(env).is_compromised(who) { panic!("signer compromised"); }
 }
 
+fn healthy_owners(env: &Env) -> u32 {
+    let r = registry(env);
+    owners(env).iter().filter(|o| !r.is_compromised(o)).count() as u32
+}
+
+/// Queues a transfer behind the delay. Callers have already checked who may
+/// ask and where it may go; this checks the amount and that the id is fresh.
+fn queue(env: &Env, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
+    if amount <= 0 { panic!("zero amount"); }
+    let id = ReserveVault::transfer_id(env.clone(), to.clone(), amount, salt);
+    let pk = Key::Pending(id.clone());
+    if env.storage().persistent().has(&pk) || env.storage().persistent().has(&Key::Spent(id.clone())) { panic!("already used"); }
+    let ready_at = env.ledger().timestamp() + get::<u64>(env, Key::Delay);
+    env.storage().persistent().set(&pk, &Pending { to: to.clone(), amount, ready_at });
+    env.storage().persistent().extend_ttl(&pk, TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.events().publish((symbol_short!("proposed"), id.clone()), (to, amount, ready_at));
+    id
+}
+
 #[contractimpl]
 impl ReserveVault {
     pub fn __constructor(env: Env, token: Address, registry: Address, delay: u64, owners: Vec<Address>) {
@@ -82,18 +103,27 @@ impl ReserveVault {
         b.require_auth();
         not_compromised(&env, &a);
         not_compromised(&env, &b);
-        if amount <= 0 { panic!("zero amount"); }
         if !registry(&env).is_destination(&to) { panic!("not a destination"); }
-        let id = Self::transfer_id(env.clone(), to.clone(), amount, salt);
-        let pk = Key::Pending(id.clone());
-        if env.storage().persistent().has(&pk) || env.storage().persistent().has(&Key::Spent(id.clone())) { panic!("already used"); }
-        let ready_at = env.ledger().timestamp() + get::<u64>(&env, Key::Delay);
-        env.storage().persistent().set(&pk, &Pending { to: to.clone(), amount, ready_at });
-        env.storage().persistent().extend_ttl(&pk, TTL_THRESHOLD, TTL_EXTEND_TO);
-        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
-        env.events().publish((symbol_short!("proposed"), id.clone()), (to, amount, ready_at));
+        queue(&env, to, amount, salt)
+    }
+
+    /// The way out for a vault that has fewer than two healthy owners: one
+    /// healthy owner queues the whole balance, or part of it, to another
+    /// vault the registry lists. It waits the same delay as any transfer, and
+    /// any healthy owner can cancel it. While two owners are healthy it is
+    /// refused, so no single key can use it.
+    pub fn rescue(env: Env, owner: Address, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
+        owner.require_auth();
+        if !is_owner(&env, &owner) { panic!("not an owner"); }
+        not_compromised(&env, &owner);
+        if healthy_owners(&env) >= 2 { panic!("not stranded"); }
+        if to == env.current_contract_address() || !registry(&env).is_vault(&to) { panic!("not a vault"); }
+        let id = queue(&env, to, amount, salt);
+        env.events().publish((symbol_short!("rescue"), id.clone()), owner);
         id
     }
+
+    pub fn healthy_owners(env: Env) -> u32 { healthy_owners(&env) }
 
     pub fn execute(env: Env, id: BytesN<32>) {
         let pk = Key::Pending(id.clone());
