@@ -1,0 +1,3 @@
+# Written on the server by the custody v2 scripts (runbook docs/runbooks/reserve-custody.md); kept outside git.
+migrate-custody-v2.state.json*
+custody-*.json
