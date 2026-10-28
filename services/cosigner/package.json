@@ -1,0 +1,23 @@
+{
+  "name": "@settlx/cosigner",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "test": "jest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@settlx/shared": "workspace:*",
+    "@stellar/stellar-sdk": "16.0.1",
+    "ethers": "^6.17.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.0.0",
+    "@types/node": "^24.0.0",
+    "jest": "^29.0.0",
+    "ts-jest": "^29.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.9.3"
+  }
+}
