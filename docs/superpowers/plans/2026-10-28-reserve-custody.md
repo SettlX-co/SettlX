@@ -1444,6 +1444,69 @@ git commit -m "Stellar reserve vault: the delay, the destination list and one-ow
 
 ---
 
+### Task 6b (private blockchain): stamped keys only the multisig declares, and a stranded vault can rescue into another vault
+
+> Amendment of 2026-10-28, after the Task 5 review. A single guardian could declare the shared co-signer and cold keys compromised; every vault would then have one usable owner, and declarations are permanent, so all reserves would be frozen for good. Decision (2026-10-28): **only the admin multisig may declare a stamped key (co-signer or cold); guardians still declare destinations and server keys alone. A vault left with fewer than two healthy owners lets any one healthy owner move its balance, after the vault's delay, into another listed registry vault — nowhere else.**
+
+**Files:**
+- Modify: `contracts/origin/VaultRegistry.sol`, `contracts/origin/VaultFactory.sol`, `contracts/origin/ReserveVault.sol`, `scripts/lib/custody-v2.ts`
+- Test: `test/origin/ReserveVault.test.ts`, `test/origin/VaultFactory.test.ts`, `test/origin/CustodyV2Deploy.test.ts` (and any existing fixture that creates factory vaults)
+
+**Interfaces:**
+- Consumes: Tasks 1–4.
+- Produces:
+  - `VaultRegistry.protectedKey(address) -> bool` (public mapping); `VaultRegistry.protect(address who)` — callable by `DEFAULT_ADMIN_ROLE` or `FACTORY_ROLE`; reverts `ZeroAddress` on zero; idempotent; never unset; emits `KeyProtected(address indexed who)`.
+  - `VaultRegistry.declareCompromised(who)`: when `protectedKey[who]`, only `DEFAULT_ADMIN_ROLE` may call (revert `AccessControlUnauthorizedAccount(msg.sender, DEFAULT_ADMIN_ROLE)`); otherwise unchanged (guardian or admin).
+  - `VaultFactory.setKeys(cosigner, cold)` calls `registry.protect(cosigner)` and `registry.protect(cold)`. `VaultFactory.create(owner0)` reverts `KeysNotProtected()` unless `registry.protectedKey(cosigner)` and `registry.protectedKey(cold)` — a deployment that forgot to protect fails closed.
+  - `deployCustodyV2()` calls `registry.protect(cosigner)` and `registry.protect(cold)` while the deployer is still admin (before renouncing). The test asserts both are protected.
+  - `ReserveVault`:
+    - `IVaultRegistry` gains `isVault(address) -> bool`.
+    - `RESCUE_TYPEHASH = keccak256("Rescue(address to,uint256 amount,bytes32 salt)")`; `rescueDigest(to, amount, salt) -> bytes32` (EIP-712, same domain).
+    - `healthyOwners() -> uint8`: owners not declared compromised.
+    - `proposeRescue(address to, uint256 amount, bytes32 salt, bytes sig) -> bytes32 id`: recovers the signer of `rescueDigest`; reverts `NotAnOwner` if not an owner, `SignerCompromised(signer)` if declared, `NotStranded()` if `healthyOwners() >= 2`, `NotAVault(to)` unless `registry.isVault(to) && to != address(this)`; same amount and id rules as `propose` (id = `transferId(to, amount, salt)`, `AlreadyUsed` if pending or spent); pending with `readyAt = now + delay`; emits `Proposed(id, to, amount, readyAt)` and `RescueProposed(id, signer)`.
+    - `execute` and `cancel` unchanged (execute re-checks `isDestination(to)`, which a listed vault satisfies).
+  - Update the registry's header comment: guardians declare destinations and server keys; the multisig declares stamped keys; a stranded vault rescues into another vault.
+
+**Tests (must exist):**
+- a guardian cannot declare a protected key; the admin can;
+- `setKeys` protects the new keys; old keys stay protected;
+- `create` reverts `KeysNotProtected` on a factory whose keys were never protected;
+- after the admin declares the co-signer and a guardian declares a vault's owner0, a two-signature `propose` fails, and the cold owner's `proposeRescue` to another listed vault executes after the delay and moves the funds;
+- `proposeRescue` reverts `NotStranded` while two owners are healthy, `NotAVault` for a payout-kind destination, for an unlisted address and for the vault itself, `SignerCompromised` for a declared signer, `NotAnOwner` for a stranger, and the delay is enforced;
+- `deployCustodyV2` leaves cosigner and cold protected.
+
+After the contracts compile, re-run Task 4 Step 6 (copy ABI-only JSON for `VaultFactory`, `VaultRegistry`, `RedemptionPayout`, `ReserveVault` into `D:\Sermium\SettlX\services\deal-engine\src\rails\reserves\abi\`); those files stay uncommitted until Task 11.
+
+Commit message: `A single guardian can no longer freeze the reserves: only the multisig declares the co-signer or cold key, and a vault left with one healthy owner can rescue into another vault after the delay`
+
+---
+
+### Task 6c (SettlX): the same on Stellar
+
+**Files:**
+- Modify: `contracts/vault-registry/src/lib.rs`, `contracts/vault-registry/src/test.rs`, `contracts/reserve-vault/src/lib.rs`, `contracts/reserve-vault/src/test.rs`
+
+**Interfaces:**
+- Registry:
+  - `Key::Protected(Address)` flag. The constructor protects `cosigner` and `cold`; `set_keys` protects the new pair (never unprotects old ones).
+  - `declare_compromised(by, who)`: when `who` is protected, `by` must be the admin (panic `"only the admin declares a stamped key"`); otherwise unchanged (guardian or admin).
+  - view `is_protected(who) -> bool`.
+- Vault:
+  - the registry client gains `is_vault(who) -> bool`.
+  - `healthy_owners() -> u32` (view).
+  - `rescue(env, owner: Address, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32>`: `owner.require_auth()`; owner must be an owner (`"not an owner"`) and not compromised (`"signer compromised"`); `healthy_owners() < 2` (`"not stranded"`); `registry.is_vault(to)` and `to != current_contract_address()` (`"not a vault"`); `amount > 0`; id = `transfer_id(to, amount, salt)`, not pending or spent; pending with `ready_at = now + delay`; extend TTLs like `propose`; publish the same event `propose` publishes plus `("rescue", id)` with the owner as data.
+  - `execute` and `cancel` unchanged.
+
+**Tests (must exist):** the Stellar equivalents of Task 6b's list — guardian refused on a protected key and admin allowed; `set_keys` protects the new pair; end to end in the registry crate with the real vault wasm: admin declares the cosigner, a guardian declares a vault's owner0, the cold owner rescues into another registry vault, `execute` after the delay moves the funds; `rescue` refused while two owners are healthy, to a non-vault, to itself, by a compromised or non-owner signer, and before the delay.
+
+Build both release wasms after the tests pass (`cargo build -p reserve-vault --target wasm32v1-none --release`, same for `vault-registry`).
+
+Commit message: `On Stellar too, only the admin declares a stamped key, and a vault left with one healthy owner can rescue into another vault after the delay`
+
+**Downstream (later tasks must honour):** the co-signer monitor (Task 9) alerts on `RescueProposed` / `rescue` and on `KeyProtected`; the custody check (Task 14) asserts cosigner and cold are protected on both registries; the runbook (Task 16) documents who declares what and the rescue procedure.
+
+---
+
 ### Task 7 (SettlX): shared co-signer request auth
 
 **Files:**
