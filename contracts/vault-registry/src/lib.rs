@@ -101,6 +101,8 @@ impl VaultRegistry {
         if flag(&env, Key::Compromised(creator.clone())) { panic!("creator is compromised"); }
         if flag(&env, Key::Compromised(owner0.clone())) { panic!("owner is compromised"); }
         let c = config(&env);
+        // A key declared before it was stamped would be born into every new vault dead.
+        if flag(&env, Key::Compromised(c.cosigner.clone())) || flag(&env, Key::Compromised(c.cold.clone())) { panic!("key is compromised"); }
         let owners: Vec<Address> = soroban_sdk::vec![&env, owner0, c.cosigner.clone(), c.cold.clone()];
         let vault = env.deployer().with_current_contract(salt)
             .deploy_v2(c.vault_wasm.clone(), (c.token.clone(), env.current_contract_address(), c.delay, owners));
@@ -165,6 +167,9 @@ impl VaultRegistry {
     pub fn set_keys(env: Env, cosigner: Address, cold: Address) {
         let mut c = config(&env);
         c.admin.require_auth();
+        // A rotation is public before it runs; a key a guardian declared in
+        // the meantime must not be stamped into new vaults.
+        if flag(&env, Key::Compromised(cosigner.clone())) || flag(&env, Key::Compromised(cold.clone())) { panic!("key is compromised"); }
         c.cosigner = cosigner.clone();
         c.cold = cold.clone();
         set_flag(&env, Key::Protected(cosigner.clone()));

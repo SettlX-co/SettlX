@@ -615,3 +615,96 @@ fn a_rescue_into_a_vault_with_no_usable_owner_is_refused_end_to_end() {
     assert_eq!(b.healthy_owners(), 1);
     assert!(a.try_rescue(&t.cold, &b.address, &500, &salt(&t, 26)).is_err());
 }
+
+// ---- a declared key cannot be (re)stamped into new vaults ----
+
+#[test]
+#[should_panic(expected = "key is compromised")]
+fn set_keys_refuses_a_declared_cosigner() {
+    let t = setup(DAY);
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&g, &c2); // announced rotation, declared before it ran
+    t.reg.set_keys(&c2, &k2);
+}
+
+#[test]
+fn set_keys_refuses_either_declared_key_and_changes_nothing() {
+    let t = setup(DAY);
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    t.reg.declare_compromised(&t.admin, &k2);
+    assert!(t.reg.try_set_keys(&c2, &k2).is_err());
+    assert_eq!(t.reg.keys(), (t.cosigner.clone(), t.cold.clone()));
+    assert!(!t.reg.is_protected(&c2));
+}
+
+#[test]
+#[should_panic(expected = "key is compromised")]
+fn a_vault_cannot_be_created_while_the_configured_cosigner_is_declared() {
+    let t = setup(DAY);
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 30));
+}
+
+#[test]
+fn a_vault_cannot_be_created_while_the_configured_cold_key_is_declared_until_keys_are_rotated() {
+    let t = setup(DAY);
+    t.reg.declare_compromised(&t.admin, &t.cold);
+    assert!(t.reg.try_create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 31)).is_err());
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    t.reg.set_keys(&c2, &k2);
+    let v = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 31));
+    assert_eq!(vault::Client::new(&t.env, &v).healthy_owners(), 3);
+}
+
+// ---- admin_rescue end to end ----
+
+#[test]
+fn the_admin_rescues_a_vault_whose_three_owners_are_all_declared() {
+    let t = setup(DAY);
+    let (a, _b, owner0) = two_vaults(&t, 500);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    // Admin declares both stamped keys, then rotates to a fresh pair.
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    t.reg.declare_compromised(&t.admin, &t.cold);
+    let (c2, k2) = (Address::generate(&t.env), Address::generate(&t.env));
+    t.reg.set_keys(&c2, &k2);
+    // One guardian declares the stranded vault's own key before it rescues.
+    t.reg.declare_compromised(&g, &owner0);
+    assert_eq!(a.healthy_owners(), 0);
+    let healthy = t.reg.create_vault(&t.creator, &Address::generate(&t.env), &salt(&t, 40));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    let h = vault::Client::new(&t.env, &healthy);
+    assert_eq!(h.healthy_owners(), 3);
+
+    // No owner can act; the admin can.
+    let s = salt(&t, 41);
+    assert!(a.try_rescue(&owner0, &h.address, &500, &s).is_err());
+    assert!(a.try_rescue(&t.cold, &h.address, &500, &s).is_err());
+    let id = a.admin_rescue(&h.address, &500, &s);
+    assert!(a.try_execute(&id).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
+    assert!(a.try_execute(&id).is_err());
+    let tok = token::Client::new(&t.env, &t.token);
+    assert_eq!(tok.balance(&h.address), 0);
+    t.env.ledger().with_mut(|l| l.timestamp += 1);
+    a.execute(&id);
+    assert_eq!(tok.balance(&h.address), 500);
+    assert_eq!(tok.balance(&a.address), 0);
+}
+
+#[test]
+fn admin_rescue_is_closed_while_any_owner_is_healthy() {
+    let t = setup(DAY);
+    let (a, b, owner0) = two_vaults(&t, 500);
+    let g = Address::generate(&t.env);
+    t.reg.add_guardian(&g);
+    t.reg.declare_compromised(&g, &owner0);
+    // cosigner and cold healthy: not stranded
+    assert!(a.try_admin_rescue(&b.address, &500, &salt(&t, 42)).is_err());
+    t.reg.declare_compromised(&t.admin, &t.cosigner);
+    assert_eq!(a.healthy_owners(), 1);
+    assert!(a.try_admin_rescue(&b.address, &500, &salt(&t, 42)).is_err());
+}

@@ -10,6 +10,7 @@ pub trait Registry {
     fn is_destination(env: Env, who: Address) -> bool;
     fn is_compromised(env: Env, who: Address) -> bool;
     fn is_vault(env: Env, who: Address) -> bool;
+    fn admin(env: Env) -> Address;
 }
 
 /// The one thing asked of another vault: how many of its owners are healthy.
@@ -89,6 +90,19 @@ fn queue(env: &Env, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
     id
 }
 
+/// A rescue's target rules and queueing, shared by `rescue` and `admin_rescue`:
+/// another registry vault, never this one, with two healthy owners of its own.
+fn queue_rescue(env: &Env, to: Address, amount: i128, salt: BytesN<32>, by: Address) -> BytesN<32> {
+    if to == env.current_contract_address() || !registry(env).is_vault(&to) { panic!("not a vault"); }
+    target_is_healthy(env, &to);
+    let id = queue(env, to, amount, salt);
+    let rk = Key::Rescue(id.clone());
+    env.storage().persistent().set(&rk, &true);
+    env.storage().persistent().extend_ttl(&rk, TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.events().publish((symbol_short!("rescue"), id.clone()), by);
+    id
+}
+
 #[contractimpl]
 impl ReserveVault {
     pub fn __constructor(env: Env, token: Address, registry: Address, delay: u64, owners: Vec<Address>) {
@@ -132,14 +146,18 @@ impl ReserveVault {
         if !is_owner(&env, &owner) { panic!("not an owner"); }
         not_compromised(&env, &owner);
         if healthy_owners(&env) >= 2 { panic!("not stranded"); }
-        if to == env.current_contract_address() || !registry(&env).is_vault(&to) { panic!("not a vault"); }
-        target_is_healthy(&env, &to);
-        let id = queue(&env, to, amount, salt);
-        let rk = Key::Rescue(id.clone());
-        env.storage().persistent().set(&rk, &true);
-        env.storage().persistent().extend_ttl(&rk, TTL_THRESHOLD, TTL_EXTEND_TO);
-        env.events().publish((symbol_short!("rescue"), id.clone()), owner);
-        id
+        queue_rescue(&env, to, amount, salt, owner)
+    }
+
+    /// The last way out: when every owner has been declared, the registry
+    /// admin (a multisig) can queue the balance to a healthy vault, under the
+    /// same target rules and delay as `rescue`. While any owner is healthy it
+    /// is refused, so the admin does not stand in for the owners.
+    pub fn admin_rescue(env: Env, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
+        let admin = registry(&env).admin();
+        admin.require_auth();
+        if healthy_owners(&env) != 0 { panic!("not stranded"); }
+        queue_rescue(&env, to, amount, salt, admin)
     }
 
     pub fn healthy_owners(env: Env) -> u32 { healthy_owners(&env) }

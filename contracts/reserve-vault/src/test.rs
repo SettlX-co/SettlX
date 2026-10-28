@@ -12,6 +12,8 @@ impl FakeRegistry {
         let mut l: Map<Address, bool> = env.storage().instance().get(&0u32).unwrap_or(Map::new(&env)); l.remove(who); env.storage().instance().set(&0u32, &l); }
     /// Lists `who` as a destination and as a vault, as the real registry does for its own vaults.
     pub fn list_vault(env: Env, who: Address) { Self::list(env.clone(), who.clone()); let mut m: Map<Address, bool> = env.storage().instance().get(&2u32).unwrap_or(Map::new(&env)); m.set(who, true); env.storage().instance().set(&2u32, &m); }
+    pub fn set_admin(env: Env, who: Address) { env.storage().instance().set(&3u32, &who); }
+    pub fn admin(env: Env) -> Address { env.storage().instance().get(&3u32).unwrap() }
     pub fn is_vault(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&2u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_destination(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&0u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_compromised(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&1u32).map(|m| m.contains_key(who)).unwrap_or(false) }
@@ -19,7 +21,7 @@ impl FakeRegistry {
 
 const DAY: u64 = 86_400;
 
-struct T { env: Env, v: ReserveVaultClient<'static>, reg: FakeRegistryClient<'static>, tok: token::Client<'static>, o: [Address; 3], hot: Address }
+struct T { admin: Address, env: Env, v: ReserveVaultClient<'static>, reg: FakeRegistryClient<'static>, tok: token::Client<'static>, o: [Address; 3], hot: Address }
 
 fn setup() -> T {
     let env = Env::default();
@@ -35,7 +37,9 @@ fn setup() -> T {
     token::StellarAssetClient::new(&env, &sac.address()).mint(&id, &1_000);
     let hot = Address::generate(&env);
     reg.list(&hot);
-    T { tok: token::Client::new(&env, &sac.address()), env, v, reg, o, hot }
+    let reg_admin = Address::generate(&env);
+    reg.set_admin(&reg_admin);
+    T { admin: reg_admin, tok: token::Client::new(&env, &sac.address()), env, v, reg, o, hot }
 }
 
 fn salt(env: &Env, n: u8) -> BytesN<32> { BytesN::from_array(env, &[n; 32]) }
@@ -497,4 +501,167 @@ fn an_ordinary_transfer_is_not_held_back_by_the_target_health_check() {
     t.env.ledger().with_mut(|l| l.timestamp += DAY);
     t.v.execute(&id);
     assert_eq!(t.tok.balance(&t.hot), 7);
+}
+
+// ---- admin_rescue: every owner declared, the admin multisig is the way out ----
+
+fn strand(t: &T) { for o in &t.o { t.reg.declare(o); } }
+
+#[test]
+fn the_admin_rescues_a_vault_with_no_healthy_owner_after_the_delay() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    assert_eq!(t.v.healthy_owners(), 0);
+    let s = salt(&t.env, 60);
+    let id = t.v.admin_rescue(&other, &1_000, &s);
+    assert_eq!(id, t.v.transfer_id(&other, &1_000, &s));
+    assert_eq!(t.v.pending(&id).unwrap().ready_at, t.env.ledger().timestamp() + DAY);
+    assert!(t.v.try_execute(&id).is_err());
+    assert_eq!(t.tok.balance(&other), 0);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY - 1);
+    assert!(t.v.try_execute(&id).is_err());
+    t.env.ledger().with_mut(|l| l.timestamp += 1);
+    t.v.execute(&id);
+    assert_eq!(t.tok.balance(&other), 1_000);
+    assert!(t.v.spent(&id));
+}
+
+#[test]
+#[should_panic(expected = "not stranded")]
+fn admin_rescue_is_refused_while_one_owner_is_healthy() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.v.admin_rescue(&other, &1, &salt(&t.env, 61));
+}
+
+#[test]
+#[should_panic(expected = "not stranded")]
+fn admin_rescue_is_refused_while_all_owners_are_healthy() {
+    let t = setup();
+    let other = sibling(&t);
+    t.v.admin_rescue(&other, &1, &salt(&t.env, 62));
+}
+
+#[test]
+fn admin_rescue_needs_the_admins_own_auth() {
+    use soroban_sdk::{testutils::{MockAuth, MockAuthInvoke}, IntoVal};
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    let s = salt(&t.env, 63);
+    t.env.set_auths(&[]);
+    let call = |who: &Address| t.v.mock_auths(&[MockAuth {
+        address: who,
+        invoke: &MockAuthInvoke { contract: &t.v.address, fn_name: "admin_rescue", args: (other.clone(), 5i128, s.clone()).into_val(&t.env), sub_invokes: &[] },
+    }]).try_admin_rescue(&other, &5, &s);
+    // An owner, a stranger: refused. The admin: accepted.
+    assert!(call(&t.o[2]).is_err());
+    assert!(call(&Address::generate(&t.env)).is_err());
+    assert!(t.v.pending(&t.v.transfer_id(&other, &5, &s)).is_none());
+    assert!(call(&t.admin).is_ok());
+}
+
+#[test]
+fn the_admin_rescue_auth_is_its_own_call() {
+    use soroban_sdk::{testutils::AuthorizedFunction, Symbol};
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    t.v.admin_rescue(&other, &5, &salt(&t.env, 64));
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.admin);
+    match &auths[0].1.function {
+        AuthorizedFunction::Contract((addr, f, _)) => { assert_eq!(addr, &t.v.address); assert_eq!(f, &Symbol::new(&t.env, "admin_rescue")); }
+        _ => panic!("expected a contract call"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "target vault not healthy")]
+fn admin_rescue_into_an_unhealthy_vault_is_refused() {
+    let t = setup();
+    let other = sibling(&t);
+    let theirs = ReserveVaultClient::new(&t.env, &other).owners();
+    t.reg.declare(&theirs.get(0).unwrap());
+    t.reg.declare(&theirs.get(1).unwrap());
+    strand(&t);
+    t.v.admin_rescue(&other, &1, &salt(&t.env, 65));
+}
+
+#[test]
+#[should_panic(expected = "not a vault")]
+fn admin_rescue_to_a_plain_destination_is_refused() {
+    let t = setup();
+    strand(&t);
+    t.v.admin_rescue(&t.hot, &1, &salt(&t.env, 66));
+}
+
+#[test]
+#[should_panic(expected = "not a vault")]
+fn admin_rescue_to_itself_is_refused() {
+    let t = setup();
+    t.reg.list_vault(&t.v.address);
+    strand(&t);
+    t.v.admin_rescue(&t.v.address, &1, &salt(&t.env, 67));
+}
+
+#[test]
+#[should_panic(expected = "zero amount")]
+fn a_zero_admin_rescue_is_refused() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    t.v.admin_rescue(&other, &0, &salt(&t.env, 68));
+}
+
+#[test]
+fn an_admin_rescue_target_declared_or_unhealthy_during_the_delay_is_not_paid() {
+    let t = setup();
+    strand(&t);
+    // declared during the delay
+    let a = sibling(&t);
+    let id = t.v.admin_rescue(&a, &5, &salt(&t.env, 69));
+    t.reg.declare(&a);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.v.try_execute(&id).is_err());
+    // owners declared during the delay
+    let b = sibling(&t);
+    let theirs = ReserveVaultClient::new(&t.env, &b).owners();
+    let id2 = t.v.admin_rescue(&b, &5, &salt(&t.env, 70));
+    t.reg.declare(&theirs.get(0).unwrap());
+    t.reg.declare(&theirs.get(1).unwrap());
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.v.try_execute(&id2).is_err());
+    assert_eq!(t.tok.balance(&b), 0);
+}
+
+#[test]
+fn admin_rescue_publishes_proposed_and_rescue_events_with_the_admin_as_data() {
+    use soroban_sdk::{testutils::Events, vec, IntoVal, Val, Vec as SVec};
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    let id = t.v.admin_rescue(&other, &5, &salt(&t.env, 71));
+    let ready = t.env.ledger().timestamp() + DAY;
+    let ev = t.env.events().all().filter_by_contract(&t.v.address);
+    let t1: SVec<Val> = (symbol_short!("proposed"), id.clone()).into_val(&t.env);
+    let t2: SVec<Val> = (symbol_short!("rescue"), id.clone()).into_val(&t.env);
+    assert_eq!(ev, vec![&t.env,
+        (t.v.address.clone(), t1, (other.clone(), 5i128, ready).into_val(&t.env)),
+        (t.v.address.clone(), t2, t.admin.clone().into_val(&t.env)),
+    ]);
+}
+
+#[test]
+fn an_admin_rescue_id_cannot_be_reused() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    let s = salt(&t.env, 72);
+    t.v.admin_rescue(&other, &5, &s);
+    assert!(t.v.try_admin_rescue(&other, &5, &s).is_err());
 }
