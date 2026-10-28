@@ -830,9 +830,10 @@ export const railVaults = pgTable('rail_vaults', {
 });
 
 /**
- * DEVNET ONLY: the owner keys of each vault, encrypted under the platform's
- * global key. In production each owner key lives with a different holder
- * (SettlX, a custodian, a trustee) and never in this database.
+ * The deal-engine's own owner key (owner 0) of each vault, encrypted under
+ * the platform's global key. Owners 1 and 2 (co-signer, cold) are never
+ * stored here. Pre-v2 vaults had three rows each; migrate-custody-v2.ts
+ * removes them.
  */
 export const railVaultKeys = pgTable('rail_vault_keys', {
   id: uuid('id').primaryKey().defaultRandom(),

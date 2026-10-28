@@ -1,122 +1,98 @@
-import {
-  BASE_FEE, Keypair, Memo, Operation, TransactionBuilder, type Transaction,
-} from '@stellar/stellar-sdk';
-import { toStellarAmount } from '../fees';
-import { assetBalance, findByMemo, type StellarRail } from '../stellar';
+import { randomBytes } from 'node:crypto';
+import { Address, Keypair, nativeToScVal } from '@stellar/stellar-sdk';
+import { assetBalance, type StellarRail } from '../stellar';
+import { invoke, readContract, type InvokeDeps } from '../soroban';
+import { cosignerPost } from './cosigner';
 import type { MoveRow, ReserveDriver, VaultRow } from './runner';
 
 /**
- * Reserve vaults on Stellar: plain accounts with native multisig.
+ * Reserve vaults on Stellar, custody v2: Soroban vault contracts built by the
+ * vault registry, owned by [owner0, cosigner, cold]. The contract enforces
+ * the delay, the destination list and one-owner cancel; this service holds
+ * owner0 only. Deposits land in the hot wallet (the treasury account) and
+ * spare float is parked into vaults with a token transfer. Guardians act
+ * from their own wallets, never through this service.
  *
- * Each vault account has three owner keys of weight 1, its own master key
- * set to weight 0 (thrown away at creation), and thresholds low 1, medium 2,
- * high 2. So:
- *   - a payment out needs two owners (medium);
- *   - BUMPING THE SEQUENCE NUMBER needs one owner (low) -- and that is the
- *     cancel: a transfer out is pre-signed against the next sequence number,
- *     so moving the sequence on makes it invalid for ever.
- *
- * The delay is the transaction's own time bound: a transfer out is signed
- * with minTime = now + delay, so the network refuses it before then.
- * Stellar has no registry contract, so "only to listed wallets" is enforced
- * by SettlX when it proposes; the delay and the one-owner cancel are what
- * stop a theft by two stolen keys.
- *
- * A vault holds no XLM: its reserves and fees are sponsored.
+ * `move.signed` carries the vault's transfer id (hex) for Stellar moves.
  */
-export function stellarReserveDriver(rail: StellarRail, delaySecs: number, decimals: number): ReserveDriver {
-  const fee = (n: number) => String(Number(BASE_FEE) * n);
-  const bump = async (tx: Transaction) => {
-    const fb = TransactionBuilder.buildFeeBumpTransaction(rail.sponsor, fee(10), tx, rail.passphrase);
-    fb.sign(rail.sponsor);
-    return (await rail.horizon.submitTransaction(fb)).hash;
+
+/** What the co-signer is asked for at /v1/stellar/authorize, and what it answers. */
+export type StellarAuthorize = (body: { entry: string; validUntilLedger: number; reason: MoveRow['reason'] }) => Promise<{ entry: string }>;
+
+const TOKEN_DECIMALS = 7; // a Stellar Asset Contract counts in stroops
+const KIND_NONE = 0;
+
+export function stellarReserveDriver(
+  rail: StellarRail, registry: string, decimals: number,
+  invokeFn = invoke, readFn = readContract,
+  authorize: StellarAuthorize = (b) => cosignerPost('/v1/stellar/authorize', b),
+): ReserveDriver {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > TOKEN_DECIMALS) {
+    throw new Error(`rail decimals ${decimals} cannot be expressed in stroops (${TOKEN_DECIMALS} decimals)`);
+  }
+  const d: InvokeDeps = { server: rail.soroban, passphrase: rail.passphrase, source: rail.sponsor };
+  const sac = rail.asset.contractId(rail.passphrase);
+  const addr = (s: string) => new Address(s).toScVal();
+  // The token contract counts in stroops (7 decimals); the planner and the
+  // database count in the rail's units (`decimals`). Convert at this edge only:
+  // out exactly, back in rounded down (a fraction of a unit is never counted as held).
+  const scale = 10n ** BigInt(TOKEN_DECIMALS - decimals);
+  const i128 = (n: bigint) => nativeToScVal(n * scale, { type: 'i128' });
+  const fromStroops = (v: unknown) => BigInt((v as bigint | number | null) ?? 0) / scale;
+  const bytes32 = (hex: string) => {
+    const b = Buffer.from(hex.replace(/^0x/, ''), 'hex');
+    if (b.length !== 32) throw new Error('expected 32 bytes');
+    return nativeToScVal(b);
   };
 
   return {
     network: 'stellar-testnet',
-    oneOutflowPerVault: true,
+    oneOutflowPerVault: false,
     hotAddress: () => rail.treasury.publicKey(),
     hotBalance: () => assetBalance(rail, rail.treasury.publicKey(), decimals),
     inflowBalance: async () => 0n,
-    vaultBalance: (address) => assetBalance(rail, address, decimals).catch(() => 0n),
+    vaultBalance: async (address) => fromStroops(await readFn(d, sac, 'balance', [addr(address)])),
 
     async createVault() {
-      const vault = Keypair.random();
-      const owners = [Keypair.random(), Keypair.random(), Keypair.random()];
-      const sponsor = await rail.horizon.loadAccount(rail.sponsor.publicKey());
-      const src = { source: vault.publicKey() };
-      const b = new TransactionBuilder(sponsor, { fee: fee(10), networkPassphrase: rail.passphrase })
-        .addOperation(Operation.beginSponsoringFutureReserves({ sponsoredId: vault.publicKey() }))
-        .addOperation(Operation.createAccount({ destination: vault.publicKey(), startingBalance: '0' }))
-        .addOperation(Operation.changeTrust({ asset: rail.asset, ...src }));
-      for (const o of owners) b.addOperation(Operation.setOptions({ signer: { ed25519PublicKey: o.publicKey(), weight: 1 }, ...src }));
-      b.addOperation(Operation.setOptions({ masterWeight: 0, lowThreshold: 1, medThreshold: 2, highThreshold: 2, ...src }))
-        .addOperation(Operation.endSponsoringFutureReserves(src));
-      const tx = b.setTimeout(120).build();
-      tx.sign(rail.sponsor, vault);
-      await rail.horizon.submitTransaction(tx);
-      // The vault's own key now has no weight: it is not kept.
-      return {
-        address: vault.publicKey(),
-        owners: owners.map((o) => o.publicKey()),
-        secrets: owners.map((o) => o.secret()),
-        activeAt: new Date(),
-      };
+      const owner0 = Keypair.random();
+      const salt = randomBytes(32).toString('hex');
+      const { value } = await invokeFn(d, registry, 'create_vault',
+        [addr(rail.sponsor.publicKey()), addr(owner0.publicKey()), bytes32(salt)], [rail.sponsor]);
+      const address = String(value);
+      // The owners the vault itself was built with, in their fixed order [server, cosigner, cold].
+      const owners = ((await readFn(d, address, 'owners', [])) as string[]).map(String);
+      if (owners.length !== 3 || owners[0] !== owner0.publicKey()) throw new Error(`vault ${address} is not owned by the owner 0 kept here`);
+      const delay = Number(await readFn(d, registry, 'delay', []));
+      return { address, owners, serverSecret: owner0.secret(), activeAt: new Date(Date.now() + delay * 1000) };
     },
 
-    async sweep() {
-      throw new Error('Stellar deposits are swept into the hot wallet; nothing to sweep');
-    },
+    async sweep() { throw new Error('Stellar deposits land in the hot wallet; nothing to sweep'); },
 
-    async park(vault, amount) {
-      const src = await rail.horizon.loadAccount(rail.treasury.publicKey());
-      const tx = new TransactionBuilder(src, { fee: fee(2), networkPassphrase: rail.passphrase })
-        .addOperation(Operation.payment({ destination: vault, asset: rail.asset, amount: toStellarAmount(amount) }))
-        .setTimeout(120).build();
-      tx.sign(rail.treasury);
-      return bump(tx);
-    },
+    park: async (vault, amount) => (await invokeFn(d, sac, 'transfer',
+      [addr(rail.treasury.publicKey()), addr(vault), i128(amount)], [rail.treasury])).hash,
 
-    async proposeMove(vault: VaultRow, secrets: string[], to: string, amount: bigint, ref: string) {
-      const account = await rail.horizon.loadAccount(vault.address);
-      const minTime = Math.floor(Date.now() / 1000) + delaySecs;
-      const tx = new TransactionBuilder(account, {
-        fee: fee(2), networkPassphrase: rail.passphrase,
-        timebounds: { minTime, maxTime: minTime + 7 * 24 * 3600 },
-      })
-        .addMemo(Memo.hash(ref.replace(/^0x/, '')))
-        .addOperation(Operation.payment({ destination: to, asset: rail.asset, amount: toStellarAmount(amount) }))
-        .build();
-      // Two owners: the medium threshold a payment needs.
-      tx.sign(Keypair.fromSecret(secrets[0]), Keypair.fromSecret(secrets[1]));
-      return { readyAt: new Date(minTime * 1000), signed: tx.toXDR() };
+    async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason']) {
+      const owner0 = Keypair.fromSecret(serverSecret);
+      const [, cosigner] = (await readFn(d, vault.address, 'owners', [])) as string[];
+      const { hash, value } = await invokeFn(d, vault.address, 'propose',
+        [addr(owner0.publicKey()), addr(cosigner), addr(to), i128(amount), bytes32(ref)], [owner0],
+        async (entry, validUntilLedger) => (await authorize({ entry, validUntilLedger, reason })).entry);
+      const id = Buffer.from(value as Uint8Array).toString('hex');
+      const p = await readFn(d, vault.address, 'pending', [bytes32(id)]);
+      return { readyAt: new Date(Number(p?.ready_at ?? 0) * 1000), signed: id, tx: hash };
     },
 
     async executeMove(vault: VaultRow, move: MoveRow) {
-      const done = await findByMemo(rail, vault.address, move.ref);
-      if (done) return done;
-      if (!move.signed) throw new Error('the transfer was never signed');
-      const tx = TransactionBuilder.fromXDR(move.signed, rail.passphrase) as Transaction;
-      return bump(tx);
+      const id = move.signed;
+      if (!id) throw new Error('move has no transfer id');
+      if (await readFn(d, vault.address, 'spent', [bytes32(id)])) return `already-done:${id}`;
+      return (await invokeFn(d, vault.address, 'execute', [bytes32(id)], [])).hash;
     },
 
-    async retire() {
-      // Nothing to do on the chain: an empty vault simply receives nothing more.
+    async retire(vault: VaultRow) {
+      // Already off the registry's list (retired earlier, or removed): nothing to do.
+      if (Number(await readFn(d, registry, 'kind_of', [addr(vault.address)])) === KIND_NONE) return;
+      await invokeFn(d, registry, 'retire_vault', [addr(rail.sponsor.publicKey()), addr(vault.address)], [rail.sponsor]);
     },
   };
-}
-
-/**
- * Cancel a pending transfer out of a Stellar vault: one owner moves the
- * vault's sequence number on, and the pre-signed transfer can never be valid.
- */
-export async function cancelStellarMove(rail: StellarRail, vaultAddress: string, ownerSecret: string): Promise<string> {
-  const account = await rail.horizon.loadAccount(vaultAddress);
-  const tx = new TransactionBuilder(account, { fee: String(Number(BASE_FEE) * 2), networkPassphrase: rail.passphrase })
-    .addOperation(Operation.bumpSequence({ bumpTo: (BigInt(account.sequenceNumber()) + 10n).toString() }))
-    .setTimeout(120).build();
-  tx.sign(Keypair.fromSecret(ownerSecret));
-  const fb = TransactionBuilder.buildFeeBumpTransaction(rail.sponsor, String(Number(BASE_FEE) * 10), tx, rail.passphrase);
-  fb.sign(rail.sponsor);
-  return (await rail.horizon.submitTransaction(fb)).hash;
 }

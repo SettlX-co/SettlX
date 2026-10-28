@@ -42,11 +42,16 @@ export interface ReserveDriver {
   /** Deposits landed and not yet swept (Sepolia's deposit contract); 0 where deposits land in the hot wallet. */
   inflowBalance(): Promise<bigint>;
   vaultBalance(address: string): Promise<bigint>;
-  /** Open a fresh vault with fresh owner keys. Returns when it may be used. */
-  createVault(): Promise<{ address: string; owners: string[]; secrets: string[]; activeAt: Date }>;
+  /**
+   * Open a fresh vault: owner 0 is a new key held here; owners 1 and 2 are the
+   * co-signer's and the cold key, stamped by the registry. `serverSecret` is
+   * owner 0's key, the only one this service ever holds. Returns when it may be used.
+   */
+  createVault(): Promise<{ address: string; owners: string[]; serverSecret: string; activeAt: Date }>;
   sweep(vault: string, amount: bigint): Promise<string>;
   park(vault: string, amount: bigint): Promise<string>;
-  proposeMove(vault: VaultRow, secrets: string[], to: string, amount: bigint, ref: string): Promise<{ readyAt: Date; signed?: string; tx?: string }>;
+  /** Sign as owner 0 with `serverSecret` and obtain the co-signer's signature for `reason`. */
+  proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason']): Promise<{ readyAt: Date; signed?: string; tx?: string }>;
   executeMove(vault: VaultRow, move: MoveRow): Promise<string>;
   retire(vault: VaultRow): Promise<void>;
 }
@@ -54,8 +59,9 @@ export interface ReserveDriver {
 export interface ReserveStore {
   vaults(network: string): Promise<VaultRow[]>;
   moves(network: string, status: MoveRow['status']): Promise<MoveRow[]>;
-  secrets(vaultId: string): Promise<string[]>;
-  addVault(v: { network: string; address: string; owners: string[]; secrets: string[]; activeAt: Date; replaces: string | null }): Promise<string>;
+  /** The vault's owner-0 key: the one owner key kept here. */
+  serverSecret(vaultId: string): Promise<string>;
+  addVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }): Promise<string>;
   setVaultStatus(id: string, status: VaultState['status']): Promise<void>;
   addMove(m: Omit<MoveRow, 'status'> & { network: string }): Promise<void>;
   setMove(id: string, patch: Partial<Pick<MoveRow, 'status' | 'readyAt' | 'signed'>> & { proposeTx?: string; executeTx?: string; error?: string | null }): Promise<void>;
@@ -128,7 +134,7 @@ export async function reservesTick(
             readyAt: new Date(now.getTime() + 7 * 24 * 3600 * 1000), ref, signed: null,
           });
           try {
-            const p = await d.proposeMove(v!, await s.secrets(v!.id), to, a.amount, ref);
+            const p = await d.proposeMove(v!, await s.serverSecret(v!.id), to, a.amount, ref, a.kind === 'refill' ? 'REFILL' : 'ROTATION');
             await s.setMove(id, { readyAt: p.readyAt, signed: p.signed ?? null, proposeTx: p.tx });
           } catch (e) {
             await s.setMove(id, { status: 'FAILED', error: String((e as Error)?.message ?? e).slice(0, 500) });

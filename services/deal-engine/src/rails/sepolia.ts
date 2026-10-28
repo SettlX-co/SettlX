@@ -8,12 +8,15 @@ import { secretOrUndefined } from '../secrets';
  * Contracts (deployed by the chain repo's `scripts/deploy-origin-sepolia.ts`):
  *   - DepositEscrow    the buyer deposits here with the deposit's reference;
  *                      0.2% goes to the fee vault on the spot, the rest is
- *                      swept to the treasury;
+ *                      swept into reserve vaults the registry lists
+ *                      (`sweepTo`, rails/reserves/sepolia-vaults.ts);
  *   - RedemptionPayout pays withdrawals from its float, taking 0.2%, once
- *                      per reference;
+ *                      per reference, and parks spare float into listed vaults;
  *   - the token        SettlX's test USDC on the devnet, which the operator
  *                      key can mint (Circle's test USDC otherwise).
- * One operator key sweeps, pays, and on the devnet mints test USDC.
+ * One operator key sweeps, pays, parks, and on the devnet mints test USDC.
+ * It needs no admin role: under custody v2 the contracts' admin is a
+ * multisig off this host, and guardians act from their own wallets.
  */
 
 export const SEPOLIA_CHAIN_ID = 11155111n;
@@ -22,12 +25,14 @@ const ESCROW_ABI = [
   'event Deposited(bytes32 indexed depositRef, bytes32 indexed accountRef, address indexed depositor, address token, uint256 gross, uint256 fee, uint256 net)',
   'function deposit(uint256 amount, bytes32 accountRef)',
   'function sweep()',
+  'function sweepTo(address vault, uint256 amount)',
 ];
 const PAYOUT_ABI = [
   'function redemptionRef(address to, uint256 gross, uint256 nonce) view returns (bytes32)',
   'function paid(bytes32) view returns (bool)',
   'function payout(address to, uint256 gross, uint256 nonce) returns (bytes32)',
   'function maxPayout() view returns (uint256)',
+  'function park(address vault, uint256 amount)',
 ];
 const TOKEN_ABI = [
   'function balanceOf(address) view returns (uint256)',
@@ -42,13 +47,6 @@ export interface SepoliaRail {
   chainId: bigint;
   provider: ethers.JsonRpcProvider;
   operator: ethers.NonceManager;
-  /**
-   * The governance key: admin of the vault registry, the payout contract and
-   * the deposit contract, and a guardian that can declare a wallet
-   * compromised. Separate from the operator key, which only pays and sweeps.
-   * Production: a multisig of independent holders. Null: the operator does it (older setup).
-   */
-  governance: ethers.NonceManager | null;
   escrow: ethers.Contract;
   payout: ethers.Contract;
   token: ethers.Contract;
@@ -79,14 +77,11 @@ export function sepoliaRail(): SepoliaRail | null {
   }
   const provider = new ethers.JsonRpcProvider(rpc, Number(SEPOLIA_CHAIN_ID), { staticNetwork: true });
   const operator = new ethers.NonceManager(new ethers.Wallet(key, provider));
-  const govKey = secretOrUndefined('RAILS_SEPOLIA_GOVERNANCE_KEY');
-  const governance = govKey ? new ethers.NonceManager(new ethers.Wallet(govKey, provider)) : null;
   cached = {
     network: 'ethereum-sepolia',
     chainId: SEPOLIA_CHAIN_ID,
     provider,
     operator,
-    governance,
     escrow: new ethers.Contract(escrow, ESCROW_ABI, operator),
     payout: new ethers.Contract(payout, PAYOUT_ABI, operator),
     token: new ethers.Contract(token, TOKEN_ABI, operator),

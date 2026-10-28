@@ -2485,8 +2485,22 @@ export class DealRepository {
       : eq(schema.railVaultMoves.network, network)).orderBy(desc(schema.railVaultMoves.createdAt));
   }
 
-  /** DEVNET: a vault's owner keys, decrypted. In production these are not here. */
-  async railVaultSecrets(vaultId: string): Promise<string[]> {
+  /** The deal-engine's own owner key of a vault (owner 0). The other two are never here. */
+  async railVaultServerSecret(vaultId: string): Promise<string> {
+    const vault = (await db.select().from(schema.railVaults).where(eq(schema.railVaults.id, vaultId)).limit(1))[0];
+    const owner0 = (vault?.owners as string[] | undefined)?.[0];
+    if (!owner0) throw new Error(`vault ${vaultId} has no owners`);
+    const row = (await db.select().from(schema.railVaultKeys)
+      .where(and(eq(schema.railVaultKeys.vaultId, vaultId), eq(schema.railVaultKeys.owner, owner0))).limit(1))[0];
+    if (!row) throw new Error(`no server key for vault ${vaultId}`);
+    return (await decryptField(keys(), { scope: { kind: 'global' }, table: 'rail_vault_keys', column: 'secret', rowId: `${vaultId}:${owner0}` }, row.secret))!;
+  }
+
+  /**
+   * Custody v1 only: all three keys of a pre-v2 vault. Used by
+   * migrate-custody-v2.ts and nothing else; deleted with those rows.
+   */
+  async legacyRailVaultSecrets(vaultId: string): Promise<string[]> {
     const rows = await db.select().from(schema.railVaultKeys).where(eq(schema.railVaultKeys.vaultId, vaultId)).orderBy(schema.railVaultKeys.owner);
     const vault = (await db.select().from(schema.railVaults).where(eq(schema.railVaults.id, vaultId)).limit(1))[0];
     const order = (vault?.owners as string[]) ?? [];
@@ -2499,15 +2513,23 @@ export class DealRepository {
     return out;
   }
 
-  async addRailVault(v: { network: string; address: string; owners: string[]; secrets: string[]; activeAt: Date; replaces: string | null }) {
+  /**
+   * A new vault and its one server key (owner 0), stored together or not at
+   * all: a vault on the chain whose key was never recorded could not be moved
+   * without the cold key.
+   */
+  async addRailVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }) {
+    if (typeof v.serverSecret !== 'string' || !v.serverSecret) throw new Error('a vault is stored with exactly one server key');
+    const owner0 = v.owners[0];
+    if (!owner0) throw new Error('a vault needs its owners');
     const id = randomUUID();
-    await db.insert(schema.railVaults).values({
-      id, network: v.network, address: v.address, owners: v.owners, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces,
+    const secret = await encryptField(keys(), { scope: { kind: 'global' }, table: 'rail_vault_keys', column: 'secret', rowId: `${id}:${owner0}` }, v.serverSecret);
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.railVaults).values({
+        id, network: v.network, address: v.address, owners: v.owners, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces,
+      });
+      await tx.insert(schema.railVaultKeys).values({ vaultId: id, owner: owner0, secret: secret! });
     });
-    for (const [i, owner] of v.owners.entries()) {
-      const secret = await encryptField(keys(), { scope: { kind: 'global' }, table: 'rail_vault_keys', column: 'secret', rowId: `${id}:${owner}` }, v.secrets[i]);
-      await db.insert(schema.railVaultKeys).values({ vaultId: id, owner, secret: secret! });
-    }
     return id;
   }
 

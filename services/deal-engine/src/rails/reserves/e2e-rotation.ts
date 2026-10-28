@@ -8,7 +8,10 @@ import { sepoliaOrigin, stellarOrigin } from '../runtime';
 
 /**
  * A live rotation: every active vault on a rail is replaced by a fresh one,
- * emptied into it through the delayed 2-of-3 transfer, and retired.
+ * emptied into it through the delayed transfer (owner 0 here, the second
+ * signature from the co-signer), and retired. Needs the co-signer running
+ * (RAILS_COSIGNER_URL) and the custody v2 contracts (RAILS_SEPOLIA_FACTORY +
+ * RAILS_SEPOLIA_REGISTRY, or RAILS_STELLAR_REGISTRY).
  *
  *   tsx src/rails/reserves/e2e-rotation.ts stellar-testnet
  *

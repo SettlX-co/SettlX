@@ -1,6 +1,6 @@
 import { hkdfSync } from 'node:crypto';
 import {
-  Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder, type Transaction,
+  Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder, rpc, type Transaction,
 } from '@stellar/stellar-sdk';
 import { secretOrUndefined } from '../secrets';
 import { toStellarAmount } from './fees';
@@ -23,6 +23,8 @@ import { toStellarAmount } from './fees';
 export interface StellarRail {
   horizon: Horizon.Server;
   horizonUrl: string;
+  /** Soroban RPC (RAILS_STELLAR_SOROBAN_RPC): the reserve vault contracts (rails/soroban.ts). */
+  soroban: rpc.Server;
   passphrase: string;
   network: 'stellar-testnet';
   asset: Asset;
@@ -53,6 +55,7 @@ export function stellarRail(): StellarRail | null {
   cached = {
     horizon: new Horizon.Server(horizonUrl),
     horizonUrl,
+    soroban: new rpc.Server(process.env.RAILS_STELLAR_SOROBAN_RPC ?? 'https://soroban-testnet.stellar.org'),
     passphrase: Networks.TESTNET,
     network: 'stellar-testnet',
     asset: new Asset(process.env.RAILS_STELLAR_ASSET_CODE ?? 'USDC', assetIssuer),

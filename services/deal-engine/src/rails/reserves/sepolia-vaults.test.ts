@@ -1,0 +1,173 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ethers } from 'ethers';
+import { sepoliaReserveDriver, type SepoliaVaultDeps } from './sepolia-vaults';
+
+function fakeRail() {
+  const calls: string[] = [];
+  return {
+    calls,
+    rail: {
+      chainId: 11155111n,
+      operator: { reset: () => calls.push('reset') },
+      escrow: { target: '0xescrow', sweepTo: async (v: string, a: bigint) => { calls.push(`sweepTo ${v} ${a}`); return { hash: '0xs', wait: async () => ({ status: 1 }) }; } },
+      payout: { target: '0xpayout', park: async (v: string, a: bigint) => { calls.push(`park ${v} ${a}`); return { hash: '0xp', wait: async () => ({ status: 1 }) }; } },
+      token: { balanceOf: async () => 0n },
+    } as any,
+  };
+}
+
+const vaultRow = (address: string) => ({ id: 'v', address, status: 'ACTIVE' as const, activeAt: new Date(0), replaces: null });
+
+test('createVault keeps exactly one key: the new owner 0', async () => {
+  const { rail } = fakeRail();
+  const server = ethers.Wallet.createRandom();
+  const deps: SepoliaVaultDeps = {
+    factory: { create: async (o: string) => ({ hash: '0xc', wait: async () => ({ status: 1, logs: [{ vault: '0xV', owner0: o }] }) }), interface: { parseLog: (l: any) => ({ name: 'VaultCreated', args: { vault: l.vault, owner0: l.owner0, cosigner: '0xCO', cold: '0xCOLD', activeAt: 1_000n } }) } } as any,
+    registry: {} as any, vaultAt: () => ({}) as any, cosign: async () => ({ signature: '0x' }),
+    newServerKey: () => server, now: () => new Date(0),
+  };
+  const v = await sepoliaReserveDriver(rail, deps).createVault();
+  expect(v).toEqual({ address: '0xV', owners: [server.address, '0xCO', '0xCOLD'], serverSecret: server.privateKey, activeAt: new Date(1_000_000) });
+});
+
+test('createVault refuses a vault the factory built for some other owner 0', async () => {
+  const { rail } = fakeRail();
+  const deps: SepoliaVaultDeps = {
+    factory: { create: async () => ({ hash: '0xc', wait: async () => ({ status: 1, logs: [{}] }) }), interface: { parseLog: () => ({ name: 'VaultCreated', args: { vault: '0xV', owner0: ethers.Wallet.createRandom().address, cosigner: '0xCO', cold: '0xCOLD', activeAt: 1n } }) } } as any,
+    registry: {} as any, vaultAt: () => ({}) as any, cosign: async () => ({ signature: '0x' }),
+    newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+  };
+  await expect(sepoliaReserveDriver(rail, deps).createVault()).rejects.toThrow(/owner 0/);
+});
+
+test('proposeMove signs as owner 0 and asks the co-signer for the second signature', async () => {
+  const { rail } = fakeRail();
+  const server = ethers.Wallet.createRandom();
+  const vaultAddr = ethers.Wallet.createRandom().address;
+  const to = ethers.Wallet.createRandom().address;
+  const salt = ethers.hexlify(ethers.randomBytes(32));
+  let proposed: any[] = [];
+  let asked: any;
+  let readyAt = 0n;
+  const deps: SepoliaVaultDeps = {
+    factory: {} as any, registry: {} as any, newServerKey: () => server, now: () => new Date(0),
+    cosign: async (b) => { asked = b; return { signature: '0xcosig' }; },
+    vaultAt: () => ({
+      transferId: async () => '0xid', pending: async () => ({ readyAt }),
+      propose: async (...a: any[]) => { proposed = a; readyAt = 5_000n; return { hash: '0xt', wait: async () => ({ status: 1 }) }; },
+    }) as any,
+  };
+  const d = sepoliaReserveDriver(rail, deps);
+  const r = await d.proposeMove(vaultRow(vaultAddr), server.privateKey, to, 5n, salt, 'REFILL');
+  // Exactly the body services/cosigner/src/server.ts parses: amount as a decimal string.
+  expect(asked).toEqual({ vault: vaultAddr, to, amount: '5', salt, reason: 'REFILL' });
+  const domain = { name: 'SettlX reserve vault', version: '1', chainId: 11155111n, verifyingContract: vaultAddr };
+  const types = { Transfer: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }, { name: 'salt', type: 'bytes32' }] };
+  expect(proposed.slice(0, 3)).toEqual([to, 5n, salt]);
+  expect(ethers.verifyTypedData(domain, types, { to, amount: 5n, salt }, proposed[3])).toBe(server.address);
+  expect(proposed[4]).toBe('0xcosig');
+  expect(r).toEqual({ readyAt: new Date(5_000_000), tx: '0xt' });
+});
+
+test('a transfer already proposed on the chain is not co-signed or proposed again', async () => {
+  const { rail } = fakeRail();
+  let cosigned = 0;
+  let proposed = 0;
+  const deps: SepoliaVaultDeps = {
+    factory: {} as any, registry: {} as any, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+    cosign: async () => { cosigned++; return { signature: '0x' }; },
+    vaultAt: () => ({
+      transferId: async () => '0xid', pending: async () => ({ readyAt: 7n }),
+      propose: async () => { proposed++; return { hash: '0xt', wait: async () => ({ status: 1 }) }; },
+    }) as any,
+  };
+  const r = await sepoliaReserveDriver(rail, deps).proposeMove(vaultRow(ethers.Wallet.createRandom().address),
+    ethers.Wallet.createRandom().privateKey, ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'ROTATION');
+  expect(r).toEqual({ readyAt: new Date(7_000) });
+  expect(cosigned).toBe(0);
+  expect(proposed).toBe(0);
+});
+
+test('a co-signer refusal sends nothing to the chain', async () => {
+  const { rail } = fakeRail();
+  let proposed = 0;
+  const deps: SepoliaVaultDeps = {
+    factory: {} as any, registry: {} as any, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+    cosign: async () => { throw new Error('refused: above the per-move limit'); },
+    vaultAt: () => ({
+      transferId: async () => '0xid', pending: async () => ({ readyAt: 0n }),
+      propose: async () => { proposed++; return { hash: '0xt', wait: async () => ({ status: 1 }) }; },
+    }) as any,
+  };
+  await expect(sepoliaReserveDriver(rail, deps).proposeMove(vaultRow(ethers.Wallet.createRandom().address),
+    ethers.Wallet.createRandom().privateKey, ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'REFILL'))
+    .rejects.toThrow(/per-move limit/);
+  expect(proposed).toBe(0);
+});
+
+test('park goes through the payout contract, not the admin drain', async () => {
+  const { rail, calls } = fakeRail();
+  const deps = { factory: {}, registry: {}, vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0) } as any;
+  await sepoliaReserveDriver(rail, deps).park('0xV', 7n);
+  expect(calls).toContain('park 0xV 7');
+});
+
+test('deposits are swept into a vault through sweepTo, never the old treasury sweep', async () => {
+  const { rail, calls } = fakeRail();
+  const deps = { factory: {}, registry: {}, vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0) } as any;
+  await expect(sepoliaReserveDriver(rail, deps).sweep('0xV', 9n)).resolves.toBe('0xs');
+  expect(calls).toEqual(['sweepTo 0xV 9']);
+});
+
+test('a reverted transaction resyncs the operator nonce and fails', async () => {
+  const { rail, calls } = fakeRail();
+  rail.payout.park = async () => ({ hash: '0xp', wait: async () => ({ status: 0 }) });
+  const deps = { factory: {}, registry: {}, vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0) } as any;
+  await expect(sepoliaReserveDriver(rail, deps).park('0xV', 7n)).rejects.toThrow(/reverted/);
+  expect(calls).toContain('reset');
+});
+
+test('retire goes through the factory, and only for a vault the registry still lists', async () => {
+  const { rail } = fakeRail();
+  const retired: string[] = [];
+  const listed = new Set(['0xA']);
+  const deps = {
+    factory: { retire: async (v: string) => { retired.push(v); return { hash: '0xr', wait: async () => ({ status: 1 }) }; } },
+    registry: { isVault: async (v: string) => listed.has(v) },
+    vaultAt: () => ({}), cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+  } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  await d.retire(vaultRow('0xA'));
+  await d.retire(vaultRow('0xB'));
+  expect(retired).toEqual(['0xA']);
+});
+
+test('executeMove runs a due transfer once', async () => {
+  const { rail } = fakeRail();
+  const spent = new Set<string>();
+  const deps = {
+    factory: {}, registry: {}, cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+    vaultAt: () => ({
+      transferId: async () => '0xid', spent: async (id: string) => spent.has(id),
+      execute: async (id: string) => { spent.add(id); return { hash: '0xe', wait: async () => ({ status: 1 }) }; },
+    }),
+  } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  const move = { id: 'm', fromVault: 'v', toAddress: '0xHOT', toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: null };
+  await expect(d.executeMove(vaultRow('0xA'), move)).resolves.toBe('0xe');
+  await expect(d.executeMove(vaultRow('0xA'), move)).resolves.toBe('already-done:0xid');
+});
+
+test('the committed ABIs carry the v2 interface the driver calls', () => {
+  const abi = (n: string) => new ethers.Interface(JSON.parse(readFileSync(join(__dirname, 'abi', `${n}.json`), 'utf8')).abi);
+  const factory = abi('VaultFactory');
+  expect(factory.getFunction('create')!.format()).toBe('create(address)');
+  expect(factory.getFunction('retire')!.format()).toBe('retire(address)');
+  expect(factory.getEvent('VaultCreated')!.format()).toBe('VaultCreated(address,address,address,address,uint64)');
+  const vault = abi('ReserveVault');
+  expect(vault.getFunction('propose')!.format()).toBe('propose(address,uint256,bytes32,bytes,bytes)');
+  for (const f of ['transferId', 'pending', 'spent', 'execute']) expect(vault.getFunction(f)).toBeTruthy();
+  expect(abi('VaultRegistry').getFunction('isVault')).toBeTruthy();
+  expect(abi('RedemptionPayout').getFunction('park')!.format()).toBe('park(address,uint256)');
+});

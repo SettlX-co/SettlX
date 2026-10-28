@@ -4,17 +4,21 @@ import { sepoliaRail } from '../sepolia';
 import { DEFAULT_POLICY, hotTarget, type Policy } from './plan';
 import { reservesTick, type MoveRow, type ReserveDriver, type ReserveStore, type VaultRow } from './runner';
 import { stellarReserveDriver } from './stellar-vaults';
-import { sepoliaReserveDriver } from './sepolia-vaults';
+import { sepoliaReserveDriver, sepoliaVaultDeps } from './sepolia-vaults';
 
 /**
  * The rails' reserves, spread and rotated (see plan.ts for the rules).
  *
- *   RAILS_VAULT_DELAY_SECS   how long a transfer out of a vault waits (default 24 h)
  *   RAILS_VAULT_ROTATE_DAYS  how old a vault gets before it is replaced (default 30)
- *   RAILS_SEPOLIA_REGISTRY   the Sepolia VaultRegistry; without it Sepolia keeps the old single treasury
+ *   RAILS_SEPOLIA_REGISTRY   the Sepolia VaultRegistry } both, or Sepolia has no vaults
+ *   RAILS_SEPOLIA_FACTORY    the Sepolia VaultFactory  }
+ *   RAILS_STELLAR_REGISTRY   the Stellar vault registry contract; without it Stellar has no vaults
+ *   RAILS_COSIGNER_URL, RAILS_COSIGNER_HMAC_KEY   the co-signer (cosigner.ts)
+ *
+ * The vault delay is the contracts' own (set at deployment, see delay.ts):
+ * this service neither chooses nor enforces it.
  */
 
-const DELAY_SECS = Number(process.env.RAILS_VAULT_DELAY_SECS ?? 24 * 3600);
 const ROTATE_DAYS = Number(process.env.RAILS_VAULT_ROTATE_DAYS ?? 30);
 
 export function reservePolicy(decimals: number): Policy {
@@ -24,10 +28,12 @@ export function reservePolicy(decimals: number): Policy {
 export function reserveDrivers(decimals: number): ReserveDriver[] {
   const out: ReserveDriver[] = [];
   const stellar = stellarRail();
-  if (stellar) out.push(stellarReserveDriver(stellar, DELAY_SECS, decimals));
+  const stellarRegistry = process.env.RAILS_STELLAR_REGISTRY;
+  if (stellar && stellarRegistry) out.push(stellarReserveDriver(stellar, stellarRegistry, decimals));
   const sepolia = sepoliaRail();
+  const factory = process.env.RAILS_SEPOLIA_FACTORY;
   const registry = process.env.RAILS_SEPOLIA_REGISTRY;
-  if (sepolia && registry) out.push(sepoliaReserveDriver(sepolia, registry, DELAY_SECS));
+  if (sepolia && factory && registry) out.push(sepoliaReserveDriver(sepolia, sepoliaVaultDeps(sepolia, factory, registry)));
   return out;
 }
 
@@ -41,7 +47,7 @@ export function reserveStore(repo: DealRepository): ReserveStore {
       id: v.id, address: v.address, status: v.status as VaultRow['status'], activeAt: v.activeAt, replaces: v.replaces,
     })),
     moves: async (network, status) => (await repo.railVaultMoves(network, status)).map(toMove),
-    secrets: (id) => repo.railVaultSecrets(id),
+    serverSecret: (id) => repo.railVaultServerSecret(id),
     addVault: (v) => repo.addRailVault(v),
     setVaultStatus: (id, status) => repo.setRailVaultStatus(id, status),
     addMove: (m) => repo.addRailVaultMove({ ...m, amount: m.amount.toString(), status: 'PROPOSED' }),
