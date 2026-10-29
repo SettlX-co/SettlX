@@ -14,3 +14,27 @@ export function vaultDelaySecs(network: string, env: Record<string, string | und
   if (env.RAILS_ALLOW_SHORT_DELAYS === '1' && TESTNETS.includes(network)) return asked;
   throw new Error(`vault delay ${asked}s on ${network} is below 24 h`);
 }
+
+/**
+ * How long a scheduled guardian removal waits: 14 days. A guardian keeps its
+ * veto (declaring a rescue target) until its removal is final, and the
+ * admin's fastest path to a rescue is one delay for a planted guardian's
+ * seniority plus one for the rescue itself; 14 days keeps every honest
+ * guardian in its role well past that, with every step paging. The registries
+ * refuse less than three vault delays anywhere and less than seven days off a
+ * test network.
+ */
+export const GUARDIAN_REMOVAL_DELAY = 1209600;
+
+/** The guardian-removal delay a deployment uses: 14 days, or GUARDIAN_REMOVAL_DELAY_SECS on a test network only. */
+export function guardianRemovalDelaySecs(network: string, vaultDelay: number, env: Record<string, string | undefined> = process.env): number {
+  const v = env.GUARDIAN_REMOVAL_DELAY_SECS;
+  let asked = GUARDIAN_REMOVAL_DELAY;
+  if (v !== undefined && v !== '') {
+    if (!TESTNETS.includes(network)) throw new Error(`GUARDIAN_REMOVAL_DELAY_SECS is accepted only on a test network, not on ${network}`);
+    asked = Number(v);
+    if (!Number.isInteger(asked) || asked <= 0) throw new Error(`GUARDIAN_REMOVAL_DELAY_SECS=${v} is not a delay`);
+  }
+  if (asked < 3 * vaultDelay) throw new Error(`guardian-removal delay ${asked}s is below three vault delays (${3 * vaultDelay}s)`);
+  return asked;
+}

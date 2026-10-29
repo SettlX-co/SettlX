@@ -12,11 +12,14 @@ Code this runbook describes:
 
 Every SettlX command runs as `corepack pnpm ...`, because `pnpm` is not on the PATH. Every vault has the same owner order on both chains: `[owner 0 = server key, owner 1 = co-signer, owner 2 = cold key]`.
 
-**What the design guarantees.** While at least one honest guardian is watching, the multisig cannot move reserves.
-- A rescue by the multisig needs the co-signature of a guardian who has held the role for a full delay.
-- Every transfer, rescues included, waits the vault delay (24 h). During that delay any one guardian can declare the destination compromised, and the transfer can then never execute.
+**What the design guarantees.** While one honest guardian holds the role and watches, the multisig cannot move reserves for at least the guardian-removal delay (14 days) after it first acts against the guardians, and every step pages. Past that window a compromised multisig is not contained.
+- A rescue by the multisig needs the co-signature of a *senior* guardian: one who has held the role for a full vault delay (24 h).
+- Every transfer, rescues included, waits the vault delay. During that delay any one guardian can declare the destination compromised, and the transfer can then never execute.
+- A guardian leaves only when its removal is final, the guardian-removal delay after the multisig schedules it. Until then it keeps the role and its veto, even if another guardian or the multisig declares it (that only strips its seniority).
+- The multisig's fastest path to a rescue is to grant a guardian role to a key it controls (one delay until that key is senior) and propose (one delay until it runs). The guardian-removal delay is at least three vault delays, and 14 days by default, so every honest guardian still holds the role, and can declare the target, when that rescue could run.
 
 What it does not guarantee:
+- It is time, not a cryptographic guarantee. Once the honest guardians' removal is final, a guardian the multisig planted can co-sign its rescues. The defence is the pages: an unplanned `RoleGranted` / `grd_add` or `GuardianRemovalScheduled` / `grd_rm` is an incident (§8), and the guardians have 14 days to act on it.
 - It does not protect against a rogue guardian. One guardian can strip the other guardians' seniority by declaring them, and the multisig can do the same.
 - The multisig can grant a guardian role to a key it controls a full delay before it needs it. That shows up as a public `RoleGranted` / `grd_add` event, and that event is what to watch for (§8).
 - Nothing helps if no honest guardian is left.
@@ -372,7 +375,7 @@ Allowed only when every owner of the vault has been declared. It needs the multi
 - The guardian must hold the role for at least a full registry delay, be undeclared, and not be a stamped key.
 - Check it with `isSeniorGuardian(addr)` / `is_senior_guardian(addr)`.
 
-The multisig alone cannot do it, and cannot first dismiss the guardians (guardian removal takes a full delay, §4.5).
+The multisig alone cannot do it, and cannot first dismiss the guardians: a guardian's removal takes the guardian-removal delay, 14 days (§4.5), and until then that guardian can declare the target of any rescue.
 
 - **Sepolia:**
   1. Confirm `healthyOwners() == 0` on the stranded vault. Pick the target vault, the amount and a salt.
@@ -430,7 +433,7 @@ Only the multisig can declare a stamped key.
   - Both refuse a protected key, and Stellar also refuses the admin itself.
   - The new guardian becomes senior after a full delay.
   - Every grant is paged as URGENT. A grant nobody planned is how a sleeper guardian would be placed.
-- **Removing a guardian takes a full delay and cannot be cancelled.**
+- **Removing a guardian takes the guardian-removal delay and cannot be cancelled.** The delay is fixed at deployment: 14 days (1209600 s) by default, never less than three vault delays, and never less than seven days off a test network. Read it with `guardianRemovalDelay()` / `guardian_removal_delay()`.
   - **Sepolia:**
     1. The Safe calls `scheduleGuardianRemoval(who)`. The page `GuardianRemovalScheduled(who, at)` follows.
     2. After `at`, anyone calls `removeGuardian(who)`.
@@ -440,7 +443,8 @@ Only the multisig can declare a stamped key.
     1. The admin calls `remove_guardian(who)`, which only *schedules* it. The page is `grd_rm`, with the due time. A second call panics: "removal already scheduled".
     2. Once due, anyone calls `finalize_guardian_removal(who)`. The page is `grd_out`.
   - Until it is final, the guardian keeps every power.
-  - Neither chain can cancel a scheduled removal. To keep the guardian, add them again after removal. They then wait a full delay before being senior again.
+  - Neither chain can cancel a scheduled removal. To keep the guardian, add them again after removal. They then wait a full vault delay before being senior again.
+  - Plan a guardian change two weeks ahead: add the replacement first (senior a day later), then schedule the old guardian's removal.
   - On Sepolia a guardian may also renounce its own role at once.
 - **Keeping Soroban records live (TTL).** See §4.6.
 
@@ -549,7 +553,7 @@ The rehearsal:
 3. **Move the rehearsal checkouts to the reviewed commits**, and deploy v2 for the rehearsal:
    - `git -C "$R/SettlX" checkout <reviewed SettlX commit>` and `git -C "$R/private blockchain" checkout <reviewed private blockchain commit>`;
    - reinstall, rebuild `@securex/core` and `@settlx/shared`, then `db:migrate`;
-   - deploy v2 as in §5.3 and §5.4, after their prerequisites (§5.1). A short delay is allowed on these test chains: `VAULT_DELAY_SECS` for the EVM deploy; `RAILS_ALLOW_SHORT_DELAYS=1` and `RAILS_VAULT_DELAY_SECS` for the Stellar deploy;
+   - deploy v2 as in §5.3 and §5.4, after their prerequisites (§5.1). A short delay is allowed on these test chains: `VAULT_DELAY_SECS` for the EVM deploy; `RAILS_ALLOW_SHORT_DELAYS=1` and `RAILS_VAULT_DELAY_SECS` for the Stellar deploy. `GUARDIAN_REMOVAL_DELAY_SECS` may shorten the guardian-removal delay for both deploys (test networks only, at least three vault delays), or leave it at 14 days;
    - set up the `.env` as in §5.6, with `DEPLOYER_KEY_FILE=$R/old-deployer.key`.
 
    **Effort.** Plan about two engineer-days to build the v1 set, the database, the second co-signer and the funding: Sepolia ETH for three keys, friendbot for the Stellar accounts. Then at least 1.5 days elapsed for the migration itself: the v1 vault delay (300 s), the old registry delay (60 s), the Treasury's fixed 24 h and the v2 delays. Debugging paths that have never run can add more. Book a calendar week.
@@ -557,7 +561,7 @@ The rehearsal:
    Remove the worktrees when done: `git worktree remove "$R/SettlX"` and the same for `"$R/private blockchain"`, from each repo.
 4. With the rehearsal deal-engine stopped, run `corepack pnpm --filter @settlx/deal-engine custody:migrate` repeatedly until it prints `done`. Record every transaction hash.
 5. Run `corepack pnpm --filter @settlx/deal-engine custody:check`.
-   - With a short delay, set `CUSTODY_MIN_DELAY_SECS` to it. It is honoured only on Sepolia, Hardhat 31337/31338 and Stellar testnet; anywhere else it is itself a finding.
+   - With a short delay, set `CUSTODY_MIN_DELAY_SECS` to it. It is honoured only on Sepolia, Hardhat 31337/31338 and Stellar testnet; anywhere else it is itself a finding. While it is honoured, the guardian-removal delay need only be three registry delays, not 14 days.
    - `CUSTODY_SKIP_NETWORKS` (comma-separated: `ethereum-sepolia`, `stellar-testnet`) skips a network. Use it only when rehearsing one chain at a time.
    - Either opt-in prints `WARNING: REHEARSAL: <var> is set; this run is not an acceptance result`. The verdict line ends with `-- REHEARSAL (<vars> set): not an acceptance result`.
    - **Neither opt-in is ever set for the live acceptance (§6.3).**
@@ -609,15 +613,16 @@ The co-signer reads the factory and the registry at start, so it starts after th
 
 ```bash
 cd "<private blockchain>"
-DEPLOYER_KEY_FILE=/path/to/fresh-v2-deployer.key \
+SEPOLIA_RPC_URL=<Sepolia RPC URL> DEPLOYER_KEY_FILE=/path/to/fresh-v2-deployer.key \
 CUSTODY_ADMIN=0x<Safe> COSIGNER=0x<co-signer, §2.2> COLD=0x<cold key> \
 GUARDIANS=0x<g1>,0x<g2> OPERATOR=0x<address of RAILS_SEPOLIA_KEY> \
 TOKEN=0x<Sepolia USDC> FEE_VAULT=0x<fee vault> MAX_PAYOUT=25000 \
 npx hardhat run scripts/deploy-custody-v2.ts --network sepolia
 ```
 
-- **Inputs.** `VAULT_DELAY_SECS` defaults to 86400; leave it. `FEE_BPS` defaults to 20. `MAX_PAYOUT` is whole tokens and must not exceed the hot ceiling.
-- **What it does.** It refuses bad inputs before sending anything: zero, duplicate or overlapping addresses, or a guardian that is the co-signer, cold key, admin, operator or deployer. Then it:
+- **Inputs.** `VAULT_DELAY_SECS` defaults to 86400; leave it. `GUARDIAN_REMOVAL_DELAY_SECS` is unset, so the guardian-removal delay is 14 days; the script accepts it only on a test chain, and `custody:check` reports anything under 14 days. `FEE_BPS` defaults to 20. `MAX_PAYOUT` is whole tokens and must not exceed the hot ceiling.
+- **The `sepolia` network** exists only when `SEPOLIA_RPC_URL` is set, so the URL (which often carries an API key) never sits in the repository. This script signs with `DEPLOYER_KEY_FILE`; other `--network sepolia` uses take the key from `SEPOLIA_DEPLOYER_KEY` in the environment, never from a file in the repository.
+- **What it does.** It refuses bad inputs before sending anything: zero, duplicate or overlapping addresses, a guardian that is the co-signer, cold key, admin, operator or deployer, or a guardian-removal delay under three vault delays or overridden off a test chain. Then it:
   1. deploys the registry, factory, payout and escrow;
   2. wires them together;
   3. bootstraps the payout as the hot destination;
@@ -628,7 +633,7 @@ npx hardhat run scripts/deploy-custody-v2.ts --network sepolia
 - **Output.** It writes `custody-11155111.json`. File a copy; a re-run overwrites it.
 - **If it fails partway:** the deployer may still be admin of a partial set. Abandon that set and deploy again. An error can print the RPC URL, so do not paste it anywhere public.
 - **Verify the contracts on Etherscan** (`npx hardhat verify --network sepolia <address> <constructor args>`), so guardians have Write tabs. The constructor arguments:
-  - `VaultRegistry(delay, deployer)`
+  - `VaultRegistry(delay, guardianRemovalDelay, deployer)`
   - `VaultFactory(token, registry, delay, cosigner, cold, deployer)`
   - `RedemptionPayout(token, feeVault, feeBps, maxPayout, deployer)`
   - `DepositEscrow(token, payout, feeVault, feeBps, deployer)`
@@ -645,9 +650,9 @@ corepack pnpm --filter @settlx/deal-engine custody:stellar:deploy
 ```
 
 - **`CUSTODY_ADMIN` here is the Stellar G account, on the command line.** The `.env` value with the same name is the Sepolia Safe, used by `custody:check`. Variables set on the command line win over `.env`, because `dotenv` does not override them. Never put the G account into `.env`.
-- **Defaults.** `WASM_DIR` defaults to `<SettlX>/contracts/target/wasm32v1-none/release`. The delay comes from `vaultDelaySecs`: 86400 unless `RAILS_VAULT_DELAY_SECS` says otherwise. Make sure the legacy `RAILS_VAULT_DELAY_SECS=300` is gone, or the script refuses it.
+- **Defaults.** `WASM_DIR` defaults to `<SettlX>/contracts/target/wasm32v1-none/release`. The delay comes from `vaultDelaySecs`: 86400 unless `RAILS_VAULT_DELAY_SECS` says otherwise. Make sure the legacy `RAILS_VAULT_DELAY_SECS=300` is gone, or the script refuses it. The guardian-removal delay comes from `guardianRemovalDelaySecs`: 14 days unless `GUARDIAN_REMOVAL_DELAY_SECS` says otherwise, which is accepted on a test network only; leave it unset for the live registry.
 - **Roles.** The sponsor key pays and becomes the creator. The treasury account is the hot destination.
-- **What it does.** It uploads both wasm files and deploys the registry with constructor `(admin, delay, vault_wasm, token, cosigner, cold, hot)`. It then reads back `admin`, `delay`, `is_protected` for both stamped keys and `is_destination(hot)`, writes `custody-stellar.json` and prints `RAILS_STELLAR_REGISTRY=C…`.
+- **What it does.** It uploads both wasm files and deploys the registry with constructor `(admin, delay, guardian_removal_delay, vault_wasm, token, cosigner, cold, hot)`. It then reads back `admin`, `delay`, `guardian_removal_delay`, `is_protected` for both stamped keys and `is_destination(hot)`, writes `custody-stellar.json` and prints `RAILS_STELLAR_REGISTRY=C…`.
 - **If it reports "not confirmed":** look the transaction up in the sponsor's history before running again. A re-run deploys a *second* registry, which must then never be used.
 - The read-back cannot tell if the co-signer and cold key were swapped. In Lab, read `keys()` on the registry: it must return `(co-signer, cold)` in that order.
 
@@ -784,6 +789,7 @@ Then re-run the audit's read-only checks (section 8):
 - [ ] Every ACTIVE vault's `owner1` is the co-signer and `owner2` the cold key.
 - [ ] `rail_vault_keys` has exactly one row per non-retired vault, and none for retired ones.
 - [ ] The registry `delay()` is 86400 on both chains.
+- [ ] The registry `guardianRemovalDelay()` / `guardian_removal_delay()` is 1209600 (14 days) on both chains.
 - [ ] No `DEFAULT_ADMIN_ROLE` anywhere but the Safe. The Stellar registry `admin()` is the multisig.
 - [ ] At least two `GUARDIAN_ROLE` holders per chain, two of them senior.
 - [ ] The co-signer and the cold key are `protectedKey` / `is_protected` on both registries.
@@ -843,7 +849,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `Removed(who=…)` | Delisted, by a retirement or by the Safe. | Routine with a `VaultRetired`. Otherwise ask the multisig. |
 | `Compromised(who=…, by=…)` | `by` declared `who`. | Confirm with `by` and record why. If `who` is a stamped key, follow §4.4. If it is owner 0, follow §4.2. If it is a guardian, that guardian lost seniority, so investigate `by`. |
 | `KeyProtected(who=…)` | A key was stamped. | Expected only at deployment and with `KeysChanged`. Anything else: why is the multisig protecting this address? |
-| `GuardianRemovalScheduled(who=…, at=…)` | The Safe started removing a guardian. Final at `at`. | Must be a planned change. If not, it is the prelude to acting without that guardian: alert every guardian. It cannot be cancelled (§4.5). |
+| `GuardianRemovalScheduled(who=…, at=…)` | The Safe started removing a guardian. Final at `at`, the guardian-removal delay (14 days) later. | Must be a planned change. If not, it is the prelude to acting without that guardian: alert every guardian. It cannot be cancelled (§4.5). Until `at` that guardian still holds the role: every guardian watches for a `RoleGranted(GUARDIAN_ROLE)` and any rescue, and declares the target of every rescue nobody announced. After `at` a compromised multisig is no longer contained. |
 | `RoleGranted(role=GUARDIAN_ROLE, account=…)` | A new guardian. | Must be planned. An unplanned one is a possible sleeper; it becomes senior after a full delay. |
 | `RoleGranted`/`RoleRevoked`/`RoleAdminChanged` (any other role, registry or factory) | Admin or factory role change. | Must match a planned Safe transaction. `DEFAULT_ADMIN_ROLE` to anyone but the Safe, or `FACTORY_ROLE`/`CREATOR_ROLE` to an unknown address, is an incident: the multisig revokes it and guardians watch for new vaults. |
 | `Sepolia factory KeysChanged(cosigner=…, cold=…)` | New stamped pair for new vaults. | Must be a planned rotation (§4.4). Apply the co-signer's env change and restart it at once (§4.4 step 4). Until then it refuses moves into new vaults, and it pages a key mismatch at its next start. |

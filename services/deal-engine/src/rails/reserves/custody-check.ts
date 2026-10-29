@@ -15,6 +15,10 @@
  * Checked on both chains (audit rev 2026-10-28-2 section 8, contract-deltas.md):
  *   - the registry and every live vault wait at least a day (and at least
  *     what this deployment asks for);
+ *   - a guardian's removal waits at least 14 days and at least three registry
+ *     delays (open item 2: an honest guardian keeps its veto past a planted
+ *     guardian's seniority and its rescue); on a rehearsal with a lowered
+ *     delay floor, at least three registry delays;
  *   - admin: on Sepolia the multisig (CUSTODY_ADMIN) holds DEFAULT_ADMIN on
  *     each of registry, factory, escrow and payout, and no other key the
  *     check knows of holds it on any of them; on Stellar the registry admin
@@ -69,6 +73,8 @@ import { readContract } from '../soroban';
 import { vaultDelaySecs } from './delay';
 
 const DAY = 86400;
+/** The guardian-removal delay an acceptance run requires (the deploy scripts' default). */
+const GUARDIAN_REMOVAL_FLOOR = 14 * DAY;
 /** Chains where CUSTODY_MIN_DELAY_SECS may lower the floor: Sepolia and the local Hardhat pair. */
 const EVM_TEST_CHAINS = [11155111n, 31337n, 31338n];
 const HOLDS = '(guardians and admins asked by name; unknown holders are the monitor\'s job)';
@@ -93,6 +99,8 @@ export interface CustodyFacts {
   /** CUSTODY_MIN_DELAY_SECS, and whether this chain is a test chain (only then is it honoured). */
   minDelayOverride?: { secs: number; testnet: boolean };
   registryDelay: number;
+  /** How long a scheduled guardian removal waits on the registry. */
+  guardianRemovalDelay: number;
   /** DEFAULT_ADMIN holders per contract, among the keys asked (Stellar: the registry's one admin). */
   admins: { contract: string; holders: string[] }[];
   expectedAdmin: string;
@@ -121,6 +129,17 @@ export interface CustodyFacts {
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const distinct = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x])).values()];
 
+/**
+ * Open item 2: a guardian keeps its veto until its removal is final, so the
+ * removal must outlast a planted guardian's seniority (one registry delay)
+ * plus its rescue (one more). 14 days on an acceptance run; three registry
+ * delays when a rehearsal floor is honoured.
+ */
+function guardianRemovalFloor(f: CustodyFacts): number {
+  const thrice = 3 * f.registryDelay;
+  return f.minDelayOverride?.testnet ? thrice : Math.max(GUARDIAN_REMOVAL_FLOOR, thrice);
+}
+
 /** Every custody invariant as a sentence when it fails. Empty: all hold. */
 export function evaluate(f: CustodyFacts): string[] {
   const out: string[] = [];
@@ -131,6 +150,8 @@ export function evaluate(f: CustodyFacts): string[] {
 
   // R-03: delays.
   if (f.registryDelay < floor) out.push(`${n}: registry delay ${f.registryDelay}s < ${floor}s`);
+  const removalFloor = guardianRemovalFloor(f);
+  if (f.guardianRemovalDelay < removalFloor) out.push(`${n}: guardian-removal delay ${f.guardianRemovalDelay}s < ${removalFloor}s`);
 
   // R-01: the multisig administers every contract, and nothing else does.
   if (f.admins.length === 0) out.push(`${n}: no contract's admin was checked`);
@@ -268,7 +289,8 @@ export interface SepoliaCheckDeps {
     minDelay?: number;
   };
   registry: Access & {
-    GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; isVault: Read<[string]>; factoryBuilt: Read<[string]>;
+    GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; guardianRemovalDelay: Read<[]>;
+    isVault: Read<[string]>; factoryBuilt: Read<[string]>;
     protectedKey: Read<[string]>; isSeniorGuardian: Read<[string]>;
   };
   factory: Access & { CREATOR_ROLE: Read<[]>; cosigner: Read<[]>; cold: Read<[]> };
@@ -419,6 +441,7 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
   const decimals = num(await d.tokenDecimals(), 'token.decimals');
   return {
     network, requiredDelay: c.requiredDelay, minDelayOverride, registryDelay: num(await d.registry.delay(), 'registry.delay'),
+    guardianRemovalDelay: num(await d.registry.guardianRemovalDelay(), 'registry.guardianRemovalDelay'),
     admins, expectedAdmin: c.admin, operatorKeys: [d.operator], operatorHasFactoryRole,
     guardians, roleHits, cosigner, cold,
     cosignerProtected: bool(await d.registry.protectedKey(cosigner), 'registry.protectedKey(cosigner)'),
@@ -499,6 +522,7 @@ export async function stellarFacts(d: StellarCheckDeps): Promise<CustodyFacts> {
 
   return {
     network, requiredDelay: d.config.requiredDelay, registryDelay: num(await reg('delay'), 'registry.delay'),
+    guardianRemovalDelay: num(await reg('guardian_removal_delay'), 'registry.guardian_removal_delay'),
     minDelayOverride: d.config.minDelay !== undefined ? { secs: d.config.minDelay, testnet: d.testnet } : undefined,
     admins: [{ contract: 'registry', holders: [admin] }], expectedAdmin: d.config.admin,
     operatorKeys: d.operatorKeys, operatorHasFactoryRole: false,
@@ -581,6 +605,7 @@ export async function runChecks(
     if (f.minDelayOverride?.testnet) {
       rehearsal.add('CUSTODY_MIN_DELAY_SECS');
       log(`WARNING: REHEARSAL: ${f.network}: delay floor lowered to ${f.minDelayOverride.secs}s by CUSTODY_MIN_DELAY_SECS`);
+      log(`WARNING: REHEARSAL: ${f.network}: guardian-removal floor lowered to three registry delays (${guardianRemovalFloor(f)}s), not 14 days`);
     }
     for (const x of f.notChecked) log(`${f.network}: not checked: ${x}`);
     const findings = evaluate(f);

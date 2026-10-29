@@ -64,6 +64,7 @@ function fake(p: CustodyInput, delay: number, over: { reads?: Record<string, any
   const reads: Record<string, any> = {
     admin: new Address(p.admin).toScVal(),
     delay: nativeToScVal(delay, { type: 'u64' }),
+    guardian_removal_delay: nativeToScVal(REMOVAL, { type: 'u64' }),
     is_protected: nativeToScVal(true),
     is_destination: nativeToScVal(true),
     ...over.reads,
@@ -88,6 +89,7 @@ function fake(p: CustodyInput, delay: number, over: { reads?: Record<string, any
   return { server, log, sent };
 }
 
+const REMOVAL = 1209600;
 const WASM: Record<string, Buffer> = { 'reserve_vault.wasm': Buffer.from('vault-wasm'), 'vault_registry.wasm': Buffer.from('registry-wasm') };
 const deps = (server: any, operator: Keypair) => ({
   server, passphrase: Networks.TESTNET, source: operator, tokenContract: CTOKEN,
@@ -105,7 +107,7 @@ test('uploads both wasm files, then deploys the registry with the multisig as ad
   expect(f.log.indexOf(`send:${CREATE}`)).toBeGreaterThan(f.log.lastIndexOf(`send:${UPLOAD}`));
   expect(f.log.slice(f.log.indexOf(`send:${CREATE}`) + 1).every((l) => l.startsWith('sim:call:'))).toBe(true);
   expect(f.log.filter((l) => l.startsWith('sim:call:')).map((l) => l.slice(9)).sort())
-    .toEqual(['admin', 'delay', 'is_destination', 'is_protected', 'is_protected']);
+    .toEqual(['admin', 'delay', 'guardian_removal_delay', 'is_destination', 'is_protected', 'is_protected']);
   // Everything sent is signed by the operator.
   for (const tx of f.sent) expect(tx.signatures).toHaveLength(1);
 
@@ -118,12 +120,14 @@ test('uploads both wasm files, then deploys the registry with the multisig as ad
   const args = create.constructorArgs().map((a) => scValToNative(a));
   expect(args[0]).toBe(p.admin);
   expect(args[1]).toBe(86400n);
-  expect(Buffer.from(args[2])).toEqual(hash(WASM['reserve_vault.wasm']));
-  expect(args.slice(3)).toEqual([CTOKEN, p.cosigner, p.cold, p.hot]);
+  // 14 days by default: an honest guardian outlasts a planted one's seniority and its rescue
+  expect(args[2]).toBe(1209600n);
+  expect(Buffer.from(args[3])).toEqual(hash(WASM['reserve_vault.wasm']));
+  expect(args.slice(4)).toEqual([CTOKEN, p.cosigner, p.cold, p.hot]);
 
   expect(rec).toEqual({
     registry: CREG, vaultWasmHash: hash(WASM['reserve_vault.wasm']).toString('hex'), admin: p.admin, cosigner: p.cosigner,
-    cold: p.cold, hot: p.hot, guardians: p.guardians, delay: 86400,
+    cold: p.cold, hot: p.hot, guardians: p.guardians, delay: 86400, guardianRemovalDelay: 1209600,
   });
   expect(adminCalls(rec, operator.publicKey())).toEqual([
     `add_creator(${operator.publicKey()})`, ...p.guardians.map((g) => `add_guardian(${g})`),
@@ -136,6 +140,20 @@ test('invalid input fails before any network call', async () => {
   const f = fake(p, 86400);
   await expect(deployCustody(deps(f.server, operator), { ...p, guardians: [p.cosigner, G()] }, 86400, '/unused')).rejects.toThrow(/guardian must not/);
   expect(f.log).toEqual([]);
+});
+
+test('a guardian-removal delay given explicitly is passed, and one below three delays fails before any network call', async () => {
+  const operator = Keypair.random();
+  const p = input({ operator: operator.publicKey() });
+  const f = fake(p, 300, { reads: { guardian_removal_delay: nativeToScVal(900, { type: 'u64' }) } });
+  const rec = await deployCustody(deps(f.server, operator), p, 300, '/unused', 900);
+  expect(scValToNative(hostOf(f.sent[2]).createContractV2().constructorArgs()[2])).toBe(900n);
+  expect(rec.guardianRemovalDelay).toBe(900);
+  for (const bad of [899, 0, 900.5, NaN]) {
+    const g = fake(p, 300);
+    await expect(deployCustody(deps(g.server, operator), p, 300, '/unused', bad)).rejects.toThrow(/guardian-removal delay/);
+    expect(g.log).toEqual([]);
+  }
 });
 
 test('a missing wasm build fails before anything is sent', async () => {
@@ -166,8 +184,11 @@ test('an unconfirmed upload stops before anything depends on it', async () => {
 test('a registry that does not read back as asked is reported', async () => {
   const operator = Keypair.random();
   const p = input({ operator: operator.publicKey() });
-  const f = fake(p, 86400, { reads: { delay: nativeToScVal(60, { type: 'u64' }), is_protected: nativeToScVal(false) } });
-  await expect(deployCustody(deps(f.server, operator), p, 86400, '/unused')).rejects.toThrow(/delay, cosigner not protected, cold not protected/);
+  const f = fake(p, 86400, { reads: {
+    delay: nativeToScVal(60, { type: 'u64' }), guardian_removal_delay: nativeToScVal(3 * 86400, { type: 'u64' }), is_protected: nativeToScVal(false),
+  } });
+  await expect(deployCustody(deps(f.server, operator), p, 86400, '/unused'))
+    .rejects.toThrow(/delay, guardian_removal_delay, cosigner not protected, cold not protected/);
 });
 
 test('the signer must be the operator that will become creator', async () => {

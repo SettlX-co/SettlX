@@ -5,7 +5,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { stellarRail } from '../stellar';
 import { readContract, type InvokeDeps } from '../soroban';
-import { vaultDelaySecs } from './delay';
+import { GUARDIAN_REMOVAL_DELAY, guardianRemovalDelaySecs, vaultDelaySecs } from './delay';
 
 /**
  * Deploy the Stellar custody contracts once.
@@ -13,6 +13,7 @@ import { vaultDelaySecs } from './delay';
  *   CUSTODY_ADMIN=G...(multisig account of the named key holders)
  *   COSIGNER=G... (from the co-signer's GET /v1/keys)  COLD=G... (hardware)
  *   GUARDIANS=G...,G...  [WASM_DIR=../../contracts/target/wasm32v1-none/release]
+ *   [GUARDIAN_REMOVAL_DELAY_SECS=...  test networks only; 14 days (1209600) otherwise]
  *   corepack pnpm --filter @settlx/deal-engine custody:stellar:deploy
  *
  * The sponsor key pays and becomes the registry's creator. The registry's
@@ -45,6 +46,8 @@ export interface CustodyRecord {
   hot: string;
   guardians: string[];
   delay: number;
+  /** How long a guardian's removal waits (14 days unless a test network overrides it). */
+  guardianRemovalDelay: number;
 }
 
 /** Same rules as the EVM deploy library, before anything is sent. */
@@ -108,8 +111,17 @@ async function sendOp(d: DeployDeps, op: xdr.Operation, what: string): Promise<x
  * Upload both wasm files (each must be on the ledger before the next step
  * needs it), deploy the registry with the multisig as admin, then read it back.
  */
-export async function deployCustody(d: DeployDeps, p: CustodyInput, delay: number, wasmDir: string): Promise<CustodyRecord> {
+export async function deployCustody(
+  d: DeployDeps, p: CustodyInput, delay: number, wasmDir: string, guardianRemovalDelay: number = GUARDIAN_REMOVAL_DELAY,
+): Promise<CustodyRecord> {
   validateCustody(p);
+  // The registry refuses these itself; fail before paying for it.
+  if (!Number.isSafeInteger(guardianRemovalDelay) || guardianRemovalDelay <= 0) {
+    throw new Error(`guardian-removal delay ${guardianRemovalDelay} is not a whole number of seconds`);
+  }
+  if (guardianRemovalDelay < 3 * delay) {
+    throw new Error(`guardian-removal delay ${guardianRemovalDelay}s is below three vault delays (${3 * delay}s)`);
+  }
   if (d.source.publicKey() !== p.operator) throw new Error('the operator must be the key that signs');
   const read = d.readWasm ?? ((file: string) => readFileSync(join(wasmDir, file)));
   // Read both files first: a missing build fails before anything is paid for.
@@ -125,9 +137,10 @@ export async function deployCustody(d: DeployDeps, p: CustodyInput, delay: numbe
     address: new Address(p.operator),
     wasmHash: registryHash,
     salt: d.salt ?? Keypair.random().rawPublicKey(),
-    // (admin, delay, vault_wasm, token, cosigner, cold, hot)
+    // (admin, delay, guardian_removal_delay, vault_wasm, token, cosigner, cold, hot)
     constructorArgs: [
-      new Address(p.admin).toScVal(), nativeToScVal(delay, { type: 'u64' }), nativeToScVal(vaultHash),
+      new Address(p.admin).toScVal(), nativeToScVal(delay, { type: 'u64' }),
+      nativeToScVal(guardianRemovalDelay, { type: 'u64' }), nativeToScVal(vaultHash),
       new Address(d.tokenContract).toScVal(),
       new Address(p.cosigner).toScVal(), new Address(p.cold).toScVal(), new Address(p.hot).toScVal(),
     ],
@@ -140,6 +153,7 @@ export async function deployCustody(d: DeployDeps, p: CustodyInput, delay: numbe
   const same = (a: unknown, b: unknown) => String(a) === String(b);
   if (!same(await readContract(d, registry, 'admin', []), p.admin)) bad.push('admin');
   if (!same(await readContract(d, registry, 'delay', []), delay)) bad.push('delay');
+  if (!same(await readContract(d, registry, 'guardian_removal_delay', []), guardianRemovalDelay)) bad.push('guardian_removal_delay');
   for (const [name, who] of [['cosigner', p.cosigner], ['cold', p.cold]] as const) {
     if ((await readContract(d, registry, 'is_protected', [new Address(who).toScVal()])) !== true) bad.push(`${name} not protected`);
   }
@@ -148,7 +162,7 @@ export async function deployCustody(d: DeployDeps, p: CustodyInput, delay: numbe
 
   return {
     registry, vaultWasmHash: vaultHash.toString('hex'), admin: p.admin, cosigner: p.cosigner, cold: p.cold,
-    hot: p.hot, guardians: p.guardians, delay,
+    hot: p.hot, guardians: p.guardians, delay, guardianRemovalDelay,
   };
 }
 
@@ -169,10 +183,11 @@ async function main() {
   validateCustody(input); // before the delay lookup and before any network call
   const dir = process.env.WASM_DIR ?? join(__dirname, '../../../../../contracts/target/wasm32v1-none/release');
   const delay = vaultDelaySecs(rail.network);
+  const guardianRemovalDelay = guardianRemovalDelaySecs(rail.network, delay);
   const record = await deployCustody({
     server: rail.soroban, passphrase: rail.passphrase, source: rail.sponsor,
     tokenContract: rail.asset.contractId(rail.passphrase),
-  }, input, delay, dir);
+  }, input, delay, dir, guardianRemovalDelay);
   writeFileSync('custody-stellar.json', JSON.stringify(record, null, 2));
   console.log(`RAILS_STELLAR_REGISTRY=${record.registry}`);
   console.log('Admin calls for the key holders (Stellar Lab, signed by the CUSTODY_ADMIN multisig):');

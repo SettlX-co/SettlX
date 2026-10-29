@@ -6,7 +6,7 @@ Status: **proposal, not merged, not pushed, not deployed.** Nothing has run agai
 
 | Repo | Branch | Range | What |
 | --- | --- | --- | --- |
-| `private blockchain` | `reserve-custody` | `3d6a82d..e663e1b` (12 commits) | Solidity: ReserveVault, VaultRegistry, VaultFactory, DepositEscrow, RedemptionPayout; `scripts/lib/custody-v2.ts` deploy |
+| `private blockchain` | `reserve-custody` | `3d6a82d..2f83b39` (13 commits) | Solidity: ReserveVault, VaultRegistry, VaultFactory, DepositEscrow, RedemptionPayout; `scripts/lib/custody-v2.ts` deploy |
 | `SettlX` | `reserve-custody` | `5aa364a..` (28 commits) | Soroban `vault-registry` and `reserve-vault`; `services/cosigner`; deal-engine drivers, custody check, Stellar deploy, migration; `docs/runbooks/reserve-custody.md` |
 
 The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reserve-custody.md`.
@@ -26,7 +26,7 @@ The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reser
 
 1. **Only the multisig declares the shared co-signer and cold keys.** One guardian could otherwise freeze every vault.
 2. **Stranded-vault rescue.** A vault left with fewer than two healthy owners lets one healthy owner move its balance, after the delay, into another healthy, registry-built vault.
-3. **Multisig fallback.** A vault with no healthy owner can be rescued by the multisig, with the co-signature of a guardian who has held the role for a full delay. Removing a guardian takes a full delay, and a protected key can never shield a vault or a guardian.
+3. **Multisig fallback.** A vault with no healthy owner can be rescued by the multisig, with the co-signature of a guardian who has held the role for a full delay. Removing a guardian takes the guardian-removal delay (14 days, decided 2026-10-29, open item 2), and a protected key can never shield a vault or a guardian.
 
 ## Verified
 
@@ -34,10 +34,10 @@ The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reser
 
   | Suite | Result |
   | --- | --- |
-  | Hardhat, private blockchain | 484 passing, 3 pending |
-  | Soroban `cargo test --workspace --lib` | reserve-vault 58, escrow 33, vault-registry 80 (the registry tests include an end-to-end run with the real vault wasm) |
-  | Co-signer jest | 104 |
-  | Deal-engine jest | 741 |
+  | Hardhat, private blockchain | 500 passing, 3 pending |
+  | Soroban `cargo test --workspace --lib` | reserve-vault 58, escrow 33, vault-registry 87 (the registry tests include an end-to-end run with the real vault wasm) |
+  | Co-signer jest | 119 |
+  | Deal-engine jest | 791 |
 - Every task had an independent spec and quality review, and every fix had a re-review. The security properties were mutation-checked in several components.
 - A final cross-component review confirmed agreement on ABIs, EIP-712 types, transfer ids, argument orders, event names and units. It found no path by which one machine or one stolen key can take vault reserves.
 
@@ -57,12 +57,11 @@ The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reser
      - have the deal-engine pre-check;
      - keep the move unconfirmed and re-broadcast it instead of writing it off;
      - add a `tx.wait()` timeout.
-2. **The documented guarantee is too strong.** "The multisig cannot move reserves while one honest guardian watches" holds only for about 2–3 delays. The admin can schedule every guardian's removal and plant its own guardian in parallel. Every step pages.
-   - Correct the NatSpec and the runbook.
-   - **Design choice for the team:**
-     - a guardian-removal delay much longer than the transfer delay (7–14 days);
-     - or no admin rescue while a guardian removal is pending or recent;
-     - or k-of-n guardian co-signatures.
+2. **Done: the guardian guarantee is now stated as it holds.** While one honest guardian holds the role and watches, the multisig cannot move reserves for at least the guardian-removal delay after it first acts against the guardians, and every step pages; past that window a compromised multisig is not contained.
+   - Choice taken 2026-10-29: a guardian-removal delay much longer than the transfer delay. A guardian keeps its veto (declaring a rescue target) until its removal is final, and the admin's fastest path to a rescue is one delay for a planted guardian's seniority plus one for the rescue. It is time, not a cryptographic guarantee.
+   - Both registries fix the guardian-removal delay at deployment and refuse less than three transfer delays on every network, and less than seven days off a test network. Both deploy scripts pass 14 days (1209600 s); `GUARDIAN_REMOVAL_DELAY_SECS` may override it on a test network only. `custody:check` reports a delay under 14 days on any run that is not a rehearsal.
+   - Tests on both chains play the attack: the admin schedules the only honest guardian's removal and plants its own guardian at once; once the planted one is senior the admin proposes a rescue; the honest guardian, still in its role, declares the target and the rescue cannot execute; only after the guardian-removal delay is the honest guardian gone, and the tests then show a rescue going through, the limit stated above.
+   - The NatSpec, the Soroban doc comments and the runbook carry the same wording.
 3. **Monitor scope and liveness.**
    - It does not watch the payout or escrow contracts, so role grants, `setMaxPayout` and float drains go unpaged.
    - It runs inside the co-signer process and cannot report its own death.
@@ -75,7 +74,7 @@ The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reser
 **Blocks live use**
 
 - The rehearsal gate in runbook §5.0: a testnet migration of one disposable legacy vault per chain, then `custody:check`. Budget about a week.
-- Add a `sepolia` network to `private blockchain/hardhat.config.ts`.
+- Done: `private blockchain/hardhat.config.ts` has a `sepolia` network, defined only when `SEPOLIA_RPC_URL` is set, with the deployer key read from `SEPOLIA_DEPLOYER_KEY` in the environment, never from a file in the repo.
 - The incident tooling listed in item 4.
 - Verify the Stellar token decimals and the RPC event paging (`getEvents` short pages).
 - Move non-rail tokens and the v1 FeeVault by hand (runbook §5.1).

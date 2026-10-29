@@ -4,6 +4,8 @@ use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, token, Add
 pub const KIND_VAULT: u32 = 1;
 pub const KIND_HOT: u32 = 2;
 pub const MIN_DELAY: u64 = 86_400;
+/// The shortest guardian-removal delay off the Stellar testnet. On every network it is also at least three delays.
+pub const MIN_GUARDIAN_REMOVAL_DELAY: u64 = 7 * 86_400;
 pub const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
 
 const LEDGERS_PER_DAY: u32 = 17_280;
@@ -15,6 +17,8 @@ const TTL_EXTEND_TO: u32 = 120 * LEDGERS_PER_DAY;
 pub struct Config {
     pub admin: Address,
     pub delay: u64,
+    /// How long a scheduled guardian removal waits before it can be finalized. Fixed at deployment.
+    pub guardian_removal_delay: u64,
     pub vault_wasm: BytesN<32>,
     pub token: Address,
     pub cosigner: Address,
@@ -46,8 +50,28 @@ pub enum Key {
 
 /// Where reserves on Stellar may go, and the only way a vault is born.
 /// Same rules as the EVM VaultRegistry + VaultFactory: additions wait the
-/// delay, listing removals are immediate (a guardian's removal waits the delay), a guardian declaration is final, and every
+/// delay, listing removals are immediate, a guardian declaration is final, and every
 /// vault is owned by [owner0, cosigner, cold] with the last two set here.
+///
+/// Guardians. The admin's fallback rescue (reserve-vault `admin_rescue`) needs
+/// a senior guardian: one that has held the role for a full `delay`, is not
+/// declared and is not a stamped key. A guardian leaves only through
+/// `remove_guardian`, which takes effect `guardian_removal_delay` later (at
+/// least three delays, and at least seven days off the Stellar testnet; 14
+/// days by default), and until then it keeps every power it has, including
+/// declaring. The admin's fastest path to a rescue is to add a guardian of its
+/// own (one delay until it is senior) and propose (one delay until it runs);
+/// a removal at least three delays long keeps every honest guardian in its
+/// role, able to declare the rescue target, until that rescue could run.
+///
+/// What this guarantees, and what it does not: while one honest guardian
+/// holds the role and watches, the multisig cannot move reserves for at least
+/// the guardian-removal delay after it first acts against the guardians, and
+/// every step pages (grd_add, grd_rm, compromis, and the vault's rescue
+/// events). Past that window a compromised multisig is not contained: once the
+/// honest guardians are gone, a guardian it added can co-sign its rescues.
+/// This is time, not a cryptographic guarantee, and nothing here helps if no
+/// honest guardian is left.
 #[contract]
 pub struct VaultRegistry;
 
@@ -98,13 +122,18 @@ fn list(env: &Env, who: &Address, kind: u32, active_at: u64) {
 
 #[contractimpl]
 impl VaultRegistry {
-    pub fn __constructor(env: Env, admin: Address, delay: u64, vault_wasm: BytesN<32>, token: Address, cosigner: Address, cold: Address, hot: Address) {
+    pub fn __constructor(env: Env, admin: Address, delay: u64, guardian_removal_delay: u64, vault_wasm: BytesN<32>, token: Address, cosigner: Address, cold: Address, hot: Address) {
         if delay < MIN_DELAY && !on_testnet(&env) { panic!("delay below one day"); }
+        // Three delays everywhere: a guardian the admin adds (one delay to seniority) and its rescue
+        // (one more) must not outlast the honest guardians' removal.
+        if guardian_removal_delay < delay.saturating_mul(3) { panic!("guardian-removal delay below three delays"); }
+        // The same test-network allowance as the delay floor above.
+        if guardian_removal_delay < MIN_GUARDIAN_REMOVAL_DELAY && !on_testnet(&env) { panic!("guardian-removal delay below seven days"); }
         // A stamped key listed as a destination could be declared by one guardian.
         if hot == cosigner || hot == cold { panic!("key is protected"); }
         set_flag(&env, Key::Protected(cosigner.clone()));
         set_flag(&env, Key::Protected(cold.clone()));
-        env.storage().instance().set(&Key::Config, &Config { admin, delay, vault_wasm, token, cosigner, cold });
+        env.storage().instance().set(&Key::Config, &Config { admin, delay, guardian_removal_delay, vault_wasm, token, cosigner, cold });
         env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
         // The hot wallet is the deployment's first destination, live at once.
         list(&env, &hot, KIND_HOT, env.ledger().timestamp());
@@ -188,7 +217,7 @@ impl VaultRegistry {
         bump(&env, &k);
         env.events().publish((symbol_short!("grd_add"), who), ());
     }
-    /// Only schedules the removal, a full delay out: until
+    /// Only schedules the removal, `guardian_removal_delay` out: until
     /// `finalize_guardian_removal` the guardian keeps every power, so the admin
     /// cannot dismiss the people who could object to what it is about to do.
     pub fn remove_guardian(env: Env, who: Address) {
@@ -198,7 +227,7 @@ impl VaultRegistry {
         let k = Key::GuardianRemoval(who.clone());
         // A second call must not push the exit further out, nor pull it in.
         if env.storage().persistent().has(&k) { panic!("removal already scheduled"); }
-        let due = env.ledger().timestamp() + c.delay;
+        let due = env.ledger().timestamp() + c.guardian_removal_delay;
         env.storage().persistent().set(&k, &due);
         bump(&env, &k);
         env.events().publish((symbol_short!("grd_rm"), who), due);
@@ -271,6 +300,7 @@ impl VaultRegistry {
     pub fn admin(env: Env) -> Address { config(&env).admin }
     pub fn from_registry(env: Env, who: Address) -> bool { flag(&env, Key::FromRegistry(who)) }
     pub fn delay(env: Env) -> u64 { config(&env).delay }
+    pub fn guardian_removal_delay(env: Env) -> u64 { config(&env).guardian_removal_delay }
     pub fn keys(env: Env) -> (Address, Address) { let c = config(&env); (c.cosigner, c.cold) }
     pub fn kind_of(env: Env, who: Address) -> u32 { entry(&env, &who).map(|e| e.kind).unwrap_or(0) }
 }

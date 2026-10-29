@@ -1,4 +1,4 @@
-import { TESTNETS, vaultDelaySecs } from './delay';
+import { GUARDIAN_REMOVAL_DELAY, TESTNETS, guardianRemovalDelaySecs, vaultDelaySecs } from './delay';
 
 test('defaults to a day', () => {
   expect(vaultDelaySecs('ethereum-sepolia', {})).toBe(86400);
@@ -33,4 +33,32 @@ test('a value that is not a whole positive number of seconds is refused, even wi
 
 test('the test networks are exactly Sepolia and Stellar testnet', () => {
   expect(TESTNETS).toEqual(['ethereum-sepolia', 'stellar-testnet']);
+});
+
+describe('guardianRemovalDelaySecs', () => {
+  const DAY = 86400;
+  test('is 14 days unless overridden, on every network', () => {
+    expect(GUARDIAN_REMOVAL_DELAY).toBe(1209600);
+    for (const n of ['ethereum-sepolia', 'stellar-testnet', 'ethereum-mainnet', 'stellar-pubnet']) {
+      expect(guardianRemovalDelaySecs(n, DAY, {})).toBe(1209600);
+      expect(guardianRemovalDelaySecs(n, DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '' })).toBe(1209600);
+    }
+  });
+  test('takes GUARDIAN_REMOVAL_DELAY_SECS only on a test network', () => {
+    expect(guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900' })).toBe(900);
+    expect(guardianRemovalDelaySecs('ethereum-sepolia', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900' })).toBe(900);
+    for (const n of ['ethereum-mainnet', 'stellar-pubnet']) {
+      expect(() => guardianRemovalDelaySecs(n, DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '2592000' })).toThrow(/only on a test network/);
+    }
+  });
+  test('is never below three vault delays', () => {
+    expect(() => guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '899' })).toThrow(/below three vault delays/);
+    // the 14-day default too, for a vault delay above 4 2/3 days
+    expect(() => guardianRemovalDelaySecs('ethereum-mainnet', 5 * DAY, {})).toThrow(/below three vault delays/);
+  });
+  test('a value that is not a whole positive number of seconds is refused', () => {
+    for (const v of ['0', '-5', '900.5', 'abc', '1e400']) {
+      expect(() => guardianRemovalDelaySecs('stellar-testnet', 60, { GUARDIAN_REMOVAL_DELAY_SECS: v })).toThrow(/is not a delay/);
+    }
+  });
 });

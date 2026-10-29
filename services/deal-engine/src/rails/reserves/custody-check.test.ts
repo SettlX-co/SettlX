@@ -7,10 +7,11 @@ import {
 } from './custody-check';
 
 const DAY = 86400;
+const REMOVAL = 14 * DAY;
 const EVM_CONTRACTS = ['registry', 'factory', 'escrow', 'payout'];
 
 const good = (): CustodyFacts => ({
-  network: 'ethereum-sepolia', requiredDelay: DAY, registryDelay: DAY,
+  network: 'ethereum-sepolia', requiredDelay: DAY, registryDelay: DAY, guardianRemovalDelay: REMOVAL,
   admins: EVM_CONTRACTS.map((contract) => ({ contract, holders: ['0xSAFE'] })), expectedAdmin: '0xSAFE',
   operatorKeys: ['0xOP'], operatorHasFactoryRole: false,
   guardians: [{ address: '0xG1', guardian: true, senior: true }, { address: '0xG2', guardian: true, senior: true }],
@@ -73,6 +74,11 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['the co-signer holds the guardian role', (f) => { f.roleHits = [{ who: '0xCO', label: 'co-signer', contract: 'registry', role: 'GUARDIAN_ROLE' }]; }, /co-signer 0xCO holds GUARDIAN_ROLE on the registry/],
   ['a legacy contract is not paused', (f) => { f.legacyPaused = [{ what: 'legacy escrow', address: '0xLE', paused: false }]; }, /legacy escrow 0xLE is not paused/],
   ['a rehearsal delay floor on a chain that is not a testnet', (f) => { f.minDelayOverride = { secs: 120, testnet: false }; }, /CUSTODY_MIN_DELAY_SECS is set but .* is not a test network/],
+  // Open item 2: a guardian's removal outlasts a planted guardian's seniority and its rescue.
+  ['a guardian-removal delay of seven days (the contract floor, not the deployment\'s)', (f) => { f.guardianRemovalDelay = 7 * DAY; }, /guardian-removal delay 604800s < 1209600s/],
+  ['a guardian-removal delay one second under 14 days', (f) => { f.guardianRemovalDelay = REMOVAL - 1; }, /guardian-removal delay 1209599s < 1209600s/],
+  ['a guardian-removal delay of 14 days under a five-day registry delay', (f) => { f.registryDelay = 5 * DAY; f.requiredDelay = 5 * DAY; f.vaults[0].delay = 5 * DAY; }, /guardian-removal delay 1209600s < 1296000s/],
+  ['a rehearsal guardian-removal delay under three registry delays', (f) => { f.minDelayOverride = { secs: 120, testnet: true }; f.registryDelay = 120; f.vaults[0].delay = 120; f.guardianRemovalDelay = 359; }, /guardian-removal delay 359s < 360s/],
 ])('flags %s', (_n, mutate, re) => {
   const f = good(); mutate(f);
   expect(evaluate(f).join('\n')).toMatch(re);
@@ -97,6 +103,13 @@ test('a rehearsal delay floor is honoured only on a test network', () => {
   f.registryDelay = 120; f.vaults[0].delay = 120;
   f.minDelayOverride = { secs: 120, testnet: true };
   expect(evaluate(f)).toEqual([]);
+  // the guardian-removal floor then is three registry delays, not 14 days
+  f.guardianRemovalDelay = 360;
+  expect(evaluate(f)).toEqual([]);
+  f.minDelayOverride = { secs: 120, testnet: false };
+  expect(evaluate(f).join('\n')).toMatch(/guardian-removal delay 360s < 1209600s/);
+  f.minDelayOverride = { secs: 120, testnet: true };
+  f.guardianRemovalDelay = REMOVAL;
   f.vaults[0].delay = 60;
   expect(evaluate(f).join('\n')).toMatch(/vault 0xV delay 60s < 120s/);
 });
@@ -155,7 +168,8 @@ function sepoliaWorld() {
     },
     registry: {
       hasRole: has('registry'), ...named('GUARDIAN_ROLE', 'FACTORY_ROLE') as any,
-      delay: async () => BigInt(DAY), isVault: async (v: string) => v === V1, factoryBuilt: async (v: string) => v === V1,
+      delay: async () => BigInt(DAY), guardianRemovalDelay: async () => BigInt(REMOVAL),
+      isVault: async (v: string) => v === V1, factoryBuilt: async (v: string) => v === V1,
       protectedKey: async (k: string) => k === CO || k === COLD, isSeniorGuardian: async (g: string) => g === G1 || g === G2,
     },
     factory: { hasRole: has('factory'), ...named('CREATOR_ROLE') as any, cosigner: async () => CO, cold: async () => COLD },
@@ -327,6 +341,13 @@ test('sepoliaFacts: the rehearsal floor knows whether the chain is a test networ
   expect((await sepoliaFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: false });
 });
 
+test('sepoliaFacts: the guardian-removal delay is read from the registry', async () => {
+  const { deps } = sepoliaWorld();
+  expect((await sepoliaFacts(deps)).guardianRemovalDelay).toBe(REMOVAL);
+  deps.registry.guardianRemovalDelay = async () => BigInt(3 * DAY);
+  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(/ethereum-sepolia: guardian-removal delay 259200s < 1209600s/);
+});
+
 test('sepoliaFacts: an RPC failure is thrown, never read as "false"', async () => {
   const { deps } = sepoliaWorld();
   deps.registry.protectedKey = async () => { throw new Error('rpc down'); };
@@ -337,6 +358,7 @@ test.each<[string, (d: SepoliaCheckDeps) => void, RegExp]>([
   ['isVault', (d) => { d.registry.isVault = async () => undefined as any; }, /isVault/],
   ['hasRole', (d) => { d.payout.hasRole = async () => null as any; }, /payout.hasRole/],
   ['paused', (d) => { d.pausedAt = async () => undefined as any; }, /paused/],
+  ['guardianRemovalDelay', (d) => { d.registry.guardianRemovalDelay = async () => undefined as any; }, /guardianRemovalDelay/],
 ])('sepoliaFacts: a malformed %s answer is thrown, never read as "false"', async (_n, mutate, re) => {
   const { deps } = sepoliaWorld();
   mutate(deps);
@@ -354,7 +376,7 @@ const SPONSOR = G(); const HOT = G(); const FEE = G();
 function stellarWorld() {
   const state = {
     admin: SADMIN, guardians: new Set([SG1, SG2]), seniors: new Set([SG1, SG2]), protectedKeys: new Set([SCO, SCOLD]),
-    listed: new Set([SV]), built: new Set([SV]), healthy: 3, regDelay: BigInt(DAY), vaultDelay: BigInt(DAY),
+    listed: new Set([SV]), built: new Set([SV]), healthy: 3, regDelay: BigInt(DAY), vaultDelay: BigInt(DAY), removalDelay: BigInt(REMOVAL),
     nullFor: '' as string,
   };
   const read = async (contract: string, fn: string, args: any[]): Promise<unknown> => {
@@ -365,6 +387,7 @@ function stellarWorld() {
         case 'admin': return state.admin;
         case 'keys': return [SCO, SCOLD];
         case 'delay': return state.regDelay;
+        case 'guardian_removal_delay': return state.removalDelay;
         case 'is_protected': return state.protectedKeys.has(x[0]);
         case 'is_guardian': return state.guardians.has(x[0]);
         case 'is_senior_guardian': return state.seniors.has(x[0]);
@@ -417,6 +440,13 @@ test('stellarFacts: the deltas\' invariants are read from the registry', async (
   expect(out).toMatch(/2 healthy owner/);
 });
 
+test('stellarFacts: the guardian-removal delay is read from the registry', async () => {
+  const { deps, state } = stellarWorld();
+  expect((await stellarFacts(deps)).guardianRemovalDelay).toBe(REMOVAL);
+  state.removalDelay = BigInt(7 * DAY);
+  expect(evaluate(await stellarFacts(deps)).join('\n')).toMatch(/stellar-testnet: guardian-removal delay 604800s < 1209600s/);
+});
+
 test('stellarFacts: a configured guardian that is the co-signer or an operator key is found', async () => {
   const { deps, state } = stellarWorld();
   deps.config.guardians = [SG1, SG2, SCO, HOT];
@@ -455,7 +485,7 @@ test('stellarFacts: the rehearsal floor knows whether the network is a testnet',
   expect((await stellarFacts(deps)).minDelayOverride).toEqual({ secs: 120, testnet: false });
 });
 
-test.each(['keys', 'owners', 'is_protected', 'is_guardian', 'is_senior_guardian', 'is_vault', 'from_registry', 'delay', 'healthy_owners', 'admin'])(
+test.each(['keys', 'owners', 'is_protected', 'is_guardian', 'is_senior_guardian', 'is_vault', 'from_registry', 'delay', 'guardian_removal_delay', 'healthy_owners', 'admin'])(
   'stellarFacts: a %s read that comes back empty is thrown, never read as a value', async (fn) => {
     const { deps, state } = stellarWorld();
     state.nullFor = fn;
@@ -526,9 +556,10 @@ test('runChecks: a skipped network warns loudly and the summary says REHEARSAL',
 
 test('runChecks: a lowered delay floor warns loudly and the summary says REHEARSAL', async () => {
   const lines: string[] = [];
-  const f = () => ({ ...good(), registryDelay: 120, minDelayOverride: { secs: 120, testnet: true }, vaults: good().vaults.map((v) => ({ ...v, delay: 120 })) });
+  const f = () => ({ ...good(), registryDelay: 120, guardianRemovalDelay: 360, minDelayOverride: { secs: 120, testnet: true }, vaults: good().vaults.map((v) => ({ ...v, delay: 120 })) });
   expect(await runChecks(both(f), (l) => lines.push(l), { rehearsal: ['CUSTODY_MIN_DELAY_SECS'] })).toBe(0);
   expect(lines).toContain('WARNING: REHEARSAL: ethereum-sepolia: delay floor lowered to 120s by CUSTODY_MIN_DELAY_SECS');
+  expect(lines).toContain('WARNING: REHEARSAL: ethereum-sepolia: guardian-removal floor lowered to three registry delays (360s), not 14 days');
   expect(lines[lines.length - 1]).toMatch(/REHEARSAL \(CUSTODY_MIN_DELAY_SECS set\)/);
 });
 
