@@ -72,7 +72,7 @@ test('a refill from a co-owned registry vault to the configured hot wallet', asy
   const v = stubView({ fromRegistry: [vault], kinds: { [vault]: 1, [hot]: 2 }, live: [vault, hot], owners: { [vault]: [G(), me, cold] }, hotBalance: 7n });
   expect(await readStellarFacts(v, chain, vault, hot)).toEqual({
     vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
-    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false,
+    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationOwnersHealthy: false,
     destinationCompromised: false, hotBalance: 7n, sourceServerHealthy: true,
   });
 });
@@ -154,4 +154,16 @@ test('a signed refill counts until it is spent, or until its authorisation expir
   expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe('open'); // proposed, waiting
   state.pending = null; state.spent = true;
   expect(await stellarRefillSettled(view, latest, vault, id, 120)).toBe('spent'); // executed or cancelled: final for the id
+});
+
+test('a destination vault is healthy only while neither its owner 1 nor its owner 2 is declared; its owner 0 is not checked', async () => {
+  const vault = C(3); const dest = C(4); const dest0 = G(); const next = G();
+  const base = { fromRegistry: [vault, dest], kinds: { [vault]: 1, [dest]: 1 }, live: [vault, dest], owners: { [vault]: [G(), me, cold], [dest]: [dest0, me, cold] } };
+  expect((await readStellarFacts(stubView(base), chain, vault, dest)).destinationOwnersHealthy).toBe(true);
+  expect((await readStellarFacts(stubView({ ...base, compromised: [dest0] }), chain, vault, dest)).destinationOwnersHealthy).toBe(true);
+  expect((await readStellarFacts(stubView({ ...base, compromised: [me] }), chain, vault, dest)).destinationOwnersHealthy).toBe(false);
+  expect((await readStellarFacts(stubView({ ...base, compromised: [cold] }), chain, vault, dest)).destinationOwnersHealthy).toBe(false);
+  const nb = { ...base, owners: { ...base.owners, [dest]: [dest0, next, cold] } };
+  expect(await readStellarFacts(stubView({ ...nb, compromised: [next] }), { ...chain, nextCosigner: next }, vault, dest))
+    .toMatchObject({ destinationOwnersNext: true, destinationOwnersHealthy: false });
 });

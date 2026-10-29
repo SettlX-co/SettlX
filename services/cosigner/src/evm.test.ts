@@ -106,7 +106,7 @@ test('a refill from a co-owned factory vault to the configured hot wallet', asyn
   }));
   expect(await readEvmFacts(r, chain, vault, hot)).toEqual({
     vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
-    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false,
+    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationOwnersHealthy: false,
     destinationCompromised: false, hotBalance: 42n, sourceServerHealthy: true,
   });
 });
@@ -216,4 +216,22 @@ test('a signed refill is settled once the vault marks its id spent', async () =>
   expect(await evmRefillSettled(r, vault, id)).toBe('open');
   spent.add(id);
   expect(await evmRefillSettled(r, vault, id)).toBe('spent');
+});
+
+test('a destination vault is healthy only while neither its owner 1 nor its owner 2 is declared; its owner 0 is not checked', async () => {
+  const vault = addr(); const dest = addr(); const dest0 = addr();
+  const base = {
+    built: [vault, dest], entries: { [vault]: [1, 0] as [number, number], [dest]: [1, 0] as [number, number] }, live: [vault, dest],
+    owners: { [vault]: [me, cold] as [string, string], [dest]: [me, cold] as [string, string] }, owner0: { [dest]: dest0 },
+  };
+  expect((await readEvmFacts(fakeRunner(world(base)), chain, vault, dest)).destinationOwnersHealthy).toBe(true);
+  expect((await readEvmFacts(fakeRunner(world({ ...base, compromised: [dest0] })), chain, vault, dest)).destinationOwnersHealthy).toBe(true);
+  // The source's own keys are the same pair: declaring them is what the destination reports as well.
+  expect((await readEvmFacts(fakeRunner(world({ ...base, compromised: [me] })), chain, vault, dest)).destinationOwnersHealthy).toBe(false);
+  expect((await readEvmFacts(fakeRunner(world({ ...base, compromised: [cold] })), chain, vault, dest)).destinationOwnersHealthy).toBe(false);
+  // The next pair, declared.
+  const next = addr();
+  const nb = { ...base, owners: { ...base.owners, [dest]: [next, cold] as [string, string] } };
+  expect(await readEvmFacts(fakeRunner(world({ ...nb, compromised: [next] })), { ...chain, nextCosigner: next }, vault, dest))
+    .toMatchObject({ destinationOwnersNext: true, destinationOwnersHealthy: false });
 });

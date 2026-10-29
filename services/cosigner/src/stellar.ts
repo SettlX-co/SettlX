@@ -93,6 +93,9 @@ export async function readStellarFacts(view: View, c: StellarChain, vault: strin
   // Owner 0 (the server key; the order [server, cosigner, cold] is fixed) and whether a guardian declared it.
   const server = vaultOwners?.[0];
   const serverDeclared = typeof server === 'string' ? await view(c.registry, 'is_compromised', [a(server)]) : null;
+  // The destination's owner 1 and owner 2 (co-signer, cold key): neither may be declared.
+  const toKeys = Array.isArray(toOwners) && toOwners.length === 3 ? [toOwners[1], toOwners[2]] : null;
+  const toKeysDeclared = toKeys === null ? null : await Promise.all(toKeys.map((o) => view(c.registry, 'is_compromised', [a(String(o))])));
   return {
     vaultFromRegistry: vaultBuilt === true,
     vaultListed: Number(vaultKind) === KIND_VAULT,
@@ -105,6 +108,7 @@ export async function readStellarFacts(view: View, c: StellarChain, vault: strin
     destinationOwnersOk: toOwners?.[1] === c.me && toOwners?.[2] === c.cold,
     destinationOwnersNext: c.nextCosigner !== undefined && toOwners?.[1] === c.nextCosigner
       && (toOwners?.[2] === c.cold || (c.nextCold !== undefined && toOwners?.[2] === c.nextCold)),
+    destinationOwnersHealthy: toKeysDeclared !== null && toKeysDeclared.every((d) => d === false),
     destinationCompromised: toCompromised === true,
     hotBalance: BigInt(hotBalance as bigint),
     sourceServerHealthy: serverDeclared === false,

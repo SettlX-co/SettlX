@@ -14,8 +14,10 @@ import type { Limits } from './policy';
  * Limits are written in whole tokens and converted to each network's token
  * units: SEPOLIA_DECIMALS (default 6, test USDC) and STELLAR_DECIMALS
  * (default 7: Stellar Asset Contract amounts are in stroops).
- * PAYOUT_ALERT_ABOVE (required with Sepolia, above 0) is in whole tokens too;
- * at start it must also be below the payout's maxPayout (main.ts).
+ * PAYOUT_ALERT_ABOVE (required with Sepolia, above 0) is in whole tokens too.
+ * At start it is compared with the net leg of a max payout (maxPayout less
+ * the fee, monitor.ts checkPayout): a threshold that would miss one is paged
+ * URGENT, not refused, and signing carries on.
  * At least one network (SEPOLIA_RPC or STELLAR_RPC) is required. The webhook
  * and heartbeat URLs must be absolute http(s) URLs.
  *

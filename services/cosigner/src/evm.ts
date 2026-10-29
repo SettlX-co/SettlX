@@ -91,6 +91,8 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
   const [vaultOwners, toOwners, sourceServerDeclared] = await Promise.all([
     vaultBuilt ? owners(vault) : null, toBuilt ? owners(to) : null, vaultBuilt ? serverDeclared(vault) : null,
   ]);
+  // The destination's owner 1 and owner 2 (co-signer, cold key): neither may be declared.
+  const toOwnersDeclared = toOwners === null ? null : await Promise.all(toOwners.map((o) => r.isCompromised(o) as Promise<boolean>));
   const toKind = Number(toEntry[0]);
   return {
     vaultFromRegistry: vaultBuilt,
@@ -105,6 +107,7 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
     destinationOwnersOk: toOwners !== null && same(toOwners[0], c.me) && same(toOwners[1], c.cold),
     destinationOwnersNext: toOwners !== null && c.nextCosigner !== undefined && same(toOwners[0], c.nextCosigner)
       && (same(toOwners[1], c.cold) || (c.nextCold !== undefined && same(toOwners[1], c.nextCold))),
+    destinationOwnersHealthy: toOwnersDeclared !== null && toOwnersDeclared.every((d) => d === false),
     destinationCompromised: toCompromised,
     hotBalance,
     sourceServerHealthy: sourceServerDeclared === false,

@@ -4,13 +4,13 @@ const U = 10n ** 6n;
 const limits: Limits = { perMove: 500_000n * U, per24h: 1_000_000n * U, hotCeiling: 500_000n * U };
 const facts = (p: Partial<ChainFacts> = {}): ChainFacts => ({
   vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
-  destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false,
+  destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationOwnersHealthy: false,
   destinationCompromised: false, hotBalance: 10_000n * U, pendingRefills: 0n, sourceServerHealthy: true, ...p,
 });
 const req = (p: Partial<MoveRequest> = {}): MoveRequest => ({
   network: 'ethereum-sepolia', vault: '0xv', to: '0xhot', amount: 50_000n * U, reason: 'REFILL', ...p,
 });
-const toVault = { destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: true } as const;
+const toVault = { destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: true, destinationOwnersHealthy: true } as const;
 
 test('a refill to the hot wallet within limits is signed', () => {
   expect(decide(req(), facts(), limits, 0n)).toEqual({ ok: true });
@@ -197,7 +197,7 @@ describe('a vault the registry built but no longer lists (retired, removed or de
 });
 
 describe('a destination co-owned by the next co-signer (NEXT_COSIGNER, with the cold key or NEXT_COLD)', () => {
-  const next = { destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: false, destinationOwnersNext: true } as const;
+  const next = { destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: false, destinationOwnersNext: true, destinationOwnersHealthy: true } as const;
   test('a ROTATION into it is signed, out of a listed or a delisted vault', () => {
     expect(decide(req({ reason: 'ROTATION' }), facts(next), limits, 0n)).toEqual({ ok: true });
     expect(decide(req({ reason: 'ROTATION' }), facts({ ...next, vaultListed: false }), limits, 0n)).toEqual({ ok: true });
@@ -216,5 +216,21 @@ describe('a destination co-owned by the next co-signer (NEXT_COSIGNER, with the 
     ['not listed', { destinationKind: 'none' as const }, 'destination not listed'],
   ])('a ROTATION into a next-pair vault %s is refused', (_name, over, reason) => {
     expect(decide(req({ reason: 'ROTATION' }), facts({ ...next, ...over }), limits, 0n)).toEqual({ ok: false, reason });
+  });
+});
+
+describe('a destination vault whose co-signer or cold key (owner 1 or 2) a guardian declared', () => {
+  const sick = { ...toVault, destinationOwnersHealthy: false } as const;
+  test.each(['ROTATION', 'SPREAD'] as const)('a %s into it is refused', (reason) => {
+    expect(decide(req({ reason }), facts(sick), limits, 0n)).toEqual({ ok: false, reason: 'destination vault has a declared co-signer or cold key' });
+  });
+  test('also when it is a vault of the next co-signer, and out of a delisted or owner-0-declared vault', () => {
+    const nextSick = { ...sick, destinationOwnersOk: false, destinationOwnersNext: true };
+    expect(decide(req({ reason: 'ROTATION' }), facts(nextSick), limits, 0n)).toEqual({ ok: false, reason: 'destination vault has a declared co-signer or cold key' });
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...sick, vaultListed: false, sourceServerHealthy: false }), limits, 0n))
+      .toEqual({ ok: false, reason: 'destination vault has a declared co-signer or cold key' });
+  });
+  test('the hot wallet is not a vault: a refill does not depend on it', () => {
+    expect(decide(req(), facts({ destinationOwnersHealthy: false }), limits, 0n)).toEqual({ ok: true });
   });
 });

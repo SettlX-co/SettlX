@@ -30,7 +30,8 @@
  *     deliberately not checked. For a ROTATION only, a destination co-owned
  *     by the NEXT co-signer (owner 1 = NEXT_COSIGNER, owner 2 = the cold key
  *     or NEXT_COLD) also qualifies: that is how a retiring co-signer empties
- *     its vaults into the ones its successor co-owns (runbook 4.9);
+ *     its vaults into the ones its successor co-owns (runbook 4.9). Either
+ *     way neither of those two keys of the destination may be declared;
  *   - never more than `perMove` at once;
  *   - refills: never past `hotCeiling` in the hot wallet (counting refills
  *     already signed but not yet executed -- vault transfers wait at least
@@ -75,6 +76,14 @@ export interface ChainFacts {
    * Always false when no next co-signer is configured. Counts for a ROTATION only.
    */
   destinationOwnersNext: boolean;
+  /**
+   * Neither the destination vault's owner 1 (its co-signer) nor its owner 2
+   * (its cold key) is declared compromised in the registry. False where no
+   * registry-built vault was read (the hot wallet: not checked for it).
+   * Owner 0 is not checked: money in a vault whose owner 0 is declared still
+   * needs the co-signer and the cold key, which is the rescue.
+   */
+  destinationOwnersHealthy: boolean;
   destinationCompromised: boolean;
   hotBalance: bigint;
   /** Refills this co-signer signed that have not yet executed. */
@@ -106,6 +115,8 @@ export function decide(req: MoveRequest, facts: ChainFacts, limits: Limits, sign
     if (!facts.destinationFromRegistry) return no('destination vault not built by the registry');
     const nextPair = req.reason === 'ROTATION' && facts.destinationOwnersNext;
     if (!facts.destinationOwnersOk && !nextPair) return no('destination vault not co-owned by the co-signer and cold key');
+    // The right keys, but one of them declared: money moved in would rest on a key a guardian has written off.
+    if (!facts.destinationOwnersHealthy) return no('destination vault has a declared co-signer or cold key');
   }
   if (req.amount > limits.perMove) return no('above the per-move limit');
   if (req.reason === 'REFILL') {

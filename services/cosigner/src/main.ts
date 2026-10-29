@@ -7,6 +7,7 @@ import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer } from './server';
 import { alert, checkPayout, evmTick, heartbeat, runMonitor, stellarTick, type Page } from './monitor';
+import { checkStamp, startRead } from './start';
 
 const SEPOLIA_CHAIN_ID = 11155111n;
 
@@ -29,7 +30,8 @@ async function main() {
   const sepoliaNotices: string[] = [];
   const provider = sepolia ? new ethers.JsonRpcProvider(sepolia.rpc, undefined, { staticNetwork: true }) : null;
   if (sepolia && provider) {
-    const { chainId } = await provider.getNetwork();
+    // Every start-up read is bounded (RPC_TIMEOUT_MS): a hung endpoint fails the start rather than hanging it.
+    const { chainId } = await startRead(provider.getNetwork(), 'Sepolia getNetwork');
     if (chainId !== SEPOLIA_CHAIN_ID) throw new Error(`SEPOLIA_RPC is chain ${chainId}, not Sepolia`);
     const payoutView = new ethers.Contract(sepolia.hot, ['function token() view returns (address)',
       'function maxPayout() view returns (uint256)', 'function feeBps() view returns (uint16)'], provider);
@@ -42,12 +44,9 @@ async function main() {
     // Not fatal: the co-signer keeps signing; the first Sepolia pass pages it URGENT.
     if (checked.problem) { console.error(checked.problem); sepoliaNotices.push(checked.problem); }
     if (sepolia.signing) {
-      const me = sepolia.signing.wallet.address;
       const f = new ethers.Contract(sepolia.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
-      const [onChainCosigner, onChainCold] = await Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]);
-      if (onChainCosigner !== me || onChainCold !== sepolia.cold) {
-        await page(`Sepolia factory stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${me} / cold ${sepolia.cold}`, true);
-      }
+      await checkStamp('Sepolia factory', () => Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]),
+        sepolia.signing.wallet.address, sepolia.cold, page);
     }
   }
 
@@ -56,14 +55,11 @@ async function main() {
   const view = stellar && soroban ? rpcView(soroban, stellar.passphrase) : null;
   if (stellar && soroban && view) {
     // Same idea as the EVM chain-id check: signatures are bound to the passphrase, and facts must come from that network.
-    const { passphrase } = await soroban.getNetwork();
+    const { passphrase } = await startRead(soroban.getNetwork(), 'Stellar getNetwork');
     if (passphrase !== stellar.passphrase) throw new Error(`STELLAR_RPC serves "${passphrase}", not STELLAR_PASSPHRASE "${stellar.passphrase}"`);
     if (stellar.signing) {
-      const me = stellar.signing.keypair.publicKey();
-      const [onChainCosigner, onChainCold] = (await view(stellar.registry, 'keys', [])) as [string, string];
-      if (onChainCosigner !== me || onChainCold !== stellar.cold) {
-        await page(`Stellar registry stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${me} / cold ${stellar.cold}`, true);
-      }
+      await checkStamp('Stellar registry', async () => (await view(stellar.registry, 'keys', [])) as [string, string],
+        stellar.signing.keypair.publicKey(), stellar.cold, page);
     }
   }
   const latestLedger = async () => (await soroban!.getLatestLedger()).sequence;

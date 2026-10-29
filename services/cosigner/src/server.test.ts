@@ -19,7 +19,7 @@ const me = stellarKey.publicKey();
 
 const hotFacts = (p: Partial<BaseFacts> = {}): BaseFacts => ({
   vaultFromRegistry: true, vaultListed: true, iAmOwner: true, destinationKind: 'hot',
-  destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationCompromised: false, hotBalance: 0n,
+  destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationOwnersHealthy: false, destinationCompromised: false, hotBalance: 0n,
   sourceServerHealthy: true, ...p,
 });
 
@@ -119,7 +119,7 @@ test('a move out of a vault whose server key is declared is refused, logged, and
 });
 
 test('a rotation out of such a vault into a co-owned registry vault is signed, and counts toward no refill limit', async () => {
-  const toVault = { destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: true, sourceServerHealthy: false };
+  const toVault = { destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: true, destinationOwnersHealthy: true, sourceServerHealthy: false };
   const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(toVault), settled: async () => 'open' as const } });
   const port = await start(d);
   expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
@@ -129,7 +129,7 @@ test('a rotation out of such a vault into a co-owned registry vault is signed, a
 });
 
 test('a rotation out of a delisted registry vault is signed; a spread or refill out of it is refused', async () => {
-  const delisted = { vaultListed: false, destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: true };
+  const delisted = { vaultListed: false, destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: true, destinationOwnersHealthy: true };
   const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(delisted), settled: async () => 'open' as const } });
   const port = await start(d);
   expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
@@ -138,7 +138,7 @@ test('a rotation out of a delisted registry vault is signed; a spread or refill 
 });
 
 test('a rotation into a vault of the next co-signer is signed; a spread into it is refused', async () => {
-  const next = { destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: false, destinationOwnersNext: true };
+  const next = { destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: false, destinationOwnersNext: true, destinationOwnersHealthy: true };
   const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(next), settled: async () => 'open' as const } });
   const port = await start(d);
   expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
