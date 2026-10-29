@@ -12,7 +12,10 @@
  *
  * Every vault is rotated after a month: a fresh vault (new keys) is opened to
  * replace it, the old one is emptied into it through the same delayed 2-of-3
- * transfer, and is retired once empty.
+ * transfer, and is retired once empty. A vault on its way out whose
+ * replacement is itself on its way out drains into the next live one down
+ * the chain; one left with money and no replacement that is live or coming
+ * (it was retired, or its owner 0 is declared) gets a fresh replacement.
  *
  * A vault whose owner 0 (the server key held here) a guardian declared can no
  * longer move money with that key: nothing is planned out of it (no refill,
@@ -152,14 +155,44 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   const canSend = (v: VaultState) => usable(v) && !(p.oneOutflowPerVault && v.hasPendingOut);
   const canRefill = (v: VaultState) => canSend(v) && listing(v) === 'listed';
   const replacementOf = (v: VaultState) => vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
-  /** Where a rotating vault drains to: its replacement, or, if that is itself on its way out, the first one of the chain that is not. */
-  const drainTarget = (v: VaultState) => {
-    let r = replacementOf(v);
-    for (const seen = new Set([v.id]); r?.status === 'ROTATING' && !seen.has(r.id);) {
-      seen.add(r.id);
-      r = replacementOf(r);
-    }
-    return r;
+  /**
+   * Where a rotating vault drains to. Each of its replacements is looked at:
+   * an ACTIVE one that may take money is the target; one itself on its way
+   * out (ROTATING, or ACTIVE, delisted and about to be replaced this pass)
+   * is looked through to its own replacements; one ANNOUNCED, or whose
+   * owner 0 or listing is unread, means a target is coming (`waiting`); one
+   * with its owner 0 declared, or delisted with nobody to replace it, is
+   * dead. No target and nothing coming: the vault needs a fresh replacement.
+   */
+  const drainTarget = (v: VaultState): { target?: VaultState; waiting: boolean } => {
+    const seen = new Set<string>([v.id]);
+    let waiting = false;
+    const walk = (from: VaultState): VaultState | undefined => {
+      for (const r of vaults) {
+        if (r.replaces !== from.id || r.status === 'RETIRED' || seen.has(r.id)) continue;
+        seen.add(r.id);
+        if (r.status === 'ROTATING') {
+          const t = walk(r);
+          if (t) return t;
+        } else if (r.status === 'ANNOUNCED') {
+          if (r.serverKey !== 'declared' && listing(r) !== 'delisted') waiting = true;
+        } else if (open(r)) {
+          return r;
+        } else if (r.serverKey === 'declared') {
+          // Never drained into, never rotated: dead.
+        } else if (listing(r) === 'delisted') {
+          // Rotated this pass if its owner 0 is healthy (or later, once read): its replacement is the target.
+          const t = walk(r);
+          if (t) return t;
+          waiting = true;
+        } else {
+          waiting = true; // unread this pass
+        }
+      }
+      return undefined;
+    };
+    const target = walk(v);
+    return { target, waiting: !target && waiting };
   };
   // What found no vault with room: it decides how many new vaults to open.
   let homeless = 0n;
@@ -178,7 +211,12 @@ export function planReserves(input: RailState, p: Policy): Action[] {
         actions.push({ kind: 'retire', vaultId: v.id });
       } else {
         // Room only exists in an ACTIVE vault that may take money in: never a delisted or declared one.
-        const target = drainTarget(v);
+        const { target, waiting } = drainTarget(v);
+        if (free > 0n && usable(v) && !target && !waiting) {
+          // Its replacement is gone (retired), or can never take money (owner 0 declared): open a fresh one.
+          // It is ANNOUNCED from the next pass on, so this is planned once, not every pass.
+          actions.push({ kind: 'newVault', replaces: v.id });
+        }
         const amount = free > 0n && target && canSend(v) ? min(free, room.get(target.id) ?? 0n) : 0n;
         if (amount > 0n) {
           actions.push({ kind: 'drain', vaultId: v.id, toVaultId: target!.id, amount });

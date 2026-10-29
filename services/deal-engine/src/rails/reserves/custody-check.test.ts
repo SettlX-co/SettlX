@@ -144,7 +144,7 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['the master key alone reaching the medium threshold', (f) => { accountOf(f).signers[3].weight = 2; }, /admin account GADMIN signer GADMIN \(the master key\) has weight 2, alone reaching the medium threshold 2/],
   ['one signer alone reaching the medium threshold', (f) => { accountOf(f).signers[0].weight = 5; }, /signer GK1 has weight 5, alone reaching the medium threshold 2/],
   ['signers whose total weight misses the medium threshold', (f) => { accountOf(f).thresholds = { low: 4, med: 4, high: 4 }; }, /admin account GADMIN signers' total weight 3 does not reach the medium threshold 4/],
-  ['a single signer', (f) => { accountOf(f).signers = [key('GK1', 1), key('GK2', 0), key('GADMIN', 0)]; }, /admin account GADMIN has 1 signer\(s\) of weight > 0; at least 2 required/],
+  ['a single signer', (f) => { accountOf(f).signers = [key('GK1', 1), key('GK2', 0), key('GADMIN', 0)]; }, /admin account GADMIN has 1 signer\(s\) of weight > 0; at least 3 required \(2-of-3\)/],
   ['a platform key among the signers', (f) => { accountOf(f).signers[1].key = 'GHOT'; }, /admin account GADMIN signer GHOT is the operator key/],
   ['the co-signer among the signers', (f) => { accountOf(f).signers[2].key = '0xCO'; }, /signer 0xCO is the co-signer/],
   ['a high threshold below the medium one', (f) => { accountOf(f).thresholds.high = 1; }, /admin account GADMIN high threshold 1 is below its medium threshold 2/],
@@ -158,7 +158,7 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['a signed-payload signer whose key is a platform key', (f) => { accountOf(f).signers.push({ key: 'PPAY', weight: 1, type: 'ed25519_signed_payload', signsAs: 'GHOT' }); }, /admin account GADMIN signer PPAY \(a signed payload of GHOT\) is the operator key/],
   ['non-key signers making up the medium threshold', (f) => {
     accountOf(f).signers = [key('GK1', 1), key('GADMIN', 0), { key: 'XHASH', weight: 1, type: 'sha256_hash' }];
-  }, /total weight 1 does not reach the medium threshold 2[\s\S]*has 1 signer\(s\) of weight > 0; at least 2 required/],
+  }, /total weight 1 does not reach the medium threshold 2[\s\S]*has 1 signer\(s\) of weight > 0; at least 3 required \(2-of-3\)/],
 ])('Stellar admin: flags %s', (_n, mutate, re) => {
   const f = goodStellar(); mutate(f);
   expect(evaluate(f).join('\n')).toMatch(re);

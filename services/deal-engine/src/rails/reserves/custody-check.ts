@@ -256,7 +256,7 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
     }
   }
   if (high < med) out.push(`${n}: admin account ${a} high threshold ${high} is below its medium threshold ${med}: fewer signers can change the signers than can act as admin`);
-  if (signers.length < 2) out.push(`${n}: admin account ${a} has ${signers.length} signer(s) of weight > 0; at least 2 required`);
+  if (signers.length < 2) out.push(`${n}: admin account ${a} has ${signers.length} signer(s) of weight > 0; at least 3 required (2-of-3)`);
   for (const s of live) {
     const p = platform(s.signsAs ?? s.key);
     if (p) out.push(`${n}: admin account ${a} signer ${s.key}${s.signsAs ? ` (a signed payload of ${s.signsAs})` : ''} is the ${p.label}`);
@@ -396,7 +396,6 @@ export function minSafeThresholdFromEnv(env: Record<string, string | undefined>)
   return n;
 }
 
-/** The server keys the database knows (owner 0 of each vault, and every key row), labelled by vault. */
 /**
  * Every live vault's owner 1 and owner 2. Normally the stamped co-signer and
  * cold key (listed before these, so they keep their own label); during a
@@ -412,6 +411,7 @@ function vaultCustodyKeys(vaults: VaultFact[]): { label: string; key: string }[]
   return out;
 }
 
+/** The server keys the database knows (owner 0 of each vault, and every key row), labelled by vault. */
 function serverKeys(rows: { address: string; dbOwner0?: string; keyOwners: string[] }[], vaults: VaultFact[]): { label: string; key: string }[] {
   const out: { label: string; key: string }[] = [];
   for (const r of rows) for (const k of [r.dbOwner0 ?? '', ...r.keyOwners]) if (k) out.push({ label: `server key of vault ${r.address}`, key: k });

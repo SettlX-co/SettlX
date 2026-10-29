@@ -178,6 +178,51 @@ describe('spreading a rail\'s reserves', () => {
     });
   });
 
+  describe('a ROTATING vault left with money and nowhere to drain it', () => {
+    const rotating = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { status: 'ROTATING', ...over });
+    const newFor = (a: ReturnType<typeof planReserves>, id: string) => a.filter((x) => x.kind === 'newVault' && x.replaces === id);
+
+    it('gets a fresh replacement when its replacement is gone (retired after draining, the runner no longer lists it), delisted or not', () => {
+      expect(newFor(planReserves(state({ hot: 20n * K, vaults: [rotating('a', 100n * K), vault('b', 0n)] }), policy), 'a')).toHaveLength(1);
+      expect(newFor(planReserves(state({ hot: 20n * K, vaults: [rotating('a', 100n * K, { listed: 'delisted' }), vault('b', 0n)] }), policy), 'a')).toHaveLength(1);
+    });
+
+    it('gets a fresh replacement when its replacement has its owner 0 declared, once only, and then drains into the fresh one', () => {
+      const a = rotating('a', 100n * K);
+      const dead = vault('d', 0n, { replaces: 'a', serverKey: 'declared' });
+      expect(newFor(planReserves(state({ hot: 20n * K, vaults: [a, dead] }), policy), 'a')).toHaveLength(1);
+      // The next pass: the fresh one is on its way, so no second one is opened, and nothing drains yet.
+      const coming = vault('n', 0n, { replaces: 'a', status: 'ANNOUNCED', activeAt: new Date(now.getTime() + 3600_000) });
+      const waiting = planReserves(state({ hot: 20n * K, vaults: [a, dead, coming] }), policy);
+      expect(newFor(waiting, 'a')).toEqual([]);
+      expect(waiting.some((x) => x.kind === 'drain')).toBe(false);
+      // Once it is active, the money goes there, never into the declared one.
+      const live = planReserves(state({ hot: 20n * K, vaults: [a, dead, vault('n', 0n, { replaces: 'a' })] }), policy);
+      expect(live).toContainEqual({ kind: 'drain', vaultId: 'a', toVaultId: 'n', amount: 100n * K });
+      expect(newFor(live, 'a')).toEqual([]);
+    });
+
+    it('waits while its replacement is announced, unread, or a delisted vault about to be replaced itself', () => {
+      const a = rotating('a', 100n * K);
+      const announced = vault('n', 0n, { replaces: 'a', status: 'ANNOUNCED', activeAt: new Date(now.getTime() + 3600_000) });
+      expect(newFor(planReserves(state({ hot: 20n * K, vaults: [a, announced] }), policy), 'a')).toEqual([]);
+      for (const over of [{ serverKey: 'unknown' as const }, { listed: 'unknown' as const }]) {
+        expect(newFor(planReserves(state({ hot: 20n * K, vaults: [a, vault('n', 0n, { replaces: 'a', ...over })] }), policy), 'a')).toEqual([]);
+      }
+      // b replaced a and was delisted: b gets its own replacement this pass, and a waits for it rather than opening another.
+      const p = planReserves(state({ hot: 20n * K, vaults: [a, vault('b', 0n, { replaces: 'a', listed: 'delisted' })] }), policy);
+      expect(newFor(p, 'a')).toEqual([]);
+      expect(newFor(p, 'b')).toHaveLength(1);
+    });
+
+    it('is not given one with its owner 0 declared or unread, or with nothing left to drain', () => {
+      for (const over of [{ serverKey: 'declared' as const }, { serverKey: 'unknown' as const }]) {
+        expect(newFor(planReserves(state({ hot: 20n * K, vaults: [rotating('a', 100n * K, over)] }), policy), 'a')).toEqual([]);
+      }
+      expect(newFor(planReserves(state({ hot: 20n * K, vaults: [rotating('a', 100n * K, { pendingOut: 100n * K })] }), policy), 'a')).toEqual([]);
+    });
+  });
+
   describe('a vault whose listing could not be read this pass', () => {
     const unread = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { listed: 'unknown', ...over });
 
