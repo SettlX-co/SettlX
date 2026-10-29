@@ -7,7 +7,7 @@ Status: **proposal, not merged, not pushed, not deployed.** Nothing has run agai
 | Repo | Branch | Range | What |
 | --- | --- | --- | --- |
 | `private blockchain` | `reserve-custody` | `3d6a82d..6287d0c` (15 commits) | Solidity: ReserveVault, VaultRegistry, VaultFactory, DepositEscrow, RedemptionPayout; `scripts/lib/custody-v2.ts` deploy |
-| `SettlX` | `reserve-custody` | `5aa364a..c240fc6` (48 commits, then the one carrying this update) | Soroban `vault-registry` and `reserve-vault`; `services/cosigner`; deal-engine drivers, custody check, Stellar deploy, migration; `docs/runbooks/reserve-custody.md` |
+| `SettlX` | `reserve-custody` | `5aa364a..f3af87b` (51 commits, then the one carrying this update) | Soroban `vault-registry` and `reserve-vault`; `services/cosigner`; deal-engine drivers, custody check, Stellar deploy, migration; `docs/runbooks/reserve-custody.md` |
 
 The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reserve-custody.md`.
 
@@ -37,9 +37,9 @@ The plan, with its three amendments, is `docs/superpowers/plans/2026-10-28-reser
   | Hardhat, private blockchain (`npx hardhat test`) | 507 passing, 3 pending |
   | Soroban `cargo test --workspace --lib` | reserve-vault 58, escrow 33, vault-registry 87 (the registry tests include an end-to-end run with the real vault wasm) |
   | Co-signer jest | 181 passing (8 suites); `tsc --noEmit` clean |
-  | Deal-engine jest | 944 passing (55 suites); `tsc -b` clean |
-- Every task had an independent spec and quality review, and every fix had a re-review. The security properties were mutation-checked in several components.
-- A final cross-component review confirmed agreement on ABIs, EIP-712 types, transfer ids, argument orders, event names and units. It found no path by which one machine or one stolen key can take vault reserves.
+  | Deal-engine jest | 948 passing (55 suites); `tsc -b` clean |
+- Every task had an independent spec and quality review, and every fix wave a scoped re-review; the last one (final-review fixes: SettlX 5f97153..f3af87b, private blockchain 6287d0c) on 2026-10-29. The security properties were mutation-checked in several components.
+- A final cross-component review (before the final-review fix wave) confirmed agreement on ABIs, EIP-712 types, transfer ids, argument orders, event names and units. It found no path by which one machine or one stolen key can take vault reserves.
 
 ## Not verified
 
