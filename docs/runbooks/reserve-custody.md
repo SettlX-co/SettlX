@@ -5,7 +5,7 @@ Custody v2 for the SettlX rail reserves on Sepolia and Stellar testnet. This cov
 Code this runbook describes:
 
 - SettlX `services/cosigner/`: the co-signer and its monitor.
-- SettlX `services/deal-engine/src/rails/reserves/`: the vault drivers, `custody:stellar:deploy`, `custody:check`, `custody:migrate`.
+- SettlX `services/deal-engine/src/rails/reserves/`: the vault drivers, `custody:stellar:deploy`, `custody:check`, `custody:migrate`, and the manual signing tool `custody:sign` with its deal-engine-host part `custody:sign:host` (§4.8).
 - SettlX `contracts/vault-registry`, `contracts/reserve-vault`: the Soroban contracts.
 - Private blockchain `contracts/origin/{VaultRegistry,VaultFactory,ReserveVault}.sol`: the EVM contracts.
 - Private blockchain `scripts/deploy-custody-v2.ts`.
@@ -252,6 +252,8 @@ None of these go through SettlX. Guardians act from their own hardware wallets, 
 - **Sepolia:** Etherscan Write tab, or the Safe for multisig actions.
 - **Stellar:** Stellar Lab (lab.stellar.org, Testnet), with Freighter backed by a Ledger.
 
+Where a move needs signatures by hand (an owner-key incident, a rescue, a cancel), `custody:sign` (§4.8) builds and checks them. It is a local command, run from a reviewed checkout on the key holder's own machine. It reads nothing from the deal-engine host and never sends anything: the submission still goes through Etherscan, the Safe or Stellar Lab.
+
 Each guardian account must hold a little Sepolia ETH and a little XLM for fees. Keep both topped up.
 
 Contract addresses:
@@ -285,7 +287,7 @@ A declaration is **permanent**. The address is blocked for good:
 |---|---|---|
 | A destination: the hot wallet/payout, or any listed address | **Any one guardian**, or the multisig | Nothing can be sent to it again. A replacement must be announced by the multisig and waits 24 h. |
 | A vault's server key (owner 0) | **Any one guardian**, or the multisig | That vault keeps two healthy owners (co-signer and cold key). |
-| A vault itself | **Any one guardian**, or the multisig | Delisted. Its honest owners can still move its funds out. |
+| A vault itself | **Any one guardian**, or the multisig | Delisted. Its honest owners can still move its funds out, and the co-signer still signs a ROTATION out of it, and only that ("A delisted vault with money in it", §4.2). |
 | A rescue target (the veto) | **Any one guardian** | The rescue can never execute. |
 | Another guardian | Any guardian, or the multisig | It loses seniority. This is an abuse path; investigate at once. |
 | **A stamped key** (the co-signer or the cold key) | **The multisig only** | Every vault loses that owner at once. Use only for a stamped key leak (§4.4). |
@@ -315,15 +317,27 @@ Calls:
 1. Declare it: `declareCompromised(<that owner address>)` / `declare_compromised(by=<you>, who=<owner G>)`. That key can no longer sign or cancel.
    - From its next reserve pass, the deal-engine plans nothing out of or into that vault and never asks the co-signer about it. It logs the vault once per process ("has its owner 0 (the server key) declared compromised").
    - The co-signer refuses any REFILL or SPREAD out of that vault with `source server key declared`. It still signs a ROTATION out of it, but only into a listed, undeclared vault that the registry built and that the co-signer and the cold key co-own, and only up to the per-move limit. That is step 2.
-2. The other two owners, the co-signer and the cold key, move the vault's money to a fresh vault. A ROTATION counts toward no refill limit (neither the 24 h total nor the hot ceiling), so this does not eat refill headroom.
-   - The deal-engine cannot do this: it always signs as owner 0.
-   - **Tooling gap:** no script does this today.
-     - On Sepolia, the steps are:
-       1. Get the co-signer's signature with a signed `POST /v1/sepolia/transfer-signature`, body `{vault, to, amount, salt, reason: "ROTATION"}`, through `cosignerPost` in `services/deal-engine/src/rails/reserves/cosigner.ts`, run on the deal-engine host. The answer is `{signature, address}`.
-       2. The cold key signs the EIP-712 `Transfer(address to,uint256 amount,bytes32 salt)` with the vault domain (§4.3).
-       3. Anyone submits `propose(to, amount, salt, sigCold, sigCosigner)`.
-       4. After the delay, anyone submits `execute(id)`.
-     - On Stellar, the same goes through `/v1/stellar/authorize`, with a simulated `propose(a=<cold G>, b=<co-signer G>, …)` entry. Build this tool before you need it.
+2. The other two owners, the co-signer and the cold key, move the vault's money to a fresh vault with `custody:sign` (§4.8). A ROTATION counts toward no refill limit (neither the 24 h total nor the hot ceiling), so this does not eat refill headroom. The deal-engine cannot do this on its own: it always signs as owner 0.
+   - **The destination:** a listed, active, undeclared vault that the registry built and that the co-signer and the cold key co-own. Use the rail's newest ACTIVE vault in the reserves panel, or a fresh one. Each move is at most the per-move limit (500,000) and the destination's room under the vault cap: split a larger balance into several moves, each with its own salt.
+   - **Sepolia:**
+     1. Anyone builds the payload, with the owners read from the vault on Etherscan (`owner0()`, `owner1()`, `owner2()`):
+        ```bash
+        corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer \
+          --to <destination vault> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --out move.json
+        ```
+        Check the printed digest against the vault's `transferDigest(to, amount, salt)` on Etherscan's Read tab.
+     2. The cold key signs `move.eip712.json` on its hardware wallet (`cast wallet sign --ledger --data --from-file move.eip712.json`) and keeps the `0x…` signature.
+     3. On the deal-engine host, ask the co-signer: `corepack pnpm -s custody:sign:host cosigner --payload move.json --reason ROTATION --out cosigner.sig.json`. Its answer is checked to be owner 1's signature over the same digest. A refusal names the policy rule (§3).
+     4. `corepack pnpm -s custody:sign combine --payload move.json --sig 0x<cold signature> --sig cosigner.sig.json` prints `propose(to, amount, salt, sigA, sigB)` with its arguments and calldata. Anyone submits it on the vault's Etherscan Write tab.
+     5. After the delay, anyone submits `execute(id)` with the printed id.
+   - **Stellar:** the same, with the co-signer as `b`: it signs only as the second signer of `propose`.
+     1. Read the latest ledger on Stellar Expert. The co-signer refuses an authorisation valid for more than 120 ledgers (~10 minutes), and every authorisation in the payload expires at the same ledger. So steps 2 to 5 must be done within those 10 minutes. Rehearse it (§7).
+     2. `custody:sign build --chain stellar --network testnet --vault <C…> --kind transfer --a <cold G…> --b <co-signer G…> --to <destination C…> --amount <stroops> --salt new --valid-until-ledger <latest + 100> --out move.json`
+     3. The cold key signs its entry: in Stellar Lab or Freighter (pass the signed entry XDR), or the printed hash on a Ledger (pass `G…:<signature hex>`).
+     4. On the deal-engine host: `custody:sign:host cosigner --payload move.json --reason ROTATION --out cosigner.sig.json`.
+     5. `custody:sign combine --payload move.json --sig <cold> --sig cosigner.sig.json --source <your G…> --rpc <Soroban RPC URL>` simulates the call and prints the assembled envelope. Nothing is sent, and a bad signature fails here. Then Stellar Lab → Sign transaction with the source account → Submit.
+     6. After the delay, `execute(id)` with the printed id.
+   - Announce the move to every key holder before it is proposed. The co-signer's monitor pages it at low priority, because it co-signed it; a guardian's own watcher pages it as unverified.
 3. Retire the emptied vault by hand. The deal-engine never rotates a vault whose owner 0 is declared, so it never retires an ACTIVE one by itself. Once the rescue has executed, the vault holds nothing, and no move out of it is pending in `rail_vault_moves`:
    1. On the deal-engine host, set its row to ROTATING:
       ```sql
@@ -331,6 +345,15 @@ Calls:
       ```
    2. The next reserve pass retires it on the chain (`factory.retire` on Sepolia, `retire_vault` on Stellar) and marks it RETIRED. It then deletes the vault's owner-0 key row from `rail_vault_keys`, as it does for every vault it retires.
    3. Check that `custody:check` reports no key row and no balance for it.
+
+**A delisted vault with money in it.** A guardian or the multisig declared the vault itself, or it was removed from the registry before it was empty.
+- Nothing on chain stops a delisted vault from proposing: only the destination is checked. The co-signer signs a **ROTATION** out of a vault the registry built and no longer lists, and nothing else: a REFILL or SPREAD out of it is refused with `vault not listed`. The destination rules are unchanged: a listed, active, undeclared vault the registry built, co-owned by the co-signer and the cold key.
+- Move it with `custody:sign` (§4.8), as owner 0 and the co-signer:
+  1. Build a `transfer` payload as in step 2 above. On Stellar: `--a <owner 0 G…> --b <co-signer G…>`.
+  2. On the deal-engine host: `custody:sign:host owner0 --payload move.json --out owner0.sig.json`, then `custody:sign:host cosigner --payload move.json --reason ROTATION --out cosigner.sig.json`.
+  3. `custody:sign combine` with both, then submit as in step 2 above.
+- If owner 0 is declared too, the cold key signs instead of owner 0, exactly as in step 2 above.
+- Once it holds nothing, retire it by hand as in step 3 above.
 
 **Stop everything (Sepolia).**
 - Escrow `pause()` and payout `pause()`. Guardians hold `PAUSER_ROLE` on both. Deposits and payouts stop at once.
@@ -342,27 +365,14 @@ Calls:
 
 **The cold key holder cancels a pending transfer.** One healthy owner is enough.
 - **Sepolia:**
-  1. Sign the EIP-712 `Cancel(bytes32 id)` with domain `{name: "SettlX reserve vault", version: "1", chainId: 11155111, verifyingContract: <vault>}` in any wallet that supports `eth_signTypedData_v4`. With Foundry: `cast wallet sign --ledger --data --from-file cancel.json`.
-  2. Submit `cancel(id, sig)` from Etherscan, on the vault's Write tab. Anyone may relay it.
-  3. Cross-check: the vault's `cancelDigest(id)` (Read tab) is the digest you signed.
-- **Stellar:** `cancel(owner=<cold G>, id=<32-byte hex>)` on the vault contract in Stellar Lab, signed by the cold key.
-
-`cancel.json`:
-
-```json
-{
-  "types": {
-    "EIP712Domain": [
-      {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
-      {"name": "chainId", "type": "uint256"}, {"name": "verifyingContract", "type": "address"}
-    ],
-    "Cancel": [{"name": "id", "type": "bytes32"}]
-  },
-  "primaryType": "Cancel",
-  "domain": {"name": "SettlX reserve vault", "version": "1", "chainId": 11155111, "verifyingContract": "0x<vault>"},
-  "message": {"id": "0x<id from the Proposed page>"}
-}
-```
+  1. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind cancel --id <id from the Proposed page> --owners <owner0>,<owner1>,<owner2> --out cancel.json`. Check the printed digest against the vault's `cancelDigest(id)` on the Read tab.
+  2. The cold key signs `cancel.eip712.json`, with `cast wallet sign --ledger --data --from-file cancel.eip712.json` or any wallet that supports `eth_signTypedData_v4`.
+  3. `custody:sign combine --payload cancel.json --sig 0x<signature>` prints `cancel(id, sig)`. Submit it from Etherscan, on the vault's Write tab. Anyone may relay it.
+- **Stellar:**
+  1. `custody:sign build --chain stellar --network testnet --vault <C…> --kind cancel --owner <cold G…> --id <32-byte hex> --valid-until-ledger <latest + 1000> --out cancel.json`.
+  2. The cold key signs its entry (Stellar Lab or Freighter, or the printed hash on a Ledger).
+  3. `custody:sign combine --payload cancel.json --sig <signed entry> --source <any funded G…> --rpc <url>`, then Stellar Lab: sign with the source, submit.
+  - Without the tool: `cancel(owner=<cold G>, id=<32-byte hex>)` on the vault in Stellar Lab, with the cold key as the source.
 
 The Write tab of a vault: the factory deploys every vault with the same bytecode, so Etherscan usually shows a vault as verified ("similar match"). If it does not, verify it (§5.3), or submit through any tool that accepts an ABI.
 
@@ -385,16 +395,19 @@ Every rescue:
 
 The monitor pages every rescue as URGENT, because the co-signer never signs rescues. **Announce every rescue to all key holders before you submit it**, so nobody vetoes it by mistake.
 
-Pick a fresh salt with `openssl rand -hex 32` (prefix `0x` on Sepolia). The amount is usually the vault's whole balance: `balance()` on Sepolia, the SAC `balance(vault)` on Stellar. The id is the vault's `transferId(to, amount, salt)` / `transfer_id(to, amount, salt)`, and is also shown in the `Proposed`/`proposed` page.
+`custody:sign` (§4.8) builds every rescue. `--salt new` picks a fresh salt, and it prints the id the vault will give the rescue: `transferId(to, amount, salt)` / `transfer_id(to, amount, salt)`, also shown in the `Proposed`/`proposed` page. The amount is usually the vault's whole balance: `balance()` on Sepolia, the SAC `balance(vault)` on Stellar.
 
 **Owner rescue (1 healthy owner).**
 - **Sepolia:**
-  1. The healthy owner (in practice the cold key) signs the EIP-712 `Rescue(address to,uint256 amount,bytes32 salt)`, same domain as above. Cross-check with `rescueDigest(to, amount, salt)`.
-  2. Anyone submits `proposeRescue(to, amount, salt, sig)`.
-  3. After the delay, anyone submits `execute(id)`.
+  1. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <stranded vault> --kind rescue --to <target vault> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --out rescue.json`. Check the digest against `rescueDigest(to, amount, salt)` on the Read tab.
+  2. The healthy owner (in practice the cold key) signs `rescue.eip712.json` on its hardware wallet.
+  3. `custody:sign combine --payload rescue.json --sig 0x<signature>` prints `proposeRescue(to, amount, salt, sig)`. Anyone submits it on the vault's Write tab.
+  4. After the delay, anyone submits `execute(id)` with the printed id.
 - **Stellar:**
-  1. `rescue(owner=<healthy owner>, to=<target vault C…>, amount, salt)`, authorised by that owner.
-  2. After the delay, `execute(id)`.
+  1. `custody:sign build --chain stellar --network testnet --vault <stranded C…> --kind rescue --owner <healthy owner G…> --to <target vault C…> --amount <stroops> --salt new --valid-until-ledger <latest + 1000> --out rescue.json`.
+  2. That owner signs its entry (Stellar Lab or Freighter, or the printed hash on a Ledger).
+  3. `custody:sign combine --payload rescue.json --sig <signed entry> --source <any funded G…> --rpc <url>`, then Stellar Lab: sign with the source, submit.
+  4. After the delay, `execute(id)`.
 
 **Multisig fallback (0 healthy owners).**
 
@@ -405,21 +418,22 @@ Allowed only when every owner of the vault has been declared. It needs the multi
 The multisig alone cannot do it, and cannot first dismiss the guardians: a guardian's removal takes the guardian-removal delay, 14 days (§4.5), and until then that guardian can declare the target of any rescue.
 
 - **Sepolia:**
-  1. Confirm `healthyOwners() == 0` on the stranded vault. Pick the target vault, the amount and a salt.
-  2. A senior guardian signs the EIP-712 `AdminRescue(address to,uint256 amount,bytes32 salt)`:
-     - domain `{name: "SettlX reserve vault", version: "1", chainId: 11155111, verifyingContract: <stranded vault>}`;
-     - cross-check with `adminRescueDigest(to, amount, salt)`.
-  3. The Safe proposes the call: Safe → New transaction → Transaction Builder → the stranded vault → `adminRescue(to, amount, salt, guardianSig)`. Collect the threshold of signatures and execute. The caller must be a `DEFAULT_ADMIN_ROLE` holder on the registry, that is, the Safe.
-  4. Expect the pages `Proposed … NOT co-signed by us`, `RescueProposed` and `AdminRescueCosigned`.
-  5. After the delay, anyone submits `execute(id)`. Until then nothing but a guardian declaring the target can stop it.
+  1. Confirm `healthyOwners() == 0` on the stranded vault. Pick the target vault and the amount.
+  2. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <stranded vault> --kind admin-rescue --to <target vault> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --guardian <senior guardian> --out admin-rescue.json`.
+     - The domain is `{name: "SettlX reserve vault", version: "1", chainId: 11155111, verifyingContract: <stranded vault>}`.
+     - Check the digest against `adminRescueDigest(to, amount, salt)` on the Read tab.
+  3. The senior guardian signs `admin-rescue.eip712.json` on their hardware wallet. The tool refuses an owner's signature, and the signature of any guardian but the one named.
+  4. `custody:sign combine --payload admin-rescue.json --sig 0x<guardian signature>` prints `adminRescue(to, amount, salt, guardianSig)` and its calldata.
+  5. The Safe proposes the call: Safe → New transaction → Transaction Builder → the stranded vault, with the printed calldata as custom data (or the ABI form with the printed arguments). Collect the threshold of signatures and execute. The caller must be a `DEFAULT_ADMIN_ROLE` holder on the registry, that is, the Safe.
+  6. Expect the pages `Proposed … NOT co-signed by us`, `RescueProposed` and `AdminRescueCosigned`.
+  7. After the delay, anyone submits `execute(id)`. Until then nothing but a guardian declaring the target can stop it.
 - **Stellar:**
-  1. Build `admin_rescue(guardian=<senior guardian G>, to=<target C…>, amount, salt)` on the stranded vault. Use the admin multisig account as the transaction's source.
-  2. Simulate. Then:
-     - the guardian signs their authorisation entry (Lab's auth-entry signing, or Freighter);
-     - the admin signers sign the envelope up to the threshold (2).
-  3. Submit. Expect the pages `rescue` and `cosigned`.
-  4. After the delay, `execute(id)`.
-  5. This path has never run outside tests. Rehearse it in the drill (§7).
+  1. `custody:sign build --chain stellar --network testnet --vault <stranded C…> --kind admin-rescue --guardian <senior guardian G…> --admin <admin multisig G…> --to <target C…> --amount <stroops> --salt new --valid-until-ledger <latest + 1000> --out admin-rescue.json`.
+  2. The guardian signs their entry (Stellar Lab or Freighter, or the printed hash on a Ledger).
+  3. `custody:sign combine --payload admin-rescue.json --sig <guardian's signed entry> --source <admin G…> --rpc <url>`. The admin authorises as the transaction's source, so the tool refuses any other source. It prints the assembled envelope.
+  4. Stellar Lab → Sign transaction: the admin signers sign the envelope up to the threshold (2). Submit. Expect the pages `rescue` and `cosigned`.
+  5. After the delay, `execute(id)`.
+  6. This path has never run outside tests. Rehearse it in the drill (§7).
 - **A guardian's AdminRescue signature has no expiry.**
   - It is bound to one vault, target, amount and salt, and works only while that vault has 0 healthy owners.
   - Sign only for a rescue that has been agreed, and that will be submitted at once.
@@ -432,7 +446,7 @@ Only the multisig can declare a stamped key.
 1. **Sepolia:** the Safe calls `VaultRegistry.declareCompromised(<key>)`. **Stellar:** the admin calls `declare_compromised(by=<admin G>, who=<key>)`.
 2. Prepare the co-signer change **before** the rotation, so you can apply it the moment the rotation lands:
    - **New cold key:** the new cold address for `SEPOLIA_COLD` and/or `STELLAR_COLD`.
-   - **New co-signer:** generate the new keys (§2.2) into new key files, and point `SEPOLIA_COSIGNER_KEY_FILE` / `STELLAR_COSIGNER_SECRET_FILE` at them. Keep the same `COSIGNER_AUDIT_PATH`: the log holds the ids already signed, and the monitor matches proposals against it. Shred the old key files only once the old key's vaults are drained.
+   - **New co-signer:** generate the new keys (§2.2) into new key files, and point `SEPOLIA_COSIGNER_KEY_FILE` / `STELLAR_COSIGNER_SECRET_FILE` at them. (`*_NEXT_COSIGNER` does not help here: a declared co-signer's signatures no longer count on chain. It is for a planned rotation, §4.9.) Keep the same `COSIGNER_AUDIT_PATH`: the log holds the ids already signed, and the monitor matches proposals against it. Shred the old key files only once the old key's vaults are drained.
    - Stop the deal-engine for the rotation. From the moment the new pair is stamped until the co-signer is restarted with it, the co-signer refuses every move into a vault built with the new pair: "destination vault not co-owned by the co-signer and cold key".
 3. Rotate the stamped pair for new vaults:
    - **Sepolia:** the Safe calls `VaultFactory.setKeys(newCosigner, newCold)`. Pass the unchanged key as it is.
@@ -449,7 +463,11 @@ Only the multisig can declare a stamped key.
    - A new co-signer is not an owner of the old vaults, so it cannot co-sign anything out of them.
 5. Move each existing vault into a new one:
    - **Cold key declared:** the remaining owners are owner 0 and the co-signer, which is the deal-engine's normal path.
-   - **Co-signer declared:** the remaining owners are owner 0 and the cold key, the manual path in §4.2. No tool exists for it yet.
+   - **Co-signer declared:** the remaining owners are owner 0 and the cold key. Move each vault with `custody:sign` (§4.8):
+     1. Build a `transfer` payload into a vault built with the new pair. On Stellar: `--a <owner 0 G…> --b <cold G…>`.
+     2. On the deal-engine host: `custody:sign:host owner0 --payload move.json --out owner0.sig.json`.
+     3. The cold key signs, then `combine`, submit, and `execute(id)` after the delay.
+     4. The co-signer's monitor pages each one `NOT co-signed by us`: announce them first.
    - **Owner 0 also declared:** the owner rescue in §4.3.
 
 ### 4.5 Guardian lifecycle
@@ -538,6 +556,92 @@ The co-signer's monitor is one process on one host. A guardian can run the same 
 - **Proposals.** The watcher has no copy of the co-signer's audit log, so it cannot tell whether the co-signer signed a proposal. It pages every proposal at low priority as `… proposed … -- co-signature not checked (watch-only)`. The "NOT co-signed by us" signal (§8) comes only from the co-signer's monitor. If the co-signer's heartbeat check is down, treat every proposal the watcher pages as unverified: look up the `propose` transaction, and if nobody announced the move, declare `to` before the run time (§4.2).
 - **No key check at start.** It has no keys to compare. `KeysChanged` and `keys` events still page.
 - Everything else pages exactly as in §8: registry and factory events, rescues, the payout and escrow, the float, stalls and retention gaps.
+
+### 4.8 Manual signing: `custody:sign`
+
+`custody:sign` (`services/deal-engine/src/rails/reserves/manual-sign.ts`) builds the exact proposal a vault expects, signs it with a key file, and combines the signatures into the submission. **It never sends a transaction.** A person submits what it prints, on Etherscan, through the Safe, or in Stellar Lab.
+
+- **Where it runs.** Any machine with a reviewed SettlX checkout and `corepack pnpm install --frozen-lockfile` (the layout of §2.1). It reads no `.env`, no database and no SettlX service, so each key holder runs it on their own machine. Run it from `services/deal-engine` as `corepack pnpm -s custody:sign <command> …`.
+- **Keys.** Only from `--key-file <path>`, never from the environment. On Linux and macOS a key file that any other user can read is refused: `chmod 600` it. The key is never printed. A hardware wallet signs the files the tool writes instead (below).
+- **Files.** The tool never overwrites a file. Pass payloads between people as files. Whoever reads one re-derives it from its fields and refuses it if it was edited. Before anyone signs, compare the printed `digest` (EVM) or each signer's `preimage hash` (Stellar) over a second channel, such as a call.
+- **Owner order** on both chains: owner 0 = server key (the deal-engine's), owner 1 = co-signer, owner 2 = cold key.
+
+| Command | What it does |
+|---|---|
+| `build` | Prints the proposal for review and writes the payload. EVM: the EIP-712 typed data and digest of `Transfer`, `Rescue`, `AdminRescue` or `Cancel`, plus `<out>.eip712.json` for a wallet. Stellar: the Soroban call and one unsigned authorisation entry per signer, with the preimage and its hash. `--kind transfer\|rescue\|admin-rescue\|cancel`; `--salt new` picks a fresh salt. |
+| `show --payload <file>` | Checks a payload again and prints it. |
+| `sign --payload <file> --key-file <file> --out <sig.json>` | Signs with a key file: an EVM private key (hex) or a Stellar secret (`S…`). Refuses a key the payload does not ask for. |
+| `combine --payload <file> --sig … [--sig …]` | Checks each signature against the payload and prints the submission. EVM: the vault function, its arguments and its calldata. Stellar: a transaction envelope (`--source <G…>`, and `--rpc <url>` or `--sequence <n>`). |
+
+**EVM (Sepolia, chain id 11155111).**
+1. Build the payload. Pass `--owners`, read from the vault on Etherscan (`owner0()`, `owner1()`, `owner2()`), and every signature is then checked against the vault's owners:
+   ```bash
+   corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer \
+     --to <destination> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --out move.json
+   ```
+2. Check the printed digest against the vault's own view on Etherscan's Read tab: `transferDigest`, `rescueDigest`, `adminRescueDigest` or `cancelDigest`, as printed.
+3. Each signer signs:
+   - a hardware wallet: `cast wallet sign --ledger --data --from-file move.eip712.json`, or any wallet with `eth_signTypedData_v4`. Pass the `0x…` signature it prints straight to `combine`;
+   - a key file: `custody:sign sign --payload move.json --key-file <file> --out cold.sig.json`.
+4. `custody:sign combine --payload move.json --sig <file or 0x…> --sig <file or 0x…>` prints the function (`propose`, `proposeRescue`, `adminRescue` or `cancel`), its arguments, the id and the calldata. Submit on the vault's Etherscan Write tab (anyone may send). An `adminRescue` goes through the Safe, with the calldata as custom data.
+5. After the delay, anyone submits `execute(id)` with the printed id.
+
+**Stellar.**
+1. Build the payload:
+   ```bash
+   corepack pnpm -s custody:sign build --chain stellar --network testnet --vault <C…> --kind transfer \
+     --a <G…> --b <G…> --to <C…> --amount <stroops> --salt new --valid-until-ledger <ledger> --out move.json
+   ```
+   - `--valid-until-ledger` is the last ledger at which the signatures hold: read the current ledger on Stellar Expert. When the co-signer signs, it must be at most the latest ledger + 120 (~10 minutes), so the whole ceremony runs within that window.
+   - Rescue: `--kind rescue --owner <G…>`. Admin rescue: `--kind admin-rescue --guardian <G…> --admin <admin multisig G…>`. Cancel: `--kind cancel --owner <G…> --id <hex>`.
+2. Each signer signs its own entry:
+   - a key file: `custody:sign sign --payload move.json --key-file <file holding the S… secret> --out <sig.json>`;
+   - Stellar Lab or Freighter (auth-entry signing): pass the signed entry XDR;
+   - a Ledger, over the printed preimage hash: pass `G…:<128 hex characters>`.
+3. `custody:sign combine --payload move.json --sig … --sig … --source <G… that pays the fee> --rpc <Soroban RPC URL>`:
+   - it simulates the call (a read: nothing is sent), which also checks every signature on the network, and prints the assembled envelope;
+   - then Stellar Lab → Sign transaction with the source account → Submit.
+   - Without `--rpc`, pass `--sequence <the source's current sequence number>`. That envelope is not simulated: run `stellar tx simulate` on it before signing it.
+4. After the delay, `execute(id)` with the printed id.
+
+**The deal-engine host's part: `custody:sign:host`** (`host-sign.ts`). It runs only on the deal-engine host, and loads its `.env`:
+- `corepack pnpm -s custody:sign:host owner0 --payload move.json --out owner0.sig.json` signs as the vault's owner 0.
+  - The key comes from `rail_vault_keys` and is decrypted in memory for that vault only.
+  - It is checked against the vault's recorded owner 0, and against the payload's `--owners` when given.
+  - It is never written or printed.
+  - Refused for an admin rescue and for a retired vault.
+- `corepack pnpm -s custody:sign:host cosigner --payload move.json --reason ROTATION|REFILL|SPREAD --out cosigner.sig.json` asks the co-signer once, through the same signed request a reserve pass makes.
+  - Its policy decides (§3).
+  - Transfers only. On Stellar the co-signer must be `--b`.
+  - The answer is checked like any other signature before it is written.
+- Both write signature files for `custody:sign combine`.
+
+### 4.9 Replacing the co-signer (planned)
+
+For a co-signer key that is due for replacement but has **not** leaked or been lost. A leaked or lost one is §4.4. The current co-signer empties its own vaults into vaults its successor co-owns, through the deal-engine's ordinary rotation.
+
+The variables, per chain, in `/etc/settlx-cosigner/env`:
+- `SEPOLIA_NEXT_COSIGNER` / `STELLAR_NEXT_COSIGNER`: the next co-signer's address.
+- `SEPOLIA_NEXT_COLD` / `STELLAR_NEXT_COLD` (optional): the next cold key, only if the cold key changes at the same time.
+
+While they are set, the co-signer also signs a **ROTATION** into a listed, undeclared vault the registry built whose owner 1 is the next co-signer and whose owner 2 is the cold key or the next cold key. Never a REFILL or a SPREAD into one. The service refuses a next co-signer equal to itself or to the cold key, a next cold key without a next co-signer, and either variable on a watch-only monitor. Its start log names the next pair.
+
+1. **New keys.** On the co-signer host, generate the new keys as in §2.2, but into new files: `/etc/settlx-cosigner/keys/sepolia.next` and `stellar.next`. Print their addresses. Do not point the service at them yet. Back them up as in §2.2.
+2. **Announce the next pair.** Set `SEPOLIA_NEXT_COSIGNER`, `STELLAR_NEXT_COSIGNER` (and the `*_NEXT_COLD` variables if the cold key changes), then `sudo systemctl restart settlx-cosigner`. Check the start log line `… also signs ROTATIONs into vaults of the next co-signer …`. A second key holder reviews the change, as for a limit (§3).
+3. **Stamp the next pair.** On Sepolia the Safe calls `VaultFactory.setKeys(<next co-signer>, <cold or next cold>)`; on Stellar the admin calls `set_keys(cosigner, cold)`. Expect the pages `KeysChanged` / `keys`. From now on every new vault, rotation replacements included, is built with the next pair.
+   - The current co-signer is not an owner of these new vaults: until step 5, a refill out of one is refused (`not an owner of this vault`), as is a spread into one. Refills come out of the old vaults meanwhile. Keep the window short.
+   - A restart of the co-signer in this window pages a key mismatch. That is expected until step 5.
+4. **Drain the old vaults.** In the deal-engine's reserves panel, rotate each rail now (`POST /v1/rails/reserves/<network>/rotate`).
+   - Every ACTIVE vault gets a replacement built with the next pair, and its balance follows after the vault delay (24 h). The co-signer signs those ROTATIONs because of step 2.
+   - A vault the deal-engine does not rotate (owner 0 declared, or delisted) is moved by hand (§4.2, §4.8), into a vault built with the next pair.
+   - Wait until every old vault is RETIRED and empty: `custody:check`, and the reserves panel.
+5. **Switch.**
+   1. Point `SEPOLIA_COSIGNER_KEY_FILE` / `STELLAR_COSIGNER_SECRET_FILE` at the new files.
+   2. Set `SEPOLIA_COLD` / `STELLAR_COLD` to the next cold key if it changed.
+   3. Remove the `*_NEXT_*` variables.
+   4. `sudo systemctl restart settlx-cosigner`. Keep the same `COSIGNER_AUDIT_PATH`.
+   5. Confirm that there is no key mismatch page, and that `curl …/v1/keys` from the deal-engine host shows the new addresses.
+6. **Old keys.** Shred the old key files once every old vault is retired with nothing in it. Until then, keep them sealed: they are still owner 1 of any old vault left.
 
 ---
 
@@ -872,11 +976,11 @@ Set it up once and keep it:
 2. The drill admin announces it as a hot/payout destination: `announce(<the quarter's throwaway destination>, 2)` on the drill registry (Safe on Sepolia, admin account on Stellar). It becomes a destination one drill delay later, and the drill monitor pages `Announced … kind=2` / `announced`.
 
 Each quarter:
-1. **Propose a refill to the quarter's throwaway destination.** From a drill vault, owner 0 and the cold key sign `Transfer` (EIP-712, §4.2) and anyone submits `propose`. On Stellar: `propose(a=<drill owner0>, b=<cold>, to=<the quarter's throwaway destination>, …)`. The co-signer is deliberately left out.
+1. **Propose a refill to the quarter's throwaway destination.** From a drill vault, owner 0 and the cold key sign it with `custody:sign` (§4.8): `build --kind transfer`, the drill owner 0 signs with `sign --key-file`, the cold key on its hardware wallet, then `combine`, and anyone submits `propose`. On Stellar: `--a <drill owner0> --b <cold> --to <the quarter's throwaway destination>`. The co-signer is deliberately left out.
 2. **The alert fires.** The drill monitor pages `… proposed … to <the quarter's throwaway destination> … -- NOT co-signed by us` as URGENT. Note how long the page took.
 3. **A guardian declares the quarter's throwaway destination** (§4.2). After the drill delay, confirm that `execute(id)` reverts (`NotADestination` / "not a destination").
 4. **The cold key cancels a second proposal** (§4.2), from the first drill vault to the second. Confirm `spent(id)`, and that `execute` reverts with `NotProposed` / "not proposed".
-5. Rehearse an owner rescue and, every other quarter, an admin rescue on Stellar (§4.3), into the second drill vault.
+5. Rehearse an owner rescue and, every other quarter, an admin rescue on Stellar (§4.3), into the second drill vault, with `custody:sign`. Once a year, also rehearse the Stellar co-signer and cold key move of §4.2 against the drill co-signer: its ten-minute window is the part to practise.
 6. **The dead-man check fires.** Stop the drill co-signer (`systemctl stop`). Its heartbeat check (§2.7) must alert every guardian within period plus grace (15 minutes). Start it again and confirm the check turns green.
 7. On the **live** deployment:
    - read every guardian's `isSeniorGuardian` / `is_senior_guardian`;
@@ -910,7 +1014,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `GuardianRemovalScheduled(who=…, at=…)` | The Safe started removing a guardian. Final at `at`, the guardian-removal delay (14 days) later. | Must be a planned change. If not, it is the prelude to acting without that guardian: alert every guardian. It cannot be cancelled (§4.5). Until `at` that guardian still holds the role: every guardian watches for a `RoleGranted(GUARDIAN_ROLE)` and any rescue, and declares the target of every rescue nobody announced. After `at` a compromised multisig is no longer contained. |
 | `RoleGranted(role=GUARDIAN_ROLE, account=…)` | A new guardian. | Must be planned. An unplanned one is a possible sleeper; it becomes senior after a full delay. |
 | `RoleGranted`/`RoleRevoked`/`RoleAdminChanged` (any other role, registry or factory) | Admin or factory role change. | Must match a planned Safe transaction. `DEFAULT_ADMIN_ROLE` to anyone but the Safe, or `FACTORY_ROLE`/`CREATOR_ROLE` to an unknown address, is an incident: the multisig revokes it and guardians watch for new vaults. |
-| `Sepolia factory KeysChanged(cosigner=…, cold=…)` | New stamped pair for new vaults. | Must be a planned rotation (§4.4). Apply the co-signer's env change and restart it at once (§4.4 step 4). Until then it refuses moves into new vaults, and it pages a key mismatch at its next start. |
+| `Sepolia factory KeysChanged(cosigner=…, cold=…)` | New stamped pair for new vaults. | Must be a planned change. After a stamped-key incident (§4.4), apply the co-signer's env change and restart it at once (§4.4 step 4): until then it refuses moves into new vaults, and it pages a key mismatch at its next start. In a planned replacement (§4.9) the co-signer keeps its keys until the old vaults are drained, and signs only ROTATIONs into the new vaults meanwhile. |
 | `VaultCreated(…)` / `VaultRetired(…)` (low priority) | Routine rotation. | Check that `owner0` and the vault appear in the deal-engine's reserves panel. A vault the deal-engine did not create, or a retirement it did not make, means the creator key was stolen. A stolen creator key can mint `[attacker, co-signer, cold]` vaults that list after 24 h, and retire empty vaults. The Safe revokes `CREATOR_ROLE` from the operator, and a guardian declares the rogue vault. |
 | `unrecognised event <topic>` | An event the monitor does not know. | Look the transaction up on Etherscan. |
 
@@ -1020,9 +1124,11 @@ An EVM signature never expires. The co-signer counts every refill it signed as p
   The part of `id` after the colon is the transfer id. On Etherscan, the vault's `spent(id)` is false and `pending(id)` is empty for each one still held.
 - **Release one:** propose it, then cancel it.
   1. The salt is the deal-engine move's `ref`: the `rail_vault_moves` row with the same vault, `to` and amount, for which the vault's `transferId(to, amount, ref)` equals the id.
-  2. Owner 0 (the deal-engine's key for that vault) and the cold key sign `Transfer(to, amount, ref)`. Anyone submits `propose`. The page is low priority, because the id is in the co-signer's log.
-  3. The cold key `cancel`s it (§4.2). Or, if the refill is still wanted, let it run and `execute` after the delay.
-  4. **No tool signs as owner 0 by hand yet.** Writing one needs review: it decrypts a vault key on the deal-engine host.
+  2. Build the payload with that salt: `custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer --to <to> --amount <amount> --salt <ref> --owners <owner0>,<owner1>,<owner2> --out release.json`. Its printed id must equal the audit log's id.
+  3. Owner 0 signs on the deal-engine host: `custody:sign:host owner0 --payload release.json --out owner0.sig.json`. The key is decrypted in memory for that vault only and checked against the vault's recorded owner 0. It is never written or printed.
+  4. The cold key signs `release.eip712.json` on its hardware wallet.
+  5. `custody:sign combine --payload release.json --sig owner0.sig.json --sig 0x<cold signature>`, and anyone submits `propose`. The page is low priority, because the id is in the co-signer's log.
+  6. The cold key `cancel`s it (§4.2). Or, if the refill is still wanted, let it run and `execute` after the delay.
 - **Never edit the audit log.** Any edit breaks the hash chain, and the service refuses to start.
 
 ### 9.4 A Sepolia move that fails after co-signing is re-broadcast, not written off
@@ -1046,7 +1152,11 @@ Its error starts with the cause (`source server key declared`, `source co-signer
 
 The rest of this section concerns refills.
 - The co-signature is kept in that FAILED row's `signed` column. Do not delete the row.
-- **Only owner 0 declared, destination still listed:** the cold-key ceremony can use it. The cold key signs the same `Transfer(to, amount, ref)` (the row's `to_address`, `amount` and `ref`), and anyone submits `propose(to, amount, ref, sigCold, <signed>)`. Then either let it run and `execute(id)` after the delay, or have the cold key `cancel(id)` (§4.2). Either way the id is spent, and the co-signer stops counting it on its next request.
+- **Only owner 0 declared, destination still listed:** the cold-key ceremony can use it, with `custody:sign` (§4.8):
+  1. `custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer --to <to_address> --amount <amount> --salt <ref> --owners <owner0>,<owner1>,<owner2> --out ceremony.json`, with the row's `to_address`, `amount` and `ref`.
+  2. The cold key signs `ceremony.eip712.json` on its hardware wallet.
+  3. `custody:sign combine --payload ceremony.json --sig 0x<cold signature> --sig <the row's signed>`. The tool checks that the stored co-signature is owner 1's over this very digest, then prints `propose(to, amount, ref, sigCold, <signed>)`. Anyone submits it.
+  4. Either let it run and `execute(id)` after the delay, or have the cold key `cancel(id)` (§4.2). Either way the id is spent, and the co-signer stops counting it on its next request.
 - **Destination declared or delisted:** `propose` reverts, so the id can never be spent. Its amount stays counted for good. Record it, and take it into account at the next limits review (§3).
 - **Co-signer key declared:** its signature can never be used. This is the stamped-key incident (§4.4): the co-signer is replaced, and what the old one counted no longer matters.
 - **Watch for:** FAILED Sepolia moves in the reserves panel whose error says the co-signer still counts the signature.
@@ -1137,7 +1247,7 @@ See §2.1. If the co-signer used the deal-engine's RPC, an attacker on the deal-
 - After a co-signer restart, pending refills may be over-counted until the first request re-reads their state. That errs on the safe side.
 - A deploy, co-signer or monitor error can include an RPC URL with its API key. Treat journals as sensitive.
 - `ALERT_WEBHOOK_URL` is not validated as a URL. Test it with a deliberate stall, or in the drill.
-- The co-signer refuses Stellar authorisations valid for more than 120 ledgers (~10 min) ahead.
+- The co-signer refuses Stellar authorisations valid for more than 120 ledgers (~10 min) ahead. A `custody:sign` payload for the co-signer must be built with `--valid-until-ledger` inside that window.
 - The client waits `RAILS_COSIGNER_TIMEOUT_MS` (default 75 s) and never retries.
 - A refill destination only needs to be the configured hot wallet and listed. A new hot/payout destination can be listed only by the multisig, and waits 24 h.
 
