@@ -23,6 +23,20 @@
  *     each of registry, factory, escrow and payout, and no other key the
  *     check knows of holds it on any of them; on Stellar the registry admin
  *     is CUSTODY_STELLAR_ADMIN; no operator key is admin;
+ *   - the admin really is a multisig (open item 5), and no platform key (the
+ *     operator / Stellar sponsor, hot wallet and fee account, the co-signer,
+ *     the cold key, every server key rail_vault_keys or rail_vaults records,
+ *     on Sepolia also each forbidden address) can sign for it:
+ *       Sepolia, CUSTODY_ADMIN: it has code (not an EOA, not an EIP-7702
+ *       delegation); getThreshold() >= CUSTODY_MIN_SAFE_THRESHOLD (default
+ *       2); getOwners() has at least threshold + 1 owners; none is a
+ *       platform key. A contract that reverts on those calls is "not a Safe",
+ *       a finding;
+ *       Stellar, the registry's own admin() (Horizon): a classic account, not
+ *       a contract; medium threshold > 0; no single signer, the master key
+ *       included, reaches it alone; the signers together do; at least two
+ *       signers of weight > 0; high threshold not below medium; no signer is a
+ *       platform key;
  *   - the co-signer and the cold key are distinct and protected (stamped);
  *   - guardians: every configured guardian holds the role; at least two, and
  *     two senior; none is the co-signer, the cold key, the admin or an
@@ -124,7 +138,28 @@ export interface CustodyFacts {
   maxPayout?: bigint; hotCeiling?: bigint;
   /** Optional checks skipped because their variable is unset: printed, not failing. */
   notChecked: string[];
+  /** Open item 5: what the admin really is (Sepolia: CUSTODY_ADMIN; Stellar: the registry's own admin()). */
+  adminMultisig: AdminMultisigFact;
+  /** Keys the platform holds or stamps: none may own the admin Safe or sign for the admin account. */
+  platformKeys: { label: string; key: string }[];
 }
+
+export type AdminMultisigFact =
+  | {
+      kind: 'evm'; address: string;
+      /** eth_getCode: none (an EOA), delegated (an EOA with an EIP-7702 delegation), or contract. */
+      code: 'none' | 'delegated' | 'contract';
+      /** getThreshold() and getOwners(); null when there is no contract or the calls revert (not a Safe). */
+      safe: { threshold: number; owners: string[] } | null;
+      /** CUSTODY_MIN_SAFE_THRESHOLD. */
+      minThreshold: number;
+    }
+  | {
+      kind: 'stellar'; address: string;
+      /** Horizon's thresholds and signers (the master key among them); null with `why` when it is no classic account. */
+      account: { thresholds: { low: number; med: number; high: number }; signers: { key: string; weight: number }[] } | null;
+      why?: string;
+    };
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const distinct = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x])).values()];
@@ -138,6 +173,58 @@ const distinct = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x
 function guardianRemovalFloor(f: CustodyFacts): number {
   const thrice = 3 * f.registryDelay;
   return f.minDelayOverride?.testnet ? thrice : Math.max(GUARDIAN_REMOVAL_FLOOR, thrice);
+}
+
+/**
+ * Open item 5: the admin really is a multisig, and no key the platform holds
+ * or stamps can sign for it.
+ *   Sepolia: CUSTODY_ADMIN has code that is not an EIP-7702 delegation,
+ *     answers getThreshold() >= CUSTODY_MIN_SAFE_THRESHOLD and getOwners()
+ *     with at least threshold + 1 owners (one key may be lost).
+ *   Stellar: the registry's admin is a classic account whose medium threshold
+ *     (what Soroban auth needs) is above 0, which no single signer (the master
+ *     key included) reaches alone, and which the signers together reach; at
+ *     least two signers; and a high threshold (what changes the signers) not
+ *     below the medium one. A signer of weight 0 cannot sign, so it is ignored.
+ */
+function adminMultisigFindings(f: CustodyFacts): string[] {
+  const out: string[] = [];
+  const n = f.network;
+  const m = f.adminMultisig;
+  const platform = (k: string) => f.platformKeys.find((p) => same(p.key, k));
+  if (m.kind === 'evm') {
+    const a = m.address;
+    if (m.code === 'none') return [`${n}: admin ${a} has no code: an externally owned key, not a Safe multisig`];
+    if (m.code === 'delegated') return [`${n}: admin ${a} is an externally owned key delegating its code (EIP-7702), not a Safe multisig`];
+    if (!m.safe) return [`${n}: admin ${a} is not a Safe multisig (getThreshold/getOwners revert)`];
+    const { threshold, owners } = m.safe;
+    if (threshold < m.minThreshold) out.push(`${n}: admin Safe ${a} threshold ${threshold} < ${m.minThreshold} (CUSTODY_MIN_SAFE_THRESHOLD)`);
+    if (owners.length < threshold + 1) out.push(`${n}: admin Safe ${a} has ${owners.length} owner(s); at least threshold + 1 (${threshold + 1}) required`);
+    for (const o of owners) {
+      const p = platform(o);
+      if (p) out.push(`${n}: admin Safe ${a} owner ${o} is the ${p.label}`);
+    }
+    return out;
+  }
+  const a = m.address;
+  if (!m.account) return [`${n}: admin ${a} is not a classic multisig account: ${m.why ?? 'unknown'}`];
+  const { med, high } = m.account.thresholds;
+  const signers = m.account.signers.filter((s) => s.weight > 0);
+  if (med <= 0) out.push(`${n}: admin account ${a} medium threshold is ${med}; it must be above 0`);
+  else {
+    for (const s of signers) {
+      if (s.weight >= med) out.push(`${n}: admin account ${a} signer ${s.key}${same(s.key, a) ? ' (the master key)' : ''} has weight ${s.weight}, alone reaching the medium threshold ${med}`);
+    }
+    const total = signers.reduce((t, s) => t + s.weight, 0);
+    if (total < med) out.push(`${n}: admin account ${a} signers' total weight ${total} does not reach the medium threshold ${med}`);
+  }
+  if (high < med) out.push(`${n}: admin account ${a} high threshold ${high} is below its medium threshold ${med}: fewer signers can change the signers than can act as admin`);
+  if (signers.length < 2) out.push(`${n}: admin account ${a} has ${signers.length} signer(s) of weight > 0; at least 2 required`);
+  for (const s of signers) {
+    const p = platform(s.key);
+    if (p) out.push(`${n}: admin account ${a} signer ${s.key} is the ${p.label}`);
+  }
+  return out;
 }
 
 /** Every custody invariant as a sentence when it fails. Empty: all hold. */
@@ -161,6 +248,7 @@ export function evaluate(f: CustodyFacts): string[] {
     if (others.length) out.push(`${n}: ${a.contract} admin is also held by ${others.join(', ')}; only ${f.expectedAdmin} may be admin`);
     if (others.some((h) => f.operatorKeys.some((k) => same(k, h)))) out.push(`${n}: the operator key holds an admin role on the ${a.contract}`);
   }
+  out.push(...adminMultisigFindings(f));
   if (f.operatorHasFactoryRole) out.push(`${n}: the operator key holds the registry's FACTORY_ROLE`);
   for (const h of f.roleHits) out.push(`${n}: ${h.label} ${h.who} holds ${h.role} on the ${h.contract}`);
 
@@ -262,6 +350,76 @@ export function minDelayFromEnv(env: Record<string, string | undefined>): number
   return n;
 }
 
+/** CUSTODY_MIN_SAFE_THRESHOLD: the admin Safe's least threshold; 2 when unset, never below 2. */
+export function minSafeThresholdFromEnv(env: Record<string, string | undefined>): number {
+  const v = env.CUSTODY_MIN_SAFE_THRESHOLD;
+  if (v === undefined || v === '') return 2;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 2) throw new Error(`CUSTODY_MIN_SAFE_THRESHOLD=${v} is not a threshold of at least 2`);
+  return n;
+}
+
+/** The server keys the database knows (owner 0 of each vault, and every key row), labelled by vault. */
+function serverKeys(rows: { address: string; dbOwner0?: string; keyOwners: string[] }[], vaults: VaultFact[]): { label: string; key: string }[] {
+  const out: { label: string; key: string }[] = [];
+  for (const r of rows) for (const k of [r.dbOwner0 ?? '', ...r.keyOwners]) if (k) out.push({ label: `server key of vault ${r.address}`, key: k });
+  for (const v of vaults) if (v.owners[0]) out.push({ label: `server key of vault ${v.address}`, key: v.owners[0] });
+  return out;
+}
+
+/** A revert, or an answer that does not decode: the contract is not a Safe. Anything else (RPC) is thrown. */
+function notASafe(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  return code === 'CALL_EXCEPTION' || code === 'BAD_DATA';
+}
+
+async function evmAdminFact(d: SepoliaCheckDeps, address: string): Promise<AdminMultisigFact> {
+  const raw = await d.codeAt(address);
+  if (typeof raw !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(raw)) throw new Error(`getCode(${address}): expected hex bytes, got ${String(raw)}`);
+  const minThreshold = d.config.minSafeThreshold;
+  const base = { kind: 'evm' as const, address, minThreshold };
+  if (raw === '0x') return { ...base, code: 'none', safe: null };
+  // EIP-7702: an EOA's code is 0xef0100 || delegate; its own key still signs anything.
+  if (/^0xef0100[0-9a-fA-F]{40}$/.test(raw)) return { ...base, code: 'delegated', safe: null };
+  const s = d.safeAt(address);
+  try {
+    const threshold = num(await s.getThreshold(), `${address}.getThreshold`);
+    const owners = strs(await s.getOwners(), `${address}.getOwners`);
+    return { ...base, code: 'contract', safe: { threshold, owners } };
+  } catch (e) {
+    if (notASafe(e)) return { ...base, code: 'contract', safe: null };
+    throw e;
+  }
+}
+
+async function stellarAdminFact(d: StellarCheckDeps, address: string): Promise<AdminMultisigFact> {
+  const base = { kind: 'stellar' as const, address };
+  if (StrKey.isValidContract(address)) return { ...base, account: null, why: 'it is a contract, whose signers Horizon cannot show' };
+  if (!StrKey.isValidEd25519PublicKey(address)) return { ...base, account: null, why: 'not an account id' };
+  let raw: any;
+  try {
+    raw = await d.account(address);
+  } catch (e) {
+    if (e instanceof NotFoundError) return { ...base, account: null, why: 'Horizon has no such account' };
+    throw e;
+  }
+  const where = `horizon account ${address}`;
+  const t = raw?.thresholds;
+  if (!t || typeof t !== 'object') throw new Error(`${where}: expected thresholds, got ${String(t)}`);
+  const int = (v: unknown, what: string) => {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new Error(`${where}.${what}: expected a weight, got ${String(v)}`);
+    return v;
+  };
+  if (!Array.isArray(raw.signers)) throw new Error(`${where}.signers: expected a list, got ${String(raw.signers)}`);
+  return {
+    ...base,
+    account: {
+      thresholds: { low: int(t.low_threshold, 'low_threshold'), med: int(t.med_threshold, 'med_threshold'), high: int(t.high_threshold, 'high_threshold') },
+      signers: raw.signers.map((s: any, i: number) => ({ key: str(s?.key, `${where}.signers[${i}].key`), weight: int(s?.weight, `signers[${i}].weight`) })),
+    },
+  };
+}
+
 /** What the check needs from the database. */
 export interface CustodyRepo {
   railVaults(network: string): Promise<{ id: string; address: string; status: string; owners: unknown }[]>;
@@ -287,6 +445,8 @@ export interface SepoliaCheckDeps {
     hotCeiling?: string;
     governanceKeyInEnv: boolean; requiredDelay: number;
     minDelay?: number;
+    /** CUSTODY_MIN_SAFE_THRESHOLD (default 2). */
+    minSafeThreshold: number;
   };
   registry: Access & {
     GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; guardianRemovalDelay: Read<[]>;
@@ -303,6 +463,10 @@ export interface SepoliaCheckDeps {
   legacyHasRole(address: string, role: string, who: string): Promise<unknown>;
   balanceOf(address: string): Promise<unknown>;
   tokenDecimals(): Promise<unknown>;
+  /** eth_getCode. */
+  codeAt(address: string): Promise<unknown>;
+  /** The Safe views at `address`; a call reverting (CALL_EXCEPTION) or undecodable (BAD_DATA) means "not a Safe". */
+  safeAt(address: string): { getThreshold: Read<[]>; getOwners: Read<[]> };
   repo: CustodyRepo;
 }
 
@@ -457,6 +621,13 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
     maxPayout: big(await d.payout.maxPayout(), 'payout.maxPayout'),
     hotCeiling: c.hotCeiling ? ethers.parseUnits(c.hotCeiling, decimals) : undefined,
     notChecked,
+    adminMultisig: await evmAdminFact(d, c.admin),
+    // The operator is the only hot key on Sepolia: the hot float sits in the payout contract it drives.
+    platformKeys: [
+      { label: 'operator key', key: d.operator }, { label: 'co-signer', key: cosigner }, { label: 'cold key', key: cold },
+      ...forbidden.map((key) => ({ label: 'forbidden address', key })),
+      ...serverKeys([...rows.live, ...rows.retired], vaults),
+    ],
   };
 }
 
@@ -471,6 +642,8 @@ export interface StellarCheckDeps {
   config: { admin: string; guardians: string[]; requiredDelay: number; minDelay?: number };
   /** A retired vault's balance: a contract's token balance, or a classic account's (0 once merged). */
   balanceOf(address: string): Promise<bigint>;
+  /** Horizon's account record (loadAccount): thresholds and signers. NotFoundError when there is none. */
+  account(address: string): Promise<unknown>;
   repo: CustodyRepo;
 }
 
@@ -531,6 +704,12 @@ export async function stellarFacts(d: StellarCheckDeps): Promise<CustodyFacts> {
     coldProtected: bool(await reg('is_protected', [a(cold)]), 'registry.is_protected(cold)'),
     vaults, retired: rows.retired, legacyTreasuryBalance: 0n, legacyPaused: [], governanceKeyInEnv: false, wiring: [],
     notChecked: [],
+    adminMultisig: await stellarAdminFact(d, admin),
+    platformKeys: [
+      ...d.operatorKeys.map((key) => ({ label: 'operator key', key })),
+      { label: 'co-signer', key: cosigner }, { label: 'cold key', key: cold },
+      ...serverKeys([...rows.live, ...rows.retired], vaults),
+    ],
   };
 }
 
@@ -626,6 +805,8 @@ const ESCROW_VIEWS = [
   'function SWEEPER_ROLE() view returns (bytes32)', 'function PAUSER_ROLE() view returns (bytes32)',
 ];
 const PAUSED = ['function paused() view returns (bool)'];
+/** Safe (GnosisSafe / Safe v1.x) owner views. */
+const SAFE_VIEWS = ['function getThreshold() view returns (uint256)', 'function getOwners() view returns (address[])'];
 const LEGACY_VIEWS = [
   'function hasRole(bytes32,address) view returns (bool)',
   ...[...new Set(Object.values(LEGACY_ROLES).flat())].map((r) => `function ${r}() view returns (bytes32)`),
@@ -635,6 +816,7 @@ async function main() {
   const env = process.env;
   const repo = new DealRepository();
   const minDelay = minDelayFromEnv(env);
+  const minSafeThreshold = minSafeThresholdFromEnv(env);
   const skip = list(env, 'CUSTODY_SKIP_NETWORKS');
 
   const sepolia: CheckSource = {
@@ -664,7 +846,7 @@ async function main() {
           ],
           hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
-          minDelay,
+          minDelay, minSafeThreshold,
         },
         registry: new ethers.Contract(registry, abi('VaultRegistry'), p) as any,
         factory: new ethers.Contract(env.RAILS_SEPOLIA_FACTORY!, abi('VaultFactory'), p) as any,
@@ -676,6 +858,8 @@ async function main() {
         legacyHasRole: (x, role, who) => new ethers.Contract(x, LEGACY_VIEWS, p).hasRole(role, who),
         balanceOf: (x) => token.balanceOf(x),
         tokenDecimals: () => token.decimals(),
+        codeAt: (x) => p.getCode(x),
+        safeAt: (x) => new ethers.Contract(x, SAFE_VIEWS, p) as any,
         repo,
       });
     },
@@ -699,6 +883,7 @@ async function main() {
         testnet: rail.passphrase === Networks.TESTNET,
         config: { admin: env.CUSTODY_STELLAR_ADMIN!, guardians: list(env, 'CUSTODY_STELLAR_GUARDIANS'), requiredDelay: vaultDelaySecs('stellar-testnet', env), minDelay },
         balanceOf: (x) => retiredStellarBalance(x, () => read(sac, 'balance', [new Address(x).toScVal()]), () => assetBalance(rail, x, 7)),
+        account: (x) => rail.horizon.loadAccount(x),
         repo,
       });
     },

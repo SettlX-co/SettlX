@@ -55,8 +55,9 @@ Rules the contracts and deploy scripts enforce, which this table must respect:
 - **One person, separate keys.** If the cold-key holder is also a guardian, their cold key and their guardian key are two different addresses on each chain, ideally on two different hardware wallets. The registries refuse to make the cold key a guardian.
 - **The co-signer and the cold key are different keys.** Both are "stamped" into every vault and "protected" in the registry.
 - **Admin:**
-  - Sepolia: a Safe (app.safe.global, Sepolia, threshold 2, owners = the named key holders). It is the only `DEFAULT_ADMIN_ROLE` holder on the registry, factory, escrow and payout.
-  - Stellar: a classic multisig account (thresholds low/med/high = 2/2/2, master weight 0, one weight-1 signer per named key holder). It is the registry's `admin`.
+  - Sepolia: a Safe (app.safe.global, Sepolia, threshold 2, owners = the named key holders, **at least three of them**, so that one lost key does not lock it). It is the only `DEFAULT_ADMIN_ROLE` holder on the registry, factory, escrow and payout.
+  - Stellar: a classic multisig account (thresholds low/med/high = 2/2/2, master weight 0, one weight-1 signer per named key holder, at least two). It is the registry's `admin`.
+  - Neither may have a platform key as an owner or signer: the operator, the Stellar sponsor, hot wallet and fee account, the co-signer, the cold key, or any vault's server key (owner 0). `custody:check` checks all of this (§6.3).
 - **Recommended:** at least one guardian who is not also a Safe owner or Stellar admin signer. The guardians' veto is what stops the multisig.
 
 ---
@@ -739,7 +740,7 @@ The rehearsal:
 ### 5.1 Prerequisites
 
 1. §1 filled in. Cold-key and guardian hardware wallets exist, their addresses are noted, and they are funded with Sepolia ETH and testnet XLM.
-2. The Safe exists on Sepolia (threshold 2). The Stellar admin multisig exists (2/2/2, master weight 0).
+2. The Safe exists on Sepolia (threshold 2, at least three owners). The Stellar admin multisig exists (2/2/2, master weight 0, at least two weight-1 signers).
 3. The co-signer host is built (§2.1–§2.4) and the keys are generated (§2.2). It is **not started yet**: at start it reads the factory and registry, which do not exist yet. Its public addresses are noted.
 4. Private blockchain: `hardhat.config.ts` has **no `sepolia` network** today. Add one as a reviewed change: `url` from an env var, no `accounts`, because the script signs with `DEPLOYER_KEY_FILE`. Add an Etherscan API key for verification.
 5. **On `usecert-vps`, before the Stellar deploy (§5.4):**
@@ -953,6 +954,9 @@ Then re-run the audit's read-only checks (section 8):
 - [ ] The registry `delay()` is 86400 on both chains.
 - [ ] The registry `guardianRemovalDelay()` / `guardian_removal_delay()` is 1209600 (14 days) on both chains.
 - [ ] No `DEFAULT_ADMIN_ROLE` anywhere but the Safe. The Stellar registry `admin()` is the multisig.
+- [ ] The Sepolia admin (`CUSTODY_ADMIN`) really is a Safe. It has code, and is neither an EOA nor an EIP-7702 delegated EOA. `getThreshold()` is at least `CUSTODY_MIN_SAFE_THRESHOLD` (default 2; never set it below 2). `getOwners()` lists at least threshold + 1 owners. A contract that reverts on those calls is reported as "not a Safe multisig".
+- [ ] The Stellar registry's `admin()` is a classic account, not a contract (Horizon, `/accounts/<G>`). Its medium threshold is above 0. No single signer, the master key included, reaches the medium threshold alone, and the signers together do. It has at least two signers of weight above 0. Its high threshold is not below its medium threshold, or fewer signers could change the signer set than can act as admin.
+- [ ] No Safe owner and no Stellar admin signer is a platform key: the operator, the Stellar sponsor, hot wallet or fee account, the co-signer, the cold key, a vault's server key (any owner 0 or `rail_vault_keys` row), or on Sepolia a `CUSTODY_FORBIDDEN_ADDRESSES` entry.
 - [ ] At least two `GUARDIAN_ROLE` holders per chain, two of them senior.
 - [ ] The co-signer and the cold key are `protectedKey` / `is_protected` on both registries.
 - [ ] The old Treasury holds 0, and the deployer holds no role on any contract.
@@ -961,7 +965,9 @@ Then re-run the audit's read-only checks (section 8):
 What `custody:check` does not check:
 - who else holds a role: neither chain lists role holders, so unknown holders are the monitor's job;
 - that each stored owner-0 secret derives to its recorded address;
-- any Stellar forbidden-address list.
+- any Stellar forbidden-address list;
+- the Safe's modules. An enabled module can execute without the owners' signatures, so check in the Safe UI that **Settings → Modules** is empty;
+- who the Safe owners and Stellar admin signers are, beyond the platform keys: compare them with §1 by hand.
 
 ---
 
