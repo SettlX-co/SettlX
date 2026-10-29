@@ -35,7 +35,9 @@
     "rails:stellar:setup": "tsx src/rails/stellar-setup.ts",
     "custody:stellar:deploy": "dotenv -e .env -- tsx src/rails/reserves/deploy-stellar-custody.ts",
     "custody:check": "dotenv -e .env -- tsx src/rails/reserves/custody-check.ts",
-    "custody:migrate": "dotenv -e .env -- tsx src/rails/reserves/migrate-custody-v2.ts"
+    "custody:migrate": "dotenv -e .env -- tsx src/rails/reserves/migrate-custody-v2.ts",
+    "custody:sign": "tsx src/rails/reserves/manual-sign.ts",
+    "custody:sign:host": "dotenv -e .env -- tsx src/rails/reserves/host-sign.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
