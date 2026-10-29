@@ -9,6 +9,8 @@ import {
 const DAY = 86400;
 const REMOVAL = 14 * DAY;
 const EVM_CONTRACTS = ['registry', 'factory', 'escrow', 'payout'];
+/** A Stellar admin signer that is an ed25519 key. */
+const key = (k: string, weight: number) => ({ key: k, weight, type: 'ed25519_public_key' });
 
 const good = (): CustodyFacts => ({
   network: 'ethereum-sepolia', requiredDelay: DAY, registryDelay: DAY, guardianRemovalDelay: REMOVAL,
@@ -21,7 +23,7 @@ const good = (): CustodyFacts => ({
   retired: [], legacyTreasuryBalance: 0n, legacyPaused: [], governanceKeyInEnv: false,
   wiring: [{ what: 'payout guard', actual: '0xREG', expected: '0xREG' }],
   maxPayout: 10n, hotCeiling: 100n, notChecked: [],
-  adminMultisig: { kind: 'evm', address: '0xSAFE', code: 'contract', safe: { threshold: 2, owners: ['0xK1', '0xK2', '0xK3'] }, minThreshold: 2 },
+  adminMultisig: { kind: 'evm', address: '0xSAFE', code: 'contract', safe: { threshold: 2, owners: ['0xK1', '0xK2', '0xK3'], modules: [], moreModules: false }, minThreshold: 2 },
   platformKeys: [
     { label: 'operator key', key: '0xOP' }, { label: 'co-signer', key: '0xCO' }, { label: 'cold key', key: '0xCOLD' },
     { label: 'server key of vault 0xV', key: '0xS' },
@@ -39,7 +41,7 @@ const goodStellar = (): CustodyFacts => ({
     kind: 'stellar', address: 'GADMIN',
     account: {
       thresholds: { low: 2, med: 2, high: 2 },
-      signers: [{ key: 'GK1', weight: 1 }, { key: 'GK2', weight: 1 }, { key: 'GK3', weight: 1 }, { key: 'GADMIN', weight: 0 }],
+      signers: [key('GK1', 1), key('GK2', 1), key('GK3', 1), key('GADMIN', 0)],
     },
   },
   platformKeys: [...good().platformKeys, { label: 'operator key', key: 'GHOT' }],
@@ -110,7 +112,7 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
 test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['an EOA admin (no code)', (f) => { safeOf(f).code = 'none'; safeOf(f).safe = null; }, /ethereum-sepolia: admin 0xSAFE has no code: an externally owned key, not a Safe multisig/],
   ['an EIP-7702 delegated EOA admin', (f) => { safeOf(f).code = 'delegated'; safeOf(f).safe = null; }, /admin 0xSAFE is an externally owned key delegating its code \(EIP-7702\), not a Safe multisig/],
-  ['a contract admin that is not a Safe', (f) => { safeOf(f).safe = null; }, /admin 0xSAFE is not a Safe multisig \(getThreshold\/getOwners revert\)/],
+  ['a contract admin that is not a Safe', (f) => { safeOf(f).safe = null; }, /admin 0xSAFE is not a Safe multisig \(getThreshold\/getOwners\/getModulesPaginated revert\)/],
   ['a Safe of threshold 1', (f) => { safeOf(f).safe!.threshold = 1; }, /admin Safe 0xSAFE threshold 1 < 2 \(CUSTODY_MIN_SAFE_THRESHOLD\)/],
   ['a Safe under a raised CUSTODY_MIN_SAFE_THRESHOLD', (f) => { safeOf(f).minThreshold = 3; safeOf(f).safe!.owners.push('0xK4'); }, /threshold 2 < 3/],
   ['a 2-of-2 Safe (no spare owner)', (f) => { safeOf(f).safe!.owners = ['0xK1', '0xK2']; }, /admin Safe 0xSAFE has 2 owner\(s\); at least threshold \+ 1 \(3\) required/],
@@ -118,6 +120,8 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['a Safe owned by the operator', (f) => { safeOf(f).safe!.owners[0] = '0xOP'; }, /owner 0xOP is the operator key/],
   ['a Safe owned by a vault\'s server key', (f) => { safeOf(f).safe!.owners[1] = '0xS'; }, /owner 0xS is the server key of vault 0xV/],
   ['a Safe owned by the cold key', (f) => { safeOf(f).safe!.owners[1] = '0xCOLD'; }, /owner 0xCOLD is the cold key/],
+  ['a Safe with a module enabled', (f) => { safeOf(f).safe!.modules = ['0xMOD']; }, /admin Safe 0xSAFE has module\(s\) 0xMOD enabled: they act without the owners/],
+  ['a Safe with more modules than one page', (f) => { safeOf(f).safe!.modules = ['0xM1', '0xM2']; safeOf(f).safe!.moreModules = true; }, /admin Safe 0xSAFE has more than 10 modules/],
 ])('flags %s', (_n, mutate, re) => {
   const f = good(); mutate(f);
   expect(evaluate(f).join('\n')).toMatch(re);
@@ -125,7 +129,7 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
 
 test('a Safe of threshold 3 with four owners holds under CUSTODY_MIN_SAFE_THRESHOLD=3', () => {
   const f = good();
-  safeOf(f).safe = { threshold: 3, owners: ['0xK1', '0xK2', '0xK3', '0xK4'] };
+  safeOf(f).safe = { threshold: 3, owners: ['0xK1', '0xK2', '0xK3', '0xK4'], modules: [], moreModules: false };
   safeOf(f).minThreshold = 3;
   expect(evaluate(f)).toEqual([]);
 });
@@ -140,10 +144,17 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['the master key alone reaching the medium threshold', (f) => { accountOf(f).signers[3].weight = 2; }, /admin account GADMIN signer GADMIN \(the master key\) has weight 2, alone reaching the medium threshold 2/],
   ['one signer alone reaching the medium threshold', (f) => { accountOf(f).signers[0].weight = 5; }, /signer GK1 has weight 5, alone reaching the medium threshold 2/],
   ['signers whose total weight misses the medium threshold', (f) => { accountOf(f).thresholds = { low: 4, med: 4, high: 4 }; }, /admin account GADMIN signers' total weight 3 does not reach the medium threshold 4/],
-  ['a single signer', (f) => { accountOf(f).signers = [{ key: 'GK1', weight: 1 }, { key: 'GK2', weight: 0 }, { key: 'GADMIN', weight: 0 }]; }, /admin account GADMIN has 1 signer\(s\) of weight > 0; at least 2 required/],
+  ['a single signer', (f) => { accountOf(f).signers = [key('GK1', 1), key('GK2', 0), key('GADMIN', 0)]; }, /admin account GADMIN has 1 signer\(s\) of weight > 0; at least 2 required/],
   ['a platform key among the signers', (f) => { accountOf(f).signers[1].key = 'GHOT'; }, /admin account GADMIN signer GHOT is the operator key/],
   ['the co-signer among the signers', (f) => { accountOf(f).signers[2].key = '0xCO'; }, /signer 0xCO is the co-signer/],
   ['a high threshold below the medium one', (f) => { accountOf(f).thresholds.high = 1; }, /admin account GADMIN high threshold 1 is below its medium threshold 2/],
+  ['a hash-x signer', (f) => { accountOf(f).signers.push({ key: 'XHASH', weight: 1, type: 'sha256_hash' }); }, /admin account GADMIN has a non-key signer XHASH \(sha256_hash, weight 1\); only ed25519 keys may sign for the admin/],
+  ['a pre-authorized transaction signer', (f) => { accountOf(f).signers.push({ key: 'TPRE', weight: 1, type: 'preauth_tx' }); }, /non-key signer TPRE \(preauth_tx, weight 1\)/],
+  ['a signed-payload signer', (f) => { accountOf(f).signers.push({ key: 'PPAY', weight: 1, type: 'ed25519_signed_payload', signsAs: 'GK9' }); }, /non-key signer PPAY \(ed25519_signed_payload, weight 1\)/],
+  ['a signed-payload signer whose key is a platform key', (f) => { accountOf(f).signers.push({ key: 'PPAY', weight: 1, type: 'ed25519_signed_payload', signsAs: 'GHOT' }); }, /admin account GADMIN signer PPAY \(a signed payload of GHOT\) is the operator key/],
+  ['non-key signers making up the medium threshold', (f) => {
+    accountOf(f).signers = [key('GK1', 1), key('GADMIN', 0), { key: 'XHASH', weight: 1, type: 'sha256_hash' }];
+  }, /total weight 1 does not reach the medium threshold 2[\s\S]*has 1 signer\(s\) of weight > 0; at least 2 required/],
 ])('Stellar admin: flags %s', (_n, mutate, re) => {
   const f = goodStellar(); mutate(f);
   expect(evaluate(f).join('\n')).toMatch(re);
@@ -151,7 +162,13 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
 
 test('Stellar admin: a weight-0 signer is not a signer, even when it is a platform key', () => {
   const f = goodStellar();
-  accountOf(f).signers.push({ key: 'GHOT', weight: 0 });
+  accountOf(f).signers.push(key('GHOT', 0));
+  expect(evaluate(f)).toEqual([]);
+});
+
+test('Stellar admin: a weight-0 non-key signer is not a signer either', () => {
+  const f = goodStellar();
+  accountOf(f).signers.push({ key: 'XHASH', weight: 0, type: 'sha256_hash' }, { key: 'PPAY', weight: 0, type: 'ed25519_signed_payload', signsAs: 'GHOT' });
   expect(evaluate(f)).toEqual([]);
 });
 
@@ -211,6 +228,7 @@ const a = (n: number) => ethers.getAddress('0x' + n.toString(16).padStart(40, '0
 const SAFE = a(1); const OP = a(2); const CO = a(3); const COLD = a(4); const G1 = a(5); const G2 = a(6);
 const REG = a(7); const V1 = a(8); const S1 = a(9); const VOLD = a(10); const TREAS = a(11); const DEPLOYER = a(12);
 const GOV = a(13); const LESC = a(14); const LPAY = a(15); const LPREV = a(16);
+const SENTINEL = '0x0000000000000000000000000000000000000001';
 
 const repoOf = (rows: { id: string; address: string; status: string; owners: string[] }[], keys: Record<string, string[]>): CustodyRepo => ({
   railVaults: async () => rows,
@@ -239,7 +257,7 @@ function sepoliaWorld() {
   // After the migration: the old deployer and governance renounced everything; a guardian still pauses.
   const legacyHeld: [string, string, string][] = [[LPAY, ROLE('PAUSER_ROLE'), G1]];
   // The admin Safe: 2 of 3 named key holders. `fail` makes getThreshold/getOwners throw it.
-  const safe = { code: '0x6080604052' as unknown, threshold: 2n as unknown, owners: [a(40), a(41), a(42)] as unknown, fail: undefined as unknown };
+  const safe = { code: '0x6080604052' as unknown, threshold: 2n as unknown, owners: [a(40), a(41), a(42)] as unknown, modules: [] as unknown, next: '0x0000000000000000000000000000000000000001' as unknown, fail: undefined as unknown };
   const deps: SepoliaCheckDeps = {
     operator: OP,
     registryAddress: REG,
@@ -274,7 +292,7 @@ function sepoliaWorld() {
     safeAt: (x: string) => {
       if (x !== SAFE) throw new Error(`unexpected Safe ${x}`);
       const answer = (v: () => unknown) => async () => { if (safe.fail) throw safe.fail; return v(); };
-      return { getThreshold: answer(() => safe.threshold), getOwners: answer(() => safe.owners) };
+      return { getThreshold: answer(() => safe.threshold), getOwners: answer(() => safe.owners), getModulesPaginated: async (start: string, size: unknown) => { if (start !== SENTINEL || size !== 10) throw new Error(`unexpected page ${start} ${String(size)}`); return answer(() => [safe.modules, safe.next])(); } };
     },
     repo: repoOf([
       { id: 'live', address: V1, status: 'ACTIVE', owners: [S1, CO, COLD] },
@@ -440,7 +458,7 @@ test('sepoliaFacts: the guardian-removal delay is read from the registry', async
 test('sepoliaFacts: the admin Safe is read from CUSTODY_ADMIN\'s code, getThreshold and getOwners', async () => {
   const { deps } = sepoliaWorld();
   const f = await sepoliaFacts(deps);
-  expect(f.adminMultisig).toEqual({ kind: 'evm', address: SAFE, code: 'contract', safe: { threshold: 2, owners: [a(40), a(41), a(42)] }, minThreshold: 2 });
+  expect(f.adminMultisig).toEqual({ kind: 'evm', address: SAFE, code: 'contract', safe: { threshold: 2, owners: [a(40), a(41), a(42)], modules: [], moreModules: false }, minThreshold: 2 });
 });
 
 test('sepoliaFacts: an EOA admin is a finding, and is never asked for a threshold', async () => {
@@ -452,7 +470,7 @@ test('sepoliaFacts: an EOA admin is a finding, and is never asked for a threshol
 
 test('sepoliaFacts: an EIP-7702 delegated EOA admin is a finding, even if its delegate answers like a Safe', async () => {
   const { deps, safe } = sepoliaWorld();
-  safe.code = '0xef0100' + 'ab'.repeat(20);
+  safe.code = '0xEF0100' + 'AB'.repeat(20);
   const f = await sepoliaFacts(deps);
   expect(f.adminMultisig).toMatchObject({ code: 'delegated', safe: null });
   expect(evaluate(f).join('\n')).toMatch(/EIP-7702/);
@@ -468,6 +486,38 @@ test.each<[string, unknown]>([
   const f = await sepoliaFacts(deps);
   expect(f.adminMultisig).toMatchObject({ kind: 'evm', code: 'contract', safe: null });
   expect(evaluate(f).join('\n')).toMatch(new RegExp(`admin ${SAFE} is not a Safe multisig`));
+});
+
+test('sepoliaFacts: a Safe with a module enabled is found (a module acts without the owners)', async () => {
+  const { deps, safe } = sepoliaWorld();
+  safe.modules = [a(50)];
+  const f = await sepoliaFacts(deps);
+  expect(f.adminMultisig).toMatchObject({ safe: { modules: [a(50)], moreModules: false } });
+  expect(evaluate(f).join('\n')).toMatch(new RegExp(`admin Safe ${SAFE} has module\\(s\\) ${a(50)} enabled: they act without the owners`));
+});
+
+test('sepoliaFacts: a module page that does not reach the end is found; a zero "next" is the end', async () => {
+  const { deps, safe } = sepoliaWorld();
+  safe.next = ethers.ZeroAddress;
+  expect(evaluate(await sepoliaFacts(deps))).toEqual([]);
+  safe.modules = Array.from({ length: 10 }, (_, i) => a(60 + i));
+  safe.next = a(69);
+  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`admin Safe ${SAFE} has more than 10 modules`));
+});
+
+test('sepoliaFacts: a contract that answers getThreshold and getOwners but reverts on getModulesPaginated is "not a Safe"', async () => {
+  const { deps } = sepoliaWorld();
+  const real = deps.safeAt;
+  deps.safeAt = (x) => ({ ...real(x), getModulesPaginated: async () => { throw Object.assign(new Error('execution reverted'), { code: 'CALL_EXCEPTION', data: '0x' }); } });
+  const f = await sepoliaFacts(deps);
+  expect(f.adminMultisig).toMatchObject({ code: 'contract', safe: null });
+  expect(evaluate(f).join('\n')).toMatch(new RegExp(`admin ${SAFE} is not a Safe multisig`));
+});
+
+test('sepoliaFacts: a malformed module page is thrown', async () => {
+  const { deps, safe } = sepoliaWorld();
+  safe.modules = undefined;
+  await expect(sepoliaFacts(deps)).rejects.toThrow(/getModulesPaginated/);
 });
 
 test('sepoliaFacts: an RPC failure on the Safe is thrown, never read as "not a Safe"', async () => {
@@ -614,7 +664,7 @@ test('stellarFacts: the registry admin\'s thresholds and signers are read from H
   const { deps } = stellarWorld();
   expect((await stellarFacts(deps)).adminMultisig).toEqual({
     kind: 'stellar', address: SADMIN,
-    account: { thresholds: { low: 2, med: 2, high: 2 }, signers: [{ key: SK1, weight: 1 }, { key: SK2, weight: 1 }, { key: SK3, weight: 1 }, { key: SADMIN, weight: 0 }] },
+    account: { thresholds: { low: 2, med: 2, high: 2 }, signers: [key(SK1, 1), key(SK2, 1), key(SK3, 1), key(SADMIN, 0)] },
   });
 });
 
@@ -652,7 +702,7 @@ test.each<[string, (acc: any) => void, RegExp]>([
   ['thresholds', (acc) => { delete acc.thresholds; }, /thresholds/],
   ['med_threshold', (acc) => { acc.thresholds.med_threshold = '2'; }, /med_threshold/],
   ['signers', (acc) => { acc.signers = null; }, /signers/],
-  ['signer weight', (acc) => { acc.signers[0].weight = undefined; }, /signers\[0\]/],
+  ['signer weight', (acc) => { acc.signers[0].weight = undefined; }, /horizon account G[A-Z0-9]+\.signers\[0\]\.weight/],
   ['signer key', (acc) => { acc.signers[1].key = ''; }, /signers\[1\]/],
 ])('stellarFacts: a malformed %s from Horizon is thrown', async (_n, mutate, re) => {
   const { deps, horizon } = stellarWorld();
@@ -668,6 +718,42 @@ test.each<[string, () => string, () => string]>([
   const { deps, horizon } = stellarWorld();
   horizon.accounts[SADMIN].signers[2].key = who();
   expect(evaluate(await stellarFacts(deps)).join('\n')).toMatch(new RegExp(`admin account ${SADMIN} signer ${who()} is the ${label()}`));
+});
+
+test.each<[string, () => string, string]>([
+  ['sha256_hash', () => StrKey.encodeSha256Hash(randomBytes(32)), 'sha256_hash'],
+  ['preauth_tx', () => StrKey.encodePreAuthTx(randomBytes(32)), 'preauth_tx'],
+  ['ed25519_signed_payload', () => StrKey.encodeSignedPayload(Buffer.concat([StrKey.decodeEd25519PublicKey(G()), Buffer.from([0, 0, 0, 4]), randomBytes(4)])), 'ed25519_signed_payload'],
+])('stellarFacts: a %s signer on the admin account is found', async (_n, mk, type) => {
+  const { deps, horizon } = stellarWorld();
+  const k = mk();
+  horizon.accounts[SADMIN].signers.push({ key: k, weight: 1, type });
+  expect(evaluate(await stellarFacts(deps)).join('\n')).toMatch(new RegExp(`admin account ${SADMIN} has a non-key signer ${k} \\(${type}, weight 1\\)`));
+});
+
+test('stellarFacts: a signed-payload signer is decoded to its ed25519 key and compared with the platform keys', async () => {
+  const { deps, horizon } = stellarWorld();
+  const p = StrKey.encodeSignedPayload(Buffer.concat([StrKey.decodeEd25519PublicKey(HOT), Buffer.from([0, 0, 0, 4]), randomBytes(4)]));
+  horizon.accounts[SADMIN].signers.push({ key: p, weight: 1, type: 'ed25519_signed_payload' });
+  const f = await stellarFacts(deps);
+  expect((f.adminMultisig as StellarAdmin).account!.signers.at(-1)).toEqual({ key: p, weight: 1, type: 'ed25519_signed_payload', signsAs: HOT });
+  expect(evaluate(f).join('\n')).toMatch(new RegExp(`admin account ${SADMIN} signer ${p} \\(a signed payload of ${HOT}\\) is the operator key`));
+});
+
+test('stellarFacts: a signer whose type Horizon omits is typed from its key', async () => {
+  const { deps, horizon } = stellarWorld();
+  const x = StrKey.encodeSha256Hash(randomBytes(32));
+  horizon.accounts[SADMIN].signers = horizon.accounts[SADMIN].signers.map(({ key: k, weight }: any) => ({ key: k, weight }));
+  horizon.accounts[SADMIN].signers.push({ key: x, weight: 1 });
+  const out = evaluate(await stellarFacts(deps)).join('\n');
+  expect(out).toMatch(new RegExp(`non-key signer ${x} \\(sha256_hash, weight 1\\)`));
+  expect(out).not.toMatch(new RegExp(`non-key signer ${SK1}`));
+});
+
+test('stellarFacts: an ed25519_public_key signer whose key is not a G key is thrown', async () => {
+  const { deps, horizon } = stellarWorld();
+  horizon.accounts[SADMIN].signers[0].key = StrKey.encodeSha256Hash(randomBytes(32));
+  await expect(stellarFacts(deps)).rejects.toThrow(/signers\[0\]/);
 });
 
 test('stellarFacts: a master key that alone reaches the medium threshold is found', async () => {

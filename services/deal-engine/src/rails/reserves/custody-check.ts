@@ -30,12 +30,15 @@
  *       Sepolia, CUSTODY_ADMIN: it has code (not an EOA, not an EIP-7702
  *       delegation); getThreshold() >= CUSTODY_MIN_SAFE_THRESHOLD (default
  *       2); getOwners() has at least threshold + 1 owners; none is a
- *       platform key. A contract that reverts on those calls is "not a Safe",
- *       a finding;
+ *       platform key; getModulesPaginated lists no module (a module acts
+ *       without the owners). A contract that reverts on those calls is "not a
+ *       Safe", a finding;
  *       Stellar, the registry's own admin() (Horizon): a classic account, not
- *       a contract; medium threshold > 0; no single signer, the master key
- *       included, reaches it alone; the signers together do; at least two
- *       signers of weight > 0; high threshold not below medium; no signer is a
+ *       a contract; only ed25519 key signers (any hash-x, pre-auth or signed
+ *       payload signer is a finding); medium threshold > 0; no single signer,
+ *       the master key included, reaches it alone; the key signers together
+ *       do; at least two key signers of weight > 0; high threshold not below
+ *       medium; no signer (a signed payload's embedded key included) is a
  *       platform key;
  *   - the co-signer and the cold key are distinct and protected (stamped);
  *   - guardians: every configured guardian holds the role; at least two, and
@@ -91,6 +94,9 @@ const DAY = 86400;
 const GUARDIAN_REMOVAL_FLOOR = 14 * DAY;
 /** Chains where CUSTODY_MIN_DELAY_SECS may lower the floor: Sepolia and the local Hardhat pair. */
 const EVM_TEST_CHAINS = [11155111n, 31337n, 31338n];
+/** Safe module list: the sentinel that starts and ends it, and how many one page asks for. */
+const SAFE_SENTINEL = '0x0000000000000000000000000000000000000001';
+const SAFE_MODULE_PAGE = 10;
 const HOLDS = '(guardians and admins asked by name; unknown holders are the monitor\'s job)';
 
 export interface GuardianFact { address: string; guardian: boolean; senior: boolean }
@@ -149,17 +155,28 @@ export type AdminMultisigFact =
       kind: 'evm'; address: string;
       /** eth_getCode: none (an EOA), delegated (an EOA with an EIP-7702 delegation), or contract. */
       code: 'none' | 'delegated' | 'contract';
-      /** getThreshold() and getOwners(); null when there is no contract or the calls revert (not a Safe). */
-      safe: { threshold: number; owners: string[] } | null;
+      /**
+       * getThreshold(), getOwners() and the first page of getModulesPaginated
+       * (moreModules: the page did not reach the end); null when there is no
+       * contract or the calls revert (not a Safe).
+       */
+      safe: { threshold: number; owners: string[]; modules: string[]; moreModules: boolean } | null;
       /** CUSTODY_MIN_SAFE_THRESHOLD. */
       minThreshold: number;
     }
   | {
       kind: 'stellar'; address: string;
       /** Horizon's thresholds and signers (the master key among them); null with `why` when it is no classic account. */
-      account: { thresholds: { low: number; med: number; high: number }; signers: { key: string; weight: number }[] } | null;
+      account: { thresholds: { low: number; med: number; high: number }; signers: StellarSigner[] } | null;
       why?: string;
     };
+
+/**
+ * A signer of a Stellar account. `type` is Horizon's (ed25519_public_key,
+ * sha256_hash, preauth_tx, ed25519_signed_payload). `signsAs`: the ed25519 key
+ * a signed-payload signer embeds.
+ */
+export interface StellarSigner { key: string; weight: number; type: string; signsAs?: string }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const distinct = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x])).values()];
@@ -180,12 +197,15 @@ function guardianRemovalFloor(f: CustodyFacts): number {
  * or stamps can sign for it.
  *   Sepolia: CUSTODY_ADMIN has code that is not an EIP-7702 delegation,
  *     answers getThreshold() >= CUSTODY_MIN_SAFE_THRESHOLD and getOwners()
- *     with at least threshold + 1 owners (one key may be lost).
+ *     with at least threshold + 1 owners (one key may be lost), and has no
+ *     module enabled (a module executes without the owners' signatures).
  *   Stellar: the registry's admin is a classic account whose medium threshold
  *     (what Soroban auth needs) is above 0, which no single signer (the master
  *     key included) reaches alone, and which the signers together reach; at
  *     least two signers; and a high threshold (what changes the signers) not
- *     below the medium one. A signer of weight 0 cannot sign, so it is ignored.
+ *     below the medium one. Only ed25519 key signers count: any other signer
+ *     (hash-x, pre-authorized transaction, signed payload) is a finding. A
+ *     signer of weight 0 cannot sign, so it is ignored.
  */
 function adminMultisigFindings(f: CustodyFacts): string[] {
   const out: string[] = [];
@@ -196,10 +216,12 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
     const a = m.address;
     if (m.code === 'none') return [`${n}: admin ${a} has no code: an externally owned key, not a Safe multisig`];
     if (m.code === 'delegated') return [`${n}: admin ${a} is an externally owned key delegating its code (EIP-7702), not a Safe multisig`];
-    if (!m.safe) return [`${n}: admin ${a} is not a Safe multisig (getThreshold/getOwners revert)`];
-    const { threshold, owners } = m.safe;
+    if (!m.safe) return [`${n}: admin ${a} is not a Safe multisig (getThreshold/getOwners/getModulesPaginated revert)`];
+    const { threshold, owners, modules, moreModules } = m.safe;
     if (threshold < m.minThreshold) out.push(`${n}: admin Safe ${a} threshold ${threshold} < ${m.minThreshold} (CUSTODY_MIN_SAFE_THRESHOLD)`);
     if (owners.length < threshold + 1) out.push(`${n}: admin Safe ${a} has ${owners.length} owner(s); at least threshold + 1 (${threshold + 1}) required`);
+    if (modules.length) out.push(`${n}: admin Safe ${a} has module(s) ${modules.join(', ')} enabled: they act without the owners`);
+    if (moreModules) out.push(`${n}: admin Safe ${a} has more than ${SAFE_MODULE_PAGE} modules (getModulesPaginated did not reach the end)`);
     for (const o of owners) {
       const p = platform(o);
       if (p) out.push(`${n}: admin Safe ${a} owner ${o} is the ${p.label}`);
@@ -209,7 +231,11 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
   const a = m.address;
   if (!m.account) return [`${n}: admin ${a} is not a classic multisig account: ${m.why ?? 'unknown'}`];
   const { med, high } = m.account.thresholds;
-  const signers = m.account.signers.filter((s) => s.weight > 0);
+  const live = m.account.signers.filter((s) => s.weight > 0);
+  const signers = live.filter((s) => s.type === 'ed25519_public_key');
+  for (const s of live) {
+    if (s.type !== 'ed25519_public_key') out.push(`${n}: admin account ${a} has a non-key signer ${s.key} (${s.type}, weight ${s.weight}); only ed25519 keys may sign for the admin`);
+  }
   if (med <= 0) out.push(`${n}: admin account ${a} medium threshold is ${med}; it must be above 0`);
   else {
     for (const s of signers) {
@@ -220,9 +246,9 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
   }
   if (high < med) out.push(`${n}: admin account ${a} high threshold ${high} is below its medium threshold ${med}: fewer signers can change the signers than can act as admin`);
   if (signers.length < 2) out.push(`${n}: admin account ${a} has ${signers.length} signer(s) of weight > 0; at least 2 required`);
-  for (const s of signers) {
-    const p = platform(s.key);
-    if (p) out.push(`${n}: admin account ${a} signer ${s.key} is the ${p.label}`);
+  for (const s of live) {
+    const p = platform(s.signsAs ?? s.key);
+    if (p) out.push(`${n}: admin account ${a} signer ${s.key}${s.signsAs ? ` (a signed payload of ${s.signsAs})` : ''} is the ${p.label}`);
   }
   return out;
 }
@@ -380,17 +406,26 @@ async function evmAdminFact(d: SepoliaCheckDeps, address: string): Promise<Admin
   const base = { kind: 'evm' as const, address, minThreshold };
   if (raw === '0x') return { ...base, code: 'none', safe: null };
   // EIP-7702: an EOA's code is 0xef0100 || delegate; its own key still signs anything.
-  if (/^0xef0100[0-9a-fA-F]{40}$/.test(raw)) return { ...base, code: 'delegated', safe: null };
+  if (/^0xef0100[0-9a-f]{40}$/i.test(raw)) return { ...base, code: 'delegated', safe: null };
   const s = d.safeAt(address);
   try {
     const threshold = num(await s.getThreshold(), `${address}.getThreshold`);
     const owners = strs(await s.getOwners(), `${address}.getOwners`);
-    return { ...base, code: 'contract', safe: { threshold, owners } };
+    const page = await s.getModulesPaginated(SAFE_SENTINEL, SAFE_MODULE_PAGE);
+    if (!Array.isArray(page) || page.length < 2) throw new Error(`${address}.getModulesPaginated: expected (modules, next), got ${String(page)}`);
+    const modules = strs(page[0], `${address}.getModulesPaginated`);
+    const next = str(page[1], `${address}.getModulesPaginated next`);
+    // The page ends at the sentinel (Safe 1.3 and 1.4) or the zero address.
+    const moreModules = !same(next, SAFE_SENTINEL) && !same(next, ethers.ZeroAddress);
+    return { ...base, code: 'contract', safe: { threshold, owners, modules, moreModules } };
   } catch (e) {
     if (notASafe(e)) return { ...base, code: 'contract', safe: null };
     throw e;
   }
 }
+
+/** Horizon's signer types by StrKey prefix, for a signer whose type Horizon leaves out. */
+const SIGNER_TYPES: Record<string, string> = { G: 'ed25519_public_key', X: 'sha256_hash', T: 'preauth_tx', P: 'ed25519_signed_payload' };
 
 async function stellarAdminFact(d: StellarCheckDeps, address: string): Promise<AdminMultisigFact> {
   const base = { kind: 'stellar' as const, address };
@@ -407,15 +442,27 @@ async function stellarAdminFact(d: StellarCheckDeps, address: string): Promise<A
   const t = raw?.thresholds;
   if (!t || typeof t !== 'object') throw new Error(`${where}: expected thresholds, got ${String(t)}`);
   const int = (v: unknown, what: string) => {
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new Error(`${where}.${what}: expected a weight, got ${String(v)}`);
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new Error(`${what}: expected a weight, got ${String(v)}`);
     return v;
   };
   if (!Array.isArray(raw.signers)) throw new Error(`${where}.signers: expected a list, got ${String(raw.signers)}`);
+  const signer = (x: any, i: number): StellarSigner => {
+    const at = `${where}.signers[${i}]`;
+    const key = str(x?.key, `${at}.key`);
+    const weight = int(x?.weight, `${at}.weight`);
+    if (x?.type !== undefined && typeof x.type !== 'string') throw new Error(`${at}.type: expected a signer type, got ${String(x.type)}`);
+    const type: string = x?.type ?? SIGNER_TYPES[key[0]] ?? 'unknown';
+    if (type === 'ed25519_public_key' && !StrKey.isValidEd25519PublicKey(key)) throw new Error(`${at}: ${key} is typed ed25519_public_key but is no G key`);
+    if (type !== 'ed25519_signed_payload') return { key, weight, type };
+    if (!StrKey.isValidSignedPayload(key)) throw new Error(`${at}: ${key} is typed ed25519_signed_payload but is no P key`);
+    // A signed payload is the signer's ed25519 key (32 bytes), then the payload.
+    return { key, weight, type, signsAs: StrKey.encodeEd25519PublicKey(StrKey.decodeSignedPayload(key).subarray(0, 32)) };
+  };
   return {
     ...base,
     account: {
-      thresholds: { low: int(t.low_threshold, 'low_threshold'), med: int(t.med_threshold, 'med_threshold'), high: int(t.high_threshold, 'high_threshold') },
-      signers: raw.signers.map((s: any, i: number) => ({ key: str(s?.key, `${where}.signers[${i}].key`), weight: int(s?.weight, `signers[${i}].weight`) })),
+      thresholds: { low: int(t.low_threshold, `${where}.low_threshold`), med: int(t.med_threshold, `${where}.med_threshold`), high: int(t.high_threshold, `${where}.high_threshold`) },
+      signers: raw.signers.map(signer),
     },
   };
 }
@@ -465,8 +512,8 @@ export interface SepoliaCheckDeps {
   tokenDecimals(): Promise<unknown>;
   /** eth_getCode. */
   codeAt(address: string): Promise<unknown>;
-  /** The Safe views at `address`; a call reverting (CALL_EXCEPTION) or undecodable (BAD_DATA) means "not a Safe". */
-  safeAt(address: string): { getThreshold: Read<[]>; getOwners: Read<[]> };
+  /** The Safe views at `address` (owners, threshold, modules); a call reverting (CALL_EXCEPTION) or undecodable (BAD_DATA) means "not a Safe". */
+  safeAt(address: string): { getThreshold: Read<[]>; getOwners: Read<[]>; getModulesPaginated: Read<[string, number]> };
   repo: CustodyRepo;
 }
 
@@ -806,7 +853,10 @@ const ESCROW_VIEWS = [
 ];
 const PAUSED = ['function paused() view returns (bool)'];
 /** Safe (GnosisSafe / Safe v1.x) owner views. */
-const SAFE_VIEWS = ['function getThreshold() view returns (uint256)', 'function getOwners() view returns (address[])'];
+const SAFE_VIEWS = [
+  'function getThreshold() view returns (uint256)', 'function getOwners() view returns (address[])',
+  'function getModulesPaginated(address,uint256) view returns (address[],address)',
+];
 const LEGACY_VIEWS = [
   'function hasRole(bytes32,address) view returns (bool)',
   ...[...new Set(Object.values(LEGACY_ROLES).flat())].map((r) => `function ${r}() view returns (bytes32)`),
