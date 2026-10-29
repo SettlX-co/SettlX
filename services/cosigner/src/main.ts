@@ -6,7 +6,7 @@ import { AuditLog } from './audit';
 import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer } from './server';
-import { alert, watchEvm, watchStellar, type Page } from './monitor';
+import { alert, evmTick, heartbeat, runMonitor, stellarTick, type Page } from './monitor';
 
 const SEPOLIA_CHAIN_ID = 11155111n;
 
@@ -29,10 +29,16 @@ async function main() {
   if (sepolia && provider) {
     const { chainId } = await provider.getNetwork();
     if (chainId !== SEPOLIA_CHAIN_ID) throw new Error(`SEPOLIA_RPC is chain ${chainId}, not Sepolia`);
-    const f = new ethers.Contract(sepolia.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
-    const [onChainCosigner, onChainCold] = await Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]);
-    if (onChainCosigner !== sepolia.wallet.address || onChainCold !== sepolia.cold) {
-      await page(`Sepolia factory stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${sepolia.wallet.address} / cold ${sepolia.cold}`, true);
+    // The float watch reads SEPOLIA_TOKEN's transfers: on another token it would see nothing.
+    const paysOut = ethers.getAddress(await new ethers.Contract(sepolia.hot, ['function token() view returns (address)'], provider).token() as string);
+    if (paysOut !== sepolia.token) throw new Error(`SEPOLIA_PAYOUT pays out ${paysOut}, not SEPOLIA_TOKEN ${sepolia.token}`);
+    if (sepolia.signing) {
+      const me = sepolia.signing.wallet.address;
+      const f = new ethers.Contract(sepolia.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
+      const [onChainCosigner, onChainCold] = await Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]);
+      if (onChainCosigner !== me || onChainCold !== sepolia.cold) {
+        await page(`Sepolia factory stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${me} / cold ${sepolia.cold}`, true);
+      }
     }
   }
 
@@ -43,46 +49,59 @@ async function main() {
     // Same idea as the EVM chain-id check: signatures are bound to the passphrase, and facts must come from that network.
     const { passphrase } = await soroban.getNetwork();
     if (passphrase !== stellar.passphrase) throw new Error(`STELLAR_RPC serves "${passphrase}", not STELLAR_PASSPHRASE "${stellar.passphrase}"`);
-    const [onChainCosigner, onChainCold] = (await view(stellar.registry, 'keys', [])) as [string, string];
-    if (onChainCosigner !== stellar.keypair.publicKey() || onChainCold !== stellar.cold) {
-      await page(`Stellar registry stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${stellar.keypair.publicKey()} / cold ${stellar.cold}`, true);
+    if (stellar.signing) {
+      const me = stellar.signing.keypair.publicKey();
+      const [onChainCosigner, onChainCold] = (await view(stellar.registry, 'keys', [])) as [string, string];
+      if (onChainCosigner !== me || onChainCold !== stellar.cold) {
+        await page(`Stellar registry stamps cosigner ${onChainCosigner} / cold ${onChainCold}, this co-signer is ${me} / cold ${stellar.cold}`, true);
+      }
     }
   }
   const latestLedger = async () => (await soroban!.getLatestLedger()).sequence;
 
-  await startServer({
-    hmacKey: c.hmacKey, audit, now: () => Date.now(),
-    limits: { ...(sepolia ? { 'ethereum-sepolia': sepolia.limits } : {}), ...(stellar ? { 'stellar-testnet': stellar.limits } : {}) },
-    evm: sepolia && provider ? {
-      chainId: SEPOLIA_CHAIN_ID, wallet: sepolia.wallet,
-      facts: (vault, to) => readEvmFacts(provider,
-        { registry: sepolia.registry, token: sepolia.token, hot: sepolia.hot, cold: sepolia.cold, me: sepolia.wallet.address }, vault, to),
-      settled: (vault, id) => evmRefillSettled(provider, vault, id),
-    } : null,
-    stellar: stellar && view ? {
-      keypair: stellar.keypair, passphrase: stellar.passphrase,
-      facts: (vault, to) => readStellarFacts(view,
-        { registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, cold: stellar.cold, me: stellar.keypair.publicKey() }, vault, to),
-      transferId: (vault, to, amount, saltHex) => stellarTransferId(view, vault, to, amount, saltHex),
-      settled: (vault, id, validUntil) => stellarRefillSettled(view, latestLedger, vault, id, validUntil),
-      latestLedger,
-    } : null,
-  }, c.listen.port, c.listen.host);
-  console.log(`cosigner listening on ${c.listen.host}:${c.listen.port}`);
+  if (c.signer) {
+    const sSign = sepolia?.signing;
+    const xSign = stellar?.signing;
+    await startServer({
+      hmacKey: c.signer.hmacKey, audit, now: () => Date.now(),
+      limits: { ...(sSign ? { 'ethereum-sepolia': sSign.limits } : {}), ...(xSign ? { 'stellar-testnet': xSign.limits } : {}) },
+      evm: sepolia && sSign && provider ? {
+        chainId: SEPOLIA_CHAIN_ID, wallet: sSign.wallet,
+        facts: (vault, to) => readEvmFacts(provider,
+          { registry: sepolia.registry, token: sepolia.token, hot: sepolia.hot, cold: sepolia.cold, me: sSign.wallet.address }, vault, to),
+        settled: (vault, id) => evmRefillSettled(provider, vault, id),
+      } : null,
+      stellar: stellar && xSign && view ? {
+        keypair: xSign.keypair, passphrase: stellar.passphrase,
+        facts: (vault, to) => readStellarFacts(view,
+          { registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, cold: stellar.cold, me: xSign.keypair.publicKey() }, vault, to),
+        transferId: (vault, to, amount, saltHex) => stellarTransferId(view, vault, to, amount, saltHex),
+        settled: (vault, id, validUntil) => stellarRefillSettled(view, latestLedger, vault, id, validUntil),
+        latestLedger,
+      } : null,
+    }, c.signer.listen.port, c.signer.listen.host);
+    console.log(`cosigner listening on ${c.signer.listen.host}:${c.signer.listen.port}`);
+  } else {
+    console.log('watch-only monitor: no keys, no listener');
+  }
 
+  const ticks: (() => Promise<boolean>)[] = [];
   if (sepolia && provider) {
     const reg = new ethers.Contract(sepolia.registry, ['function factoryBuilt(address) view returns (bool)'], provider);
     const k = cursor(`${c.auditPath}.sepolia-cursor`, sepolia.startBlock);
-    void watchEvm(provider, { registry: sepolia.registry, factory: sepolia.factory, factoryBuilt: (a) => reg.factoryBuilt(a) as Promise<boolean> },
-      audit, page, k.lastDone, k.save, c.stallMs);
+    ticks.push(evmTick(provider, {
+      registry: sepolia.registry, factory: sepolia.factory, factoryBuilt: (a) => reg.factoryBuilt(a) as Promise<boolean>,
+      payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, watchOnly: c.watchOnly,
+    }, audit, page, k.lastDone, k.save, c.stallMs));
   }
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
-    void watchStellar(soroban, {
-      registry: stellar.registry,
+    ticks.push(stellarTick(soroban, {
+      registry: stellar.registry, watchOnly: c.watchOnly,
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
-    }, audit, page, k.lastDone, k.save, c.stallMs);
+    }, audit, page, k.lastDone, k.save, c.stallMs));
   }
+  void runMonitor(ticks, () => heartbeat(c.heartbeat));
 }
 
 main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

@@ -20,9 +20,27 @@ import { RPC_TIMEOUT_MS, timed } from './timeout';
  *     (two other keys moved money: server + cold, which should never happen
  *     unattended);
  *   - every proposal at all, at a lower priority, so a human sees each move a
- *     day before it lands.
+ *     day before it lands;
+ *   - on Sepolia, the RedemptionPayout and the DepositEscrow, urgently: role
+ *     grants, revocations and admin changes, the payout limit
+ *     (MaxPayoutSet), pause and unpause, and the one-time GuardSet /
+ *     RegistrySet. Their routine events (Paid, Funded, Parked, Deposited,
+ *     Swept) do not page; an event they should not emit does;
+ *   - every transfer of the reserve token out of the payout contract above
+ *     PAYOUT_ALERT_ABOVE, urgently: payouts, parks and admin drains alike
+ *     (drain() emits nothing of its own, only the token's Transfer).
  * Only vaults the registry/factory built are watched for proposals, so an
  * unrelated contract emitting a same-shaped event cannot page anyone.
+ *
+ * A watch-only monitor (a guardian's second watcher) has no audit log of
+ * what the co-signer signed, so it cannot tell a co-signed proposal from one
+ * the co-signer never saw: it pages every proposal at low priority, marked
+ * "co-signature not checked (watch-only)". Everything else pages as above.
+ *
+ * Liveness: after every pass in which every watch was healthy, the monitor
+ * pings HEARTBEAT_URL, a dead-man check that pages when the pings stop. A
+ * failed pass sends no ping; a failed ping is logged and sent again after
+ * the next pass.
  *
  * Delivery is part of the poll: a page that cannot be delivered throws, the
  * poll aborts, and the cursor stays before the event, so it is paged again on
@@ -44,16 +62,24 @@ export async function alert(url: string | undefined, text: string, urgent: boole
   if (!r.ok) throw new Error(`alert webhook answered HTTP ${r.status}`);
 }
 
+/** Pings the dead-man check; throws on a network error, a timeout or a non-2xx answer. */
+export async function heartbeat(url: string | undefined): Promise<void> {
+  if (!url) return; // dev only: config requires a URL otherwise
+  const r = await fetch(url, { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) });
+  if (!r.ok) throw new Error(`heartbeat answered HTTP ${r.status}`);
+}
+
 /**
  * One watch pass at a time, with stall paging around it. `step` returns true
  * when the cursor has reached the head. A stall pages once per episode and
  * once on recovery; a stall page that cannot be delivered is tried again on
- * the next tick.
+ * the next tick. Resolves true when the pass was healthy: the step finished
+ * and the watch is not behind the head for longer than the stall window.
  */
 export function ticker(name: string, step: () => Promise<boolean>, page: Page, maxLagMs: number, now: () => number = Date.now) {
   let lastCaughtUp = now();
   let paged = false;
-  return async (): Promise<void> => {
+  return async (): Promise<boolean> => {
     let problem: string | null = null;
     try {
       if (await step()) lastCaughtUp = now();
@@ -68,7 +94,29 @@ export function ticker(name: string, step: () => Promise<boolean>, page: Page, m
     } catch (e) {
       console.error(`${name} stall page not delivered:`, e instanceof Error ? e.message : e);
     }
+    return problem === null;
   };
+}
+
+/**
+ * One monitor pass: every watch once, side by side (a tick never throws).
+ * The heartbeat is pinged only when every watch was healthy, so a dead or
+ * stuck watch silences it; a ping that fails is logged and the next pass
+ * pings again.
+ */
+export async function monitorPass(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>): Promise<void> {
+  const healthy = await Promise.all(ticks.map((t) => t()));
+  if (!healthy.every(Boolean)) return;
+  try { await beat(); } catch (e) {
+    console.error('heartbeat not delivered:', e instanceof Error ? e.message : e);
+  }
+}
+
+export async function runMonitor(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>, intervalMs = 30_000): Promise<never> {
+  for (;;) {
+    await monitorPass(ticks, beat);
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
 }
 
 const fmt = (v: unknown): string => {
@@ -109,11 +157,37 @@ const VAULT = new ethers.Interface([
   'event RescueProposed(bytes32 indexed id, address indexed signer)',
   'event AdminRescueCosigned(bytes32 indexed id, address indexed guardian)',
 ]);
+const PAUSE_EVENTS = ['event Paused(address account)', 'event Unpaused(address account)'];
+// private blockchain contracts/origin/RedemptionPayout.sol and DepositEscrow.sol.
+const PAYOUT = new ethers.Interface([
+  'event MaxPayoutSet(uint256 previous, uint256 current)',
+  'event GuardSet(address guard)',
+  'event Paid(bytes32 indexed redemptionRef, address indexed to, uint256 gross, uint256 fee, uint256 net)',
+  'event Funded(address indexed from, uint256 amount)',
+  'event Parked(address indexed vault, uint256 amount)',
+  ...PAUSE_EVENTS,
+  ...ROLE_EVENTS,
+]);
+const ESCROW = new ethers.Interface([
+  'event RegistrySet(address registry)',
+  'event Deposited(bytes32 indexed depositRef, bytes32 indexed accountRef, address indexed depositor, address token, uint256 gross, uint256 fee, uint256 net)',
+  'event Swept(address indexed to, uint256 amount)',
+  ...PAUSE_EVENTS,
+  ...ROLE_EVENTS,
+]);
+const ERC20 = new ethers.Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+/** Low priority: vault rotation. */
 const ROUTINE = new Set(['VaultCreated', 'VaultRetired']);
+/** Not paged at all: the payout's and the escrow's day-to-day traffic. Large float transfers page through the token watch. */
+const TRAFFIC = new Set(['Paid', 'Funded', 'Parked', 'Deposited', 'Swept']);
 const ROLES = new Map<string, string>([
   [ethers.ZeroHash, 'DEFAULT_ADMIN_ROLE'],
-  ...['GUARDIAN_ROLE', 'FACTORY_ROLE', 'CREATOR_ROLE'].map((r) => [ethers.id(r), r] as [string, string]),
+  ...['GUARDIAN_ROLE', 'FACTORY_ROLE', 'CREATOR_ROLE', 'PAYER_ROLE', 'PAUSER_ROLE', 'FUNDER_ROLE', 'SWEEPER_ROLE']
+    .map((r) => [ethers.id(r), r] as [string, string]),
 ]);
+
+/** null: a watch-only monitor, which cannot know. */
+const signedBy = (ours: boolean | null) => (ours === null ? ' -- co-signature not checked (watch-only)' : ours ? '' : ' -- NOT co-signed by us');
 
 function describe(ev: ethers.LogDescription): string {
   return `${ev.name}(${ev.fragment.inputs.map((p, i) => {
@@ -125,18 +199,48 @@ function describe(ev: ethers.LogDescription): string {
 /** The provider surface the EVM monitor needs (an ethers Provider fits). */
 export interface EvmLogSource { getLogs(filter: ethers.Filter): Promise<ethers.Log[]> }
 export interface EvmHeadSource extends EvmLogSource { getBlockNumber(): Promise<number> }
-export interface EvmWatch { registry: string; factory: string; factoryBuilt: (address: string) => Promise<boolean> }
+export interface EvmWatch {
+  registry: string; factory: string; factoryBuilt: (address: string) => Promise<boolean>;
+  /** The RedemptionPayout, the DepositEscrow and the reserve token the payout pays out. */
+  payout: string; escrow: string; token: string;
+  /** Token base units: a transfer out of the payout above this pages. */
+  payoutAlertAbove: bigint;
+  /** A guardian's watcher: no audit log of what the co-signer signed. */
+  watchOnly?: boolean;
+}
 
 const rpcRead = <T>(p: Promise<T>, what: string) => timed(p, RPC_TIMEOUT_MS, what);
 
 /** Page on everything in blocks [fromBlock, toBlock]. Throws (cursor must not move) if any read or page fails. */
 export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, page: Page, fromBlock: number, toBlock: number): Promise<void> {
-  for (const l of await rpcRead(src.getLogs({ address: [w.registry, w.factory], fromBlock, toBlock }), 'getLogs')) {
-    const isRegistry = l.address.toLowerCase() === w.registry.toLowerCase();
-    const ev = (isRegistry ? REGISTRY : FACTORY).parseLog(l);
-    const where = `Sepolia ${isRegistry ? 'registry' : 'factory'}`;
+  const contracts = new Map<string, [string, ethers.Interface]>([
+    [w.registry.toLowerCase(), ['registry', REGISTRY]],
+    [w.factory.toLowerCase(), ['factory', FACTORY]],
+    [w.payout.toLowerCase(), ['payout', PAYOUT]],
+    [w.escrow.toLowerCase(), ['escrow', ESCROW]],
+  ]);
+  const admin = [w.registry, w.factory, w.payout, w.escrow];
+  for (const l of await rpcRead(src.getLogs({ address: admin, fromBlock, toBlock }), 'getLogs')) {
+    const known = contracts.get(l.address.toLowerCase());
+    if (!known) continue;
+    const [name, iface] = known;
+    const ev = iface.parseLog(l);
+    const where = `Sepolia ${name}`;
     if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
+    if (TRAFFIC.has(ev.name)) continue;
     await page(`${where} ${describe(ev)} (tx ${l.transactionHash})`, !ROUTINE.has(ev.name));
+  }
+
+  // The float leaving the payout, whichever function moved it.
+  const transfer = ERC20.getEvent('Transfer')!.topicHash;
+  const out = { address: w.token, topics: [transfer, ethers.zeroPadValue(w.payout, 32)], fromBlock, toBlock };
+  for (const l of await rpcRead(src.getLogs(out), 'getLogs')) {
+    if (l.address.toLowerCase() !== w.token.toLowerCase()) continue;
+    const ev = ERC20.parseLog(l);
+    if (!ev || String(ev.args.from).toLowerCase() !== w.payout.toLowerCase()) continue;
+    const value = ev.args.value as bigint;
+    if (value <= w.payoutAlertAbove) continue;
+    await page(`Sepolia payout float sent ${value} to ${ev.args.to} (above PAYOUT_ALERT_ABOVE, ${w.payoutAlertAbove}) (tx ${l.transactionHash})`, true);
   }
 
   const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned'].map((n) => VAULT.getEvent(n)!.topicHash);
@@ -148,9 +252,9 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     const ev = VAULT.parseLog(l);
     if (!ev) continue;
     if (ev.name === 'Proposed') {
-      const ours = audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
+      const ours = w.watchOnly ? null : audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
       await page(`Sepolia vault ${l.address} proposed ${ev.args.amount} to ${ev.args.to}, runs at ${when(ev.args.readyAt)}`
-        + `${ours ? '' : ' -- NOT co-signed by us'} (id ${ev.args.id}, tx ${l.transactionHash})`, !ours);
+        + `${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
     } else {
       await page(`Sepolia vault ${l.address} ${describe(ev)} (tx ${l.transactionHash})`, true);
     }
@@ -179,14 +283,11 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
   return cur.lastDone >= head;
 }
 
-export async function watchEvm(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
-  lastDone: number, onCursor: (block: number) => void, stallMs: number, intervalMs = 30_000): Promise<never> {
+/** The Sepolia watch, one pass per call (see runMonitor). */
+export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
+  lastDone: number, onCursor: (block: number) => void, stallMs: number): () => Promise<boolean> {
   const cur = { lastDone };
-  const tick = ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor), page, stallMs);
-  for (;;) {
-    await tick();
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
+  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor), page, stallMs);
 }
 
 // ---------------- Stellar ----------------
@@ -196,7 +297,11 @@ export interface StellarHeadSource extends StellarEventSource {
   getLatestLedger(): Promise<{ sequence: number }>;
   getHealth(): Promise<{ oldestLedger: number }>;
 }
-export interface StellarWatch { registry: string; fromRegistry: (contract: string) => Promise<boolean> }
+export interface StellarWatch {
+  registry: string; fromRegistry: (contract: string) => Promise<boolean>;
+  /** A guardian's watcher: no audit log of what the co-signer signed. */
+  watchOnly?: boolean;
+}
 
 const sym = (s: string) => nativeToScVal(s, { type: 'symbol' }).toXDR('base64');
 const native = (v: xdr.ScVal | undefined) => (v === undefined ? undefined : scValToNative(v));
@@ -236,9 +341,9 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
     const id = Buffer.from(native(e.topic[1]) as Uint8Array).toString('hex');
     if (name === 'proposed') {
       const [to, amount, readyAt] = native(e.value) as [string, bigint, bigint];
-      const ours = audit.proposalsSigned(STELLAR_NETWORK).has(`${vault}:${id}`);
+      const ours = w.watchOnly ? null : audit.proposalsSigned(STELLAR_NETWORK).has(`${vault}:${id}`);
       await page(`Stellar vault ${vault} proposed ${amount} to ${to}, runs at ${when(readyAt)}`
-        + `${ours ? '' : ' -- NOT co-signed by us'} (id ${id}, tx ${e.txHash})`, !ours);
+        + `${signedBy(ours)} (id ${id}, tx ${e.txHash})`, ours === false);
     } else {
       await page(`Stellar vault ${vault} ${name} id=${id} by=${fmt(native(e.value))} (tx ${e.txHash})`, true);
     }
@@ -269,12 +374,9 @@ export async function stellarStep(src: StellarHeadSource, w: StellarWatch, audit
   return true;
 }
 
-export async function watchStellar(server: StellarHeadSource, w: StellarWatch, audit: AuditLog, page: Page,
-  lastDone: number, onCursor: (ledger: number) => void, stallMs: number, intervalMs = 30_000): Promise<never> {
+/** The Stellar watch, one pass per call (see runMonitor). */
+export function stellarTick(server: StellarHeadSource, w: StellarWatch, audit: AuditLog, page: Page,
+  lastDone: number, onCursor: (ledger: number) => void, stallMs: number): () => Promise<boolean> {
   const cur = { lastDone };
-  const tick = ticker('Stellar', () => stellarStep(server, w, audit, page, cur, onCursor), page, stallMs);
-  for (;;) {
-    await tick();
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
+  return ticker('Stellar', () => stellarStep(server, w, audit, page, cur, onCursor), page, stallMs);
 }

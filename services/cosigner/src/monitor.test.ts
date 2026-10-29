@@ -6,7 +6,7 @@ import { Address, Contract, Keypair, nativeToScVal, rpc, StrKey, xdr } from '@st
 import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { alert, evmStep, pollEvm, pollStellar, stellarStep, ticker } from './monitor';
+import { alert, evmStep, heartbeat, monitorPass, pollEvm, pollStellar, stellarStep, ticker, type EvmWatch } from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
 type Page = { text: string; urgent: boolean };
@@ -33,8 +33,35 @@ const VAULT = new ethers.Interface([
   'event RescueProposed(bytes32 indexed id, address indexed signer)',
   'event AdminRescueCosigned(bytes32 indexed id, address indexed guardian)',
 ]);
+const ROLE = [
+  'event RoleGranted(bytes32 indexed role, address indexed account, address indexed sender)',
+  'event RoleRevoked(bytes32 indexed role, address indexed account, address indexed sender)',
+  'event RoleAdminChanged(bytes32 indexed role, bytes32 indexed previousAdminRole, bytes32 indexed newAdminRole)',
+  'event Paused(address account)',
+  'event Unpaused(address account)',
+];
+const PAY = new ethers.Interface([
+  ...ROLE,
+  'event MaxPayoutSet(uint256 previous, uint256 current)',
+  'event GuardSet(address guard)',
+  'event Paid(bytes32 indexed redemptionRef, address indexed to, uint256 gross, uint256 fee, uint256 net)',
+  'event Funded(address indexed from, uint256 amount)',
+  'event Parked(address indexed vault, uint256 amount)',
+  'event Surprise(uint256 x)',
+]);
+const ESC = new ethers.Interface([
+  ...ROLE,
+  'event RegistrySet(address registry)',
+  'event Deposited(bytes32 indexed depositRef, bytes32 indexed accountRef, address indexed depositor, address token, uint256 gross, uint256 fee, uint256 net)',
+  'event Swept(address indexed to, uint256 amount)',
+]);
+const ERC20 = new ethers.Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
 const a = () => ethers.Wallet.createRandom().address;
 const registry = a(); const factory = a(); const vault = a(); const stranger = a();
+const payout = a(); const escrow = a(); const token = a();
+const W = (p: Partial<EvmWatch> = {}): EvmWatch => ({
+  registry, factory, payout, escrow, token, payoutAlertAbove: 1000n, factoryBuilt: async () => true, ...p,
+});
 
 function log(iface: ethers.Interface, address: string, name: string, args: unknown[]): ethers.Log {
   const { data, topics } = iface.encodeEventLog(name, args);
@@ -48,9 +75,9 @@ function evmSource(logs: ethers.Log[]) {
     getLogs: async (f: ethers.Filter) => {
       filters.push(f);
       const addrs = f.address ? (Array.isArray(f.address) ? f.address : [f.address]).map((x) => String(x).toLowerCase()) : null;
-      const topics = (f.topics?.[0] ?? null) as string[] | string | null;
+      const want = (f.topics ?? []) as (string[] | string | null)[];
       return logs.filter((l) => (!addrs || addrs.includes(l.address.toLowerCase()))
-        && (!topics || (Array.isArray(topics) ? topics : [topics]).includes(l.topics[0])));
+        && want.every((t, i) => t === null || (Array.isArray(t) ? t : [t]).map((x) => x.toLowerCase()).includes(l.topics[i]?.toLowerCase())));
     },
   };
 }
@@ -70,7 +97,7 @@ test('every registry and factory event pages the guardians urgently, except rout
     log(FAC, factory, 'VaultCreated', [a(), a(), a(), a(), 100]),
   ]);
   const { pages, page } = pager();
-  await pollEvm(src, { registry, factory, factoryBuilt: async () => true }, audit(), page, 1, 10);
+  await pollEvm(src, W(), audit(), page, 1, 10);
   const names = ['Announced', 'Removed', 'Compromised', 'KeyProtected', 'GuardianRemovalScheduled', 'RoleGranted', 'RoleRevoked', 'KeysChanged', 'RoleGranted'];
   expect(pages.filter((p) => p.urgent).map((p) => p.text.match(/ (\w+)\(/)![1])).toEqual(names);
   expect(pages.find((p) => p.text.includes('RoleGranted'))!.text).toContain('GUARDIAN_ROLE');
@@ -89,7 +116,7 @@ test('a vault proposal is paged; one this co-signer did not sign, and every resc
     log(VAULT, stranger, 'Proposed', [theirs, a(), 9n, 1_700_000_000n]), // not a factory vault: ignored
   ]);
   const { pages, page } = pager();
-  await pollEvm(src, { registry, factory, factoryBuilt: async (x) => x.toLowerCase() === vault.toLowerCase() }, log1, page, 1, 10);
+  await pollEvm(src, W({ factoryBuilt: async (x) => x.toLowerCase() === vault.toLowerCase() }), log1, page, 1, 10);
   expect(pages.map((p) => [p.urgent, /NOT co-signed/.test(p.text), p.text.split(' ')[3].split('(')[0]])).toEqual([
     [false, false, 'proposed'],
     [true, true, 'proposed'],
@@ -104,8 +131,71 @@ test('a proposal signed for one vault does not cover the same id on another vaul
   const log1 = audit();
   log1.append({ at: 1, network: 'ethereum-sepolia', kind: 'evm', reason: 'REFILL', vault, to: a(), amount: '5', id: `${vault.toLowerCase()}:${id}`, decision: 'signed' });
   const { pages, page } = pager();
-  await pollEvm(evmSource([log(VAULT, other, 'Proposed', [id, a(), 5n, 1n])]), { registry, factory, factoryBuilt: async () => true }, log1, page, 1, 10);
+  await pollEvm(evmSource([log(VAULT, other, 'Proposed', [id, a(), 5n, 1n])]), W(), log1, page, 1, 10);
   expect(pages).toEqual([{ text: expect.stringContaining('NOT co-signed'), urgent: true }]);
+});
+
+test('payout and escrow admin events page urgently; their routine events do not page', async () => {
+  const payer = ethers.id('PAYER_ROLE'); const sweeper = ethers.id('SWEEPER_ROLE');
+  const src = evmSource([
+    log(PAY, payout, 'RoleGranted', [payer, a(), a()]),
+    log(PAY, payout, 'RoleRevoked', [ethers.id('PAUSER_ROLE'), a(), a()]),
+    log(PAY, payout, 'RoleAdminChanged', [payer, ethers.ZeroHash, ethers.id('FUNDER_ROLE')]),
+    log(PAY, payout, 'MaxPayoutSet', [10n, 10_000_000n]),
+    log(PAY, payout, 'Paused', [a()]),
+    log(PAY, payout, 'Unpaused', [a()]),
+    log(PAY, payout, 'GuardSet', [a()]),
+    log(PAY, payout, 'Paid', ['0x' + '11'.repeat(32), a(), 5n, 0n, 5n]),
+    log(PAY, payout, 'Funded', [a(), 5n]),
+    log(PAY, payout, 'Parked', [a(), 5n]),
+    log(ESC, escrow, 'RoleGranted', [sweeper, a(), a()]),
+    log(ESC, escrow, 'Paused', [a()]),
+    log(ESC, escrow, 'Unpaused', [a()]),
+    log(ESC, escrow, 'RegistrySet', [a()]),
+    log(ESC, escrow, 'Deposited', ['0x' + '22'.repeat(32), '0x' + '33'.repeat(32), a(), token, 5n, 0n, 5n]),
+    log(ESC, escrow, 'Swept', [a(), 5n]),
+    log(PAY, payout, 'Surprise', [1n]),
+  ]);
+  const { pages, page } = pager();
+  await pollEvm(src, W(), audit(), page, 1, 10);
+  expect(pages.every((p) => p.urgent)).toBe(true);
+  expect(pages.map((p) => p.text.split('(')[0].trim())).toEqual([
+    'Sepolia payout RoleGranted', 'Sepolia payout RoleRevoked', 'Sepolia payout RoleAdminChanged', 'Sepolia payout MaxPayoutSet',
+    'Sepolia payout Paused', 'Sepolia payout Unpaused', 'Sepolia payout GuardSet',
+    'Sepolia escrow RoleGranted', 'Sepolia escrow Paused', 'Sepolia escrow Unpaused', 'Sepolia escrow RegistrySet',
+    expect.stringMatching(/^Sepolia payout unrecognised event 0x/),
+  ]);
+  expect(pages[0].text).toContain('role=PAYER_ROLE');
+  expect(pages[2].text).toMatch(/role=PAYER_ROLE, previousAdminRole=DEFAULT_ADMIN_ROLE, newAdminRole=FUNDER_ROLE/);
+  expect(pages[3].text).toContain('MaxPayoutSet(previous=10, current=10000000)');
+  expect(pages[7].text).toContain('role=SWEEPER_ROLE');
+});
+
+test('every transfer of the reserve token out of the payout contract above the threshold pages urgently', async () => {
+  const to = a(); const other = a();
+  const src = evmSource([
+    log(ERC20, token, 'Transfer', [payout, to, 1001n]),
+    log(ERC20, token, 'Transfer', [payout, to, 1000n]), // at the threshold: not above it
+    log(ERC20, token, 'Transfer', [payout, other, 5_000_000n]),
+    log(ERC20, token, 'Transfer', [stranger, to, 9_000_000n]), // not out of the payout
+    log(ERC20, other, 'Transfer', [payout, to, 9_000_000n]), // another token
+    log(ERC20, token, 'Transfer', [to, payout, 9_000_000n]), // into the payout
+  ]);
+  const { pages, page } = pager();
+  await pollEvm(src, W(), audit(), page, 1, 10);
+  expect(pages).toEqual([
+    { urgent: true, text: `Sepolia payout float sent 1001 to ${to} (above PAYOUT_ALERT_ABOVE, 1000) (tx 0x${'ee'.repeat(32)})` },
+    { urgent: true, text: expect.stringContaining(`sent 5000000 to ${other}`) },
+  ]);
+});
+
+test('a watch-only monitor cannot tell who co-signed a proposal and says so, at low priority', async () => {
+  const src = evmSource([log(VAULT, vault, 'Proposed', ['0x' + '44'.repeat(32), a(), 5n, 1n]), log(VAULT, vault, 'RescueProposed', ['0x' + '44'.repeat(32), a()])]);
+  const { pages, page } = pager();
+  await pollEvm(src, W({ watchOnly: true }), audit(), page, 1, 10);
+  expect(pages[0]).toEqual({ urgent: false, text: expect.stringMatching(/proposed 5 .* -- co-signature not checked \(watch-only\)/) });
+  expect(pages[0].text).not.toContain('NOT co-signed');
+  expect(pages[1].urgent).toBe(true);
 });
 
 // ---------------- Stellar ----------------
@@ -173,6 +263,15 @@ test('Stellar vault proposals and rescues from registry vaults are paged', async
   ]);
 });
 
+test('a Stellar watch-only monitor marks proposals as not checked, at low priority', async () => {
+  const to = Keypair.random().publicKey();
+  const e = ev(svault, [sym('proposed'), nativeToScVal(Buffer.alloc(32, 0x55))],
+    nativeToScVal([new Address(to), nativeToScVal(5n, { type: 'i128' }), nativeToScVal(1n, { type: 'u64' })]));
+  const { pages, page } = pager();
+  await pollStellar(stellarSource([e]), { registry: sreg, fromRegistry: async () => true, watchOnly: true }, audit(), page, 1, 50);
+  expect(pages).toEqual([{ urgent: false, text: expect.stringMatching(/proposed 5 to .* -- co-signature not checked \(watch-only\)/) }]);
+});
+
 test('Stellar events are read page by page up to the head, and nothing past it', async () => {
   const k = () => Keypair.random().publicKey();
   const events = Array.from({ length: 7 }, (_, i) => ev(sreg, [sym('grd_add'), addr(k())], xdr.ScVal.scvVoid(), 10 + i));
@@ -202,11 +301,11 @@ test('a page that cannot be delivered leaves the EVM cursor where it was', async
   const saved: number[] = [];
   const cur = { lastDone: 10 };
   const failing = async () => { throw new Error('webhook down'); };
-  await expect(evmStep(src, { registry, factory, factoryBuilt: async () => true }, audit(), failing, cur, (n) => saved.push(n))).rejects.toThrow('webhook down');
+  await expect(evmStep(src, W(), audit(), failing, cur, (n) => saved.push(n))).rejects.toThrow('webhook down');
   expect(cur.lastDone).toBe(10);
   expect(saved).toEqual([]);
   const { pages, page } = pager();
-  expect(await evmStep(src, { registry, factory, factoryBuilt: async () => true }, audit(), page, cur, (n) => saved.push(n))).toBe(true);
+  expect(await evmStep(src, W(), audit(), page, cur, (n) => saved.push(n))).toBe(true);
   expect(pages).toHaveLength(1);
   expect(cur.lastDone).toBe(100 - 12);
   expect(saved).toEqual([88]);
@@ -280,4 +379,64 @@ test('a stall page that cannot be delivered is tried again on the next tick', as
   await tick(); await tick();
   expect(pages).toHaveLength(1);
   quiet.mockRestore();
+});
+
+// ---------------- liveness ----------------
+
+test('a tick reports whether its pass was healthy', async () => {
+  const { page } = pager();
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let t = 0;
+  let step: () => Promise<boolean> = async () => true;
+  const tick = ticker('Sepolia', () => step(), page, 30 * 60_000, () => t);
+  expect(await tick()).toBe(true);
+  step = async () => { throw new Error('rpc down'); };
+  expect(await tick()).toBe(false);
+  step = async () => false; t = 10 * 60_000; // behind, within the window
+  expect(await tick()).toBe(true);
+  t = 40 * 60_000; // behind for longer than the window
+  expect(await tick()).toBe(false);
+  quiet.mockRestore();
+});
+
+test('the heartbeat is pinged after a complete pass, and not after a failed one', async () => {
+  const beats: number[] = [];
+  const beat = async () => { beats.push(1); };
+  await monitorPass([async () => true, async () => true], beat);
+  expect(beats).toHaveLength(1);
+  await monitorPass([async () => true, async () => false], beat);
+  await monitorPass([async () => false, async () => true], beat);
+  expect(beats).toHaveLength(1);
+  await monitorPass([async () => true], beat);
+  expect(beats).toHaveLength(2);
+});
+
+test('a failed heartbeat ping is logged, never thrown, and pinged again on the next pass', async () => {
+  const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let up = false; let beats = 0;
+  const beat = async () => { if (!up) throw new Error('hc down'); beats++; };
+  await expect(monitorPass([async () => true], beat)).resolves.toBeUndefined();
+  expect(err).toHaveBeenCalledWith('heartbeat not delivered:', 'hc down');
+  up = true;
+  await monitorPass([async () => true], beat);
+  expect(beats).toBe(1);
+  err.mockRestore();
+});
+
+test('heartbeat pings the URL, throws on a non-2xx answer or no answer, and does nothing without a URL (dev)', async () => {
+  const hits: string[] = [];
+  let status = 200;
+  const srv = createServer((req, res) => { hits.push(`${req.method} ${req.url}`); res.writeHead(status); res.end(); });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  try {
+    await heartbeat(`http://127.0.0.1:${port}/ping/abc`);
+    expect(hits).toEqual(['GET /ping/abc']);
+    status = 503;
+    await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`)).rejects.toThrow(/503/);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+  await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`)).rejects.toThrow();
+  await expect(heartbeat(undefined)).resolves.toBeUndefined();
 });

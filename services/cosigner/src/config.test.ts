@@ -15,9 +15,9 @@ const C = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n));
 
 const env = (p: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => ({
   COSIGNER_HOST: '127.0.0.1', COSIGNER_PORT: '8787', COSIGNER_HMAC_KEY_FILE: hmac, COSIGNER_AUDIT_PATH: join(dir, 'audit.jsonl'),
-  ALERT_WEBHOOK_URL: 'https://hooks.invalid/x',
+  ALERT_WEBHOOK_URL: 'https://hooks.invalid/x', HEARTBEAT_URL: 'https://hc.invalid/ping/x',
   SEPOLIA_RPC: 'http://sepolia.invalid', SEPOLIA_REGISTRY: addr(), SEPOLIA_FACTORY: addr(), SEPOLIA_TOKEN: addr(),
-  SEPOLIA_PAYOUT: addr(), SEPOLIA_COLD: addr(), SEPOLIA_START_BLOCK: '10',
+  SEPOLIA_PAYOUT: addr(), SEPOLIA_ESCROW: addr(), SEPOLIA_COLD: addr(), SEPOLIA_START_BLOCK: '10', PAYOUT_ALERT_ABOVE: '25000',
   SEPOLIA_COSIGNER_KEY_FILE: file('evm', evmKey.privateKey + '\n'),
   SEPOLIA_PER_MOVE: '500000', SEPOLIA_PER_24H: '1000000', SEPOLIA_HOT_CEILING: '500000',
   STELLAR_RPC: 'http://stellar.invalid', STELLAR_PASSPHRASE: 'Test SDF Network ; September 2015',
@@ -29,16 +29,16 @@ const env = (p: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => (
 
 test('keys are read from the files the environment names', () => {
   const c = loadConfig(env());
-  expect(c.hmacKey).toEqual(Buffer.from('ab'.repeat(32), 'hex'));
-  expect(c.sepolia!.wallet.address).toBe(evmKey.address);
-  expect(c.stellar!.keypair.publicKey()).toBe(xlmKey.publicKey());
+  expect(c.signer!.hmacKey).toEqual(Buffer.from('ab'.repeat(32), 'hex'));
+  expect(c.sepolia!.signing!.wallet.address).toBe(evmKey.address);
+  expect(c.stellar!.signing!.keypair.publicKey()).toBe(xlmKey.publicKey());
 });
 
 test('limits are in each network\'s token units: 6 decimals on Sepolia, 7 (stroops) on Stellar', () => {
   const c = loadConfig(env());
-  expect(c.sepolia!.limits.perMove).toBe(500_000n * 10n ** 6n);
-  expect(c.stellar!.limits.perMove).toBe(500_000n * 10n ** 7n);
-  expect(loadConfig(env({ SEPOLIA_DECIMALS: '18' })).sepolia!.limits.per24h).toBe(1_000_000n * 10n ** 18n);
+  expect(c.sepolia!.signing!.limits.perMove).toBe(500_000n * 10n ** 6n);
+  expect(c.stellar!.signing!.limits.perMove).toBe(500_000n * 10n ** 7n);
+  expect(loadConfig(env({ SEPOLIA_DECIMALS: '18' })).sepolia!.signing!.limits.per24h).toBe(1_000_000n * 10n ** 18n);
 });
 
 test('a network is off when its RPC is not set', () => {
@@ -77,4 +77,58 @@ test('the stall window defaults to 30 minutes and can be set', () => {
   expect(loadConfig(env()).stallMs).toBe(30 * 60_000);
   expect(loadConfig(env({ MONITOR_STALL_MINUTES: '5' })).stallMs).toBe(5 * 60_000);
   expect(() => loadConfig(env({ MONITOR_STALL_MINUTES: '0' }))).toThrow(/MONITOR_STALL_MINUTES/);
+});
+
+test('the heartbeat URL is required unless the explicit dev flag is set, exactly as the webhook', () => {
+  expect(() => loadConfig(env({ HEARTBEAT_URL: undefined }))).toThrow(/HEARTBEAT_URL is required/);
+  expect(() => loadConfig(env({ HEARTBEAT_URL: undefined, COSIGNER_DEV_NO_HEARTBEAT: 'yes' }))).toThrow(/HEARTBEAT_URL/);
+  expect(() => loadConfig(env({ HEARTBEAT_URL: undefined, COSIGNER_DEV_NO_WEBHOOK: '1' }))).toThrow(/HEARTBEAT_URL/);
+  expect(loadConfig(env({ HEARTBEAT_URL: undefined, COSIGNER_DEV_NO_HEARTBEAT: '1' })).heartbeat).toBeUndefined();
+  expect(loadConfig(env()).heartbeat).toBe('https://hc.invalid/ping/x');
+});
+
+test('the payout and escrow addresses and the payout alert threshold are required with Sepolia, not without it', () => {
+  for (const k of ['SEPOLIA_PAYOUT', 'SEPOLIA_ESCROW', 'PAYOUT_ALERT_ABOVE']) {
+    expect(() => loadConfig(env({ [k]: undefined }))).toThrow(new RegExp(`${k} is required`));
+    expect(loadConfig(env({ [k]: undefined, SEPOLIA_RPC: undefined })).sepolia).toBeNull();
+  }
+  expect(() => loadConfig(env({ SEPOLIA_ESCROW: 'nope' }))).toThrow(/SEPOLIA_ESCROW is not an EVM address/);
+  expect(() => loadConfig(env({ PAYOUT_ALERT_ABOVE: 'lots' }))).toThrow(/PAYOUT_ALERT_ABOVE is not an amount/);
+});
+
+test('the payout alert threshold is in whole tokens, like the limits', () => {
+  expect(loadConfig(env()).sepolia!.payoutAlertAbove).toBe(25_000n * 10n ** 6n);
+  expect(loadConfig(env({ SEPOLIA_DECIMALS: '18', PAYOUT_ALERT_ABOVE: '0.5' })).sepolia!.payoutAlertAbove).toBe(5n * 10n ** 17n);
+});
+
+describe('watch-only (a guardian second watcher)', () => {
+  const watchEnv = (p: Record<string, string | undefined> = {}) => env({
+    COSIGNER_WATCH_ONLY: '1', COSIGNER_HOST: undefined, COSIGNER_PORT: undefined, COSIGNER_HMAC_KEY_FILE: undefined,
+    SEPOLIA_COSIGNER_KEY_FILE: undefined, STELLAR_COSIGNER_SECRET_FILE: undefined,
+    SEPOLIA_PER_MOVE: undefined, SEPOLIA_PER_24H: undefined, SEPOLIA_HOT_CEILING: undefined,
+    STELLAR_PER_MOVE: undefined, STELLAR_PER_24H: undefined, STELLAR_HOT_CEILING: undefined, ...p,
+  });
+
+  test('starts with no keys, no listener and no limits, and still needs the webhook and the heartbeat', () => {
+    const c = loadConfig(watchEnv());
+    expect(c.signer).toBeNull();
+    expect(c.sepolia!.signing).toBeNull();
+    expect(c.stellar!.signing).toBeNull();
+    expect(c.sepolia!.escrow).toBeDefined();
+    expect(() => loadConfig(watchEnv({ ALERT_WEBHOOK_URL: undefined }))).toThrow(/ALERT_WEBHOOK_URL/);
+    expect(() => loadConfig(watchEnv({ HEARTBEAT_URL: undefined }))).toThrow(/HEARTBEAT_URL/);
+  });
+
+  test('refuses any key file, so a watcher can never sign', () => {
+    for (const k of ['COSIGNER_HMAC_KEY_FILE', 'SEPOLIA_COSIGNER_KEY_FILE', 'STELLAR_COSIGNER_SECRET_FILE']) {
+      expect(() => loadConfig(watchEnv({ [k]: hmac }))).toThrow(new RegExp(`${k} must not be set on a watch-only monitor`));
+    }
+  });
+
+  test('only exactly "1" turns it on', () => {
+    expect(() => loadConfig(watchEnv({ COSIGNER_WATCH_ONLY: 'yes' }))).toThrow(/is required/);
+    const c = loadConfig(env());
+    expect(c.signer).not.toBeNull();
+    expect(c.sepolia!.signing!.wallet.address).toBe(evmKey.address);
+  });
 });

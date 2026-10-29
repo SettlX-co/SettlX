@@ -187,7 +187,31 @@ curl -s http://<cosigner tailscale name>:<COSIGNER_PORT>/v1/keys
 ```
 
 - At start, the service checks that `SEPOLIA_RPC` is chain 11155111 and that `STELLAR_RPC` serves `STELLAR_PASSPHRASE`. If either is wrong, it exits.
+- It checks that the payout's `token()` is `SEPOLIA_TOKEN`, so the float watch (§8) reads the right token. If not, it exits.
 - It then reads the factory's `cosigner()`/`cold()` and the Stellar registry's `keys()`. Any difference from its own key or from `SEPOLIA_COLD`/`STELLAR_COLD` is paged as URGENT. See §8 and §9.6.
+- Within a minute the heartbeat check (§2.7) shows a first ping, and `journalctl -u settlx-cosigner` has no `heartbeat not delivered`.
+
+### 2.7 Heartbeat: a dead-man check
+
+The monitor runs inside the co-signer process, so it cannot page its own death. A dead-man check pages instead, when the pings stop.
+
+**What pings and when.** After every monitor pass (every 30 s) in which every watch was healthy, the service sends `GET` to `HEARTBEAT_URL`. No ping goes out when:
+- the process is down, crash-looping (§9.6) or hung;
+- a watch's poll failed in that pass (RPC down, a page that could not be delivered);
+- a watch has been behind the chain head for longer than `MONITOR_STALL_MINUTES`.
+
+A failed ping is logged (`heartbeat not delivered: …`) and sent again after the next pass. It never stops the service. Nothing is pinged before the first pass completes.
+
+**Set it up once:**
+1. Create a check on a dead-man service, for example healthchecks.io (hosted or self-hosted). Use an account the deal-engine host has no credentials for, and add every guardian to the project.
+2. Schedule: **period 5 minutes, grace 10 minutes.** A healthy service pings about ten times in a period, so one failed pass does not alert; a dead one alerts within 15 minutes.
+3. Notifications: send the "down" alert **to every guardian directly** (email plus SMS, phone or a chat app), not only to the channel behind `ALERT_WEBHOOK_URL`. The alert must arrive when the co-signer host and its webhook are both gone.
+4. Put the check's ping URL in `/etc/settlx-cosigner/env` as `HEARTBEAT_URL`. Anyone holding it can keep the check green, so treat it as a secret: in the env file only.
+5. Restart the service and confirm the first ping (§2.6).
+
+The service refuses to start without `HEARTBEAT_URL`. Only `COSIGNER_DEV_NO_HEARTBEAT=1` (exactly `1`) lets it start without one, for development. Never set it on the real host.
+
+**When the check alerts:** until it is green again, nobody is watching through this host. Look for the `monitor stalled` page that names the cause (§8). If none arrived, the process or the host is down: check `systemctl status settlx-cosigner` and the host. Meanwhile the guardians' own watchers (§4.7) keep paging. Without one, a guardian watches the contracts by hand on Etherscan and Stellar Expert.
 
 ---
 
@@ -488,6 +512,30 @@ Use `add_guardian` only when a read shows the record under 30 days. It then exte
    A vault's `Pending(id)` and `Spent(id)` are extended when written. Extend the recent `Spent` ids of open refills too, if a vault has been idle for months.
 4. Check: read `liveUntilLedgerSeq` with `getLedgerEntries` (Lab → RPC methods) for a sample of the entries above. Each should be about 120 days ahead.
 
+### 4.7 A guardian's second watcher
+
+The co-signer's monitor is one process on one host. A guardian can run the same monitor on their own machine, with no keys, paging that guardian directly. It keeps paging when the co-signer host is down or taken, and it depends on nothing SettlX runs.
+
+**Where.** A machine or small VPS the guardian controls and keeps on. It is not the co-signer host or the deal-engine host, and it needs no Tailscale access: it only reads the chains.
+
+**Install.** The same layout as §2.1: SettlX at the reviewed commit with the private blockchain repo beside it, then `corepack pnpm install --frozen-lockfile` and `corepack pnpm --filter @settlx/shared build`.
+
+**Environment file**, mode `0600`, from `services/cosigner/.env.example`:
+- `COSIGNER_WATCH_ONLY=1`. In this mode there is no listener, no HMAC key, no signing key and no limit. A `*_FILE` key variable is refused, so the watcher can never sign. `COSIGNER_HOST`, `COSIGNER_PORT` and the `*_PER_MOVE`/`*_PER_24H`/`*_HOT_CEILING` limits are not read.
+- `COSIGNER_AUDIT_PATH`: a path in a directory the watcher owns. It keeps its cursors next to it; the log itself stays empty.
+- `ALERT_WEBHOOK_URL`: **the guardian's own** channel, any endpoint that takes `POST {"text": "…"}` (a Slack or Mattermost incoming webhook, or a small relay to ntfy or Telegram).
+- `HEARTBEAT_URL`: **the guardian's own** dead-man check (§2.7), alerting that guardian, so they know when their own watcher stops.
+- `SEPOLIA_RPC` and `STELLAR_RPC`: **the guardian's own** provider accounts, not the co-signer's and not the deal-engine's.
+- The contract addresses, `SEPOLIA_COLD`/`STELLAR_COLD`, `STELLAR_HOT`, `STELLAR_PASSPHRASE` and `PAYOUT_ALERT_ABOVE`: the same values as the co-signer's. Take the addresses from the table in §4 and check them on Etherscan and Stellar Expert, never from a SettlX page.
+- `SEPOLIA_START_BLOCK`/`STELLAR_START_LEDGER`: the deploy block and ledger to page the history once, or a recent block and ledger. The public Soroban RPC keeps about 7 days of events.
+
+**Run it** with a unit like §2.4, under the guardian's own user and with their env file: same `ExecStart`, no `ReadWritePaths` beyond the cursor directory. The log line at start is `watch-only monitor: no keys, no listener`. Check that the guardian's heartbeat check shows a first ping.
+
+**What it pages differently:**
+- **Proposals.** The watcher has no copy of the co-signer's audit log, so it cannot tell whether the co-signer signed a proposal. It pages every proposal at low priority as `… proposed … -- co-signature not checked (watch-only)`. The "NOT co-signed by us" signal (§8) comes only from the co-signer's monitor. If the co-signer's heartbeat check is down, treat every proposal the watcher pages as unverified: look up the `propose` transaction, and if nobody announced the move, declare `to` before the run time (§4.2).
+- **No key check at start.** It has no keys to compare. `KeysChanged` and `keys` events still page.
+- Everything else pages exactly as in §8: registry and factory events, rescues, the payout and escrow, the float, stalls and retention gaps.
+
 ---
 
 ## 5. Cut-over
@@ -670,11 +718,14 @@ Finally:
 
 1. Fill `/etc/settlx-cosigner/env` from `services/cosigner/.env.example`:
    - the addresses from `custody-11155111.json` and `custody-stellar.json`;
-   - `SEPOLIA_PAYOUT` = the v2 payout, `STELLAR_HOT` = the treasury account;
+   - `SEPOLIA_PAYOUT` = the v2 payout, `SEPOLIA_ESCROW` = the v2 escrow, `STELLAR_HOT` = the treasury account;
+   - `PAYOUT_ALERT_ABOVE`, in whole tokens, below the payout's `maxPayout` (§8, Sepolia payout and escrow);
+   - `HEARTBEAT_URL`, from the dead-man check set up in §2.7;
    - the cold key on each chain;
    - the start block and ledger. Start promptly: the public Soroban RPC keeps about 7 days of events.
 2. `sudo systemctl enable --now settlx-cosigner`, then the checks in §2.6.
-3. With the start block at the deploy, expect a burst of URGENT pages: `RoleGranted`, `KeyProtected`, `Announced` and so on, one per deployment step. Check each against the deployment.
+3. With the start block at the deploy, expect a burst of URGENT pages: `RoleGranted`, `KeyProtected`, `Announced`, the payout's and escrow's `RoleGranted`, `MaxPayoutSet`, `GuardSet`, `RegistrySet` and so on, one per deployment step. Check each against the deployment.
+4. Each guardian sets up their own watcher (§4.7) with the same addresses.
 
 ### 5.6 Point the deal-engine at v2
 
@@ -823,12 +874,14 @@ Each quarter:
 3. **A guardian declares the quarter's throwaway destination** (§4.2). After the drill delay, confirm that `execute(id)` reverts (`NotADestination` / "not a destination").
 4. **The cold key cancels a second proposal** (§4.2), from the first drill vault to the second. Confirm `spent(id)`, and that `execute` reverts with `NotProposed` / "not proposed".
 5. Rehearse an owner rescue and, every other quarter, an admin rescue on Stellar (§4.3), into the second drill vault.
-6. On the **live** deployment:
+6. **The dead-man check fires.** Stop the drill co-signer (`systemctl stop`). Its heartbeat check (§2.7) must alert every guardian within period plus grace (15 minutes). Start it again and confirm the check turns green.
+7. On the **live** deployment:
    - read every guardian's `isSeniorGuardian` / `is_senior_guardian`;
    - run the Soroban TTL procedure in §4.6: extend every listed entry with `stellar contract extend`, then check a sample;
    - check that the latest off-host audit copy is a prefix of the live log, and that its last hash matches the line it ends on (§2.5);
-   - check that `custody:check` exits 0.
-7. Write down who took part, the times and anything that failed.
+   - check that `custody:check` exits 0;
+   - check that the co-signer's heartbeat check (§2.7) and every guardian's own watcher check (§4.7) are green, and that their alert contacts are current.
+8. Write down who took part, the times and anything that failed.
 
 ---
 
@@ -837,6 +890,8 @@ Each quarter:
 The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHOOK_URL`.
 - A page that cannot be delivered aborts the poll, and is sent again on the next pass (every 30 s). A duplicate page is possible; a lost one is not.
 - Sepolia is read 12 blocks behind the head.
+- The monitor's own death is not a page from the host: the dead-man check (§2.7) alerts when its heartbeat stops.
+- A guardian's own watcher (§4.7) sends the same pages to that guardian, except as noted for proposals.
 
 **Treat every URGENT page you cannot tie to a planned, announced change as an attack until shown otherwise.**
 
@@ -864,6 +919,33 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `… -- NOT co-signed by us` (URGENT) | Two other owners (owner 0 and the cold key) proposed a move. That should never happen unattended. | Unless it is an announced manual move: a guardian declares `<to>` before the run time (§4.2), and the cold key may cancel it. |
 | `… RescueProposed(id=…, signer=…)` | An owner rescue, or an admin rescue (`signer` = the Safe). | Must be announced (§4.3). If not, declare the target. |
 | `… AdminRescueCosigned(id=…, guardian=…)` | A senior guardian co-signed an admin rescue. | Ask that guardian at once. If they did not sign it, their key leaked: declare the target, then declare the guardian. |
+| `… -- co-signature not checked (watch-only)` (low priority, a guardian's watcher only) | The watcher cannot tell who signed (§4.7). | Compare with the co-signer's pages. If the co-signer's heartbeat check is down, look up the `propose` transaction and treat an unannounced move as `NOT co-signed by us`. |
+
+### Sepolia payout and escrow (all URGENT)
+
+The v2 `RedemptionPayout` (`SEPOLIA_PAYOUT`) and `DepositEscrow` (`SEPOLIA_ESCROW`). The guardians hold `PAUSER_ROLE` on both; the operator holds `PAYER_ROLE` on the payout and `SWEEPER_ROLE` on the escrow.
+
+| Page | Meaning | What to do |
+|---|---|---|
+| `Sepolia payout RoleGranted(role=…, account=…)` / `RoleRevoked` / `RoleAdminChanged` | A payer, funder, pauser or admin change on the payout. | Must match a planned Safe transaction. A new `PAYER_ROLE` holder can pay up to `maxPayout` per transaction at once, with no delay: a guardian pauses the payout, and the Safe revokes the role. `DEFAULT_ADMIN_ROLE` to anyone but the Safe is an incident: the admin can raise `maxPayout` and `drain` to listed destinations. |
+| `Sepolia payout MaxPayoutSet(previous=…, current=…)` | The per-payment cap changed (token base units). | Must be a planned Safe change. A raise nobody announced widens what a stolen payer key moves per transaction: a guardian pauses the payout and the Safe sets it back. After a planned change, keep `PAYOUT_ALERT_ABOVE` below the new cap. |
+| `Sepolia payout Paused(account=…)` / `Unpaused(account=…)` | Payouts stopped or resumed. | A pause is the safe direction: find out who and why. An unpause nobody announced, during an incident, is a pauser key acting against the guardians: pause again and ask the Safe to revoke it. |
+| `Sepolia payout GuardSet(guard=…)` | The payout was bound to a registry. Set once, at deployment. | `guard` must be the registry. Any other address is a deployment incident. |
+| `Sepolia escrow RoleGranted` / `RoleRevoked` / `RoleAdminChanged` | A sweeper, pauser or admin change on the escrow. | Must match a planned Safe transaction. A sweeper can move deposits only into listed vaults, but an unknown one is still an incident: the Safe revokes it. `DEFAULT_ADMIN_ROLE` as for the payout. |
+| `Sepolia escrow Paused(account=…)` / `Unpaused(account=…)` | Deposits stopped or resumed. Sweeps are not pausable. | As for the payout. |
+| `Sepolia escrow RegistrySet(registry=…)` | The escrow was bound to the vault list. Set once, at deployment. | `registry` must be the registry. |
+| `Sepolia payout float sent <amount> to <to> (above PAYOUT_ALERT_ABOVE, <threshold>)` | A transfer of `SEPOLIA_TOKEN` out of the payout above the threshold, in token base units: a large redemption (`payout`; its fee leg to the fee vault is a separate transfer), a `park` into a vault, or an admin `drain`. | Tie it to a redemption the deal-engine made, a planned park, or an announced drain; Etherscan shows which function. If you cannot: a guardian pauses the payout, then the Safe revokes the key that moved it. |
+| `Sepolia payout unrecognised event …` / `Sepolia escrow unrecognised event …` | An event the monitor does not know. | Look the transaction up on Etherscan. |
+
+Transfers at or below `PAYOUT_ALERT_ABOVE` do not page. A stolen payer key that pays out just under it, many times, shows only as the float emptying and as refill proposals (low priority). Keep the threshold well below `maxPayout`; the float itself is bounded by `SEPOLIA_HOT_CEILING`.
+
+### Stellar: no payout or escrow contract to watch
+
+The Stellar side has no equivalent of these two contracts:
+- The hot wallet is the treasury **account** (`STELLAR_HOT`, a classic `G…` account). It has no roles, no payout cap and no pause.
+- `contracts/escrow` in SettlX is the per-deal escrow (buyer, seller, milestones), not a reserve or payout path.
+
+So nothing pages for payments out of the treasury account or for changes to its signers and thresholds. Its exposure is bounded by `STELLAR_HOT_CEILING`: the co-signer refuses refills that would take it higher. Check the treasury account's payments and signers on Stellar Expert during each drill (§7) and after any incident.
 
 ### Stellar registry (all URGENT, routine ones included)
 
@@ -896,8 +978,9 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `Stellar monitor: ledgers A..B were never watched (older than the RPC retains); resuming at B+1. Check those ledgers by hand.` | The co-signer was down longer than the RPC's event retention (about 7 days on the public RPC). Check the registry's and the vaults' events in that range by hand, with Stellar Expert or a full-history provider. |
 | `Sepolia factory stamps cosigner X / cold Y, this co-signer is A / cold B` (at start) | The key mismatch check. The factory was rotated (`KeysChanged`), or `/etc/settlx-cosigner/env` is wrong (`SEPOLIA_COLD`, wrong key file). Find out which. If the webhook is also down, the service crash-loops: see §9.6. |
 | `Stellar registry stamps cosigner … this co-signer is …` | The same, on Stellar (`keys()`, `STELLAR_COLD`). |
+| The dead-man check's "down" alert (from the heartbeat service, not the webhook) | No healthy pass for period plus grace: the co-signer is down, crash-looping, hung, or a watch keeps failing or is behind. See §2.7. |
 
-**Not paged:** `Executed`/`Cancelled` and `executed`/`cancelled`, RPC errors that recover within the stall window, and the deal-engine's own failures. Those are in the deal-engine log.
+**Not paged:** `Executed`/`Cancelled` and `executed`/`cancelled`; the payout's `Paid`, `Funded` and `Parked` and the escrow's `Deposited` and `Swept`, except as float transfers above `PAYOUT_ALERT_ABOVE`; RPC errors that recover within the stall window; a heartbeat ping that failed (logged as `heartbeat not delivered: …`, sent again after the next pass); and the deal-engine's own failures. Those are in the deal-engine log.
 
 ---
 
@@ -905,7 +988,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 
 ### 9.1 Units of the co-signer's limits
 
-The co-signer **compares** amounts in each network's base units: stroops (7 decimals) on Stellar, USDC base units (6 decimals) on Sepolia. Its env file takes **whole tokens**, and the service multiplies them by `10^SEPOLIA_DECIMALS` (default 6) and `10^STELLAR_DECIMALS` (default 7).
+The co-signer **compares** amounts in each network's base units: stroops (7 decimals) on Stellar, USDC base units (6 decimals) on Sepolia. Its env file takes **whole tokens**, and the service multiplies them by `10^SEPOLIA_DECIMALS` (default 6) and `10^STELLAR_DECIMALS` (default 7). `PAYOUT_ALERT_ABOVE` is whole tokens too, converted the same way; its page prints base units.
 
 On Stellar, the co-signer compares the `i128` amount in the Soroban entry, which is in stroops. The deal-engine plans in 6-decimal rail units and converts to stroops on the way out.
 - Do not set `STELLAR_DECIMALS=6` to "match" the deal-engine.
