@@ -145,8 +145,10 @@ export interface ReserveStore {
 /** Vaults (network|id) already logged as having a declared owner 0: logged once per process, not every pass. */
 const declaredLogged = new Set<string>();
 
-/** What a co-signed move that can never be broadcast leaves behind (runbook §9.4). */
+/** What a co-signed REFILL that can never be broadcast leaves behind (runbook §9.4). */
 export const STILL_COUNTED = 'the co-signer still counts the signature until it is spent or the cold-key ceremony uses it';
+/** The same for a ROTATION or SPREAD: the co-signer counts refills only, so nothing is held. */
+export const NOT_COUNTED = 'the co-signer counts toward no refill limit for a rotation or spread, so it holds no headroom; the signature stays usable by the cold-key ceremony until the id is spent';
 
 export async function reservesTick(
   d: ReserveDriver, s: ReserveStore, policy: Policy, log: (m: string, x?: unknown) => void, now = new Date(),
@@ -161,9 +163,9 @@ export async function reservesTick(
     const dest = await d.destinationState(to);
     return dest === 'declared' ? 'destination declared' : dest === 'unlisted' ? 'destination no longer a destination' : null;
   };
-  const writeOff = (id: string, why: string, cosigned: string, detail?: string) => s.setMove(id, {
+  const writeOff = (m: Pick<MoveRow, 'id' | 'reason'>, why: string, cosigned: string, detail?: string) => s.setMove(m.id, {
     unconfirmed: false, status: 'FAILED', signed: cosigned,
-    error: `${why}: ${STILL_COUNTED}${detail ? ` (${detail})` : ''}`.slice(0, 500),
+    error: `${why}: ${m.reason === 'REFILL' ? STILL_COUNTED : NOT_COUNTED}${detail ? ` (${detail})` : ''}`.slice(0, 500),
   });
 
   /**
@@ -190,7 +192,7 @@ export async function reservesTick(
       } else {
         // Co-signed and certainly not on the chain: the signature still counts, so it is re-broadcast unless it never can be.
         const why = await permanentlyRefused(from, m.toAddress).catch(() => null);
-        if (why) await writeOff(m.id, why, cosigned, errorText(e));
+        if (why) await writeOff(m, why, cosigned, errorText(e));
         else await s.setMove(m.id, { unconfirmed: true, readyAt: now, signed: cosigned, error: `${errorText(e)}; co-signed, re-broadcast next pass`.slice(0, 500) });
       }
       throw e;
@@ -212,7 +214,7 @@ export async function reservesTick(
           // Co-signed, and nothing in flight can land any more: broadcast it again, never write it off while it can run.
           const why = await permanentlyRefused(from, m.toAddress);
           if (why) {
-            await writeOff(m.id, why, m.signed);
+            await writeOff(m, why, m.signed);
           } else {
             const deadline = new Date(now.getTime() + d.proposalWindowMs);
             await s.setMove(m.id, { unconfirmed: true, readyAt: deadline, error: 're-broadcasting with the stored co-signature' });
@@ -250,22 +252,22 @@ export async function reservesTick(
     const out = stillPending.filter((m) => m.fromVault === v.id);
     const into = stillPending.filter((m) => m.toVault === v.id);
     // Read before anything out of it is planned, so nothing out of it is ever asked of the co-signer.
-    // A failed read counts as declared for this pass: fail closed.
-    const serverKeyDeclared = await d.serverKeyDeclared(v).then((declared) => {
+    // A failed read is 'unknown': no move out of it this pass (fail closed), but its room is not taken for missing.
+    const serverKey = await d.serverKeyDeclared(v).then((declared): VaultState['serverKey'] => {
       const key = `${d.network}|${v.id}`;
       if (declared && !declaredLogged.has(key)) {
         declaredLogged.add(key);
         log(`${d.network}: vault ${v.address} has its owner 0 (the server key) declared compromised; nothing is moved out of or into it, and the co-signer is not asked (runbook §4.2)`);
       }
-      return declared;
-    }, (e) => {
-      log(`${d.network}: vault ${v.address}: could not read whether its owner 0 is declared; nothing moves out of it this pass`, errorText(e));
-      return true;
+      return declared ? 'declared' : 'healthy';
+    }, (e): VaultState['serverKey'] => {
+      log(`${d.network}: vault ${v.address}: could not read whether its owner 0 is declared; nothing moves out of or into it this pass`, errorText(e));
+      return 'unknown';
     });
     return {
       id: v.id, status: v.status, balance: await d.vaultBalance(v.address), activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: out.reduce((t, m) => t + m.amount, 0n), pendingIn: into.reduce((t, m) => t + m.amount, 0n),
-      hasPendingOut: out.length > 0, serverKeyDeclared,
+      hasPendingOut: out.length > 0, serverKey,
     };
   }));
   const state: RailState = {

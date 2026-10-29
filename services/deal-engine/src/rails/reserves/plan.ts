@@ -17,7 +17,13 @@
  * A vault whose owner 0 (the server key held here) a guardian declared can no
  * longer move money with that key: nothing is planned out of it (no refill,
  * no drain, no rotation) and nothing into it. Its money waits for the
- * co-signer and the cold key (runbook §4.2). It is still retired once empty.
+ * co-signer and the cold key (runbook §4.2). Since it is never rotated, an
+ * ACTIVE one is never retired here: once the rescue has emptied it, it is
+ * retired by hand (runbook §4.2). One already ROTATING is retired once empty.
+ *
+ * A vault whose owner-0 state could not be read this pass is treated as
+ * declared for moves out of it and takes nothing in, but its room is only
+ * unknown, not gone: money it could have taken never opens a new vault.
  *
  * This file only decides. It reads balances and returns actions; the rail's
  * driver carries them out and records them. Running it twice on the same
@@ -39,8 +45,13 @@ export interface VaultState {
   pendingIn: bigint;
   /** Stellar can hold only one pre-signed transfer out per vault at a time. */
   hasPendingOut: boolean;
-  /** A guardian declared the vault's owner 0 compromised: nothing is planned out of or into it. */
-  serverKeyDeclared?: boolean;
+  /**
+   * Whether a guardian declared the vault's owner 0 compromised (nothing is
+   * planned out of or into it), or this pass could not tell (nothing out of
+   * or into it this pass, and its room still counts against opening a new
+   * vault). Absent means healthy.
+   */
+  serverKey?: 'healthy' | 'declared' | 'unknown';
 }
 
 export interface RailState {
@@ -104,18 +115,23 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   });
   const s = { ...input, vaults };
   const target = hotTarget(s, p);
+  const usable = (v: VaultState) => v.serverKey === undefined || v.serverKey === 'healthy';
   const room = new Map<string, bigint>();
+  // Room in vaults whose owner-0 state is unknown this pass: nothing goes in, but it is not missing either.
+  let unknownRoom = 0n;
   for (const v of vaults) {
-    if (v.status === 'ACTIVE' && !v.serverKeyDeclared) room.set(v.id, p.vaultCap - v.balance - v.pendingIn);
+    if (v.status !== 'ACTIVE') continue;
+    if (usable(v)) room.set(v.id, p.vaultCap - v.balance - v.pendingIn);
+    else if (v.serverKey === 'unknown' && p.vaultCap - v.balance - v.pendingIn > 0n) unknownRoom += p.vaultCap - v.balance - v.pendingIn;
   }
-  const canSend = (v: VaultState) => !v.serverKeyDeclared && !(p.oneOutflowPerVault && v.hasPendingOut);
+  const canSend = (v: VaultState) => usable(v) && !(p.oneOutflowPerVault && v.hasPendingOut);
   // What found no vault with room: it decides how many new vaults to open.
   let homeless = 0n;
 
   // ---- rotation ---------------------------------------------------------
   for (const v of vaults) {
     const replacement = vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
-    if (v.status === 'ACTIVE' && !v.serverKeyDeclared && !replacement && now - v.activeAt.getTime() >= p.rotateAfterMs) {
+    if (v.status === 'ACTIVE' && usable(v) && !replacement && now - v.activeAt.getTime() >= p.rotateAfterMs) {
       actions.push({ kind: 'newVault', replaces: v.id });
       room.delete(v.id); // nothing new goes into a vault on its way out
     }
@@ -173,6 +189,8 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   }
 
   // ---- open as many vaults as the money without a home needs, counting those already on their way ----
+  // Never open a vault for money a vault of unknown state could have taken: one failed read must not open one.
+  homeless = homeless > unknownRoom ? homeless - unknownRoom : 0n;
   const opening = vaults.filter((v) => v.status === 'ANNOUNCED' && v.replaces === null).length;
   const needed = Number((homeless + p.vaultCap - 1n) / p.vaultCap) - opening;
   for (let i = 0; i < needed; i++) actions.push({ kind: 'newVault', replaces: null });

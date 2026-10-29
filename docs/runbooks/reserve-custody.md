@@ -294,6 +294,13 @@ Calls:
        3. Anyone submits `propose(to, amount, salt, sigCold, sigCosigner)`.
        4. After the delay, anyone submits `execute(id)`.
      - On Stellar, the same goes through `/v1/stellar/authorize`, with a simulated `propose(a=<cold G>, b=<co-signer G>, …)` entry. Build this tool before you need it.
+3. Retire the emptied vault by hand. The deal-engine never rotates a vault whose owner 0 is declared, so it never retires an ACTIVE one by itself. Once the rescue has executed, the vault holds nothing, and no move out of it is pending in `rail_vault_moves`:
+   1. On the deal-engine host, set its row to ROTATING:
+      ```sql
+      UPDATE rail_vaults SET status = 'ROTATING' WHERE address = '<vault>' AND status = 'ACTIVE';
+      ```
+   2. The next reserve pass retires it on the chain (`factory.retire` on Sepolia, `retire_vault` on Stellar) and marks it RETIRED. It then deletes the vault's owner-0 key row from `rail_vault_keys`, as it does for every vault it retires.
+   3. Check that `custody:check` reports no key row and no balance for it.
 
 **Stop everything (Sepolia).**
 - Escrow `pause()` and payout `pause()`. Guardians hold `PAUSER_ROLE` on both. Deposits and payouts stop at once.
@@ -937,7 +944,11 @@ An EVM co-signature never expires, and the co-signer counts a signed refill agai
 - the destination has been declared;
 - the destination is no longer listed.
 
-Its error starts with the cause (`source server key declared`, `source co-signer key declared`, `destination declared` or `destination no longer a destination`) and says that **the co-signer still counts the signature until it is spent or the cold-key ceremony uses it**. That is literal: a FAILED refill's amount stays counted against the hot ceiling, and later refills may be refused with "refill would overfill the hot wallet".
+Its error starts with the cause (`source server key declared`, `source co-signer key declared`, `destination declared` or `destination no longer a destination`).
+- **A refill:** the error says that **the co-signer still counts the signature until it is spent or the cold-key ceremony uses it**. That is literal: the refill's amount stays counted against the hot ceiling, and later refills may be refused with "refill would overfill the hot wallet".
+- **A rotation drain:** the co-signer counts refills only, so the error says the signature holds no headroom. It stays usable by the cold-key ceremony until its id is spent, like a refill's.
+
+The rest of this section concerns refills.
 - The co-signature is kept in that FAILED row's `signed` column. Do not delete the row.
 - **Only owner 0 declared, destination still listed:** the cold-key ceremony can use it. The cold key signs the same `Transfer(to, amount, ref)` (the row's `to_address`, `amount` and `ref`), and anyone submits `propose(to, amount, ref, sigCold, <signed>)`. Then either let it run and `execute(id)` after the delay, or have the cold key `cancel(id)` (§4.2). Either way the id is spent, and the co-signer stops counting it on its next request.
 - **Destination declared or delisted:** `propose` reverts, so the id can never be spent. Its amount stays counted for good. Record it, and take it into account at the next limits review (§3).

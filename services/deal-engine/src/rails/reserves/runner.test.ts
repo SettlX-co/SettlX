@@ -23,6 +23,8 @@ function world(opts: {
   cosigns?: boolean;
   /** Vaults (by id) whose owner 0 a guardian declared. */
   declared?: string[];
+  /** Vaults (by id) whose owner-0 read fails. */
+  declaredReadFails?: string[];
   /** What the chain says about a proposal whose outcome was unknown. */
   found?: (m: MoveRow) => Finding;
   /** Retiring on the chain fails. */
@@ -42,7 +44,10 @@ function world(opts: {
   let n = 0;
   const driver: ReserveDriver = {
     network: opts.network ?? 'test', oneOutflowPerVault: false, proposalWindowMs: WINDOW, keepsCosignature: opts.cosigns ?? false,
-    serverKeyDeclared: async (v) => chain.declared.has(v.id),
+    serverKeyDeclared: async (v) => {
+      if (opts.declaredReadFails?.includes(v.id)) throw new Error('rpc blip');
+      return chain.declared.has(v.id);
+    },
     cosignerKeyDeclared: async (v) => chain.cosignerDeclared.has(v.id),
     destinationState: async () => chain.destination,
     hotAddress: () => 'HOT', hotBalance: async () => opts.hot, inflowBalance: async () => 0n,
@@ -334,10 +339,35 @@ describe('a move that failed after the co-signer signed it (EVM: the signature n
     expect(w.moves[0].error).toMatch(/co-signer still counts the signature until it is spent or the cold-key ceremony uses it/);
   });
 
+  it('a ROTATION drain that can never be broadcast is FAILED without claiming the co-signer counts it (only refills are counted)', async () => {
+    const w = world({ network: 'evm', hot: 20n * K, cosigns: true, propose: ['notSent'], vaults: [
+      vault('A', 300n * K, { status: 'ROTATING' }), vault('B', 0n, { replaces: 'A' }),
+    ] });
+    w.chain.destination = 'unlisted';
+    await tick(w);
+    const drain = w.moves.find((m) => m.reason === 'ROTATION')!;
+    expect(drain).toEqual(expect.objectContaining({ status: 'FAILED', unconfirmed: false, signed: '0xcosig1' }));
+    expect(drain.error).toMatch(/^destination no longer a destination: /);
+    expect(drain.error).not.toMatch(/still counts/);
+    expect(drain.error).toMatch(/counts toward no refill limit/);
+  });
+
   it('a NotSent before the co-signer signed is still FAILED at once', async () => {
     const w = evmWorld(['notSent']);
     w.driver.proposeMove = async () => { throw new NotSent('co-signer refused: above the per-move limit'); };
     await tick(w);
     expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', unconfirmed: false, signed: null }));
+  });
+});
+
+describe('an owner-0 read that fails', () => {
+  it('stops moves out of the vault for that pass, and never opens a new vault because of it', async () => {
+    // 400K in the hot wallet: the 375K excess would be parked into A (400K of room). With A unread, nothing goes in, and no vault is opened instead.
+    const w = world({ network: 'read-fails', hot: 400n * K, vaults: [vault('A', 100n * K)], declaredReadFails: ['A'] });
+    await tick(w);
+    expect(w.calls.filter((c) => c === 'createVault' || c.startsWith('park') || c.startsWith('propose'))).toEqual([]);
+    expect(w.logs).toContainEqual(expect.stringMatching(/could not read whether its owner 0 is declared/));
+    // Not taken for a declaration: nothing is logged as declared.
+    expect(w.logs.some((m) => /has its owner 0 .*declared compromised/.test(m))).toBe(false);
   });
 });

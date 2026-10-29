@@ -62,7 +62,7 @@ describe('spreading a rail\'s reserves', () => {
   });
 
   describe('a vault whose owner 0 a guardian declared', () => {
-    const declared = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { serverKeyDeclared: true, ...over });
+    const declared = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { serverKey: 'declared', ...over });
 
     it('is never a refill source, even when it is the fullest', () => {
       const a = planReserves(state({ hot: 0n, owed: 400n * K, vaults: [declared('a', 500n * K), vault('b', 200n * K)] }), policy);
@@ -83,9 +83,35 @@ describe('spreading a rail\'s reserves', () => {
       expect(a.some((x) => x.kind === 'sweep')).toBe(true);
     });
 
-    it('is still retired once empty', () => {
+    it('an ACTIVE one is never retired automatically, even empty: it is retired by hand (runbook 4.2)', () => {
+      expect(planReserves(state({ hot: 20n * K, vaults: [declared('a', 0n), vault('b', 300n * K)] }), policy).some((x) => x.kind === 'retire')).toBe(false);
+    });
+
+    it('a ROTATING one is still retired once empty', () => {
       expect(planReserves(state({ hot: 20n * K, vaults: [declared('a', 0n, { status: 'ROTATING' }), vault('n', 300n * K, { replaces: 'a' })] }), policy))
         .toContainEqual({ kind: 'retire', vaultId: 'a' });
+    });
+  });
+
+  describe('a vault whose owner-0 state could not be read this pass', () => {
+    const unknown = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { serverKey: 'unknown', ...over });
+
+    it('is not a source of refills or drains, and is not rotated this pass', () => {
+      expect(planReserves(state({ hot: 0n, owed: 400n * K, vaults: [unknown('a', 500n * K)] }), policy).filter((x) => x.kind === 'refill')).toEqual([]);
+      expect(planReserves(state({ hot: 20n * K, vaults: [unknown('a', 300n * K, { status: 'ROTATING' }), vault('n', 0n, { replaces: 'a' })] }), policy)
+        .some((x) => x.kind === 'drain')).toBe(false);
+      const old = unknown('a', 300n * K, { activeAt: new Date(now.getTime() - 31 * DAY) });
+      expect(planReserves(state({ hot: 20n * K, vaults: [old] }), policy).some((x) => x.kind === 'newVault')).toBe(false);
+    });
+
+    it('takes nothing in this pass, but its unknown room never opens a new vault', () => {
+      // Its room (400K) would have taken the 365K park: nothing goes in, and nothing is opened instead.
+      const a = planReserves(state({ hot: 600n * K, owed: 200n * K, vaults: [unknown('a', 100n * K)] }), policy);
+      expect(a.filter((x) => x.kind === 'sweep' || x.kind === 'park')).toEqual([]);
+      expect(a.some((x) => x.kind === 'newVault')).toBe(false);
+      // Only what its room could not have taken anyway still opens one.
+      const b = planReserves(state({ inflow: 900n * K, vaults: [unknown('a', 100n * K)] }), policy);
+      expect(b.filter((x) => x.kind === 'newVault')).toHaveLength(1);
     });
   });
 
