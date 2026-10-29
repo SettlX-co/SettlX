@@ -6,7 +6,7 @@ import { Address, Contract, Keypair, nativeToScVal, rpc, StrKey, xdr } from '@st
 import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { alert, checkPayout, evmStep, heartbeat, monitorPass, pollEvm, pollStellar, stellarStep, ticker, type EvmWatch } from './monitor';
+import { alert, checkPayout, evmStep, heartbeat, monitorPass, payoutAlertProblem, pollEvm, pollStellar, stellarStep, ticker, type EvmWatch } from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
 type Page = { text: string; urgent: boolean };
@@ -60,7 +60,7 @@ const a = () => ethers.Wallet.createRandom().address;
 const registry = a(); const factory = a(); const vault = a(); const stranger = a();
 const payout = a(); const escrow = a(); const token = a();
 const W = (p: Partial<EvmWatch> = {}): EvmWatch => ({
-  registry, factory, payout, escrow, token, payoutAlertAbove: 1000n, factoryBuilt: async () => true, ...p,
+  registry, factory, payout, escrow, token, payoutAlertAbove: 1000n, payoutFeeBps: 0n, factoryBuilt: async () => true, ...p,
 });
 
 function log(iface: ethers.Interface, address: string, name: string, args: unknown[]): ethers.Log {
@@ -447,11 +447,67 @@ test('a pass with no watch at all never pings the heartbeat', async () => {
   expect(beats).toBe(0);
 });
 
-test('at start, the payout must pay out SEPOLIA_TOKEN and its cap must be above PAYOUT_ALERT_ABOVE', async () => {
-  const payoutView = (t: string, max: bigint) => ({ token: async () => t, maxPayout: async () => max });
-  await expect(checkPayout(payoutView(token, 1001n), token, 1000n)).resolves.toBeUndefined();
-  await expect(checkPayout(payoutView(token.toLowerCase(), 1001n), token, 1000n)).resolves.toBeUndefined();
+test('the threshold must be below the NET leg of a max payout: maxPayout less its fee', () => {
+  expect(payoutAlertProblem(999n, 1000n, 0n)).toBeNull();
+  expect(payoutAlertProblem(1000n, 1000n, 0n)).toMatch(/PAYOUT_ALERT_ABOVE does not catch a max payout: lower it/);
+  // 10% fee: a max payout of 10000 sends 9000 to the customer.
+  expect(payoutAlertProblem(8999n, 10_000n, 1000n)).toBeNull();
+  const p = payoutAlertProblem(9000n, 10_000n, 1000n)!;
+  expect(p).toMatch(/does not catch a max payout: lower it/);
+  expect(p).toContain('net leg is 9000');
+  expect(p).toContain('below 9000');
+  // The contract rounds the fee down, so the net leg rounds up: 10001 at 10% pays a fee of 1000 and a net of 9001.
+  expect(payoutAlertProblem(9000n, 10_001n, 1000n)).toBeNull();
+});
+
+const payoutView = (t: string, max: bigint, bps = 0n) => ({ token: async () => t, maxPayout: async () => max, feeBps: async () => bps });
+
+test('at start, the payout must pay out SEPOLIA_TOKEN; a threshold that misses a max payout is reported, not fatal', async () => {
+  await expect(checkPayout(payoutView(token, 1001n), token, 1000n)).resolves.toEqual({ feeBps: 0n, problem: null });
+  await expect(checkPayout(payoutView(token.toLowerCase(), 1001n), token, 1000n)).resolves.toEqual({ feeBps: 0n, problem: null });
   await expect(checkPayout(payoutView(stranger, 1001n), token, 1000n)).rejects.toThrow(/SEPOLIA_PAYOUT pays out .*, not SEPOLIA_TOKEN/);
-  await expect(checkPayout(payoutView(token, 1000n), token, 1000n)).rejects.toThrow(/PAYOUT_ALERT_ABOVE \(1000\) must be below the payout's maxPayout \(1000\)/);
-  await expect(checkPayout(payoutView(token, 10n), token, 1000n)).rejects.toThrow(/maxPayout/);
+  const r = await checkPayout(payoutView(token, 1100n, 1000n), token, 1000n); // net of a max payout: 990
+  expect(r.feeBps).toBe(1000n);
+  expect(r.problem).toMatch(/does not catch a max payout: lower it/);
+});
+
+test('at start, a payout read that fails or hangs fails the start', async () => {
+  await expect(checkPayout({ ...payoutView(token, 5000n), feeBps: async () => { throw new Error('rpc down'); } }, token, 1000n)).rejects.toThrow('rpc down');
+  jest.useFakeTimers();
+  try {
+    const hung = checkPayout({ ...payoutView(token, 5000n), maxPayout: () => new Promise<bigint>(() => undefined) }, token, 1000n);
+    const done = expect(hung).rejects.toThrow(/maxPayout timed out/);
+    await jest.advanceTimersByTimeAsync(15_000);
+    await done;
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('a MaxPayoutSet that makes the threshold miss a max payout pages a second, urgent warning', async () => {
+  const src = evmSource([
+    log(PAY, payout, 'MaxPayoutSet', [10_000n, 5_000n]), // net of max at 10%: 4500, above the threshold: fine
+    log(PAY, payout, 'MaxPayoutSet', [5_000n, 1_100n]), // net of max: 990, not above 1000
+  ]);
+  const { pages, page } = pager();
+  await pollEvm(src, W({ payoutFeeBps: 1000n }), audit(), page, 1, 10);
+  expect(pages.map((x) => [x.urgent, x.text.split('(')[0].trim()])).toEqual([
+    [true, 'Sepolia payout MaxPayoutSet'],
+    [true, 'Sepolia payout MaxPayoutSet'],
+    [true, 'Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it.'],
+  ]);
+});
+
+test('a start-up warning is paged by the first EVM pass, and again on the next if it was not delivered', async () => {
+  const src = { ...evmSource([]), getBlockNumber: async () => 100 };
+  const pending = ['threshold warning'];
+  const cur = { lastDone: 10 };
+  await expect(evmStep(src, W(), audit(), async () => { throw new Error('webhook down'); }, cur, () => undefined, pending)).rejects.toThrow('webhook down');
+  expect([pending, cur.lastDone]).toEqual([['threshold warning'], 10]);
+  const { pages, page } = pager();
+  await evmStep(src, W(), audit(), page, cur, () => undefined, pending);
+  expect(pages).toEqual([{ urgent: true, text: 'threshold warning' }]);
+  expect(pending).toEqual([]);
+  await evmStep(src, W(), audit(), page, cur, () => undefined, pending);
+  expect(pages).toHaveLength(1);
 });

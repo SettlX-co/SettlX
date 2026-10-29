@@ -187,7 +187,10 @@ curl -s http://<cosigner tailscale name>:<COSIGNER_PORT>/v1/keys
 ```
 
 - At start, the service checks that `SEPOLIA_RPC` is chain 11155111 and that `STELLAR_RPC` serves `STELLAR_PASSPHRASE`. If either is wrong, it exits.
-- It checks that the payout's `token()` is `SEPOLIA_TOKEN`, so the float watch (§8) reads the right token, and that `PAYOUT_ALERT_ABOVE` is below the payout's `maxPayout()`, so a stolen payer key paying `maxPayout` at a time still pages. If either fails, it exits.
+- It reads the payout's `token()`, `maxPayout()` and `feeBps()`.
+  - `token()` must be `SEPOLIA_TOKEN`, so the float watch (§8) reads the right token. If not, it exits.
+  - `PAYOUT_ALERT_ABOVE` must be below the **net** leg of a max payout, `maxPayout - floor(maxPayout × feeBps / 10000)`. The contract caps the gross, and the watch sees the net transfer to the customer. Only then does a stolen payer key paying `maxPayout` at a time still page. If not, the service keeps running and signing, and its first Sepolia pass pages URGENT `Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it.` (§9.13).
+  - If any of these reads fails or times out, it exits, and systemd restarts it (§9.12).
 - It logs which networks it watches and from which block and ledger: `monitor watching Sepolia from block …, Stellar from ledger …` (`monitor (watch-only) watching …` on a guardian's watcher, §4.7). It refuses to start with neither `SEPOLIA_RPC` nor `STELLAR_RPC` set.
 - It then reads the factory's `cosigner()`/`cold()` and the Stellar registry's `keys()`. Any difference from its own key or from `SEPOLIA_COLD`/`STELLAR_COLD` is paged as URGENT. See §8 and §9.6.
 - Within a minute the heartbeat check (§2.7) shows a first ping, and `journalctl -u settlx-cosigner` has no `heartbeat not delivered`.
@@ -233,7 +236,7 @@ The figures match the deal-engine's `DEFAULT_POLICY` (`plan.ts`): vault cap 500,
 
 Related settings that must agree:
 - **Deal-engine `RAILS_SEPOLIA_HOT_CEILING`** (whole tokens) must equal the co-signer's `SEPOLIA_HOT_CEILING`. `custody:check` compares the payout's `maxPayout` with it. Nothing compares the two copies, so drift goes unnoticed (§9.2).
-- **The payout's `maxPayout`** is set once, at deployment (`MAX_PAYOUT`, 25,000 or the agreed figure), and has no setter. It must stay at or below the hot ceiling.
+- **The payout's `maxPayout`** is set at deployment (`MAX_PAYOUT`, 25,000 or the agreed figure). Only the admin (the Safe) can change it, with `setMaxPayout`, which the monitor pages (`MaxPayoutSet`, §8). It must stay at or below the hot ceiling.
 
 **Changing a limit** is a co-signer host change:
 1. Write it up: old value, new value, reason.
@@ -826,7 +829,7 @@ Finally:
 1. Fill `/etc/settlx-cosigner/env` from `services/cosigner/.env.example`:
    - the addresses from `custody-11155111.json` and `custody-stellar.json`;
    - `SEPOLIA_PAYOUT` = the v2 payout, `SEPOLIA_ESCROW` = the v2 escrow, `STELLAR_HOT` = the treasury account;
-   - `PAYOUT_ALERT_ABOVE`, in whole tokens, below the payout's `maxPayout` (§8, Sepolia payout and escrow);
+   - `PAYOUT_ALERT_ABOVE`, in whole tokens, below the net leg of a max payout: `maxPayout` less its fee (§2.6, §8 Sepolia payout and escrow);
    - `HEARTBEAT_URL`, from the dead-man check set up in §2.7;
    - the cold key on each chain;
    - the start block and ledger. Start promptly: the public Soroban RPC keeps about 7 days of events.
@@ -1044,11 +1047,17 @@ The v2 `RedemptionPayout` (`SEPOLIA_PAYOUT`) and `DepositEscrow` (`SEPOLIA_ESCRO
 | `Sepolia payout float sent <amount> to <to> (above PAYOUT_ALERT_ABOVE, <threshold>)` | A transfer of `SEPOLIA_TOKEN` out of the payout above the threshold, in token base units: a large redemption (`payout`; its fee leg to the fee vault is a separate transfer), a `park` into a vault, or an admin `drain`. | Tie it to a redemption the deal-engine made, a planned park, or an announced drain; Etherscan shows which function. If you cannot: a guardian pauses the payout, then the Safe revokes the key that moved it. |
 | `Sepolia payout unrecognised event …` / `Sepolia escrow unrecognised event …` | An event the monitor does not know. | Look the transaction up on Etherscan. |
 
-Transfers at or below `PAYOUT_ALERT_ABOVE` do not page. A stolen payer key that pays out just under it, many times, shows only as the float emptying and as refill proposals (low priority). Keep the threshold well below `maxPayout`; the float itself is bounded by `SEPOLIA_HOT_CEILING`. The service refuses to start unless the threshold is below `maxPayout` (§2.6). After a `MaxPayoutSet` that lowers the cap to or under the threshold, it keeps running, but the next restart fails until you lower `PAYOUT_ALERT_ABOVE`.
+Transfers at or below `PAYOUT_ALERT_ABOVE` do not page. A stolen payer key that pays out just under it, many times, shows only as the float emptying and as refill proposals (low priority). Keep the threshold well below `maxPayout`; the float itself is bounded by `SEPOLIA_HOT_CEILING`. A threshold at or above the net leg of a max payout is paged URGENT at start, and after any `MaxPayoutSet` that causes it: `Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it.` The co-signer keeps running and signing (§9.13).
 
-**Gross and net.** The watch compares each token transfer, not the redemption. A `payout` of `gross` sends `net` (gross minus the fee) to the customer and the fee to the fee vault, as two transfers. A redemption whose gross is just above the threshold pages only if its net leg is above it too.
+**Gross and net.** The watch compares each token transfer, not the redemption. A `payout` of `gross` sends `net` (gross minus the fee) to the customer and the fee to the fee vault, as two transfers. A redemption whose gross is just above the threshold pages only if its net leg is above it too. That is why the threshold must sit below the net leg of a max payout, not below `maxPayout` itself (§2.6).
 
-**No replay for an upgraded co-signer.** A co-signer that already has a cursor (`audit.log.sepolia-cursor`) resumes from it. The payout and escrow watch starts at that block: their earlier history (role grants, `MaxPayoutSet`, pauses, float transfers) is not paged. After upgrading, check the payout's and the escrow's role holders, `maxPayout()` and `paused()` once by hand on Etherscan. To page that history instead, stop the service, set the cursor file to the payout's deploy block minus one, and restart. Expect the registry and vault pages from that range to repeat.
+**No replay for an upgraded co-signer.** A co-signer that already has a cursor (`audit.log.sepolia-cursor`) resumes from it. The payout and escrow watch starts at that block: their earlier history (role grants, `MaxPayoutSet`, pauses, float transfers) is not paged. After upgrading, check the payout's and the escrow's role holders, `maxPayout()` and `paused()` once by hand on Etherscan. To page that history instead:
+1. Stop the service.
+2. Lower `SEPOLIA_START_BLOCK` in `/etc/settlx-cosigner/env` to the payout's deploy block or earlier. The service ignores a cursor below `SEPOLIA_START_BLOCK - 1` and starts at `SEPOLIA_START_BLOCK` instead.
+3. Write the payout's deploy block minus one into `audit.log.sepolia-cursor`.
+4. Restart.
+
+Expect the registry and vault pages from that range to repeat.
 
 ### Stellar: no payout or escrow contract to watch
 
@@ -1246,10 +1255,39 @@ See §2.1. If the co-signer used the deal-engine's RPC, an attacker on the deal-
 - The deal-engine's reserves panel and `refillReadyAt` show an unconfirmed move's deadline as its ETA.
 - After a co-signer restart, pending refills may be over-counted until the first request re-reads their state. That errs on the safe side.
 - A deploy, co-signer or monitor error can include an RPC URL with its API key. Treat journals as sensitive.
-- `ALERT_WEBHOOK_URL` is not validated as a URL. Test it with a deliberate stall, or in the drill.
+- `ALERT_WEBHOOK_URL` and `HEARTBEAT_URL` are checked at start only as absolute http(s) URLs, never called. Test the webhook with a deliberate stall or in the drill, and the heartbeat by its first ping (§2.6).
 - The co-signer refuses Stellar authorisations valid for more than 120 ledgers (~10 min) ahead. A `custody:sign` payload for the co-signer must be built with `--valid-until-ledger` inside that window.
 - The client waits `RAILS_COSIGNER_TIMEOUT_MS` (default 75 s) and never retries.
 - A refill destination only needs to be the configured hot wallet and listed. A new hot/payout destination can be listed only by the multisig, and waits 24 h.
+
+### 9.12 RPC unavailable at start: crash loop
+
+At start, the co-signer reads its RPCs:
+- the chain id, the payout's `token()`/`maxPayout()`/`feeBps()` and the factory's keys on Sepolia;
+- the passphrase and the registry's `keys()` on Stellar.
+
+If any read fails or times out (15 s), the process exits 1 and systemd restarts it 10 s later (`Restart=on-failure`): a loop.
+- **Symptom:** `journalctl -u settlx-cosigner` repeats an RPC error or `… timed out after 15000 ms` right after start, with no `cosigner listening` line.
+- While it loops, **nothing is co-signed, nothing is monitored and no heartbeat is sent**: the dead-man check (§2.7) alerts after period plus grace. The deal-engine's refills fail with a co-signer timeout.
+- **Remedy:**
+  1. Check the RPC endpoint on its own: from the host, `curl` it with a JSON-RPC call.
+  2. Restore it, or switch `SEPOLIA_RPC`/`STELLAR_RPC` to this host's backup provider account. It must still be independent of the deal-engine's (§2.1, §9.8).
+  3. The loop ends by itself once the reads succeed, and the monitor resumes from its cursors: nothing is lost unless the Stellar outage outlasts the RPC's retention (§8).
+  4. Until then, guardians rely on their own watchers (§4.7) or watch by hand.
+  - Do not disable a network to get out of the loop unless it is truly unused. Its watch stops with it.
+
+A failure *after* start does not loop: a failing poll pages a stall (§8) and stops the heartbeat, and signing requests answer with an error.
+
+### 9.13 `PAYOUT_ALERT_ABOVE` does not catch a max payout
+
+- **Page (URGENT):** `Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it. (threshold T, maxPayout M, fee F bps: a max payout's net leg is N; …)`.
+- **When:** once by the first Sepolia pass after a start, and again after every `MaxPayoutSet` that leaves the threshold at or above the new net leg.
+- **What it means:** a stolen payer key could pay `maxPayout` at a time, and no single transfer would page. The co-signer keeps running and signing; only the float watch is blind to max-size payments.
+- **Remedy:**
+  1. If the `MaxPayoutSet` was not planned, treat it as in §8 first: a guardian pauses the payout, and the Safe sets the cap back.
+  2. Otherwise set `PAYOUT_ALERT_ABOVE` in `/etc/settlx-cosigner/env` below `N` (in whole tokens), well below for a margin.
+  3. Restart the co-signer, and confirm that no new warning arrives after the first pass.
+  4. Each guardian makes the same change on their own watcher (§4.7).
 
 ---
 

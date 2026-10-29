@@ -28,7 +28,9 @@ import { RPC_TIMEOUT_MS, timed } from './timeout';
  *     Swept) do not page; an event they should not emit does;
  *   - every transfer of the reserve token out of the payout contract above
  *     PAYOUT_ALERT_ABOVE, urgently: payouts, parks and admin drains alike
- *     (drain() emits nothing of its own, only the token's Transfer).
+ *     (drain() emits nothing of its own, only the token's Transfer);
+ *   - a threshold that no longer catches a max payout's net leg, urgently:
+ *     once at start, and after each MaxPayoutSet that causes it.
  * Only vaults the registry/factory built are watched for proposals, so an
  * unrelated contract emitting a same-shaped event cannot page anyone.
  *
@@ -205,27 +207,48 @@ export interface EvmWatch {
   payout: string; escrow: string; token: string;
   /** Token base units: a transfer out of the payout above this pages. */
   payoutAlertAbove: bigint;
+  /** The payout's immutable feeBps, read at start: a MaxPayoutSet is re-checked against the threshold with it. */
+  payoutFeeBps: bigint;
   /** A guardian's watcher: no audit log of what the co-signer signed. */
   watchOnly?: boolean;
 }
 
 const rpcRead = <T>(p: Promise<T>, what: string) => timed(p, RPC_TIMEOUT_MS, what);
 
-/** The two RedemptionPayout views the start-up check reads (an ethers Contract fits). */
-export interface PayoutView { token(): Promise<string>; maxPayout(): Promise<bigint> }
+/** The RedemptionPayout views the start-up check reads (an ethers Contract fits). */
+export interface PayoutView { token(): Promise<string>; maxPayout(): Promise<bigint>; feeBps(): Promise<bigint> }
+
+/**
+ * The float watch sees token transfers, and RedemptionPayout caps the GROSS:
+ * a payment of `maxPayout` sends `maxPayout - floor(maxPayout * feeBps / 10000)`
+ * to the customer and the fee to the fee vault, as two transfers. Unless the
+ * threshold is below that net leg, a stolen payer key paying maxPayout at a
+ * time never pages. Returns the page to send, or null when the threshold
+ * catches a max payout.
+ */
+export function payoutAlertProblem(payoutAlertAbove: bigint, maxPayout: bigint, feeBps: bigint): string | null {
+  const net = maxPayout - (maxPayout * feeBps) / 10_000n;
+  if (payoutAlertAbove < net) return null;
+  return 'Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it. '
+    + `(threshold ${payoutAlertAbove}, maxPayout ${maxPayout}, fee ${feeBps} bps: a max payout's net leg is ${net}; `
+    + `set PAYOUT_ALERT_ABOVE below ${net} base units and restart the co-signer)`;
+}
 
 /**
  * At start: the float watch reads SEPOLIA_TOKEN's transfers out of the payout,
- * so the payout must pay out that token, and its per-payment cap must be above
- * PAYOUT_ALERT_ABOVE -- otherwise a stolen payer key paying maxPayout at a time
- * would never page. Throws (the service exits) on either.
+ * so the payout must pay out that token, or this throws and the service exits.
+ * A threshold that misses a max payout does not stop the service: the problem
+ * is returned for the monitor to page URGENT, and signing carries on. A read
+ * that fails or times out throws (the service exits and systemd restarts it).
+ * Returns the immutable feeBps, which MaxPayoutSet re-checks need.
  */
-export async function checkPayout(payout: PayoutView, token: string, payoutAlertAbove: bigint): Promise<void> {
-  const [paysOut, max] = await Promise.all([rpcRead(payout.token(), 'token'), rpcRead(payout.maxPayout(), 'maxPayout')]);
+export async function checkPayout(payout: PayoutView, token: string, payoutAlertAbove: bigint): Promise<{ feeBps: bigint; problem: string | null }> {
+  const [paysOut, max, bps] = await Promise.all([
+    rpcRead(payout.token(), 'token'), rpcRead(payout.maxPayout(), 'maxPayout'), rpcRead(payout.feeBps(), 'feeBps'),
+  ]);
   if (ethers.getAddress(paysOut) !== ethers.getAddress(token)) throw new Error(`SEPOLIA_PAYOUT pays out ${paysOut}, not SEPOLIA_TOKEN ${token}`);
-  if (payoutAlertAbove >= BigInt(max)) {
-    throw new Error(`PAYOUT_ALERT_ABOVE (${payoutAlertAbove}) must be below the payout's maxPayout (${max}), in token base units`);
-  }
+  const feeBps = BigInt(bps);
+  return { feeBps, problem: payoutAlertProblem(payoutAlertAbove, BigInt(max), feeBps) };
 }
 
 /** Page on everything in blocks [fromBlock, toBlock]. Throws (cursor must not move) if any read or page fails. */
@@ -246,6 +269,10 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
     if (TRAFFIC.has(ev.name)) continue;
     await page(`${where} ${describe(ev)} (tx ${l.transactionHash})`, !ROUTINE.has(ev.name));
+    if (name === 'payout' && ev.name === 'MaxPayoutSet') {
+      const problem = payoutAlertProblem(w.payoutAlertAbove, ev.args.current as bigint, w.payoutFeeBps);
+      if (problem) await page(problem, true);
+    }
   }
 
   // The float leaving the payout, whichever function moved it.
@@ -287,9 +314,15 @@ const EVM_CHUNKS_PER_STEP = 20;
 /**
  * One EVM pass: read up to the confirmed head and advance the cursor only
  * past chunks that were fully read AND paged. Returns true when caught up.
+ * `pending` holds start-up warnings: each is paged URGENT first and removed
+ * only once delivered, so an undelivered one fails the pass and is tried again.
  */
 export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
-  cur: { lastDone: number }, onCursor: (block: number) => void): Promise<boolean> {
+  cur: { lastDone: number }, onCursor: (block: number) => void, pending: string[] = []): Promise<boolean> {
+  while (pending.length > 0) {
+    await page(pending[0], true);
+    pending.shift();
+  }
   const head = (await rpcRead(src.getBlockNumber(), 'getBlockNumber')) - EVM_CONFIRMATIONS;
   for (let i = 0; i < EVM_CHUNKS_PER_STEP && head > cur.lastDone; i++) {
     const to = Math.min(head, cur.lastDone + EVM_SPAN);
@@ -302,9 +335,9 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
 
 /** The Sepolia watch, one pass per call (see runMonitor). */
 export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
-  lastDone: number, onCursor: (block: number) => void, stallMs: number): () => Promise<boolean> {
+  lastDone: number, onCursor: (block: number) => void, stallMs: number, pending: string[] = []): () => Promise<boolean> {
   const cur = { lastDone };
-  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor), page, stallMs);
+  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending), page, stallMs);
 }
 
 // ---------------- Stellar ----------------

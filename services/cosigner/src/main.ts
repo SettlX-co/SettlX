@@ -25,14 +25,22 @@ async function main() {
   const page: Page = (text, urgent) => alert(c.webhook, text, urgent);
 
   const sepolia = c.sepolia;
+  let payoutFeeBps = 0n;
+  const sepoliaNotices: string[] = [];
   const provider = sepolia ? new ethers.JsonRpcProvider(sepolia.rpc, undefined, { staticNetwork: true }) : null;
   if (sepolia && provider) {
     const { chainId } = await provider.getNetwork();
     if (chainId !== SEPOLIA_CHAIN_ID) throw new Error(`SEPOLIA_RPC is chain ${chainId}, not Sepolia`);
-    const payoutView = new ethers.Contract(sepolia.hot,
-      ['function token() view returns (address)', 'function maxPayout() view returns (uint256)'], provider);
-    await checkPayout({ token: () => payoutView.token() as Promise<string>, maxPayout: () => payoutView.maxPayout() as Promise<bigint> },
-      sepolia.token, sepolia.payoutAlertAbove);
+    const payoutView = new ethers.Contract(sepolia.hot, ['function token() view returns (address)',
+      'function maxPayout() view returns (uint256)', 'function feeBps() view returns (uint16)'], provider);
+    const checked = await checkPayout({
+      token: () => payoutView.token() as Promise<string>,
+      maxPayout: () => payoutView.maxPayout() as Promise<bigint>,
+      feeBps: () => payoutView.feeBps() as Promise<bigint>,
+    }, sepolia.token, sepolia.payoutAlertAbove);
+    payoutFeeBps = checked.feeBps;
+    // Not fatal: the co-signer keeps signing; the first Sepolia pass pages it URGENT.
+    if (checked.problem) { console.error(checked.problem); sepoliaNotices.push(checked.problem); }
     if (sepolia.signing) {
       const me = sepolia.signing.wallet.address;
       const f = new ethers.Contract(sepolia.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
@@ -100,8 +108,9 @@ async function main() {
     watched.push(`Sepolia from block ${k.lastDone + 1}`);
     ticks.push(evmTick(provider, {
       registry: sepolia.registry, factory: sepolia.factory, factoryBuilt: (a) => reg.factoryBuilt(a) as Promise<boolean>,
-      payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, watchOnly: c.watchOnly,
-    }, audit, page, k.lastDone, k.save, c.stallMs));
+      payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, payoutFeeBps,
+      watchOnly: c.watchOnly,
+    }, audit, page, k.lastDone, k.save, c.stallMs, sepoliaNotices));
   }
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
