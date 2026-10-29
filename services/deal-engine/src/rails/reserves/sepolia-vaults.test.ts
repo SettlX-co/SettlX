@@ -345,6 +345,28 @@ test('whether a vault\'s owner 0 is declared is read from the vault and the regi
   expect(asked).toEqual(['owner0 0xA', `isCompromised ${owner0}`, `isCompromised ${owner0}`]);
 });
 
+test('whether a vault\'s owner 1 (the co-signer key) is declared is read from the vault and the registry', async () => {
+  const { rail } = fakeRail();
+  const owner0 = ethers.Wallet.createRandom().address;
+  const owner1 = ethers.Wallet.createRandom().address;
+  const declared = new Set<string>([owner0]);
+  const asked: string[] = [];
+  const deps = {
+    ...plainDeps(),
+    registry: { isCompromised: async (a: string) => { asked.push(`isCompromised ${a}`); return declared.has(a); } },
+    vaultAt: (v: string) => ({
+      owner0: async () => { asked.push(`owner0 ${v}`); return owner0; },
+      owner1: async () => { asked.push(`owner1 ${v}`); return owner1; },
+    }),
+  } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  // Owner 0 declared is not owner 1 declared.
+  await expect(d.cosignerKeyDeclared(vaultRow('0xA'))).resolves.toBe(false);
+  declared.add(owner1);
+  await expect(d.cosignerKeyDeclared(vaultRow('0xA'))).resolves.toBe(true);
+  expect(asked).toEqual(['owner1 0xA', `isCompromised ${owner1}`, `isCompromised ${owner1}`]);
+});
+
 test('a destination is listed, declared, or no longer a destination', async () => {
   const { rail } = fakeRail();
   const reg = { declared: new Set<string>(), listed: new Set<string>(['0xHOT']) };

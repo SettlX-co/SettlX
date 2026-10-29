@@ -28,9 +28,10 @@ import { planReserves, type Action, type Policy, type RailState, type VaultState
  * keeps the move unconfirmed with its deadline already passed, and an absent
  * move past its deadline is re-broadcast: the same (to, amount, ref) with the
  * stored signature, under a fresh deadline, and the co-signer is not asked
- * again. Only a permanent refusal -- the vault's owner 0 or the destination
- * declared, or the destination no longer listed -- marks it FAILED, and its
- * error says the signature still counts (runbook §9.4).
+ * again. Only a permanent refusal -- the vault's owner 0 or owner 1 (the
+ * co-signer key) or the destination declared, or the destination no longer
+ * listed -- marks it FAILED, and its error says the signature still counts
+ * (runbook §9.4).
  *
  * A vault whose owner 0 a guardian declared is not planned from at all: no
  * request for it ever reaches the co-signer. It is logged once per process.
@@ -94,6 +95,8 @@ export interface ReserveDriver {
   keepsCosignature: boolean;
   /** Whether a guardian declared the vault's owner 0 (the one key held here) compromised in the registry. */
   serverKeyDeclared(vault: VaultRow): Promise<boolean>;
+  /** Whether the vault's owner 1 (the co-signer key) is declared compromised in the registry: its signature can never be used. */
+  cosignerKeyDeclared(vault: VaultRow): Promise<boolean>;
   /** Whether `to` is still a listed destination, declared compromised, or neither. */
   destinationState(to: string): Promise<DestinationState>;
   hotAddress(): string;
@@ -154,6 +157,7 @@ export async function reservesTick(
   /** Why a co-signed move out of `from` to `to` can never be broadcast, or null while it still can. */
   const permanentlyRefused = async (from: VaultRow, to: string): Promise<string | null> => {
     if (await d.serverKeyDeclared(from)) return 'source server key declared';
+    if (await d.cosignerKeyDeclared(from)) return 'source co-signer key declared';
     const dest = await d.destinationState(to);
     return dest === 'declared' ? 'destination declared' : dest === 'unlisted' ? 'destination no longer a destination' : null;
   };

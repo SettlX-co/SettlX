@@ -138,9 +138,24 @@ describe('a destination vault must be co-owned by the co-signer and the cold key
 
 describe('a vault whose owner 0 (the server key) a guardian declared', () => {
   const declared = { sourceServerHealthy: false } as const;
-  test.each(['REFILL', 'ROTATION', 'SPREAD'] as const)('a %s out of it is refused', (reason) => {
+  test.each(['REFILL', 'SPREAD'] as const)('a %s out of it is refused', (reason) => {
     const f = reason === 'REFILL' ? facts(declared) : facts({ ...toVault, ...declared });
     expect(decide(req({ reason }), f, limits, 0n)).toEqual({ ok: false, reason: 'source server key declared' });
+  });
+  test('a ROTATION out of it into a healthy, listed, registry-built vault co-owned by the co-signer and cold key is signed', () => {
+    // The co-signer + cold key rescue (runbook 4.2): it counts against no refill limit, only the per-move one.
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...toVault, ...declared }), limits, limits.per24h)).toEqual({ ok: true });
+    expect(decide(req({ reason: 'ROTATION', amount: limits.perMove + 1n }), facts({ ...toVault, ...declared }), limits, 0n))
+      .toEqual({ ok: false, reason: 'above the per-move limit' });
+  });
+  test.each([
+    ['not listed', { destinationKind: 'none' as const }, 'destination not listed'],
+    ['declared', { destinationCompromised: true }, 'destination compromised'],
+    ['not built by the registry', { destinationFromRegistry: false }, 'destination vault not built by the registry'],
+    ['not co-owned by the co-signer and cold key', { destinationOwnersOk: false }, 'destination vault not co-owned by the co-signer and cold key'],
+    ['the hot wallet', { destinationKind: 'hot' as const }, 'rotation or spread must go to a vault'],
+  ])('a ROTATION out of it to a destination %s is refused', (_name, over, reason) => {
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...toVault, ...declared, ...over }), limits, 0n)).toEqual({ ok: false, reason });
   });
   test('refused before any limit is counted: the refusal names the key, not a limit', () => {
     const overEverything = facts({ ...declared, hotBalance: limits.hotCeiling, pendingRefills: limits.hotCeiling });

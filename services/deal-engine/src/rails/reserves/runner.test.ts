@@ -31,7 +31,7 @@ function world(opts: {
   const calls: string[] = [];
   const logs: string[] = [];
   /** The registry as the test changes it: declared server keys, and where the destinations stand. */
-  const chain = { declared: new Set(opts.declared ?? []), destination: 'listed' as 'listed' | 'declared' | 'unlisted' };
+  const chain = { declared: new Set(opts.declared ?? []), cosignerDeclared: new Set<string>(), destination: 'listed' as 'listed' | 'declared' | 'unlisted' };
   /** Co-signer requests made, and the co-signature the store held when each proposal was broadcast. */
   const cosigner = { asked: 0, storedAtBroadcast: [] as Array<string | null> };
   let proposals = 0;
@@ -43,6 +43,7 @@ function world(opts: {
   const driver: ReserveDriver = {
     network: opts.network ?? 'test', oneOutflowPerVault: false, proposalWindowMs: WINDOW, keepsCosignature: opts.cosigns ?? false,
     serverKeyDeclared: async (v) => chain.declared.has(v.id),
+    cosignerKeyDeclared: async (v) => chain.cosignerDeclared.has(v.id),
     destinationState: async () => chain.destination,
     hotAddress: () => 'HOT', hotBalance: async () => opts.hot, inflowBalance: async () => 0n,
     vaultBalance: async (a) => vaults.find((v) => v.address === a)?.balance ?? 0n,
@@ -290,6 +291,7 @@ describe('a move that failed after the co-signer signed it (EVM: the signature n
   it.each([
     ['the destination is declared', (w: ReturnType<typeof world>) => { w.chain.destination = 'declared'; }, /destination declared/],
     ['the destination is no longer a destination', (w: ReturnType<typeof world>) => { w.chain.destination = 'unlisted'; }, /destination no longer a destination/],
+    ['the source vault\'s owner 1 (the co-signer key) is declared', (w: ReturnType<typeof world>) => { w.chain.cosignerDeclared.add('A'); }, /source co-signer key declared/],
   ])('a permanent failure (%s) is FAILED at once, saying the co-signer still counts the signature', async (_name, make, why) => {
     // The planner does not read the destination: the refill is planned, co-signed, and fails to broadcast.
     const w = evmWorld(['notSent']);
@@ -317,6 +319,7 @@ describe('a move that failed after the co-signer signed it (EVM: the signature n
     ['the destination is declared', (w: ReturnType<typeof world>) => { w.chain.destination = 'declared'; }, /destination declared/],
     ['the destination is no longer a destination', (w: ReturnType<typeof world>) => { w.chain.destination = 'unlisted'; }, /destination no longer a destination/],
     ['the source vault\'s owner 0 is declared', (w: ReturnType<typeof world>) => { w.chain.declared.add('A'); }, /source server key declared/],
+    ['the source vault\'s owner 1 (the co-signer key) is declared', (w: ReturnType<typeof world>) => { w.chain.cosignerDeclared.add('A'); }, /source co-signer key declared/],
   ])('a permanent failure found when re-broadcasting (%s) is FAILED without broadcasting', async (_name, make, why) => {
     const w = evmWorld(['notSent', 'ok']);
     await tick(w);

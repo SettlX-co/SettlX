@@ -91,8 +91,18 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
       clearTimeout(timer);
     }
   };
-  /** Owner 0 of each vault, read once: the factory sets it at construction and nothing changes it. */
-  const owner0s = new Map<string, string>();
+  /** Owners 0 and 1 of each vault, each read once: the factory sets them at construction and nothing changes them. */
+  const owners = new Map<string, string>();
+  const ownerAt = async (vault: VaultRow, i: 0 | 1): Promise<string> => {
+    const k = `${vault.address}|${i}`;
+    let o = owners.get(k);
+    if (!o) {
+      const v = deps.vaultAt(vault.address);
+      o = String(await (i === 0 ? v.owner0() : v.owner1()));
+      owners.set(k, o);
+    }
+    return o;
+  };
 
   /**
    * Send and wait for the receipt, at most `waitMs`. NotSent when the
@@ -130,14 +140,8 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     // An EIP-712 transfer signature has no expiry: the co-signer counts it until the id is spent.
     keepsCosignature: true,
 
-    async serverKeyDeclared(vault: VaultRow) {
-      let owner0 = owner0s.get(vault.address);
-      if (!owner0) {
-        owner0 = String(await deps.vaultAt(vault.address).owner0());
-        owner0s.set(vault.address, owner0);
-      }
-      return (await deps.registry.isCompromised(owner0)) === true;
-    },
+    serverKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 0))) === true,
+    cosignerKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 1))) === true,
 
     async destinationState(to: string): Promise<DestinationState> {
       if ((await deps.registry.isCompromised(to)) === true) return 'declared';

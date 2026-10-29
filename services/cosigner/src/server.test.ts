@@ -118,6 +118,16 @@ test('a move out of a vault whose server key is declared is refused, logged, and
   expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
 });
 
+test('a rotation out of such a vault into a co-owned registry vault is signed, and counts toward no refill limit', async () => {
+  const toVault = { destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: true, sourceServerHealthy: false };
+  const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(toVault), settled: async () => 'open' as const } });
+  const port = await start(d);
+  expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
+  expect(d.audit.signedSince('ethereum-sepolia', 0)).toBe(0n);
+  expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
+  expect((await call(port, EVM, evmBody({ reason: 'SPREAD' }))).json).toEqual({ error: 'source server key declared' });
+});
+
 test('refuses a replayed, a stale, an edited and a re-pathed request', async () => {
   const d = deps();
   const port = await start(d);

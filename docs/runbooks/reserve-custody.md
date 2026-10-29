@@ -284,9 +284,8 @@ Calls:
 **A vault owner key may have leaked** (owner 0, the deal-engine's per-vault key).
 1. Declare it: `declareCompromised(<that owner address>)` / `declare_compromised(by=<you>, who=<owner G>)`. That key can no longer sign or cancel.
    - From its next reserve pass, the deal-engine plans nothing out of or into that vault and never asks the co-signer about it. It logs the vault once per process ("has its owner 0 (the server key) declared compromised").
-   - The co-signer refuses every move out of that vault, whatever the reason, with `source server key declared`.
-2. The other two owners, the co-signer and the cold key, move the vault's money to a fresh vault.
-   - **Open conflict:** because the co-signer now refuses a ROTATION out of this vault too, step 1 below is refused. The co-signer and cold key path needs a policy exception (a ROTATION into a healthy vault it co-owns counts against no refill limit) or the Task 20 tooling before it works again. Decide this before relying on this procedure.
+   - The co-signer refuses any REFILL or SPREAD out of that vault with `source server key declared`. It still signs a ROTATION out of it, but only into a listed, undeclared vault that the registry built and that the co-signer and the cold key co-own, and only up to the per-move limit. That is step 2.
+2. The other two owners, the co-signer and the cold key, move the vault's money to a fresh vault. A ROTATION counts toward no refill limit (neither the 24 h total nor the hot ceiling), so this does not eat refill headroom.
    - The deal-engine cannot do this: it always signs as owner 0.
    - **Tooling gap:** no script does this today.
      - On Sepolia, the steps are:
@@ -932,10 +931,17 @@ An EVM co-signature never expires, and the co-signer counts a signed refill agai
 - Re-broadcasting is safe: the vault accepts a transfer id once, so a late original and a re-broadcast can never both land. The worst case is a second transaction that reverts and costs gas.
 - Stellar is not affected: its authorisations expire within about 10 minutes, and the co-signer stops counting them then.
 
-**When it can never be broadcast.** If the vault's owner 0 or the destination has been declared, or the destination is no longer listed, the move is marked FAILED. Its error starts with the cause (`source server key declared`, `destination declared` or `destination no longer a destination`) and says that **the co-signer still counts the signature until it is spent or the cold-key ceremony uses it**. That is literal: a FAILED refill's amount stays counted against the hot ceiling, and later refills may be refused with "refill would overfill the hot wallet".
+**When it can never be broadcast.** The move is marked FAILED when any of these holds:
+- the vault's owner 0 (the server key) has been declared;
+- the vault's owner 1 (the co-signer key) has been declared;
+- the destination has been declared;
+- the destination is no longer listed.
+
+Its error starts with the cause (`source server key declared`, `source co-signer key declared`, `destination declared` or `destination no longer a destination`) and says that **the co-signer still counts the signature until it is spent or the cold-key ceremony uses it**. That is literal: a FAILED refill's amount stays counted against the hot ceiling, and later refills may be refused with "refill would overfill the hot wallet".
 - The co-signature is kept in that FAILED row's `signed` column. Do not delete the row.
 - **Only owner 0 declared, destination still listed:** the cold-key ceremony can use it. The cold key signs the same `Transfer(to, amount, ref)` (the row's `to_address`, `amount` and `ref`), and anyone submits `propose(to, amount, ref, sigCold, <signed>)`. Then either let it run and `execute(id)` after the delay, or have the cold key `cancel(id)` (§4.2). Either way the id is spent, and the co-signer stops counting it on its next request.
 - **Destination declared or delisted:** `propose` reverts, so the id can never be spent. Its amount stays counted for good. Record it, and take it into account at the next limits review (§3).
+- **Co-signer key declared:** its signature can never be used. This is the stamped-key incident (§4.4): the co-signer is replaced, and what the old one counted no longer matters.
 - **Watch for:** FAILED Sepolia moves in the reserves panel whose error says the co-signer still counts the signature.
 
 Still not covered:

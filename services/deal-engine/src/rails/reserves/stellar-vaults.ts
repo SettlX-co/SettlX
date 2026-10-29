@@ -60,8 +60,18 @@ export function stellarReserveDriver(
     if (b.length !== 32) throw new Error('expected 32 bytes');
     return nativeToScVal(b);
   };
-  /** Owner 0 of each vault, read once: the registry builds the vault with it and nothing changes it. */
-  const owner0s = new Map<string, string>();
+  /** Each vault's owners in their fixed order [server, cosigner, cold], read once: the registry builds the vault with them and nothing changes them. */
+  const ownersOf = new Map<string, string[]>();
+  const ownerDeclared = async (vault: VaultRow, i: 0 | 1): Promise<boolean> => {
+    let owners = ownersOf.get(vault.address);
+    if (!owners) {
+      const read = (await readFn(d, vault.address, 'owners', [])) as string[];
+      if (!Array.isArray(read) || read.length !== 3) throw new Error(`vault ${vault.address} does not report three owners`);
+      owners = read.map(String);
+      ownersOf.set(vault.address, owners);
+    }
+    return (await readFn(d, registry, 'is_compromised', [addr(owners[i])])) === true;
+  };
   /** A move's transfer id: as recorded, or as the vault itself computes it from (to, amount, salt). */
   const idOf = async (vault: VaultRow, move: MoveRow): Promise<string> => {
     if (move.signed && TRANSFER_ID.test(move.signed)) return move.signed;
@@ -75,17 +85,9 @@ export function stellarReserveDriver(
     proposalWindowMs: PROPOSAL_WINDOW_MS,
     keepsCosignature: false,
 
-    async serverKeyDeclared(vault: VaultRow) {
-      let owner0 = owner0s.get(vault.address);
-      if (!owner0) {
-        // The owners in their fixed order [server, cosigner, cold]: index 0 is the key held here.
-        const owners = (await readFn(d, vault.address, 'owners', [])) as string[];
-        if (!Array.isArray(owners) || owners.length !== 3) throw new Error(`vault ${vault.address} does not report three owners`);
-        owner0 = String(owners[0]);
-        owner0s.set(vault.address, owner0);
-      }
-      return (await readFn(d, registry, 'is_compromised', [addr(owner0)])) === true;
-    },
+    // Index 0 is the key held here, index 1 the co-signer's.
+    serverKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 0),
+    cosignerKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 1),
 
     async destinationState(to: string): Promise<DestinationState> {
       if ((await readFn(d, registry, 'is_compromised', [addr(to)])) === true) return 'declared';

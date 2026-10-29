@@ -7,11 +7,15 @@
  * The rules, in order of what they stop:
  *   - the amount must be a positive bigint (a runtime NaN or string would
  *     slip past every comparison below, so it is refused first);
- *   - only vaults the registry built, still listed, that this key co-owns,
- *     and whose owner 0 (the deal-engine's server key) no guardian has
- *     declared: a move out of such a vault would only revert on chain, while
- *     an EVM co-signature never expires and would hold refill headroom until
- *     spent. Refused for every reason, before any limit is counted;
+ *   - only vaults the registry built, still listed, that this key co-owns;
+ *   - no refill or spread out of a vault whose owner 0 (the deal-engine's
+ *     server key) a guardian declared: paired with that key it would only
+ *     revert on chain, while an EVM co-signature never expires and a refill
+ *     would hold headroom until spent. Refused before any limit is counted.
+ *     A ROTATION out of it stays possible -- the co-signer + cold key rescue
+ *     of runbook 4.2 -- under the rotation rules below: into a listed,
+ *     undeclared, registry-built vault co-owned by this co-signer and the
+ *     cold key, within `perMove`, and counted toward no refill limit;
  *   - only to a listed, undeclared destination of the right kind for the
  *     reason (a refill goes to the hot wallet, a rotation or spread to a
  *     vault), and a destination vault must itself have been built by the
@@ -40,6 +44,9 @@
  *   - A source vault declared compromised is covered by `vaultListed` being
  *     false, since declaring a vault delists it. Its owner 0 declared is
  *     `sourceServerHealthy` being false: declaring a key delists nothing.
+ *   - ROTATION and SPREAD signatures are never counted toward `per24h` or
+ *     `pendingRefills` (audit.ts counts REFILL lines only), so a rotation
+ *     signed out of such a vault holds no refill headroom even if unused.
  */
 export type Reason = 'REFILL' | 'ROTATION' | 'SPREAD';
 export interface MoveRequest { network: string; vault: string; to: string; amount: bigint; reason: Reason }
@@ -74,7 +81,8 @@ export function decide(req: MoveRequest, facts: ChainFacts, limits: Limits, sign
   if (!facts.vaultFromRegistry) return no('vault not built by the registry');
   if (!facts.vaultListed) return no('vault not listed');
   if (!facts.iAmOwner) return no('not an owner of this vault');
-  if (!facts.sourceServerHealthy) return no('source server key declared');
+  // Only the co-signer + cold key rescue (a ROTATION) may leave a vault whose server key is declared.
+  if (!facts.sourceServerHealthy && req.reason !== 'ROTATION') return no('source server key declared');
   if (facts.destinationKind === 'none') return no('destination not listed');
   if (facts.destinationCompromised) return no('destination compromised');
   if (facts.destinationKind === 'vault') {
