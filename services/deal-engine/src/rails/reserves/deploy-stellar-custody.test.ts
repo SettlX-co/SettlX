@@ -149,7 +149,7 @@ test('a guardian-removal delay given explicitly is passed, and one below three d
   const rec = await deployCustody(deps(f.server, operator), p, 300, '/unused', 900);
   expect(scValToNative(hostOf(f.sent[2]).createContractV2().constructorArgs()[2])).toBe(900n);
   expect(rec.guardianRemovalDelay).toBe(900);
-  for (const bad of [899, 0, 900.5, NaN]) {
+  for (const bad of [899, 0, 900.5, NaN, 365 * 86400 + 1]) {
     const g = fake(p, 300);
     await expect(deployCustody(deps(g.server, operator), p, 300, '/unused', bad)).rejects.toThrow(/guardian-removal delay/);
     expect(g.log).toEqual([]);

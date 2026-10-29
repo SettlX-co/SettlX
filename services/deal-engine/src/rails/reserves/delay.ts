@@ -25,8 +25,14 @@ export function vaultDelaySecs(network: string, env: Record<string, string | und
  * test network.
  */
 export const GUARDIAN_REMOVAL_DELAY = 1209600;
+/** A sanity cap, at deploy time only: a removal delay beyond a year is a typo, and would freeze guardian changes. */
+export const MAX_GUARDIAN_REMOVAL_DELAY = 365 * DAY;
 
-/** The guardian-removal delay a deployment uses: 14 days, or GUARDIAN_REMOVAL_DELAY_SECS on a test network only. */
+/**
+ * The guardian-removal delay a deployment uses: 14 days, or
+ * GUARDIAN_REMOVAL_DELAY_SECS on a test network only; below 14 days it also
+ * needs RAILS_ALLOW_SHORT_DELAYS=1, the same opt-in as a short vault delay.
+ */
 export function guardianRemovalDelaySecs(network: string, vaultDelay: number, env: Record<string, string | undefined> = process.env): number {
   const v = env.GUARDIAN_REMOVAL_DELAY_SECS;
   let asked = GUARDIAN_REMOVAL_DELAY;
@@ -34,7 +40,11 @@ export function guardianRemovalDelaySecs(network: string, vaultDelay: number, en
     if (!TESTNETS.includes(network)) throw new Error(`GUARDIAN_REMOVAL_DELAY_SECS is accepted only on a test network, not on ${network}`);
     asked = Number(v);
     if (!Number.isInteger(asked) || asked <= 0) throw new Error(`GUARDIAN_REMOVAL_DELAY_SECS=${v} is not a delay`);
+    if (asked < GUARDIAN_REMOVAL_DELAY && env.RAILS_ALLOW_SHORT_DELAYS !== '1') {
+      throw new Error(`guardian-removal delay ${asked}s on ${network} is below 14 days (needs RAILS_ALLOW_SHORT_DELAYS=1)`);
+    }
   }
+  if (asked > MAX_GUARDIAN_REMOVAL_DELAY) throw new Error(`guardian-removal delay ${asked}s is above 365 days`);
   if (asked < 3 * vaultDelay) throw new Error(`guardian-removal delay ${asked}s is below three vault delays (${3 * vaultDelay}s)`);
   return asked;
 }

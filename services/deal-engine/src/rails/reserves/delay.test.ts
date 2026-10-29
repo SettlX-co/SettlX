@@ -44,15 +44,31 @@ describe('guardianRemovalDelaySecs', () => {
       expect(guardianRemovalDelaySecs(n, DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '' })).toBe(1209600);
     }
   });
+  const SHORT = { RAILS_ALLOW_SHORT_DELAYS: '1' };
   test('takes GUARDIAN_REMOVAL_DELAY_SECS only on a test network', () => {
-    expect(guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900' })).toBe(900);
-    expect(guardianRemovalDelaySecs('ethereum-sepolia', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900' })).toBe(900);
+    expect(guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900', ...SHORT })).toBe(900);
+    expect(guardianRemovalDelaySecs('ethereum-sepolia', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900', ...SHORT })).toBe(900);
     for (const n of ['ethereum-mainnet', 'stellar-pubnet']) {
       expect(() => guardianRemovalDelaySecs(n, DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '2592000' })).toThrow(/only on a test network/);
+      expect(() => guardianRemovalDelaySecs(n, DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '900', ...SHORT })).toThrow(/only on a test network/);
     }
   });
+  test('below 14 days needs RAILS_ALLOW_SHORT_DELAYS=1, the same opt-in as a short vault delay', () => {
+    expect(() => guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900' })).toThrow(/below 14 days/);
+    expect(() => guardianRemovalDelaySecs('ethereum-sepolia', DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '1209599' })).toThrow(/below 14 days/);
+    for (const v of ['true', 'yes', '0', ' 1']) {
+      expect(() => guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '900', RAILS_ALLOW_SHORT_DELAYS: v })).toThrow(/below 14 days/);
+    }
+    // 14 days or more on a test network needs no opt-in
+    expect(guardianRemovalDelaySecs('ethereum-sepolia', DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '1209600' })).toBe(1209600);
+    expect(guardianRemovalDelaySecs('ethereum-sepolia', DAY, { GUARDIAN_REMOVAL_DELAY_SECS: '2592000' })).toBe(2592000);
+  });
+  test('is never above 365 days, a typo caught before any transaction', () => {
+    expect(guardianRemovalDelaySecs('stellar-testnet', DAY, { GUARDIAN_REMOVAL_DELAY_SECS: String(365 * DAY) })).toBe(365 * DAY);
+    expect(() => guardianRemovalDelaySecs('stellar-testnet', DAY, { GUARDIAN_REMOVAL_DELAY_SECS: String(365 * DAY + 1) })).toThrow(/above 365 days/);
+  });
   test('is never below three vault delays', () => {
-    expect(() => guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '899' })).toThrow(/below three vault delays/);
+    expect(() => guardianRemovalDelaySecs('stellar-testnet', 300, { GUARDIAN_REMOVAL_DELAY_SECS: '899', ...SHORT })).toThrow(/below three vault delays/);
     // the 14-day default too, for a vault delay above 4 2/3 days
     expect(() => guardianRemovalDelaySecs('ethereum-mainnet', 5 * DAY, {})).toThrow(/below three vault delays/);
   });

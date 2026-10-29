@@ -5,7 +5,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { stellarRail } from '../stellar';
 import { readContract, type InvokeDeps } from '../soroban';
-import { GUARDIAN_REMOVAL_DELAY, guardianRemovalDelaySecs, vaultDelaySecs } from './delay';
+import { GUARDIAN_REMOVAL_DELAY, MAX_GUARDIAN_REMOVAL_DELAY, guardianRemovalDelaySecs, vaultDelaySecs } from './delay';
 
 /**
  * Deploy the Stellar custody contracts once.
@@ -13,7 +13,8 @@ import { GUARDIAN_REMOVAL_DELAY, guardianRemovalDelaySecs, vaultDelaySecs } from
  *   CUSTODY_ADMIN=G...(multisig account of the named key holders)
  *   COSIGNER=G... (from the co-signer's GET /v1/keys)  COLD=G... (hardware)
  *   GUARDIANS=G...,G...  [WASM_DIR=../../contracts/target/wasm32v1-none/release]
- *   [GUARDIAN_REMOVAL_DELAY_SECS=...  test networks only; 14 days (1209600) otherwise]
+ *   [GUARDIAN_REMOVAL_DELAY_SECS=...  test networks only, below 14 days with RAILS_ALLOW_SHORT_DELAYS=1;
+ *    14 days (1209600) otherwise; never above 365 days]
  *   corepack pnpm --filter @settlx/deal-engine custody:stellar:deploy
  *
  * The sponsor key pays and becomes the registry's creator. The registry's
@@ -119,6 +120,7 @@ export async function deployCustody(
   if (!Number.isSafeInteger(guardianRemovalDelay) || guardianRemovalDelay <= 0) {
     throw new Error(`guardian-removal delay ${guardianRemovalDelay} is not a whole number of seconds`);
   }
+  if (guardianRemovalDelay > MAX_GUARDIAN_REMOVAL_DELAY) throw new Error(`guardian-removal delay ${guardianRemovalDelay}s is above 365 days`);
   if (guardianRemovalDelay < 3 * delay) {
     throw new Error(`guardian-removal delay ${guardianRemovalDelay}s is below three vault delays (${3 * delay}s)`);
   }
