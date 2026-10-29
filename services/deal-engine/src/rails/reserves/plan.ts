@@ -14,6 +14,11 @@
  * replace it, the old one is emptied into it through the same delayed 2-of-3
  * transfer, and is retired once empty.
  *
+ * A vault whose owner 0 (the server key held here) a guardian declared can no
+ * longer move money with that key: nothing is planned out of it (no refill,
+ * no drain, no rotation) and nothing into it. Its money waits for the
+ * co-signer and the cold key (runbook §4.2). It is still retired once empty.
+ *
  * This file only decides. It reads balances and returns actions; the rail's
  * driver carries them out and records them. Running it twice on the same
  * state returns the same actions, so a pass that dies half-way is simply
@@ -34,6 +39,8 @@ export interface VaultState {
   pendingIn: bigint;
   /** Stellar can hold only one pre-signed transfer out per vault at a time. */
   hasPendingOut: boolean;
+  /** A guardian declared the vault's owner 0 compromised: nothing is planned out of or into it. */
+  serverKeyDeclared?: boolean;
 }
 
 export interface RailState {
@@ -99,16 +106,16 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   const target = hotTarget(s, p);
   const room = new Map<string, bigint>();
   for (const v of vaults) {
-    if (v.status === 'ACTIVE') room.set(v.id, p.vaultCap - v.balance - v.pendingIn);
+    if (v.status === 'ACTIVE' && !v.serverKeyDeclared) room.set(v.id, p.vaultCap - v.balance - v.pendingIn);
   }
-  const canSend = (v: VaultState) => !(p.oneOutflowPerVault && v.hasPendingOut);
+  const canSend = (v: VaultState) => !v.serverKeyDeclared && !(p.oneOutflowPerVault && v.hasPendingOut);
   // What found no vault with room: it decides how many new vaults to open.
   let homeless = 0n;
 
   // ---- rotation ---------------------------------------------------------
   for (const v of vaults) {
     const replacement = vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
-    if (v.status === 'ACTIVE' && !replacement && now - v.activeAt.getTime() >= p.rotateAfterMs) {
+    if (v.status === 'ACTIVE' && !v.serverKeyDeclared && !replacement && now - v.activeAt.getTime() >= p.rotateAfterMs) {
       actions.push({ kind: 'newVault', replaces: v.id });
       room.delete(v.id); // nothing new goes into a vault on its way out
     }

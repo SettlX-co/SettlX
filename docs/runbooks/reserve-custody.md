@@ -283,7 +283,10 @@ Calls:
 
 **A vault owner key may have leaked** (owner 0, the deal-engine's per-vault key).
 1. Declare it: `declareCompromised(<that owner address>)` / `declare_compromised(by=<you>, who=<owner G>)`. That key can no longer sign or cancel.
+   - From its next reserve pass, the deal-engine plans nothing out of or into that vault and never asks the co-signer about it. It logs the vault once per process ("has its owner 0 (the server key) declared compromised").
+   - The co-signer refuses every move out of that vault, whatever the reason, with `source server key declared`.
 2. The other two owners, the co-signer and the cold key, move the vault's money to a fresh vault.
+   - **Open conflict:** because the co-signer now refuses a ROTATION out of this vault too, step 1 below is refused. The co-signer and cold key path needs a policy exception (a ROTATION into a healthy vault it co-owns counts against no refill limit) or the Task 20 tooling before it works again. Decide this before relying on this procedure.
    - The deal-engine cannot do this: it always signs as owner 0.
    - **Tooling gap:** no script does this today.
      - On Sepolia, the steps are:
@@ -920,24 +923,25 @@ An EVM signature never expires. The co-signer counts every refill it signed as p
   4. **No tool signs as owner 0 by hand yet.** Writing one needs review: it decrypts a vault key on the deal-engine host.
 - **Never edit the audit log.** Any edit breaks the hash chain, and the service refuses to start.
 
-### 9.4 Known limitation (deferred Important): an EVM failure after co-signing leaks headroom
+### 9.4 A Sepolia move that fails after co-signing is re-broadcast, not written off
 
-On Sepolia, the deal-engine marks a move FAILED (`NotSent`) when it fails *after* the co-signer signed. Examples:
-- `estimateGas` reverts;
-- the operator is out of gas;
-- a nonce error;
-- a co-signer timeout after the co-signer had signed.
+An EVM co-signature never expires, and the co-signer counts a signed refill against `SEPOLIA_HOT_CEILING` until the vault marks its id spent (§9.3). So the deal-engine never simply writes off a move the co-signer signed:
+- The co-signature is stored in the move's `rail_vault_moves.signed` before the proposal is broadcast. A crash between signing and sending does not lose it.
+- **Certainly not sent** (`estimateGas` reverts, the operator is out of gas, a nonce error, a reverted transaction): the move stays PROPOSED and unconfirmed. The next reserve pass broadcasts the same `(to, amount, ref)` again with the stored signature. It never asks the co-signer again.
+- **Outcome unknown** (no receipt within `RAILS_TX_WAIT_MS`, default 10 min, or an RPC error after sending): the move stays unconfirmed, and each pass looks it up on the chain. If it is still absent after its 1 h deadline, it is re-broadcast the same way.
+- Re-broadcasting is safe: the vault accepts a transfer id once, so a late original and a re-broadcast can never both land. The worst case is a second transaction that reverts and costs gas.
+- Stellar is not affected: its authorisations expire within about 10 minutes, and the co-signer stops counting them then.
 
-The co-signer has already counted the signature, and because it never expires, it stays counted until spent. Each such failure permanently removes its amount from the hot-ceiling headroom.
+**When it can never be broadcast.** If the vault's owner 0 or the destination has been declared, or the destination is no longer listed, the move is marked FAILED. Its error starts with the cause (`source server key declared`, `destination declared` or `destination no longer a destination`) and says that **the co-signer still counts the signature until it is spent or the cold-key ceremony uses it**. That is literal: a FAILED refill's amount stays counted against the hot ceiling, and later refills may be refused with "refill would overfill the hot wallet".
+- The co-signature is kept in that FAILED row's `signed` column. Do not delete the row.
+- **Only owner 0 declared, destination still listed:** the cold-key ceremony can use it. The cold key signs the same `Transfer(to, amount, ref)` (the row's `to_address`, `amount` and `ref`), and anyone submits `propose(to, amount, ref, sigCold, <signed>)`. Then either let it run and `execute(id)` after the delay, or have the cold key `cancel(id)` (§4.2). Either way the id is spent, and the co-signer stops counting it on its next request.
+- **Destination declared or delisted:** `propose` reverts, so the id can never be spent. Its amount stays counted for good. Record it, and take it into account at the next limits review (§3).
+- **Watch for:** FAILED Sepolia moves in the reserves panel whose error says the co-signer still counts the signature.
 
-- **Proper fix (not built):** keep the move unconfirmed with both signatures, and re-broadcast the same `(to, amount, ref)`.
-- **Manual remedy until then:** §9.3, for each FAILED Sepolia refill whose id the co-signer's log shows as signed.
-- **Watch for:** FAILED Sepolia refills in the reserves panel, and a shrinking gap between the hot balance and the ceiling.
-
-Related:
-- A Sepolia transaction stuck past its 1 h window can still land after its move was marked FAILED.
-- `tx.wait()` has no timeout, so a stuck transaction can hang a reserve pass.
+Still not covered:
+- A co-signer that signed but whose answer never reached the deal-engine (a `RAILS_COSIGNER_TIMEOUT_MS` timeout after it signed). The deal-engine never had the signature, so nothing can re-broadcast it. Release it as in §9.3.
 - A move found "spent" is labelled EXECUTED even when it was cancelled. Balances come from the chain, so only the label is wrong.
+- A vault created by a transaction whose receipt timed out is not recorded, and the next pass may open another. The extra vault is empty; retire it by hand.
 
 ### 9.5 The audit log: torn line, poisoned log, backup
 

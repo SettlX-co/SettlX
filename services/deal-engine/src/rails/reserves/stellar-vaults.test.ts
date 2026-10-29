@@ -183,3 +183,39 @@ test('deposits land in the hot wallet: there is nothing to sweep', async () => {
   await expect(d.inflowBalance()).resolves.toBe(0n);
   expect(d.oneOutflowPerVault).toBe(false);
 });
+
+test('whether a vault\'s owner 0 is declared: owners()[0], read once, checked with the registry', async () => {
+  const declared = new Set<string>();
+  const reads: string[] = [];
+  const readFn = (async (_d: any, c: string, fn: string, args: any[]) => {
+    const arg = args[0] ? String(scValToNative(args[0])) : '';
+    reads.push(`${c === CREG ? 'registry' : c === CVAULT ? 'vault' : c}.${fn}(${arg})`);
+    if (c === CVAULT && fn === 'owners') return [GOWNER0, GCO, GCOLD];
+    if (c === CREG && fn === 'is_compromised') return declared.has(arg);
+    throw new Error(`unexpected ${fn}`);
+  }) as any;
+  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  await expect(d.serverKeyDeclared(vaultRow(CVAULT))).resolves.toBe(false);
+  // Only owner index 0: the co-signer declared is not the server key.
+  declared.add(GCO);
+  await expect(d.serverKeyDeclared(vaultRow(CVAULT))).resolves.toBe(false);
+  declared.add(GOWNER0);
+  await expect(d.serverKeyDeclared(vaultRow(CVAULT))).resolves.toBe(true);
+  expect(reads).toEqual(['vault.owners()', `registry.is_compromised(${GOWNER0})`, `registry.is_compromised(${GOWNER0})`, `registry.is_compromised(${GOWNER0})`]);
+});
+
+test('a destination is listed, declared, or no longer a destination; Stellar authorisations expire, so none is kept', async () => {
+  const reg = { declared: new Set<string>(), listed: new Set<string>([GHOT]) };
+  const readFn = (async (_d: any, c: string, fn: string, args: any[]) => {
+    const arg = String(scValToNative(args[0]));
+    if (c === CREG && fn === 'is_compromised') return reg.declared.has(arg);
+    if (c === CREG && fn === 'is_destination') return reg.listed.has(arg);
+    throw new Error(`unexpected ${fn}`);
+  }) as any;
+  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  expect(d.keepsCosignature).toBe(false);
+  await expect(d.destinationState(GHOT)).resolves.toBe('listed');
+  await expect(d.destinationState(G())).resolves.toBe('unlisted');
+  reg.declared.add(GHOT);
+  await expect(d.destinationState(GHOT)).resolves.toBe('declared');
+});

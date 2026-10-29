@@ -61,6 +61,34 @@ describe('spreading a rail\'s reserves', () => {
     expect(a.filter((x) => x.kind === 'refill').map((x: any) => x.vaultId)).toEqual(['b']);
   });
 
+  describe('a vault whose owner 0 a guardian declared', () => {
+    const declared = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { serverKeyDeclared: true, ...over });
+
+    it('is never a refill source, even when it is the fullest', () => {
+      const a = planReserves(state({ hot: 0n, owed: 400n * K, vaults: [declared('a', 500n * K), vault('b', 200n * K)] }), policy);
+      expect(a.filter((x) => x.kind === 'refill').map((x: any) => x.vaultId)).toEqual(['b']);
+      expect(planReserves(state({ hot: 0n, owed: 400n * K, vaults: [declared('a', 500n * K)] }), policy).filter((x) => x.kind === 'refill')).toEqual([]);
+    });
+
+    it('is never drained, and never rotated: its money waits for the co-signer and the cold key', () => {
+      const rotating = declared('a', 300n * K, { status: 'ROTATING' });
+      expect(planReserves(state({ hot: 20n * K, vaults: [rotating, vault('n', 0n, { replaces: 'a' })] }), policy).some((x) => x.kind === 'drain')).toBe(false);
+      const old = declared('a', 300n * K, { activeAt: new Date(now.getTime() - 31 * DAY) });
+      expect(planReserves(state({ hot: 20n * K, vaults: [old, vault('b', 0n)] }), policy)).not.toContainEqual({ kind: 'newVault', replaces: 'a' });
+    });
+
+    it('takes no swept or parked money', () => {
+      const a = planReserves(state({ hot: 600n * K, inflow: 100n * K, vaults: [declared('a', 0n), vault('b', 300n * K)] }), policy);
+      expect(a.filter((x) => x.kind === 'sweep' || x.kind === 'park').every((x: any) => x.vaultId === 'b')).toBe(true);
+      expect(a.some((x) => x.kind === 'sweep')).toBe(true);
+    });
+
+    it('is still retired once empty', () => {
+      expect(planReserves(state({ hot: 20n * K, vaults: [declared('a', 0n, { status: 'ROTATING' }), vault('n', 300n * K, { replaces: 'a' })] }), policy))
+        .toContainEqual({ kind: 'retire', vaultId: 'a' });
+    });
+  });
+
   describe('monthly rotation', () => {
     it('a vault a month old gets a fresh replacement, and takes no new money meanwhile', () => {
       const old = vault('a', 300n * K, { activeAt: new Date(now.getTime() - 31 * DAY) });

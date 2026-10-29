@@ -20,6 +20,20 @@ import { planReserves, type Action, type Policy, type RailState, type VaultState
  * the transfer up on the chain. Pending: an ordinary proposed move. Spent:
  * done. Absent past the deadline: FAILED. Until then its amount keeps
  * counting as pending, so it is never planned twice, and it is never executed.
+ *
+ * Where the co-signer's signature never expires (EVM, `keepsCosignature`),
+ * a signature it gave counts against its limits until the transfer is spent,
+ * so a co-signed move is never simply written off. The signature is stored in
+ * the move's `signed` before the proposal is broadcast. A NotSent after that
+ * keeps the move unconfirmed with its deadline already passed, and an absent
+ * move past its deadline is re-broadcast: the same (to, amount, ref) with the
+ * stored signature, under a fresh deadline, and the co-signer is not asked
+ * again. Only a permanent refusal -- the vault's owner 0 or the destination
+ * declared, or the destination no longer listed -- marks it FAILED, and its
+ * error says the signature still counts (runbook §9.4).
+ *
+ * A vault whose owner 0 a guardian declared is not planned from at all: no
+ * request for it ever reaches the co-signer. It is logged once per process.
  */
 
 export interface VaultRow {
@@ -48,6 +62,17 @@ export interface MoveRow {
   unconfirmed: boolean;
 }
 
+/** How a proposal gets the co-signer's signature: one already given, and where to keep a new one. */
+export interface Cosignature {
+  /** A co-signature already given for exactly this (to, amount, ref): used instead of asking the co-signer again. */
+  stored?: string | null;
+  /** Called with a new co-signature after the co-signer gave it and before anything is broadcast; it must persist it. */
+  keep?(signature: string): Promise<void>;
+}
+
+/** Where a destination stands in the registry. */
+export type DestinationState = 'listed' | 'declared' | 'unlisted';
+
 /** Where a proposal stands on the chain, looked up by its (to, amount, ref). */
 export type Finding =
   | { state: 'pending'; readyAt: Date; signed?: string }
@@ -60,6 +85,17 @@ export interface ReserveDriver {
   oneOutflowPerVault: boolean;
   /** How long after a proposal is started it may still land on the chain: its deadline. */
   proposalWindowMs: number;
+  /**
+   * The co-signer's signature never expires on this rail (EVM): once given it
+   * counts against the co-signer's limits until the transfer is spent, so a
+   * co-signed move is re-broadcast with it rather than written off. False
+   * where an authorisation expires within minutes (Stellar).
+   */
+  keepsCosignature: boolean;
+  /** Whether a guardian declared the vault's owner 0 (the one key held here) compromised in the registry. */
+  serverKeyDeclared(vault: VaultRow): Promise<boolean>;
+  /** Whether `to` is still a listed destination, declared compromised, or neither. */
+  destinationState(to: string): Promise<DestinationState>;
   hotAddress(): string;
   hotBalance(): Promise<bigint>;
   /** Deposits landed and not yet swept (Sepolia's deposit contract); 0 where deposits land in the hot wallet. */
@@ -75,11 +111,13 @@ export interface ReserveDriver {
   park(vault: string, amount: bigint): Promise<string>;
   /**
    * Sign as owner 0 with `serverSecret` and obtain the co-signer's signature
-   * for `reason`. Throws NotSent when the proposal certainly never reached the
-   * chain; any other throw means its outcome is unknown. Nothing may land
-   * after `notAfter` (where the chain can bound it).
+   * for `reason` -- or use `cosignature.stored`, never asking again. A new
+   * co-signature goes to `cosignature.keep` before anything is broadcast
+   * (where it never expires). Throws NotSent when the proposal certainly never
+   * reached the chain; any other throw means its outcome is unknown. Nothing
+   * may land after `notAfter` (where the chain can bound it).
    */
-  proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date): Promise<{ readyAt: Date; signed?: string; tx?: string }>;
+  proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date, cosignature?: Cosignature): Promise<{ readyAt: Date; signed?: string; tx?: string }>;
   /** Look a move's proposal up on the chain. */
   findProposal(vault: VaultRow, move: MoveRow): Promise<Finding>;
   executeMove(vault: VaultRow, move: MoveRow): Promise<string>;
@@ -101,11 +139,59 @@ export interface ReserveStore {
   owed(network: string): Promise<bigint>;
 }
 
+/** Vaults (network|id) already logged as having a declared owner 0: logged once per process, not every pass. */
+const declaredLogged = new Set<string>();
+
+/** What a co-signed move that can never be broadcast leaves behind (runbook §9.4). */
+export const STILL_COUNTED = 'the co-signer still counts the signature until it is spent or the cold-key ceremony uses it';
+
 export async function reservesTick(
   d: ReserveDriver, s: ReserveStore, policy: Policy, log: (m: string, x?: unknown) => void, now = new Date(),
 ): Promise<{ done: Action[]; executed: number }> {
   const rows = (await s.vaults(d.network)).filter((v) => v.status !== 'RETIRED');
   const errorText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 500);
+
+  /** Why a co-signed move out of `from` to `to` can never be broadcast, or null while it still can. */
+  const permanentlyRefused = async (from: VaultRow, to: string): Promise<string | null> => {
+    if (await d.serverKeyDeclared(from)) return 'source server key declared';
+    const dest = await d.destinationState(to);
+    return dest === 'declared' ? 'destination declared' : dest === 'unlisted' ? 'destination no longer a destination' : null;
+  };
+  const writeOff = (id: string, why: string, cosigned: string, detail?: string) => s.setMove(id, {
+    unconfirmed: false, status: 'FAILED', signed: cosigned,
+    error: `${why}: ${STILL_COUNTED}${detail ? ` (${detail})` : ''}`.slice(0, 500),
+  });
+
+  /**
+   * Propose a move already recorded (unconfirmed, `readyAt` = `deadline`) and
+   * settle its record from the outcome. `stored` is a co-signature already
+   * given for it; a new one is kept in the record before it is broadcast.
+   * Rethrows the failure once it is recorded.
+   */
+  const propose = async (from: VaultRow, m: Pick<MoveRow, 'id' | 'toAddress' | 'amount' | 'ref' | 'reason'>, deadline: Date, stored: string | null) => {
+    let cosigned = stored;
+    const keep = async (signature: string) => {
+      cosigned = signature; // known even if storing it fails: the failure below stores it again
+      await s.setMove(m.id, { signed: signature });
+    };
+    try {
+      const p = await d.proposeMove(from, await s.serverSecret(from.id), m.toAddress, m.amount, m.ref, m.reason, deadline, { stored, keep });
+      await s.setMove(m.id, { unconfirmed: false, readyAt: p.readyAt, signed: p.signed ?? cosigned, proposeTx: p.tx, error: null });
+    } catch (e) {
+      if (!(e instanceof NotSent)) {
+        // It may still land: left unconfirmed for the next pass to look up.
+        await s.setMove(m.id, { unconfirmed: true, error: errorText(e), ...(cosigned ? { signed: cosigned } : {}) });
+      } else if (!cosigned || !d.keepsCosignature) {
+        await s.setMove(m.id, { unconfirmed: false, status: 'FAILED', error: errorText(e) });
+      } else {
+        // Co-signed and certainly not on the chain: the signature still counts, so it is re-broadcast unless it never can be.
+        const why = await permanentlyRefused(from, m.toAddress).catch(() => null);
+        if (why) await writeOff(m.id, why, cosigned, errorText(e));
+        else await s.setMove(m.id, { unconfirmed: true, readyAt: now, signed: cosigned, error: `${errorText(e)}; co-signed, re-broadcast next pass`.slice(0, 500) });
+      }
+      throw e;
+    }
+  };
 
   // ---- proposals whose outcome is not known yet --------------------------------
   for (const m of (await s.moves(d.network, 'PROPOSED')).filter((x) => x.unconfirmed)) {
@@ -118,7 +204,20 @@ export async function reservesTick(
       } else if (f.state === 'spent') {
         await s.setMove(m.id, { unconfirmed: false, status: 'EXECUTED', executeTx: `already-done:${f.id}`, error: null });
       } else if (now.getTime() > m.readyAt.getTime()) {
-        await s.setMove(m.id, { unconfirmed: false, status: 'FAILED', error: 'never reached the chain before its deadline' });
+        if (d.keepsCosignature && m.signed) {
+          // Co-signed, and nothing in flight can land any more: broadcast it again, never write it off while it can run.
+          const why = await permanentlyRefused(from, m.toAddress);
+          if (why) {
+            await writeOff(m.id, why, m.signed);
+          } else {
+            const deadline = new Date(now.getTime() + d.proposalWindowMs);
+            await s.setMove(m.id, { unconfirmed: true, readyAt: deadline, error: 're-broadcasting with the stored co-signature' });
+            await propose(from, m, deadline, m.signed)
+              .catch((e) => log(`${d.network}: move ${m.id} could not be re-broadcast`, errorText(e)));
+          }
+        } else {
+          await s.setMove(m.id, { unconfirmed: false, status: 'FAILED', error: 'never reached the chain before its deadline' });
+        }
       }
     } catch (e) {
       log(`${d.network}: move ${m.id} could not be looked up`, errorText(e));
@@ -146,10 +245,23 @@ export async function reservesTick(
   const vaults: VaultState[] = await Promise.all(rows.map(async (v) => {
     const out = stillPending.filter((m) => m.fromVault === v.id);
     const into = stillPending.filter((m) => m.toVault === v.id);
+    // Read before anything out of it is planned, so nothing out of it is ever asked of the co-signer.
+    // A failed read counts as declared for this pass: fail closed.
+    const serverKeyDeclared = await d.serverKeyDeclared(v).then((declared) => {
+      const key = `${d.network}|${v.id}`;
+      if (declared && !declaredLogged.has(key)) {
+        declaredLogged.add(key);
+        log(`${d.network}: vault ${v.address} has its owner 0 (the server key) declared compromised; nothing is moved out of or into it, and the co-signer is not asked (runbook §4.2)`);
+      }
+      return declared;
+    }, (e) => {
+      log(`${d.network}: vault ${v.address}: could not read whether its owner 0 is declared; nothing moves out of it this pass`, errorText(e));
+      return true;
+    });
     return {
       id: v.id, status: v.status, balance: await d.vaultBalance(v.address), activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: out.reduce((t, m) => t + m.amount, 0n), pendingIn: into.reduce((t, m) => t + m.amount, 0n),
-      hasPendingOut: out.length > 0,
+      hasPendingOut: out.length > 0, serverKeyDeclared,
     };
   }));
   const state: RailState = {
@@ -180,20 +292,12 @@ export async function reservesTick(
           // Recorded first, unconfirmed: a transfer proposed on the chain must never be one no record knows of.
           const id = randomUUID();
           const deadline = new Date(now.getTime() + d.proposalWindowMs);
+          const reason = a.kind === 'refill' ? 'REFILL' : 'ROTATION';
           await s.addMove({
             id, network: d.network, fromVault: v!.id, toAddress: to, toVault: a.kind === 'drain' ? a.toVaultId : null,
-            amount: a.amount, reason: a.kind === 'refill' ? 'REFILL' : 'ROTATION',
-            readyAt: deadline, ref, signed: null, unconfirmed: true,
+            amount: a.amount, reason, readyAt: deadline, ref, signed: null, unconfirmed: true,
           });
-          try {
-            const p = await d.proposeMove(v!, await s.serverSecret(v!.id), to, a.amount, ref, a.kind === 'refill' ? 'REFILL' : 'ROTATION', deadline);
-            await s.setMove(id, { unconfirmed: false, readyAt: p.readyAt, signed: p.signed ?? null, proposeTx: p.tx, error: null });
-          } catch (e) {
-            if (e instanceof NotSent) await s.setMove(id, { unconfirmed: false, status: 'FAILED', error: errorText(e) });
-            // Otherwise it may still land: left unconfirmed for the next pass to look up.
-            else await s.setMove(id, { unconfirmed: true, error: errorText(e) });
-            throw e;
-          }
+          await propose(v!, { id, toAddress: to, amount: a.amount, ref, reason }, deadline, null);
           break;
         }
         case 'newVault': {

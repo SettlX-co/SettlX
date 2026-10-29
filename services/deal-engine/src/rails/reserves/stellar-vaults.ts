@@ -4,7 +4,7 @@ import { notSent } from '../outcome';
 import { assetBalance, type StellarRail } from '../stellar';
 import { invoke, readContract, type InvokeDeps } from '../soroban';
 import { cosignerPost } from './cosigner';
-import type { Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
+import type { DestinationState, Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
 
 /**
  * Reserve vaults on Stellar, custody v2: Soroban vault contracts built by the
@@ -17,6 +17,11 @@ import type { Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
  * `move.signed` carries the vault's transfer id (hex) for Stellar moves. When
  * it was never recorded (a pass died after proposing), the id is derived
  * again from the vault's own transfer_id(to, amount, salt) view.
+ *
+ * The co-signer's authorisation is bounded by its validUntilLedger (at most
+ * ~10 minutes ahead), after which the co-signer stops counting it: a move
+ * that failed after co-signing is not kept for re-broadcast here
+ * (`keepsCosignature` false), unlike Sepolia's never-expiring signature.
  */
 
 /** What the co-signer is asked for at /v1/stellar/authorize, and what it answers. */
@@ -55,6 +60,8 @@ export function stellarReserveDriver(
     if (b.length !== 32) throw new Error('expected 32 bytes');
     return nativeToScVal(b);
   };
+  /** Owner 0 of each vault, read once: the registry builds the vault with it and nothing changes it. */
+  const owner0s = new Map<string, string>();
   /** A move's transfer id: as recorded, or as the vault itself computes it from (to, amount, salt). */
   const idOf = async (vault: VaultRow, move: MoveRow): Promise<string> => {
     if (move.signed && TRANSFER_ID.test(move.signed)) return move.signed;
@@ -66,6 +73,25 @@ export function stellarReserveDriver(
     network: 'stellar-testnet',
     oneOutflowPerVault: false,
     proposalWindowMs: PROPOSAL_WINDOW_MS,
+    keepsCosignature: false,
+
+    async serverKeyDeclared(vault: VaultRow) {
+      let owner0 = owner0s.get(vault.address);
+      if (!owner0) {
+        // The owners in their fixed order [server, cosigner, cold]: index 0 is the key held here.
+        const owners = (await readFn(d, vault.address, 'owners', [])) as string[];
+        if (!Array.isArray(owners) || owners.length !== 3) throw new Error(`vault ${vault.address} does not report three owners`);
+        owner0 = String(owners[0]);
+        owner0s.set(vault.address, owner0);
+      }
+      return (await readFn(d, registry, 'is_compromised', [addr(owner0)])) === true;
+    },
+
+    async destinationState(to: string): Promise<DestinationState> {
+      if ((await readFn(d, registry, 'is_compromised', [addr(to)])) === true) return 'declared';
+      return (await readFn(d, registry, 'is_destination', [addr(to)])) === true ? 'listed' : 'unlisted';
+    },
+
     hotAddress: () => rail.treasury.publicKey(),
     hotBalance: () => assetBalance(rail, rail.treasury.publicKey(), decimals),
     inflowBalance: async () => 0n,

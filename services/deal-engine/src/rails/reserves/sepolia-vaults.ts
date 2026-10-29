@@ -4,7 +4,7 @@ import { ethers } from 'ethers';
 import { notSent, NotSent } from '../outcome';
 import { payoutFloat, type SepoliaRail } from '../sepolia';
 import { cosignerPost } from './cosigner';
-import type { Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
+import type { Cosignature, DestinationState, Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
 
 /**
  * Reserve vaults on Sepolia, custody v2.
@@ -18,6 +18,10 @@ import type { Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
  * them and parks spare float -- none of which can send money outside the
  * registry's own wallets. Guardians act from their own wallets, never
  * through this service.
+ *
+ *   RAILS_TX_WAIT_MS  how long any send here waits for its receipt (default
+ *                     TX_WAIT_MS, ten minutes). Past it the outcome is
+ *                     unknown, not NotSent: the runner looks it up next pass.
  */
 const abi = (name: string) => JSON.parse(readFileSync(join(__dirname, 'abi', `${name}.json`), 'utf8')).abi;
 
@@ -31,6 +35,19 @@ export interface SepoliaVaultDeps {
   cosign(body: { vault: string; to: string; amount: string; salt: string; reason: string }): Promise<{ signature: string }>;
   newServerKey(): ethers.Wallet | ethers.HDNodeWallet;
   now(): Date;
+  /** How long a send waits for its receipt (default TX_WAIT_MS). */
+  txWaitMs?: number;
+}
+
+/** A transaction's receipt is awaited this long before its outcome is called unknown. */
+export const TX_WAIT_MS = 600_000;
+
+/** RAILS_TX_WAIT_MS, read: a positive whole number of milliseconds, TX_WAIT_MS when unset. */
+export function txWaitMsOf(raw: string | undefined): number {
+  if (raw === undefined) return TX_WAIT_MS;
+  const ms = Number(raw);
+  if (raw.trim() === '' || !Number.isInteger(ms) || ms <= 0) throw new Error(`RAILS_TX_WAIT_MS=${raw} is not a number of milliseconds`);
+  return ms;
 }
 
 export function sepoliaVaultDeps(rail: SepoliaRail, factory: string, registry: string): SepoliaVaultDeps {
@@ -41,6 +58,7 @@ export function sepoliaVaultDeps(rail: SepoliaRail, factory: string, registry: s
     cosign: (b) => cosignerPost('/v1/sepolia/transfer-signature', b),
     newServerKey: () => ethers.Wallet.createRandom(),
     now: () => new Date(),
+    txWaitMs: txWaitMsOf(process.env.RAILS_TX_WAIT_MS),
   };
 }
 
@@ -59,11 +77,29 @@ const REFUSED_BEFORE_BROADCAST = new Set(['CALL_EXCEPTION', 'INSUFFICIENT_FUNDS'
 const codeOf = (e: unknown) => (e as { code?: string })?.code;
 
 export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps): ReserveDriver {
+  const waitMs = deps.txWaitMs ?? TX_WAIT_MS;
+  /** The receipt, or a plain Error (never NotSent: the transaction may still be mined) once `waitMs` has passed. */
+  const receiptOf = async (tx: ethers.ContractTransactionResponse) => {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, fail) => {
+      timer = setTimeout(() => fail(new Error(`transaction ${tx.hash}: no receipt after ${waitMs} ms; outcome unknown`)), waitMs);
+    });
+    try {
+      // ethers stops polling at the same bound; the race holds even for a provider that ignores it.
+      return await Promise.race([tx.wait(1, waitMs), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  /** Owner 0 of each vault, read once: the factory sets it at construction and nothing changes it. */
+  const owner0s = new Map<string, string>();
+
   /**
-   * Send and wait for the receipt. NotSent when the transaction certainly
-   * changed nothing (refused before broadcast, or included and reverted);
-   * any other failure leaves its outcome unknown. The operator's nonce is
-   * resynced on every failure, so the next send is not wedged.
+   * Send and wait for the receipt, at most `waitMs`. NotSent when the
+   * transaction certainly changed nothing (refused before broadcast, or
+   * included and reverted); any other failure, a receipt that never came
+   * included, leaves its outcome unknown. The operator's nonce is resynced on
+   * every failure, so the next send is not wedged.
    */
   const send = async (p: Promise<ethers.ContractTransactionResponse>) => {
     let tx: ethers.ContractTransactionResponse;
@@ -75,7 +111,7 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     }
     let r: ethers.ContractTransactionReceipt | null;
     try {
-      r = await tx.wait();
+      r = await receiptOf(tx);
     } catch (e) {
       rail.operator.reset();
       // ethers throws CALL_EXCEPTION with the receipt for a transaction that was included and reverted.
@@ -91,6 +127,23 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     network: 'ethereum-sepolia',
     oneOutflowPerVault: false,
     proposalWindowMs: PROPOSAL_WINDOW_MS,
+    // An EIP-712 transfer signature has no expiry: the co-signer counts it until the id is spent.
+    keepsCosignature: true,
+
+    async serverKeyDeclared(vault: VaultRow) {
+      let owner0 = owner0s.get(vault.address);
+      if (!owner0) {
+        owner0 = String(await deps.vaultAt(vault.address).owner0());
+        owner0s.set(vault.address, owner0);
+      }
+      return (await deps.registry.isCompromised(owner0)) === true;
+    },
+
+    async destinationState(to: string): Promise<DestinationState> {
+      if ((await deps.registry.isCompromised(to)) === true) return 'declared';
+      return (await deps.registry.isDestination(to)) === true ? 'listed' : 'unlisted';
+    },
+
     hotAddress: () => rail.payout.target as string,
     hotBalance: () => payoutFloat(rail),
     inflowBalance: async () => (await rail.token.balanceOf(rail.escrow.target)) as bigint,
@@ -116,7 +169,7 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     sweep: async (vault, amount) => (await send(rail.escrow.sweepTo(vault, amount))).hash,
     park: async (vault, amount) => (await send(rail.payout.park(vault, amount))).hash,
 
-    async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date) {
+    async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date, cosignature?: Cosignature) {
       const v = deps.vaultAt(vault.address);
       let id: string; let mine: string; let signature: string;
       try {
@@ -127,7 +180,14 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
         if (notAfter && deps.now().getTime() > notAfter.getTime() - SEND_MARGIN_MS) throw new Error('too close to its deadline to send');
         const domain = { name: 'SettlX reserve vault', version: '1', chainId: rail.chainId, verifyingContract: vault.address };
         mine = await new ethers.Wallet(serverSecret).signTypedData(domain, TRANSFER_TYPES, { to, amount, salt: ref });
-        ({ signature } = await deps.cosign({ vault: vault.address, to, amount: amount.toString(), salt: ref, reason }));
+        if (cosignature?.stored) {
+          // Given before, and still counted by the co-signer: the same signature, never a second request.
+          signature = cosignature.stored;
+        } else {
+          ({ signature } = await deps.cosign({ vault: vault.address, to, amount: amount.toString(), salt: ref, reason }));
+          // Kept before it is broadcast: a crash between signing and sending must not lose it.
+          await cosignature?.keep?.(signature);
+        }
       } catch (e) {
         throw notSent(e); // nothing broadcast yet
       }

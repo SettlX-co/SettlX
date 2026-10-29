@@ -11,6 +11,10 @@ import { secretOrUndefined } from '../../secrets';
  * Never retried here: a co-signer that signed and then failed to answer
  * would otherwise be asked again, and every signature it gives counts
  * against its own limits. The reserve pass plans again next time instead.
+ * A Sepolia signature that did come back is stored with its move before it
+ * is broadcast and re-broadcast from there (runner.ts), never asked for
+ * twice; one lost with its answer (a timeout after the co-signer signed)
+ * stays counted until spent (runbook §9.3).
  */
 
 /** The co-signer said no: its policy, not a fault. Carries its reason. */

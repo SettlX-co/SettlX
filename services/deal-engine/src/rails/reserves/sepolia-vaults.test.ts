@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { NotSent } from '../outcome';
-import { sepoliaReserveDriver, type SepoliaVaultDeps } from './sepolia-vaults';
+import { sepoliaReserveDriver, TX_WAIT_MS, txWaitMsOf, type SepoliaVaultDeps } from './sepolia-vaults';
 
 function fakeRail() {
   const calls: string[] = [];
@@ -233,4 +233,125 @@ test('the committed ABIs carry the v2 interface the driver calls', () => {
   for (const f of ['transferId', 'pending', 'spent', 'execute']) expect(vault.getFunction(f)).toBeTruthy();
   expect(abi('VaultRegistry').getFunction('isVault')).toBeTruthy();
   expect(abi('RedemptionPayout').getFunction('park')!.format()).toBe('park(address,uint256)');
+});
+
+// ---- refills stop after a guardian action; a co-signature is never lost ----
+
+const proposeDeps = (over: Partial<SepoliaVaultDeps> & { order?: string[]; wait?: () => Promise<unknown>; proposeFails?: unknown } = {}): SepoliaVaultDeps => {
+  const order = over.order ?? [];
+  let readyAt = 0n;
+  return {
+    factory: {} as any, registry: {} as any, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+    cosign: async () => { order.push('cosign'); return { signature: '0xcosig' }; },
+    vaultAt: () => ({
+      transferId: async () => '0xid', pending: async () => ({ readyAt }),
+      propose: async (...a: any[]) => {
+        order.push(`propose ${a[4]}`);
+        if (over.proposeFails) throw over.proposeFails;
+        return { hash: '0xt', wait: over.wait ?? (async () => { readyAt = 5_000n; return { status: 1 }; }) };
+      },
+    }) as any,
+    ...over,
+  };
+};
+const proposeArgs = () => [vaultRow(ethers.Wallet.createRandom().address), ethers.Wallet.createRandom().privateKey,
+  ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'REFILL'] as const;
+
+test('the co-signature is kept before the proposal is broadcast', async () => {
+  const { rail } = fakeRail();
+  const order: string[] = [];
+  const d = sepoliaReserveDriver(rail, proposeDeps({ order }));
+  expect(d.keepsCosignature).toBe(true);
+  await d.proposeMove(...proposeArgs(), undefined, { keep: async (sig) => { order.push(`keep ${sig}`); } });
+  expect(order).toEqual(['cosign', 'keep 0xcosig', 'propose 0xcosig']);
+});
+
+test('a stored co-signature is broadcast as is, and the co-signer is not asked again', async () => {
+  const { rail } = fakeRail();
+  const order: string[] = [];
+  const kept: string[] = [];
+  const r = await sepoliaReserveDriver(rail, proposeDeps({ order })).proposeMove(...proposeArgs(), undefined,
+    { stored: '0xstored', keep: async (s) => { kept.push(s); } });
+  expect(order).toEqual(['propose 0xstored']);
+  expect(kept).toEqual([]);
+  expect(r).toEqual({ readyAt: new Date(5_000_000), tx: '0xt' });
+});
+
+test('a co-signature that could not be kept is never broadcast', async () => {
+  const { rail } = fakeRail();
+  const order: string[] = [];
+  const r = sepoliaReserveDriver(rail, proposeDeps({ order })).proposeMove(...proposeArgs(), undefined, { keep: async () => { throw new Error('db down'); } });
+  await expect(r).rejects.toBeInstanceOf(NotSent);
+  expect(order).toEqual(['cosign']);
+});
+
+test('estimateGas reverting after the co-signer signed is NotSent, with the co-signature already kept', async () => {
+  const { rail } = fakeRail();
+  const kept: string[] = [];
+  const r = sepoliaReserveDriver(rail, proposeDeps({ proposeFails: ethersError('CALL_EXCEPTION') }))
+    .proposeMove(...proposeArgs(), undefined, { keep: async (s) => { kept.push(s); } });
+  await expect(r).rejects.toBeInstanceOf(NotSent);
+  expect(kept).toEqual(['0xcosig']);
+});
+
+describe('every send waits for its receipt at most RAILS_TX_WAIT_MS', () => {
+  const never = () => new Promise<never>(() => undefined);
+
+  test('a transaction that never confirms is an unknown outcome, not NotSent, and the operator nonce is resynced', async () => {
+    const { rail, calls } = fakeRail();
+    rail.payout.park = async () => ({ hash: '0xp', wait: never });
+    const started = Date.now();
+    const e = await sepoliaReserveDriver(rail, { ...plainDeps(), txWaitMs: 50 }).park('0xV', 7n).catch((x) => x);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(NotSent);
+    expect(String(e.message)).toMatch(/0xp: no receipt after 50 ms/);
+    expect(calls).toContain('reset');
+  });
+
+  test('a proposal whose receipt never comes is left for the next pass to look up, its co-signature kept', async () => {
+    const { rail } = fakeRail();
+    const kept: string[] = [];
+    const e = await sepoliaReserveDriver(rail, proposeDeps({ wait: never, txWaitMs: 50 }))
+      .proposeMove(...proposeArgs(), undefined, { keep: async (s) => { kept.push(s); } }).catch((x) => x);
+    expect(e).not.toBeInstanceOf(NotSent);
+    expect(String(e.message)).toMatch(/no receipt after 50 ms/);
+    expect(kept).toEqual(['0xcosig']);
+  });
+
+  test('the default is ten minutes; anything but a positive whole number of ms is refused', () => {
+    expect(TX_WAIT_MS).toBe(600_000);
+    expect(txWaitMsOf(undefined)).toBe(600_000);
+    expect(txWaitMsOf('1000')).toBe(1000);
+    for (const bad of ['soon', '0', '-5', '1.5', '']) expect(() => txWaitMsOf(bad)).toThrow(/RAILS_TX_WAIT_MS/);
+  });
+});
+
+test('whether a vault\'s owner 0 is declared is read from the vault and the registry', async () => {
+  const { rail } = fakeRail();
+  const owner0 = ethers.Wallet.createRandom().address;
+  const declared = new Set<string>();
+  const asked: string[] = [];
+  const deps = {
+    ...plainDeps(),
+    registry: { isCompromised: async (a: string) => { asked.push(`isCompromised ${a}`); return declared.has(a); } },
+    vaultAt: (v: string) => ({ owner0: async () => { asked.push(`owner0 ${v}`); return owner0; } }),
+  } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  await expect(d.serverKeyDeclared(vaultRow('0xA'))).resolves.toBe(false);
+  declared.add(owner0);
+  await expect(d.serverKeyDeclared(vaultRow('0xA'))).resolves.toBe(true);
+  // Owner 0 never changes: read once per vault.
+  expect(asked).toEqual(['owner0 0xA', `isCompromised ${owner0}`, `isCompromised ${owner0}`]);
+});
+
+test('a destination is listed, declared, or no longer a destination', async () => {
+  const { rail } = fakeRail();
+  const reg = { declared: new Set<string>(), listed: new Set<string>(['0xHOT']) };
+  const deps = { ...plainDeps(), registry: { isCompromised: async (a: string) => reg.declared.has(a), isDestination: async (a: string) => reg.listed.has(a) } } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  await expect(d.destinationState('0xHOT')).resolves.toBe('listed');
+  await expect(d.destinationState('0xOTHER')).resolves.toBe('unlisted');
+  reg.declared.add('0xHOT');
+  await expect(d.destinationState('0xHOT')).resolves.toBe('declared');
 });

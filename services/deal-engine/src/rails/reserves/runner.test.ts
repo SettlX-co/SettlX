@@ -8,33 +8,67 @@ const now = new Date('2026-11-26T12:00:00Z');
 const WINDOW = 600_000;
 const at = (ms: number) => new Date(now.getTime() + ms);
 
+type Outcome = 'ok' | 'notSent' | 'unknown';
+
 function world(opts: {
   hot: bigint; vaults: Array<VaultRow & { balance: bigint }>; owed?: bigint;
-  /** How proposing ends: confirmed, certainly not sent, or with the outcome unknown. */
-  propose?: 'ok' | 'notSent' | 'unknown';
+  network?: string;
+  /** How proposing ends: confirmed, certainly not sent, or with the outcome unknown. A list gives one per call, the last repeating. */
+  propose?: Outcome | Outcome[];
+  /**
+   * Behave like the EVM driver: ask the co-signer (unless a co-signature is
+   * stored), hand its signature to `keep` before broadcasting, and report
+   * that it never expires (keepsCosignature).
+   */
+  cosigns?: boolean;
+  /** Vaults (by id) whose owner 0 a guardian declared. */
+  declared?: string[];
   /** What the chain says about a proposal whose outcome was unknown. */
   found?: (m: MoveRow) => Finding;
   /** Retiring on the chain fails. */
   retireFails?: boolean;
 }) {
   const calls: string[] = [];
+  const logs: string[] = [];
+  /** The registry as the test changes it: declared server keys, and where the destinations stand. */
+  const chain = { declared: new Set(opts.declared ?? []), destination: 'listed' as 'listed' | 'declared' | 'unlisted' };
+  /** Co-signer requests made, and the co-signature the store held when each proposal was broadcast. */
+  const cosigner = { asked: 0, storedAtBroadcast: [] as Array<string | null> };
+  let proposals = 0;
   const vaults = opts.vaults.map((v) => ({ ...v }));
   const moves: Array<MoveRow & { network: string; proposeTx?: string; executeTx?: string; error?: string | null }> = [];
-  const proposed: Array<{ vault: string; serverSecret: string; to: string; amount: bigint; ref: string; reason: MoveRow['reason']; notAfter?: Date; recorded: MoveRow }> = [];
+  const proposed: Array<{ vault: string; serverSecret: string; to: string; amount: bigint; ref: string; reason: MoveRow['reason']; notAfter?: Date; recorded: MoveRow; stored: string | null; used?: string }> = [];
   const added: Array<{ address: string; owners: string[]; serverSecret: string }> = [];
   let n = 0;
   const driver: ReserveDriver = {
-    network: 'test', oneOutflowPerVault: false, proposalWindowMs: WINDOW,
+    network: opts.network ?? 'test', oneOutflowPerVault: false, proposalWindowMs: WINDOW, keepsCosignature: opts.cosigns ?? false,
+    serverKeyDeclared: async (v) => chain.declared.has(v.id),
+    destinationState: async () => chain.destination,
     hotAddress: () => 'HOT', hotBalance: async () => opts.hot, inflowBalance: async () => 0n,
     vaultBalance: async (a) => vaults.find((v) => v.address === a)?.balance ?? 0n,
     createVault: async () => { calls.push('createVault'); return { address: `V${++n}`, owners: ['a', 'b', 'c'], serverSecret: 's0', activeAt: now }; },
     sweep: async () => { calls.push('sweep'); return 'tx'; },
     park: async (v, amount) => { calls.push(`park ${v} ${amount / K}K`); return 'tx'; },
-    proposeMove: async (v, serverSecret, to, amount, ref, reason, notAfter) => {
-      proposed.push({ vault: v.id, serverSecret, to, amount, ref, reason, notAfter, recorded: { ...moves[moves.length - 1] } });
+    proposeMove: async (v, serverSecret, to, amount, ref, reason, notAfter, cosig) => {
+      const record = moves.find((m) => m.ref === ref)!;
+      const entry: (typeof proposed)[number] = { vault: v.id, serverSecret, to, amount, ref, reason, notAfter, recorded: { ...record }, stored: cosig?.stored ?? null };
+      proposed.push(entry);
       calls.push(`propose ${v.address}->${to} ${amount / K}K (recorded: ${moves.length})`);
-      if (opts.propose === 'notSent') throw new NotSent('co-signer refused: above the per-move limit');
-      if (opts.propose === 'unknown') throw new Error('rpc timeout while waiting for the receipt');
+      const outcome = Array.isArray(opts.propose) ? opts.propose[Math.min(proposals, opts.propose.length - 1)] : opts.propose;
+      proposals++;
+      if (opts.cosigns) {
+        if (cosig?.stored) entry.used = cosig.stored;
+        else {
+          entry.used = `0xcosig${++cosigner.asked}`;
+          await cosig?.keep?.(entry.used);
+        }
+        cosigner.storedAtBroadcast.push(moves.find((m) => m.ref === ref)!.signed);
+        if (outcome === 'notSent') throw new NotSent('estimateGas: execution reverted');
+        if (outcome === 'unknown') throw new Error('transaction 0xabc: no receipt after 600000 ms');
+        return { readyAt: at(3600_000), tx: '0xtx' };
+      }
+      if (outcome === 'notSent') throw new NotSent('co-signer refused: above the per-move limit');
+      if (outcome === 'unknown') throw new Error('rpc timeout while waiting for the receipt');
       return { readyAt: at(3600_000), signed: 'id-ok', tx: '0xtx' };
     },
     findProposal: async (_v, m) => { calls.push(`find ${m.id}`); return opts.found ? opts.found(m) : { state: 'absent' }; },
@@ -52,14 +86,14 @@ function world(opts: {
     setMove: async (id, patch) => { Object.assign(moves.find((m) => m.id === id)!, patch); },
     owed: async () => opts.owed ?? 0n,
   };
-  return { driver, store, calls, vaults, moves, proposed, added };
+  return { driver, store, calls, logs, chain, cosigner, vaults, moves, proposed, added };
 }
 
 const vault = (id: string, balance: bigint, over: Partial<VaultRow> = {}) =>
   ({ id, address: id, status: 'ACTIVE' as const, activeAt: new Date(now.getTime() - 86_400_000), replaces: null, balance, ...over });
 
 const refillWorld = (o: Partial<Parameters<typeof world>[0]> = {}) => world({ hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K)], ...o });
-const tick = (w: ReturnType<typeof world>, when = now) => reservesTick(w.driver, w.store, DEFAULT_POLICY(U), () => {}, when);
+const tick = (w: ReturnType<typeof world>, when = now) => reservesTick(w.driver, w.store, DEFAULT_POLICY(U), (m) => { w.logs.push(m); }, when);
 
 describe('carrying out the reserve plan', () => {
   it('records a transfer out as unconfirmed before proposing it, with a deadline the driver is told', async () => {
@@ -180,5 +214,127 @@ describe('carrying out the reserve plan', () => {
     await tick(w, at(120_000));
     expect(w.calls).toContain('execute m1');
     expect(w.moves[0].status).toBe('EXECUTED');
+  });
+});
+
+describe('a vault whose owner 0 a guardian declared', () => {
+  it('is never asked about or planned from, and is logged once per vault, not every pass', async () => {
+    const w = world({ network: 'declared-once', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K), vault('B', 300n * K)], declared: ['A'] });
+    await tick(w);
+    expect(w.proposed.map((p) => p.vault)).toEqual(['B']);
+    await tick(w, at(60_000));
+    expect(w.proposed.every((p) => p.vault === 'B')).toBe(true);
+    expect(w.logs.filter((m) => /owner 0 .*declared/.test(m))).toEqual([expect.stringMatching(/^declared-once: vault A /)]);
+  });
+
+  it('alone, it leaves the hot wallet unrefilled rather than ask the co-signer', async () => {
+    const w = world({ network: 'declared-alone', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K)], declared: ['A'] });
+    await tick(w);
+    expect(w.proposed).toEqual([]);
+    expect(w.moves).toEqual([]);
+  });
+});
+
+describe('a move that failed after the co-signer signed it (EVM: the signature never expires)', () => {
+  const evmWorld = (propose: Outcome[]) => world({ network: 'evm', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K)], cosigns: true, propose });
+
+  it('keeps the co-signature in the record before the proposal is broadcast', async () => {
+    const w = evmWorld(['ok']);
+    await tick(w);
+    expect(w.cosigner.storedAtBroadcast).toEqual(['0xcosig1']);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: false, signed: '0xcosig1' }));
+  });
+
+  it('a transient NotSent leaves it unconfirmed; the next pass re-broadcasts it with the stored signature, asking the co-signer nothing', async () => {
+    const w = evmWorld(['notSent', 'ok']);
+    await tick(w);
+    expect(w.moves).toHaveLength(1);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: true, signed: '0xcosig1', error: expect.stringMatching(/estimateGas/) }));
+    expect(w.cosigner.asked).toBe(1);
+
+    await tick(w, at(60_000));
+    // The same (to, amount, ref), with the signature the co-signer already gave and still counts.
+    expect(w.proposed).toHaveLength(2);
+    expect(w.proposed[1]).toEqual(expect.objectContaining({ vault: 'A', to: 'HOT', amount: w.proposed[0].amount, ref: w.proposed[0].ref, reason: 'REFILL', stored: '0xcosig1', used: '0xcosig1' }));
+    expect(w.proposed[1].notAfter).toEqual(at(60_000 + WINDOW));
+    expect(w.cosigner.asked).toBe(1);
+    expect(w.moves).toHaveLength(1);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: false, readyAt: at(3600_000), signed: '0xcosig1', proposeTx: '0xtx', error: null }));
+  });
+
+  it('a re-broadcast that fails again stays unconfirmed, and is tried again the pass after', async () => {
+    const w = evmWorld(['notSent', 'notSent', 'ok']);
+    await tick(w);
+    await tick(w, at(60_000));
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: true, signed: '0xcosig1' }));
+    await tick(w, at(120_000));
+    expect(w.proposed.map((p) => p.stored)).toEqual([null, '0xcosig1', '0xcosig1']);
+    expect(w.cosigner.asked).toBe(1);
+    expect(w.moves).toHaveLength(1);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: false }));
+  });
+
+  it('an unknown outcome after signing (a receipt that never came) is looked up first, and re-broadcast only once past its deadline', async () => {
+    const w = evmWorld(['unknown', 'ok']);
+    await tick(w);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: true, readyAt: at(WINDOW), signed: '0xcosig1' }));
+    await tick(w, at(60_000));
+    expect(w.proposed).toHaveLength(1); // may still land: left alone
+    await tick(w, at(WINDOW + 1));
+    expect(w.proposed[1]).toEqual(expect.objectContaining({ stored: '0xcosig1', ref: w.proposed[0].ref }));
+    expect(w.cosigner.asked).toBe(1);
+    expect(w.moves).toHaveLength(1);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', unconfirmed: false }));
+  });
+
+  it.each([
+    ['the destination is declared', (w: ReturnType<typeof world>) => { w.chain.destination = 'declared'; }, /destination declared/],
+    ['the destination is no longer a destination', (w: ReturnType<typeof world>) => { w.chain.destination = 'unlisted'; }, /destination no longer a destination/],
+  ])('a permanent failure (%s) is FAILED at once, saying the co-signer still counts the signature', async (_name, make, why) => {
+    // The planner does not read the destination: the refill is planned, co-signed, and fails to broadcast.
+    const w = evmWorld(['notSent']);
+    make(w);
+    await tick(w);
+    expect(w.cosigner.asked).toBe(1);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', unconfirmed: false, signed: '0xcosig1' }));
+    expect(w.moves[0].error).toMatch(why);
+    expect(w.moves[0].error).toMatch(/co-signer still counts the signature until it is spent or the cold-key ceremony uses it/);
+  });
+
+  it('the source vault\'s owner 0 declared while proposing is a permanent failure too', async () => {
+    const w = evmWorld(['notSent']);
+    w.driver.proposeMove = (async (_v, _s, _to, _amount, _ref, _reason, _notAfter, cosig) => {
+      await cosig?.keep?.('0xcosig1');
+      w.chain.declared.add('A'); // a guardian acts between the co-signature and the broadcast
+      throw new NotSent('estimateGas: execution reverted: signer compromised');
+    }) as ReserveDriver['proposeMove'];
+    await tick(w);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', unconfirmed: false, signed: '0xcosig1' }));
+    expect(w.moves[0].error).toMatch(/source server key declared.*co-signer still counts the signature until it is spent or the cold-key ceremony uses it/);
+  });
+
+  it.each([
+    ['the destination is declared', (w: ReturnType<typeof world>) => { w.chain.destination = 'declared'; }, /destination declared/],
+    ['the destination is no longer a destination', (w: ReturnType<typeof world>) => { w.chain.destination = 'unlisted'; }, /destination no longer a destination/],
+    ['the source vault\'s owner 0 is declared', (w: ReturnType<typeof world>) => { w.chain.declared.add('A'); }, /source server key declared/],
+  ])('a permanent failure found when re-broadcasting (%s) is FAILED without broadcasting', async (_name, make, why) => {
+    const w = evmWorld(['notSent', 'ok']);
+    await tick(w);
+    make(w);
+    await tick(w, at(60_000));
+    // Never broadcast again. (A fresh refill may be planned once this one stops counting: the co-signer refuses it
+    // before signing if its destination is the declared one.)
+    expect(w.proposed.filter((p) => p.ref === w.moves[0].ref)).toHaveLength(1);
+    expect(w.proposed.some((p) => p.stored !== null)).toBe(false);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', unconfirmed: false, signed: '0xcosig1' }));
+    expect(w.moves[0].error).toMatch(why);
+    expect(w.moves[0].error).toMatch(/co-signer still counts the signature until it is spent or the cold-key ceremony uses it/);
+  });
+
+  it('a NotSent before the co-signer signed is still FAILED at once', async () => {
+    const w = evmWorld(['notSent']);
+    w.driver.proposeMove = async () => { throw new NotSent('co-signer refused: above the per-move limit'); };
+    await tick(w);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', unconfirmed: false, signed: null }));
   });
 });
