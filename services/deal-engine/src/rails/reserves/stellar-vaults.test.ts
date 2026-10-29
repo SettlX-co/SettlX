@@ -238,3 +238,17 @@ test('a destination is listed, declared, or no longer a destination; Stellar aut
   reg.declared.add(GHOT);
   await expect(d.destinationState(GHOT)).resolves.toBe('declared');
 });
+
+test('a vault is listed while the registry\'s kind_of says vault (1)', async () => {
+  const kinds = new Map<string, number>([[CVAULT, 1]]);
+  const readFn = (async (_d: any, c: string, fn: string, args: any[]) => {
+    if (c === CREG && fn === 'kind_of') return kinds.get(String(scValToNative(args[0]))) ?? 0;
+    throw new Error(`unexpected ${fn}`);
+  }) as any;
+  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  await expect(d.vaultListed(vaultRow(CVAULT))).resolves.toBe(true);
+  kinds.set(CVAULT, 2);
+  await expect(d.vaultListed(vaultRow(CVAULT))).resolves.toBe(false);
+  kinds.delete(CVAULT);
+  await expect(d.vaultListed(vaultRow(CVAULT))).resolves.toBe(false);
+});

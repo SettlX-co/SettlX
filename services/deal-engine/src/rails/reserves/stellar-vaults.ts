@@ -29,6 +29,7 @@ export type StellarAuthorize = (body: { entry: string; validUntilLedger: number;
 
 const TOKEN_DECIMALS = 7; // a Stellar Asset Contract counts in stroops
 const KIND_NONE = 0;
+const KIND_VAULT = 1;
 /**
  * A proposal's deadline: the runner records it, and the envelope's maxTime
  * never passes it (soroban.ts), so a proposal not found on the chain after
@@ -88,6 +89,8 @@ export function stellarReserveDriver(
     // Index 0 is the key held here, index 1 the co-signer's.
     serverKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 0),
     cosignerKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 1),
+    // As the co-signer reads it: kind_of is 1 while the registry lists the vault, 0 once declared or removed.
+    vaultListed: async (vault: VaultRow) => Number(await readFn(d, registry, 'kind_of', [addr(vault.address)])) === KIND_VAULT,
 
     async destinationState(to: string): Promise<DestinationState> {
       if ((await readFn(d, registry, 'is_compromised', [addr(to)])) === true) return 'declared';

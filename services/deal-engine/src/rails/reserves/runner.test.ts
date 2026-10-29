@@ -25,6 +25,10 @@ function world(opts: {
   declared?: string[];
   /** Vaults (by id) whose owner-0 read fails. */
   declaredReadFails?: string[];
+  /** Vaults (by id) the registry no longer lists. */
+  delisted?: string[];
+  /** Vaults (by id) whose listing read fails. */
+  listingReadFails?: string[];
   /** What the chain says about a proposal whose outcome was unknown. */
   found?: (m: MoveRow) => Finding;
   /** Retiring on the chain fails. */
@@ -33,7 +37,7 @@ function world(opts: {
   const calls: string[] = [];
   const logs: string[] = [];
   /** The registry as the test changes it: declared server keys, and where the destinations stand. */
-  const chain = { declared: new Set(opts.declared ?? []), cosignerDeclared: new Set<string>(), destination: 'listed' as 'listed' | 'declared' | 'unlisted' };
+  const chain = { declared: new Set(opts.declared ?? []), delisted: new Set(opts.delisted ?? []), cosignerDeclared: new Set<string>(), destination: 'listed' as 'listed' | 'declared' | 'unlisted' };
   /** Co-signer requests made, and the co-signature the store held when each proposal was broadcast. */
   const cosigner = { asked: 0, storedAtBroadcast: [] as Array<string | null> };
   let proposals = 0;
@@ -49,6 +53,10 @@ function world(opts: {
       return chain.declared.has(v.id);
     },
     cosignerKeyDeclared: async (v) => chain.cosignerDeclared.has(v.id),
+    vaultListed: async (v) => {
+      if (opts.listingReadFails?.includes(v.id)) throw new Error('rpc blip');
+      return !chain.delisted.has(v.id);
+    },
     destinationState: async () => chain.destination,
     hotAddress: () => 'HOT', hotBalance: async () => opts.hot, inflowBalance: async () => 0n,
     vaultBalance: async (a) => vaults.find((v) => v.address === a)?.balance ?? 0n,
@@ -238,6 +246,47 @@ describe('a vault whose owner 0 a guardian declared', () => {
     await tick(w);
     expect(w.proposed).toEqual([]);
     expect(w.moves).toEqual([]);
+  });
+});
+
+describe('a vault the registry no longer lists', () => {
+  it('is never a refill source; it is replaced at once and drained into its replacement by ROTATION, and logged once', async () => {
+    const w = world({ network: 'delisted-once', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K), vault('B', 300n * K)], delisted: ['A'] });
+    await tick(w);
+    // The refill comes out of B, never A; A gets a replacement though it is a day old.
+    expect(w.proposed.map((p) => [p.vault, p.reason])).toEqual([['B', 'REFILL']]);
+    expect(w.calls).toContain('createVault');
+    const fresh = w.vaults.find((v) => v.replaces === 'A')!;
+    expect(w.vaults.find((v) => v.id === 'A')!.status).toBe('ROTATING');
+    // Once the replacement is active, the engine drains A into it as a ROTATION (the co-signer signs that out of a delisted vault).
+    fresh.status = 'ACTIVE';
+    await tick(w, at(60_000));
+    expect(w.proposed.filter((p) => p.vault === 'A')).toEqual([expect.objectContaining({ to: fresh.address, amount: 400n * K, reason: 'ROTATION' })]);
+    expect(w.logs.filter((m) => /no longer listed/.test(m))).toEqual([expect.stringMatching(/^delisted-once: vault A /)]);
+  });
+
+  it('with its owner 0 declared too, nothing is planned for it and no replacement is opened', async () => {
+    const w = world({ network: 'delisted-declared', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K)], delisted: ['A'], declared: ['A'] });
+    await tick(w);
+    expect(w.calls.filter((c) => c === 'createVault' || c.startsWith('propose'))).toEqual([]);
+  });
+
+  it('with its owner-0 read failing, no replacement is opened for it this pass', async () => {
+    const w = world({ network: 'delisted-unknown', hot: 20n * K, vaults: [vault('A', 400n * K)], delisted: ['A'], declaredReadFails: ['A'] });
+    await tick(w);
+    expect(w.calls.filter((c) => c === 'createVault' || c.startsWith('propose'))).toEqual([]);
+  });
+});
+
+describe('a listing read that fails', () => {
+  it('stops refills out of the vault and money into it for that pass, and opens no vault because of it', async () => {
+    const w = world({ network: 'listing-fails', hot: 400n * K, vaults: [vault('A', 100n * K)], listingReadFails: ['A'] });
+    await tick(w);
+    expect(w.calls.filter((c) => c === 'createVault' || c.startsWith('park') || c.startsWith('propose'))).toEqual([]);
+    expect(w.logs).toContainEqual(expect.stringMatching(/could not read whether the registry still lists it/));
+    const r = world({ network: 'listing-fails-refill', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K)], listingReadFails: ['A'] });
+    await tick(r);
+    expect(r.proposed).toEqual([]);
   });
 });
 

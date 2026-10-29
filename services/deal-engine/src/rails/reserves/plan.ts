@@ -25,6 +25,19 @@
  * declared for moves out of it and takes nothing in, but its room is only
  * unknown, not gone: money it could have taken never opens a new vault.
  *
+ * A vault the registry no longer lists (a guardian declared the vault itself,
+ * or the admin removed it) can only be emptied: the co-signer refuses a
+ * REFILL out of it and the chain refuses anything into it, but signs a
+ * ROTATION out of it. So it is never a refill source and takes nothing in;
+ * an ACTIVE one gets a replacement at once, however young, and is drained
+ * into it like any rotation, then retired once empty. With its owner 0
+ * declared or unknown as well, the owner-0 rules above win: nothing is
+ * planned out of it and no replacement is opened. A listing that could not
+ * be read this pass is like an unknown owner 0 for refills and for money in
+ * (its room never opens a vault), plans no replacement, and still lets a
+ * ROTATING vault drain (a rotation is signed out of a listed or delisted
+ * vault alike).
+ *
  * This file only decides. It reads balances and returns actions; the rail's
  * driver carries them out and records them. Running it twice on the same
  * state returns the same actions, so a pass that dies half-way is simply
@@ -52,6 +65,12 @@ export interface VaultState {
    * vault). Absent means healthy.
    */
   serverKey?: 'healthy' | 'declared' | 'unknown';
+  /**
+   * Whether the registry still lists the vault as a vault, no longer does
+   * (declared or removed: only a ROTATION may leave it, nothing may enter),
+   * or this pass could not tell. Absent means listed.
+   */
+  listed?: 'listed' | 'delisted' | 'unknown';
 }
 
 export interface RailState {
@@ -115,23 +134,41 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   });
   const s = { ...input, vaults };
   const target = hotTarget(s, p);
+  // Owner 0 (the key held here) can still sign for the vault.
   const usable = (v: VaultState) => v.serverKey === undefined || v.serverKey === 'healthy';
+  const listing = (v: VaultState) => v.listed ?? 'listed';
+  // May take money in, and send a refill out: a listed vault with a usable owner 0.
+  const open = (v: VaultState) => usable(v) && listing(v) === 'listed';
   const room = new Map<string, bigint>();
-  // Room in vaults whose owner-0 state is unknown this pass: nothing goes in, but it is not missing either.
+  // Room in vaults whose owner 0 or listing is unknown this pass: nothing goes in, but it is not missing either.
   let unknownRoom = 0n;
   for (const v of vaults) {
     if (v.status !== 'ACTIVE') continue;
-    if (usable(v)) room.set(v.id, p.vaultCap - v.balance - v.pendingIn);
-    else if (v.serverKey === 'unknown' && p.vaultCap - v.balance - v.pendingIn > 0n) unknownRoom += p.vaultCap - v.balance - v.pendingIn;
+    const free = p.vaultCap - v.balance - v.pendingIn;
+    if (open(v)) room.set(v.id, free);
+    else if (v.serverKey !== 'declared' && listing(v) !== 'delisted' && free > 0n) unknownRoom += free;
   }
+  // A drain (ROTATION) may leave a listed or a delisted vault; a refill only a listed one.
   const canSend = (v: VaultState) => usable(v) && !(p.oneOutflowPerVault && v.hasPendingOut);
+  const canRefill = (v: VaultState) => canSend(v) && listing(v) === 'listed';
+  const replacementOf = (v: VaultState) => vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
+  /** Where a rotating vault drains to: its replacement, or, if that is itself on its way out, the first one of the chain that is not. */
+  const drainTarget = (v: VaultState) => {
+    let r = replacementOf(v);
+    for (const seen = new Set([v.id]); r?.status === 'ROTATING' && !seen.has(r.id);) {
+      seen.add(r.id);
+      r = replacementOf(r);
+    }
+    return r;
+  };
   // What found no vault with room: it decides how many new vaults to open.
   let homeless = 0n;
 
   // ---- rotation ---------------------------------------------------------
   for (const v of vaults) {
-    const replacement = vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
-    if (v.status === 'ACTIVE' && usable(v) && !replacement && now - v.activeAt.getTime() >= p.rotateAfterMs) {
+    const replacement = replacementOf(v);
+    const due = now - v.activeAt.getTime() >= p.rotateAfterMs || listing(v) === 'delisted';
+    if (v.status === 'ACTIVE' && usable(v) && !replacement && due) {
       actions.push({ kind: 'newVault', replaces: v.id });
       room.delete(v.id); // nothing new goes into a vault on its way out
     }
@@ -139,11 +176,13 @@ export function planReserves(input: RailState, p: Policy): Action[] {
       const free = v.balance - v.pendingOut;
       if (free === 0n && v.pendingOut === 0n) {
         actions.push({ kind: 'retire', vaultId: v.id });
-      } else if (free > 0n && replacement?.status === 'ACTIVE' && canSend(v)) {
-        const amount = min(free, room.get(replacement.id) ?? 0n);
+      } else {
+        // Room only exists in an ACTIVE vault that may take money in: never a delisted or declared one.
+        const target = drainTarget(v);
+        const amount = free > 0n && target && canSend(v) ? min(free, room.get(target.id) ?? 0n) : 0n;
         if (amount > 0n) {
-          actions.push({ kind: 'drain', vaultId: v.id, toVaultId: replacement.id, amount });
-          room.set(replacement.id, (room.get(replacement.id) ?? 0n) - amount);
+          actions.push({ kind: 'drain', vaultId: v.id, toVaultId: target!.id, amount });
+          room.set(target!.id, (room.get(target!.id) ?? 0n) - amount);
           v.pendingOut += amount;
           if (p.oneOutflowPerVault) v.hasPendingOut = true;
         }
@@ -173,7 +212,7 @@ export function planReserves(input: RailState, p: Policy): Action[] {
     let need = want - have;
     // Vaults on their way out first, then the fullest.
     const sources = vaults
-      .filter((v) => (v.status === 'ROTATING' || v.status === 'ACTIVE') && v.balance - v.pendingOut > 0n && canSend(v))
+      .filter((v) => (v.status === 'ROTATING' || v.status === 'ACTIVE') && v.balance - v.pendingOut > 0n && canRefill(v))
       .sort((a, b) => (a.status !== b.status ? (a.status === 'ROTATING' ? -1 : 1)
         : b.balance - b.pendingOut > a.balance - a.pendingOut ? 1 : -1));
     for (const v of sources) {
@@ -191,7 +230,8 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // ---- open as many vaults as the money without a home needs, counting those already on their way ----
   // Never open a vault for money a vault of unknown state could have taken: one failed read must not open one.
   homeless = homeless > unknownRoom ? homeless - unknownRoom : 0n;
-  const opening = vaults.filter((v) => v.status === 'ANNOUNCED' && v.replaces === null).length;
+  // A delisted one will never take anything.
+  const opening = vaults.filter((v) => v.status === 'ANNOUNCED' && v.replaces === null && listing(v) !== 'delisted').length;
   const needed = Number((homeless + p.vaultCap - 1n) / p.vaultCap) - opening;
   for (let i = 0; i < needed; i++) actions.push({ kind: 'newVault', replaces: null });
   return actions;

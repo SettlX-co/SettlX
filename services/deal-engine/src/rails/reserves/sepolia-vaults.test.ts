@@ -377,3 +377,16 @@ test('a destination is listed, declared, or no longer a destination', async () =
   reg.declared.add('0xHOT');
   await expect(d.destinationState('0xHOT')).resolves.toBe('declared');
 });
+
+test('a vault is listed while the registry holds it as a vault (kind 1), even before its delay has passed', async () => {
+  const { rail } = fakeRail();
+  const kinds = new Map<string, number>([['0xA', 1], ['0xH', 2]]);
+  const deps = { ...plainDeps(), registry: { entries: async (a: string) => ({ kind: BigInt(kinds.get(a) ?? 0), activeAt: 9_999_999_999n }) } } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  await expect(d.vaultListed(vaultRow('0xA'))).resolves.toBe(true);
+  // Declared or removed: the registry deletes the entry.
+  kinds.delete('0xA');
+  await expect(d.vaultListed(vaultRow('0xA'))).resolves.toBe(false);
+  // Listed as something else is not listed as a vault.
+  await expect(d.vaultListed(vaultRow('0xH'))).resolves.toBe(false);
+});

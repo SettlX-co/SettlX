@@ -97,6 +97,13 @@ export interface ReserveDriver {
   serverKeyDeclared(vault: VaultRow): Promise<boolean>;
   /** Whether the vault's owner 1 (the co-signer key) is declared compromised in the registry: its signature can never be used. */
   cosignerKeyDeclared(vault: VaultRow): Promise<boolean>;
+  /**
+   * Whether the registry still lists the vault as a vault (kind 1), even while
+   * its delay runs -- the co-signer's own test for signing a REFILL out of it.
+   * False once a guardian declared the vault itself or the admin removed it:
+   * then only a ROTATION may leave it, and nothing may enter it.
+   */
+  vaultListed(vault: VaultRow): Promise<boolean>;
   /** Whether `to` is still a listed destination, declared compromised, or neither. */
   destinationState(to: string): Promise<DestinationState>;
   hotAddress(): string;
@@ -144,6 +151,8 @@ export interface ReserveStore {
 
 /** Vaults (network|id) already logged as having a declared owner 0: logged once per process, not every pass. */
 const declaredLogged = new Set<string>();
+/** Vaults (network|id) already logged as no longer listed: likewise once per process. */
+const delistedLogged = new Set<string>();
 
 /** What a co-signed REFILL that can never be broadcast leaves behind (runbook §9.4). */
 export const STILL_COUNTED = 'the co-signer still counts the signature until it is spent or the cold-key ceremony uses it';
@@ -264,10 +273,23 @@ export async function reservesTick(
       log(`${d.network}: vault ${v.address}: could not read whether its owner 0 is declared; nothing moves out of or into it this pass`, errorText(e));
       return 'unknown';
     });
+    // Likewise the listing: a delisted vault is never a refill source nor a home for money (the co-signer and the chain refuse both);
+    // it is emptied by ROTATION into a replacement. A failed read is 'unknown': no refill out, nothing in, no replacement this pass.
+    const listed = await d.vaultListed(v).then((yes): VaultState['listed'] => {
+      const key = `${d.network}|${v.id}`;
+      if (!yes && !delistedLogged.has(key)) {
+        delistedLogged.add(key);
+        log(`${d.network}: vault ${v.address} is no longer listed in the registry (declared or removed); no refill out of it and nothing into it, and the engine empties it into a replacement by ROTATION (runbook §4.2)`);
+      }
+      return yes ? 'listed' : 'delisted';
+    }, (e): VaultState['listed'] => {
+      log(`${d.network}: vault ${v.address}: could not read whether the registry still lists it; no refill out of it and nothing into it this pass`, errorText(e));
+      return 'unknown';
+    });
     return {
       id: v.id, status: v.status, balance: await d.vaultBalance(v.address), activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: out.reduce((t, m) => t + m.amount, 0n), pendingIn: into.reduce((t, m) => t + m.amount, 0n),
-      hasPendingOut: out.length > 0, serverKey,
+      hasPendingOut: out.length > 0, serverKey, listed,
     };
   }));
   const state: RailState = {

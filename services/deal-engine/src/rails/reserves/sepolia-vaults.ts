@@ -75,6 +75,8 @@ const SEND_MARGIN_MS = 30 * 60_000;
 /** ethers error codes for a transaction refused before it was broadcast (estimation or the node said no). */
 const REFUSED_BEFORE_BROADCAST = new Set(['CALL_EXCEPTION', 'INSUFFICIENT_FUNDS', 'NONCE_EXPIRED', 'REPLACEMENT_UNDERPRICED', 'INVALID_ARGUMENT']);
 const codeOf = (e: unknown) => (e as { code?: string })?.code;
+/** VaultRegistry.Kind.Vault. */
+const KIND_VAULT = 1;
 
 export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps): ReserveDriver {
   const waitMs = deps.txWaitMs ?? TX_WAIT_MS;
@@ -142,6 +144,8 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
 
     serverKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 0))) === true,
     cosignerKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 1))) === true,
+    // The raw entry, as the co-signer reads it: listed as a vault even while its delay runs.
+    vaultListed: async (vault: VaultRow) => Number((await deps.registry.entries(vault.address)).kind) === KIND_VAULT,
 
     async destinationState(to: string): Promise<DestinationState> {
       if ((await deps.registry.isCompromised(to)) === true) return 'declared';

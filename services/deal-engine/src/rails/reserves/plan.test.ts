@@ -115,6 +115,89 @@ describe('spreading a rail\'s reserves', () => {
     });
   });
 
+  describe('a vault the registry no longer lists (declared itself, or removed)', () => {
+    const delisted = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { listed: 'delisted', ...over });
+
+    it('is never a refill source, ACTIVE or ROTATING, even when it is the fullest (the co-signer refuses a REFILL out of it)', () => {
+      const a = planReserves(state({ hot: 0n, owed: 400n * K, vaults: [delisted('a', 500n * K), vault('b', 200n * K)] }), policy);
+      expect(a.filter((x) => x.kind === 'refill').map((x: any) => x.vaultId)).toEqual(['b']);
+      const r = planReserves(state({ hot: 0n, owed: 400n * K, vaults: [delisted('a', 500n * K, { status: 'ROTATING' }), vault('n', 100n * K, { replaces: 'a' })] }), policy);
+      expect(r.filter((x) => x.kind === 'refill').map((x: any) => x.vaultId)).toEqual(['n']);
+    });
+
+    it('takes no swept or parked money, and its room opens a new vault like any missing room', () => {
+      const a = planReserves(state({ hot: 600n * K, inflow: 100n * K, vaults: [delisted('a', 0n), vault('b', 300n * K)] }), policy);
+      expect(a.filter((x) => x.kind === 'sweep' || x.kind === 'park').every((x: any) => x.vaultId === 'b')).toBe(true);
+      expect(a.some((x) => x.kind === 'sweep')).toBe(true);
+      // Alone: the deposit finds no home in it, and a vault is opened for it (besides its own replacement).
+      const alone = planReserves(state({ inflow: 100n * K, vaults: [delisted('a', 0n)] }), policy);
+      expect(alone.filter((x) => x.kind === 'sweep')).toEqual([]);
+      expect(alone.filter((x) => x.kind === 'newVault')).toEqual([{ kind: 'newVault', replaces: 'a' }, { kind: 'newVault', replaces: null }]);
+    });
+
+    it('an ACTIVE one gets a replacement at once, however young, so the engine empties it by ROTATION', () => {
+      const a = planReserves(state({ hot: 20n * K, vaults: [delisted('a', 300n * K), vault('b', 0n)] }), policy);
+      expect(a).toContainEqual({ kind: 'newVault', replaces: 'a' });
+      // Once replaced it is ROTATING, and drained into the replacement like any rotation.
+      const d = planReserves(state({ hot: 20n * K, vaults: [delisted('a', 300n * K, { status: 'ROTATING' }), vault('n', 0n, { replaces: 'a' })] }), policy);
+      expect(d).toContainEqual({ kind: 'drain', vaultId: 'a', toVaultId: 'n', amount: 300n * K });
+      // And retired once empty.
+      expect(planReserves(state({ hot: 20n * K, vaults: [delisted('a', 0n, { status: 'ROTATING' }), vault('n', 300n * K, { replaces: 'a' })] }), policy))
+        .toContainEqual({ kind: 'retire', vaultId: 'a' });
+    });
+
+    it('with its owner 0 declared, nothing is planned: its money waits for the co-signer and the cold key (runbook 4.2)', () => {
+      const a = planReserves(state({ hot: 20n * K, vaults: [delisted('a', 300n * K, { serverKey: 'declared' }), vault('b', 0n)] }), policy);
+      expect(a.some((x) => x.kind === 'newVault')).toBe(false);
+      const r = planReserves(state({ hot: 20n * K, vaults: [delisted('a', 300n * K, { serverKey: 'declared', status: 'ROTATING' }), vault('n', 0n, { replaces: 'a' })] }), policy);
+      expect(r.some((x) => x.kind === 'drain')).toBe(false);
+    });
+
+    it('with its owner-0 state unknown this pass, no replacement is opened for it', () => {
+      const a = planReserves(state({ hot: 20n * K, vaults: [delisted('a', 300n * K, { serverKey: 'unknown' }), vault('b', 0n)] }), policy);
+      expect(a.some((x) => x.kind === 'newVault')).toBe(false);
+    });
+
+    it('a delisted replacement takes no drain; the vault before it drains into the replacement\'s own replacement', () => {
+      const old = vault('a', 300n * K, { status: 'ROTATING' });
+      // b replaced a and was then delisted: it is ROTATING into c.
+      const b = delisted('b', 50n * K, { status: 'ROTATING', replaces: 'a' });
+      const c = vault('c', 0n, { replaces: 'b' });
+      const a = planReserves(state({ hot: 20n * K, vaults: [old, b, c] }), policy);
+      expect(a).toContainEqual({ kind: 'drain', vaultId: 'a', toVaultId: 'c', amount: 300n * K });
+      expect(a).toContainEqual({ kind: 'drain', vaultId: 'b', toVaultId: 'c', amount: 50n * K });
+      // Still ACTIVE and delisted (not yet replaced): nothing drains into it.
+      const d = planReserves(state({ hot: 20n * K, vaults: [old, delisted('b', 0n, { replaces: 'a' })] }), policy);
+      expect(d.some((x) => x.kind === 'drain')).toBe(false);
+      expect(d).toContainEqual({ kind: 'newVault', replaces: 'b' });
+    });
+
+    it('an ANNOUNCED one never counts as a vault on its way for money without a home', () => {
+      const a = planReserves(state({ inflow: 400n * K, vaults: [delisted('n', 0n, { status: 'ANNOUNCED', activeAt: new Date(now.getTime() + 3600_000) })] }), policy);
+      expect(a).toContainEqual({ kind: 'newVault', replaces: null });
+    });
+  });
+
+  describe('a vault whose listing could not be read this pass', () => {
+    const unread = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { listed: 'unknown', ...over });
+
+    it('is not a refill source, takes nothing in, and its unknown room never opens a new vault', () => {
+      expect(planReserves(state({ hot: 0n, owed: 400n * K, vaults: [unread('a', 500n * K)] }), policy).filter((x) => x.kind === 'refill')).toEqual([]);
+      const a = planReserves(state({ hot: 600n * K, owed: 200n * K, vaults: [unread('a', 100n * K)] }), policy);
+      expect(a.filter((x) => x.kind === 'sweep' || x.kind === 'park')).toEqual([]);
+      expect(a.some((x) => x.kind === 'newVault')).toBe(false);
+    });
+
+    it('is not replaced for it: only an unread listing, never a delisting', () => {
+      expect(planReserves(state({ hot: 20n * K, vaults: [unread('a', 300n * K)] }), policy).some((x) => x.kind === 'newVault')).toBe(false);
+    });
+
+    it('a ROTATING one is still drained: the co-signer signs a ROTATION out of a listed or delisted vault alike', () => {
+      expect(planReserves(state({ hot: 20n * K, vaults: [unread('a', 300n * K, { status: 'ROTATING' }), vault('n', 0n, { replaces: 'a' })] }), policy))
+        .toContainEqual({ kind: 'drain', vaultId: 'a', toVaultId: 'n', amount: 300n * K });
+    });
+  });
+
   describe('monthly rotation', () => {
     it('a vault a month old gets a fresh replacement, and takes no new money meanwhile', () => {
       const old = vault('a', 300n * K, { activeAt: new Date(now.getTime() - 31 * DAY) });
