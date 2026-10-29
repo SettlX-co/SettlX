@@ -148,6 +148,10 @@ test.each<[string, (f: CustodyFacts) => void, RegExp]>([
   ['a platform key among the signers', (f) => { accountOf(f).signers[1].key = 'GHOT'; }, /admin account GADMIN signer GHOT is the operator key/],
   ['the co-signer among the signers', (f) => { accountOf(f).signers[2].key = '0xCO'; }, /signer 0xCO is the co-signer/],
   ['a high threshold below the medium one', (f) => { accountOf(f).thresholds.high = 1; }, /admin account GADMIN high threshold 1 is below its medium threshold 2/],
+  ['two weight-1 signers at medium 2: losing either locks the admin', (f) => { accountOf(f).signers = [key('GK1', 1), key('GK2', 1), key('GADMIN', 0)]; },
+    /admin account GADMIN signers' total weight 2 less the heaviest signer's 1 is 1, below the medium threshold 2: one lost key locks the admin; at least three weight-1 signers at 2-of-3/],
+  ['one heavy signer the others cannot do without', (f) => { accountOf(f).thresholds = { low: 3, med: 3, high: 3 }; accountOf(f).signers = [key('GK1', 2), key('GK2', 1), key('GK3', 1), key('GADMIN', 0)]; },
+    /total weight 4 less the heaviest signer's 2 is 2, below the medium threshold 3/],
   ['a hash-x signer', (f) => { accountOf(f).signers.push({ key: 'XHASH', weight: 1, type: 'sha256_hash' }); }, /admin account GADMIN has a non-key signer XHASH \(sha256_hash, weight 1\); only ed25519 keys may sign for the admin/],
   ['a pre-authorized transaction signer', (f) => { accountOf(f).signers.push({ key: 'TPRE', weight: 1, type: 'preauth_tx' }); }, /non-key signer TPRE \(preauth_tx, weight 1\)/],
   ['a signed-payload signer', (f) => { accountOf(f).signers.push({ key: 'PPAY', weight: 1, type: 'ed25519_signed_payload', signsAs: 'GK9' }); }, /non-key signer PPAY \(ed25519_signed_payload, weight 1\)/],
@@ -584,7 +588,7 @@ function stellarWorld() {
   const state = {
     admin: SADMIN, guardians: new Set([SG1, SG2]), seniors: new Set([SG1, SG2]), protectedKeys: new Set([SCO, SCOLD]),
     listed: new Set([SV]), built: new Set([SV]), healthy: 3, regDelay: BigInt(DAY), vaultDelay: BigInt(DAY), removalDelay: BigInt(REMOVAL),
-    nullFor: '' as string,
+    nullFor: '' as string, vaultOwners: [SOWNER0, SCO, SCOLD],
   };
   const read = async (contract: string, fn: string, args: any[]): Promise<unknown> => {
     if (fn === state.nullFor) return null;
@@ -604,7 +608,7 @@ function stellarWorld() {
     }
     if (contract === SV) {
       switch (fn) {
-        case 'owners': return [SOWNER0, SCO, SCOLD];
+        case 'owners': return state.vaultOwners;
         case 'delay': return state.vaultDelay;
         case 'healthy_owners': return state.healthy;
       }
@@ -901,4 +905,37 @@ test('retiredStellarBalance: a merged (not found) account is empty; any other er
 
 test('retiredStellarBalance: a token balance that is not a number is thrown', async () => {
   await expect(retiredStellarBalance(SV, async () => null, async () => 0n)).rejects.toThrow(/balance/);
+});
+
+describe('the keys a live vault actually has as owner 1 and owner 2 are platform keys too (a co-signer or cold-key replacement under way)', () => {
+  test('sepoliaFacts: a Safe owner that is owner 1 or owner 2 of a live vault, other than the stamped pair, is found', async () => {
+    const OLDCO = a(50); const OLDCOLD = a(51);
+    for (const [slot, who, label] of [[1, OLDCO, 'co-signer'], [2, OLDCOLD, 'cold key']] as const) {
+      const { deps, safe } = sepoliaWorld();
+      const at = deps.vaultAt;
+      deps.vaultAt = (v: string) => ({ ...at(v), ...(slot === 1 ? { owner1: async () => OLDCO } : { owner2: async () => OLDCOLD }) });
+      (safe.owners as string[])[2] = who;
+      const f = await sepoliaFacts(deps);
+      expect(f.platformKeys).toContainEqual({ label: `${label} of vault ${V1}`, key: who });
+      expect(evaluate(f).join('\n')).toMatch(new RegExp(`admin Safe ${SAFE} owner ${who} is the ${label} of vault ${V1}`));
+    }
+  });
+
+  test('stellarFacts: an admin signer that is owner 1 or owner 2 of a live vault, other than the stamped pair, is found', async () => {
+    const OLDCO = G(); const OLDCOLD = G();
+    for (const [slot, who, label] of [[1, OLDCO, 'co-signer'], [2, OLDCOLD, 'cold key']] as const) {
+      const { deps, state, horizon } = stellarWorld();
+      state.vaultOwners = slot === 1 ? [SOWNER0, OLDCO, SCOLD] : [SOWNER0, SCO, OLDCOLD];
+      horizon.accounts[SADMIN].signers[2].key = who;
+      const f = await stellarFacts(deps);
+      expect(f.platformKeys).toContainEqual({ label: `${label} of vault ${SV}`, key: who });
+      expect(evaluate(f).join('\n')).toMatch(new RegExp(`admin account ${SADMIN} signer ${who} is the ${label} of vault ${SV}`));
+    }
+  });
+
+  test('the stamped pair keeps its own label when the vaults carry it', async () => {
+    const { deps, safe } = sepoliaWorld();
+    (safe.owners as string[])[2] = CO;
+    expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`admin Safe ${SAFE} owner ${CO} is the co-signer$`, 'm'));
+  });
 });

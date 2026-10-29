@@ -25,8 +25,10 @@
  *     is CUSTODY_STELLAR_ADMIN; no operator key is admin;
  *   - the admin really is a multisig (open item 5), and no platform key (the
  *     operator / Stellar sponsor, hot wallet and fee account, the co-signer,
- *     the cold key, every server key rail_vault_keys or rail_vaults records,
- *     on Sepolia also each forbidden address) can sign for it:
+ *     the cold key, every live vault's owner 1 and owner 2 (the old pair
+ *     while a replacement drains), every server key rail_vault_keys or
+ *     rail_vaults records, on Sepolia also each forbidden address) can sign
+ *     for it:
  *       Sepolia, CUSTODY_ADMIN: it has code (not an EOA, not an EIP-7702
  *       delegation); getThreshold() >= CUSTODY_MIN_SAFE_THRESHOLD (default
  *       2); getOwners() has at least threshold + 1 owners; none is a
@@ -37,7 +39,9 @@
  *       a contract; only ed25519 key signers (any hash-x, pre-auth or signed
  *       payload signer is a finding); medium threshold > 0; no single signer,
  *       the master key included, reaches it alone; the key signers together
- *       do; at least two key signers of weight > 0; high threshold not below
+ *       do, and still do without the heaviest of them (one lost key must not
+ *       lock the admin: three weight-1 signers at 2-of-3); at least two key
+ *       signers of weight > 0; high threshold not below
  *       medium; no signer (a signed payload's embedded key included) is a
  *       platform key;
  *   - the co-signer and the cold key are distinct and protected (stamped);
@@ -201,8 +205,8 @@ function guardianRemovalFloor(f: CustodyFacts): number {
  *     module enabled (a module executes without the owners' signatures).
  *   Stellar: the registry's admin is a classic account whose medium threshold
  *     (what Soroban auth needs) is above 0, which no single signer (the master
- *     key included) reaches alone, and which the signers together reach; at
- *     least two signers; and a high threshold (what changes the signers) not
+ *     key included) reaches alone, and which the signers together reach even
+ *     without the heaviest one; at least two signers; and a high threshold (what changes the signers) not
  *     below the medium one. Only ed25519 key signers count: any other signer
  *     (hash-x, pre-authorized transaction, signed payload) is a finding. A
  *     signer of weight 0 cannot sign, so it is ignored.
@@ -243,6 +247,13 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
     }
     const total = signers.reduce((t, s) => t + s.weight, 0);
     if (total < med) out.push(`${n}: admin account ${a} signers' total weight ${total} does not reach the medium threshold ${med}`);
+    else if (signers.length) {
+      // Like the Safe's threshold + 1 owners: one key may be lost, even the heaviest, and the admin can still act.
+      const heaviest = Math.max(...signers.map((s) => s.weight));
+      if (total - heaviest < med) {
+        out.push(`${n}: admin account ${a} signers' total weight ${total} less the heaviest signer's ${heaviest} is ${total - heaviest}, below the medium threshold ${med}: one lost key locks the admin; at least three weight-1 signers at 2-of-3`);
+      }
+    }
   }
   if (high < med) out.push(`${n}: admin account ${a} high threshold ${high} is below its medium threshold ${med}: fewer signers can change the signers than can act as admin`);
   if (signers.length < 2) out.push(`${n}: admin account ${a} has ${signers.length} signer(s) of weight > 0; at least 2 required`);
@@ -386,6 +397,21 @@ export function minSafeThresholdFromEnv(env: Record<string, string | undefined>)
 }
 
 /** The server keys the database knows (owner 0 of each vault, and every key row), labelled by vault. */
+/**
+ * Every live vault's owner 1 and owner 2. Normally the stamped co-signer and
+ * cold key (listed before these, so they keep their own label); during a
+ * co-signer or cold-key replacement (runbook §4.9) the old vaults still carry
+ * the old pair, and those keys still move money.
+ */
+function vaultCustodyKeys(vaults: VaultFact[]): { label: string; key: string }[] {
+  const out: { label: string; key: string }[] = [];
+  for (const v of vaults) {
+    if (v.owners[1]) out.push({ label: `co-signer of vault ${v.address}`, key: v.owners[1] });
+    if (v.owners[2]) out.push({ label: `cold key of vault ${v.address}`, key: v.owners[2] });
+  }
+  return out;
+}
+
 function serverKeys(rows: { address: string; dbOwner0?: string; keyOwners: string[] }[], vaults: VaultFact[]): { label: string; key: string }[] {
   const out: { label: string; key: string }[] = [];
   for (const r of rows) for (const k of [r.dbOwner0 ?? '', ...r.keyOwners]) if (k) out.push({ label: `server key of vault ${r.address}`, key: k });
@@ -674,6 +700,7 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
       { label: 'operator key', key: d.operator }, { label: 'co-signer', key: cosigner }, { label: 'cold key', key: cold },
       ...forbidden.map((key) => ({ label: 'forbidden address', key })),
       ...serverKeys([...rows.live, ...rows.retired], vaults),
+      ...vaultCustodyKeys(vaults),
     ],
   };
 }
@@ -756,6 +783,7 @@ export async function stellarFacts(d: StellarCheckDeps): Promise<CustodyFacts> {
       ...d.operatorKeys.map((key) => ({ label: 'operator key', key })),
       { label: 'co-signer', key: cosigner }, { label: 'cold key', key: cold },
       ...serverKeys([...rows.live, ...rows.retired], vaults),
+      ...vaultCustodyKeys(vaults),
     ],
   };
 }
