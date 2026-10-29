@@ -359,10 +359,12 @@ Calls:
   - A manual move and the engine's drain out of the same vault race: the second `execute` reverts on the balance, and the engine retries its own every pass, stuck PROPOSED.
 - **Move it by hand only** when its owner 0 is declared too (the engine plans nothing for such a vault), or when the deal-engine is down. First check that no engine drain is pending out of it:
   ```sql
-  SELECT id, reason, amount, to_address, ready_at, error FROM rail_vault_moves
+  SELECT id, reason, amount, to_address, ref, ready_at, propose_tx, signed, error FROM rail_vault_moves
    WHERE from_vault = (SELECT id FROM rail_vaults WHERE address = '<vault>') AND status = 'PROPOSED';
   ```
-  If a row comes back, do not build a manual move: let that one run (anyone may submit `execute(id)` once its delay is over; the deal-engine records it on its next pass), and move by hand only what it leaves, after it executed. Otherwise, with `custody:sign` (§4.8):
+  The move's id on the chain is the vault's `transferId(to_address, amount, ref)` on Sepolia (Etherscan, Read tab), and on Stellar the row's `signed` (the vault's `transfer_id`). The vault's `pending(id)` shows whether it is on the chain.
+  - A row whose `error` starts with `[unconfirmed]`, whose `ready_at` (for such a row, its broadcast deadline) has passed, and whose id the vault does not hold as pending (nor as `spent`) is not on the chain. Set it FAILED by hand before the manual move, or the deal-engine may still broadcast it when it runs again: `UPDATE rail_vault_moves SET status = 'FAILED' WHERE id = '<id>' AND status = 'PROPOSED';`. On Sepolia, if `signed` holds a co-signature, a refill's amount stays counted by the co-signer until its id is spent (§9.3, §9.4).
+  - If any other row comes back, do not build a manual move: let that one run (anyone may submit `execute(id)` once its delay is over; the deal-engine records it on its next pass), and move by hand only what it leaves, after it executed. Otherwise, with `custody:sign` (§4.8):
   - Owner 0 healthy (the deal-engine is down), as owner 0 and the co-signer:
     1. Build a `transfer` payload as in step 2 above. On Stellar: `--a <owner 0 G…> --b <co-signer G…>`.
     2. On the deal-engine host: `custody:sign:host owner0 --payload move.json --out owner0.sig.json`, then `custody:sign:host cosigner --payload move.json --reason ROTATION --out cosigner.sig.json`.
@@ -756,7 +758,8 @@ The rehearsal:
    - an owner rescue (`--kind rescue`, §4.3) through to `execute`;
    - the dead-man alert: stop the rehearsal co-signer and confirm that the heartbeat service's "down" alert arrives within period plus grace (§2.7), and that it recovers after the restart;
    - a watch-only watcher (`COSIGNER_WATCH_ONLY=1`, §4.7) on a separate machine: it starts, pages a proposal as `co-signature not checked (watch-only)`, and pings its own heartbeat;
-   - a forced re-broadcast (§9.4): make one Sepolia refill's broadcast fail after the co-signer signed (for example, the operator without gas), and confirm that the next pass re-broadcasts it with the stored co-signature and does not ask the co-signer again (the audit log shows one signature).
+   - a forced re-broadcast (§9.4): make one Sepolia refill's broadcast fail after the co-signer signed (for example, the operator without gas), and confirm that the next pass re-broadcasts it with the stored co-signature and does not ask the co-signer again (the audit log shows one signature);
+   - a delisting, per chain: a guardian declares a funded rehearsal vault itself (§4.2), and the deal-engine, on its own, stops refilling from it, opens a replacement, drains the vault into it by ROTATION (co-signed by the co-signer) and retires it once empty, with no manual move.
 8. File the record (tx hashes, outputs, any fixes made) with the review. Any code fix restarts the gate.
 
 ### 5.1 Prerequisites
