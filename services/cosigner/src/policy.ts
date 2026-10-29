@@ -7,7 +7,11 @@
  * The rules, in order of what they stop:
  *   - the amount must be a positive bigint (a runtime NaN or string would
  *     slip past every comparison below, so it is refused first);
- *   - only vaults the registry built, still listed, that this key co-owns;
+ *   - only vaults the registry built, still listed, that this key co-owns,
+ *     and whose owner 0 (the deal-engine's server key) no guardian has
+ *     declared: a move out of such a vault would only revert on chain, while
+ *     an EVM co-signature never expires and would hold refill headroom until
+ *     spent. Refused for every reason, before any limit is counted;
  *   - only to a listed, undeclared destination of the right kind for the
  *     reason (a refill goes to the hot wallet, a rotation or spread to a
  *     vault), and a destination vault must itself have been built by the
@@ -34,7 +38,8 @@
  *     Take a lock (or a transaction) around read counters -> decide -> record
  *     the signature.
  *   - A source vault declared compromised is covered by `vaultListed` being
- *     false, since declaring a vault delists it.
+ *     false, since declaring a vault delists it. Its owner 0 declared is
+ *     `sourceServerHealthy` being false: declaring a key delists nothing.
  */
 export type Reason = 'REFILL' | 'ROTATION' | 'SPREAD';
 export interface MoveRequest { network: string; vault: string; to: string; amount: bigint; reason: Reason }
@@ -51,6 +56,12 @@ export interface ChainFacts {
   hotBalance: bigint;
   /** Refills this co-signer signed that have not yet executed. */
   pendingRefills: bigint;
+  /**
+   * The source vault's owner at index 0 (the server key; owner order is fixed
+   * [server, cosigner, cold]) is not declared compromised in the registry.
+   * False for a vault the registry did not build: its owners are not trusted.
+   */
+  sourceServerHealthy: boolean;
 }
 export interface Limits { perMove: bigint; per24h: bigint; hotCeiling: bigint }
 export interface Decision { ok: boolean; reason?: string }
@@ -63,6 +74,7 @@ export function decide(req: MoveRequest, facts: ChainFacts, limits: Limits, sign
   if (!facts.vaultFromRegistry) return no('vault not built by the registry');
   if (!facts.vaultListed) return no('vault not listed');
   if (!facts.iAmOwner) return no('not an owner of this vault');
+  if (!facts.sourceServerHealthy) return no('source server key declared');
   if (facts.destinationKind === 'none') return no('destination not listed');
   if (facts.destinationCompromised) return no('destination compromised');
   if (facts.destinationKind === 'vault') {

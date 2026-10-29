@@ -5,7 +5,7 @@ const limits: Limits = { perMove: 500_000n * U, per24h: 1_000_000n * U, hotCeili
 const facts = (p: Partial<ChainFacts> = {}): ChainFacts => ({
   vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
   destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
-  destinationCompromised: false, hotBalance: 10_000n * U, pendingRefills: 0n, ...p,
+  destinationCompromised: false, hotBalance: 10_000n * U, pendingRefills: 0n, sourceServerHealthy: true, ...p,
 });
 const req = (p: Partial<MoveRequest> = {}): MoveRequest => ({
   network: 'ethereum-sepolia', vault: '0xv', to: '0xhot', amount: 50_000n * U, reason: 'REFILL', ...p,
@@ -133,5 +133,18 @@ describe('a destination vault must be co-owned by the co-signer and the cold key
   );
   test('a hot destination does not need the owner check', () => {
     expect(decide(req(), facts({ destinationKind: 'hot', destinationOwnersOk: false }), limits, 0n).ok).toBe(true);
+  });
+});
+
+describe('a vault whose owner 0 (the server key) a guardian declared', () => {
+  const declared = { sourceServerHealthy: false } as const;
+  test.each(['REFILL', 'ROTATION', 'SPREAD'] as const)('a %s out of it is refused', (reason) => {
+    const f = reason === 'REFILL' ? facts(declared) : facts({ ...toVault, ...declared });
+    expect(decide(req({ reason }), f, limits, 0n)).toEqual({ ok: false, reason: 'source server key declared' });
+  });
+  test('refused before any limit is counted: the refusal names the key, not a limit', () => {
+    const overEverything = facts({ ...declared, hotBalance: limits.hotCeiling, pendingRefills: limits.hotCeiling });
+    expect(decide(req({ amount: limits.perMove + 1n }), overEverything, limits, limits.per24h))
+      .toEqual({ ok: false, reason: 'source server key declared' });
   });
 });

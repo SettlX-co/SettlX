@@ -19,7 +19,8 @@ const me = stellarKey.publicKey();
 
 const hotFacts = (p: Partial<BaseFacts> = {}): BaseFacts => ({
   vaultFromRegistry: true, vaultListed: true, iAmOwner: true, destinationKind: 'hot',
-  destinationFromRegistry: false, destinationOwnersOk: false, destinationCompromised: false, hotBalance: 0n, ...p,
+  destinationFromRegistry: false, destinationOwnersOk: false, destinationCompromised: false, hotBalance: 0n,
+  sourceServerHealthy: true, ...p,
 });
 
 function deps(overrides: Partial<Deps> = {}): Deps {
@@ -106,6 +107,15 @@ test('refuses an unsigned request and a policy violation', async () => {
   expect((await call(port, EVM, body, false)).status).toBe(401);
   expect((await call(port, EVM, body)).status).toBe(403);
   expect(d.audit.proposalsSigned('ethereum-sepolia').size).toBe(0);
+});
+
+test('a move out of a vault whose server key is declared is refused, logged, and counts nothing', async () => {
+  const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts({ sourceServerHealthy: false }), settled: async () => 'open' as const } });
+  const port = await start(d);
+  const r = await call(port, EVM, evmBody());
+  expect(r).toEqual({ status: 403, json: { error: 'source server key declared' } });
+  expect(d.audit.signedSince('ethereum-sepolia', 0)).toBe(0n);
+  expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
 });
 
 test('refuses a replayed, a stale, an edited and a re-pathed request', async () => {

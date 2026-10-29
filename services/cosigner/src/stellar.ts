@@ -87,6 +87,9 @@ export async function readStellarFacts(view: View, c: StellarChain, vault: strin
   ]);
   const owners = async (v: string) => (await view(v, 'owners', [])) as string[];
   const [vaultOwners, toOwners] = await Promise.all([vaultBuilt === true ? owners(vault) : null, toBuilt === true ? owners(to) : null]);
+  // Owner 0 (the server key; the order [server, cosigner, cold] is fixed) and whether a guardian declared it.
+  const server = vaultOwners?.[0];
+  const serverDeclared = typeof server === 'string' ? await view(c.registry, 'is_compromised', [a(server)]) : null;
   return {
     vaultFromRegistry: vaultBuilt === true,
     vaultListed: Number(vaultKind) === KIND_VAULT,
@@ -99,6 +102,7 @@ export async function readStellarFacts(view: View, c: StellarChain, vault: strin
     destinationOwnersOk: toOwners?.[1] === c.me && toOwners?.[2] === c.cold,
     destinationCompromised: toCompromised === true,
     hotBalance: BigInt(hotBalance as bigint),
+    sourceServerHealthy: serverDeclared === false,
   };
 }
 

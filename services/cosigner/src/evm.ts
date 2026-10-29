@@ -31,6 +31,7 @@ const REGISTRY = [
   'function isCompromised(address) view returns (bool)',
 ];
 const VAULT = [
+  'function owner0() view returns (address)',
   'function owner1() view returns (address)',
   'function owner2() view returns (address)',
   'function spent(bytes32) view returns (bool)',
@@ -75,7 +76,12 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
     const k = new ethers.Contract(v, VAULT, runner);
     return Promise.all([k.owner1() as Promise<string>, k.owner2() as Promise<string>]);
   };
-  const [vaultOwners, toOwners] = await Promise.all([vaultBuilt ? owners(vault) : null, toBuilt ? owners(to) : null]);
+  // Owner 0 (the server key) of the source vault, and whether a guardian declared it.
+  const serverDeclared = async (v: string): Promise<boolean> =>
+    r.isCompromised(await (new ethers.Contract(v, VAULT, runner).owner0() as Promise<string>)) as Promise<boolean>;
+  const [vaultOwners, toOwners, sourceServerDeclared] = await Promise.all([
+    vaultBuilt ? owners(vault) : null, toBuilt ? owners(to) : null, vaultBuilt ? serverDeclared(vault) : null,
+  ]);
   const toKind = Number(toEntry[0]);
   return {
     vaultFromRegistry: vaultBuilt,
@@ -90,6 +96,7 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
     destinationOwnersOk: toOwners !== null && same(toOwners[0], c.me) && same(toOwners[1], c.cold),
     destinationCompromised: toCompromised,
     hotBalance,
+    sourceServerHealthy: sourceServerDeclared === false,
   };
 }
 

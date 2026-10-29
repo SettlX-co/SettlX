@@ -73,7 +73,7 @@ test('a refill from a co-owned registry vault to the configured hot wallet', asy
   expect(await readStellarFacts(v, chain, vault, hot)).toEqual({
     vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
     destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
-    destinationCompromised: false, hotBalance: 7n,
+    destinationCompromised: false, hotBalance: 7n, sourceServerHealthy: true,
   });
 });
 
@@ -100,6 +100,24 @@ test('another key in owner slot 1, another hot wallet, a declared destination', 
   });
   expect(await readStellarFacts(v, chain, vault, otherHot)).toMatchObject({ iAmOwner: false, destinationKind: 'none' });
   expect(await readStellarFacts(v, chain, vault, hot)).toMatchObject({ destinationKind: 'hot', destinationCompromised: true });
+});
+
+test('the source server key is owner index 0 of the vault, checked with the registry', async () => {
+  const vault = C(3); const key0 = G();
+  const base = { fromRegistry: [vault], kinds: { [vault]: 1, [hot]: 2 }, live: [vault, hot], owners: { [vault]: [key0, me, cold] } };
+  expect((await readStellarFacts(stubView(base), chain, vault, hot)).sourceServerHealthy).toBe(true);
+  const declared = stubView({ ...base, compromised: [key0] });
+  expect((await readStellarFacts(declared, chain, vault, hot)).sourceServerHealthy).toBe(false);
+  expect(declared.calls).toContain(`${registry}.is_compromised(${key0})`);
+  // Only index 0: the co-signer or the cold key declared is not the server key.
+  expect((await readStellarFacts(stubView({ ...base, compromised: [me, cold] }), chain, vault, hot)).sourceServerHealthy).toBe(true);
+});
+
+test('a vault the registry did not build has no trusted owner 0: not healthy', async () => {
+  const vault = C(3);
+  const v = stubView({ kinds: { [vault]: 1, [hot]: 2 }, live: [vault, hot], owners: { [vault]: [G(), me, cold] } });
+  expect((await readStellarFacts(v, chain, vault, hot)).sourceServerHealthy).toBe(false);
+  expect(v.calls.some((c) => c.startsWith(`${vault}.owners`))).toBe(false);
 });
 
 test('a signed refill counts until it is spent, or until its authorisation expired unused', async () => {

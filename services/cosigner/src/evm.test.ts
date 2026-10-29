@@ -44,6 +44,7 @@ const FRAGMENTS = [
   'function entries(address) view returns (uint8 kind, uint64 activeAt)',
   'function isDestination(address) view returns (bool)',
   'function isCompromised(address) view returns (bool)',
+  'function owner0() view returns (address)',
   'function owner1() view returns (address)',
   'function owner2() view returns (address)',
   'function balanceOf(address) view returns (uint256)',
@@ -69,12 +70,13 @@ function fakeRunner(table: Table): ethers.ContractRunner & { calls: string[] } {
 }
 
 const addr = () => ethers.Wallet.createRandom().address;
-const me = addr(); const cold = addr(); const hot = addr(); const registry = addr(); const token = addr();
+const me = addr(); const cold = addr(); const hot = addr(); const registry = addr(); const token = addr(); const server = addr();
 const chain: EvmChain = { registry, token, hot, cold, me };
 
 function world(over: {
   built?: string[]; entries?: Record<string, [number, number]>; live?: string[]; compromised?: string[];
-  owners?: Record<string, [string, string]>; hotBalance?: bigint;
+  /** owner1 and owner2; owner0 is `server` unless `owner0` names another. */
+  owners?: Record<string, [string, string]>; owner0?: Record<string, string>; hotBalance?: bigint;
 }): Table {
   const has = (list: string[] | undefined, a: string) => (list ?? []).some((x) => x.toLowerCase() === a.toLowerCase());
   const t: Table = {
@@ -90,7 +92,8 @@ function world(over: {
     [token.toLowerCase()]: { balanceOf: ([a]) => [a.toLowerCase() === hot.toLowerCase() ? (over.hotBalance ?? 0n) : 0n] },
   };
   for (const [v, [o1, o2]] of Object.entries(over.owners ?? {})) {
-    t[v.toLowerCase()] = { owner1: () => [o1], owner2: () => [o2] };
+    const o0 = over.owner0?.[v] ?? server;
+    t[v.toLowerCase()] = { owner0: () => [o0], owner1: () => [o1], owner2: () => [o2] };
   }
   return t;
 }
@@ -104,7 +107,7 @@ test('a refill from a co-owned factory vault to the configured hot wallet', asyn
   expect(await readEvmFacts(r, chain, vault, hot)).toEqual({
     vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
     destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
-    destinationCompromised: false, hotBalance: 42n,
+    destinationCompromised: false, hotBalance: 42n, sourceServerHealthy: true,
   });
 });
 
@@ -150,6 +153,25 @@ test('a declared destination and a delisted source vault', async () => {
   const vault = addr();
   const r = fakeRunner(world({ built: [vault], entries: { [hot]: [2, 0] }, live: [hot], compromised: [hot], owners: { [vault]: [me, cold] } }));
   expect(await readEvmFacts(r, chain, vault, hot)).toMatchObject({ vaultFromRegistry: true, vaultListed: false, destinationCompromised: true });
+});
+
+test('the source server key is owner index 0, read from the vault and checked against the registry', async () => {
+  const vault = addr(); const key0 = addr();
+  const base = { built: [vault], entries: { [vault]: [1, 0] as [number, number], [hot]: [2, 0] as [number, number] }, live: [vault, hot], owners: { [vault]: [me, cold] as [string, string] }, owner0: { [vault]: key0 } };
+  expect((await readEvmFacts(fakeRunner(world(base)), chain, vault, hot)).sourceServerHealthy).toBe(true);
+  // Declaring owner 0 is what the fact reports...
+  const declared = fakeRunner(world({ ...base, compromised: [key0] }));
+  expect((await readEvmFacts(declared, chain, vault, hot)).sourceServerHealthy).toBe(false);
+  expect(declared.calls).toContain(`${vault.toLowerCase()}.owner0`);
+  // ...and only owner 0: a declared owner 1 or owner 2 is not the server key.
+  expect((await readEvmFacts(fakeRunner(world({ ...base, compromised: [me, cold] })), chain, vault, hot)).sourceServerHealthy).toBe(true);
+});
+
+test('a vault the factory did not build has no trusted owner 0: not healthy, and never asked', async () => {
+  const vault = addr();
+  const r = fakeRunner(world({ entries: { [vault]: [1, 0], [hot]: [2, 0] }, live: [vault, hot], owners: { [vault]: [me, cold] } }));
+  expect((await readEvmFacts(r, chain, vault, hot)).sourceServerHealthy).toBe(false);
+  expect(r.calls.some((c) => c.startsWith(vault.toLowerCase()))).toBe(false);
 });
 
 test('a signed refill is settled once the vault marks its id spent', async () => {
