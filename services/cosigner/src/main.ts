@@ -69,19 +69,25 @@ async function main() {
       evm: sepolia && sSign && provider ? {
         chainId: SEPOLIA_CHAIN_ID, wallet: sSign.wallet,
         facts: (vault, to) => readEvmFacts(provider,
-          { registry: sepolia.registry, token: sepolia.token, hot: sepolia.hot, cold: sepolia.cold, me: sSign.wallet.address }, vault, to),
+          { registry: sepolia.registry, token: sepolia.token, hot: sepolia.hot, cold: sepolia.cold, me: sSign.wallet.address,
+            nextCosigner: sSign.nextCosigner, nextCold: sSign.nextCold }, vault, to),
         settled: (vault, id) => evmRefillSettled(provider, vault, id),
       } : null,
       stellar: stellar && xSign && view ? {
         keypair: xSign.keypair, passphrase: stellar.passphrase,
         facts: (vault, to) => readStellarFacts(view,
-          { registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, cold: stellar.cold, me: xSign.keypair.publicKey() }, vault, to),
+          { registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, cold: stellar.cold, me: xSign.keypair.publicKey(),
+            nextCosigner: xSign.nextCosigner, nextCold: xSign.nextCold }, vault, to),
         transferId: (vault, to, amount, saltHex) => stellarTransferId(view, vault, to, amount, saltHex),
         settled: (vault, id, validUntil) => stellarRefillSettled(view, latestLedger, vault, id, validUntil),
         latestLedger,
       } : null,
     }, c.signer.listen.port, c.signer.listen.host);
     console.log(`cosigner listening on ${c.signer.listen.host}:${c.signer.listen.port}`);
+    // A rotation to the next co-signer is a custody change: say so at every start.
+    for (const [chain, x] of [['Sepolia', sSign], ['Stellar', xSign]] as const) {
+      if (x?.nextCosigner) console.log(`${chain}: also signs ROTATIONs into vaults of the next co-signer ${x.nextCosigner} / cold ${x.nextCold ?? 'unchanged'}`);
+    }
   } else {
     console.log('watch-only monitor: no keys, no listener');
   }

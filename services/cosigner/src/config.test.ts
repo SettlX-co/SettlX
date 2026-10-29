@@ -152,3 +152,56 @@ test('the webhook and heartbeat URLs must be absolute http(s) URLs', () => {
     expect(() => loadConfig(env({ [k]: 'http://127.0.0.1:8080/x' }))).not.toThrow();
   }
 });
+
+describe('the next co-signer and cold key, for a co-signer rotation (runbook 4.4)', () => {
+  test('are off by default', () => {
+    const c = loadConfig(env());
+    expect(c.sepolia!.signing!.nextCosigner).toBeUndefined();
+    expect(c.sepolia!.signing!.nextCold).toBeUndefined();
+    expect(c.stellar!.signing!.nextCosigner).toBeUndefined();
+    expect(c.stellar!.signing!.nextCold).toBeUndefined();
+  });
+
+  test('are read per chain: an EVM address on Sepolia, a Stellar account on Stellar', () => {
+    const next = addr(); const nextCold = addr(); const xNext = Keypair.random().publicKey(); const xNextCold = Keypair.random().publicKey();
+    const c = loadConfig(env({
+      SEPOLIA_NEXT_COSIGNER: next.toLowerCase(), SEPOLIA_NEXT_COLD: nextCold,
+      STELLAR_NEXT_COSIGNER: xNext, STELLAR_NEXT_COLD: xNextCold,
+    }));
+    expect(c.sepolia!.signing!.nextCosigner).toBe(next);
+    expect(c.sepolia!.signing!.nextCold).toBe(nextCold);
+    expect(c.stellar!.signing!.nextCosigner).toBe(xNext);
+    expect(c.stellar!.signing!.nextCold).toBe(xNextCold);
+    expect(loadConfig(env({ SEPOLIA_NEXT_COSIGNER: next })).sepolia!.signing!.nextCold).toBeUndefined();
+  });
+
+  test('a malformed address is refused, naming the variable', () => {
+    expect(() => loadConfig(env({ SEPOLIA_NEXT_COSIGNER: 'nope' }))).toThrow(/SEPOLIA_NEXT_COSIGNER is not an EVM address/);
+    expect(() => loadConfig(env({ STELLAR_NEXT_COSIGNER: addr() }))).toThrow(/STELLAR_NEXT_COSIGNER is not a Stellar address/);
+    expect(() => loadConfig(env({ STELLAR_NEXT_COSIGNER: Keypair.random().publicKey(), STELLAR_NEXT_COLD: 'G123' })))
+      .toThrow(/STELLAR_NEXT_COLD is not a Stellar address/);
+  });
+
+  test('a next cold key without a next co-signer is refused: it would change nothing', () => {
+    expect(() => loadConfig(env({ SEPOLIA_NEXT_COLD: addr() }))).toThrow(/SEPOLIA_NEXT_COLD needs SEPOLIA_NEXT_COSIGNER/);
+    expect(() => loadConfig(env({ STELLAR_NEXT_COLD: Keypair.random().publicKey() }))).toThrow(/STELLAR_NEXT_COLD needs STELLAR_NEXT_COSIGNER/);
+  });
+
+  test('the next co-signer must be another key than this co-signer and the cold keys', () => {
+    const e = env();
+    expect(() => loadConfig({ ...e, SEPOLIA_NEXT_COSIGNER: evmKey.address })).toThrow(/SEPOLIA_NEXT_COSIGNER is this co-signer/);
+    expect(() => loadConfig({ ...e, SEPOLIA_NEXT_COSIGNER: e.SEPOLIA_COLD })).toThrow(/SEPOLIA_NEXT_COSIGNER is the cold key/);
+    const next = addr();
+    expect(() => loadConfig({ ...e, SEPOLIA_NEXT_COSIGNER: next, SEPOLIA_NEXT_COLD: next })).toThrow(/SEPOLIA_NEXT_COLD is SEPOLIA_NEXT_COSIGNER/);
+    expect(() => loadConfig({ ...e, SEPOLIA_NEXT_COSIGNER: next, SEPOLIA_NEXT_COLD: evmKey.address })).toThrow(/SEPOLIA_NEXT_COLD is this co-signer/);
+    expect(() => loadConfig({ ...e, STELLAR_NEXT_COSIGNER: xlmKey.publicKey() })).toThrow(/STELLAR_NEXT_COSIGNER is this co-signer/);
+    expect(() => loadConfig({ ...e, STELLAR_NEXT_COSIGNER: e.STELLAR_COLD })).toThrow(/STELLAR_NEXT_COSIGNER is the cold key/);
+  });
+
+  test('a watch-only monitor refuses them: it signs nothing', () => {
+    expect(() => loadConfig(env({
+      COSIGNER_WATCH_ONLY: '1', COSIGNER_HOST: undefined, COSIGNER_PORT: undefined, COSIGNER_HMAC_KEY_FILE: undefined,
+      SEPOLIA_COSIGNER_KEY_FILE: undefined, STELLAR_COSIGNER_SECRET_FILE: undefined, SEPOLIA_NEXT_COSIGNER: addr(),
+    }))).toThrow(/SEPOLIA_NEXT_COSIGNER must not be set on a watch-only monitor/);
+  });
+});

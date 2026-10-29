@@ -4,7 +4,7 @@ const U = 10n ** 6n;
 const limits: Limits = { perMove: 500_000n * U, per24h: 1_000_000n * U, hotCeiling: 500_000n * U };
 const facts = (p: Partial<ChainFacts> = {}): ChainFacts => ({
   vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
-  destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
+  destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false,
   destinationCompromised: false, hotBalance: 10_000n * U, pendingRefills: 0n, sourceServerHealthy: true, ...p,
 });
 const req = (p: Partial<MoveRequest> = {}): MoveRequest => ({
@@ -161,5 +161,60 @@ describe('a vault whose owner 0 (the server key) a guardian declared', () => {
     const overEverything = facts({ ...declared, hotBalance: limits.hotCeiling, pendingRefills: limits.hotCeiling });
     expect(decide(req({ amount: limits.perMove + 1n }), overEverything, limits, limits.per24h))
       .toEqual({ ok: false, reason: 'source server key declared' });
+  });
+});
+
+describe('a vault the registry built but no longer lists (retired, removed or declared)', () => {
+  const delisted = { vaultListed: false } as const;
+  test('a ROTATION out of it into a healthy, listed, registry-built vault co-owned by the co-signer and cold key is signed', () => {
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...toVault, ...delisted }), limits, 0n)).toEqual({ ok: true });
+    // Also when its owner 0 is declared: the co-signer + cold key way out of runbook 4.2.
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...toVault, ...delisted, sourceServerHealthy: false }), limits, 0n)).toEqual({ ok: true });
+  });
+  test.each(['REFILL', 'SPREAD'] as const)('a %s out of it is still refused', (reason) => {
+    const f = reason === 'REFILL' ? facts(delisted) : facts({ ...toVault, ...delisted });
+    expect(decide(req({ reason }), f, limits, 0n)).toEqual({ ok: false, reason: 'vault not listed' });
+  });
+  test.each([
+    ['not built by the registry', { vaultFromRegistry: false }, 'vault not built by the registry'],
+    ['not co-owned by this co-signer', { iAmOwner: false }, 'not an owner of this vault'],
+  ])('a ROTATION out of a delisted vault %s is refused', (_name, over, reason) => {
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...toVault, ...delisted, ...over }), limits, 0n)).toEqual({ ok: false, reason });
+  });
+  test.each([
+    ['not listed', { destinationKind: 'none' as const }, 'destination not listed'],
+    ['declared', { destinationCompromised: true }, 'destination compromised'],
+    ['not built by the registry', { destinationFromRegistry: false }, 'destination vault not built by the registry'],
+    ['not co-owned by the co-signer and cold key', { destinationOwnersOk: false }, 'destination vault not co-owned by the co-signer and cold key'],
+    ['the hot wallet', { destinationKind: 'hot' as const, destinationFromRegistry: false, destinationOwnersOk: false }, 'rotation or spread must go to a vault'],
+  ])('a ROTATION out of a delisted vault to a destination %s is refused', (_name, over, reason) => {
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...toVault, ...delisted, ...over }), limits, 0n)).toEqual({ ok: false, reason });
+  });
+  test('the per-move limit still holds', () => {
+    expect(decide(req({ reason: 'ROTATION', amount: limits.perMove + 1n }), facts({ ...toVault, ...delisted }), limits, 0n))
+      .toEqual({ ok: false, reason: 'above the per-move limit' });
+  });
+});
+
+describe('a destination co-owned by the next co-signer (NEXT_COSIGNER, with the cold key or NEXT_COLD)', () => {
+  const next = { destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: false, destinationOwnersNext: true } as const;
+  test('a ROTATION into it is signed, out of a listed or a delisted vault', () => {
+    expect(decide(req({ reason: 'ROTATION' }), facts(next), limits, 0n)).toEqual({ ok: true });
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...next, vaultListed: false }), limits, 0n)).toEqual({ ok: true });
+  });
+  test('a SPREAD into it is refused: only a rotation moves money to the next co-signer', () => {
+    expect(decide(req({ reason: 'SPREAD' }), facts(next), limits, 0n))
+      .toEqual({ ok: false, reason: 'destination vault not co-owned by the co-signer and cold key' });
+  });
+  test('a REFILL into it is refused', () => {
+    expect(decide(req(), facts(next), limits, 0n))
+      .toEqual({ ok: false, reason: 'destination vault not co-owned by the co-signer and cold key' });
+  });
+  test.each([
+    ['not built by the registry', { destinationFromRegistry: false }, 'destination vault not built by the registry'],
+    ['declared', { destinationCompromised: true }, 'destination compromised'],
+    ['not listed', { destinationKind: 'none' as const }, 'destination not listed'],
+  ])('a ROTATION into a next-pair vault %s is refused', (_name, over, reason) => {
+    expect(decide(req({ reason: 'ROTATION' }), facts({ ...next, ...over }), limits, 0n)).toEqual({ ok: false, reason });
   });
 });

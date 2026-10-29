@@ -19,7 +19,7 @@ const me = stellarKey.publicKey();
 
 const hotFacts = (p: Partial<BaseFacts> = {}): BaseFacts => ({
   vaultFromRegistry: true, vaultListed: true, iAmOwner: true, destinationKind: 'hot',
-  destinationFromRegistry: false, destinationOwnersOk: false, destinationCompromised: false, hotBalance: 0n,
+  destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationCompromised: false, hotBalance: 0n,
   sourceServerHealthy: true, ...p,
 });
 
@@ -126,6 +126,24 @@ test('a rotation out of such a vault into a co-owned registry vault is signed, a
   expect(d.audit.signedSince('ethereum-sepolia', 0)).toBe(0n);
   expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
   expect((await call(port, EVM, evmBody({ reason: 'SPREAD' }))).json).toEqual({ error: 'source server key declared' });
+});
+
+test('a rotation out of a delisted registry vault is signed; a spread or refill out of it is refused', async () => {
+  const delisted = { vaultListed: false, destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: true };
+  const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(delisted), settled: async () => 'open' as const } });
+  const port = await start(d);
+  expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
+  expect((await call(port, EVM, evmBody({ reason: 'SPREAD' }))).json).toEqual({ error: 'vault not listed' });
+  expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
+});
+
+test('a rotation into a vault of the next co-signer is signed; a spread into it is refused', async () => {
+  const next = { destinationKind: 'vault' as const, destinationFromRegistry: true, destinationOwnersOk: false, destinationOwnersNext: true };
+  const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, facts: async () => hotFacts(next), settled: async () => 'open' as const } });
+  const port = await start(d);
+  expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
+  expect((await call(port, EVM, evmBody({ reason: 'SPREAD' }))).json)
+    .toEqual({ error: 'destination vault not co-owned by the co-signer and cold key' });
 });
 
 test('refuses a replayed, a stale, an edited and a re-pathed request', async () => {

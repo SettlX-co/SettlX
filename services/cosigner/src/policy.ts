@@ -7,7 +7,12 @@
  * The rules, in order of what they stop:
  *   - the amount must be a positive bigint (a runtime NaN or string would
  *     slip past every comparison below, so it is refused first);
- *   - only vaults the registry built, still listed, that this key co-owns;
+ *   - only vaults the registry built that this key co-owns, still listed --
+ *     except for a ROTATION: a vault the registry built and no longer lists
+ *     (retired, removed, or itself declared) can only be emptied, and a
+ *     rotation into a vault of the set is the way to empty it. Nothing on
+ *     chain stops a delisted vault from proposing; the destination rules
+ *     below still hold in full;
  *   - no refill or spread out of a vault whose owner 0 (the deal-engine's
  *     server key) a guardian declared: paired with that key it would only
  *     revert on chain, while an EVM co-signature never expires and a refill
@@ -22,7 +27,10 @@
  *     registry and be co-owned by this co-signer and the configured cold key
  *     -- a stolen creator key can list a vault of [attacker, cosigner, cold],
  *     and "listed" alone would trust it. Owner 0 is a per-vault key and is
- *     deliberately not checked;
+ *     deliberately not checked. For a ROTATION only, a destination co-owned
+ *     by the NEXT co-signer (owner 1 = NEXT_COSIGNER, owner 2 = the cold key
+ *     or NEXT_COLD) also qualifies: that is how a retiring co-signer empties
+ *     its vaults into the ones its successor co-owns (runbook 4.4);
  *   - never more than `perMove` at once;
  *   - refills: never past `hotCeiling` in the hot wallet (counting refills
  *     already signed but not yet executed -- vault transfers wait at least
@@ -42,8 +50,10 @@
  *     Take a lock (or a transaction) around read counters -> decide -> record
  *     the signature.
  *   - A source vault declared compromised is covered by `vaultListed` being
- *     false, since declaring a vault delists it. Its owner 0 declared is
- *     `sourceServerHealthy` being false: declaring a key delists nothing.
+ *     false, since declaring a vault delists it: only a ROTATION may leave
+ *     it, as out of any delisted vault (its honest owners empty it, runbook
+ *     4.1). Its owner 0 declared is `sourceServerHealthy` being false:
+ *     declaring a key delists nothing.
  *   - ROTATION and SPREAD signatures are never counted toward `per24h` or
  *     `pendingRefills` (audit.ts counts REFILL lines only), so a rotation
  *     signed out of such a vault holds no refill headroom even if unused.
@@ -59,6 +69,12 @@ export interface ChainFacts {
   destinationFromRegistry: boolean;
   /** Destination vault's owner 1 is this co-signer and owner 2 is the configured cold key. */
   destinationOwnersOk: boolean;
+  /**
+   * Destination vault's owner 1 is the configured next co-signer
+   * (NEXT_COSIGNER) and owner 2 is the cold key or the configured NEXT_COLD.
+   * Always false when no next co-signer is configured. Counts for a ROTATION only.
+   */
+  destinationOwnersNext: boolean;
   destinationCompromised: boolean;
   hotBalance: bigint;
   /** Refills this co-signer signed that have not yet executed. */
@@ -79,7 +95,8 @@ export function decide(req: MoveRequest, facts: ChainFacts, limits: Limits, sign
   if (typeof req.amount !== 'bigint') return no('amount must be a bigint');
   if (req.amount <= 0n) return no('zero amount');
   if (!facts.vaultFromRegistry) return no('vault not built by the registry');
-  if (!facts.vaultListed) return no('vault not listed');
+  // A delisted vault can only be emptied: a rotation into the vault set, under every destination rule below.
+  if (!facts.vaultListed && req.reason !== 'ROTATION') return no('vault not listed');
   if (!facts.iAmOwner) return no('not an owner of this vault');
   // Only the co-signer + cold key rescue (a ROTATION) may leave a vault whose server key is declared.
   if (!facts.sourceServerHealthy && req.reason !== 'ROTATION') return no('source server key declared');
@@ -87,7 +104,8 @@ export function decide(req: MoveRequest, facts: ChainFacts, limits: Limits, sign
   if (facts.destinationCompromised) return no('destination compromised');
   if (facts.destinationKind === 'vault') {
     if (!facts.destinationFromRegistry) return no('destination vault not built by the registry');
-    if (!facts.destinationOwnersOk) return no('destination vault not co-owned by the co-signer and cold key');
+    const nextPair = req.reason === 'ROTATION' && facts.destinationOwnersNext;
+    if (!facts.destinationOwnersOk && !nextPair) return no('destination vault not co-owned by the co-signer and cold key');
   }
   if (req.amount > limits.perMove) return no('above the per-move limit');
   if (req.reason === 'REFILL') {

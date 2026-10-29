@@ -68,6 +68,9 @@ export interface StellarChain {
   hot: string;
   cold: string;
   me: string;
+  /** STELLAR_NEXT_COSIGNER / STELLAR_NEXT_COLD: as EvmChain's nextCosigner / nextCold. */
+  nextCosigner?: string;
+  nextCold?: string;
 }
 
 const KIND_VAULT = 1;
@@ -100,6 +103,8 @@ export async function readStellarFacts(view: View, c: StellarChain, vault: strin
       : 'none',
     destinationFromRegistry: toBuilt === true,
     destinationOwnersOk: toOwners?.[1] === c.me && toOwners?.[2] === c.cold,
+    destinationOwnersNext: c.nextCosigner !== undefined && toOwners?.[1] === c.nextCosigner
+      && (toOwners?.[2] === c.cold || (c.nextCold !== undefined && toOwners?.[2] === c.nextCold)),
     destinationCompromised: toCompromised === true,
     hotBalance: BigInt(hotBalance as bigint),
     sourceServerHealthy: serverDeclared === false,

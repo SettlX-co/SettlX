@@ -27,17 +27,27 @@ import type { Limits } from './policy';
  * it. MONITOR_STALL_MINUTES (default 30) is how long a watch may stay behind
  * the chain head before it pages a stall.
  *
+ * SEPOLIA_NEXT_COSIGNER / STELLAR_NEXT_COSIGNER (optional) name the
+ * co-signer taking over, and SEPOLIA_NEXT_COLD / STELLAR_NEXT_COLD (optional,
+ * only with the next co-signer) the cold key taking over with it. While set,
+ * this co-signer also signs a ROTATION into a vault its successor co-owns
+ * (owner 1 = the next co-signer, owner 2 = the cold key or the next cold
+ * key), so it can empty its vaults into theirs (runbook 4.4). Never a REFILL
+ * or a SPREAD. The next co-signer is never this co-signer or the cold key.
+ *
  * COSIGNER_WATCH_ONLY=1 (exactly "1") is a guardian's second watcher: the
  * same monitor with no listener, no HMAC key, no signing keys and no limits.
  * A key file set there is refused, so a watcher can never sign.
  */
 const FORBIDDEN = ['COSIGNER_HMAC_KEY', 'SEPOLIA_COSIGNER_KEY', 'STELLAR_COSIGNER_SECRET'];
+const NEXT = ['SEPOLIA_NEXT_COSIGNER', 'SEPOLIA_NEXT_COLD', 'STELLAR_NEXT_COSIGNER', 'STELLAR_NEXT_COLD'];
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   for (const k of FORBIDDEN) if (env[k]) throw new Error(`${k} must not be set: put the key in a file and set ${k}_FILE`);
   const watchOnly = env.COSIGNER_WATCH_ONLY === '1';
   if (watchOnly) {
     for (const k of FORBIDDEN.map((f) => `${f}_FILE`)) if (env[k]) throw new Error(`${k} must not be set on a watch-only monitor: it holds no keys`);
+    for (const k of NEXT) if (env[k]) throw new Error(`${k} must not be set on a watch-only monitor: it signs nothing`);
   }
   const need = (k: string) => { const v = env[k]; if (!v) throw new Error(`${k} is required`); return v; };
   const file = (k: string) => {
@@ -66,6 +76,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:')) throw new Error(`${k} must be an absolute http(s) URL`);
     return v;
   };
+  /**
+   * The optional next co-signer and next cold key of one chain. `me` is this
+   * co-signer's own address there, `cold` the current cold key; `parse`
+   * validates one address and returns it in its canonical form.
+   */
+  const nextPair = (prefix: string, me: string, cold: string, parse: (k: string) => string, same: (a: string, b: string) => boolean) => {
+    const [kc, kd] = [`${prefix}_NEXT_COSIGNER`, `${prefix}_NEXT_COLD`];
+    if (!env[kc]) {
+      if (env[kd]) throw new Error(`${kd} needs ${kc}: a next cold key alone would change nothing`);
+      return { nextCosigner: undefined, nextCold: undefined };
+    }
+    const nextCosigner = parse(kc);
+    if (same(nextCosigner, me)) throw new Error(`${kc} is this co-signer`);
+    if (same(nextCosigner, cold)) throw new Error(`${kc} is the cold key`);
+    const nextCold = env[kd] ? parse(kd) : undefined;
+    if (nextCold !== undefined) {
+      if (same(nextCold, nextCosigner)) throw new Error(`${kd} is ${kc}`);
+      if (same(nextCold, me)) throw new Error(`${kd} is this co-signer`);
+    }
+    return { nextCosigner, nextCold };
+  };
   const limits = (prefix: string, decimals: number): Limits => {
     const u = (k: string) => amount(k, decimals);
     return { perMove: u(`${prefix}_PER_MOVE`), per24h: u(`${prefix}_PER_24H`), hotCeiling: u(`${prefix}_HOT_CEILING`) };
@@ -84,18 +115,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 
   const sepolia = env.SEPOLIA_RPC ? (() => {
     const decimals = decimalsOf('SEPOLIA', 6);
+    const cold = evmAddress('SEPOLIA_COLD');
     const signing = watchOnly ? null : (() => {
       let wallet: ethers.Wallet;
       try { wallet = new ethers.Wallet(file('SEPOLIA_COSIGNER_KEY_FILE')); } catch (e) {
         if (e instanceof Error && e.message.startsWith('SEPOLIA_COSIGNER_KEY_FILE')) throw e;
         throw new Error('SEPOLIA_COSIGNER_KEY_FILE does not hold a valid private key');
       }
-      return { wallet, limits: limits('SEPOLIA', decimals) };
+      const next = nextPair('SEPOLIA', wallet.address, cold, evmAddress, (a, b) => a.toLowerCase() === b.toLowerCase());
+      return { wallet, limits: limits('SEPOLIA', decimals), ...next };
     })();
     return {
       rpc: need('SEPOLIA_RPC'), registry: evmAddress('SEPOLIA_REGISTRY'), factory: evmAddress('SEPOLIA_FACTORY'),
       token: evmAddress('SEPOLIA_TOKEN'), hot: evmAddress('SEPOLIA_PAYOUT'), escrow: evmAddress('SEPOLIA_ESCROW'),
-      cold: evmAddress('SEPOLIA_COLD'), startBlock: int('SEPOLIA_START_BLOCK'),
+      cold, startBlock: int('SEPOLIA_START_BLOCK'),
       payoutAlertAbove: (() => {
         const v = amount('PAYOUT_ALERT_ABOVE', decimals);
         if (v <= 0n) throw new Error('PAYOUT_ALERT_ABOVE must be above 0');
@@ -106,17 +139,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   })() : null;
 
   const stellar = env.STELLAR_RPC ? (() => {
+    const cold = stellarAddress('STELLAR_COLD');
     const signing = watchOnly ? null : (() => {
       let keypair: Keypair;
       try { keypair = Keypair.fromSecret(file('STELLAR_COSIGNER_SECRET_FILE')); } catch (e) {
         if (e instanceof Error && e.message.startsWith('STELLAR_COSIGNER_SECRET_FILE')) throw e;
         throw new Error('STELLAR_COSIGNER_SECRET_FILE does not hold a valid secret key');
       }
-      return { keypair, limits: limits('STELLAR', decimalsOf('STELLAR', 7)) };
+      const next = nextPair('STELLAR', keypair.publicKey(), cold, stellarAddress, (a, b) => a === b);
+      return { keypair, limits: limits('STELLAR', decimalsOf('STELLAR', 7)), ...next };
     })();
     return {
       rpc: need('STELLAR_RPC'), passphrase: need('STELLAR_PASSPHRASE'), registry: stellarAddress('STELLAR_REGISTRY'),
-      asset: stellarAddress('STELLAR_ASSET_CONTRACT'), hot: stellarAddress('STELLAR_HOT'), cold: stellarAddress('STELLAR_COLD'),
+      asset: stellarAddress('STELLAR_ASSET_CONTRACT'), hot: stellarAddress('STELLAR_HOT'), cold,
       startLedger: int('STELLAR_START_LEDGER'), signing,
     };
   })() : null;

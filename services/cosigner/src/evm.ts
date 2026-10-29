@@ -51,6 +51,15 @@ export interface EvmChain {
   cold: string;
   /** This co-signer's own address: owner 1 of every vault it co-signs for. */
   me: string;
+  /**
+   * SEPOLIA_NEXT_COSIGNER: the co-signer taking over. A vault it co-owns
+   * (owner 1) with the cold key or `nextCold` (owner 2) is a rotation
+   * destination too (policy.ts), so this co-signer can empty its vaults into
+   * its successor's.
+   */
+  nextCosigner?: string;
+  /** SEPOLIA_NEXT_COLD: the cold key taking over, together with `nextCosigner` only. */
+  nextCold?: string;
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -94,6 +103,8 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
       : 'none',
     destinationFromRegistry: toBuilt,
     destinationOwnersOk: toOwners !== null && same(toOwners[0], c.me) && same(toOwners[1], c.cold),
+    destinationOwnersNext: toOwners !== null && c.nextCosigner !== undefined && same(toOwners[0], c.nextCosigner)
+      && (same(toOwners[1], c.cold) || (c.nextCold !== undefined && same(toOwners[1], c.nextCold))),
     destinationCompromised: toCompromised,
     hotBalance,
     sourceServerHealthy: sourceServerDeclared === false,

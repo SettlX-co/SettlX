@@ -106,7 +106,7 @@ test('a refill from a co-owned factory vault to the configured hot wallet', asyn
   }));
   expect(await readEvmFacts(r, chain, vault, hot)).toEqual({
     vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
-    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
+    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false,
     destinationCompromised: false, hotBalance: 42n, sourceServerHealthy: true,
   });
 });
@@ -172,6 +172,40 @@ test('a vault the factory did not build has no trusted owner 0: not healthy, and
   const r = fakeRunner(world({ entries: { [vault]: [1, 0], [hot]: [2, 0] }, live: [vault, hot], owners: { [vault]: [me, cold] } }));
   expect((await readEvmFacts(r, chain, vault, hot)).sourceServerHealthy).toBe(false);
   expect(r.calls.some((c) => c.startsWith(vault.toLowerCase()))).toBe(false);
+});
+
+describe('the next co-signer (SEPOLIA_NEXT_COSIGNER / SEPOLIA_NEXT_COLD)', () => {
+  const next = addr(); const nextCold = addr();
+  const facts = async (destOwners: [string, string], c: EvmChain) => {
+    const vault = addr(); const dest = addr();
+    const r = fakeRunner(world({
+      built: [vault, dest], entries: { [vault]: [1, 0], [dest]: [1, 0] }, live: [vault, dest],
+      owners: { [vault]: [me, cold], [dest]: destOwners },
+    }));
+    return readEvmFacts(r, c, vault, dest);
+  };
+  test('a destination owned [*, next, cold] or [*, next, next cold] is the next pair', async () => {
+    const c = { ...chain, nextCosigner: next, nextCold };
+    expect(await facts([next, cold], c)).toMatchObject({ destinationOwnersOk: false, destinationOwnersNext: true });
+    expect(await facts([next, nextCold], c)).toMatchObject({ destinationOwnersOk: false, destinationOwnersNext: true });
+    expect(await facts([next, nextCold], { ...chain, nextCosigner: next })).toMatchObject({ destinationOwnersNext: false });
+    expect(await facts([next, cold], { ...chain, nextCosigner: next })).toMatchObject({ destinationOwnersNext: true });
+  });
+  test('owner 1 must be the next co-signer, and owner 2 the cold key or the next cold key', async () => {
+    const c = { ...chain, nextCosigner: next, nextCold };
+    expect(await facts([me, nextCold], c)).toMatchObject({ destinationOwnersOk: false, destinationOwnersNext: false });
+    expect(await facts([next, addr()], c)).toMatchObject({ destinationOwnersNext: false });
+    expect(await facts([addr(), cold], c)).toMatchObject({ destinationOwnersNext: false });
+    expect(await facts([me, cold], c)).toMatchObject({ destinationOwnersOk: true, destinationOwnersNext: false });
+  });
+  test('without a next co-signer configured nothing is the next pair', async () => {
+    expect(await facts([next, cold], chain)).toMatchObject({ destinationOwnersNext: false });
+  });
+  test('a destination the factory did not build is never the next pair', async () => {
+    const vault = addr(); const dest = addr();
+    const r = fakeRunner(world({ built: [vault], entries: { [vault]: [1, 0], [dest]: [1, 0] }, live: [vault, dest], owners: { [vault]: [me, cold], [dest]: [next, cold] } }));
+    expect(await readEvmFacts(r, { ...chain, nextCosigner: next }, vault, dest)).toMatchObject({ destinationOwnersNext: false });
+  });
 });
 
 test('a signed refill is settled once the vault marks its id spent', async () => {

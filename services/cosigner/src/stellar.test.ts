@@ -72,7 +72,7 @@ test('a refill from a co-owned registry vault to the configured hot wallet', asy
   const v = stubView({ fromRegistry: [vault], kinds: { [vault]: 1, [hot]: 2 }, live: [vault, hot], owners: { [vault]: [G(), me, cold] }, hotBalance: 7n });
   expect(await readStellarFacts(v, chain, vault, hot)).toEqual({
     vaultFromRegistry: true, vaultListed: true, iAmOwner: true,
-    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false,
+    destinationKind: 'hot', destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false,
     destinationCompromised: false, hotBalance: 7n, sourceServerHealthy: true,
   });
 });
@@ -83,6 +83,27 @@ test('a rotation needs the destination built by the registry and owned [*, me, c
   const v = stubView({ ...base, owners: { [vault]: [G(), me, cold], [dest]: [G(), me, cold], [rogue]: [G(), me, G()] } });
   expect(await readStellarFacts(v, chain, vault, dest)).toMatchObject({ destinationKind: 'vault', destinationFromRegistry: true, destinationOwnersOk: true });
   expect(await readStellarFacts(v, chain, vault, rogue)).toMatchObject({ destinationKind: 'vault', destinationOwnersOk: false });
+});
+
+test('the next co-signer (STELLAR_NEXT_COSIGNER / STELLAR_NEXT_COLD): owner 1 next, owner 2 the cold key or the next cold key', async () => {
+  const next = G(); const nextCold = G();
+  const facts = async (destOwners: string[], c: StellarChain, built = true) => {
+    const vault = C(3); const dest = C(4);
+    const v = stubView({
+      fromRegistry: built ? [vault, dest] : [vault], kinds: { [vault]: 1, [dest]: 1 }, live: [vault, dest],
+      owners: { [vault]: [G(), me, cold], [dest]: destOwners },
+    });
+    return readStellarFacts(v, c, vault, dest);
+  };
+  const c = { ...chain, nextCosigner: next, nextCold };
+  expect(await facts([G(), next, cold], c)).toMatchObject({ destinationOwnersOk: false, destinationOwnersNext: true });
+  expect(await facts([G(), next, nextCold], c)).toMatchObject({ destinationOwnersNext: true });
+  expect(await facts([G(), next, nextCold], { ...chain, nextCosigner: next })).toMatchObject({ destinationOwnersNext: false });
+  expect(await facts([G(), me, nextCold], c)).toMatchObject({ destinationOwnersOk: false, destinationOwnersNext: false });
+  expect(await facts([G(), next, G()], c)).toMatchObject({ destinationOwnersNext: false });
+  expect(await facts([next, me, cold], c)).toMatchObject({ destinationOwnersOk: true, destinationOwnersNext: false });
+  expect(await facts([G(), next, cold], chain)).toMatchObject({ destinationOwnersNext: false });
+  expect(await facts([G(), next, cold], c, false)).toMatchObject({ destinationOwnersNext: false });
 });
 
 test('a vault not built by the registry is never asked for its owners', async () => {
