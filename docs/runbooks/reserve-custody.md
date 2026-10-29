@@ -187,7 +187,8 @@ curl -s http://<cosigner tailscale name>:<COSIGNER_PORT>/v1/keys
 ```
 
 - At start, the service checks that `SEPOLIA_RPC` is chain 11155111 and that `STELLAR_RPC` serves `STELLAR_PASSPHRASE`. If either is wrong, it exits.
-- It checks that the payout's `token()` is `SEPOLIA_TOKEN`, so the float watch (§8) reads the right token. If not, it exits.
+- It checks that the payout's `token()` is `SEPOLIA_TOKEN`, so the float watch (§8) reads the right token, and that `PAYOUT_ALERT_ABOVE` is below the payout's `maxPayout()`, so a stolen payer key paying `maxPayout` at a time still pages. If either fails, it exits.
+- It logs which networks it watches and from which block and ledger: `monitor watching Sepolia from block …, Stellar from ledger …` (`monitor (watch-only) watching …` on a guardian's watcher, §4.7). It refuses to start with neither `SEPOLIA_RPC` nor `STELLAR_RPC` set.
 - It then reads the factory's `cosigner()`/`cold()` and the Stellar registry's `keys()`. Any difference from its own key or from `SEPOLIA_COLD`/`STELLAR_COLD` is paged as URGENT. See §8 and §9.6.
 - Within a minute the heartbeat check (§2.7) shows a first ping, and `journalctl -u settlx-cosigner` has no `heartbeat not delivered`.
 
@@ -200,7 +201,9 @@ The monitor runs inside the co-signer process, so it cannot page its own death. 
 - a watch's poll failed in that pass (RPC down, a page that could not be delivered);
 - a watch has been behind the chain head for longer than `MONITOR_STALL_MINUTES`.
 
-A failed ping is logged (`heartbeat not delivered: …`) and sent again after the next pass. It never stops the service. Nothing is pinged before the first pass completes.
+A failed ping is logged (`heartbeat not delivered: …`) and sent again after the next pass. It never stops the service. Nothing is pinged before the first pass completes, and never by a monitor with no network to watch (the service refuses to start without one).
+
+**One loop for both chains.** Each pass runs the Sepolia and the Stellar watch side by side and waits for both, so that one ping means both chains are healthy. The cost: a long pass on one chain delays the other chain's next pass. A routine pass takes seconds. A catch-up pass can take minutes, for example a new watcher started from the deploy block, which reads up to 40,000 Sepolia blocks per pass, or an RPC answering every call at the 15-second timeout. The other chain's pages then arrive minutes late, but none is lost: its cursor has not moved, and the next pass reads from it.
 
 **Set it up once:**
 1. Create a check on a dead-man service, for example healthchecks.io (hosted or self-hosted). Use an account the deal-engine host has no credentials for, and add every guardian to the project.
@@ -937,7 +940,11 @@ The v2 `RedemptionPayout` (`SEPOLIA_PAYOUT`) and `DepositEscrow` (`SEPOLIA_ESCRO
 | `Sepolia payout float sent <amount> to <to> (above PAYOUT_ALERT_ABOVE, <threshold>)` | A transfer of `SEPOLIA_TOKEN` out of the payout above the threshold, in token base units: a large redemption (`payout`; its fee leg to the fee vault is a separate transfer), a `park` into a vault, or an admin `drain`. | Tie it to a redemption the deal-engine made, a planned park, or an announced drain; Etherscan shows which function. If you cannot: a guardian pauses the payout, then the Safe revokes the key that moved it. |
 | `Sepolia payout unrecognised event …` / `Sepolia escrow unrecognised event …` | An event the monitor does not know. | Look the transaction up on Etherscan. |
 
-Transfers at or below `PAYOUT_ALERT_ABOVE` do not page. A stolen payer key that pays out just under it, many times, shows only as the float emptying and as refill proposals (low priority). Keep the threshold well below `maxPayout`; the float itself is bounded by `SEPOLIA_HOT_CEILING`.
+Transfers at or below `PAYOUT_ALERT_ABOVE` do not page. A stolen payer key that pays out just under it, many times, shows only as the float emptying and as refill proposals (low priority). Keep the threshold well below `maxPayout`; the float itself is bounded by `SEPOLIA_HOT_CEILING`. The service refuses to start unless the threshold is below `maxPayout` (§2.6). After a `MaxPayoutSet` that lowers the cap to or under the threshold, it keeps running, but the next restart fails until you lower `PAYOUT_ALERT_ABOVE`.
+
+**Gross and net.** The watch compares each token transfer, not the redemption. A `payout` of `gross` sends `net` (gross minus the fee) to the customer and the fee to the fee vault, as two transfers. A redemption whose gross is just above the threshold pages only if its net leg is above it too.
+
+**No replay for an upgraded co-signer.** A co-signer that already has a cursor (`audit.log.sepolia-cursor`) resumes from it. The payout and escrow watch starts at that block: their earlier history (role grants, `MaxPayoutSet`, pauses, float transfers) is not paged. After upgrading, check the payout's and the escrow's role holders, `maxPayout()` and `paused()` once by hand on Etherscan. To page that history instead, stop the service, set the cursor file to the payout's deploy block minus one, and restart. Expect the registry and vault pages from that range to repeat.
 
 ### Stellar: no payout or escrow contract to watch
 

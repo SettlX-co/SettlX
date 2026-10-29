@@ -102,11 +102,11 @@ export function ticker(name: string, step: () => Promise<boolean>, page: Page, m
  * One monitor pass: every watch once, side by side (a tick never throws).
  * The heartbeat is pinged only when every watch was healthy, so a dead or
  * stuck watch silences it; a ping that fails is logged and the next pass
- * pings again.
+ * pings again. With no watch at all it never pings: nothing was watched.
  */
 export async function monitorPass(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>): Promise<void> {
   const healthy = await Promise.all(ticks.map((t) => t()));
-  if (!healthy.every(Boolean)) return;
+  if (healthy.length === 0 || !healthy.every(Boolean)) return;
   try { await beat(); } catch (e) {
     console.error('heartbeat not delivered:', e instanceof Error ? e.message : e);
   }
@@ -210,6 +210,23 @@ export interface EvmWatch {
 }
 
 const rpcRead = <T>(p: Promise<T>, what: string) => timed(p, RPC_TIMEOUT_MS, what);
+
+/** The two RedemptionPayout views the start-up check reads (an ethers Contract fits). */
+export interface PayoutView { token(): Promise<string>; maxPayout(): Promise<bigint> }
+
+/**
+ * At start: the float watch reads SEPOLIA_TOKEN's transfers out of the payout,
+ * so the payout must pay out that token, and its per-payment cap must be above
+ * PAYOUT_ALERT_ABOVE -- otherwise a stolen payer key paying maxPayout at a time
+ * would never page. Throws (the service exits) on either.
+ */
+export async function checkPayout(payout: PayoutView, token: string, payoutAlertAbove: bigint): Promise<void> {
+  const [paysOut, max] = await Promise.all([rpcRead(payout.token(), 'token'), rpcRead(payout.maxPayout(), 'maxPayout')]);
+  if (ethers.getAddress(paysOut) !== ethers.getAddress(token)) throw new Error(`SEPOLIA_PAYOUT pays out ${paysOut}, not SEPOLIA_TOKEN ${token}`);
+  if (payoutAlertAbove >= BigInt(max)) {
+    throw new Error(`PAYOUT_ALERT_ABOVE (${payoutAlertAbove}) must be below the payout's maxPayout (${max}), in token base units`);
+  }
+}
 
 /** Page on everything in blocks [fromBlock, toBlock]. Throws (cursor must not move) if any read or page fails. */
 export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, page: Page, fromBlock: number, toBlock: number): Promise<void> {

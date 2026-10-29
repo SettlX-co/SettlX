@@ -132,3 +132,23 @@ describe('watch-only (a guardian second watcher)', () => {
     expect(c.sepolia!.signing!.wallet.address).toBe(evmKey.address);
   });
 });
+
+test('a monitor with no network to watch is refused', () => {
+  expect(() => loadConfig(env({ SEPOLIA_RPC: undefined, STELLAR_RPC: undefined }))).toThrow(/at least one of SEPOLIA_RPC \/ STELLAR_RPC is required/);
+  expect(() => loadConfig(env({ SEPOLIA_RPC: undefined, STELLAR_RPC: undefined, COSIGNER_WATCH_ONLY: '1',
+    COSIGNER_HMAC_KEY_FILE: undefined, SEPOLIA_COSIGNER_KEY_FILE: undefined, STELLAR_COSIGNER_SECRET_FILE: undefined })))
+    .toThrow(/at least one of SEPOLIA_RPC \/ STELLAR_RPC is required/);
+});
+
+test('a zero or negative payout alert threshold is refused', () => {
+  for (const v of ['0', '-1', '0.0']) expect(() => loadConfig(env({ PAYOUT_ALERT_ABOVE: v }))).toThrow(/PAYOUT_ALERT_ABOVE must be above 0/);
+});
+
+test('the webhook and heartbeat URLs must be absolute http(s) URLs', () => {
+  for (const k of ['ALERT_WEBHOOK_URL', 'HEARTBEAT_URL']) {
+    for (const bad of ['hc-ping.com/abc', 'ftp://example.invalid/x', 'not a url', '/ping/abc']) {
+      expect(() => loadConfig(env({ [k]: bad }))).toThrow(new RegExp(`${k} must be an absolute http\\(s\\) URL`));
+    }
+    expect(() => loadConfig(env({ [k]: 'http://127.0.0.1:8080/x' }))).not.toThrow();
+  }
+});

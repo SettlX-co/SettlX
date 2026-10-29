@@ -6,7 +6,7 @@ import { Address, Contract, Keypair, nativeToScVal, rpc, StrKey, xdr } from '@st
 import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { alert, evmStep, heartbeat, monitorPass, pollEvm, pollStellar, stellarStep, ticker, type EvmWatch } from './monitor';
+import { alert, checkPayout, evmStep, heartbeat, monitorPass, pollEvm, pollStellar, stellarStep, ticker, type EvmWatch } from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
 type Page = { text: string; urgent: boolean };
@@ -439,4 +439,19 @@ test('heartbeat pings the URL, throws on a non-2xx answer or no answer, and does
   }
   await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`)).rejects.toThrow();
   await expect(heartbeat(undefined)).resolves.toBeUndefined();
+});
+
+test('a pass with no watch at all never pings the heartbeat', async () => {
+  let beats = 0;
+  await monitorPass([], async () => { beats++; });
+  expect(beats).toBe(0);
+});
+
+test('at start, the payout must pay out SEPOLIA_TOKEN and its cap must be above PAYOUT_ALERT_ABOVE', async () => {
+  const payoutView = (t: string, max: bigint) => ({ token: async () => t, maxPayout: async () => max });
+  await expect(checkPayout(payoutView(token, 1001n), token, 1000n)).resolves.toBeUndefined();
+  await expect(checkPayout(payoutView(token.toLowerCase(), 1001n), token, 1000n)).resolves.toBeUndefined();
+  await expect(checkPayout(payoutView(stranger, 1001n), token, 1000n)).rejects.toThrow(/SEPOLIA_PAYOUT pays out .*, not SEPOLIA_TOKEN/);
+  await expect(checkPayout(payoutView(token, 1000n), token, 1000n)).rejects.toThrow(/PAYOUT_ALERT_ABOVE \(1000\) must be below the payout's maxPayout \(1000\)/);
+  await expect(checkPayout(payoutView(token, 10n), token, 1000n)).rejects.toThrow(/maxPayout/);
 });

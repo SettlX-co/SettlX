@@ -6,7 +6,7 @@ import { AuditLog } from './audit';
 import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer } from './server';
-import { alert, evmTick, heartbeat, runMonitor, stellarTick, type Page } from './monitor';
+import { alert, checkPayout, evmTick, heartbeat, runMonitor, stellarTick, type Page } from './monitor';
 
 const SEPOLIA_CHAIN_ID = 11155111n;
 
@@ -29,9 +29,10 @@ async function main() {
   if (sepolia && provider) {
     const { chainId } = await provider.getNetwork();
     if (chainId !== SEPOLIA_CHAIN_ID) throw new Error(`SEPOLIA_RPC is chain ${chainId}, not Sepolia`);
-    // The float watch reads SEPOLIA_TOKEN's transfers: on another token it would see nothing.
-    const paysOut = ethers.getAddress(await new ethers.Contract(sepolia.hot, ['function token() view returns (address)'], provider).token() as string);
-    if (paysOut !== sepolia.token) throw new Error(`SEPOLIA_PAYOUT pays out ${paysOut}, not SEPOLIA_TOKEN ${sepolia.token}`);
+    const payoutView = new ethers.Contract(sepolia.hot,
+      ['function token() view returns (address)', 'function maxPayout() view returns (uint256)'], provider);
+    await checkPayout({ token: () => payoutView.token() as Promise<string>, maxPayout: () => payoutView.maxPayout() as Promise<bigint> },
+      sepolia.token, sepolia.payoutAlertAbove);
     if (sepolia.signing) {
       const me = sepolia.signing.wallet.address;
       const f = new ethers.Contract(sepolia.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
@@ -86,9 +87,11 @@ async function main() {
   }
 
   const ticks: (() => Promise<boolean>)[] = [];
+  const watched: string[] = [];
   if (sepolia && provider) {
     const reg = new ethers.Contract(sepolia.registry, ['function factoryBuilt(address) view returns (bool)'], provider);
     const k = cursor(`${c.auditPath}.sepolia-cursor`, sepolia.startBlock);
+    watched.push(`Sepolia from block ${k.lastDone + 1}`);
     ticks.push(evmTick(provider, {
       registry: sepolia.registry, factory: sepolia.factory, factoryBuilt: (a) => reg.factoryBuilt(a) as Promise<boolean>,
       payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, watchOnly: c.watchOnly,
@@ -96,11 +99,13 @@ async function main() {
   }
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
+    watched.push(`Stellar from ledger ${k.lastDone + 1}`);
     ticks.push(stellarTick(soroban, {
       registry: stellar.registry, watchOnly: c.watchOnly,
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
     }, audit, page, k.lastDone, k.save, c.stallMs));
   }
+  console.log(`monitor${c.watchOnly ? ' (watch-only)' : ''} watching ${watched.join(', ')}${c.heartbeat ? '' : '; no heartbeat (COSIGNER_DEV_NO_HEARTBEAT=1)'}`);
   void runMonitor(ticks, () => heartbeat(c.heartbeat));
 }
 

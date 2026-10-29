@@ -14,7 +14,10 @@ import type { Limits } from './policy';
  * Limits are written in whole tokens and converted to each network's token
  * units: SEPOLIA_DECIMALS (default 6, test USDC) and STELLAR_DECIMALS
  * (default 7: Stellar Asset Contract amounts are in stroops).
- * PAYOUT_ALERT_ABOVE (required with Sepolia) is in whole tokens too.
+ * PAYOUT_ALERT_ABOVE (required with Sepolia, above 0) is in whole tokens too;
+ * at start it must also be below the payout's maxPayout (main.ts).
+ * At least one network (SEPOLIA_RPC or STELLAR_RPC) is required. The webhook
+ * and heartbeat URLs must be absolute http(s) URLs.
  *
  * ALERT_WEBHOOK_URL is required. Only COSIGNER_DEV_NO_WEBHOOK=1 (exactly "1")
  * lets the service start without it, printing pages to the console instead;
@@ -56,12 +59,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     const v = need(k);
     try { return ethers.parseUnits(v, decimals); } catch { throw new Error(`${k} is not an amount`); }
   };
+  const url = (k: string) => {
+    const v = need(k);
+    let u: URL | null = null;
+    try { u = new URL(v); } catch { /* reported below */ }
+    if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:')) throw new Error(`${k} must be an absolute http(s) URL`);
+    return v;
+  };
   const limits = (prefix: string, decimals: number): Limits => {
     const u = (k: string) => amount(k, decimals);
     return { perMove: u(`${prefix}_PER_MOVE`), per24h: u(`${prefix}_PER_24H`), hotCeiling: u(`${prefix}_HOT_CEILING`) };
   };
 
   // What only the signing co-signer has: its listener and the key the deal-engine authenticates with.
+  // A monitor with nothing to watch would ping its heartbeat while watching nothing.
+  if (!env.SEPOLIA_RPC && !env.STELLAR_RPC) throw new Error('at least one of SEPOLIA_RPC / STELLAR_RPC is required');
+
   const signer = watchOnly ? null : (() => {
     const hmacHex = file('COSIGNER_HMAC_KEY_FILE');
     if (!/^([0-9a-fA-F]{2}){32,}$/.test(hmacHex)) throw new Error('COSIGNER_HMAC_KEY_FILE must hold at least 32 bytes of hex');
@@ -83,7 +96,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       rpc: need('SEPOLIA_RPC'), registry: evmAddress('SEPOLIA_REGISTRY'), factory: evmAddress('SEPOLIA_FACTORY'),
       token: evmAddress('SEPOLIA_TOKEN'), hot: evmAddress('SEPOLIA_PAYOUT'), escrow: evmAddress('SEPOLIA_ESCROW'),
       cold: evmAddress('SEPOLIA_COLD'), startBlock: int('SEPOLIA_START_BLOCK'),
-      payoutAlertAbove: amount('PAYOUT_ALERT_ABOVE', decimals), signing,
+      payoutAlertAbove: (() => {
+        const v = amount('PAYOUT_ALERT_ABOVE', decimals);
+        if (v <= 0n) throw new Error('PAYOUT_ALERT_ABOVE must be above 0');
+        return v;
+      })(),
+      signing,
     };
   })() : null;
 
@@ -108,9 +126,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     signer,
     auditPath: need('COSIGNER_AUDIT_PATH'),
     // The monitor exists to page someone: without a webhook it would only write to a log nobody reads.
-    webhook: env.COSIGNER_DEV_NO_WEBHOOK === '1' && !env.ALERT_WEBHOOK_URL ? undefined : need('ALERT_WEBHOOK_URL'),
+    webhook: env.COSIGNER_DEV_NO_WEBHOOK === '1' && !env.ALERT_WEBHOOK_URL ? undefined : url('ALERT_WEBHOOK_URL'),
     // A monitor that has died pages nobody; the dead-man check pages when these pings stop.
-    heartbeat: env.COSIGNER_DEV_NO_HEARTBEAT === '1' && !env.HEARTBEAT_URL ? undefined : need('HEARTBEAT_URL'),
+    heartbeat: env.COSIGNER_DEV_NO_HEARTBEAT === '1' && !env.HEARTBEAT_URL ? undefined : url('HEARTBEAT_URL'),
     stallMs: (env.MONITOR_STALL_MINUTES ? positive('MONITOR_STALL_MINUTES') : 30) * 60_000,
     sepolia,
     stellar,
