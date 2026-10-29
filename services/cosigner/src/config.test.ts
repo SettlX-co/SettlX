@@ -153,7 +153,7 @@ test('the webhook and heartbeat URLs must be absolute http(s) URLs', () => {
   }
 });
 
-describe('the next co-signer and cold key, for a co-signer rotation (runbook 4.4)', () => {
+describe('the next co-signer and cold key, for a co-signer rotation (runbook 4.9)', () => {
   test('are off by default', () => {
     const c = loadConfig(env());
     expect(c.sepolia!.signing!.nextCosigner).toBeUndefined();

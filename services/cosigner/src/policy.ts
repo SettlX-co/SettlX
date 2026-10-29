@@ -30,7 +30,7 @@
  *     deliberately not checked. For a ROTATION only, a destination co-owned
  *     by the NEXT co-signer (owner 1 = NEXT_COSIGNER, owner 2 = the cold key
  *     or NEXT_COLD) also qualifies: that is how a retiring co-signer empties
- *     its vaults into the ones its successor co-owns (runbook 4.4);
+ *     its vaults into the ones its successor co-owns (runbook 4.9);
  *   - never more than `perMove` at once;
  *   - refills: never past `hotCeiling` in the hot wallet (counting refills
  *     already signed but not yet executed -- vault transfers wait at least

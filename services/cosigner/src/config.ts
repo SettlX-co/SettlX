@@ -32,7 +32,7 @@ import type { Limits } from './policy';
  * only with the next co-signer) the cold key taking over with it. While set,
  * this co-signer also signs a ROTATION into a vault its successor co-owns
  * (owner 1 = the next co-signer, owner 2 = the cold key or the next cold
- * key), so it can empty its vaults into theirs (runbook 4.4). Never a REFILL
+ * key), so it can empty its vaults into theirs (runbook 4.9). Never a REFILL
  * or a SPREAD. The next co-signer is never this co-signer or the cold key.
  *
  * COSIGNER_WATCH_ONLY=1 (exactly "1") is a guardian's second watcher: the

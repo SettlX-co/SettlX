@@ -233,7 +233,27 @@ export interface EvmSubmission {
 }
 
 /** The vault call that carries the signatures. Checks every signature again; never sends anything. */
-export function combineEvm(p: EvmPayload, sigs: EvmSignature[]): EvmSubmission {
+/**
+ * The co-signer's signature, given as such (`--cosigner-sig`): it must be by
+ * the vault's owner 1, the co-signer stamped into it (owner order [server,
+ * cosigner, cold] is fixed). Only a transfer carries one, and only a payload
+ * that names the vault's owners can say who owner 1 is. A co-signer being
+ * replaced (NEXT_COSIGNER) still signs as owner 1 of the vault it empties:
+ * the next co-signer owns only the destination.
+ */
+function checkEvmCosigner(p: EvmPayload, s: EvmSignature): void {
+  if (p.kind !== 'transfer') fail('only a transfer (propose) carries a co-signature');
+  if (!p.owners) fail('checking a co-signature needs the vault\'s owners: build the payload with --owners');
+  if (s.signer !== p.owners![1]) fail(`the co-signature is by ${s.signer}, not by owner 1, the co-signer ${p.owners![1]}`);
+}
+
+/**
+ * `cosigner`, when given, is the co-signer's signature: checked to be owner
+ * 1's, and passed as propose's second signature (sigB), as in the cold-key
+ * ceremony `propose(to, amount, ref, sigCold, <stored co-signature>)`.
+ */
+export function combineEvm(p: EvmPayload, given: EvmSignature[], opts: { cosigner?: EvmSignature } = {}): EvmSubmission {
+  const sigs = opts.cosigner ? [...given, opts.cosigner] : given;
   for (const s of sigs) {
     if (s.digest !== p.digest || s.vault !== p.vault || s.chainId !== p.chainId) fail(`a signature by ${s.signer} is for another proposal`);
     const again = evmSignatureFrom(p, s.signature);
@@ -242,6 +262,7 @@ export function combineEvm(p: EvmPayload, sigs: EvmSignature[]): EvmSubmission {
   const need = p.kind === 'transfer' ? 2 : 1;
   if (sigs.length !== need) fail(`${EVM_CALL[p.kind].fn} takes ${need} signature${need > 1 ? 's' : ''}, not ${sigs.length}`);
   if (need === 2 && sigs[0].signer === sigs[1].signer) fail('the two signatures are by the same key: propose needs two different owners');
+  if (opts.cosigner) checkEvmCosigner(p, evmSignatureFrom(p, opts.cosigner.signature));
   const fn = EVM_CALL[p.kind].fn;
   const args: [string, string][] = p.kind === 'cancel'
     ? [['id', p.id], ['sig', sigs[0].signature]]
@@ -486,7 +507,18 @@ export async function signStellar(p: StellarPayload, secret: string): Promise<St
 }
 
 /** The vault call with every authorisation in place: an InvokeHostFunction operation. */
-export function combineStellarOperation(p: StellarPayload, sigs: StellarSignature[]): xdr.Operation {
+/**
+ * `cosigner`, when given, is the co-signer's authorisation. The co-signer
+ * signs only a `propose`, and only as its second signer `b`
+ * (services/cosigner refuses anything else), so it must be b's.
+ */
+export function combineStellarOperation(p: StellarPayload, given: StellarSignature[], opts: { cosigner?: StellarSignature } = {}): xdr.Operation {
+  const sigs = opts.cosigner ? [...given, opts.cosigner] : given;
+  if (opts.cosigner) {
+    if (p.kind !== 'transfer') fail('only a transfer (propose) carries a co-signature');
+    const c = stellarSignatureFrom(p, opts.cosigner.entry);
+    if (c.signer !== p.args.b) fail(`the co-signature is by ${c.signer}, not by b, the co-signer ${p.args.b}`);
+  }
   const by = new Map<string, StellarSignature>();
   for (const s of sigs) {
     const again = stellarSignatureFrom(p, s.entry);
@@ -622,6 +654,7 @@ build --chain stellar --network testnet|public|"<passphrase>" --vault <C..> --va
 show    --payload <payload.json>
 sign    --payload <payload.json> --key-file <file> --out <sig.json>
 combine --payload <payload.json> --sig <sig.json|0x65-byte hex|signed entry XDR|G..:64-byte hex> [--sig ...] [--out <file>]
+        [--cosigner-sig <sig>]  the co-signer's signature, checked to be owner 1's (EVM, needs --owners) or b's (Stellar)
         Stellar also: --source <G..> and either --rpc <url> (simulates and assembles; sends nothing) or --sequence <current seq>`;
 
 export async function cli(argv: string[], out: (line: string) => void = (l) => console.log(l)): Promise<void> {
@@ -634,7 +667,7 @@ export async function cli(argv: string[], out: (line: string) => void = (l) => c
       kind: { type: 'string' }, to: { type: 'string' }, amount: { type: 'string' }, salt: { type: 'string' }, id: { type: 'string' },
       owners: { type: 'string' }, guardian: { type: 'string' }, admin: { type: 'string' }, a: { type: 'string' }, b: { type: 'string' },
       owner: { type: 'string' }, 'valid-until-ledger': { type: 'string' }, out: { type: 'string' }, payload: { type: 'string' },
-      'key-file': { type: 'string' }, sig: { type: 'string', multiple: true }, source: { type: 'string' }, sequence: { type: 'string' },
+      'key-file': { type: 'string' }, sig: { type: 'string', multiple: true }, 'cosigner-sig': { type: 'string' }, source: { type: 'string' }, sequence: { type: 'string' },
       rpc: { type: 'string' },
     },
   });
@@ -699,23 +732,26 @@ export async function cli(argv: string[], out: (line: string) => void = (l) => c
 
   if (cmd === 'combine') {
     const raw = v.sig ?? [];
-    if (!raw.length) fail(`--sig is required\n\n${USAGE}`);
+    const co = v['cosigner-sig'];
+    if (!raw.length && !co) fail(`--sig is required\n\n${USAGE}`);
     describe(p).forEach((l) => out(l));
     if (p.chain === 'evm') {
-      const sigs = raw.map((x) => (x.startsWith('0x') ? evmSignatureFrom(p, x) : evmSigFile(p, x)));
-      const sub = combineEvm(p, sigs);
+      const evmSig = (x: string) => (x.startsWith('0x') ? evmSignatureFrom(p, x) : evmSigFile(p, x));
+      const sub = combineEvm(p, raw.map(evmSig), co ? { cosigner: evmSig(co) } : {});
       describeSubmission(sub).forEach((l) => out(l));
       if (v.out) writeNew(v.out, json(sub));
       return;
     }
-    const sigs: StellarSignature[] = [];
-    for (const x of raw) {
+    const stellarSig = async (x: string) => {
       const raw2 = /^G[A-Z2-7]{55}:[0-9a-fA-F]{128}$/.test(x) ? x.split(':') : null;
-      if (raw2) sigs.push(await stellarSignatureFromRaw(p, raw2[0], raw2[1]));
-      else if (existsSync(x)) sigs.push(stellarSigFile(p, x));
-      else sigs.push(stellarSignatureFrom(p, x));
-    }
-    const op = combineStellarOperation(p, sigs);
+      if (raw2) return stellarSignatureFromRaw(p, raw2[0], raw2[1]);
+      return existsSync(x) ? stellarSigFile(p, x) : stellarSignatureFrom(p, x);
+    };
+    const given: StellarSignature[] = [];
+    for (const x of raw) given.push(await stellarSig(x));
+    const cosigner = co ? await stellarSig(co) : undefined;
+    const sigs = cosigner ? [...given, cosigner] : given;
+    const op = combineStellarOperation(p, given, cosigner ? { cosigner } : {});
     const source = need('source');
     let envelope: string; let note: string;
     if (v.rpc) {

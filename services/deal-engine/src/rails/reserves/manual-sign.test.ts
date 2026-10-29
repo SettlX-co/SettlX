@@ -152,6 +152,29 @@ describe('EVM: a two-signature bundle', () => {
   });
 });
 
+describe('EVM: the co-signature (--cosigner-sig) is owner 1\'s', () => {
+  test('the cold-key ceremony: propose(to, amount, ref, sigCold, <co-signature>), the co-signature checked to be owner 1\'s', async () => {
+    const p = buildEvmPayload({ kind: 'transfer', ...move });
+    const sub = combineEvm(p, [await signEvm(p, o2.privateKey)], { cosigner: await signEvm(p, o1.privateKey) });
+    expect(sub.signers).toEqual([o2.address, o1.address]);
+    expect(sub.args.find(([k]) => k === 'sigB')![1]).toBe((await signEvm(p, o1.privateKey)).signature);
+  });
+
+  test('refuses a co-signature by another owner, without --owners, or on anything but a transfer', async () => {
+    const p = buildEvmPayload({ kind: 'transfer', ...move });
+    await expect((async () => combineEvm(p, [await signEvm(p, o2.privateKey)], { cosigner: await signEvm(p, o0.privateKey) }))())
+      .rejects.toThrow(/not by owner 1, the co-signer/);
+    const bare = buildEvmPayload({ kind: 'transfer', ...move, owners: undefined });
+    const o1sig = await signEvm(bare, o1.privateKey);
+    const o2sig = await signEvm(bare, o2.privateKey);
+    expect(() => combineEvm(bare, [o2sig], { cosigner: o1sig })).toThrow(/needs the vault's owners/);
+    expect(() => combineEvm(bare, [o2sig, o1sig])).not.toThrow(); // as plain signatures, no role is claimed
+    const c = buildEvmPayload({ kind: 'cancel', chainId: '31337', vault: HARDHAT.vault, id: HARDHAT.id, owners: HARDHAT.owners });
+    const sc = await signEvm(c, o1.privateKey);
+    expect(() => combineEvm(c, [], { cosigner: sc })).toThrow(/only a transfer/);
+  });
+});
+
 describe('EVM: a payload is re-derived when read', () => {
   test('an unedited payload reads back the same', () => {
     const p = buildEvmPayload({ kind: 'transfer', ...move });
@@ -325,6 +348,16 @@ describe('Stellar: a two-signature bundle', () => {
   });
 });
 
+describe('Stellar: the co-signature (--cosigner-sig) is b\'s', () => {
+  test('accepted from b, refused from a', async () => {
+    const p = transfer();
+    const a = await signStellar(p, cold.secret());
+    const b = await signStellar(p, cosigner.secret());
+    expect(combineStellarOperation(p, [a], { cosigner: b }).body().invokeHostFunctionOp().auth()).toHaveLength(2);
+    expect(() => combineStellarOperation(p, [b], { cosigner: a })).toThrow(/not by b, the co-signer/);
+  });
+});
+
 describe('key files', () => {
   const dir = mkdtempSync(join(tmpdir(), 'msign-'));
   test('a file others can read is refused on POSIX; the content is never echoed', () => {
@@ -392,6 +425,20 @@ describe('the command line', () => {
     await cli(['build', '--chain', 'evm', '--chain-id', '11155111', '--vault', HARDHAT.vault, '--kind', 'rescue', '--to', HARDHAT.to,
       '--amount', '5', '--salt', 'new', '--out', join(dir, 'p.json')], () => {});
     expect(JSON.parse(readFileSync(join(dir, 'p.json'), 'utf8')).salt).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  test('EVM: --cosigner-sig must be owner 1\'s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msign-cli-'));
+    const payload = join(dir, 'p.json');
+    await cli(['build', '--chain', 'evm', '--chain-id', '31337', '--vault', HARDHAT.vault, '--kind', 'transfer', '--to', HARDHAT.to,
+      '--amount', HARDHAT.amount, '--salt', HARDHAT.salt, '--owners', HARDHAT.owners.join(','), '--out', payload], () => {});
+    const p = buildEvmPayload({ kind: 'transfer', ...move });
+    const [s0, s1, s2] = await Promise.all([o0, o1, o2].map((k) => signEvm(p, k.privateKey)));
+    const lines: string[] = [];
+    await cli(['combine', '--payload', payload, '--sig', s2.signature, '--cosigner-sig', s1.signature], (l) => lines.push(l));
+    expect(lines.join('\n')).toContain(`sigB        ${s1.signature}`);
+    await expect(cli(['combine', '--payload', payload, '--sig', s2.signature, '--cosigner-sig', s0.signature], () => {}))
+      .rejects.toThrow(/not by owner 1/);
   });
 
   test('Stellar: build, sign, a raw Ledger signature, combine into an envelope', async () => {
