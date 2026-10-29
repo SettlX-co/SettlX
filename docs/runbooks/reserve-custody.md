@@ -49,6 +49,7 @@ Nobody else holds a vault key. No host ever holds two owner keys of one vault.
 Rules the contracts and deploy scripts enforce, which this table must respect:
 - **At least two guardians per chain.** At least two must be *senior*, meaning they have held the role for a full delay.
 - **A guardian is never** the co-signer, the cold key, the admin (the Safe or the Stellar admin account), the operator or the deployer. A protected (stamped) key can never become a guardian, and a guardian can never be protected.
+- **One person, separate keys.** If the cold-key holder is also a guardian, their cold key and their guardian key are two different addresses on each chain, ideally on two different hardware wallets. The registries refuse to make the cold key a guardian.
 - **The co-signer and the cold key are different keys.** Both are "stamped" into every vault and "protected" in the registry.
 - **Admin:**
   - Sepolia: a Safe (app.safe.global, Sepolia, threshold 2, owners = the named key holders). It is the only `DEFAULT_ADMIN_ROLE` holder on the registry, factory, escrow and payout.
@@ -160,7 +161,7 @@ The audit log is hash-chained. Editing, inserting or reordering lines is detecte
 
 Copy it hourly, together with its last hash, to a bucket that **the deal-engine host cannot write**. Use credentials that exist only on this host, ideally write-only, on a bucket with versioning or object lock.
 
-The brief says rsync; any copy tool works. With `rclone` and a remote named `audit`, as a systemd timer running as root:
+Any copy tool works (rsync to a backup host, rclone or the provider's CLI to a bucket). With `rclone` and a remote named `audit`, as a systemd timer running as root:
 
 ```bash
 # /usr/local/sbin/settlx-cosigner-backup
@@ -333,15 +334,15 @@ The healthy owners of a vault are the owners nobody has declared. Read them with
 | Healthy owners | Way out |
 |---|---|
 | 3 | Normal: the deal-engine (owner 0) and the co-signer. |
-| 2 | Normal `propose` with the two healthy owners. If one of them is owner 0 or the co-signer that is lost, this is the manual path in §4.2. |
+| 2 | No rescue is possible: the two healthy owners sign an ordinary `propose` to a fresh vault. If they are owner 0 and the co-signer, the deal-engine does it as usual. If they are the co-signer and the cold key (owner 0 declared), or owner 0 and the cold key (co-signer declared), it is done by hand (§4.2, §4.4). |
 | 1 | **Owner rescue**: the one healthy owner alone. |
 | 0 | **Multisig fallback** `adminRescue` / `admin_rescue`, co-signed by a **senior guardian**. |
 
 Every rescue:
 - goes only to another vault the registry built, listed and active, that is not the vault itself and has **at least 2 healthy owners** (`TargetNotHealthy` / "target vault not healthy" otherwise). Use a vault built after the bad keys were replaced;
 - waits the vault delay. `execute` checks the target again;
-- can be cancelled by any healthy owner;
-- can be vetoed by any guardian, who declares the target.
+- can be vetoed by any guardian, who declares the target;
+- an owner rescue can also be cancelled by its one healthy owner. **An admin rescue cannot be cancelled at all:** its vault has no healthy owner left, and `cancel` needs one. The guardian veto (declaring the target) is the only way to stop it.
 
 The monitor pages every rescue as URGENT, because the co-signer never signs rescues. **Announce every rescue to all key holders before you submit it**, so nobody vetoes it by mistake.
 
@@ -371,7 +372,7 @@ The multisig alone cannot do it, and cannot first dismiss the guardians (guardia
      - cross-check with `adminRescueDigest(to, amount, salt)`.
   3. The Safe proposes the call: Safe → New transaction → Transaction Builder → the stranded vault → `adminRescue(to, amount, salt, guardianSig)`. Collect the threshold of signatures and execute. The caller must be a `DEFAULT_ADMIN_ROLE` holder on the registry, that is, the Safe.
   4. Expect the pages `Proposed … NOT co-signed by us`, `RescueProposed` and `AdminRescueCosigned`.
-  5. After the delay, anyone submits `execute(id)`.
+  5. After the delay, anyone submits `execute(id)`. Until then nothing but a guardian declaring the target can stop it.
 - **Stellar:**
   1. Build `admin_rescue(guardian=<senior guardian G>, to=<target C…>, amount, salt)` on the stranded vault. Use the admin multisig account as the transaction's source.
   2. Simulate. Then:
@@ -390,13 +391,24 @@ The multisig alone cannot do it, and cannot first dismiss the guardians (guardia
 Only the multisig can declare a stamped key.
 
 1. **Sepolia:** the Safe calls `VaultRegistry.declareCompromised(<key>)`. **Stellar:** the admin calls `declare_compromised(by=<admin G>, who=<key>)`.
-2. Rotate the stamped pair for new vaults:
-   - **Sepolia:** the Safe calls `VaultFactory.setKeys(newCosigner, newCold)`.
+2. Prepare the co-signer change **before** the rotation, so you can apply it the moment the rotation lands:
+   - **New cold key:** the new cold address for `SEPOLIA_COLD` and/or `STELLAR_COLD`.
+   - **New co-signer:** generate the new keys (§2.2) into new key files, and point `SEPOLIA_COSIGNER_KEY_FILE` / `STELLAR_COSIGNER_SECRET_FILE` at them. Keep the same `COSIGNER_AUDIT_PATH`: the log holds the ids already signed, and the monitor matches proposals against it. Shred the old key files only once the old key's vaults are drained.
+   - Stop the deal-engine for the rotation. From the moment the new pair is stamped until the co-signer is restarted with it, the co-signer refuses every move into a vault built with the new pair: "destination vault not co-owned by the co-signer and cold key".
+3. Rotate the stamped pair for new vaults:
+   - **Sepolia:** the Safe calls `VaultFactory.setKeys(newCosigner, newCold)`. Pass the unchanged key as it is.
    - **Stellar:** the admin calls `set_keys(cosigner, cold)`.
    - Both refuse a declared key. They also protect the new pair, and the old pair stays protected.
    - New vaults get the new pair. Existing vaults keep their owners.
-   - For a new co-signer, generate its keys (§2.2) and update `/etc/settlx-cosigner/env`.
-3. Move each existing vault into a new one:
+4. Apply the co-signer change at once:
+   1. Edit `/etc/settlx-cosigner/env`, then `sudo systemctl restart settlx-cosigner`.
+   2. Confirm that the monitor paged `Sepolia factory KeysChanged(cosigner=…, cold=…)` and/or `Stellar registry keys: […]` with the new pair.
+   3. Confirm that the restart produced **no** "stamps cosigner … this co-signer is …" mismatch page.
+   4. Confirm that `curl …/v1/keys` from the deal-engine host shows the new co-signer addresses, if they changed.
+   5. Restart the deal-engine.
+   - A co-signer that knows the new cold key refuses moves into vaults that still carry the old cold key. That is what you want: money only goes into new vaults from now on.
+   - A new co-signer is not an owner of the old vaults, so it cannot co-sign anything out of them.
+5. Move each existing vault into a new one:
    - **Cold key declared:** the remaining owners are owner 0 and the co-signer, which is the deal-engine's normal path.
    - **Co-signer declared:** the remaining owners are owner 0 and the cold key, the manual path in §4.2. No tool exists for it yet.
    - **Owner 0 also declared:** the owner rescue in §4.3.
@@ -421,23 +433,47 @@ Only the multisig can declare a stamped key.
   - Until it is final, the guardian keeps every power.
   - Neither chain can cancel a scheduled removal. To keep the guardian, add them again after removal. They then wait a full delay before being senior again.
   - On Sepolia a guardian may also renounce its own role at once.
-- **Keeping Soroban guardian records live (TTL).**
-  - Each guardian is a persistent entry `Guardian(addr)`, holding the time it joined. Writes extend its TTL to about 120 days.
-  - An entry that is not extended is archived. Since protocol 23 an archived entry is restored on access, not deleted, but transactions that touch it then cost more and need a restore.
-  - Keep every guardian record live:
-    - **Every quarter** (with the drill), the admin calls `add_guardian(who)` again for each guardian. On an existing guardian, this only extends the TTL: no event, seniority unchanged.
-    - Or anyone extends it with the Stellar CLI. The key, as XDR:
-      ```bash
-      node -e "const {xdr,Address}=require('@stellar/stellar-sdk');console.log(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Guardian'),new Address(process.argv[1]).toScVal()]).toXDR('base64'))" G…
-      stellar contract extend --id <registry C…> --key-xdr <that> --durability persistent --ledgers-to-extend 2073600 --source <any funded account> --network testnet
-      ```
-      Check the flags against your installed CLI version.
-  - Treat these entries the same way:
-    - `Protected(<co-signer>)`, `Protected(<cold>)`;
-    - `Creator(<sponsor>)`;
-    - every `Compromised(addr)`;
-    - the registry's instance: `stellar contract extend --id <registry> --durability persistent` with no key extends the instance. It is also extended on every `create_vault`.
-  - Read `liveUntilLedgerSeq` through `getLedgerEntries` (Lab → RPC methods) during the drill.
+- **Keeping Soroban records live (TTL).** See §4.6.
+
+### 4.6 Keeping the Soroban records live (TTL), quarterly
+
+Every Soroban entry has a time to live. An entry that is not extended is archived. Since protocol 23 an archived entry is restored on access, not deleted, but every transaction or read that touches it then needs a restore and costs more. An archived `Spent` entry, for example, makes the co-signer's settlement read fail, and it refuses with HTTP 500.
+
+**How the contracts extend their own entries.** Writes call `extend_ttl(30 days, 120 days)`: a write extends an entry to 120 days, **but only when fewer than 30 days remain**. Otherwise it does nothing. This is why calling `add_guardian(who)` again on an existing guardian is not a schedule you can rely on:
+- it extends that guardian's record only if the record has fewer than 30 days left;
+- on a quarterly cadence it usually does nothing, and the next quarter can then land after the record has expired.
+
+Use `add_guardian` only when a read shows the record under 30 days. It then extends to 120 days, emits no event and leaves seniority unchanged.
+
+**The procedure: the Stellar CLI, every quarter, with the drill (§7).** `stellar contract extend` sends an `ExtendFootprintTTL` operation. It extends the entry to `--ledgers-to-extend` ledgers from now whenever it has fewer than that, so a quarterly run always leaves at least about 30 days of margin. Anyone may pay for it; no admin signature is needed. Check the flags against your installed CLI version.
+
+1. The key of each entry, as XDR. Run from a directory where `@stellar/stellar-sdk` resolves, for example `services/deal-engine`:
+   ```bash
+   key() { node -e "const {xdr,Address}=require('@stellar/stellar-sdk');console.log(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(process.argv[1]),new Address(process.argv[2]).toScVal()]).toXDR('base64'))" "$1" "$2"; }
+   key Guardian G…        # one per guardian
+   ```
+2. Extend each one (120 days = 2,073,600 ledgers):
+   ```bash
+   stellar contract extend --id <registry C…> --key-xdr "$(key Guardian G…)" \
+     --durability persistent --ledgers-to-extend 2073600 --source <any funded account> --network testnet
+   ```
+3. The entries to extend:
+
+   | Contract | Entry | Key XDR | Why it matters |
+   |---|---|---|---|
+   | registry | `Guardian(g)` for every guardian | `key Guardian <g>` | Guardian powers and seniority. |
+   | registry | `GuardianRemoval(g)` while a removal is scheduled | `key GuardianRemoval <g>` | The removal's due time. |
+   | registry | `Protected(<co-signer>)`, `Protected(<cold>)`, plus every earlier pair after a rotation | `key Protected <addr>` | Only the admin may declare these. |
+   | registry | `Creator(<sponsor>)` | `key Creator <sponsor G>` | The deal-engine's right to build vaults. |
+   | registry | **`Entry(<hot wallet>)`** (the treasury G) | `key Entry <treasury G>` | Written **once**, by the constructor, and never again. It makes the hot wallet a destination. |
+   | registry | **`Entry(<vault>)`** for every live vault | `key Entry <vault C…>` | The vault's listing (`is_vault`, `is_destination`). |
+   | registry | **`FromRegistry(<vault>)`** for every live vault | `key FromRegistry <vault C…>` | "Built by this registry", checked by the co-signer, rescues and `retire_vault`. |
+   | registry | `Compromised(addr)` for every declared address | `key Compromised <addr>` | The declaration. |
+   | registry and every live vault | the contract instance (config, owners, delay) | none: `stellar contract extend --id <C…> --durability persistent --ledgers-to-extend 2073600 …` with no key | The registry's instance is also extended on each `create_vault`; a vault's on each `propose`. |
+   | code | both wasm entries | `stellar contract extend --wasm-hash <hash> --ledgers-to-extend 2073600 …` | `vaultWasmHash` is in `custody-stellar.json`; the registry's hash comes from its upload. |
+
+   A vault's `Pending(id)` and `Spent(id)` are extended when written. Extend the recent `Spent` ids of open refills too, if a vault has been idle for months.
+4. Check: read `liveUntilLedgerSeq` with `getLedgerEntries` (Lab → RPC methods) for a sample of the entries above. Each should be about 120 days ahead.
 
 ---
 
@@ -459,18 +495,57 @@ Why the gate exists:
 The rehearsal:
 
 1. **A disposable copy, nothing shared with live.**
-   - A second deal-engine checkout, for example `/home/apps/settlx-rehearsal`.
-   - Its own `.env` and its own Postgres database.
+   - Its own checkouts (below), its own `.env` and its own Postgres database.
+   - Its own Sepolia keys (a rehearsal deployer that also serves as the operator, as the v1 scripts assume) and its own Stellar rail accounts.
    - `MIGRATE_CUSTODY_STATE` pointing at its own state file.
    - Its own co-signer instance with throwaway keys and its own audit log. It may run on the co-signer host as a second unit, on another port and data directory.
    - `sepoliaRail()` pins chain id 11155111, so the Sepolia half must run on Sepolia, not Hardhat.
-2. **One disposable legacy vault per chain.**
-   - Deploy a v1 legacy set on Sepolia from the pre-v2 sources: private blockchain `contracts/origin` at `3d6a82d`, with SettlX `0c4e59b` for the old deal-engine. That is a registry, a Treasury, an escrow and a payout.
-   - Let the old build open **one** v1 vault on Sepolia and **one** v1 classic-account vault on Stellar testnet.
-   - Fund each with a small amount of test USDC. Put some in the Treasury too, so its 24 h path runs.
-3. Deploy v2 for the rehearsal (§5.3, §5.4). A short delay is allowed on these test chains:
-   - `VAULT_DELAY_SECS` for the EVM deploy;
-   - `RAILS_ALLOW_SHORT_DELAYS=1` and `RAILS_VAULT_DELAY_SECS` for the Stellar deploy.
+2. **A v1 legacy set built the way the live one was.** The live legacy set came from three v1 scripts:
+   - `deploy-origin-sepolia.ts`: test USDC, FeeVault, Treasury (24 h), the first escrow and the first payout;
+   - `deploy-reserves-sepolia.ts`: the first registry and a second escrow;
+   - SettlX `migrate-sepolia.ts`: a governance-owned registry, payout and escrow.
+
+   Rebuild it in a scratch directory `R`, from the pre-v2 commits: private blockchain `3d6a82d` and SettlX `0c4e59b`. The private blockchain worktree is named `private blockchain` and sits beside the SettlX one, so that `@settlx/shared`'s `link:../../../private blockchain/packages/core` resolves to it:
+   ```bash
+   R=/home/apps/rehearsal
+   git -C "<private blockchain repo>" worktree add "$R/private blockchain" 3d6a82d
+   git -C "<SettlX repo>" worktree add "$R/SettlX" 0c4e59b
+
+   cd "$R/private blockchain"
+   npm ci && npx hardhat compile && (cd packages/core && npm run build)
+   # Each script uses its own ethers provider; `hardhat run` only supplies TypeScript.
+   SEPOLIA_KEY_FILE=$R/old-deployer.key SEPOLIA_RPC=<rpc> npx hardhat run scripts/deploy-origin-sepolia.ts
+   SEPOLIA_KEY_FILE=$R/old-deployer.key SEPOLIA_RPC=<rpc> VAULT_DELAY_SECS=300 npx hardhat run scripts/deploy-reserves-sepolia.ts
+   #   -> origin-sepolia.json: token, feeVault, treasury, redemptionPayout, depositEscrow (2nd), depositEscrowPrevious (1st), vaultRegistry
+
+   cd "$R/SettlX"
+   corepack pnpm install --frozen-lockfile && corepack pnpm --filter @settlx/shared build
+   cd services/deal-engine
+   # .env: DATABASE_URL (a NEW database), DATA_ROOT_KEY and JWT_SECRET (fresh), and the
+   #   RAILS_SEPOLIA_RPC, _KEY (the old deployer key), _TOKEN, _TREASURY, _FEE_VAULT,
+   #   _PAYOUT, _ESCROW, _REGISTRY, _START_BLOCK and _TEST_TOKEN=1 values from
+   #   origin-sepolia.json, plus RAILS_VAULT_DELAY_SECS=300
+   corepack pnpm --filter @settlx/deal-engine db:migrate
+   corepack pnpm --filter @settlx/deal-engine rails:stellar:setup   # fresh testnet sponsor, treasury, fee and issuer accounts, appended to .env
+   CHAIN_ARTIFACTS="$R/private blockchain/artifacts/contracts/origin" REGISTRY_DELAY_SECS=60 \
+     npx tsx src/rails/reserves/migrate-sepolia.ts
+   #   -> appends RAILS_SEPOLIA_GOVERNANCE_KEY to .env, prints the new REGISTRY, PAYOUT and ESCROW
+   ```
+   Then:
+   1. Put the printed values into `.env`. Keep the replaced registry, payout and escrow addresses: they are the older legacy generations the migration must also see.
+   2. Start this old build (`corepack pnpm --filter @settlx/deal-engine dev`). Feed reserves until its planner has opened and funded **one** v1 vault on Sepolia and **one** v1 classic-account vault on Stellar testnet: deposit test USDC through the app, or call `POST /v1/rails/reserves/<network>/rotate`. The old deployer holds the test token's `MINTER_ROLE`.
+   3. Mint some test USDC straight into the Treasury, so its 24 h path runs.
+   4. Stop the old build.
+   5. Compare the generations with what the live `.env` names. If live has an escrow generation this sequence does not make, add it.
+3. **Move the rehearsal checkouts to the reviewed commits**, and deploy v2 for the rehearsal:
+   - `git -C "$R/SettlX" checkout <reviewed SettlX commit>` and `git -C "$R/private blockchain" checkout <reviewed private blockchain commit>`;
+   - reinstall, rebuild `@securex/core` and `@settlx/shared`, then `db:migrate`;
+   - deploy v2 as in §5.3 and §5.4, after their prerequisites (§5.1). A short delay is allowed on these test chains: `VAULT_DELAY_SECS` for the EVM deploy; `RAILS_ALLOW_SHORT_DELAYS=1` and `RAILS_VAULT_DELAY_SECS` for the Stellar deploy;
+   - set up the `.env` as in §5.6, with `DEPLOYER_KEY_FILE=$R/old-deployer.key`.
+
+   **Effort.** Plan about two engineer-days to build the v1 set, the database, the second co-signer and the funding: Sepolia ETH for three keys, friendbot for the Stellar accounts. Then at least 1.5 days elapsed for the migration itself: the v1 vault delay (300 s), the old registry delay (60 s), the Treasury's fixed 24 h and the v2 delays. Debugging paths that have never run can add more. Book a calendar week.
+
+   Remove the worktrees when done: `git worktree remove "$R/SettlX"` and the same for `"$R/private blockchain"`, from each repo.
 4. With the rehearsal deal-engine stopped, run `corepack pnpm --filter @settlx/deal-engine custody:migrate` repeatedly until it prints `done`. Record every transaction hash.
 5. Run `corepack pnpm --filter @settlx/deal-engine custody:check`.
    - With a short delay, set `CUSTODY_MIN_DELAY_SECS` to it. It is honoured only on Sepolia, Hardhat 31337/31338 and Stellar testnet; anywhere else it is itself a finding.
@@ -495,9 +570,16 @@ The rehearsal:
 2. The Safe exists on Sepolia (threshold 2). The Stellar admin multisig exists (2/2/2, master weight 0).
 3. The co-signer host is built (§2.1–§2.4) and the keys are generated (§2.2). It is **not started yet**: at start it reads the factory and registry, which do not exist yet. Its public addresses are noted.
 4. Private blockchain: `hardhat.config.ts` has **no `sepolia` network** today. Add one as a reviewed change: `url` from an env var, no `accounts`, because the script signs with `DEPLOYER_KEY_FILE`. Add an Etherscan API key for verification.
-5. Soroban wasm built: from SettlX `contracts/`, run `stellar contract build`, or `cargo build --release --target wasm32v1-none -p vault-registry -p reserve-vault`. This gives `target/wasm32v1-none/release/{reserve_vault,vault_registry}.wasm`.
-6. A **fresh** v2 deployer key in a file (mode 0400), funded with Sepolia ETH. It ends holding nothing. Do not reuse the legacy deployer key: that one is `DEPLOYER_KEY_FILE` for the migration (§5.7).
-7. Check the legacy Treasury's token holdings on Etherscan.
+5. **On `usecert-vps`, before the Stellar deploy (§5.4):**
+   - the reviewed SettlX commit is checked out beside the old one (do not replace the running build yet), installed (`corepack pnpm install --frozen-lockfile`), and `@settlx/shared` is built;
+   - the Soroban wasm is built in that checkout. From `contracts/`, run `stellar contract build`, or `cargo build --release --target wasm32v1-none -p vault-registry -p reserve-vault`. This gives `contracts/target/wasm32v1-none/release/{reserve_vault,vault_registry}.wasm`, the deploy script's default `WASM_DIR`. If you build elsewhere, copy both files over and set `WASM_DIR`;
+   - `custody:stellar:deploy` runs from that checkout's `services/deal-engine`, with a copy of the live `.env` (it needs the Stellar rail variables).
+6. **Where the token addresses come from:**
+   - `TOKEN` for the EVM deploy and the co-signer's `SEPOLIA_TOKEN`: the deal-engine's `RAILS_SEPOLIA_TOKEN`, the same test USDC the legacy set uses.
+   - The co-signer's `STELLAR_ASSET_CONTRACT`: the Stellar Asset Contract of the rail asset `RAILS_STELLAR_ASSET_CODE` (default `USDC`) : `RAILS_STELLAR_ASSET_ISSUER`. Get its id with `stellar contract id asset --asset USDC:<issuer G> --network testnet`, or `node -e "const s=require('@stellar/stellar-sdk');console.log(new s.Asset('USDC','<issuer G>').contractId(s.Networks.TESTNET))"`. It is the same id `custody:stellar:deploy` passes to the registry as its token.
+   - The SAC must exist on the ledger, because the v1 vaults were classic accounts and may never have used it. Check with `getLedgerEntries`, or deploy it with `stellar contract asset deploy --asset USDC:<issuer G> --source <sponsor> --network testnet`. If it already exists, the deploy simply fails and changes nothing.
+7. A **fresh** v2 deployer key in a file (mode 0400), funded with Sepolia ETH. It ends holding nothing. Do not reuse the legacy deployer key: that one is `DEPLOYER_KEY_FILE` for the migration (§5.7).
+8. Check the legacy Treasury's token holdings on Etherscan.
    - The migration moves only the rail token. Move any other token out by hand **before** the first `custody:migrate`, because phase 5 renounces the Treasury's admin.
    - The v1 FeeVault is not touched by the migration. Decide whether v2 reuses it (`FEE_VAULT`) or it is emptied separately.
 
@@ -512,7 +594,7 @@ The rehearsal:
 | 5.7 Migrate | `usecert-vps` |
 | §6 Cleanup and acceptance | both |
 
-The brief started the co-signer first. As built, the co-signer reads the factory and registry at start, so it starts after the deploys. Its addresses come from §2.2.
+The co-signer reads the factory and the registry at start, so it starts after the deploys. The deploys take its addresses from §2.2.
 
 ### 5.3 Sepolia: deploy custody v2
 
@@ -545,7 +627,7 @@ npx hardhat run scripts/deploy-custody-v2.ts --network sepolia
 
 ### 5.4 Stellar testnet: deploy the registry
 
-On `usecert-vps`, in `services/deal-engine`, with the Stellar rail configured in `.env`:
+On `usecert-vps`, in the new checkout's `services/deal-engine` (§5.1 item 5), with the Stellar rail configured in `.env`:
 
 ```bash
 CUSTODY_ADMIN=G<Stellar admin multisig> COSIGNER=G<co-signer, §2.2> COLD=G<cold key> \
@@ -598,13 +680,12 @@ On `usecert-vps`, edit `services/deal-engine/.env`. Back it up first, and shred 
   - keep `RAILS_SEPOLIA_GOVERNANCE_KEY` for now.
 - **Remove** `RAILS_VAULT_DELAY_SECS=300`.
 
-**Deposits to the legacy escrow (the brief and the code differ).**
-- The brief wanted the deposit watcher to keep watching the legacy escrow until the migration paused it.
-- As built:
-  - the deal-engine is stopped for the whole migration;
-  - the new build watches only `RAILS_SEPOLIA_ESCROW`, the v2 escrow;
-  - the migration pauses the legacy escrows at the start of **phase 3**, before draining, not in phase 5.
-- So, before stopping the old build:
+**Deposits to the legacy escrow.** No deal-engine watches the legacy escrow during the migration:
+- the deal-engine is stopped for the whole migration;
+- the new build watches only `RAILS_SEPOLIA_ESCROW`, the v2 escrow;
+- the migration pauses the legacy escrows at the start of **phase 3**, before draining.
+
+So, before stopping the old build:
   1. Let its watcher catch up. Its `rail_cursors` row `ethereum-sepolia:<legacy escrow>` must be at the head minus confirmations.
   2. After phase 3, list the legacy escrow's deposit events between that block and the pause transaction on Etherscan.
   3. Credit or refund any of them by hand. They were swept into the sink vault without a credit.
@@ -709,25 +790,29 @@ What `custody:check` does not check:
 
 ## 7. Drill, quarterly
 
-On testnet, on a **drill deployment**, never on the live vaults. Declaring is permanent, and the live hot wallet must not be the throwaway.
+On testnet, on a **drill deployment**, never on the live vaults. A declaration is permanent, so the drill always declares an address that exists for that purpose only: **the quarter's throwaway destination**.
 
 Set it up once and keep it:
-- a v2 set deployed with a short delay (`VAULT_DELAY_SECS=600`; Stellar `RAILS_ALLOW_SHORT_DELAYS=1`, `RAILS_VAULT_DELAY_SECS=600`);
+- a v2 set deployed with a short delay (`VAULT_DELAY_SECS=600`; Stellar `RAILS_ALLOW_SHORT_DELAYS=1`, `RAILS_VAULT_DELAY_SECS=600`), whose admin is a drill admin (a test Safe and a test Stellar multisig, or keys the drill lead holds);
 - the **real** guardians' and cold-key holder's hardware wallets, so the drill exercises them;
 - a throwaway co-signer key and a drill co-signer instance paging a drill channel;
-- a drill vault whose owner 0 is a drill wallet. The drill lead holds `CREATOR_ROLE` on the drill factory, or is the creator on Stellar.
+- two drill vaults whose owner 0 is a drill wallet. The drill lead holds `CREATOR_ROLE` on the drill factory, or is the creator on Stellar.
+
+**At least one drill delay before each drill** (10 minutes; a day ahead is easier):
+1. Make a fresh address for the quarter's throwaway destination, one per chain: a new EOA and a new funded G account. It is declared during the drill, and a declared address can never be listed again, so every quarter needs a new one.
+2. The drill admin announces it as a hot/payout destination: `announce(<the quarter's throwaway destination>, 2)` on the drill registry (Safe on Sepolia, admin account on Stellar). It becomes a destination one drill delay later, and the drill monitor pages `Announced … kind=2` / `announced`.
 
 Each quarter:
-1. **Propose a refill.** From the drill vault to the drill hot wallet, owner 0 and the cold key sign `Transfer` (EIP-712, §4.2) and anyone submits `propose`. On Stellar: `propose(a=<drill owner0>, b=<cold>, …)`.
-2. **The alert fires.** The drill monitor pages `… proposed … -- NOT co-signed by us` as URGENT. Note how long the page took.
-3. **A guardian declares the throwaway destination** (§4.2), using a throwaway hot wallet the drill multisig announced a delay earlier. After the delay, confirm that `execute(id)` reverts (`NotADestination` / "not a destination").
-4. **The cold key cancels a second proposal** (§4.2), for example vault → second drill vault. Confirm `spent(id)` and that `execute` reverts with `NotProposed`.
-5. Rehearse an owner rescue and, every other quarter, an admin rescue on Stellar (§4.3).
-6. On the **live** deployment, read-only:
-   - every guardian `isSeniorGuardian` / `is_senior_guardian`;
-   - each Soroban guardian, protected and creator record's TTL, extended if under ~60 days (§4.5);
-   - the latest off-host audit copy is a prefix of the live log, and its last hash matches the line it ends on (§2.5);
-   - `custody:check` exits 0.
+1. **Propose a refill to the quarter's throwaway destination.** From a drill vault, owner 0 and the cold key sign `Transfer` (EIP-712, §4.2) and anyone submits `propose`. On Stellar: `propose(a=<drill owner0>, b=<cold>, to=<the quarter's throwaway destination>, …)`. The co-signer is deliberately left out.
+2. **The alert fires.** The drill monitor pages `… proposed … to <the quarter's throwaway destination> … -- NOT co-signed by us` as URGENT. Note how long the page took.
+3. **A guardian declares the quarter's throwaway destination** (§4.2). After the drill delay, confirm that `execute(id)` reverts (`NotADestination` / "not a destination").
+4. **The cold key cancels a second proposal** (§4.2), from the first drill vault to the second. Confirm `spent(id)`, and that `execute` reverts with `NotProposed` / "not proposed".
+5. Rehearse an owner rescue and, every other quarter, an admin rescue on Stellar (§4.3), into the second drill vault.
+6. On the **live** deployment:
+   - read every guardian's `isSeniorGuardian` / `is_senior_guardian`;
+   - run the Soroban TTL procedure in §4.6: extend every listed entry with `stellar contract extend`, then check a sample;
+   - check that the latest off-host audit copy is a prefix of the live log, and that its last hash matches the line it ends on (§2.5);
+   - check that `custody:check` exits 0.
 7. Write down who took part, the times and anything that failed.
 
 ---
@@ -752,7 +837,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `GuardianRemovalScheduled(who=…, at=…)` | The Safe started removing a guardian. Final at `at`. | Must be a planned change. If not, it is the prelude to acting without that guardian: alert every guardian. It cannot be cancelled (§4.5). |
 | `RoleGranted(role=GUARDIAN_ROLE, account=…)` | A new guardian. | Must be planned. An unplanned one is a possible sleeper; it becomes senior after a full delay. |
 | `RoleGranted`/`RoleRevoked`/`RoleAdminChanged` (any other role, registry or factory) | Admin or factory role change. | Must match a planned Safe transaction. `DEFAULT_ADMIN_ROLE` to anyone but the Safe, or `FACTORY_ROLE`/`CREATOR_ROLE` to an unknown address, is an incident: the multisig revokes it and guardians watch for new vaults. |
-| `Sepolia factory KeysChanged(cosigner=…, cold=…)` | New stamped pair for new vaults. | Must be a planned rotation (§4.4). The co-signer pages a key mismatch at its next start. |
+| `Sepolia factory KeysChanged(cosigner=…, cold=…)` | New stamped pair for new vaults. | Must be a planned rotation (§4.4). Apply the co-signer's env change and restart it at once (§4.4 step 4). Until then it refuses moves into new vaults, and it pages a key mismatch at its next start. |
 | `VaultCreated(…)` / `VaultRetired(…)` (low priority) | Routine rotation. | Check that `owner0` and the vault appear in the deal-engine's reserves panel. A vault the deal-engine did not create, or a retirement it did not make, means the creator key was stolen. A stolen creator key can mint `[attacker, co-signer, cold]` vaults that list after 24 h, and retire empty vaults. The Safe revokes `CREATOR_ROLE` from the operator, and a guardian declares the rogue vault. |
 | `unrecognised event <topic>` | An event the monitor does not know. | Look the transaction up on Etherscan. |
 
@@ -773,7 +858,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `removed: <who>` | Retirement or admin removal. | As for Sepolia `Removed`. |
 | `compromis: <who> <by>` | `by` declared `who`. | As for Sepolia `Compromised`. |
 | `crt_add` / `crt_rm` | Creator added or removed. | Must be planned. An unknown creator can build vaults: the admin calls `remove_creator`. |
-| `grd_add` | A new guardian. | As for Sepolia `RoleGranted(GUARDIAN_ROLE)`. A re-add only extends the TTL and does not page. |
+| `grd_add` | A new guardian. | As for Sepolia `RoleGranted(GUARDIAN_ROLE)`. A re-add of an existing guardian does not page, and changes nothing but the TTL, and only when under 30 days remain (§4.6). |
 | `grd_rm: <who> <due>` | A guardian removal was **scheduled**. | As for `GuardianRemovalScheduled`. |
 | `grd_out: <who>` | A scheduled removal became final. | Expected only after a planned `grd_rm`. |
 | `keys: [cosigner, cold]` | `set_keys` changed the stamped pair. | As for `KeysChanged`. Stellar has no separate "protected" event: `keys` and the constructor are the protections. |
@@ -805,7 +890,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 
 ### 9.1 Units of the co-signer's limits
 
-The ledger noted that the co-signer's Stellar limits are in stroops (7 decimals) and its Sepolia limits in USDC base units (6 decimals). That is how it **compares** them. As built, the env file takes **whole tokens**, and the service multiplies by `10^SEPOLIA_DECIMALS` (default 6) and `10^STELLAR_DECIMALS` (default 7).
+The co-signer **compares** amounts in each network's base units: stroops (7 decimals) on Stellar, USDC base units (6 decimals) on Sepolia. Its env file takes **whole tokens**, and the service multiplies them by `10^SEPOLIA_DECIMALS` (default 6) and `10^STELLAR_DECIMALS` (default 7).
 
 On Stellar, the co-signer compares the `i128` amount in the Soroban entry, which is in stroops. The deal-engine plans in 6-decimal rail units and converts to stroops on the way out.
 - Do not set `STELLAR_DECIMALS=6` to "match" the deal-engine.
@@ -863,12 +948,26 @@ Related:
 - **Recovery:**
   1. `sudo systemctl stop settlx-cosigner`.
   2. `sudo cp -p /var/lib/settlx-cosigner/audit.log /var/lib/settlx-cosigner/audit.log.broken-$(date -u +%Y%m%dT%H%M%S)`.
-  3. Confirm that line N is the **last** line and is partial JSON: `wc -l` and `tail -c 400`.
-     - If the broken line is not the last, or a hash mismatch sits in the middle, **stop**. That is tampering, not a crash. Page the key holders and compare with the off-host copies.
+  3. Confirm that line N is the **last** line, that it is partial JSON, and that it has no trailing newline. `wc -l` does not count a last line that lacks a newline, which a torn line always does, so count with `awk`:
+     ```bash
+     F=/var/lib/settlx-cosigner/audit.log.broken-<timestamp>
+     awk 'END{print NR}' "$F"        # must print N
+     tail -c 1 "$F" | od -An -c      # must NOT be \n: the write stopped mid-line
+     tail -n 1 "$F" | head -c 400    # the partial JSON
+     ```
+     - Proceed only for "not JSON" on the last line. If the broken line is not the last, or the message is a hash mismatch (`audit log broken at line N` without "not JSON"), **stop**. That is tampering, not a crash. Page the key holders and compare with the off-host copies.
   4. Compare with the latest off-host copy (§2.5). The off-host copy must be a prefix of the local file up to line N−1, and its last hash must appear in the local file.
      - If the off-host copy has lines the local file lacks, lines were cut. That is an incident.
-  5. Remove only the torn last line: `head -n $((N-1)) audit.log.broken-… > audit.log`. Keep owner `cosigner` and mode 0600.
-  6. A second key holder reviews the diff. Then `sudo systemctl start settlx-cosigner` and confirm `cosigner listening`.
+  5. Remove exactly the torn last line, and check what is left:
+     ```bash
+     sed '$d' "$F" | sudo tee /var/lib/settlx-cosigner/audit.log > /dev/null   # drops the last line, newline or not
+     awk 'END{print NR}' /var/lib/settlx-cosigner/audit.log                    # N-1
+     tail -c 1 /var/lib/settlx-cosigner/audit.log | od -An -c                  # \n
+     cmp -n "$(stat -c %s /var/lib/settlx-cosigner/audit.log)" /var/lib/settlx-cosigner/audit.log "$F" && echo prefix-ok
+     ls -l /var/lib/settlx-cosigner/audit.log                                  # still cosigner, -rw-------
+     ```
+     Writing through `tee` into the existing file keeps its owner and mode.
+  6. A second key holder reviews the result. Then `sudo systemctl start settlx-cosigner` and confirm `cosigner listening`.
 
 **`audit log unavailable; restart required` (HTTP 503).**
 - **Cause:** a write failed, for example a full disk or an I/O error. The log is "poisoned" for this process, and nothing more is signed.
@@ -905,7 +1004,7 @@ See §2.1. If the co-signer used the deal-engine's RPC, an attacker on the deal-
 ### 9.9 Migration notes
 
 - **Phase 6 recovery:** set `"phase": 3` in the state file (§5.7).
-- **The operator key's legacy roles** (SWEEPER, PAYER) are renounced in phase 5, which the brief did not ask for. It does not affect v2: preflight refuses a legacy address that equals a v2 contract.
+- **The operator key's legacy roles** (SWEEPER, PAYER) are renounced in phase 5 too. That is expected, and it does not affect v2: preflight refuses a legacy address that equals a v2 contract.
 - **Crash windows:**
   - A crash between creating a v2 vault and storing it can leave an empty spare v2 vault whose owner-0 key was never stored.
   - The same crash in normal running loses that vault's owner-0 key. That is a known driver gap: the key is persisted only after the create confirms.
