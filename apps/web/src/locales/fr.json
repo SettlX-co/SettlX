@@ -1672,7 +1672,8 @@
     "railNotAllowedSecure": "Un compte privé traite en crypto uniquement.",
     "railsSaved": "Vos modes de règlement sont enregistrés.",
     "pendingSecure": "En attente de SettlX pour activer les transactions privées sur votre compte.",
-    "accountSecureOnly": "Les comptes publics n'ont pas de solde : l'argent circule transaction par transaction."
+    "accountSecureOnly": "Les comptes publics n'ont pas de solde : l'argent circule transaction par transaction.",
+    "railsRequired": "Choisissez fiat, crypto ou les deux pour continuer."
   },
   "bankAccounts": {
     "title": "Profil et banque",
@@ -1727,6 +1728,10 @@
     "confirm": "Changer le mode",
     "consequenceRunning": "Les transactions en cours gardent le mode dans lequel elles ont commencé.",
     "consequenceShredded": "Passer de privé à public ne ramène rien de ce qui a déjà été détruit.",
-    "consequenceBoth": "Un utilisateur « Les deux » passe en crypto quand il devient privé."
+    "consequenceBoth": "Un utilisateur « Les deux » passe en crypto quand il devient privé.",
+    "modeChangeBlocked": "Le changement de mode est refusé : {{reason}}",
+    "modeChangeFailed": "Le mode n’a pas pu être modifié : {{reason}}",
+    "kycCompany": "Société KYC :",
+    "kycLegal": "nom légal :"
   }
 }

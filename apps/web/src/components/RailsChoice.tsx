@@ -13,17 +13,19 @@ const OPTIONS: Rails[] = ['FIAT', 'CRYPTO', 'BOTH'];
  * pre-selected there. `disabled` lists options that cannot be picked (a secure
  * account deals in crypto only), each shown with `disabledHint`.
  */
-export function RailsChoice({ value, onChange, disabled = [], disabledHint, busy }: {
+export function RailsChoice({ value, onChange, disabled = [], disabledHint, busy, labelledBy }: {
   value: Rails | '';
   onChange: (rails: Rails) => void;
   disabled?: Rails[];
   disabledHint?: string;
   busy?: boolean;
+  /** The id of the element that names the group (the "I deal in" label). */
+  labelledBy?: string;
 }) {
   const { t } = useTranslation();
   const name = useId();
   return (
-    <div role="radiogroup" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+    <div role="radiogroup" aria-labelledby={labelledBy} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
       {OPTIONS.map((r) => {
         const off = disabled.includes(r) || !!busy;
         const checked = value === r;

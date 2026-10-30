@@ -80,11 +80,11 @@ export function BankAccounts() {
       <div className="space-y-6">
         <section className="panel p-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
-            <h3 className="text-lg">{t('bankAccounts.railsTitle')}</h3>
+            <h3 id="profile-rails-label" className="text-lg">{t('bankAccounts.railsTitle')}</h3>
             <StatusPill label={t(`modes.mode.${profile.mode}`)} tone={secure ? 'gold' : 'neutral'} />
           </div>
           <p className="text-cream-dim text-sm">{t('bankAccounts.railsHint')}</p>
-          <RailsChoice value={profile.rails} onChange={chooseRails} busy={railsBusy}
+          <RailsChoice value={profile.rails} onChange={chooseRails} busy={railsBusy} labelledBy="profile-rails-label"
             disabled={secure ? ['FIAT', 'BOTH'] : []} disabledHint={t('modes.secureCryptoOnly')} />
           {railsErr && <p className="text-red-600 dark:text-red-400 text-sm">{railsErr}</p>}
           {profile.pendingSecure && <p className="text-cream-dim text-sm">{t('modes.pendingSecure')}</p>}

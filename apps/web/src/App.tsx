@@ -152,8 +152,10 @@ function Shell() {
    * a mode SettlX has just changed shows without signing out.
    */
   const [mode, setMode] = useState<Mode | null>(null);
+  // Never carry one user's mode over to the next (a sign-out and sign-in as someone else).
+  useEffect(() => { setMode(null); }, [session?.userId]);
   useEffect(() => {
-    if (!isCustomer) { setMode(null); return; }
+    if (!isCustomer) return;
     let cancelled = false;
     api.myProfile().then((p) => { if (!cancelled) setMode(p.mode); }).catch(() => undefined);
     return () => { cancelled = true; };

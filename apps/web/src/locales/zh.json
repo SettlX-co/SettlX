@@ -1672,7 +1672,8 @@
     "railNotAllowedSecure": "私密账户只能使用加密货币。",
     "railsSaved": "结算方式已保存。",
     "pendingSecure": "正在等待 SettlX 为您的账户启用私密交易。",
-    "accountSecureOnly": "公开账户没有余额：资金按每笔交易流转。"
+    "accountSecureOnly": "公开账户没有余额：资金按每笔交易流转。",
+    "railsRequired": "请选择法币、加密货币或两者以继续。"
   },
   "bankAccounts": {
     "title": "资料与银行",
@@ -1727,6 +1728,10 @@
     "confirm": "更改模式",
     "consequenceRunning": "已在进行的交易保持其开始时的模式。",
     "consequenceShredded": "从私密改为公开，不会恢复任何已被销毁的内容。",
-    "consequenceBoth": "使用“两者”的用户在设为私密后将只使用加密货币。"
+    "consequenceBoth": "使用“两者”的用户在设为私密后将只使用加密货币。",
+    "modeChangeBlocked": "模式更改被拒绝：{{reason}}",
+    "modeChangeFailed": "无法更改模式：{{reason}}",
+    "kycCompany": "KYC 公司：",
+    "kycLegal": "法定名称："
   }
 }

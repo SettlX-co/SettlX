@@ -56,8 +56,10 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
       toast.success(t('adminUser.modeChanged'));
     } catch (e: any) {
       // MODE_CHANGE_BLOCKED: secure to public is refused while the user holds a
-      // balance or an unfinished secure deal. The server names which.
-      setSwitchErr(e.message);
+      // balance or an unfinished secure deal. The server's own sentence says which.
+      setSwitchErr(e?.body?.code === 'MODE_CHANGE_BLOCKED'
+        ? t('adminUser.modeChangeBlocked', { reason: e.message })
+        : t('adminUser.modeChangeFailed', { reason: e.message }));
     } finally { setSwitchBusy(false); }
   };
 
@@ -151,6 +153,11 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
                 ))}
               </div>
             )}
+            <p className="text-cream-dim text-sm">
+              {t('adminUser.kycCompany')}{' '}
+              <span className="text-cream">{view.kycCompanyName ?? '—'}</span>
+              {view.kycLegalName && <span className="text-cream-dim/70"> ({t('adminUser.kycLegal')} {view.kycLegalName})</span>}
+            </p>
             <p className="text-cream-dim/60 text-xs">{t('adminUser.verifyHint')}</p>
           </section>
         )}
@@ -168,8 +175,9 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
         >
           <ul className="list-disc pl-5 space-y-1.5 text-sm text-cream-dim">
             <li>{t('adminUser.consequenceRunning')}</li>
-            <li>{t('adminUser.consequenceShredded')}</li>
-            <li>{t('adminUser.consequenceBoth')}</li>
+            {switchTo === 'SECURE'
+              ? <li>{t('adminUser.consequenceBoth')}</li>
+              : <li>{t('adminUser.consequenceShredded')}</li>}
           </ul>
           {switchErr && <p className="text-red-600 dark:text-red-400 text-sm">{switchErr}</p>}
         </ConfirmDialog>

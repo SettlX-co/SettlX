@@ -37,6 +37,9 @@ export interface AdminPerson {
   rails: Rails | null;
   bankAccounts: BankAccount[];
   kycStatus: string | null;
+  /** From the person's KYC submission: what a bank account's holder is compared with. */
+  kycCompanyName: string | null;
+  kycLegalName: string | null;
 }
 
 /**

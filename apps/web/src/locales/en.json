@@ -1666,13 +1666,14 @@
     },
     "mode": {
       "PUBLIC": "Public",
-      "SECURE": "Secure"
+      "SECURE": "Private"
     },
-    "secureCryptoOnly": "Secure accounts deal in crypto.",
-    "railNotAllowedSecure": "A secure account deals in crypto only.",
+    "secureCryptoOnly": "Private accounts deal in crypto.",
+    "railNotAllowedSecure": "A private account deals in crypto only.",
     "railsSaved": "Your rails are saved.",
-    "pendingSecure": "Waiting for SettlX to enable secure dealing on your account.",
-    "accountSecureOnly": "Public accounts have no balance: money moves deal by deal."
+    "pendingSecure": "Waiting for SettlX to enable private dealing on your account.",
+    "accountSecureOnly": "Public accounts have no balance: money moves deal by deal.",
+    "railsRequired": "Choose fiat, crypto or both to continue."
   },
   "bankAccounts": {
     "title": "Profile and bank",
@@ -1712,7 +1713,7 @@
     "modeTitle": "Mode and rails",
     "mode": "Mode",
     "rails": "Rails",
-    "makeSecure": "Make secure",
+    "makeSecure": "Make private",
     "makePublic": "Make public",
     "noCustomer": "This person has no customer account, so no mode.",
     "banksTitle": "Bank accounts",
@@ -1721,12 +1722,16 @@
     "verifyHint": "Check that the holder matches the KYC company name before marking an account verified.",
     "verifiedToast": "Bank account verified.",
     "modeChanged": "Mode changed.",
-    "makeSecureTitle": "Make this user secure?",
+    "makeSecureTitle": "Make this user private?",
     "makePublicTitle": "Make this user public?",
     "confirmIntro": "You are changing the mode of {{name}}. Please note:",
     "confirm": "Change mode",
     "consequenceRunning": "Deals already running keep the mode they started with.",
-    "consequenceShredded": "Moving from secure to public does not bring back anything already shredded.",
-    "consequenceBoth": "A user who deals in both becomes crypto-only when made secure."
+    "consequenceShredded": "Moving from private to public does not bring back anything already shredded.",
+    "consequenceBoth": "A user who deals in both becomes crypto-only when made private.",
+    "modeChangeBlocked": "The mode change is refused: {{reason}}",
+    "modeChangeFailed": "The mode could not be changed: {{reason}}",
+    "kycCompany": "KYC company:",
+    "kycLegal": "legal name:"
   }
 }

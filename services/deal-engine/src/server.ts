@@ -3907,6 +3907,9 @@ async function adminPersonView(userId: string) {
     rails: cust?.rails ?? null,
     bankAccounts: cust ? await repo.listBankAccounts(userId) : [],
     kycStatus: (kyc as any)?.status ?? null,
+    // What the operator compares a bank account's holder against before verifying it.
+    kycCompanyName: (kyc as any)?.companyName ?? null,
+    kycLegalName: (kyc as any)?.legalName ?? null,
   };
 }
 

@@ -359,8 +359,8 @@ export function Login() {
             )}
             {mode === 'signup' && (
               <div className="space-y-1.5">
-                <span className="label block">{t('modes.iDealIn')}</span>
-                <RailsChoice value={rails} onChange={setRails} />
+                <span id="signup-rails-label" className="label block">{t('modes.iDealIn')}</span>
+                <RailsChoice value={rails} onChange={setRails} labelledBy="signup-rails-label" />
               </div>
             )}
             {err && <p className="text-red-600 dark:text-red-400 text-sm font-sans">{err}</p>}
@@ -374,6 +374,9 @@ export function Login() {
                 ? (mode === 'signin' ? t('login.signingIn') : t('login.creating'))
                 : (mode === 'signin' ? t('login.submit') : t('login.signUp'))}
             </button>
+            {mode === 'signup' && !rails && (
+              <p className="text-cream-dim text-xs font-sans text-center">{t('modes.railsRequired')}</p>
+            )}
           </form>
 
           <div className="text-center">
