@@ -12,10 +12,10 @@ Builds on part A (`docs/superpowers/specs/2026-10-30-platform-modes-part-a-desig
 
 ## 1. Fees
 
-- New table `platform_settings` (key, value, updatedAt, updatedBy) holding `dealFeeSecureBps` (200), `dealFeePublicBps` (100), `transferFeeBps` (20). Defaults are seeded by the migration.
-- Admin gets a "Fees" panel (SettlX operators only) to change them, each change audited (`FEE_SETTING_CHANGED { key, from, to }`). Bounds: deal fees 0–1000 bps, transfer fee 0–100 bps.
+- New table `platform_settings` (key, value, updatedAt, updatedBy) holding `dealFeeSecureBps` (200) and `dealFeePublicBps` (100). Defaults are seeded by the migration.
+- Admin gets a "Fees" panel (SettlX operators only) to change them, each change audited (`FEE_SETTING_CHANGED { key, from, to }`). Bounds: 0–1000 bps.
 - `POST /v1/deals` takes the deal fee for the deal's privacy from the settings (replacing the `DEAL_FEE_BPS` constant); the buyer may no longer pass `feeBps`. The existing `deals.feeBps` keeps the value for the deal's life.
-- The 0.2% now hard-coded on deposits and withdrawals (`rails/deposits.ts`, `rails/withdrawals.ts` and their quotes) reads `transferFeeBps` at the moment a deposit is quoted or a payout is created, and is stored on that row as today, so a later change never alters a row in flight.
+- The transfer fee stays 0.2% for everyone and is **not** a setting: on Ethereum it is built into the deposit and payout contracts (`feeBps` is immutable in `DepositEscrow` and `RedemptionPayout`), so changing it means redeploying them. The Fees panel shows it read-only with that explanation; the engine keeps `DEPOSIT_FEE_BPS` / `WITHDRAW_FEE_BPS` (rails/fees.ts).
 
 ## 2. Funding a public crypto deal
 
@@ -35,6 +35,7 @@ Builds on part A (`docs/superpowers/specs/2026-10-30-platform-modes-part-a-desig
 
 ## 4. Payouts and refunds
 
+- Permits, given once with the party's key vault (decision 1, like today's one-time return permit): the seller signs a **payout permit** for their deal address when accepting; the buyer signs a **refund permit** for theirs when approving funding. They let the engine move what the escrow has released to that address into the hot wallet and pay it out, and the code only ever pays it to the deal's stamped wallet. This is the same trust as today's return permit: money still in escrow stays under the 2-of-3, and only money already released to a party can be moved by SettlX alone.
 - Each milestone release: buyer and seller sign with their key vaults; the escrow releases to the seller's deal address on SecureX (as today). For a public deal the engine then creates a payout: the released amount is burned on SecureX and paid to `sellerPayoutWallet` on `deals.chain`, minus the transfer fee, through the existing withdrawal payer (hot wallet of that chain, refilled from its vaults). Never credited to an account.
 - Refunds to `buyerRefundWallet` on the deal's chain, minus the transfer fee: a dispute ruled for the buyer, the automatic refund at the end of the refund window, a deal cancelled after funding, and the unused buffer at close.
 - Each payout and refund is a row linked to the deal and the milestone (or the refund reason), with status `QUEUED`, `SENT`, `PAID`, `HELD`, and the transaction hash; the deal page lists them with explorer links.
