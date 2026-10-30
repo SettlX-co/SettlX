@@ -78,7 +78,7 @@ export async function settleWireOrder(
     const order = { id: o.id, token, gross: BigInt(o.gross), attempt: o.attempt, bankCode: bank.code };
     if (!o.burnedAt) {
       const { txHash } = await burnSentOrder(chain, order);
-      await repo.setWireOrderBurned(o.id, txHash);
+      await repo.setWireOrderBurned(o.id, o.attempt, txHash);
       await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_BURNED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
     }
     if (o.status === 'RETURNED' && !o.reissuedAt) {

@@ -328,6 +328,7 @@ export const fiatArrivals = pgTable('fiat_arrivals', {
  * number of cents. QUEUED until the bank's operator marks it SENT, which burns
  * `gross`; RETURNED if it bounced, which issues `gross` again and HOLDs it
  * until the account is verified again; HELD while the account cannot be paid.
+ * Dust (net under a cent) is recorded SENT by 'SYSTEM': burned, kept as fee.
  */
 export const fiatWireOrders = pgTable('fiat_wire_orders', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -348,7 +349,8 @@ export const fiatWireOrders = pgTable('fiat_wire_orders', {
   /** The bank's own reference for the wire it sent, canonical (fiat/amounts.ts canonicalBankRef). */
   bankRef: text('bank_ref'),
   sentDate: date('sent_date', { mode: 'string' }),
-  sentBy: uuid('sent_by'),
+  /** The operator who marked it sent, or 'SYSTEM' (fiat/payouts.ts SYSTEM_SENT) for dust kept as fee, never wired. */
+  sentBy: text('sent_by'),
   /** How many times it was marked sent: each attempt burns, and re-issues, under references of its own. */
   attempt: integer('attempt').notNull().default(0),
   burnTx: text('burn_tx'),

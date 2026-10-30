@@ -20,6 +20,13 @@ import { wireOrderAmounts } from './amounts';
  * the party's, the deal is marked once "waiting for your bank account", and it
  * is tried again on every pass.
  *
+ * Dust: what the bank cannot wire (a collection whose net, less 0.2%, is under
+ * a cent -- typically the buyer's funding wire rounded up to the cent) is
+ * still collected and recorded, but settled at once: SENT by the system
+ * (`sentBy` SYSTEM_SENT, no bank reference), its gross burned by the pass like
+ * any sent order, the money kept at the bank as fee. It never reaches the bank
+ * desk and needs no bank account.
+ *
  * Crash-safe as the crypto pass is: each order is keyed by the collecting
  * transfer itself (`tx:logIndex`, read back from the chain, unique in the
  * database), so a crash between collecting and recording is repaired on the
@@ -31,6 +38,14 @@ export type WireStatus = 'QUEUED' | 'SENT' | 'RETURNED' | 'HELD';
 /** ACCOUNT: the stamped account cannot be paid now. RETURNED: the wire came back; the account must be verified again. */
 export type HeldReason = 'ACCOUNT' | 'RETURNED';
 export type AccountProblem = 'MISSING' | 'NOT_OWNER' | 'UNVERIFIED' | 'WRONG_CURRENCY';
+
+/** `sentBy` of an order the system settled itself: dust under a cent, kept as fee, never wired. */
+export const SYSTEM_SENT = 'SYSTEM';
+
+/** Would a wire order of `gross` send nothing (under a cent once 0.2% is taken)? */
+export function isDust(gross: bigint, decimals: number): boolean {
+  return wireOrderAmounts(gross, decimals).net === 0n;
+}
 
 export interface FiatMove {
   dealId: string; party: 'SELLER' | 'BUYER'; bankAccountId: string; gross: bigint; purpose: WirePurpose; milestoneSeq?: number;
@@ -114,11 +129,16 @@ export interface FiatDealKey extends PublicDealKey {
   currency: string | null; bank_id: string | null; seller_bank_account_id: string | null; buyer_bank_account_id: string | null;
 }
 
-/** A wire order, as `repo.recordWireOrder` inserts it into fiat_wire_orders. Amounts in the token's base units. */
+/**
+ * A wire order, as `repo.recordWireOrder` inserts it into fiat_wire_orders.
+ * Amounts in the token's base units. A dust order is inserted SENT, attempt 1,
+ * by SYSTEM_SENT; any other QUEUED or HELD, attempt 0, sent by nobody yet.
+ */
 export interface WireOrderRow {
   dealId: string; bankId: string; currency: string; party: 'SELLER' | 'BUYER'; userId: string; bankAccountId: string;
   purpose: WirePurpose; reason: RefundReason | null; milestoneSeq: number | null;
-  gross: string; fee: string; net: string; status: 'QUEUED' | 'HELD'; heldReason: HeldReason | null; collectRef: string; collectTx: string;
+  gross: string; fee: string; net: string; status: 'QUEUED' | 'HELD' | 'SENT'; heldReason: HeldReason | null;
+  attempt: number; sentBy: string | null; collectRef: string; collectTx: string;
 }
 
 export interface FiatPayoutDeps {
@@ -126,8 +146,8 @@ export interface FiatPayoutDeps {
     openSecurexDealKeys(): Promise<FiatDealKey[]>;
     /** The collect references this deal's wire orders already carry. */
     wireCollectRefs(dealId: string): Promise<string[]>;
-    /** Insert, unless an order with the same collect reference exists; true when inserted. */
-    recordWireOrder(row: WireOrderRow): Promise<boolean>;
+    /** Insert, unless an order with the same collect reference exists; the new order's id, or null. */
+    recordWireOrder(row: WireOrderRow): Promise<string | null>;
     /** The deal whose wire order holds this collect reference, if any. */
     wireCollectRefOwner(ref: string): Promise<string | null>;
     getBankAccount(id: string): Promise<{ id: string; userId: string; currency: string; verifiedAt: Date | null } | null>;
@@ -230,16 +250,19 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
             unrecorded++;
             continue;
           }
-          // Collected while the account could be paid; it may not be any more.
-          const problem = await stampedProblem(bankAccountId, p.key.subject_id);
           const a = wireOrderAmounts(t.amount, decimals);
+          const dust = a.net === 0n;
+          // Collected while the account could be paid; it may not be any
+          // more. Dust is never wired, so its account does not matter.
+          const problem = dust ? null : await stampedProblem(bankAccountId, p.key.subject_id);
           const inserted = await repo.recordWireOrder({
             dealId, bankId: head.bank_id, currency, party: p.party, userId: p.key.subject_id, bankAccountId,
             purpose: p.party === 'SELLER' ? 'PAYOUT' : 'REFUND',
             reason: p.party === 'BUYER' ? refundReason(onChain, head.state) : null,
             milestoneSeq: p.party === 'SELLER' ? head.released_seq ?? null : null,
             gross: a.gross.toString(), fee: a.fee.toString(), net: a.net.toString(),
-            status: problem ? 'HELD' : 'QUEUED', heldReason: problem ? 'ACCOUNT' : null,
+            status: dust ? 'SENT' : problem ? 'HELD' : 'QUEUED', heldReason: problem ? 'ACCOUNT' : null,
+            attempt: dust ? 1 : 0, sentBy: dust ? SYSTEM_SENT : null,
             collectRef: t.ref, collectTx: t.tx,
           });
           if (!inserted) {
@@ -250,8 +273,13 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
             }
             continue;
           }
-          queued++;
           known.add(t.ref);
+          if (dust) {
+            // Burned by the pass (fiat/runtime.ts settleWireOrder), as any sent order.
+            await repo.recordAudit(dealId, 'system', 'FIAT_WIRE_DUST_KEPT', { orderId: inserted, gross: a.gross.toString() });
+            continue;
+          }
+          queued++;
           await repo.recordAudit(dealId, 'system', p.party === 'SELLER' ? 'FIAT_PAYOUT_QUEUED' : 'FIAT_REFUND_QUEUED', {
             bankAccountId, gross: a.gross.toString(), net: a.net.toString(), status: problem ? 'HELD' : 'QUEUED', collectTx: t.tx,
           });
@@ -280,7 +308,8 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
 
       for (const m of moves) {
         const p = m.party === 'SELLER' ? seller! : buyer!;
-        const problem = await stampedProblem(m.bankAccountId, p.key.subject_id);
+        // Dust is kept as fee, never wired: it waits for no account.
+        const problem = isDust(m.gross, decimals) ? null : await stampedProblem(m.bankAccountId, p.key.subject_id);
         if (problem) {
           // Left on the deal address, where it is still the party's: tried
           // again every pass, and the deal is marked once.

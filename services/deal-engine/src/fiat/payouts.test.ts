@@ -1,5 +1,5 @@
 import {
-  accountProblem, fiatPayoutsTick, planFiatMoves, wireOrderNext,
+  SYSTEM_SENT, accountProblem, fiatPayoutsTick, planFiatMoves, wireOrderNext,
   type FiatDealKey, type FiatPayoutDeps, type FiatPlanInput, type WireOrderRow,
 } from './payouts';
 import { wireOrderAmounts } from './amounts';
@@ -145,9 +145,9 @@ function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowStat
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
       wireCollectRefs: async (dealId) => rows.filter((r) => r.dealId === dealId).map((r) => r.collectRef),
       recordWireOrder: async (row) => {
-        if (rows.some((r) => r.collectRef === row.collectRef)) return false;
+        if (rows.some((r) => r.collectRef === row.collectRef)) return null;
         rows.push(row);
-        return true;
+        return `o-${rows.length}`;
       },
       wireCollectRefOwner: async (ref) => rows.find((r) => r.collectRef === ref)?.dealId ?? null,
       getBankAccount: async (id) => accounts.get(id) ?? null,
@@ -192,7 +192,7 @@ describe('fiatPayoutsTick', () => {
       dealId: 'd1', bankId: 'bank-delubac', currency: 'EUR', party: 'SELLER', userId: 'u-seller', bankAccountId: SELLER_ACCOUNT,
       purpose: 'PAYOUT', reason: null, milestoneSeq: 1,
       gross: '1000123457', fee: a.fee.toString(), net: a.net.toString(),
-      status: 'QUEUED', heldReason: null, collectRef: '0xtx1:0', collectTx: '0xtx1',
+      status: 'QUEUED', heldReason: null, attempt: 0, sentBy: null, collectRef: '0xtx1:0', collectTx: '0xtx1',
     }]);
     expect(w.audits.map((x) => x.type)).toEqual(['FIAT_PAYOUT_QUEUED']);
   });
@@ -216,7 +216,7 @@ describe('fiatPayoutsTick', () => {
   it('raises FIAT_COLLECT_CONFLICT, records nothing and keeps the address open when another deal already holds the collection', async () => {
     const w = world([key({ deal_id: 'd-conflict' }), buyerKey({ deal_id: 'd-conflict' })], {}, 'Settled');
     w.rows.push({ dealId: 'd-other', collectRef: '0xdup:0' } as WireOrderRow);
-    w.transfers.push({ from: '0xSellerAddr', ref: '0xdup:0', tx: '0xdup', amount: 5_000n });
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xdup:0', tx: '0xdup', amount: 5_000_000n });
     expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 0 });
     expect(w.rows.filter((r) => r.dealId === 'd-conflict')).toEqual([]);
     expect(w.audits.map((a) => a.type)).toEqual(['FIAT_COLLECT_CONFLICT']);
@@ -229,18 +229,18 @@ describe('fiatPayoutsTick', () => {
     ['NOT_OWNER', (a: Account) => ({ ...a, userId: 'u-someone-else' })],
     ['WRONG_CURRENCY', (a: Account) => ({ ...a, currency: 'CHF' })],
   ] as const)('leaves the money on the address while the stamped account is %s, and says so once', async (problem, change) => {
-    const w = world([key({ deal_id: `d-${problem}` }), buyerKey({ deal_id: `d-${problem}` })], { '0xSellerAddr': 10_000n });
+    const w = world([key({ deal_id: `d-${problem}` }), buyerKey({ deal_id: `d-${problem}` })], { '0xSellerAddr': 10_000_000n });
     w.accounts.set(SELLER_ACCOUNT, change(w.accounts.get(SELLER_ACCOUNT)!));
     await fiatPayoutsTick(w.deps);
     await fiatPayoutsTick(w.deps);
     expect(w.calls).toEqual([]);
     expect(w.rows).toEqual([]);
-    expect(w.bal.get('0xSellerAddr')).toBe(10_000n);
+    expect(w.bal.get('0xSellerAddr')).toBe(10_000_000n);
     expect(w.audits.map((a) => [a.type, a.payload])).toEqual([['FIAT_PAYOUT_WAITING_FOR_ACCOUNT', { party: 'SELLER', problem }]]);
   });
 
   it('leaves the money on the address when the stamped account is gone', async () => {
-    const w = world([key({ deal_id: 'd-gone' }), buyerKey({ deal_id: 'd-gone' })], { '0xBuyerAddr': 10_000n });
+    const w = world([key({ deal_id: 'd-gone' }), buyerKey({ deal_id: 'd-gone' })], { '0xBuyerAddr': 10_000_000n });
     w.accounts.delete(BUYER_ACCOUNT);
     await fiatPayoutsTick(w.deps);
     expect(w.calls).toEqual([]);
@@ -249,14 +249,14 @@ describe('fiatPayoutsTick', () => {
 
   it('records HELD for its account a collection found on chain whose account went unverified meanwhile', async () => {
     const w = world([key(), buyerKey()], {});
-    w.transfers.push({ from: '0xSellerAddr', ref: '0xmid:0', tx: '0xmid', amount: 7_000n });
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xmid:0', tx: '0xmid', amount: 7_000_000n });
     w.accounts.set(SELLER_ACCOUNT, { ...w.accounts.get(SELLER_ACCOUNT)!, verifiedAt: null });
     await fiatPayoutsTick(w.deps);
     expect(w.rows.map((r) => [r.collectRef, r.status, r.heldReason])).toEqual([['0xmid:0', 'HELD', 'ACCOUNT']]);
   });
 
   it('skips, and logs, a party that has not given the permit', async () => {
-    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000n });
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000_000n });
     w.permitted.clear();
     await fiatPayoutsTick(w.deps);
     expect(w.calls).toEqual([]);
@@ -265,7 +265,7 @@ describe('fiatPayoutsTick', () => {
   });
 
   it('skips a currency with no token (or no hot wallet)', async () => {
-    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000n }, 'Settled');
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000_000n }, 'Settled');
     w.tokens.EUR = false;
     expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 0 });
     expect(w.calls).toEqual([]);
@@ -292,20 +292,20 @@ describe('fiatPayoutsTick', () => {
     ['Settled', 'COMPLETED', 'BUFFER'],
     ['Refunded', 'REFUNDED', 'REFUND'],
   ])('gives a refund collected with the escrow %s (deal %s) the reason %s', async (escrow, state, reason) => {
-    const w = world([key({ state }), buyerKey({ state })], { '0xBuyerAddr': 9_000n }, escrow);
+    const w = world([key({ state }), buyerKey({ state })], { '0xBuyerAddr': 9_000_000n }, escrow);
     await fiatPayoutsTick(w.deps);
     expect(w.rows.map((r) => r.reason)).toEqual([reason]);
   });
 
   it('closes the deal addresses once the deal is over, they are empty and every collection is recorded', async () => {
-    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000n, '0xBuyerAddr': 3_000n }, 'Settled');
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000_000n, '0xBuyerAddr': 3_000_000n }, 'Settled');
     await fiatPayoutsTick(w.deps);
     expect(w.rows).toHaveLength(2);
     expect(w.closed.sort()).toEqual(['k-buyer', 'k-seller']);
   });
 
   it('keeps an address open while money waits on it for a bank account', async () => {
-    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000n }, 'Settled');
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10_000_000n }, 'Settled');
     w.accounts.set(SELLER_ACCOUNT, { ...w.accounts.get(SELLER_ACCOUNT)!, verifiedAt: null });
     await fiatPayoutsTick(w.deps);
     expect(w.closed).toEqual(['k-buyer']);
@@ -324,10 +324,41 @@ describe('fiatPayoutsTick', () => {
     expect(w.closed.sort()).toEqual(['k-buyer', 'k-seller']);
   });
 
+  it('records what is left under a cent on the buyer address after funding as dust kept as fee: settled at once, by the system, never for the bank to send', async () => {
+    const w = world([key({ deal_id: 'd-dust' }), buyerKey({ deal_id: 'd-dust' })], { '0xBuyerAddr': 6_640n }, 'Funded');
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(w.calls).toEqual(['collect 0xBuyerAddr 6640']);
+    expect(w.rows).toHaveLength(1);
+    expect(w.rows[0]).toMatchObject({
+      party: 'BUYER', purpose: 'REFUND', reason: 'OVERPAYMENT', gross: '6640', fee: '6640', net: '0',
+      status: 'SENT', heldReason: null, attempt: 1, sentBy: SYSTEM_SENT, collectRef: '0xtx1:0',
+    });
+    expect(w.audits.map((a) => [a.type, a.payload])).toEqual([['FIAT_WIRE_DUST_KEPT', { orderId: 'o-1', gross: '6640' }]]);
+    // A second pass records nothing more.
+    await fiatPayoutsTick(w.deps);
+    expect(w.rows).toHaveLength(1);
+  });
+
+  it('collects dust even while the stamped account cannot be paid: no wire goes out for it', async () => {
+    const w = world([key({ deal_id: 'd-dust2' }), buyerKey({ deal_id: 'd-dust2' })], { '0xBuyerAddr': 6_640n }, 'Funded');
+    w.accounts.set(BUYER_ACCOUNT, { ...w.accounts.get(BUYER_ACCOUNT)!, verifiedAt: null });
+    await fiatPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.status, r.sentBy])).toEqual([['SENT', SYSTEM_SENT]]);
+  });
+
+  it('still records a normal order when a sub-cent remainder comes with a real refund', async () => {
+    const w = world([key({ deal_id: 'd-real' }), buyerKey({ deal_id: 'd-real' })], { '0xBuyerAddr': 5_006_640n }, 'Funded');
+    await fiatPayoutsTick(w.deps);
+    const a = wireOrderAmounts(5_006_640n, DECIMALS);
+    expect(a.net).toBe(4_990_000n);
+    expect(w.rows.map((r) => [r.status, r.sentBy, r.attempt, r.net, r.fee])).toEqual([['QUEUED', null, 0, '4990000', a.fee.toString()]]);
+    expect(w.audits.map((a) => a.type)).toEqual(['FIAT_REFUND_QUEUED']);
+  });
+
   it('never touches a secure deal or a public crypto deal', async () => {
     for (const over of [{ privacy: 'SECURE' }, { rail: 'CRYPTO' }]) {
-      const w = world([key(over), buyerKey(over)], { '0xSellerAddr': 10_000n, '0xBuyerAddr': 5_000n }, 'Settled');
-      w.transfers.push({ from: '0xSellerAddr', ref: '0xsec:0', tx: '0xsec', amount: 7_000n });
+      const w = world([key(over), buyerKey(over)], { '0xSellerAddr': 10_000_000n, '0xBuyerAddr': 5_000_000n }, 'Settled');
+      w.transfers.push({ from: '0xSellerAddr', ref: '0xsec:0', tx: '0xsec', amount: 7_000_000n });
       expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 0 });
       expect(w.calls).toEqual([]);
       expect(w.rows).toEqual([]);
@@ -337,17 +368,17 @@ describe('fiatPayoutsTick', () => {
 
   it('ignores, and reports, a key that belongs to neither party of the deal', async () => {
     const stranger = key({ id: 'k-x', subject_id: 'u-stranger', public_key_jwk: '0xStrangerAddr' });
-    const w = world([stranger, key(), buyerKey()], { '0xSellerAddr': 10_000n, '0xStrangerAddr': 50_000n });
+    const w = world([stranger, key(), buyerKey()], { '0xSellerAddr': 10_000_000n, '0xStrangerAddr': 50_000n });
     w.permitted.add('0xStrangerAddr');
     await fiatPayoutsTick(w.deps);
-    expect(collects(w.calls)).toEqual(['collect 0xSellerAddr 10000']);
+    expect(collects(w.calls)).toEqual(['collect 0xSellerAddr 10000000']);
     expect(w.rows.map((r) => r.userId)).toEqual(['u-seller']);
     expect(w.logs.some((l) => /neither party/.test(l))).toBe(true);
   });
 
   it('keeps an address open, recording nothing, when the deal has no stamped account for a collection', async () => {
     const w = world([key({ seller_bank_account_id: null }), buyerKey({ seller_bank_account_id: null })], {}, 'Settled');
-    w.transfers.push({ from: '0xSellerAddr', ref: '0xorphan:0', tx: '0xorphan', amount: 5_000n });
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xorphan:0', tx: '0xorphan', amount: 5_000_000n });
     await fiatPayoutsTick(w.deps);
     expect(w.rows).toEqual([]);
     expect(w.closed).toEqual(['k-buyer']);

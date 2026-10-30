@@ -1,4 +1,6 @@
-import { ALREADY_CONFIRMED, arrivalRefusal, notThisBank, parseArrival, parseSent, returnedRefusal, sentRefusal, unmatchedReturnRefusal } from './desk';
+import {
+  ALREADY_CONFIRMED, arrivalClosed, arrivalRefusal, deskShows, destinationSnapshot, notThisBank, parseArrival, parseSent, returnedRefusal, sentRefusal, unmatchedReturnRefusal,
+} from './desk';
 import { TERMINAL_DEAL_STATES } from '../deal.repository';
 
 jest.mock('../db/client', () => ({ db: {}, schema: {} }));
@@ -166,5 +168,45 @@ describe('reading a wire sent', () => {
       { bankRef: 'DLB-1' },
       null,
     ]) expect(parseSent(bad, today).ok).toBe(false);
+  });
+});
+
+describe('dust kept as fee', () => {
+  it('never shows on the bank desk and is never marked returned', () => {
+    expect(deskShows({ sentBy: 'SYSTEM' })).toBe(false);
+    expect(deskShows({ sentBy: null })).toBe(true);
+    expect(deskShows({ sentBy: '00000000-0000-0000-0000-000000000001' })).toBe(true);
+    expect(returnedRefusal({ caller: delubacOperator, bank: DELUBAC, order: { status: 'SENT', sentBy: 'SYSTEM' } }))
+      .toMatchObject({ status: 409, code: 'WIRE_ORDER_NOT_SENT' });
+  });
+});
+
+describe('an arrival for a deal whose money can no longer reach the escrow', () => {
+  it('is not expected once the buyer\'s deal address is closed, or the escrow is closed on chain', () => {
+    for (const closed of ['KEY', 'ESCROW'] as const) {
+      const r = arrivalRefusal({ caller: delubacOperator, bank: DELUBAC, dealState: 'ACTIVE', dealErased: false, closed });
+      expect(r).toMatchObject({ status: 409, code: 'WIRE_NOT_EXPECTED' });
+      expect(r!.error).toMatch(/unmatched/);
+    }
+    expect(arrivalRefusal({ caller: delubacOperator, bank: DELUBAC, dealState: 'ACTIVE', dealErased: false, closed: null })).toBeNull();
+  });
+});
+
+describe('the destination a wire was sent to', () => {
+  it('is kept with the account number masked to its last four characters', () => {
+    expect(destinationSnapshot({ holderName: 'Seller SA', accountNumber: 'FR76 3000 4000 0112 3456 7890 143', bic: 'DELUFRP1XXX', currency: 'eur' }))
+      .toEqual({ holderName: 'Seller SA', accountNumber: '**** 0143', bic: 'DELUFRP1XXX', currency: 'EUR' });
+    expect(destinationSnapshot({ holderName: 'X', accountNumber: '12', bic: null, currency: 'CHF' }).accountNumber).toBe('**** 12');
+  });
+});
+
+describe('whether an arrival can still reach its deal', () => {
+  it('is closed when the buyer key is gone or closed, or the escrow is settled, refunded or shredded', () => {
+    expect(arrivalClosed({ closedAt: null }, 'Funded')).toBeNull();
+    expect(arrivalClosed({ closedAt: null }, null)).toBeNull();
+    expect(arrivalClosed({ closedAt: null }, 'Created')).toBeNull();
+    expect(arrivalClosed({ closedAt: new Date() }, 'Funded')).toBe('KEY');
+    expect(arrivalClosed(null, 'Funded')).toBe('KEY');
+    for (const s of ['Settled', 'Refunded', 'Shredded']) expect(arrivalClosed({ closedAt: null }, s)).toBe('ESCROW');
   });
 });

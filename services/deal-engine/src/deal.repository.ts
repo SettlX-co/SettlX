@@ -12,7 +12,7 @@ import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
-import type { HeldReason, WireOrderRow } from './fiat/payouts';
+import { SYSTEM_SENT, type HeldReason, type WireOrderRow } from './fiat/payouts';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -1682,17 +1682,17 @@ export class DealRepository {
   /**
    * Records a wire order once: `collect_ref` (the collecting transfer) is
    * unique in the database, so the same collection, however two passes race,
-   * inserts one order. True when inserted.
+   * inserts one order. The new order's id, or null when it was there already.
    */
-  async recordWireOrder(row: WireOrderRow): Promise<boolean> {
+  async recordWireOrder(row: WireOrderRow): Promise<string | null> {
     const rows = await db.insert(schema.fiatWireOrders).values({
       dealId: row.dealId, bankId: row.bankId, currency: row.currency, party: row.party, userId: row.userId,
       bankAccountId: row.bankAccountId, purpose: row.purpose, reason: row.reason, milestoneSeq: row.milestoneSeq,
       gross: row.gross, fee: row.fee, net: row.net, status: row.status, heldReason: row.heldReason,
-      collectRef: row.collectRef, collectTx: row.collectTx,
+      attempt: row.attempt, sentBy: row.sentBy, collectRef: row.collectRef, collectTx: row.collectTx,
     }).onConflictDoNothing({ target: schema.fiatWireOrders.collectRef })
       .returning({ id: schema.fiatWireOrders.id });
-    return rows.length > 0;
+    return rows[0]?.id ?? null;
   }
 
   /** The collect references this deal's wire orders carry. */
@@ -1728,31 +1728,55 @@ export class DealRepository {
 
   /**
    * The bank's operator sent the wire: QUEUED -> SENT only, one attempt more,
-   * its burn not done yet. Null when the order is not QUEUED (sent meanwhile,
-   * or held): it is never sent twice.
+   * its burn not done yet, and only while the stamped account is, in the same
+   * statement, the one the operator was shown: still there, the party's,
+   * verified, in the order's currency, and not changed since `accountSeen`
+   * (its `updatedAt`, compared to the millisecond). Null otherwise (sent
+   * meanwhile, held, or the account changed): never sent twice, never to
+   * details SettlX has not verified.
    */
-  async markWireOrderSent(id: string, s: { bankRef: string; sentDate: string; sentBy: string }): Promise<WireOrder | null> {
-    const [row] = await db.update(schema.fiatWireOrders).set({
+  async markWireOrderSent(
+    id: string, s: { bankRef: string; sentDate: string; sentBy: string; accountSeen: Date },
+  ): Promise<WireOrder | null> {
+    const o = schema.fiatWireOrders;
+    const b = schema.bankAccounts;
+    const [row] = await db.update(o).set({
       status: 'SENT', heldReason: null, bankRef: s.bankRef, sentDate: s.sentDate, sentBy: s.sentBy,
-      attempt: sql`${schema.fiatWireOrders.attempt} + 1`, burnTx: null, burnedAt: null, updatedAt: new Date(),
-    }).where(and(eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.status, 'QUEUED'))).returning();
+      attempt: sql`${o.attempt} + 1`, burnTx: null, burnedAt: null, updatedAt: new Date(),
+    }).where(and(
+      eq(o.id, id), eq(o.status, 'QUEUED'),
+      sql`EXISTS (SELECT 1 FROM ${b} WHERE ${b.id} = ${o.bankAccountId} AND ${b.userId} = ${o.userId}
+        AND ${b.verifiedAt} IS NOT NULL AND upper(${b.currency}) = upper(${o.currency})
+        AND date_trunc('milliseconds', ${b.updatedAt}) = ${s.accountSeen.toISOString()}::timestamptz)`,
+    )).returning();
     return row ?? null;
   }
 
-  /** The sent order's burn is done (`burnTx` null: the Issuer had it already); recorded once per attempt. */
-  async setWireOrderBurned(id: string, burnTx: string | null): Promise<void> {
+  /**
+   * The burn of attempt `attempt` is done (`burnTx` null: the Issuer had it
+   * already); recorded once, and only while the order is still at that
+   * attempt: a late call for attempt N never marks attempt N+1 burned.
+   */
+  async setWireOrderBurned(id: string, attempt: number, burnTx: string | null): Promise<void> {
     await db.update(schema.fiatWireOrders).set({ burnTx, burnedAt: new Date(), updatedAt: new Date() })
       .where(and(
-        eq(schema.fiatWireOrders.id, id), isNull(schema.fiatWireOrders.burnedAt),
+        eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.attempt, attempt), isNull(schema.fiatWireOrders.burnedAt),
         inArray(schema.fiatWireOrders.status, ['SENT', 'RETURNED']),
       ));
   }
 
-  /** The wire came back: SENT -> RETURNED only, its re-issue not done yet. Null when the order is not SENT. */
+  /**
+   * The wire came back: SENT -> RETURNED only, its re-issue not done yet.
+   * Null when the order is not SENT, or is dust the system settled (never
+   * wired, so nothing comes back).
+   */
   async markWireOrderReturned(id: string, _by: string): Promise<WireOrder | null> {
     const [row] = await db.update(schema.fiatWireOrders).set({
       status: 'RETURNED', returnedAt: new Date(), reissueTx: null, reissuedAt: null, updatedAt: new Date(),
-    }).where(and(eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.status, 'SENT'))).returning();
+    }).where(and(
+      eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.status, 'SENT'),
+      sql`${schema.fiatWireOrders.sentBy} IS DISTINCT FROM ${SYSTEM_SENT}`,
+    )).returning();
     return row ?? null;
   }
 

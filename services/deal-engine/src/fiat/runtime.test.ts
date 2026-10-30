@@ -2,7 +2,8 @@ jest.mock('../db/client', () => ({ db: {}, schema: {} }));
 
 import { fiatTick, type FiatTickDeps } from './runtime';
 import type { FiatChain } from './moves';
-import type { FiatDealKey, FiatPayoutDeps, WireOrderRow } from './payouts';
+import { SYSTEM_SENT, type FiatDealKey, type FiatPayoutDeps, type WireOrderRow } from './payouts';
+import { deskShows } from './desk';
 import { bankOrigin } from './banks';
 import { arrivalDepositRef, wireRedemptionRef, wireReissueRef } from './amounts';
 
@@ -41,7 +42,11 @@ function world() {
     get: async () => { throw new Error('the deal is not read to issue an arrival'); },
     wireOrdersPendingChain: async () => orders.filter((o) => (['SENT', 'RETURNED'].includes(o.status) && !o.burnedAt) || (o.status === 'RETURNED' && !o.reissuedAt)),
     wireOrdersToRecheck: async () => orders.filter((o) => o.status === 'QUEUED' || o.status === 'HELD'),
-    setWireOrderBurned: async (id: string, tx: string | null) => { const o = orders.find((x) => x.id === id); o.burnedAt = new Date(); o.burnTx = tx; },
+    setWireOrderBurned: async (id: string, attempt: number, tx: string | null) => {
+      const o = orders.find((x) => x.id === id);
+      if (o.attempt !== attempt || o.burnedAt) return;
+      o.burnedAt = new Date(); o.burnTx = tx;
+    },
     setWireOrderReissued: async (id: string, tx: string | null) => {
       const o = orders.find((x) => x.id === id);
       Object.assign(o, { reissuedAt: new Date(), reissueTx: tx, status: 'HELD', heldReason: 'RETURNED' });
@@ -90,7 +95,7 @@ describe('fiatTick', () => {
       repo: {
         openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
         wireCollectRefs: async () => rows.map((r) => r.collectRef),
-        recordWireOrder: async (row) => { rows.push(row); return true; },
+        recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
         getBankAccount: w.repo.getBankAccount,
         unissuedArrivalCount: async () => w.arrivals.filter((a) => !a.issuedAt).length,
@@ -143,6 +148,69 @@ describe('fiatTick', () => {
     w.orders.push(order({ status: 'RETURNED', attempt: 1, burnedAt: null, returnedAt: new Date() }));
     await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
     expect(w.calls.map((c) => c[0])).toEqual(['redeem', 'issue']);
+  });
+
+  it('settles dust left on the buyer address after funding in the same pass: one order sent by the system, its gross burned', async () => {
+    const w = world();
+    w.balances.set(BUYER_ADDR, 6_640n);
+    const keys: FiatDealKey[] = [
+      { id: 'k-seller', subject_id: 'u-seller', public_key_jwk: '0xSellerAddr' },
+      { id: 'k-buyer', subject_id: 'u-buyer', public_key_jwk: BUYER_ADDR },
+    ].map((k) => ({
+      ...k, deal_id: 'd1', state: 'ACTIVE', buyer_id: 'u-buyer', seller_id: 'u-seller', escrow_contract_id: 'esc1',
+      privacy: 'PUBLIC', rail: 'FIAT', released_seq: null, currency: 'EUR', bank_id: BANK.id,
+      seller_bank_account_id: '00000000-0000-0000-0000-0000000000a1', buyer_bank_account_id: BUYER_ACCOUNT,
+    }));
+    const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint }> = [];
+    const payouts: FiatPayoutDeps = {
+      repo: {
+        openSecurexDealKeys: async () => keys,
+        wireCollectRefs: async () => w.orders.map((o) => o.collectRef),
+        recordWireOrder: async (row) => {
+          const id = `o-${w.orders.length + 1}`;
+          w.orders.push({ id, ...row, burnedAt: null, returnedAt: null, reissuedAt: null });
+          return id;
+        },
+        wireCollectRefOwner: async () => null,
+        getBankAccount: w.repo.getBankAccount,
+        unissuedArrivalCount: async () => 0,
+        closeDealKey: async () => {},
+        recordAudit: w.repo.recordAudit,
+      },
+      forCurrency: async () => ({
+        decimals: 6,
+        sx: { tokenBalance: async (a) => w.balances.get(a) ?? 0n, readDeal: async () => ({ state: 'Funded' }) },
+        hotWallet: {
+          address: HOT,
+          canCollect: async () => true,
+          collect: async (from, amount) => {
+            w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
+            transfers.push({ from, ref: `0xd${transfers.length}:0`, tx: `0xd${transfers.length}`, amount });
+            return 'tx';
+          },
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+        },
+      }),
+      addressOf: (jwk) => String(jwk),
+      log: () => {},
+    };
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts });
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts });
+    expect(w.orders).toHaveLength(1);
+    expect(w.orders[0]).toMatchObject({ status: 'SENT', sentBy: SYSTEM_SENT, attempt: 1, net: '0', burnTx: '0xburned' });
+    expect(w.calls).toEqual([['redeem', EUR, 6_640n, bankOrigin('DELUBAC'), wireRedemptionRef('o-1', 1)]]);
+    expect(w.audits.map((a) => a.type)).toEqual(['FIAT_WIRE_DUST_KEPT', 'FIAT_WIRE_BURNED']);
+    expect(deskShows(w.orders[0])).toBe(false);
+  });
+
+  it('records a burn against the attempt it burned for (a stale call for an earlier attempt marks nothing)', async () => {
+    const w = world();
+    w.orders.push(order({ status: 'SENT', attempt: 2 }));
+    await w.repo.setWireOrderBurned('o-1', 1, '0xold');
+    expect(w.orders[0].burnedAt).toBeNull();
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
+    expect(w.calls).toEqual([['redeem', EUR, 1_000_000_000n, bankOrigin('DELUBAC'), wireRedemptionRef('o-1', 2)]]);
+    expect(w.orders[0].burnedAt).toBeInstanceOf(Date);
   });
 
   it('never burns or issues for a queued or held order', async () => {

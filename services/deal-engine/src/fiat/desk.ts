@@ -1,7 +1,7 @@
 import { TERMINAL_DEAL_STATES } from '../deal.repository';
 import { mayActForBank } from './banks';
 import { canonicalBankRef, parseMoney } from './amounts';
-import type { AccountProblem, WireStatus } from './payouts';
+import { SYSTEM_SENT, type AccountProblem, type WireStatus } from './payouts';
 
 /**
  * The bank desk's rules (platform modes part C): who confirms an arrival,
@@ -29,18 +29,33 @@ export function notThisBank(bank: { name: string }): DeskRefusal {
   };
 }
 
-/** Why this caller may not confirm an arrival on this deal's expected wire, or null. */
+/**
+ * Why this caller may not confirm an arrival on this deal's expected wire, or
+ * null. `closed` says the arrival could no longer reach the deal even though
+ * its state is not over yet: the buyer's deal address is closed (`KEY`), so
+ * nothing would refund what is issued to it, or the escrow is closed on
+ * chain (`ESCROW`), so nothing more funds it.
+ */
 export function arrivalRefusal(i: {
   caller: { role?: string; institution?: string };
   bank: { code: string; active: boolean; name?: string };
   dealState: string;
   dealErased: boolean;
+  closed?: 'KEY' | 'ESCROW' | null;
 }): DeskRefusal | null {
   if (!mayActForBank(i.caller, i.bank)) return notThisBank({ name: i.bank.name ?? i.bank.code });
   if (i.dealErased || (TERMINAL_DEAL_STATES as readonly string[]).includes(i.dealState)) {
     return {
       status: 409, code: 'WIRE_NOT_EXPECTED',
       error: 'this deal is over: no wire is expected for it any more; record the wire as unmatched and return it',
+    };
+  }
+  if (i.closed) {
+    return {
+      status: 409, code: 'WIRE_NOT_EXPECTED',
+      error: i.closed === 'KEY'
+        ? 'the buyer\'s deal address for this deal is closed: no wire is expected for it any more; record the wire as unmatched and return it'
+        : 'this deal\'s escrow is closed: no wire is expected for it any more; record the wire as unmatched and return it',
     };
   }
   return null;
@@ -123,9 +138,23 @@ export function sentRefusal(i: { caller: Caller; bank: DeskBank; order: { status
   return null;
 }
 
-/** Why this caller may not mark this wire order returned, or null: only a sent order comes back. */
-export function returnedRefusal(i: { caller: Caller; bank: DeskBank; order: { status: WireStatus } }): DeskRefusal | null {
+/**
+ * Is this order on the bank desk? Every order but dust the system settled
+ * itself (never wired, kept as fee: fiat/payouts.ts).
+ */
+export function deskShows(o: { sentBy: string | null }): boolean {
+  return o.sentBy !== SYSTEM_SENT;
+}
+
+/**
+ * Why this caller may not mark this wire order returned, or null: only a sent
+ * order comes back, and never dust the system settled (it was never wired).
+ */
+export function returnedRefusal(i: { caller: Caller; bank: DeskBank; order: { status: WireStatus; sentBy?: string | null } }): DeskRefusal | null {
   if (!mayActForBank(i.caller, i.bank)) return notThisBank(i.bank);
+  if (i.order.sentBy === SYSTEM_SENT) {
+    return { status: 409, code: 'WIRE_ORDER_NOT_SENT', error: 'this order was never wired: its amount, under a cent, is kept as the fee' };
+  }
   if (i.order.status !== 'SENT') {
     return {
       status: 409, code: 'WIRE_ORDER_NOT_SENT',
@@ -153,4 +182,26 @@ export function parseSent(body: unknown, today: string):
   if (!realDate(sentDate)) return { ok: false, error: 'date sent: give the date the wire went out, as YYYY-MM-DD' };
   if (sentDate > today) return { ok: false, error: 'date sent: a wire cannot be sent after today' };
   return { ok: true, value: { bankRef, sentDate } };
+}
+
+/**
+ * The destination a wire went to, as the sent audit keeps it: holder, BIC,
+ * currency and the account number masked to its last four characters.
+ */
+export function destinationSnapshot(a: { holderName: string; accountNumber: string; bic: string | null; currency: string }) {
+  const compact = a.accountNumber.replace(/\s+/g, '');
+  return { holderName: a.holderName, accountNumber: `**** ${compact.slice(-4)}`, bic: a.bic, currency: a.currency.toUpperCase() };
+}
+
+const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
+
+/**
+ * Can an arrival still reach its deal? `KEY`: the buyer's deal address is
+ * closed (or there is none), so what would be issued to it is refunded by
+ * nobody. `ESCROW`: the escrow is closed on chain. Null: it can.
+ */
+export function arrivalClosed(buyerKey: { closedAt: Date | null } | null, onChain: string | null): 'KEY' | 'ESCROW' | null {
+  if (!buyerKey || buyerKey.closedAt) return 'KEY';
+  if (onChain !== null && CLOSED_ON_CHAIN.has(onChain)) return 'ESCROW';
+  return null;
 }

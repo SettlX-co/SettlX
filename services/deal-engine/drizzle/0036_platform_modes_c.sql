@@ -70,7 +70,8 @@ CREATE INDEX fiat_arrivals_deal_idx ON fiat_arrivals (deal_id);
 -- What a public fiat deal pays out or refunds by wire: one order per collection from a deal address (collect_ref, the
 -- collecting transfer's tx:logIndex, is unique), to the party's stamped bank account, less 0.2% to a whole cent.
 -- QUEUED until the bank's operator marks it SENT (which burns gross), RETURNED if it bounced (gross issued again),
--- HELD while the account cannot be paid. Amounts are the mirror token's base units.
+-- HELD while the account cannot be paid. Amounts are the mirror token's base units. A net under a cent is never wired:
+-- recorded SENT by 'SYSTEM' (sent_by), burned, kept as fee.
 CREATE TABLE fiat_wire_orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   deal_id uuid NOT NULL,
@@ -89,7 +90,7 @@ CREATE TABLE fiat_wire_orders (
   held_reason text,
   bank_ref text,
   sent_date date,
-  sent_by uuid,
+  sent_by text,
   attempt integer NOT NULL DEFAULT 0,
   burn_tx text,
   burned_at timestamptz,
