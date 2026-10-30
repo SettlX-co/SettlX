@@ -293,7 +293,12 @@
     "refundWalletHint": "Si la transaction est remboursée, l'argent revient à cette adresse sur le réseau ci-dessus.",
     "walletInvalidFor": "Cette adresse n'est pas valide sur {{chain}}.",
     "sellerPendingSecure": "En attente de SettlX pour activer les transactions privées avec ce vendeur.",
-    "profileLoadFailed": "Votre profil n'a pas pu être chargé : fermez cette fenêtre et réessayez."
+    "profileLoadFailed": "Votre profil n'a pas pu être chargé : fermez cette fenêtre et réessayez.",
+    "noChainAvailable": "Aucune blockchain n'est disponible pour les transactions en crypto pour le moment.",
+    "currenciesLoadFailed": "Les devises de la banque n'ont pas pu être chargées.",
+    "retry": "Réessayer",
+    "sellerUnavailable": "Indisponible : pas dans votre mode",
+    "noSellersInMode": "Aucun vendeur dans votre mode (public ou privé) pour l'instant : invitez-en un."
   },
   "security": {
     "title": "Sécurité",

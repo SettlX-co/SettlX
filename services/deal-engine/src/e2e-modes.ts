@@ -141,6 +141,8 @@ async function main() {
   let profile = await fiatBuyer.call('GET', '/v1/me/profile');
   check('a new signup is public, on the rails it chose', profile.mode === 'PUBLIC' && profile.rails === 'FIAT' && profile.bankAccounts.length === 0, JSON.stringify(profile));
 
+  check('the profile lists the chains a public crypto deal can use', JSON.stringify(profile.availableChains) === JSON.stringify(availableRails()), JSON.stringify(profile.availableChains));
+
   const fiatSeller = await person(op, 'SELLER', 'fiat-seller');
   check('a person SettlX creates is public, crypto', (await fiatSeller.call('GET', '/v1/me/profile')).rails === 'CRYPTO');
   profile = await fiatSeller.call('PUT', '/v1/me/rails', { rails: 'both' });

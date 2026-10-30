@@ -293,7 +293,12 @@
     "refundWalletHint": "如果交易退款，资金将退回上述网络上的此地址。",
     "walletInvalidFor": "这不是 {{chain}} 上的有效地址。",
     "sellerPendingSecure": "正在等待 SettlX 为该卖方启用私密交易。",
-    "profileLoadFailed": "无法加载您的资料：请关闭此窗口后重试。"
+    "profileLoadFailed": "无法加载您的资料：请关闭此窗口后重试。",
+    "noChainAvailable": "目前没有可用于加密货币交易的区块链。",
+    "currenciesLoadFailed": "无法加载银行的币种。",
+    "retry": "重试",
+    "sellerUnavailable": "不可用：不在您的模式中",
+    "noSellersInMode": "您的模式（公开或私密）下暂无卖方：请邀请一位。"
   },
   "security": {
     "title": "安全",

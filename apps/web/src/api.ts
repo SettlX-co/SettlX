@@ -23,6 +23,8 @@ export interface BankAccountInput {
 }
 export interface MyProfile {
   mode: Mode; rails: Rails; bankAccounts: BankAccount[];
+  /** The chains a public crypto deal can settle on here, Ethereum first. Empty: no crypto deal can be made. */
+  availableChains: string[];
   /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
   pendingSecure?: boolean;
 }
@@ -390,8 +392,11 @@ export interface SecurexAccount {
   balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
   depositFeeBps: number; withdrawFeeBps: number;
   entries: AccountEntry[]; deposits: RailDeposit[]; withdrawals: AccountWithdrawal[];
-  /** Only on the answer for a public customer, who has no account: `{ mode: 'PUBLIC', balances: [] }`. */
-  mode?: 'PUBLIC';
+}
+/** What a public customer gets instead of an account: they have no balance. */
+export interface PublicAccount { mode: 'PUBLIC'; balances: [] }
+export function isSecurexAccount(a: SecurexAccount | PublicAccount): a is SecurexAccount {
+  return !('mode' in a && a.mode === 'PUBLIC');
 }
 export interface DepositProgress {
   id: string; network: RailNetwork; openedAt: string; amount: string;
@@ -900,7 +905,7 @@ export const api = {
   /** My own SecureX wallet's balance (the browser never reads the ledger itself). */
   securexMyBalance: () => req<Array<{ code: string; balance: string }>>('GET', '/v1/securex/my-balance'),
   /** My company's SecureX account: balance, movements, deposits and withdrawals. */
-  account: () => req<SecurexAccount>('GET', '/v1/account'),
+  account: () => req<SecurexAccount | PublicAccount>('GET', '/v1/account'),
   /** Bring money in: a deposit address on a chain, for the amount I will send. */
   openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
   depositProgress: (depositId: string) => req<DepositProgress>('GET', `/v1/account/deposits/${depositId}/progress`),

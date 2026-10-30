@@ -293,7 +293,12 @@
     "refundWalletHint": "If the deal is refunded, the money returns to this address on the network above.",
     "walletInvalidFor": "This is not a valid address on {{chain}}.",
     "sellerPendingSecure": "Waiting for SettlX to enable private dealing for this seller.",
-    "profileLoadFailed": "Your profile could not be loaded: close this window and try again."
+    "profileLoadFailed": "Your profile could not be loaded: close this window and try again.",
+    "noChainAvailable": "No blockchain is available for crypto deals right now.",
+    "currenciesLoadFailed": "The bank's currencies could not be loaded.",
+    "retry": "Try again",
+    "sellerUnavailable": "Not available: not in your mode",
+    "noSellersInMode": "No seller in your mode (public or private) yet: invite one."
   },
   "security": {
     "title": "Security",

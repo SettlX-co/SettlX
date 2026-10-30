@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
-import { api } from './api';
+import { api, isSecurexAccount } from './api';
 import type { AccountEntry, Deal, DealFunding, DealWithdrawals, RailNetwork } from './api';
 import { ensureReturnPermit, securexRefusal, signErase } from './securex-sign';
 import { Spinner } from './components/Loading';
@@ -55,7 +55,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
       const a = await api.account();
       // A public customer's answer is { mode: 'PUBLIC', balances: [] }: no
       // balance and no entries, so there is nothing to show.
-      if (a.entries) {
+      if (isSecurexAccount(a)) {
         setBalance(a.balance);
         setMoves(a.entries.filter((e) => e.deal?.id === deal.id));
       } else {

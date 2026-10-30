@@ -3819,6 +3819,9 @@ async function profileOf(userId: string) {
   const inv = invites.get(userId);
   return {
     mode: c.mode, rails: c.rails, bankAccounts,
+    // The chains a public crypto deal can be settled on here (the rails this
+    // deployment runs, Ethereum first): the buyer picks one when creating a deal.
+    availableChains: availableRails(),
     // Invited by a secure buyer, and SettlX has not made this account secure yet.
     pendingSecure: !!inv && inv.forMode === 'SECURE' && c.mode !== 'SECURE',
   };

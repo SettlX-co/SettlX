@@ -32,8 +32,13 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
   const [query, setQuery] = useState('');
 
   const inMode = (s: Contact) => !buyerMode || s.mode === buyerMode || !!s.pendingSecure;
-  sellers = sellers.filter(inMode);
+  const everyone = sellers;
+  sellers = everyone.filter(inMode);
   const selected = sellers.find((s) => s.userId === value);
+  // A seller carried in from "Duplicate this deal" who is not in my mode (any
+  // more): shown as unavailable, not silently dropped from the field.
+  const unavailable = selected ? undefined : everyone.find((s) => s.userId === value);
+  const emptiedByMode = everyone.length > 0 && sellers.length === 0;
   const countryLabel = (code?: string) => code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : null;
 
   const q = query.trim().toLowerCase();
@@ -59,6 +64,11 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
             </span>
             <span className="truncate">{selected.name}</span>
           </span>
+        ) : unavailable ? (
+          <span className="flex items-center gap-2 min-w-0 text-cream-dim">
+            <span className="truncate line-through">{unavailable.name}</span>
+            <span className="text-red-600 dark:text-red-400 text-xs shrink-0">{t('deals.sellerUnavailable')}</span>
+          </span>
         ) : (
           <span className="text-cream-dim/50">{t('deals.selectSeller')}</span>
         )}
@@ -80,7 +90,8 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
           <div className="max-h-80 overflow-y-auto -mx-1 px-1 space-y-1.5">
             {filtered.length === 0 ? (
               <p className="text-cream-dim/60 text-sm text-center py-8">
-                {categoryLabel ? t('deals.noSellersForCategory', { category: categoryLabel }) : t('deals.noSellersFound')}
+                {emptiedByMode ? t('deals.noSellersInMode')
+                  : categoryLabel ? t('deals.noSellersForCategory', { category: categoryLabel }) : t('deals.noSellersFound')}
               </p>
             ) : filtered.map((s) => {
               const isSelected = s.userId === value;

@@ -9,13 +9,6 @@ import { SelectModal } from './SelectModal';
  * same things for the two ends of the same deal.
  */
 
-/**
- * The chains a public crypto deal can be settled on, Ethereum first. The
- * server holds the real list (the rails this deployment runs) and refuses any
- * other with WALLET_INVALID_FOR_CHAIN, which the form shows beside the wallet.
- */
-export const DEAL_CHAINS = ['ethereum-sepolia', 'stellar-testnet'] as const;
-
 export function railsOf(rails: Rails | null | undefined): Rail[] {
   return rails === 'BOTH' ? ['FIAT', 'CRYPTO'] : rails ? [rails] : [];
 }

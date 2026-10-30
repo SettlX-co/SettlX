@@ -202,6 +202,8 @@ export function Deals({ onOpen, onVerify, onGo }: {
       case 'PROPOSED':
         return isSeller ? t('deals.hint.awaitingYourResponse') : isBuyer ? t('deals.hint.awaitingSeller') : null;
       case 'ACCEPTED':
+        // A public deal is not funded yet (parts B and C): no wire to wait for.
+        if (d.privacy === 'PUBLIC') return t('modes.refusal.PUBLIC_FUNDING_NOT_READY');
         if (isBuyer && d.rail === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
         return t('deals.hint.awaitingActivation');
       case 'ACTIVE':
@@ -221,7 +223,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
   const needsAction = (d: Deal): boolean => {
     if (isBuyer) {
       if (d.state === 'DRAFT') return true;
-      if (d.state === 'ACCEPTED' && d.rail === 'FIAT' && !!d.escrowContractId) return true;
+      if (d.state === 'ACCEPTED' && d.privacy !== 'PUBLIC' && d.rail === 'FIAT' && !!d.escrowContractId) return true;
       if (d.state === 'ACTIVE' && pastRefundDeadline(d)) return true;
     }
     if (isSeller && d.state === 'PROPOSED') return true;

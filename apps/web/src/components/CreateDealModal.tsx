@@ -3,7 +3,7 @@ import { api, COUNTRIES, INCOTERMS } from '../api';
 import type { Currency, Contact, Incoterm, MyProfile, Rail } from '../api';
 import { modeRefusal } from '../mode-refusal';
 import type { ModeField, ModeRefusal } from '../mode-refusal';
-import { DEAL_CHAINS, VerifiedAccountPicker, bankAccountLabel, railsOf, walletFormatOk } from './RailDetails';
+import { VerifiedAccountPicker, bankAccountLabel, railsOf, walletFormatOk } from './RailDetails';
 import { useTranslation } from 'react-i18next';
 import { Modal } from './Modal';
 import { Checkbox } from './Checkbox';
@@ -103,7 +103,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     rail: '',
     currency: '',
     bankAccountId: '',
-    chain: DEAL_CHAINS[0],
+    chain: '',
     refundWallet: '',
     timelockWindowSecs: TIMELOCK_OPTIONS[2].secs,
     productType: 'AGRI',
@@ -130,9 +130,14 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const [profile, setProfile] = useState<MyProfile | null>(null);
   const [profileFailed, setProfileFailed] = useState(false);
   const [fiatList, setFiatList] = useState<string[]>([]);
+  const [fiatFailed, setFiatFailed] = useState(false);
+  const loadFiat = () => {
+    setFiatFailed(false);
+    api.fiatCurrencies().then(setFiatList).catch(() => setFiatFailed(true));
+  };
   useEffect(() => {
     api.myProfile().then(setProfile).catch(() => setProfileFailed(true));
-    api.fiatCurrencies().then(setFiatList).catch(() => {});
+    loadFiat();
   }, []);
   // The server's refusal of the platform-modes rules, shown beside the field it concerns.
   const [refusal, setRefusal] = useState<ModeRefusal | null>(null);
@@ -153,18 +158,28 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // --- platform modes: private deals are crypto and ask for nothing more; a
   // public deal needs a rail both parties deal on, and what that rail needs.
   const isPublic = profile?.mode === 'PUBLIC';
-  const sharedRails = selectedSeller && profile
+  const bothDeal = selectedSeller && profile
     ? railsOf(profile.rails).filter((r) => railsOf(selectedSeller.rails).includes(r)) : [];
-  // One shared rail is chosen without asking.
+  // The chains this deployment settles public crypto deals on, Ethereum first,
+  // from the server. With none, crypto cannot be offered at all.
+  const chains = profile?.availableChains ?? [];
+  const cryptoUnavailable = bothDeal.includes('CRYPTO') && chains.length === 0;
+  const sharedRails = bothDeal.filter((r) => r !== 'CRYPTO' || chains.length > 0);
+  // One usable rail is chosen without asking.
   const rail: Rail | '' = sharedRails.length === 1 ? sharedRails[0]
     : sharedRails.includes(form.rail as Rail) ? form.rail : '';
-  const noSharedRail = isPublic && !!selectedSeller && sharedRails.length === 0;
+  const noSharedRail = isPublic && !!selectedSeller && bothDeal.length === 0;
+  const nothingUsable = isPublic && !!selectedSeller && bothDeal.length > 0 && sharedRails.length === 0;
+  const chain = chains.includes(form.chain) ? form.chain : (chains[0] ?? '');
+  // A seller who is in the contacts but not in my mode (a duplicated deal's
+  // seller, say) cannot be dealt with.
+  const sellerWrongMode = !!selectedSeller && !!profile && !selectedSeller.pendingSecure && selectedSeller.mode !== profile.mode;
   const myAccounts = profile?.bankAccounts ?? [];
   const refundAccount = myAccounts.find((a) => a.id === form.bankAccountId && a.currency === form.currency && !!a.verifiedAt);
-  const walletOk = walletFormatOk(form.chain, form.refundWallet);
+  const walletOk = walletFormatOk(chain, form.refundWallet);
   const railReady = !isPublic
     || (rail === 'FIAT' && !!form.currency && !!refundAccount)
-    || (rail === 'CRYPTO' && !!form.chain && walletOk);
+    || (rail === 'CRYPTO' && !!chain && walletOk);
   // Always a string. Returning `string | undefined` forced every call site to
   // append its own `?? code` fallback, and the one place that forgot broke the
   // production build — TypeScript cannot narrow `code` through the call, so a
@@ -182,7 +197,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const CURRENCY_OPTIONS = [{ value: 'EURC', label: 'EURC' }, { value: 'USDC', label: 'USDC' }];
   const railOptions = sharedRails.map((r) => ({ value: r, label: t(`modes.rails.${r}`) }));
   const fiatOptions = fiatList.map((c) => ({ value: c, label: c }));
-  const chainOptions = DEAL_CHAINS.map((c) => ({ value: c, label: t(`rails.railName.${c}`) }));
+  const chainOptions = chains.map((c) => ({ value: c, label: t(`rails.railName.${c}`, { defaultValue: c }) }));
   const incotermOptions = [
     { value: '', label: t('deals.incotermNone') },
     ...INCOTERMS.map((i) => ({ value: i, label: `${i} — ${t(`deals.incotermLabel.${i}`)}` })),
@@ -209,7 +224,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // The goods and where they travel: anti-money-laundering rules require them
   // of every deal, and the server refuses a deal without them.
   const hsValid = /^[0-9]{6}([0-9]{2}){0,2}$/.test(form.hsCode);
-  const step1Valid = !!form.sellerId && !selectedSeller?.pendingSecure && !!profile && railReady
+  const step1Valid = !!form.sellerId && !selectedSeller?.pendingSecure && !sellerWrongMode && !!profile && railReady
     && !!form.buyerCountry && amountValid
     && hsValid && !!form.originCountry && !!form.destinationCountry;
   const stepValid = { 1: step1Valid, 2: milestonesValid, 3: true } as const;
@@ -261,7 +276,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
         ...(isPublic ? {
           rail: rail || undefined,
           ...(rail === 'FIAT' ? { currency: form.currency, buyerBankAccountId: form.bankAccountId } : {}),
-          ...(rail === 'CRYPTO' ? { chain: form.chain, buyerRefundWallet: form.refundWallet.trim() } : {}),
+          ...(rail === 'CRYPTO' ? { chain, buyerRefundWallet: form.refundWallet.trim() } : {}),
         } : {}),
         productType: form.productType || undefined,
         destinationPort: form.destinationPort.length === 5 ? form.destinationPort : undefined,
@@ -302,7 +317,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     : rail === 'FIAT'
       ? [[t('deals.rail'), t('modes.rails.FIAT')], [t('deals.currency'), form.currency],
         [t('deals.refundAccount'), refundAccount ? bankAccountLabel(refundAccount) : t('deals.reviewNotSet')]]
-      : [[t('deals.rail'), t('modes.rails.CRYPTO')], [t('deals.chain'), t(`rails.railName.${form.chain}`, { defaultValue: form.chain })],
+      : [[t('deals.rail'), t('modes.rails.CRYPTO')], [t('deals.chain'), t(`rails.railName.${chain}`, { defaultValue: chain })],
         [t('deals.refundWallet'), form.refundWallet.trim()]];
   const refundWindowLabel = TIMELOCK_OPTIONS.find((o) => o.secs === form.timelockWindowSecs);
   const incotermLabel = form.incoterm ? incotermOptions.find((o) => o.value === form.incoterm)?.label : t('deals.incotermNone');
@@ -347,7 +362,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
               <Field label={t('deals.productType')}>
                 <SelectModal value={form.productType} options={productTypeOptions} placeholder={t('deals.productType')}
                   title={t('deals.productType')}
-                  onChange={(productType) => setForm((f) => ({
+                  onChange={(productType) => { setRefusal(null); setForm((f) => ({
                     ...f,
                     productType,
                     // The seller picked for the old category may not trade in
@@ -355,7 +370,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                     // re-pick instead of silently keeping a mismatched seller.
                     sellerId: selectedSeller && (selectedSeller.productTypes.length === 0 || selectedSeller.productTypes.includes(productType))
                       ? f.sellerId : '',
-                  }))} />
+                  })); }} />
               </Field>
               <Field label={t('deals.seller')}>
                 <SellerPicker sellers={sellersForCategory} value={form.sellerId} buyerMode={profile?.mode}
@@ -364,6 +379,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                   onInvite={() => onInviteSeller([form.productType])} />
                 {selectedSeller?.pendingSecure && (
                   <p className="text-gold text-xs mt-1">{t('deals.sellerPendingSecure')}</p>
+                )}
+                {sellerWrongMode && !refusalAt('seller') && (
+                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('modes.refusal.MODE_MISMATCH')}</p>
                 )}
                 {refusalAt('seller') && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{refusalAt('seller')}</p>}
               </Field>
@@ -414,13 +432,21 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
             {profile && !isPublic && (
               <p className="text-cream-dim text-xs">{t('deals.railSecureHint')}</p>
             )}
-            {isPublic && selectedSeller && !selectedSeller.pendingSecure && (
+            {isPublic && selectedSeller && !selectedSeller.pendingSecure && !sellerWrongMode && (
               <div className="panel-flat p-4 space-y-4">
                 <h5 className="label">{t('deals.rail')}</h5>
-                {noSharedRail || refusalAt('rail') ? (
-                  <p className="text-red-600 dark:text-red-400 text-sm">{refusalAt('rail') ?? t('modes.refusal.RAIL_NOT_SHARED')}</p>
+                {refusalAt('rail') && !noSharedRail && (
+                  <p className="text-red-600 dark:text-red-400 text-sm">{refusalAt('rail')}</p>
+                )}
+                {noSharedRail ? (
+                  <p className="text-red-600 dark:text-red-400 text-sm">{t('modes.refusal.RAIL_NOT_SHARED')}</p>
+                ) : nothingUsable ? (
+                  <p className="text-red-600 dark:text-red-400 text-sm">{t('deals.noChainAvailable')}</p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {cryptoUnavailable && (
+                      <p className="sm:col-span-2 text-cream-dim text-xs">{t('deals.noChainAvailable')}</p>
+                    )}
                     {sharedRails.length > 1 ? (
                       <Field label={t('deals.rail')}>
                         <SelectModal value={rail} options={railOptions} placeholder={t('deals.pickRail')}
@@ -435,9 +461,16 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                     {rail === 'FIAT' && (
                       <>
                         <Field label={t('deals.currency')}>
-                          <SelectModal value={form.currency} options={fiatOptions} placeholder={t('deals.pickCurrency')}
-                            title={t('deals.currency')}
-                            onChange={(currency) => { setRefusal(null); setForm({ ...form, currency, bankAccountId: '' }); }} />
+                          {fiatFailed ? (
+                            <div className="space-y-1.5">
+                              <p className="text-red-600 dark:text-red-400 text-sm">{t('deals.currenciesLoadFailed')}</p>
+                              <button type="button" onClick={loadFiat} className="text-gold hover:text-gold-soft text-sm">{t('deals.retry')}</button>
+                            </div>
+                          ) : (
+                            <SelectModal value={form.currency} options={fiatOptions} placeholder={t('deals.pickCurrency')}
+                              title={t('deals.currency')}
+                              onChange={(currency) => { setRefusal(null); setForm({ ...form, currency, bankAccountId: '' }); }} />
+                          )}
                           {refusalAt('currency') && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{refusalAt('currency')}</p>}
                         </Field>
                         {form.currency && (
@@ -455,7 +488,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                     {rail === 'CRYPTO' && (
                       <>
                         <Field label={t('deals.chain')}>
-                          <SelectModal value={form.chain} options={chainOptions} placeholder={t('deals.chain')}
+                          <SelectModal value={chain} options={chainOptions} placeholder={t('deals.chain')}
                             title={t('deals.chain')} onChange={(chain) => { setRefusal(null); setForm({ ...form, chain }); }} />
                         </Field>
                         <Field label={t('deals.refundWallet')}>
@@ -463,7 +496,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                             onChange={(e) => { setRefusal(null); setForm({ ...form, refundWallet: e.target.value }); }} />
                           {form.refundWallet.trim().length > 0 && !walletOk && !refusalAt('wallet') && (
                             <p className="text-red-600 dark:text-red-400 text-xs mt-1">
-                              {t('deals.walletInvalidFor', { chain: t(`rails.railName.${form.chain}`, { defaultValue: form.chain }) })}
+                              {t('deals.walletInvalidFor', { chain: t(`rails.railName.${chain}`, { defaultValue: chain }) })}
                             </p>
                           )}
                           {refusalAt('wallet')

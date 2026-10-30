@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, ArrowUpFromLine, History } from 'lucide-react';
-import { api } from './api';
+import { api, isSecurexAccount } from './api';
 import type { AccountAvailability, RailNetwork, SecurexAccount, WithdrawalLeg } from './api';
 import { securexRefusal } from './securex-sign';
 import {
@@ -44,7 +44,11 @@ export function AccountPanel() {
   const [walletName, setWalletName] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    try { setAcct(await api.account()); } catch { /* shown as absent */ }
+    try {
+      const a = await api.account();
+      // A public customer has no account to show.
+      setAcct(isSecurexAccount(a) ? a : null);
+    } catch { /* shown as absent */ }
     try { setAvail(await api.accountAvailability()); } catch { /* no rails */ }
   }, []);
   useEffect(() => {
@@ -65,8 +69,8 @@ export function AccountPanel() {
     } finally { setBusy(''); }
   };
 
-  // A public customer's answer carries no account: nothing to show.
-  if (!acct || acct.mode === 'PUBLIC') return null;
+  // A public customer's answer carries no account (refresh keeps it null): nothing to show.
+  if (!acct) return null;
   if (following === null) {
     const latest = acct.withdrawals[0];
     // First look: a withdrawal still on its way is followed, not hidden behind a form.
