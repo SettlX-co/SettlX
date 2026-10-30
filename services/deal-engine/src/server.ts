@@ -59,9 +59,10 @@ import * as mfa from './mfa';
 import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
-import { checkCreate, checkAccept, railsAllowed, type Party } from './modes';
+import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
+  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
@@ -360,11 +361,18 @@ async function chargeAmountFor(dealId: string, seq: number, decimals: number): P
  * they approve once the deposit has arrived.
  */
 async function depositStillComing(reply: any, deal: any): Promise<boolean> {
-  if (chainOf(deal) !== 'securex' || !(await repo.dealDeposits(deal.id)).length) return false;
+  if (chainOf(deal) !== 'securex') return false;
+  const opened = (await repo.dealDeposits(deal.id)).length > 0;
+  // A secure deal with no deposit is paid from the account (accountStillShort).
+  if (!opened && accountMayFund(deal)) return false;
   const pos = await fundingPosition(deal);
-  if (pos.shortfall === 0n) return false;
+  if (!mustWaitForDeposit(deal, opened, pos.shortfall)) return false;
+  const left = ethers.formatUnits(pos.shortfall, pos.env.decimals);
   reply.code(409).send({
-    error: `your deposit has not arrived yet: ${ethers.formatUnits(pos.shortfall, pos.env.decimals)} still to come. Approve once it has.`,
+    // A public deal is funded by its deposit alone: no account tops it up.
+    error: opened
+      ? `your deposit has not arrived yet: ${left} still to come. Approve once it has.`
+      : `fund the deal on ${deal.chain} first: ${left} to bring. Approve once it has arrived.`,
     code: 'DEPOSIT_PENDING',
   });
   return true;
@@ -375,6 +383,8 @@ async function depositStillComing(reply: any, deal: any): Promise<boolean> {
  * deal. Refused before anything is signed: they bring money in first.
  */
 async function accountStillShort(reply: any, deal: any): Promise<boolean> {
+  // A public deal has no account behind it: depositStillComing has answered.
+  if (!accountMayFund(deal)) return false;
   if (chainOf(deal) !== 'securex' || !hotWallet() || !deal.buyerId) return false;
   const pos = await fundingPosition(deal);
   if (pos.shortfall === 0n) return false;
@@ -528,9 +538,8 @@ const createDealSchema = {
 const BUFFER_BPS = 1000;
 
 // The platform's fee on a deal is a setting (settings.ts), 2% secure and 1%
-// public by default; POST /v1/deals reads it. This is only the default the
-// SecureX demo route (/v1/securex/deals) takes when its caller names none.
-const DEAL_FEE_BPS = 200;
+// public by default: POST /v1/deals reads it, and the SecureX demo route
+// (/v1/securex/deals) takes the secure one when its caller names none.
 
 // Health
 app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
@@ -1364,6 +1373,11 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     }
     return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
   }
+  // A Stellar refund wallet must exist and trust USDC, or no refund can ever reach it.
+  if (checked.stamp.chain && checked.stamp.buyerRefundWallet) {
+    const cannot = await walletReceives(checked.stamp.chain, checked.stamp.buyerRefundWallet, stellarTrusts);
+    if (cannot) return reply.code(409).send({ error: cannot.message, code: cannot.code });
+  }
 
   const totalAmount = String(b.totalAmount ?? '0');
   // The schema pattern rejects non-numeric input but not zero — a deal for
@@ -2122,11 +2136,18 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
     sellerPayoutWallet: typeof body.sellerPayoutWallet === 'string' ? body.sellerPayoutWallet.trim() : undefined,
   });
   if (!accepted.ok) return reply.code(409).send({ error: accepted.refusal.message, code: accepted.refusal.code });
+  // A Stellar payout wallet must exist and trust USDC, or nothing can ever be paid to it.
+  if (deal.chain && accepted.stamp.sellerPayoutWallet) {
+    const cannot = await walletReceives(deal.chain, accepted.stamp.sellerPayoutWallet, stellarTrusts);
+    if (cannot) return reply.code(409).send({ error: cannot.message, code: cannot.code });
+  }
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
   // moment to give theirs. Accepting moves no money: funding comes at
-  // finalisation, which refuses a public deal (refusePublicFunding).
+  // finalisation, which refuses a public fiat deal (refusePublicFunding).
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
+  // A public crypto deal: the seller's payout permit, given once, now.
+  if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
   // The payout stamp, the acceptance and the transition, in one transaction.
   try { await repo.sellerAccept(id, accepted.stamp); }
   catch (e: any) {
@@ -2150,12 +2171,24 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
 // ===========================================================================
 
 /**
+ * Does a Stellar account exist and trust the rail's USDC? Asked of Horizon
+ * through the rail (trustsAsset); with no Stellar rail here it cannot be
+ * paid, so it cannot receive. What walletReceives (modes.ts) is given.
+ */
+const stellarTrusts = (address: string): Promise<boolean> => {
+  const rail = stellarRail();
+  return rail ? trustsAsset(rail, address) : Promise.resolve(false);
+};
+
+/**
  * Public money moves deal in, deal out, on its own rail (parts B and C of
- * platform modes). Until those exist, a public deal is not funded, so no
+ * platform modes). A public crypto deal is funded (part B): on its own chain,
+ * from its own deposit, through SecureX. A public fiat deal is not until
+ * part C, and neither is a public deal settled anywhere but SecureX, so no
  * public money can enter the secure accounts path.
  */
-function refusePublicFunding(reply: any, deal: { privacy: string }): boolean {
-  if (!fundingBlocked(deal)) return false;
+function refusePublicFunding(reply: any, deal: { privacy: string; rail?: string | null; settlementChain?: string | null; context?: any }): boolean {
+  if (!fundingBlocked(deal) && !publicOffSecurex(deal, chainOf(deal))) return false;
   reply.code(409).send({ error: 'funding for public deals is coming', code: 'PUBLIC_FUNDING_NOT_READY' });
   return true;
 }
@@ -2216,6 +2249,9 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
   if (approver === 'BUYER') {
     const b = (req.body as any) ?? {};
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
+    // A public crypto deal: the buyer's refund permit, applied before the
+    // funding permit is checked, since both use the address's permit nonce.
+    if (!(await gatePartyPermit(reply, deal, (req as any).user.userId, 'BUYER', b.refundPermit))) return;
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, deal)) return;
     if (await accountStillShort(reply, deal)) return;
@@ -2243,6 +2279,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   if (approver === 'BUYER') {
     const b = (req.body as any) ?? {};
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'activate' }, { signature: b.activateSignature }))) return;
+    // A public crypto deal: the buyer's refund permit, applied before the
+    // funding permit is checked, since both use the address's permit nonce.
+    if (!(await gatePartyPermit(reply, dealForApproval, (req as any).user.userId, 'BUYER', b.refundPermit))) return;
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, dealForApproval)) return;
     if (await accountStillShort(reply, dealForApproval)) return;
@@ -4794,7 +4833,8 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   const pos = await fundingPosition(deal);
   return reply.send({
-    rails: await Promise.all(availableRails().map(describeRail)),
+    // A public deal is funded on its own chain only.
+    rails: await Promise.all(depositNetworksFor(deal, availableRails()).map(describeRail)),
     eraseEnabled: eraseEnabled(),
     buyerAddress: pos.buyer,
     // Still missing once every open deposit has fully arrived: what another rail may bring.
@@ -4832,8 +4872,15 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
   if (refusePublicFunding(reply, deal)) return;
+  // A public deal is funded on its own chain: that is the default, and any other is refused.
+  const askedNetwork = (req.body as any)?.network;
+  const noneAsked = askedNetwork === undefined || askedNetwork === null || askedNetwork === '';
+  const wanted = deal.privacy === 'PUBLIC' && noneAsked ? deal.chain : askedNetwork;
+  if (depositChainRefused(deal, String(wanted ?? ''))) {
+    return reply.code(409).send({ error: `this deal is funded on ${deal.chain} only`, code: 'DEPOSIT_WRONG_CHAIN' });
+  }
   if (!(await screenBeforeFunding(reply, deal))) return;
-  const network = railNetwork((req.body as any)?.network);
+  const network = railNetwork(wanted);
   if (!network) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
   const pos = await fundingPosition(deal);
   if (!pos.buyer) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
@@ -4905,6 +4952,9 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   if (refusePublicFunding(reply, deal)) return;
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
+  if (depositChainRefused(deal, dep.network ?? '')) {
+    return reply.code(409).send({ error: `this deal is funded on ${deal.chain} only`, code: 'DEPOSIT_WRONG_CHAIN' });
+  }
   const env = await securexEnv();
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
@@ -5295,21 +5345,103 @@ app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, rep
 });
 
 /**
+ * Check a party's signed collect permit (returnPermitPayload: unlimited, to
+ * the hot wallet, at the deal address's current nonce) and apply it on chain
+ * at once. The signature must be the party's own deal key's.
+ */
+async function applyCollectPermit(
+  hw: NonNullable<ReturnType<typeof hotWallet>>, holder: string, given: { signature?: unknown; deadline?: unknown },
+): Promise<{ ok: true; txHash: string | null } | { ok: false; status: number; code: string; error: string }> {
+  const deadline = BigInt(Number(given.deadline) || 0);
+  if (typeof given.signature !== 'string' || deadline <= BigInt(Math.floor(Date.now() / 1000))) {
+    return { ok: false, status: 400, code: 'SIGNATURE_REQUIRED', error: 'sign the permit first' };
+  }
+  const p = await returnPermitPayload(hw, holder, deadline);
+  let signer: string;
+  try { signer = ethers.verifyTypedData(p.domain, p.types, p.value, given.signature); } catch { signer = ''; }
+  if (signer.toLowerCase() !== holder.toLowerCase()) {
+    return { ok: false, status: 400, code: 'SIGNATURE_INVALID', error: 'the signature does not match your key for this deal' };
+  }
+  return { ok: true, txHash: await applyReturnPermit(hw, holder, deadline, given.signature) };
+}
+
+/**
+ * Platform modes part B: on a public crypto deal, the party's one-time
+ * permit: a payout permit for the seller (at acceptance), a refund permit for
+ * the buyer (when approving funding). It is the same permit as the return
+ * permit below (spec section 4): it lets the hot wallet collect what the
+ * escrow releases to the party's deal address, and for a public deal the
+ * engine only ever pays that on to the deal's stamped wallet on its chain.
+ *
+ * Applied on chain at once, as the return permit is, not stored: the payload
+ * carries the address's current permit nonce, so a stored one would be spent
+ * by the next permit on the address (the buyer's funding permit uses that
+ * same nonce). That is also why the buyer's is applied before their funding
+ * permit is checked: a funding permit signed at the same nonce is refused
+ * (sign it again), never kept to fail at funding. The on-chain allowance is
+ * the record; a party who already gave it (through return-permit, which the
+ * app signs before any other step) gives nothing more.
+ *
+ * `given` is `{ signature, deadline }` for the payload GET return-permit
+ * answers. Returns false when it has answered the request.
+ */
+async function gatePartyPermit(reply: any, deal: any, userId: string, party: 'BUYER' | 'SELLER', given: unknown): Promise<boolean> {
+  const code = permitRequired(deal, party, false);
+  if (!code) return true;
+  const what = party === 'SELLER' ? 'payout' : 'refund';
+  const hw = hotWallet();
+  if (chainOf(deal) !== 'securex' || !hw) {
+    reply.code(409).send({ error: 'this deployment cannot pay out a public deal: it has no SecureX hot wallet', code });
+    return false;
+  }
+  const holder = await dealKeyAddress(userId, deal.id);
+  if (!holder) {
+    reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+    return false;
+  }
+  let collectable = await canCollect(hw, holder);
+  if (!collectable && given && typeof given === 'object') {
+    const applied = await applyCollectPermit(hw, holder, given as any);
+    if (!applied.ok) {
+      reply.code(applied.status).send({ error: `${what} permit: ${applied.error}`, code: applied.code });
+      return false;
+    }
+    collectable = await canCollect(hw, holder);
+  }
+  const missing = permitRequired(deal, party, collectable);
+  if (missing) {
+    const wallet = party === 'SELLER' ? 'payout wallet' : 'refund wallet';
+    reply.code(409).send({
+      error: `sign the ${what} permit with your key vault first: it lets SettlX pay what the deal releases to you on to your ${wallet} on ${deal.chain}`,
+      code: missing,
+    });
+    return false;
+  }
+  return true;
+}
+
+/**
  * The one-time permit that lets the platform's hot wallet collect what a deal
  * pays to my deal address (a tranche, a refund, the unused fund) back into my
  * SecureX account. Signed with my deal key, in my browser; applied at once.
+ *
+ * On a public crypto deal the same permit is the seller's payout permit and
+ * the buyer's refund permit (gatePartyPermit): `kind` says which, and what is
+ * collected is paid on to the party's stamped wallet, never to an account.
  */
 app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
   const hw = hotWallet();
-  if (chainOf(deal) !== 'securex' || !hw || !partyOf(u, deal)) return reply.send({ needed: false });
+  const party = partyOf(u, deal);
+  if (chainOf(deal) !== 'securex' || !hw || !party) return reply.send({ needed: false });
+  const kind = permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
-  if (await canCollect(hw, holder)) return reply.send({ needed: false, address: holder });
+  if (await canCollect(hw, holder)) return reply.send({ needed: false, kind, address: holder });
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 2 * 365 * 86_400);
-  return reply.send(bigintsAsStrings({ needed: true, address: holder, deadline, payload: await returnPermitPayload(hw, holder, deadline) }));
+  return reply.send(bigintsAsStrings({ needed: true, kind, address: holder, deadline, payload: await returnPermitPayload(hw, holder, deadline) }));
 });
 
 app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, async (req, reply) => {
@@ -5320,19 +5452,13 @@ app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asy
   if (chainOf(deal) !== 'securex' || !hw || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
-  const b = (req.body as any) ?? {};
-  const deadline = BigInt(Number(b.deadline) || 0);
-  if (typeof b.signature !== 'string' || deadline <= BigInt(Math.floor(Date.now() / 1000))) {
-    return reply.code(400).send({ error: 'sign the return permit first', code: 'SIGNATURE_REQUIRED' });
+  const applied = await applyCollectPermit(hw, holder, (req.body as any) ?? {});
+  if (!applied.ok) {
+    return reply.code(applied.status).send({
+      error: applied.code === 'SIGNATURE_REQUIRED' ? 'sign the return permit first' : applied.error, code: applied.code,
+    });
   }
-  const p = await returnPermitPayload(hw, holder, deadline);
-  let signer: string;
-  try { signer = ethers.verifyTypedData(p.domain, p.types, p.value, b.signature); } catch { signer = ''; }
-  if (signer.toLowerCase() !== holder.toLowerCase()) {
-    return reply.code(400).send({ error: 'the signature does not match your key for this deal', code: 'SIGNATURE_INVALID' });
-  }
-  const txHash = await applyReturnPermit(hw, holder, deadline, b.signature);
-  return reply.send({ ok: true, txHash });
+  return reply.send({ ok: true, txHash: applied.txHash });
 });
 
 /** DEVNET: test USDC on Sepolia for a buyer's own wallet, to deposit with. */
@@ -6037,15 +6163,16 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   //
   //   total   the goods price, as the client sent it
   //   buffer  ten per cent on top, the guaranty fund (BUFFER_BPS)
-  //   fee     two per cent of the price unless the deal says otherwise,
-  //           paid to the platform out of the buffer at activation
+  //   fee     the secure deal fee setting (2% by default) unless the
+  //           caller says otherwise, paid to the platform out of the
+  //           buffer at activation
   //
   // Computed from `b.total` in base units with integer arithmetic, not from
   // `displayAmount`. The display string is for people; the chain will pull
   // exactly these numbers from the buyer, and a rounding difference between
   // what we stored and what the escrow holds is a reconciliation fault that
   // surfaces months later.
-  const feeBps = b.feeBps ?? DEAL_FEE_BPS;
+  const feeBps = b.feeBps ?? (await repo.getFeeSettings()).dealFeeSecureBps;
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > BUFFER_BPS) {
     // Above BUFFER_BPS the fee is larger than the fund it is paid from, and
     // the escrow would refuse the deal at creation. Saying so here names the

@@ -2535,13 +2535,13 @@ export class DealRepository {
   /** SecureX deal addresses not closed yet: what the account pass collects from. */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
-      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id
+      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id, d.privacy
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
       WHERE sk.deal_id IS NOT NULL AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'
         AND d.settlement_chain = 'securex'`);
     return rows as unknown as Array<{
       id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
-      state: string; buyer_id: string | null; escrow_contract_id: string | null;
+      state: string; buyer_id: string | null; escrow_contract_id: string | null; privacy: string;
     }>;
   }
 

@@ -4,6 +4,7 @@ import { securex } from '../securex.service';
 import { keyAddress } from '../securex/seats';
 import { canCollect, collect, collectedFrom, hotWallet } from './hot-wallet';
 import { credit } from './ledger';
+import { sweptToAccount } from '../modes-guards';
 
 /**
  * Keeps company accounts true, every pass of the rails loop.
@@ -42,6 +43,9 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
   }
 
   for (const k of await repo.openSecurexDealKeys()) {
+    // A public deal's money is paid on to the party's own wallet, never
+    // credited to an account (platform modes part B): not swept here.
+    if (!sweptToAccount(k)) continue;
     const address = keyAddress(k.public_key_jwk as any);
     if (!address) continue;
     try {

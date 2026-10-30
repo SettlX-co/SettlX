@@ -9,13 +9,14 @@
  * See docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md.
  */
 import { StrKey } from '@stellar/stellar-sdk';
+import { ethers } from 'ethers';
 
 export type Mode = 'PUBLIC' | 'SECURE';
 export type Rails = 'FIAT' | 'CRYPTO' | 'BOTH';
 export type Rail = 'FIAT' | 'CRYPTO';
 export type ModeCode =
   | 'MODE_MISMATCH' | 'RAIL_NOT_SHARED' | 'RAIL_NOT_ALLOWED_SECURE' | 'CURRENCY_NOT_OFFERED'
-  | 'BANK_ACCOUNT_REQUIRED' | 'BANK_ACCOUNT_UNVERIFIED' | 'WALLET_INVALID_FOR_CHAIN';
+  | 'BANK_ACCOUNT_REQUIRED' | 'BANK_ACCOUNT_UNVERIFIED' | 'WALLET_INVALID_FOR_CHAIN' | 'WALLET_CANNOT_RECEIVE';
 export type Refusal = { code: ModeCode; message: string };
 export interface Party { mode: Mode; rails: Rails }
 export interface BankAccountRef { id: string; userId: string; currency: string; verified: boolean }
@@ -36,11 +37,43 @@ export function sharedRails(a: Party, b: Party): Rail[] {
   return railsOf(a.rails).filter((r) => theirs.includes(r));
 }
 
-/** The address format of a rails Network. An unknown chain has no valid address. */
+const isEvmChain = (chain: string) => chain.startsWith('ethereum-') || chain.startsWith('bnb-');
+
+/**
+ * The address format of a rails Network. An unknown chain has no valid address.
+ * EVM: a 0x address that ethers accepts, so a mixed-case one must carry its
+ * checksum (all lower or all upper case carries none and is accepted), and
+ * never the zero address, which no one can spend from.
+ */
 export function walletValidForChain(chain: string, address: string): boolean {
-  if (chain.startsWith('ethereum-') || chain.startsWith('bnb-')) return /^0x[0-9a-fA-F]{40}$/.test(address);
+  if (isEvmChain(chain)) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address) || !ethers.isAddress(address)) return false;
+    return ethers.getAddress(address) !== ethers.ZeroAddress;
+  }
   if (chain.startsWith('stellar-')) return StrKey.isValidEd25519PublicKey(address);
   return false;
+}
+
+/** The form a valid wallet is stored in: EVM checksummed, Stellar as given. */
+export function normaliseWallet(chain: string, address: string): string {
+  return isEvmChain(chain) ? ethers.getAddress(address) : address;
+}
+
+/**
+ * Whether a valid wallet can be paid on its chain, or the refusal. A Stellar
+ * account must exist and hold a USDC trustline (`trusts`, the rail's
+ * `trustsAsset`, injected so this is tested without Horizon); an EVM address
+ * can always receive.
+ */
+export async function walletReceives(
+  chain: string, address: string, trusts: (address: string) => Promise<boolean>,
+): Promise<Refusal | null> {
+  if (!chain.startsWith('stellar-')) return null;
+  if (await trusts(address)) return null;
+  return {
+    code: 'WALLET_CANNOT_RECEIVE',
+    message: 'this Stellar account cannot receive USDC yet: create it and add the USDC trustline',
+  };
 }
 
 export interface CreateInput {
@@ -83,7 +116,7 @@ export function checkCreate(i: CreateInput): { ok: true; stamp: CreateStamp } | 
   if (!i.availableChains.includes(chain) || !walletValidForChain(chain, wallet)) {
     return refuse('WALLET_INVALID_FOR_CHAIN', 'give a refund wallet on one of the available chains');
   }
-  return { ok: true, stamp: { privacy, rail, chain, buyerRefundWallet: wallet } };
+  return { ok: true, stamp: { privacy, rail, chain, buyerRefundWallet: normaliseWallet(chain, wallet) } };
 }
 
 export interface AcceptInput {
@@ -110,5 +143,5 @@ export function checkAccept(i: AcceptInput): { ok: true; stamp: AcceptStamp } | 
   if (!i.deal.chain || !walletValidForChain(i.deal.chain, wallet)) {
     return refuse('WALLET_INVALID_FOR_CHAIN', `give a payout wallet on ${i.deal.chain}`);
   }
-  return { ok: true, stamp: { sellerPayoutWallet: wallet } };
+  return { ok: true, stamp: { sellerPayoutWallet: normaliseWallet(i.deal.chain, wallet) } };
 }

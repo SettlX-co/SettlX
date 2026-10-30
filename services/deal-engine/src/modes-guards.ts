@@ -39,9 +39,80 @@ export function normaliseCurrency(v: unknown): string | undefined {
   return c ? c : undefined;
 }
 
-/** A public deal is not funded until parts B and C of platform modes exist. */
-export function fundingBlocked(deal: { privacy?: string | null }): boolean {
-  return deal.privacy === 'PUBLIC';
+/**
+ * A public fiat deal is not funded until part C of platform modes exists.
+ * A public crypto deal is (part B): on its own chain, from its own deposit.
+ * A public deal with no rail stamped is not known to be crypto, so it stays
+ * blocked too.
+ */
+export function fundingBlocked(deal: { privacy?: string | null; rail?: string | null }): boolean {
+  return deal.privacy === 'PUBLIC' && deal.rail !== 'CRYPTO';
+}
+
+/**
+ * A public deal's money goes through SecureX: its deposit is minted to the
+ * buyer's deal address there and paid out from the hot wallet there. A public
+ * deal settled anywhere else (a Stellar-settled deployment) has none of that,
+ * so it is not funded. `settlesOn` is chain-wallets.ts `chainOf(deal)`.
+ */
+export function publicOffSecurex(deal: { privacy?: string | null }, settlesOn: string): boolean {
+  return deal.privacy === 'PUBLIC' && settlesOn !== 'securex';
+}
+
+/** A public deal is funded on its own chain: a deposit on any other is refused. */
+export function depositChainRefused(deal: { privacy?: string | null; chain?: string | null }, network: string): boolean {
+  return deal.privacy === 'PUBLIC' && network !== deal.chain;
+}
+
+/** The rails a deal may be funded through: a public deal's own chain, or all of them. */
+export function depositNetworksFor<N extends string>(deal: { privacy?: string | null; chain?: string | null }, available: readonly N[]): N[] {
+  return deal.privacy === 'PUBLIC' ? available.filter((n) => n === deal.chain) : [...available];
+}
+
+/** Written as `code: '...'` so the error-code coverage test sees both. */
+const PERMIT_REFUSAL = {
+  SELLER: { code: 'PAYOUT_PERMIT_REQUIRED' },
+  BUYER: { code: 'REFUND_PERMIT_REQUIRED' },
+} as const;
+export type PermitCode = (typeof PERMIT_REFUSAL)[keyof typeof PERMIT_REFUSAL]['code'];
+
+/**
+ * On a public crypto deal, SettlX pays what the escrow releases to a party's
+ * deal address on to that party's stamped wallet: the hot wallet must be
+ * allowed to collect from the address first (the one-time permit, signed
+ * with the party's key vault). The seller gives it when accepting (payout),
+ * the buyer when approving funding (refund). `collectable` is whether the
+ * hot wallet already may. Null when nothing is missing.
+ */
+export function permitRequired(
+  deal: { privacy?: string | null; rail?: string | null }, party: 'BUYER' | 'SELLER', collectable: boolean,
+): PermitCode | null {
+  if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || collectable) return null;
+  return PERMIT_REFUSAL[party].code;
+}
+
+/** Only a secure deal may be topped up from the buyer's SecureX account: a public user has none. */
+export function accountMayFund(deal: { privacy?: string | null }): boolean {
+  return deal.privacy !== 'PUBLIC';
+}
+
+/**
+ * Does the account sweep collect what a deal paid to a party's deal address
+ * and credit it to their account (DEAL_RETURN)? Only on a secure deal: a
+ * public deal's payouts and refunds go to the party's stamped wallet on the
+ * deal's chain (part B), never to an account.
+ */
+export function sweptToAccount(deal: { privacy?: string | null }): boolean {
+  return deal.privacy !== 'PUBLIC';
+}
+
+/**
+ * The buyer's deal address is short: does funding wait for a deposit? A
+ * public deal always does (nothing else may fund it); a secure one only for
+ * a deposit it opened (otherwise its account, or devnet test money, pays).
+ */
+export function mustWaitForDeposit(deal: { privacy?: string | null }, depositOpened: boolean, shortfall: bigint): boolean {
+  return shortfall > 0n && (!accountMayFund(deal) || depositOpened);
 }
 
 /** A public user has no account balance: money moves deal in, deal out. */

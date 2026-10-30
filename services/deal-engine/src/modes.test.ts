@@ -1,4 +1,7 @@
-import { checkAccept, checkCreate, railsAllowed, sharedRails, walletValidForChain, type Party } from './modes';
+import { ethers } from 'ethers';
+import {
+  checkAccept, checkCreate, railsAllowed, sharedRails, walletValidForChain, normaliseWallet, walletReceives, type Party,
+} from './modes';
 
 const pub = (rails: Party['rails']): Party => ({ mode: 'PUBLIC', rails });
 const sec: Party = { mode: 'SECURE', rails: 'CRYPTO' };
@@ -29,6 +32,51 @@ describe('wallet format per chain', () => {
     expect(walletValidForChain('stellar-testnet', G)).toBe(true);
     expect(walletValidForChain('stellar-testnet', EVM)).toBe(false);
     expect(walletValidForChain('unknown-chain', EVM)).toBe(false);
+  });
+  it('EVM: a mixed-case address with a wrong checksum is refused', () => {
+    const good = ethers.getAddress(EVM);
+    // Flip the case of one letter: still hex, no longer the checksum.
+    const i = [...good].findIndex((ch, k) => k > 1 && /[a-f]/i.test(ch));
+    const bad = good.slice(0, i) + (good[i] === good[i].toUpperCase() ? good[i].toLowerCase() : good[i].toUpperCase()) + good.slice(i + 1);
+    expect(bad).not.toBe(good);
+    expect(walletValidForChain('ethereum-sepolia', good)).toBe(true);
+    expect(walletValidForChain('ethereum-sepolia', bad)).toBe(false);
+  });
+  it('EVM: the zero address is refused, in any case', () => {
+    expect(walletValidForChain('ethereum-sepolia', '0x0000000000000000000000000000000000000000')).toBe(false);
+    expect(walletValidForChain('ethereum-sepolia', ethers.ZeroAddress)).toBe(false);
+  });
+  it('EVM: only a 0x address, never an ICAP or a bare one', () => {
+    expect(walletValidForChain('ethereum-sepolia', EVM.slice(2))).toBe(false);
+    expect(walletValidForChain('ethereum-sepolia', ethers.getIcapAddress(EVM))).toBe(false);
+  });
+  it('EVM: all lower case is accepted and normalised to the checksummed form', () => {
+    expect(walletValidForChain('ethereum-sepolia', EVM)).toBe(true);
+    expect(normaliseWallet('ethereum-sepolia', EVM)).toBe(ethers.getAddress(EVM));
+    expect(normaliseWallet('ethereum-sepolia', EVM)).not.toBe(EVM);
+  });
+  it('Stellar: normalising leaves the key unchanged', () => {
+    expect(normaliseWallet('stellar-testnet', G)).toBe(G);
+  });
+});
+
+describe('walletReceives', () => {
+  const trusts = (ok: boolean) => {
+    const calls: string[] = [];
+    return { calls, fn: async (a: string) => { calls.push(a); return ok; } };
+  };
+  it('a Stellar wallet without the account or the USDC trustline cannot receive', async () => {
+    const t = trusts(false);
+    expect(await walletReceives('stellar-testnet', G, t.fn)).toEqual(expect.objectContaining({ code: 'WALLET_CANNOT_RECEIVE' }));
+    expect(t.calls).toEqual([G]);
+  });
+  it('a Stellar wallet that trusts USDC can', async () => {
+    expect(await walletReceives('stellar-testnet', G, trusts(true).fn)).toBeNull();
+  });
+  it('an EVM wallet needs no trustline: Horizon is never asked', async () => {
+    const t = trusts(false);
+    expect(await walletReceives('ethereum-sepolia', EVM, t.fn)).toBeNull();
+    expect(t.calls).toEqual([]);
   });
 });
 
@@ -79,8 +127,11 @@ describe('checkCreate', () => {
       .toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
     expect(checkCreate({ ...c, chain: 'ethereum-sepolia', buyerRefundWallet: G }))
       .toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
+    // Stored checksummed, whatever case it came in.
     expect(checkCreate({ ...c, chain: 'ethereum-sepolia', buyerRefundWallet: EVM }))
-      .toEqual({ ok: true, stamp: { privacy: 'PUBLIC', rail: 'CRYPTO', chain: 'ethereum-sepolia', buyerRefundWallet: EVM } });
+      .toEqual({ ok: true, stamp: { privacy: 'PUBLIC', rail: 'CRYPTO', chain: 'ethereum-sepolia', buyerRefundWallet: ethers.getAddress(EVM) } });
+    expect(checkCreate({ ...c, chain: 'ethereum-sepolia', buyerRefundWallet: ethers.ZeroAddress }))
+      .toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
   });
 });
 
@@ -106,6 +157,12 @@ describe('checkAccept', () => {
     expect(checkAccept({ ...a, sellerPayoutWallet: EVM }))
       .toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
     expect(checkAccept({ ...a, sellerPayoutWallet: G })).toEqual({ ok: true, stamp: { sellerPayoutWallet: G } });
+  });
+  it('public crypto on Ethereum: the payout wallet is stored checksummed', () => {
+    const a = { deal: { ...cryptoDeal, chain: 'ethereum-sepolia' }, buyer: pub('CRYPTO'), seller: pub('CRYPTO'), sellerUserId: 's' };
+    expect(checkAccept({ ...a, sellerPayoutWallet: EVM })).toEqual({ ok: true, stamp: { sellerPayoutWallet: ethers.getAddress(EVM) } });
+    expect(checkAccept({ ...a, sellerPayoutWallet: ethers.ZeroAddress }))
+      .toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
   });
   it('fiat without a currency on the deal never says "a bank account in null"', () => {
     const r = checkAccept({ deal: { ...fiatDeal, currency: null }, buyer: pub('FIAT'), seller: pub('FIAT'), sellerUserId: 's' });
