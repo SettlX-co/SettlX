@@ -868,3 +868,31 @@ describe('the approvers who agreed are the ones who sign', () => {
     expect(addrs(mockReleaseTranche.mock.calls)).toEqual([BUYER_WALLET, SETTLX_KP.publicKey()]);
   });
 });
+
+describe('the SecureX treasury overview', () => {
+  it('counts only the deals whose escrow is in the USDC mirror it sums: a fiat deal\'s is in its currency\'s token', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const service = require('./securex.service');
+    const spy = jest.spyOn(service, 'securex').mockReturnValue({
+      escrow: '0xESCROW',
+      sx: { tokenBalance: jest.fn(async () => 2_500_000n), tokenDecimals: jest.fn(async () => 6) },
+    } as never);
+    try {
+      const repo = {
+        list: jest.fn(async () => ({
+          items: [
+            { id: 'crypto', rail: 'CRYPTO', escrowContractId: '0x01' },
+            { id: 'private', rail: null, escrowContractId: '0x02' },
+            { id: 'fiat', rail: 'FIAT', currency: 'EUR', escrowContractId: '0x03' },
+            { id: 'unfunded', rail: 'CRYPTO', escrowContractId: null },
+          ],
+        })),
+      } as unknown as DealRepository;
+      const view = await (new ReleaseOrchestrator(repo) as any).securexTreasuryOverview();
+      expect(view.escrowTvl.USDC).toBe('2.5000000');
+      expect(view.activeDealCount).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

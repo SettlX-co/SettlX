@@ -880,7 +880,10 @@ export class ReleaseOrchestrator {
    */
   private async securexTreasuryOverview() {
     const { items: activeDeals } = await this.repo.list({ state: 'ACTIVE', limit: 1000 });
-    const withEscrow = activeDeals.filter((d) => d.escrowContractId);
+    // The balance below is the escrow's in the USDC mirror: the deals counted
+    // are those funded in it. A fiat deal's escrow is in its currency's token
+    // (fiat/banks.ts dealTokenOf), which the bank desk's backing check covers.
+    const withEscrow = activeDeals.filter((d) => d.escrowContractId && d.rail !== 'FIAT');
 
     const cfg = securex();
     if (!cfg) throw new Error('CHAIN=securex but SecureX is not configured');

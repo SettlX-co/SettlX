@@ -185,6 +185,27 @@ export function parseSent(body: unknown, today: string):
 }
 
 /**
+ * What the bank's operator reports its custody account holds for a currency
+ * (the backing check, fiat/backing.ts): the currency (three letters), the
+ * balance to the cent, zero included, and the date it is as of (not after
+ * `today`, YYYY-MM-DD).
+ */
+export function parseCustody(body: unknown, today: string):
+  { ok: true; value: { currency: string; balance: string; asOf: string } } | { ok: false; error: string } {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const currency = typeof b.currency === 'string' ? b.currency.trim().toUpperCase() : '';
+  if (!/^[A-Z]{3}$/.test(currency)) return { ok: false, error: 'currency: give the currency\'s three-letter code' };
+  // An empty account is a balance: parseMoney refuses zero, so it is read here.
+  const balance = parseMoney(b.balance)
+    ?? (typeof b.balance === 'string' && /^0{1,15}(\.0{1,2})?$/.test(b.balance.trim()) ? '0.00' : null);
+  if (!balance) return { ok: false, error: 'balance: give the account\'s balance, zero or more, with at most two decimals' };
+  const asOf = typeof b.asOf === 'string' ? b.asOf.trim() : '';
+  if (!realDate(asOf)) return { ok: false, error: 'as of: give the date the balance is as of, as YYYY-MM-DD' };
+  if (asOf > today) return { ok: false, error: 'as of: a balance cannot be as of a date after today' };
+  return { ok: true, value: { currency, balance, asOf } };
+}
+
+/**
  * The destination a wire went to, as the sent audit keeps it: holder, BIC,
  * currency and the account number masked to its last four characters.
  */

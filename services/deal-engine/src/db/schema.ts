@@ -367,6 +367,24 @@ export const fiatWireOrders = pgTable('fiat_wire_orders', {
   byStatus: index('fiat_wire_orders_status_idx').on(t.status),
 }));
 
+/**
+ * The balance a bank's operator reports its custody account holds for a
+ * currency, as of a date (fiat/backing.ts). The latest per bank and currency
+ * is compared with what the account should hold; every report is kept.
+ */
+export const fiatCustodyReports = pgTable('fiat_custody_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  /** Bank money, whole cents. */
+  balance: numeric('balance', { precision: 20, scale: 2 }).notNull(),
+  asOf: date('as_of', { mode: 'string' }).notNull(),
+  reportedBy: uuid('reported_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byBank: index('fiat_custody_reports_bank_idx').on(t.bankId, t.currency, t.createdAt),
+}));
+
 export const releaseProposals = pgTable('release_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),
   dealId: uuid('deal_id').notNull(),

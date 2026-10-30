@@ -1,5 +1,5 @@
 import {
-  ALREADY_CONFIRMED, arrivalClosed, arrivalRefusal, deskShows, destinationSnapshot, notThisBank, parseArrival, parseSent, returnedRefusal, sentRefusal, unmatchedReturnRefusal,
+  ALREADY_CONFIRMED, arrivalClosed, arrivalRefusal, deskShows, destinationSnapshot, notThisBank, parseArrival, parseCustody, parseSent, returnedRefusal, sentRefusal, unmatchedReturnRefusal,
 } from './desk';
 import { TERMINAL_DEAL_STATES } from '../deal.repository';
 
@@ -208,5 +208,48 @@ describe('whether an arrival can still reach its deal', () => {
     expect(arrivalClosed({ closedAt: new Date() }, 'Funded')).toBe('KEY');
     expect(arrivalClosed(null, 'Funded')).toBe('KEY');
     for (const s of ['Settled', 'Refunded', 'Shredded']) expect(arrivalClosed({ closedAt: null }, s)).toBe('ESCROW');
+  });
+});
+
+describe('what the bank reports its custody account holds', () => {
+  const today = '2026-10-31';
+  const ok = (body: unknown) => {
+    const r = parseCustody(body, today);
+    if (!r.ok) throw new Error(r.error);
+    return r.value;
+  };
+
+  it('is a currency, a balance to the cent and the date it is as of', () => {
+    expect(ok({ currency: 'eur', balance: '1234.5', asOf: '2026-10-30' })).toEqual({ currency: 'EUR', balance: '1234.50', asOf: '2026-10-30' });
+    expect(ok({ currency: ' CHF ', balance: ' 7 ', asOf: today })).toEqual({ currency: 'CHF', balance: '7.00', asOf: today });
+  });
+
+  it('may be zero: an empty account is a balance', () => {
+    for (const balance of ['0', '0.0', '0.00', '000']) expect(ok({ currency: 'EUR', balance, asOf: today }).balance).toBe('0.00');
+  });
+
+  it('refuses a balance that is negative, a number, or finer than a cent', () => {
+    for (const balance of ['-1', '1.234', 'abc', '', 12, null, undefined, '1e3']) {
+      const r = parseCustody({ currency: 'EUR', balance, asOf: today }, today);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/^balance/);
+    }
+  });
+
+  it('refuses a date that is not a real date, or after today', () => {
+    for (const asOf of ['2026-11-01', '2026-02-30', '31/10/2026', '', undefined]) {
+      const r = parseCustody({ currency: 'EUR', balance: '1.00', asOf }, today);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/^as of/);
+    }
+  });
+
+  it('refuses a currency that is not three letters', () => {
+    for (const currency of ['EU', 'EURO', 'E1R', '', 3, undefined]) {
+      const r = parseCustody({ currency, balance: '1.00', asOf: today }, today);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/^currency/);
+    }
+    expect(parseCustody(null, today).ok).toBe(false);
   });
 });

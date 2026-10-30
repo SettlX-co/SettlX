@@ -13,6 +13,8 @@ import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
 import { SYSTEM_SENT, type HeldReason, type WireOrderRow } from './fiat/payouts';
+import type { CustodyArrival, CustodyOrder } from './fiat/backing';
+import { moneyToBase } from './fiat/amounts';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -1816,6 +1818,60 @@ export class DealRepository {
       and(inArray(schema.fiatWireOrders.status, ['SENT', 'RETURNED']), isNull(schema.fiatWireOrders.burnedAt)),
       and(eq(schema.fiatWireOrders.status, 'RETURNED'), isNull(schema.fiatWireOrders.reissuedAt)),
     )).orderBy(asc(schema.fiatWireOrders.createdAt));
+  }
+
+  // --- the backing check (platform modes part C, fiat/backing.ts) ---
+
+  /**
+   * Every bank and currency the backing check covers: each listed currency
+   * with its bank, and each pair an arrival or a wire order was booked under
+   * (a currency since moved to another bank still has its money at the first
+   * one). The currency's mirror token, if it has one.
+   */
+  async backingPairs(): Promise<Array<{ bankId: string; currency: string; token: string | null }>> {
+    const rows = await db.execute(sql`
+      SELECT p.bank_id, p.currency, fc.token FROM (
+        SELECT bank_id, code AS currency FROM fiat_currencies
+        UNION SELECT bank_id, currency FROM fiat_arrivals
+        UNION SELECT bank_id, currency FROM fiat_wire_orders
+      ) p LEFT JOIN fiat_currencies fc ON fc.code = p.currency
+      ORDER BY p.bank_id, p.currency`);
+    return (rows as unknown as Array<{ bank_id: string; currency: string; token: string | null }>)
+      .map((r) => ({ bankId: r.bank_id, currency: r.currency, token: r.token ?? null }));
+  }
+
+  /** The arrivals and wire orders of one bank and currency, as the backing check reads them, in the token's base units. */
+  async custodyInputs(bankId: string, currency: string, decimals: number): Promise<{ arrivals: CustodyArrival[]; orders: CustodyOrder[] }> {
+    const a = schema.fiatArrivals;
+    const o = schema.fiatWireOrders;
+    const [arrivals, orders] = await Promise.all([
+      db.select({ status: a.status, amount: a.amount, issued: a.issued, issuedAt: a.issuedAt }).from(a)
+        .where(and(eq(a.bankId, bankId), eq(a.currency, currency))),
+      db.select({ status: o.status, gross: o.gross, net: o.net, burnedAt: o.burnedAt, reissuedAt: o.reissuedAt }).from(o)
+        .where(and(eq(o.bankId, bankId), eq(o.currency, currency))),
+    ]);
+    return {
+      arrivals: arrivals.map((r) => ({
+        status: r.status as CustodyArrival['status'], amount: moneyToBase(String(r.amount), decimals),
+        issued: r.issued == null ? null : BigInt(r.issued), issuedAt: r.issuedAt,
+      })),
+      orders: orders.map((r) => ({
+        status: r.status as CustodyOrder['status'], gross: BigInt(r.gross), net: BigInt(r.net), burnedAt: r.burnedAt, reissuedAt: r.reissuedAt,
+      })),
+    };
+  }
+
+  async recordCustodyReport(r: { bankId: string; currency: string; balance: string; asOf: string; reportedBy: string }): Promise<void> {
+    await db.insert(schema.fiatCustodyReports).values(r);
+  }
+
+  /** The latest balance the bank reported for the currency, or null. */
+  async latestCustodyReport(bankId: string, currency: string): Promise<{ balance: string; asOf: string; createdAt: Date } | null> {
+    const c = schema.fiatCustodyReports;
+    const [row] = await db.select({ balance: c.balance, asOf: c.asOf, createdAt: c.createdAt }).from(c)
+      .where(and(eq(c.bankId, bankId), eq(c.currency, currency)))
+      .orderBy(desc(c.createdAt), desc(c.id)).limit(1);
+    return row ? { balance: String(row.balance), asOf: String(row.asOf), createdAt: row.createdAt } : null;
   }
 
   /** Orders the pass checks against their stamped account again: QUEUED or HELD. */
