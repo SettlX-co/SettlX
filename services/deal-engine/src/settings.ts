@@ -11,3 +11,18 @@ export function validFeeBps(n: unknown): n is number {
 export function dealFeeFor(privacy: 'PUBLIC' | 'SECURE', s: Record<FeeKey, number>): number {
   return privacy === 'PUBLIC' ? s.dealFeePublicBps : s.dealFeeSecureBps;
 }
+
+/**
+ * The deal fee a SecureX relay deal (POST /v1/securex/deals) is created with:
+ * the secure fee setting, unless the caller may choose another -- a SettlX
+ * operator, or anyone on the devnet (chain id 90210), as other devnet-only
+ * inputs are gated. A customer's `feeBps` on a real network is ignored.
+ * Whether the result is a valid fee is the route's to check.
+ */
+export function relayFeeBps(
+  asked: unknown, caller: { role?: string; institution?: string }, devnet: boolean, setting: number,
+): unknown {
+  if (asked === undefined || asked === null) return setting;
+  const settlx = caller.role === 'OPERATOR' && caller.institution === 'SETTLX';
+  return settlx || devnet ? asked : setting;
+}

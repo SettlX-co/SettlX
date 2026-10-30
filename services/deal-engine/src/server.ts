@@ -27,7 +27,7 @@ import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { keyAddress, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, assetBalance, findByMemo } from './rails/stellar';
-import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, validFeeBps, type FeeKey } from './settings';
+import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
@@ -69,6 +69,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
+  legacyLifecycleRefused,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 
@@ -3618,11 +3619,22 @@ app.post('/v1/deals/:id/compliance', { preHandler: requireOperator }, async (req
   return reply.send(await repo.get(id));
 });
 
+/**
+ * The legacy lifecycle provisions and funds an escrow outside a public deal's
+ * own path (its deposit, permits and payouts): refused for every public deal,
+ * crypto included, whatever refusePublicFunding lets through.
+ */
+function refuseLegacyForPublic(reply: any, deal: { privacy?: string | null }): boolean {
+  if (!legacyLifecycleRefused(deal)) return false;
+  reply.code(409).send({ error: 'a public deal is funded through its own deposit, not this route', code: 'PUBLIC_FUNDING_NOT_READY' });
+  return true;
+}
+
 app.post('/v1/deals/:id/escrow', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
   const legacy = await repo.get(id);
   if (!legacy) return reply.code(404).send({ error: 'not_found' });
-  if (refusePublicFunding(reply, legacy)) return;
+  if (refuseLegacyForPublic(reply, legacy)) return;
   const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
   await repo.updateContext(id, { escrowProvisioned: true });
   await repo.apply(id, 'PROVISION_ESCROW', 'settlement');
@@ -3639,7 +3651,7 @@ app.post('/v1/deals/:id/inspection', { preHandler: requireOperator }, async (req
   // This legacy step funds the escrow (orch.fundEscrow below).
   const legacy = await repo.get(id);
   if (!legacy) return reply.code(404).send({ error: 'not_found' });
-  if (refusePublicFunding(reply, legacy)) return;
+  if (refuseLegacyForPublic(reply, legacy)) return;
   await repo.apply(id, 'REQUEST_INSPECTION', 'system');
   await repo.updateContext(id, { inspectionPassed: true });
   await repo.apply(id, 'INSPECTION_PASS', 'inspection-gateway');
@@ -4811,9 +4823,13 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     // Only the deal's buyer or seller, and an address that is no other deal
     // key: a deal address shared by two keys could be paid out twice.
     const deal = typeof dealId === 'string' && UUID_RE.test(dealId) ? await repo.get(dealId) : null;
+    // Once the deal has an escrow, the key it knows for the caller stays:
+    // the same one may be registered again, never a different one.
+    const current = deal?.escrowContractId ? await dealKeyAddress(subjectId, dealId) : null;
     const refusal = dealKeyRegistrationRefusal({
       caller: u, deal,
       addressTaken: deal ? await repo.dealKeyAddressTaken(key.address, dealId, subjectId) : false,
+      replacesKeyAfterEscrow: !!current && current.toLowerCase() !== key.address.toLowerCase(),
     });
     if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
   }
@@ -6331,16 +6347,18 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   //
   //   total   the goods price, as the client sent it
   //   buffer  ten per cent on top, the guaranty fund (BUFFER_BPS)
-  //   fee     the secure deal fee setting (2% by default) unless the
-  //           caller says otherwise, paid to the platform out of the
-  //           buffer at activation
+  //   fee     the secure deal fee setting (2% by default) unless a
+  //           SettlX operator (or anyone on the devnet) says otherwise,
+  //           paid to the platform out of the buffer at activation
   //
   // Computed from `b.total` in base units with integer arithmetic, not from
   // `displayAmount`. The display string is for people; the chain will pull
   // exactly these numbers from the buyer, and a rounding difference between
   // what we stored and what the escrow holds is a reconciliation fault that
   // surfaces months later.
-  const feeBps = b.feeBps ?? (await repo.getFeeSettings()).dealFeeSecureBps;
+  // Only SettlX (or anyone on the devnet) may set another fee than the setting.
+  const feeBps = relayFeeBps(b.feeBps, u, (await securexEnv()).chainId === DEVNET_CHAIN_ID,
+    (await repo.getFeeSettings()).dealFeeSecureBps) as number;
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > BUFFER_BPS) {
     // Above BUFFER_BPS the fee is larger than the fund it is paid from, and
     // the escrow would refuse the deal at creation. Saying so here names the

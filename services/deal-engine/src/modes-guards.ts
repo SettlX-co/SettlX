@@ -59,6 +59,16 @@ export function publicOffSecurex(deal: { privacy?: string | null }, settlesOn: s
   return deal.privacy === 'PUBLIC' && settlesOn !== 'securex';
 }
 
+/**
+ * The legacy operator lifecycle (POST /v1/deals/:id/escrow and /inspection)
+ * provisions and funds an escrow outside the public deal's own path (its
+ * deposit, its permits, its payouts): refused for every public deal, crypto
+ * included.
+ */
+export function legacyLifecycleRefused(deal: { privacy?: string | null }): boolean {
+  return deal.privacy === 'PUBLIC';
+}
+
 /** A public deal is funded on its own chain: a deposit on any other is refused. */
 export function depositChainRefused(deal: { privacy?: string | null; chain?: string | null }, network: string): boolean {
   return deal.privacy === 'PUBLIC' && network !== deal.chain;

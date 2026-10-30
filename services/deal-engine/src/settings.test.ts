@@ -1,4 +1,4 @@
-import { dealFeeFor, FEE_DEFAULTS, validFeeBps } from './settings';
+import { dealFeeFor, FEE_DEFAULTS, relayFeeBps, validFeeBps } from './settings';
 
 it('bounds', () => {
   for (const ok of [0, 1, 100, 1000]) expect(validFeeBps(ok)).toBe(true);
@@ -9,4 +9,24 @@ it('a deal takes the fee of its privacy', () => {
   expect(dealFeeFor('SECURE', FEE_DEFAULTS)).toBe(200);
   expect(dealFeeFor('PUBLIC', FEE_DEFAULTS)).toBe(100);
   expect(dealFeeFor('PUBLIC', { dealFeeSecureBps: 250, dealFeePublicBps: 75 })).toBe(75);
+});
+
+describe('relayFeeBps: the fee of a SecureX relay deal', () => {
+  const customer = { role: 'CUSTOMER' };
+  const settlx = { role: 'OPERATOR', institution: 'SETTLX' };
+  const delubac = { role: 'OPERATOR', institution: 'DELUBAC' };
+  it('is the secure setting when nothing is asked', () => {
+    expect(relayFeeBps(undefined, customer, false, 200)).toBe(200);
+    expect(relayFeeBps(null, settlx, true, 200)).toBe(200);
+  });
+  it('ignores a fee a customer (or the custodian) asks for on a real network', () => {
+    expect(relayFeeBps(0, customer, false, 200)).toBe(200);
+    expect(relayFeeBps(5, delubac, false, 200)).toBe(200);
+  });
+  it('honours the fee a SettlX operator asks for, or anyone on the devnet', () => {
+    expect(relayFeeBps(50, settlx, false, 200)).toBe(50);
+    expect(relayFeeBps(0, customer, true, 200)).toBe(0);
+    // Still checked by the route afterwards: a bad value passes through to be refused.
+    expect(relayFeeBps('x', settlx, false, 200)).toBe('x');
+  });
 });

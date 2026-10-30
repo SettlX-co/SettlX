@@ -3,6 +3,7 @@ import {
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
+  legacyLifecycleRefused,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -316,5 +317,13 @@ describe('verifyBlockedByKyc', () => {
     expect(verifyBlockedByKyc('REJECTED')).toMatch(/KYC is rejected, not approved/);
     expect(verifyBlockedByKyc(null)).toMatch(/KYC is not submitted/);
     expect(verifyBlockedByKyc(undefined)).toMatch(/approved KYC/);
+  });
+});
+
+describe('legacyLifecycleRefused', () => {
+  it('refuses the legacy escrow and inspection routes for every public deal, crypto included', () => {
+    expect(legacyLifecycleRefused({ privacy: 'PUBLIC' })).toBe(true);
+    expect(legacyLifecycleRefused({ privacy: 'SECURE' })).toBe(false);
+    expect(legacyLifecycleRefused({ privacy: null })).toBe(false);
   });
 });

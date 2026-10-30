@@ -29,4 +29,14 @@ describe('dealKeyRegistrationRefusal', () => {
     expect(dealKeyRegistrationRefusal({ caller: seller, deal, addressTaken: true })?.error)
       .toContain('already another key (another deal or the other party)');
   });
+
+  it("refuses replacing one's own key with another address once the deal has an escrow", () => {
+    const r = dealKeyRegistrationRefusal({ caller: buyer, deal, addressTaken: false, replacesKeyAfterEscrow: true });
+    expect(r).toMatchObject({ status: 409 });
+    expect(r?.error).toContain('cannot be replaced');
+  });
+
+  it('still lets the same key be registered again, and a key be replaced before there is an escrow', () => {
+    expect(dealKeyRegistrationRefusal({ caller: buyer, deal, addressTaken: false, replacesKeyAfterEscrow: false })).toBeNull();
+  });
 });
