@@ -213,7 +213,9 @@ function Shell() {
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
     { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: hasAccount },
-    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: true },
+    // The SecureX walkthrough deals between secure users only: a public
+    // customer would only be refused (MODE_MISMATCH), so it is not offered.
+    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: !isCustomer || hasAccount },
     { name: 'vault', labelKey: 'nav.vault', icon: KeyRound, show: isCustomer },
     // Verification comes before trading in the product's own order — create an
     // account, verify, then deal — so it is a primary nav item, not something

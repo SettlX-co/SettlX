@@ -52,7 +52,7 @@ beforeEach(() => { updates.length = 0; customerRow = undefined; txLog.length = 0
 
 describe('open and over deals', () => {
   it('only a deal that has finished one way or another frees its bank account', () => {
-    expect([...TERMINAL_DEAL_STATES].sort()).toEqual(['CANCELLED', 'COMPLETED', 'REFUNDED', 'RELEASED']);
+    expect([...TERMINAL_DEAL_STATES].sort()).toEqual(['CANCELLED', 'COMPLETED', 'REFUNDED', 'RELEASED', 'SETTLED']);
   });
   it('a deal still in progress, or in dispute, is open', () => {
     for (const s of ['DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'FULLY_FUNDED', 'RELEASE_PENDING', 'DISPUTED']) {

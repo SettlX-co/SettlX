@@ -71,13 +71,24 @@ export function acceptRefusedInState(state: string): boolean {
  * Making a user secure is never blocked.
  */
 export function modeChangeBlock(
-  from: Mode, to: Mode, held: { balance: string; openSecureDeals: number },
+  from: Mode, to: Mode,
+  held: { balance: string; openSecureDeals: number; openDepositIntents?: number; pendingWithdrawals?: number },
 ): string | null {
   if (from !== 'SECURE' || to !== 'PUBLIC') return null;
   const reasons: string[] = [];
   if (/[1-9]/.test(held.balance)) reasons.push(`their SecureX account holds a balance of ${held.balance}: it must be withdrawn first`);
   if (held.openSecureDeals > 0) {
     reasons.push(`${held.openSecureDeals} secure deal${held.openSecureDeals === 1 ? ' is' : 's are'} not over yet`);
+  }
+  // Money on its way in or out lands on, or leaves from, the secure account a
+  // public user does not have: it would be stranded.
+  const deposits = held.openDepositIntents ?? 0;
+  if (deposits > 0) {
+    reasons.push(`${deposits} deposit${deposits === 1 ? ' is' : 's are'} still open, waiting for a payment that would credit their SecureX account`);
+  }
+  const withdrawals = held.pendingWithdrawals ?? 0;
+  if (withdrawals > 0) {
+    reasons.push(`${withdrawals} withdrawal${withdrawals === 1 ? ' is' : 's are'} not paid out yet`);
   }
   return reasons.length ? `this user cannot be made public while ${reasons.join(', and ')}` : null;
 }
@@ -91,6 +102,48 @@ export interface InviteRef { invitedBy: string | null; forMode: string | null }
  */
 export function secureInvitePending(invite: InviteRef | null | undefined, buyerId: string, sellerMode: Mode): boolean {
   return !!invite && invite.invitedBy === buyerId && invite.forMode === 'SECURE' && sellerMode !== 'SECURE';
+}
+
+/** A contact as /v1/contacts answers it: its mode (null when it has no account), and whether it waits for SettlX. */
+export interface ContactView { userId?: string | null; mode: Mode | null; rails: Rails | null; pendingSecure: boolean }
+
+/**
+ * The contacts a customer may see. Which companies are secure is not
+ * everyone's business: a customer sees only the contacts in their own mode,
+ * and the sellers they invited for secure dealing that SettlX has not made
+ * secure yet. A counterparty of one of their own deals in the other mode (a
+ * mode changed since) stays, so the deal can still name it, but without its
+ * mode or rails. Operators are not filtered (the route does not call this).
+ */
+export function contactsVisibleTo<T extends ContactView>(
+  contacts: T[], viewerMode: Mode | null, counterparties: ReadonlySet<string> = new Set(),
+): T[] {
+  const out: T[] = [];
+  for (const c of contacts) {
+    if (c.pendingSecure || (viewerMode !== null && c.mode === viewerMode)) out.push(c);
+    else if (c.userId && counterparties.has(c.userId)) out.push({ ...c, mode: null, rails: null, pendingSecure: false });
+  }
+  return out;
+}
+
+/**
+ * When the operator saw the bank account (its `updatedAt`, as the page got
+ * it). Verification approves exactly those details, so it is required.
+ */
+export function parseSeenAt(v: unknown): Date | null {
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Why a bank account may not be verified yet, or null. SettlX compares the
+ * holder with the owner's verified company name, so the KYC must be approved.
+ */
+export function verifyBlockedByKyc(kycStatus: string | null | undefined): string | null {
+  if (kycStatus === 'APPROVED') return null;
+  return `the owner's KYC is ${kycStatus ? `${kycStatus.toLowerCase()}, not approved` : 'not submitted'}: `
+    + 'a bank account is verified only against an approved KYC';
 }
 
 export interface BankAccountInput {

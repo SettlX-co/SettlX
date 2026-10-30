@@ -278,7 +278,7 @@ export function DealDetail({ id, onBack, onProfile }: {
   // Accepting a private deal is one click, as before. A public one first asks
   // where the seller is paid, so the profile (their accounts) is read now.
   const openAccept = () => {
-    setAcceptOpen(true); setAcceptRefusal(null); setAcceptErr(''); setAcceptProfileFailed(false);
+    setAcceptOpen(true); setAcceptRefusal(null); setAcceptErr(''); setAcceptProfileFailed(false); setAcceptProfile(null);
     setAcceptAccountId(''); setAcceptWallet('');
     api.myProfile().then(setAcceptProfile).catch(() => setAcceptProfileFailed(true));
   };

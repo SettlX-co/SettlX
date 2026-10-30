@@ -69,8 +69,8 @@ export function BankAccounts() {
       toast.success(t('bankAccounts.removed'));
       await load();
     } catch (e: any) {
-      // 409: a deal that is not closed names this account.
-      setRemoveErr(e?.status === 409 ? t('bankAccounts.inUse') : e.message);
+      // BANK_ACCOUNT_IN_USE: a deal that is not closed names this account.
+      setRemoveErr(e?.body?.code === 'BANK_ACCOUNT_IN_USE' ? t('bankAccounts.inUse') : e.message);
     } finally { setRemoveBusy(false); }
   };
 
@@ -182,9 +182,11 @@ function AccountForm({ account, currencies, onClose, onSaved }: {
       await api.saveBankAccount(input);
       await onSaved();
     } catch (e: any) {
-      setErr(e?.body?.code === 'CURRENCY_NOT_OFFERED'
+      const code = e?.body?.code;
+      // BANK_ACCOUNT_IN_USE: a running deal pays out or refunds to these details.
+      setErr(code === 'CURRENCY_NOT_OFFERED'
         ? t('bankAccounts.currencyNotOffered', { currency: form.currency })
-        : e.message);
+        : code === 'BANK_ACCOUNT_IN_USE' ? t('bankAccounts.inUseEdit') : e.message);
       setBusy(false);
     }
   };

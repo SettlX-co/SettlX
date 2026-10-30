@@ -1098,7 +1098,13 @@ export const api = {
   adminPerson: (userId: string) => req<AdminPerson>('GET', `/v1/admin/people/${encodeURIComponent(userId)}`),
   setPersonMode: (userId: string, mode: Mode) =>
     req<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/mode`, { mode }),
-  verifyBankAccount: (id: string) => req<BankAccount>('POST', `/v1/admin/bank-accounts/${encodeURIComponent(id)}/verify`, {}),
+  /**
+   * Verify an account as the page showed it: `updatedAt` is the one the page
+   * was given. Changed since: 409 BANK_ACCOUNT_CHANGED. Owner's KYC not
+   * approved: 409 KYC_NOT_APPROVED.
+   */
+  verifyBankAccount: (id: string, updatedAt: string) =>
+    req<BankAccount>('POST', `/v1/admin/bank-accounts/${encodeURIComponent(id)}/verify`, { updatedAt }),
   addFiatCurrency: (code: string) => req<string[]>('POST', '/v1/admin/fiat-currencies', { code }),
   removeFiatCurrency: (code: string) => req<string[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
 

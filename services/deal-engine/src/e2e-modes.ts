@@ -17,7 +17,11 @@ import { keys, openRows } from './crypto';
  *   SettlX only: modes, verification, currencies (audited) -> every refusal
  *   on create and accept -> public fiat and public crypto deals created and
  *   accepted -> a secure deal unchanged -> a secure buyer's invitee waits for
- *   SettlX -> public users have no account -> public deals are not funded.
+ *   SettlX -> public users have no account -> public deals are not funded ->
+ *   a customer sees only contacts in their own mode -> verification needs an
+ *   approved KYC and the account as the operator saw it -> an account a
+ *   running deal uses cannot be edited -> money on its way in or out keeps a
+ *   secure user secure.
  *
  *   tsx src/e2e-modes.ts
  *
@@ -246,9 +250,24 @@ async function main() {
   }
 
   // ---- verification: SettlX only, audited ---------------------------------
-  const verified = await op.call('POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, {});
-  check('SettlX verifies the buyer\'s account', !!verified.verifiedAt);
-  await op.call('POST', `/v1/admin/bank-accounts/${sellerAcct.id}/verify`, {});
+  // The owner's KYC must be approved: the holder is compared with it.
+  const noKyc = await person(op, 'SELLER', 'no-kyc');
+  const noKycAcct = await noKyc.call('POST', '/v1/me/bank-accounts', { holderName: 'E2E No KYC SARL', accountNumber: 'FR7600011', currency: 'EUR' });
+  const kycRefusal = await refusedWith('an account whose owner has no approved KYC cannot be verified', 409, 'KYC_NOT_APPROVED',
+    answer(op, 'POST', `/v1/admin/bank-accounts/${noKycAcct.id}/verify`, { updatedAt: noKycAcct.updatedAt }));
+  check('the refusal names the KYC', /KYC/.test(String(kycRefusal.body?.error)), String(kycRefusal.body?.error));
+  check('and the account stays unverified', !(await repo.getBankAccount(noKycAcct.id))?.verifiedAt);
+  // What is verified is what the operator saw: an older updatedAt is refused.
+  await refusedWith('verifying without saying which version was seen is refused', 400, null,
+    answer(op, 'POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, {}));
+  const stale = new Date(Date.parse(buyerAcct.updatedAt) - 1000).toISOString();
+  const changed = await refusedWith('verifying an account that changed since the page loaded is refused', 409, 'BANK_ACCOUNT_CHANGED',
+    answer(op, 'POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, { updatedAt: stale }));
+  check('the refusal says to reload', /reload/.test(String(changed.body?.error)), String(changed.body?.error));
+  check('and the account stays unverified', !(await repo.getBankAccount(buyerAcct.id))?.verifiedAt);
+  const verified = await op.call('POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, { updatedAt: buyerAcct.updatedAt });
+  check('SettlX verifies the buyer\'s account, as it saw it', !!verified.verifiedAt);
+  await op.call('POST', `/v1/admin/bank-accounts/${sellerAcct.id}/verify`, { updatedAt: sellerAcct.updatedAt });
 
   // ---- public fiat: created and accepted ----------------------------------
   const created = await createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'eur' });
@@ -293,8 +312,15 @@ async function main() {
     await refusedWith('the legacy inspection step, which funds', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${fiatDealId}/inspection`, {}));
     check('and nothing moved: still ACCEPTED, no escrow', (await repo.get(fiatDealId))?.state === 'ACCEPTED' && !(await repo.get(fiatDealId))?.escrowContractId);
 
-    const edited = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { id: buyerAcct.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}9`, currency: 'EUR' });
-    check('editing a verified account clears its verification', !edited.verifiedAt);
+    // The running deal refunds to the details it was agreed on: they cannot change under it.
+    await refusedWith('an account a running deal uses cannot be edited', 409, 'BANK_ACCOUNT_IN_USE',
+      answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { id: buyerAcct.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}9`, currency: 'EUR' }));
+    const kept = await repo.getBankAccount(buyerAcct.id);
+    check('and it keeps its number and its verification', kept?.accountNumber === BUYER_IBAN && !!kept?.verifiedAt);
+    const spare = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}7`, currency: 'EUR', label: 'spare' });
+    await op.call('POST', `/v1/admin/bank-accounts/${spare.id}/verify`, { updatedAt: spare.updatedAt });
+    const edited = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { id: spare.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}8`, currency: 'EUR' });
+    check('editing a verified account no deal uses clears its verification', !edited.verifiedAt);
   }
 
   // ---- public crypto: created and accepted --------------------------------
@@ -369,8 +395,49 @@ async function main() {
   contact = (await secBuyer.call('GET', '/v1/contacts')).find((x: any) => x.userId === inv.userId);
   check('once SettlX makes them secure, nothing is pending', contact?.pendingSecure === false && contact?.mode === 'SECURE' && contact?.rails === 'CRYPTO', JSON.stringify(contact));
   check('and the secure deal can be made', (await createDeal(secBuyer, inv.userId, { rail: 'CRYPTO' })).status === 201);
-  const others = (await fiatBuyer.call('GET', '/v1/contacts')).find((x: any) => x.userId === inv.userId);
-  check('another buyer never sees someone else\'s invitation pending', others?.pendingSecure === false);
+  // ---- contacts: a customer sees only their own mode ------------------------
+  const publicBook: any[] = await fiatBuyer.call('GET', '/v1/contacts');
+  check('another buyer never sees someone else\'s invitation pending', !publicBook.some((x) => x.userId === inv.userId && x.pendingSecure));
+  check('a public customer sees no secure contact', !publicBook.some((x) => x.mode === 'SECURE'),
+    JSON.stringify(publicBook.filter((x) => x.mode === 'SECURE').map((x) => x.name)).slice(0, 300));
+  check('so a secure seller is not even listed to them', !publicBook.some((x) => x.userId === secSeller.userId || x.userId === inv.userId));
+  check('while public sellers are', publicBook.some((x) => x.userId === fiatSeller.userId && x.mode === 'PUBLIC'));
+  const secureBook: any[] = await secBuyer.call('GET', '/v1/contacts');
+  check('a secure customer sees no public contact but their own invitees waiting for SettlX',
+    !secureBook.some((x) => x.mode === 'PUBLIC' && !x.pendingSecure),
+    JSON.stringify(secureBook.filter((x) => x.mode === 'PUBLIC' && !x.pendingSecure).map((x) => x.name)).slice(0, 300));
+  check('and sees the secure sellers', secureBook.some((x) => x.userId === secSeller.userId && x.mode === 'SECURE'));
+  const fullBook: any[] = await op.call('GET', '/v1/contacts');
+  check('SettlX sees the whole book, both modes', fullBook.some((x) => x.userId === secSeller.userId) && fullBook.some((x) => x.userId === fiatSeller.userId));
+
+  // ---- money on its way in or out keeps a secure user secure ----------------
+  // Written straight to the database: an open deposit (no recipient or rail,
+  // so no watcher reads it) and a withdrawal STUCK at zero (the worker runs
+  // only REQUESTED and BURNED ones), each closed again after its check.
+  const holder = await person(op, 'BUYER', 'pending-money');
+  await verifyKyc(holder);
+  await op.call('PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'SECURE' });
+  const [intent] = await db.insert(schema.depositIntents).values({
+    userId: holder.userId!, accountRef: `e2e-modes-${randomBytes(8).toString('hex')}`, origin: 'e2e-modes', currency: 'USDC',
+    declaredAmount: '0', quotedFee: '0', quotedNet: '0', expiresAt: new Date(Date.now() + 3_600_000),
+  }).returning();
+  const depositBlock = await refusedWith('a secure user with an open deposit cannot be made public', 409, 'MODE_CHANGE_BLOCKED',
+    answer(op, 'PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'PUBLIC' }));
+  check('the refusal names the deposit', /deposit/.test(String(depositBlock.body?.error)), String(depositBlock.body?.error));
+  await db.update(schema.depositIntents).set({ status: 'EXPIRED' }).where(eq(schema.depositIntents.id, intent.id));
+  const w = await repo.createWithdrawal({
+    userId: holder.userId!, party: 'BUYER', holder: 'e2e-modes', network: 'e2e-modes', destination: 'e2e-modes',
+    gross: '0', fee: '0', net: '0', redemptionRef: `e2e-modes-${randomBytes(8).toString('hex')}`,
+    permitDeadline: '0', permitSignature: '0x', intentSignature: '0x', status: 'STUCK',
+  });
+  const withdrawalBlock = await refusedWith('a secure user with a withdrawal not paid out cannot be made public', 409, 'MODE_CHANGE_BLOCKED',
+    answer(op, 'PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'PUBLIC' }));
+  check('the refusal names the withdrawal', /withdrawal/.test(String(withdrawalBlock.body?.error)), String(withdrawalBlock.body?.error));
+  await db.update(schema.securexWithdrawals).set({ status: 'FAILED', error: 'e2e-modes: closed after its check' })
+    .where(eq(schema.securexWithdrawals.id, w.id));
+  const freed = await answer(op, 'PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'PUBLIC' });
+  check('once the deposit is closed and the withdrawal final, they can be made public', freed.status === 200 && freed.body?.mode === 'PUBLIC',
+    `${freed.status} ${JSON.stringify(freed.body)}`);
 
   // ---- a public user has no account ---------------------------------------
   const acct = await cryptoBuyer.call('GET', '/v1/account');

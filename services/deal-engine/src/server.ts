@@ -62,6 +62,7 @@ import { checkCreate, checkAccept, railsAllowed, type Party } from './modes';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
+  contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 
 const repo = new DealRepository();
@@ -3447,13 +3448,21 @@ app.post('/v1/transfers/bank/:id/reject', { preHandler: requireOperator }, async
 // open (public, crypto), with `registered: false`. A buyer sees
 // `pendingSecure` on a seller they invited for secure dealing whom SettlX has
 // not made secure yet.
+//
+// Which companies are secure is not every customer's business: a customer
+// sees only the contacts in their own mode, plus the sellers they invited for
+// secure dealing (contactsVisibleTo). Operators see the whole book.
 app.get('/v1/contacts', { preHandler: requireAuth }, async (req) => {
   const u = (req as any).user;
+  const customer = u?.role === 'CUSTOMER';
   const contacts = await repo.listContacts();
-  const ids = contacts.map((c: any) => c.userId).filter(Boolean);
-  const [modes, invites] = await Promise.all([repo.customerModes(ids), repo.invitesFor(ids)]);
-  const viewer: string | null = u?.role === 'CUSTOMER' && u.userId ? u.userId : null;
-  return contacts.map((c: any) => {
+  const viewer: string | null = customer && u.userId ? u.userId : null;
+  const ids = [...contacts.map((c: any) => c.userId).filter(Boolean), ...(viewer ? [viewer] : [])];
+  const [modes, invites, counterparties] = await Promise.all([
+    repo.customerModes(ids), repo.invitesFor(ids),
+    viewer ? repo.counterpartiesOf(viewer) : Promise.resolve(new Set<string>()),
+  ]);
+  const book = contacts.map((c: any) => {
     const invite = invites.get(c.userId) ?? null;
     const own = modes.get(c.userId);
     const party = own ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
@@ -3465,6 +3474,8 @@ app.get('/v1/contacts', { preHandler: requireAuth }, async (req) => {
       pendingSecure: !!viewer && !!party && secureInvitePending(invite, viewer, party.mode),
     };
   });
+  if (!customer) return book;
+  return contactsVisibleTo(book, viewer ? modes.get(viewer)?.mode ?? null : null, counterparties);
 });
 
 // ===========================================================================
@@ -3867,6 +3878,12 @@ app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply)
     return reply.code(parsed.value.id ? 200 : 201).send(saved);
   } catch (e: any) {
     if (String(e?.message) === 'bank account not found') return reply.code(404).send({ error: 'no such bank account of yours' });
+    if (String(e?.message) === 'bank account in use') {
+      return reply.code(409).send({
+        error: 'a deal that is not closed uses this account: it can be changed once that deal is over',
+        code: 'BANK_ACCOUNT_IN_USE',
+      });
+    }
     throw e;
   }
 });
@@ -3879,7 +3896,9 @@ app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, 
   if (!UUID_RE.test(String(id))) return reply.code(404).send({ error: 'no such bank account of yours' });
   const r = await repo.deleteBankAccount(c.userId, String(id));
   if (r === 'not_found') return reply.code(404).send({ error: 'no such bank account of yours' });
-  if (r === 'in_use') return reply.code(409).send({ error: 'a deal that is not closed uses this account: it can be removed once that deal is over' });
+  if (r === 'in_use') {
+    return reply.code(409).send({ error: 'a deal that is not closed uses this account: it can be removed once that deal is over', code: 'BANK_ACCOUNT_IN_USE' });
+  }
   return reply.code(204).send();
 });
 
@@ -3934,12 +3953,15 @@ app.put('/v1/admin/people/:userId/mode', { preHandler: requireSettlx }, async (r
   if (!mode) return reply.code(400).send({ error: 'mode must be PUBLIC or SECURE' });
   const before = UUID_RE.test(String(userId)) ? await repo.customerByUserId(String(userId)) : null;
   if (!before) return reply.code(404).send({ error: 'this person has no customer account' });
-  // Going public leaves the secure path: the account balance and running
-  // secure deals live there, so both must be gone first.
+  // Going public leaves the secure path: the account balance, running secure
+  // deals, open deposits and unpaid withdrawals live there, so all must be gone first.
   if (before.mode === 'SECURE' && mode === 'PUBLIC') {
     const why = modeChangeBlock(before.mode, mode, {
       balance: await balanceOf(before.userId),
       openSecureDeals: await repo.openSecureDealCount(before.userId),
+      // Deposits still open and withdrawals not paid out move money to or
+      // from the secure account: going public would strand it.
+      ...(await repo.pendingMoneyFor(before.userId)),
     });
     if (why) return reply.code(409).send({ error: why, code: 'MODE_CHANGE_BLOCKED' });
   }
@@ -3954,12 +3976,29 @@ app.put('/v1/admin/people/:userId/mode', { preHandler: requireSettlx }, async (r
   return reply.send(await adminPersonView(before.userId));
 });
 
-/** SettlX checked the holder against the KYC company name: the account can be paid or refunded. */
+/**
+ * SettlX checked the holder against the KYC company name: the account can be
+ * paid or refunded. The operator sends the `updatedAt` of the account as their
+ * page showed it, so what is verified is what they checked: an account changed
+ * since is refused (BANK_ACCOUNT_CHANGED), and they reload. The owner's KYC
+ * must be approved, since that is what the holder is compared with.
+ */
 app.post('/v1/admin/bank-accounts/:id/verify', { preHandler: requireSettlx }, async (req, reply) => {
   const u = (req as any).user;
   const { id } = req.params as any;
-  const account = UUID_RE.test(String(id)) ? await repo.verifyBankAccount(String(id), u.sub) : null;
-  if (!account) return reply.code(404).send({ error: 'no such bank account' });
+  const current = UUID_RE.test(String(id)) ? await repo.getBankAccount(String(id)) : null;
+  if (!current) return reply.code(404).send({ error: 'no such bank account' });
+  const seen = parseSeenAt((req.body as any)?.updatedAt);
+  if (!seen) return reply.code(400).send({ error: 'updatedAt is required: the account as your page showed it' });
+  const kyc: any = await repo.kycForUser(current.userId).catch(() => null);
+  const kycBlock = verifyBlockedByKyc(kyc?.status ?? null);
+  if (kycBlock) return reply.code(409).send({ error: kycBlock, code: 'KYC_NOT_APPROVED' });
+  const account = await repo.verifyBankAccount(current.id, u.sub, seen);
+  if (!account) {
+    return reply.code(409).send({
+      error: 'the account changed since your page loaded it: reload and check it again', code: 'BANK_ACCOUNT_CHANGED',
+    });
+  }
   await repo.recordAudit(null, u.sub, 'BANK_ACCOUNT_VERIFIED', {
     bankAccountId: account.id, userId: account.userId, holderName: account.holderName, currency: account.currency,
   });

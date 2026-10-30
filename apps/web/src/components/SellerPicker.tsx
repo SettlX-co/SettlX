@@ -69,6 +69,10 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
             <span className="truncate line-through">{unavailable.name}</span>
             <span className="text-red-600 dark:text-red-400 text-xs shrink-0">{t('deals.sellerUnavailable')}</span>
           </span>
+        ) : value ? (
+          // Not in my contacts at all: the server lists only sellers in my
+          // mode, so a duplicated deal's seller in the other one is not there.
+          <span className="text-red-600 dark:text-red-400 text-xs">{t('deals.sellerUnavailable')}</span>
         ) : (
           <span className="text-cream-dim/50">{t('deals.selectSeller')}</span>
         )}

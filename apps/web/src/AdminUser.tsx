@@ -28,9 +28,11 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
   // The server's own sentence when it refuses (MODE_CHANGE_BLOCKED), shown in the confirmation.
   const [switchErr, setSwitchErr] = useState('');
   const [verifying, setVerifying] = useState('');
+  // Why the last verification was refused, in the bank accounts section.
+  const [verifyErr, setVerifyErr] = useState('');
 
   useEffect(() => {
-    setView(null); setLoadErr('');
+    setView(null); setLoadErr(''); setVerifyErr('');
     api.adminPerson(userId).then(setView).catch((e) => setLoadErr(e.message));
   }, [userId]);
 
@@ -44,6 +46,10 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
 
   const { person } = view;
   const kyc = view.kycStatus ?? 'NONE';
+  // An account is verified against an approved KYC only (the server refuses otherwise).
+  const kycApproved = kyc === 'APPROVED';
+  // Going private sets the rails to crypto: fiat goes away only for a user who had it.
+  const losesFiat = view.rails === 'FIAT' || view.rails === 'BOTH';
   const targetMode: Mode | null = view.mode ? (view.mode === 'SECURE' ? 'PUBLIC' : 'SECURE') : null;
 
   const closeSwitch = () => { setSwitchTo(null); setSwitchErr(''); };
@@ -64,13 +70,22 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
   };
 
   const verify = async (a: BankAccount) => {
-    setVerifying(a.id);
+    setVerifying(a.id); setVerifyErr('');
     try {
-      const done = await api.verifyBankAccount(a.id);
+      // The account as this page shows it: the server refuses if it changed since.
+      const done = await api.verifyBankAccount(a.id, a.updatedAt);
       setView((v) => v && { ...v, bankAccounts: v.bankAccounts.map((x) => (x.id === a.id ? done : x)) });
       toast.success(t('adminUser.verifiedToast'));
-    } catch (e: any) { toast.error(e.message); }
-    finally { setVerifying(''); }
+    } catch (e: any) {
+      const code = e?.body?.code;
+      if (code === 'BANK_ACCOUNT_CHANGED') {
+        // The owner changed it after this page loaded: show what it is now.
+        setVerifyErr(t('adminUser.verifyChanged'));
+        api.adminPerson(userId).then(setView).catch(() => undefined);
+      } else if (code === 'KYC_NOT_APPROVED') {
+        setVerifyErr(t('adminUser.verifyKycNotApproved'));
+      } else setVerifyErr(e.message);
+    } finally { setVerifying(''); }
   };
 
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -145,13 +160,17 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
                     {a.verifiedAt ? (
                       <CheckCircle2 size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden />
                     ) : (
-                      <button className="btn-gold text-sm shrink-0" disabled={verifying === a.id} onClick={() => verify(a)}>
+                      <button className="btn-gold text-sm shrink-0" disabled={verifying === a.id || !kycApproved} onClick={() => verify(a)}>
                         {verifying === a.id ? <Spinner size={13} /> : t('adminUser.verify')}
                       </button>
                     )}
                   </div>
                 ))}
               </div>
+            )}
+            {verifyErr && <p className="text-red-600 dark:text-red-400 text-sm" role="alert">{verifyErr}</p>}
+            {!kycApproved && view.bankAccounts.some((a) => !a.verifiedAt) && (
+              <p className="text-amber-700 dark:text-amber-300 text-sm">{t('adminUser.verifyKycNotApproved')}</p>
             )}
             <p className="text-cream-dim text-sm">
               {t('adminUser.kycCompany')}{' '}
@@ -176,7 +195,7 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
           <ul className="list-disc pl-5 space-y-1.5 text-sm text-cream-dim">
             <li>{t('adminUser.consequenceRunning')}</li>
             {switchTo === 'SECURE'
-              ? <li>{t('adminUser.consequenceBoth')}</li>
+              ? losesFiat && <li>{t('adminUser.consequenceFiatGone')}</li>
               : <li>{t('adminUser.consequenceShredded')}</li>}
           </ul>
           {switchErr && <p className="text-red-600 dark:text-red-400 text-sm">{switchErr}</p>}

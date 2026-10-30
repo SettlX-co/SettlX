@@ -1,6 +1,7 @@
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
+  contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -156,8 +157,78 @@ describe('modeChangeBlock', () => {
     expect(modeChangeBlock('SECURE', 'PUBLIC', clear)).toBeNull();
     expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, balance: '0.000000' })).toBeNull();
   });
+  it('waits for an open deposit: its payment would credit a secure account a public user does not have', () => {
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 1 })).toMatch(/1 deposit is still open/);
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 2 })).toMatch(/2 deposits are still open/);
+  });
+  it('and for every withdrawal to be paid out', () => {
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, pendingWithdrawals: 1 })).toMatch(/1 withdrawal is not paid out yet/);
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, pendingWithdrawals: 3 })).toMatch(/3 withdrawals are not paid out yet/);
+  });
+  it('names every reason that holds', () => {
+    const why = modeChangeBlock('SECURE', 'PUBLIC', { balance: '1', openSecureDeals: 1, openDepositIntents: 1, pendingWithdrawals: 1 })!;
+    for (const w of [/balance/, /secure deal/, /deposit/, /withdrawal/]) expect(why).toMatch(w);
+  });
+  it('lets go once nothing is open or pending', () => {
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 0, pendingWithdrawals: 0 })).toBeNull();
+  });
   it('never blocks going secure, or staying put', () => {
     expect(modeChangeBlock('PUBLIC', 'SECURE', { balance: '5', openSecureDeals: 3 })).toBeNull();
     expect(modeChangeBlock('SECURE', 'SECURE', { balance: '5', openSecureDeals: 3 })).toBeNull();
+    expect(modeChangeBlock('PUBLIC', 'SECURE', { ...clear, openDepositIntents: 2, pendingWithdrawals: 2 })).toBeNull();
+  });
+});
+
+describe('contactsVisibleTo', () => {
+  const c = (userId: string, mode: 'PUBLIC' | 'SECURE' | null, pendingSecure = false) =>
+    ({ userId, name: userId, mode, rails: mode ? ('CRYPTO' as const) : null, pendingSecure });
+  const book = [
+    c('pub1', 'PUBLIC'), c('sec1', 'SECURE'), c('pub2', 'PUBLIC'), c('sec2', 'SECURE'),
+    c('invitee', 'PUBLIC', true), c('directory-only', null),
+  ];
+  it('a public customer sees public contacts only, never which companies are secure', () => {
+    const seen = contactsVisibleTo(book, 'PUBLIC').map((x) => x.userId);
+    expect(seen).toEqual(['pub1', 'pub2', 'invitee']);
+    expect(contactsVisibleTo(book, 'PUBLIC').some((x) => x.mode === 'SECURE')).toBe(false);
+  });
+  it('a secure customer sees secure contacts, and their own invitees waiting for SettlX', () => {
+    expect(contactsVisibleTo(book, 'SECURE').map((x) => x.userId)).toEqual(['sec1', 'sec2', 'invitee']);
+  });
+  it('a contact with no account (no mode) is shown to no customer', () => {
+    expect(contactsVisibleTo(book, 'PUBLIC').map((x) => x.userId)).not.toContain('directory-only');
+    expect(contactsVisibleTo(book, 'SECURE').map((x) => x.userId)).not.toContain('directory-only');
+  });
+  it('a customer whose mode is unknown sees only what they invited', () => {
+    expect(contactsVisibleTo(book, null).map((x) => x.userId)).toEqual(['invitee']);
+  });
+  it('a counterparty of their own deal in the other mode keeps its name, without its mode or rails', () => {
+    const seen = contactsVisibleTo(book, 'PUBLIC', new Set(['sec2']));
+    const sec2 = seen.find((x) => x.userId === 'sec2');
+    expect(sec2).toEqual({ userId: 'sec2', name: 'sec2', mode: null, rails: null, pendingSecure: false });
+    expect(seen.map((x) => x.userId)).not.toContain('sec1');
+  });
+  it('a counterparty in the same mode is shown as it is', () => {
+    expect(contactsVisibleTo(book, 'SECURE', new Set(['sec1'])).find((x) => x.userId === 'sec1')?.mode).toBe('SECURE');
+  });
+});
+
+describe('parseSeenAt', () => {
+  it('reads the updatedAt the page was given', () => {
+    expect(parseSeenAt('2026-10-30T12:00:00.123Z')?.toISOString()).toBe('2026-10-30T12:00:00.123Z');
+  });
+  it('refuses anything else: verification approves exactly what was seen', () => {
+    for (const v of [undefined, null, '', '  ', 'yesterday', 1730289600000, {}]) expect(parseSeenAt(v)).toBeNull();
+  });
+});
+
+describe('verifyBlockedByKyc', () => {
+  it('allows verification against an approved KYC only', () => {
+    expect(verifyBlockedByKyc('APPROVED')).toBeNull();
+  });
+  it('names the KYC state that blocks it', () => {
+    expect(verifyBlockedByKyc('PENDING')).toMatch(/KYC is pending, not approved/);
+    expect(verifyBlockedByKyc('REJECTED')).toMatch(/KYC is rejected, not approved/);
+    expect(verifyBlockedByKyc(null)).toMatch(/KYC is not submitted/);
+    expect(verifyBlockedByKyc(undefined)).toMatch(/approved KYC/);
   });
 });

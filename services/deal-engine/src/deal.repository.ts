@@ -83,11 +83,12 @@ const dealSecretStore: DealSecrets = {
 setDealSecrets(dealSecretStore);
 
 /**
- * Where a deal is over: a bank account it names can then be deleted. Every
- * other state is open. (There is no CLOSED or REJECTED state: a rejected
- * proposal goes back to DRAFT, which is still open.)
+ * Where a deal is over: a bank account it names can then be edited or
+ * deleted. Every other state is open. (There is no CLOSED or REJECTED state:
+ * a rejected proposal goes back to DRAFT, which is still open.) SETTLED is
+ * what a SecureX deal settled on chain is set to (setSecurexDealState).
  */
-export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED'] as const;
+export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED', 'SETTLED'] as const;
 
 /** What the seller fixes when accepting a public deal, as deal columns. Only what is given is written. */
 export function acceptStampColumns(stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }) {
@@ -1378,9 +1379,21 @@ export class DealRepository {
     return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
   }
 
+  /** Whether a deal that is not over still names this bank account, as the buyer's or the seller's. */
+  private async bankAccountInUse(id: string): Promise<boolean> {
+    const [open] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(and(
+        or(eq(schema.deals.buyerBankAccountId, id), eq(schema.deals.sellerBankAccountId, id)),
+        notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
+      )).limit(1);
+    return !!open;
+  }
+
   /**
    * Adds an account, or changes the caller's own. A change clears the
-   * verification: the operator checked the old details.
+   * verification: the operator checked the old details. An account a deal
+   * that is not over names is not changed ('bank account in use'): that deal
+   * pays out or refunds to the details it was agreed on.
    */
   async saveBankAccount(userId: string, input: {
     id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
@@ -1399,6 +1412,10 @@ export class DealRepository {
       currency: currency.toUpperCase(),
     };
     if (id) {
+      const [own] = await db.select({ id: schema.bankAccounts.id }).from(schema.bankAccounts)
+        .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId))).limit(1);
+      if (!own) throw new Error('bank account not found');
+      if (await this.bankAccountInUse(id)) throw new Error('bank account in use');
       const [row] = await db.update(schema.bankAccounts)
         .set({ ...values, verifiedAt: null, verifiedBy: null, updatedAt: new Date() } as any)
         .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId)))
@@ -1415,21 +1432,25 @@ export class DealRepository {
     const [own] = await db.select({ id: schema.bankAccounts.id }).from(schema.bankAccounts)
       .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId))).limit(1);
     if (!own) return 'not_found';
-    const [open] = await db.select({ id: schema.deals.id }).from(schema.deals)
-      .where(and(
-        or(eq(schema.deals.buyerBankAccountId, id), eq(schema.deals.sellerBankAccountId, id)),
-        notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
-      )).limit(1);
-    if (open) return 'in_use';
+    if (await this.bankAccountInUse(id)) return 'in_use';
     await db.delete(schema.bankAccounts)
       .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId)));
     return 'deleted';
   }
 
-  async verifyBankAccount(id: string, operatorId: string): Promise<BankAccount | null> {
+  /**
+   * Marks the account verified, only if it is still as the operator saw it:
+   * `seen` is the `updatedAt` their page was given. Null when no row matches
+   * (gone, or changed since). Postgres keeps microseconds and the page has
+   * milliseconds, so both sides are compared to the millisecond.
+   */
+  async verifyBankAccount(id: string, operatorId: string, seen: Date): Promise<BankAccount | null> {
     const [row] = await db.update(schema.bankAccounts)
       .set({ verifiedAt: new Date(), verifiedBy: operatorId })
-      .where(eq(schema.bankAccounts.id, id)).returning();
+      .where(and(
+        eq(schema.bankAccounts.id, id),
+        sql`date_trunc('milliseconds', ${schema.bankAccounts.updatedAt}) = ${seen.toISOString()}::timestamptz`,
+      )).returning();
     return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
   }
 
@@ -1457,6 +1478,32 @@ export class DealRepository {
         notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
       ));
     return Number(n);
+  }
+
+  /**
+   * Money on its way to or from this user's secure account: deposits still
+   * waiting for their payment, and withdrawals not paid out (or failed) yet.
+   */
+  async pendingMoneyFor(userId: string): Promise<{ openDepositIntents: number; pendingWithdrawals: number }> {
+    const [[d], [w]] = await Promise.all([
+      db.select({ n: sql<number>`count(*)::int` }).from(schema.depositIntents)
+        .where(and(eq(schema.depositIntents.userId, userId), eq(schema.depositIntents.status, 'AWAITING'))),
+      db.select({ n: sql<number>`count(*)::int` }).from(schema.securexWithdrawals)
+        .where(and(
+          eq(schema.securexWithdrawals.userId, userId),
+          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
+        )),
+    ]);
+    return { openDepositIntents: Number(d?.n ?? 0), pendingWithdrawals: Number(w?.n ?? 0) };
+  }
+
+  /** Everyone this user has a deal with, as buyer or seller. */
+  async counterpartiesOf(userId: string): Promise<Set<string>> {
+    const rows = await db.select({ buyerId: schema.deals.buyerId, sellerId: schema.deals.sellerId }).from(schema.deals)
+      .where(or(eq(schema.deals.buyerId, userId), eq(schema.deals.sellerId, userId)));
+    const out = new Set<string>();
+    for (const r of rows) for (const p of [r.buyerId, r.sellerId]) if (p && p !== userId) out.add(p);
+    return out;
   }
 
   /** Mode and rails of each customer among these users; a user without a customer row is absent. */
@@ -2632,6 +2679,11 @@ export class DealRepository {
    * runs only on a deal that is closed and owes nobody anything.
    */
   async eraseDeal(dealId: string): Promise<void> {
+    // A public deal keeps everything (platform modes, part A). The sweep only
+    // offers secure deals; this is the second lock, on the door itself.
+    const [stamp] = await db.select({ privacy: schema.deals.privacy }).from(schema.deals)
+      .where(eq(schema.deals.id, dealId)).limit(1);
+    if (stamp?.privacy === 'PUBLIC') throw new Error(`a public deal is never erased: ${dealId} keeps its history`);
     const intents = await db.select({ id: schema.depositIntents.id }).from(schema.depositIntents)
       .where(eq(schema.depositIntents.dealId, dealId));
     const lcDocs = await db.select({ ref: schema.lcPresentedDocuments.storageRef }).from(schema.lcPresentedDocuments)
