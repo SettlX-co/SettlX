@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric, date } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
@@ -263,6 +263,61 @@ export const bankTransferRequests = pgTable('bank_transfer_requests', {
   mintTxHash: text('mint_tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * The wire a public fiat deal's buyer is asked to send (platform modes part
+ * C): one per deal, with a reference of its own for the transfer's memo, to
+ * the bank that holds the deal's currency. What arrives is issued to
+ * `recipient`, the buyer's deal address.
+ */
+export const fiatExpectedWires = pgTable('fiat_expected_wires', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull().unique(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  /** `SXW-` and 8 upper-case hex digits. */
+  reference: text('reference').notNull().unique(),
+  /** Bank money, whole cents: the smallest wire whose issue covers the deal's funding. */
+  expectedAmount: numeric('expected_amount', { precision: 20, scale: 2 }).notNull(),
+  recipient: text('recipient').notNull(),
+  buyerSentAt: timestamp('buyer_sent_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A wire the bank saw land on its custody account, confirmed by the bank's
+ * own operator. One row per bank transaction: (bank, bank reference) is
+ * unique in the database, so an arrival is confirmed at most once. A
+ * CONFIRMED arrival issues `issued` base units (its amount less 0.2%) to the
+ * expected wire's recipient, once, with the arrival's id as the Issuer's
+ * depositRef; an UNMATCHED one names no deal and issues nothing, and is
+ * RETURNED once the bank has sent it back.
+ */
+export const fiatArrivals = pgTable('fiat_arrivals', {
+  id: uuid('id').primaryKey(),
+  bankId: uuid('bank_id').notNull(),
+  expectedId: uuid('expected_id'),
+  dealId: uuid('deal_id'),
+  currency: text('currency').notNull(),
+  amount: numeric('amount', { precision: 20, scale: 2 }).notNull(),
+  valueDate: date('value_date', { mode: 'string' }).notNull(),
+  bankRef: text('bank_ref').notNull(),
+  status: text('status').notNull(),            // CONFIRMED | UNMATCHED | RETURNED
+  /** MANUAL: the bank's operator. A bank API or arrival notice later confirms through the same step. */
+  source: text('source').notNull().default('MANUAL'),
+  /** Base units issued (amount less 0.2%), and the fee kept; null on an unmatched wire. */
+  issued: text('issued'),
+  fee: text('fee'),
+  issueTx: text('issue_tx'),
+  issuedAt: timestamp('issued_at', { withTimezone: true }),
+  note: text('note'),
+  confirmedBy: uuid('confirmed_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  bankRef: unique('fiat_arrivals_bank_ref_unique').on(t.bankId, t.bankRef),
+  byDeal: index('fiat_arrivals_deal_idx').on(t.dealId),
+}));
 
 export const releaseProposals = pgTable('release_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),

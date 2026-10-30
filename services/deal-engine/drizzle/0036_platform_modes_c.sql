@@ -28,3 +28,41 @@ ALTER TABLE deals ADD COLUMN bank_id uuid;
 -- The deal-scoped wires of the old fiat path are no longer confirmed: what was pending is closed.
 UPDATE bank_transfer_requests SET status = 'REJECTED', reviewed_at = now()
   WHERE status = 'PENDING' AND (deal_id IS NOT NULL OR direction = 'PAYOUT');
+--> statement-breakpoint
+-- One expected incoming wire per public fiat deal, with the reference the buyer writes on it.
+CREATE TABLE fiat_expected_wires (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  deal_id uuid NOT NULL UNIQUE,
+  bank_id uuid NOT NULL REFERENCES bank_partners(id),
+  currency text NOT NULL,
+  reference text NOT NULL UNIQUE,
+  expected_amount numeric(20, 2) NOT NULL,
+  recipient text NOT NULL,
+  buyer_sent_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+--> statement-breakpoint
+-- Each wire the bank saw land: confirmed against an expected wire, or unmatched. One per bank reference per bank.
+CREATE TABLE fiat_arrivals (
+  id uuid PRIMARY KEY,
+  bank_id uuid NOT NULL REFERENCES bank_partners(id),
+  expected_id uuid REFERENCES fiat_expected_wires(id),
+  deal_id uuid,
+  currency text NOT NULL,
+  amount numeric(20, 2) NOT NULL,
+  value_date date NOT NULL,
+  bank_ref text NOT NULL,
+  status text NOT NULL,
+  source text NOT NULL DEFAULT 'MANUAL',
+  issued text,
+  fee text,
+  issue_tx text,
+  issued_at timestamptz,
+  note text,
+  confirmed_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT fiat_arrivals_bank_ref_unique UNIQUE (bank_id, bank_ref)
+);
+--> statement-breakpoint
+CREATE INDEX fiat_arrivals_deal_idx ON fiat_arrivals (deal_id);

@@ -117,6 +117,16 @@ export function acceptStampColumns(stamp: { sellerBankAccountId?: string; seller
 }
 
 /** A user's bank account, decrypted. */
+/** A public fiat deal's expected incoming wire (fiat_expected_wires). */
+export type ExpectedWire = typeof schema.fiatExpectedWires.$inferSelect;
+/** A wire the bank saw land (fiat_arrivals), its note opened. */
+export type FiatArrival = typeof schema.fiatArrivals.$inferSelect;
+export interface NewArrival {
+  id: string; bankId: string; expectedId: string | null; dealId: string | null; currency: string;
+  amount: string; valueDate: string; bankRef: string;
+  status: 'CONFIRMED' | 'UNMATCHED'; issued: string | null; fee: string | null; note: string | null; confirmedBy: string;
+}
+
 export interface BankAccount {
   id: string; userId: string; holderName: string; accountNumber: string;
   bic: string | null; bankName: string | null; currency: string; label: string | null;
@@ -1545,6 +1555,107 @@ export class DealRepository {
 
   async removeFiatCurrency(code: string): Promise<void> {
     await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+  }
+
+  // --- public fiat deals: the expected wire and its arrivals (platform modes part C) ---
+
+  /**
+   * The deal's expected wire, opened the first time it is asked for: one per
+   * deal (deal_id is unique), so a second call answers the first one as it
+   * was. Its reference is `SXW-` and 8 upper-case hex digits, drawn again on
+   * the rare clash.
+   */
+  async openExpectedWire(i: { dealId: string; bankId: string; currency: string; expectedAmount: string; recipient: string }): Promise<ExpectedWire> {
+    for (;;) {
+      const existing = await this.expectedWireForDeal(i.dealId);
+      if (existing) return existing;
+      const reference = `SXW-${randomBytes(4).toString('hex').toUpperCase()}`;
+      // Nothing on any conflict: the deal's wire opened meanwhile (answered
+      // above on the next turn), or the reference is taken (drawn again).
+      await db.insert(schema.fiatExpectedWires).values({
+        dealId: i.dealId, bankId: i.bankId, currency: i.currency, reference,
+        expectedAmount: i.expectedAmount, recipient: i.recipient,
+      }).onConflictDoNothing();
+    }
+  }
+
+  async expectedWireForDeal(dealId: string): Promise<ExpectedWire | null> {
+    const [row] = await db.select().from(schema.fiatExpectedWires).where(eq(schema.fiatExpectedWires.dealId, dealId)).limit(1);
+    return row ?? null;
+  }
+
+  async getExpectedWire(id: string): Promise<ExpectedWire | null> {
+    const [row] = await db.select().from(schema.fiatExpectedWires).where(eq(schema.fiatExpectedWires.id, id)).limit(1);
+    return row ?? null;
+  }
+
+  /** The buyer says the wire is on its way: shown to the bank, changes nothing else. */
+  async markWireSentByBuyer(dealId: string, at: Date): Promise<void> {
+    await db.update(schema.fiatExpectedWires).set({ buyerSentAt: at }).where(eq(schema.fiatExpectedWires.dealId, dealId));
+  }
+
+  /** Expected wires, newest first: one bank's, or every bank's (null, for SettlX). */
+  async listExpectedWires(bankId: string | null): Promise<ExpectedWire[]> {
+    return db.select().from(schema.fiatExpectedWires)
+      .where(bankId ? eq(schema.fiatExpectedWires.bankId, bankId) : undefined)
+      .orderBy(desc(schema.fiatExpectedWires.createdAt));
+  }
+
+  /**
+   * Records an arrival once: (bank, bank reference) is unique in the
+   * database, so a second confirmation of the same bank transaction, however
+   * it races the first, inserts nothing and answers 'duplicate'.
+   */
+  async recordArrival(i: NewArrival): Promise<'inserted' | 'duplicate'> {
+    const sealed = await sealRow(keys(), 'fiat_arrivals', { id: i.id, dealId: i.dealId, note: i.note });
+    const rows = await db.insert(schema.fiatArrivals).values({
+      id: i.id, bankId: i.bankId, expectedId: i.expectedId, dealId: i.dealId, currency: i.currency,
+      amount: i.amount, valueDate: i.valueDate, bankRef: i.bankRef, status: i.status, source: 'MANUAL',
+      issued: i.issued, fee: i.fee, note: sealed.note, confirmedBy: i.confirmedBy,
+    }).onConflictDoNothing({ target: [schema.fiatArrivals.bankId, schema.fiatArrivals.bankRef] })
+      .returning({ id: schema.fiatArrivals.id });
+    return rows.length > 0 ? 'inserted' : 'duplicate';
+  }
+
+  async arrivalsForDeal(dealId: string): Promise<FiatArrival[]> {
+    const rows = await db.select().from(schema.fiatArrivals)
+      .where(eq(schema.fiatArrivals.dealId, dealId)).orderBy(asc(schema.fiatArrivals.createdAt));
+    return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  /** Arrivals, newest first: one bank's, or every bank's (null, for SettlX). */
+  async listArrivals(bankId: string | null): Promise<FiatArrival[]> {
+    const rows = await db.select().from(schema.fiatArrivals)
+      .where(bankId ? eq(schema.fiatArrivals.bankId, bankId) : undefined)
+      .orderBy(desc(schema.fiatArrivals.createdAt));
+    return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  async getArrival(id: string): Promise<FiatArrival | null> {
+    const [row] = await db.select().from(schema.fiatArrivals).where(eq(schema.fiatArrivals.id, id)).limit(1);
+    return row ? ((await openRow(keys(), 'fiat_arrivals', row)) as FiatArrival) : null;
+  }
+
+  /** The arrival's issue is done (`issueTx` null: the Issuer had it already); recorded once. */
+  async setArrivalIssued(id: string, issueTx: string | null): Promise<void> {
+    await db.update(schema.fiatArrivals).set({ issueTx, issuedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(schema.fiatArrivals.id, id), isNull(schema.fiatArrivals.issuedAt)));
+  }
+
+  /** Confirmed arrivals whose issue is not recorded yet, oldest first. */
+  async arrivalsAwaitingIssue(): Promise<FiatArrival[]> {
+    const rows = await db.select().from(schema.fiatArrivals)
+      .where(and(eq(schema.fiatArrivals.status, 'CONFIRMED'), isNull(schema.fiatArrivals.issuedAt)))
+      .orderBy(asc(schema.fiatArrivals.createdAt));
+    return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  /** An unmatched wire the bank sent back: UNMATCHED -> RETURNED only; false for any other. */
+  async markArrivalReturned(id: string): Promise<boolean> {
+    const rows = await db.update(schema.fiatArrivals).set({ status: 'RETURNED', updatedAt: new Date() })
+      .where(and(eq(schema.fiatArrivals.id, id), eq(schema.fiatArrivals.status, 'UNMATCHED')))
+      .returning({ id: schema.fiatArrivals.id });
+    return rows.length > 0;
   }
 
   /** The deal fees SettlX has set; the default for any that has no row. */

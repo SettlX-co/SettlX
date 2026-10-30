@@ -73,7 +73,17 @@ export type StepUpOperation =
   /** Taking money out of a company's SecureX account: bound to every leg (rail, destination, amount). */
   | { op: 'account-withdraw'; userId: string; legs: string }
   /** Giving a stuck payout back to the account it came from (operators). */
-  | { op: 'withdrawal-return'; withdrawalId: string };
+  | { op: 'withdrawal-return'; withdrawalId: string }
+  /**
+   * A bank's operator confirming a wire that landed for a public fiat deal:
+   * it issues mirror tokens, so it is bound to the expected wire, the bank's
+   * reference and the amount the operator typed.
+   */
+  | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
+  /** A bank's operator saying a wire order went out: it burns the tokens behind it. */
+  | { op: 'wire-sent'; orderId: string; bankRef: string }
+  /** A bank's operator saying a wire order came back: it issues the tokens again. */
+  | { op: 'wire-returned'; orderId: string };
 
 /**
  * Canonical binding for an operation.
@@ -137,6 +147,16 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.userId && raw.legs ? { op: 'account-withdraw', userId: String(raw.userId), legs: String(raw.legs) } : null;
     case 'compliance-read':
       return raw.dealId ? { op: 'compliance-read', dealId: String(raw.dealId) } : null;
+    case 'fiat-arrival':
+      return raw.expectedId && raw.bankRef && raw.amount
+        ? { op: 'fiat-arrival', expectedId: String(raw.expectedId), bankRef: String(raw.bankRef), amount: String(raw.amount) }
+        : null;
+    case 'wire-sent':
+      return raw.orderId && raw.bankRef
+        ? { op: 'wire-sent', orderId: String(raw.orderId), bankRef: String(raw.bankRef) }
+        : null;
+    case 'wire-returned':
+      return raw.orderId ? { op: 'wire-returned', orderId: String(raw.orderId) } : null;
     default:
       return null;
   }
