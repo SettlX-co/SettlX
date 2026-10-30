@@ -126,9 +126,8 @@ async function main() {
 
   // ---- the bank's currencies: SettlX only, audited ------------------------
   // XTS is ISO 4217's code reserved for testing: never a real currency of the bank's.
+  // It is added and removed again around the fiat refusals below.
   if ((await op.call('GET', '/v1/fiat-currencies')).includes('XTS')) await op.call('DELETE', '/v1/admin/fiat-currencies/XTS');
-  check('SettlX adds a currency (any case)', (await op.call('POST', '/v1/admin/fiat-currencies', { code: 'xts' })).includes('XTS'));
-  check('and removes it', !(await op.call('DELETE', '/v1/admin/fiat-currencies/xts')).includes('XTS'));
   await refusedWith('removing one not on the list', 404, null, answer(op, 'DELETE', '/v1/admin/fiat-currencies/XTS'));
   const currencies: string[] = await op.call('POST', '/v1/admin/fiat-currencies', { code: 'EUR' });
   check('EUR is on the bank\'s list', currencies.includes('EUR'), JSON.stringify(currencies));
@@ -215,8 +214,15 @@ async function main() {
       if (/null|undefined/.test(String(r.body?.error))) r.status = -1;
       return r;
     }));
-  await refusedWith('fiat in a currency the seller does not hold', 409, 'CURRENCY_NOT_OFFERED',
-    createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'JPY' }));
+  // XXX is ISO 4217's "no currency": never on the bank's list.
+  await refusedWith('fiat in a currency the bank does not offer', 409, 'CURRENCY_NOT_OFFERED',
+    createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'XXX' }));
+  // The bank offers XTS for the length of this check; the seller holds no XTS account.
+  check('SettlX puts XTS on the bank\'s list for this check',
+    (await op.call('POST', '/v1/admin/fiat-currencies', { code: 'xts' })).includes('XTS'));
+  await refusedWith('fiat in a currency the bank offers but the seller does not hold', 409, 'CURRENCY_NOT_OFFERED',
+    createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'XTS' }));
+  check('and takes it off again', !(await op.call('DELETE', '/v1/admin/fiat-currencies/xts')).includes('XTS'));
   await refusedWith('fiat without a refund account', 409, 'BANK_ACCOUNT_REQUIRED',
     createDeal(fiatBuyer, fiatSeller.userId!, { rail: 'FIAT', currency: 'EUR' }));
   await refusedWith('fiat with someone else\'s account as the refund account', 409, 'BANK_ACCOUNT_REQUIRED',
@@ -262,6 +268,9 @@ async function main() {
     const after = await repo.get(fiatDealId);
     check('the seller accepts to a verified account of their own', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerBankAccountId === sellerAcct.id,
       `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+    await refusedWith('accepting again is refused', 409, null,
+      answer(fiatSeller, 'POST', `/v1/deals/${fiatDealId}/accept`, { sellerBankAccountId: sellerSpare.id }));
+    check('and the payout account stays the one accepted', (await repo.get(fiatDealId))?.sellerBankAccountId === sellerAcct.id);
 
     // ---- an account in use stays; a spare one goes; an edit unverifies ----
     await refusedWith('an account a running deal uses cannot be removed', 409, null, answer(fiatSeller, 'DELETE', `/v1/me/bank-accounts/${sellerAcct.id}`));
@@ -305,6 +314,9 @@ async function main() {
       const after = await repo.get(id);
       check('the seller accepts with a wallet on the deal\'s chain', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerPayoutWallet === payout,
         `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+      await refusedWith('accepting again, to another wallet, is refused', 409, null,
+        answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: walletOn(chain) }));
+      check('and the payout wallet stays the one accepted', (await repo.get(id))?.sellerPayoutWallet === payout);
       await refusedWith('and the deal is not funded', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${id}/finalise/propose`, {}));
     }
 
@@ -315,6 +327,10 @@ async function main() {
       await op.call('PUT', `/v1/admin/people/${driftSeller.userId}/mode`, { mode: 'SECURE' });
       await refusedWith('a seller made secure since cannot accept a public deal', 409, 'MODE_MISMATCH',
         answer(driftSeller, 'POST', `/v1/deals/${drift.body.id}/accept`, { sellerPayoutWallet: walletOn(chain) }));
+      // No balance and no secure deal of their own: SettlX may make them public again.
+      const back = await answer(op, 'PUT', `/v1/admin/people/${driftSeller.userId}/mode`, { mode: 'PUBLIC' });
+      check('an empty secure user with no running secure deal can be made public', back.status === 200 && back.body?.mode === 'PUBLIC',
+        `${back.status} ${JSON.stringify(back.body)}`);
     } else check('the drift deal is created', false, JSON.stringify(drift.body));
   }
 
@@ -327,6 +343,10 @@ async function main() {
     await submit(secBuyer, s.body.id);
     const acc = await answer(secSeller, 'POST', `/v1/deals/${s.body.id}/accept`, await acceptBody(secSeller, s.body.id, {}));
     check('and accepted as before', acc.status === 200 && (await repo.get(s.body.id))?.state === 'ACCEPTED', `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+    const blocked = await refusedWith('a secure user with a running secure deal cannot be made public', 409, 'MODE_CHANGE_BLOCKED',
+      answer(op, 'PUT', `/v1/admin/people/${secBuyer.userId}/mode`, { mode: 'PUBLIC' }));
+    check('the refusal says why', /secure deal/.test(String(blocked.body?.error)), String(blocked.body?.error));
+    check('and the user stays secure', (await secBuyer.call('GET', '/v1/me/profile')).mode === 'SECURE');
   }
 
   // ---- a secure buyer's invitee waits for SettlX --------------------------
@@ -363,6 +383,17 @@ async function main() {
   ] as Array<[string, string, unknown]>) {
     await refusedWith(`a public user may not ${p.replace(fake, ':id')}`, 403, 'ACCOUNT_SECURE_ONLY', answer(cryptoBuyer, m, p, b));
   }
+  // The legacy wallet money paths, and a wire with no deal (a balance top-up).
+  await refusedWith('a public user may not withdraw from the legacy wallet', 403, 'ACCOUNT_SECURE_ONLY',
+    answer(cryptoBuyer, 'POST', `/v1/wallets/${cryptoBuyer.userId}/withdraw`, { destination: walletOn('stellar-testnet'), currency: 'USDC', amount: '1' }));
+  const mint = await answer(cryptoBuyer, 'POST', `/v1/wallets/${cryptoBuyer.userId}/demo-mint`, { amount: '1', currency: 'USDC' });
+  if (mint.status === 403 && !mint.body?.code && /not available/.test(String(mint.body?.error))) {
+    console.log('  --   demo-mint is off on this deployment: its public refusal skipped');
+  } else {
+    check('a public user may not mint test funds to the legacy wallet', mint.status === 403 && mint.body?.code === 'ACCOUNT_SECURE_ONLY', JSON.stringify(mint.body));
+  }
+  await refusedWith('a public user may not wire money to a balance they do not have', 403, 'ACCOUNT_SECURE_ONLY',
+    answer(cryptoBuyer, 'POST', '/v1/transfers/bank/request', { amount: '100', currency: 'USDC' }));
   const secAcct = await answer(secBuyer, 'GET', '/v1/account');
   check('a secure user\'s account is unchanged', secAcct.body?.mode !== 'PUBLIC', JSON.stringify(secAcct.body).slice(0, 200));
 

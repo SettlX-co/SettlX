@@ -1,6 +1,6 @@
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
-  INVITED_SELLER, secureInvitePending, parseBankAccount,
+  INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -115,6 +115,49 @@ describe('parseBankAccount', () => {
     expect(parseBankAccount({ ...good, currency: 'EURO' }).ok).toBe(false);
     expect(parseBankAccount({ ...good, currency: undefined }).ok).toBe(false);
     expect(parseBankAccount({ ...good, id: 'not-an-id' }).ok).toBe(false);
+    // Same shape as a Postgres uuid, nothing looser: 36 hyphens is not an id.
+    expect(parseBankAccount({ ...good, id: '-'.repeat(36) }).ok).toBe(false);
+    expect(parseBankAccount({ ...good, id: 'abcdefab-cdef-abcd-efab-cdefabcdefab0' }).ok).toBe(false);
     expect(parseBankAccount(null).ok).toBe(false);
+  });
+});
+
+describe('UUID_RE', () => {
+  it('is a Postgres uuid, case-insensitive, and nothing else', () => {
+    expect(UUID_RE.test('0B6F3C8E-9d7a-4a51-8f3e-2c1d0e9b8a7f')).toBe(true);
+    expect(UUID_RE.test('0b6f3c8e9d7a4a518f3e2c1d0e9b8a7f')).toBe(false);
+    expect(UUID_RE.test(' 0b6f3c8e-9d7a-4a51-8f3e-2c1d0e9b8a7f')).toBe(false);
+  });
+});
+
+describe('acceptRefusedInState', () => {
+  it('only a proposed deal can be accepted', () => {
+    expect(acceptRefusedInState('PROPOSED')).toBe(false);
+    for (const s of ['DRAFT', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED']) expect(acceptRefusedInState(s)).toBe(true);
+  });
+});
+
+describe('modeChangeBlock', () => {
+  const clear = { balance: '0', openSecureDeals: 0 };
+  it('secure to public waits for an empty account', () => {
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, balance: '12.5' })).toMatch(/balance/);
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, balance: '0.000001' })).toMatch(/balance/);
+  });
+  it('and for every secure deal to be over', () => {
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openSecureDeals: 2 })).toMatch(/2 secure deals/);
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openSecureDeals: 1 })).toMatch(/1 secure deal /);
+  });
+  it('names both reasons when both hold', () => {
+    const why = modeChangeBlock('SECURE', 'PUBLIC', { balance: '3', openSecureDeals: 1 })!;
+    expect(why).toMatch(/balance/);
+    expect(why).toMatch(/secure deal/);
+  });
+  it('lets an empty secure user with no running secure deal go public', () => {
+    expect(modeChangeBlock('SECURE', 'PUBLIC', clear)).toBeNull();
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, balance: '0.000000' })).toBeNull();
+  });
+  it('never blocks going secure, or staying put', () => {
+    expect(modeChangeBlock('PUBLIC', 'SECURE', { balance: '5', openSecureDeals: 3 })).toBeNull();
+    expect(modeChangeBlock('SECURE', 'SECURE', { balance: '5', openSecureDeals: 3 })).toBeNull();
   });
 });

@@ -89,6 +89,14 @@ setDealSecrets(dealSecretStore);
  */
 export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED'] as const;
 
+/** What the seller fixes when accepting a public deal, as deal columns. Only what is given is written. */
+export function acceptStampColumns(stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }) {
+  const set: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {};
+  if (stamp.sellerBankAccountId !== undefined) set.sellerBankAccountId = stamp.sellerBankAccountId;
+  if (stamp.sellerPayoutWallet !== undefined) set.sellerPayoutWallet = stamp.sellerPayoutWallet;
+  return set;
+}
+
 /** A user's bank account, decrypted. */
 export interface BankAccount {
   id: string; userId: string; holderName: string; accountNumber: string;
@@ -205,33 +213,45 @@ export class DealRepository {
     return await db.transaction(async (tx) => {
       const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, id));
       if (!deal) throw new Error(`Deal ${id} not found`);
-
-      const next: DealState = transition(deal.state as DealState, event, deal.context as DealContext);
-
-      await tx.update(schema.deals)
-        .set({ state: next, updatedAt: new Date() })
-        .where(eq(schema.deals.id, id));
-
-      // chained audit, inside the same tx
-      const [last] = await tx.select().from(schema.auditEvents)
-        .where(eq(schema.auditEvents.dealId, id))
-        .orderBy(desc(schema.auditEvents.id)) 
-        .limit(1);
-      const prevHash = last?.thisHash ?? null;
-      const payload = { event, from: deal.state, to: next };
-      const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
-      // Every deal's every state transition goes through here — by far the
-      // highest-frequency audit write in the system — and it inserted
-      // `payload` raw instead of sealing it like writeAudit() does. db:verify
-      // flagged the result: audit_events.payload sitting unencrypted for most
-      // of the table.
-      const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
-      await tx.insert(schema.auditEvents).values({
-        dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
-      });
-
-      return { ...deal, state: next };
+      return this.transitionInTx(tx, deal, event, actor, {});
     });
+  }
+
+  /**
+   * One state transition inside the caller's transaction: validated by the
+   * state machine against the context being written, persisted with `set`
+   * in the same update, and appended to the deal's audit chain.
+   */
+  private async transitionInTx(
+    tx: any, deal: any, event: DealEvent, actor: string, set: Record<string, unknown>,
+  ) {
+    const id: string = deal.id;
+    const context = (set.context ?? deal.context) as DealContext;
+    const next: DealState = transition(deal.state as DealState, event, context);
+
+    await tx.update(schema.deals)
+      .set({ ...set, state: next, updatedAt: new Date() })
+      .where(eq(schema.deals.id, id));
+
+    // chained audit, inside the same tx
+    const [last] = await tx.select().from(schema.auditEvents)
+      .where(eq(schema.auditEvents.dealId, id))
+      .orderBy(desc(schema.auditEvents.id)) 
+      .limit(1);
+    const prevHash = last?.thisHash ?? null;
+    const payload = { event, from: deal.state, to: next };
+    const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
+    // Every deal's every state transition goes through here — by far the
+    // highest-frequency audit write in the system — and it inserted
+    // `payload` raw instead of sealing it like writeAudit() does. db:verify
+    // flagged the result: audit_events.payload sitting unencrypted for most
+    // of the table.
+    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
+    await tx.insert(schema.auditEvents).values({
+      dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
+    });
+
+    return { ...deal, ...set, state: next };
   }
 
   async recordFxSwap(id: string, fx: {
@@ -1212,6 +1232,12 @@ export class DealRepository {
     return out;
   }
 
+  /** One contact by its user id, decrypted; null when there is none. */
+  async findContactByUserId(userId: string) {
+    const [c] = await db.select().from(schema.contacts).where(eq(schema.contacts.userId, userId)).limit(1);
+    return openRow(keys(), 'contacts', c);
+  }
+
   async findContactByName(name: string) {
     const [c] = await db.select().from(schema.contacts)
       .where(eq(schema.contacts.nameBidx, await blindIndex(keys(), name, 'ci'))).limit(1);
@@ -1422,6 +1448,17 @@ export class DealRepository {
     await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
   }
 
+  /** How many secure deals this user is a party to that are not over yet. */
+  async openSecureDealCount(userId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.deals)
+      .where(and(
+        or(eq(schema.deals.buyerId, userId), eq(schema.deals.sellerId, userId)),
+        eq(schema.deals.privacy, 'SECURE'),
+        notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
+      ));
+    return Number(n);
+  }
+
   /** Mode and rails of each customer among these users; a user without a customer row is absent. */
   async customerModes(userIds: string[]): Promise<Map<string, { mode: Mode; rails: Rails }>> {
     const ids = [...new Set(userIds.filter(Boolean))];
@@ -1446,14 +1483,6 @@ export class DealRepository {
     return new Map(rows.map((r) => [r.userId, { invitedBy: r.invitedBy, forMode: r.forMode, status: r.status }]));
   }
 
-  /** What the seller fixes when accepting a public deal. Only what is given is written. */
-  async setDealAcceptStamp(dealId: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }): Promise<void> {
-    const set: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {};
-    if (stamp.sellerBankAccountId !== undefined) set.sellerBankAccountId = stamp.sellerBankAccountId;
-    if (stamp.sellerPayoutWallet !== undefined) set.sellerPayoutWallet = stamp.sellerPayoutWallet;
-    if (Object.keys(set).length === 0) return;
-    await db.update(schema.deals).set(set).where(eq(schema.deals.id, dealId));
-  }
 
   async addMilestone(dealId: string, m: { seq: number; title: string; description?: string; pct: number }) {
     const [row] = await db.insert(schema.milestones)
@@ -1606,10 +1635,22 @@ export class DealRepository {
     await db.update(schema.deals).set({ proposedAt: new Date(), updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
     return this.apply(dealId, 'SUBMIT_PROPOSAL', 'buyer');
   }
-  async sellerAccept(dealId: string) {
-    await this.updateContext(dealId, { sellerAccepted: true });
-    await db.update(schema.deals).set({ sellerAcceptedAt: new Date(), updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
-    return this.apply(dealId, 'SELLER_ACCEPT', 'seller');
+  /**
+   * The seller accepts a proposed deal, with what they are paid to (platform
+   * modes): the stamp, the acceptance and the transition are written together,
+   * on a locked row, and only from PROPOSED. A deal already accepted cannot
+   * have its payout account or wallet rewritten by accepting again.
+   */
+  async sellerAccept(dealId: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {}) {
+    return db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      if (deal.state !== 'PROPOSED') throw new Error('deal not in PROPOSED state');
+      const context = { ...(deal.context as DealContext), sellerAccepted: true };
+      return this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
+        context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp),
+      });
+    });
   }
   async sellerReject(dealId: string) {
     await this.updateContext(dealId, { sellerAccepted: false });

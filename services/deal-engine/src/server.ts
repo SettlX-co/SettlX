@@ -61,7 +61,7 @@ import { permittedApprover, custodianMayPerform, type ApproverIdentity } from '.
 import { checkCreate, checkAccept, railsAllowed, type Party } from './modes';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
-  INVITED_SELLER, secureInvitePending, parseBankAccount,
+  INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
 } from './modes-guards';
 
 const repo = new DealRepository();
@@ -475,9 +475,6 @@ function computeFee(totalAmount: string | number, feeBps: number): string {
 
 // Deal creation: buyer derived from session; created in DRAFT (terms/milestones added after)
 const INCOTERMS_2020 = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
-
-/** A row id as Postgres stores it. Anything else is looked up as nothing, not sent to a uuid column. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const createDealSchema = {
   body: {
@@ -2101,6 +2098,9 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
+  // Once. Accepting again would rewrite what the seller is paid to after the
+  // deal was agreed (repo.sellerAccept checks again, on the locked row).
+  if (acceptRefusedInState(deal.state)) return reply.code(409).send({ error: 'deal not in PROPOSED state' });
   // Platform modes (modes.ts): both parties still in the deal's mode, and on
   // a public deal what the seller is paid to: a verified bank account of
   // their own in the deal's currency, or a wallet on the deal's chain.
@@ -2126,8 +2126,12 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // moment to give theirs. Accepting moves no money: funding comes at
   // finalisation, which refuses a public deal (refusePublicFunding).
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
-  await repo.setDealAcceptStamp(id, accepted.stamp);
-  await repo.sellerAccept(id);
+  // The payout stamp, the acceptance and the transition, in one transaction.
+  try { await repo.sellerAccept(id, accepted.stamp); }
+  catch (e: any) {
+    if (String(e?.message) === 'deal not in PROPOSED state') return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+    throw e;
+  }
   return reply.send(await repo.get(id));
 });
 app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply) => {
@@ -3224,6 +3228,7 @@ app.post('/v1/wallets/:userId/demo-mint', { preHandler: requireAuth, config: dem
   }
   const { userId } = req.params as any;
   if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
+  if (await refusePublicAccount(req, reply)) return;
 
   const { amount, currency } = (req.body as any) ?? {};
   const ccy = String(currency ?? 'USDC').toUpperCase();
@@ -3276,6 +3281,7 @@ app.get('/v1/wallets/:userId/destinations', { preHandler: requireAuth }, async (
 app.post('/v1/wallets/:userId/withdraw', { preHandler: requireAuth }, async (req, reply) => {
   const { userId } = req.params as any;
   if (!ownsWallet(req, userId)) return reply.code(403).send({ error: 'forbidden' });
+  if (await refusePublicAccount(req, reply)) return;
   const { destination, currency, amount } = (req.body as any) ?? {};
   if (!destination || !currency || !amount) {
     return reply.code(400).send({ error: 'destination, currency, amount required' });
@@ -3326,6 +3332,8 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
     return reply.code(400).send({ error: 'amount must be a positive number' });
   }
   if (currency !== 'USDC' && currency !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
+  // A wire with no deal tops up the user's own balance: public users have none.
+  if (!dealId && await refusePublicAccount(req, reply)) return;
   if (dealId) {
     const deal = await repo.get(dealId);
     if (!deal) return reply.code(404).send({ error: 'deal not found' });
@@ -3877,13 +3885,12 @@ app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async () => repo.lis
 
 /** One person as a SettlX operator sees them: identity, KYC, mode, rails, bank accounts. */
 async function adminPersonView(userId: string) {
-  const [customer, contacts, modes, kyc] = await Promise.all([
+  const [customer, contactRow, kyc] = await Promise.all([
     repo.findCustomerByUserId(userId),
-    repo.listContacts(),
-    repo.customerByUserId(userId),
+    repo.findContactByUserId(userId),
     repo.kycForUser(userId).catch(() => null),
   ]);
-  const contact: any = contacts.find((x: any) => x.userId === userId);
+  const contact: any = contactRow;
   const cust: any = customer;
   if (!cust && !contact) return null;
   return {
@@ -3896,9 +3903,9 @@ async function adminPersonView(userId: string) {
       productTypes: contact?.productTypes ?? [],
       createdAt: cust?.createdAt ?? contact?.createdAt ?? null,
     },
-    mode: modes?.mode ?? null,
-    rails: modes?.rails ?? null,
-    bankAccounts: modes ? await repo.listBankAccounts(userId) : [],
+    mode: cust?.mode ?? null,
+    rails: cust?.rails ?? null,
+    bankAccounts: cust ? await repo.listBankAccounts(userId) : [],
     kycStatus: (kyc as any)?.status ?? null,
   };
 }
@@ -3921,6 +3928,15 @@ app.put('/v1/admin/people/:userId/mode', { preHandler: requireSettlx }, async (r
   if (!mode) return reply.code(400).send({ error: 'mode must be PUBLIC or SECURE' });
   const before = UUID_RE.test(String(userId)) ? await repo.customerByUserId(String(userId)) : null;
   if (!before) return reply.code(404).send({ error: 'this person has no customer account' });
+  // Going public leaves the secure path: the account balance and running
+  // secure deals live there, so both must be gone first.
+  if (before.mode === 'SECURE' && mode === 'PUBLIC') {
+    const why = modeChangeBlock(before.mode, mode, {
+      balance: await balanceOf(before.userId),
+      openSecureDeals: await repo.openSecureDealCount(before.userId),
+    });
+    if (why) return reply.code(409).send({ error: why, code: 'MODE_CHANGE_BLOCKED' });
+  }
   if (before.mode !== mode) {
     await repo.setCustomerMode(before.userId, mode);
     const after = await repo.customerByUserId(before.userId);

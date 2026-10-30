@@ -17,13 +17,38 @@ jest.mock('./db/client', () => {
   const update = () => ({
     set: (values: Record<string, unknown>) => ({ where: async () => { updates.push(values); } }),
   });
-  return { db: { select, update }, schema: new Proxy({}, { get: () => new Proxy({}, { get: () => ({}) }) }) };
+  // A transaction over one deal row: what it reads, what it writes.
+  const transaction = async (fn: (tx: unknown) => unknown) => {
+    const tx = {
+      select: () => {
+        const q: any = {
+          from: () => q, where: () => q, orderBy: () => q, limit: () => q,
+          for: (mode: string) => { txLog.push(`lock:${mode}`); return q; },
+          then: (res: (v: unknown) => unknown) => res(q.audit ? [] : dealRow ? [dealRow] : []),
+        };
+        q.orderBy = () => { q.audit = true; return q; };
+        return q;
+      },
+      update: () => ({ set: (values: Record<string, unknown>) => ({ where: async () => { txLog.push(values); } }) }),
+      insert: () => ({ values: async (v: Record<string, unknown>) => { txLog.push({ audit: v.eventType }); } }),
+    };
+    return fn(tx);
+  };
+  return { db: { select, update, transaction }, schema: new Proxy({}, { get: () => new Proxy({}, { get: () => ({}) }) }) };
 });
+const txLog: Array<Record<string, unknown> | string> = [];
+let dealRow: Record<string, unknown> | undefined;
 
-import { DealRepository, TERMINAL_DEAL_STATES } from './deal.repository';
+jest.mock('./crypto', () => ({
+  ...jest.requireActual('./crypto'),
+  keys: () => ({}),
+  sealRow: async (_k: unknown, _t: string, row: Record<string, unknown>) => row,
+}));
+
+import { DealRepository, TERMINAL_DEAL_STATES, acceptStampColumns } from './deal.repository';
 
 const repo = new DealRepository();
-beforeEach(() => { updates.length = 0; customerRow = undefined; });
+beforeEach(() => { updates.length = 0; customerRow = undefined; txLog.length = 0; dealRow = undefined; });
 
 describe('open and over deals', () => {
   it('only a deal that has finished one way or another frees its bank account', () => {
@@ -60,5 +85,41 @@ describe('setCustomerMode', () => {
     await repo.setCustomerMode('u1', 'SECURE');
     await repo.setCustomerMode('u1', 'PUBLIC');
     expect(updates).toEqual([{ mode: 'SECURE', rails: 'CRYPTO' }, { mode: 'PUBLIC' }]);
+  });
+});
+
+describe('acceptStampColumns', () => {
+  it('writes only what the seller gave', () => {
+    expect(acceptStampColumns({})).toEqual({});
+    expect(acceptStampColumns({ sellerBankAccountId: 'a1' })).toEqual({ sellerBankAccountId: 'a1' });
+    expect(acceptStampColumns({ sellerPayoutWallet: 'G...' })).toEqual({ sellerPayoutWallet: 'G...' });
+  });
+});
+
+describe('sellerAccept', () => {
+  const proposed = () => ({
+    id: 'd1', state: 'PROPOSED',
+    context: { sellerAccepted: false, buyerKycPassed: false },
+  });
+  it('locks the deal, and writes the stamp, the acceptance and the new state in one update, audited', async () => {
+    dealRow = proposed();
+    const out = await repo.sellerAccept('d1', { sellerPayoutWallet: 'GABC' });
+    expect(out.state).toBe('ACCEPTED');
+    expect(txLog[0]).toBe('lock:update');
+    const writes = txLog.filter((x) => typeof x === 'object' && !('audit' in (x as object))) as Array<Record<string, unknown>>;
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      state: 'ACCEPTED', sellerPayoutWallet: 'GABC', context: expect.objectContaining({ sellerAccepted: true }),
+    });
+    expect(writes[0].sellerAcceptedAt).toBeInstanceOf(Date);
+    expect(txLog).toContainEqual({ audit: 'STATE_TRANSITION' });
+  });
+  it('refuses a deal that is no longer proposed, and writes nothing: the stamp cannot be rewritten', async () => {
+    dealRow = { ...proposed(), state: 'ACCEPTED', sellerPayoutWallet: 'GOLD' };
+    await expect(repo.sellerAccept('d1', { sellerPayoutWallet: 'GNEW' })).rejects.toThrow('deal not in PROPOSED state');
+    expect(txLog.filter((x) => typeof x === 'object')).toEqual([]);
+  });
+  it('refuses a deal that does not exist', async () => {
+    await expect(repo.sellerAccept('nope')).rejects.toThrow(/not found/);
   });
 });

@@ -8,6 +8,9 @@
  */
 import type { Mode, Party, Rails } from './modes';
 
+/** A row id as Postgres stores it. Anything else is looked up as nothing, never sent to a uuid column. */
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const MODES: readonly Mode[] = ['PUBLIC', 'SECURE'];
 const RAILS: readonly Rails[] = ['FIAT', 'CRYPTO', 'BOTH'];
 
@@ -53,6 +56,32 @@ export function accountRefused(customer: { mode?: string | null } | null): boole
  */
 export const INVITED_SELLER: Party = { mode: 'PUBLIC', rails: 'CRYPTO' };
 
+/**
+ * A seller accepts a proposed deal, once. Accepting anything else would let
+ * the payout account or wallet be rewritten after the deal was agreed.
+ */
+export function acceptRefusedInState(state: string): boolean {
+  return state !== 'PROPOSED';
+}
+
+/**
+ * Why SettlX may not make a secure user public yet, or null when it may.
+ * A secure account's balance and its running secure deals live on the
+ * secure path; a public user has neither, so both must be gone first.
+ * Making a user secure is never blocked.
+ */
+export function modeChangeBlock(
+  from: Mode, to: Mode, held: { balance: string; openSecureDeals: number },
+): string | null {
+  if (from !== 'SECURE' || to !== 'PUBLIC') return null;
+  const reasons: string[] = [];
+  if (/[1-9]/.test(held.balance)) reasons.push(`their SecureX account holds a balance of ${held.balance}: it must be withdrawn first`);
+  if (held.openSecureDeals > 0) {
+    reasons.push(`${held.openSecureDeals} secure deal${held.openSecureDeals === 1 ? ' is' : 's are'} not over yet`);
+  }
+  return reasons.length ? `this user cannot be made public while ${reasons.join(', and ')}` : null;
+}
+
 export interface InviteRef { invitedBy: string | null; forMode: string | null }
 
 /**
@@ -88,7 +117,7 @@ export function parseBankAccount(body: unknown): { ok: true; value: BankAccountI
   if (!accountNumber) return { ok: false, error: 'accountNumber is required' };
   if (!currency || !/^[A-Z]{3}$/.test(currency)) return { ok: false, error: 'currency must be a three-letter ISO 4217 code' };
   const id = text(b.id, 64);
-  if (id !== undefined && !/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: 'id must be a bank account id' };
+  if (id !== undefined && !UUID_RE.test(id)) return { ok: false, error: 'id must be a bank account id' };
   return {
     ok: true,
     value: {
