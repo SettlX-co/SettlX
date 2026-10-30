@@ -21,6 +21,8 @@ async function main() {
     payoutCurrency: 'USDC',
     totalAmount: '1000000.00',
     feeBps: 200,
+    // The legacy lifecycle walked below (escrow, inspection, release) is how
+    // secure deals run today; a public deal is not funded before parts B and C.
     privacy: 'SECURE',
     rail: 'CRYPTO',
     context: ctx,

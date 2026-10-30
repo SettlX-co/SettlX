@@ -107,6 +107,11 @@ describe('checkAccept', () => {
       .toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
     expect(checkAccept({ ...a, sellerPayoutWallet: G })).toEqual({ ok: true, stamp: { sellerPayoutWallet: G } });
   });
+  it('fiat without a currency on the deal never says "a bank account in null"', () => {
+    const r = checkAccept({ deal: { ...fiatDeal, currency: null }, buyer: pub('FIAT'), seller: pub('FIAT'), sellerUserId: 's' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.refusal.message).not.toMatch(/null|undefined/);
+  });
   it('secure: nothing extra', () => {
     expect(checkAccept({ deal: { privacy: 'SECURE', rail: 'CRYPTO' }, buyer: sec, seller: sec, sellerUserId: 's' }))
       .toEqual({ ok: true, stamp: {} });

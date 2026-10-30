@@ -1,0 +1,386 @@
+import 'dotenv/config';
+import { randomBytes } from 'node:crypto';
+import { ethers } from 'ethers';
+import { Keypair } from '@stellar/stellar-sdk';
+import { desc, eq, inArray } from 'drizzle-orm';
+import { API, Session, operatorSession, register, registerKey, signStep } from './securex/e2e-helpers';
+import { DealRepository } from './deal.repository';
+import { availableRails } from './rails/runtime';
+import { db, schema } from './db/client';
+import { keys, openRows } from './crypto';
+
+/**
+ * Platform modes, part A, end to end, on the running service, through the
+ * real routes (modes.ts, modes-guards.ts, server.ts):
+ *
+ *   signup with rails -> profile, rails, bank accounts (sealed at rest) ->
+ *   SettlX only: modes, verification, currencies (audited) -> every refusal
+ *   on create and accept -> public fiat and public crypto deals created and
+ *   accepted -> a secure deal unchanged -> a secure buyer's invitee waits for
+ *   SettlX -> public users have no account -> public deals are not funded.
+ *
+ *   tsx src/e2e-modes.ts
+ *
+ * Run ON THE HOST, against the running service, with the service's .env (it
+ * reads the database and mints operator sessions, as the other e2e scripts
+ * do). Signup is limited to five per hour per address: this script signs up
+ * two; everyone else is created by SettlX through /v1/admin/people.
+ *
+ * Exits non-zero on any failed check.
+ */
+
+let failures = 0;
+const check = (what: string, ok: boolean, detail = '') => {
+  if (ok) console.log(`  ok   ${what}`);
+  else { failures++; console.error(`  FAIL ${what}${detail ? ` -- ${detail}` : ''}`); }
+};
+
+/** The raw answer, for checking refusals by status and code rather than by message. */
+async function answer(s: Session | null, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: {
+      ...(s ? { cookie: `settlx_session=${s.cookie}` } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let parsed: any;
+  try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = text; }
+  return { status: res.status, body: parsed };
+}
+
+async function refusedWith(what: string, status: number, code: string | null, p: Promise<{ status: number; body: any }>) {
+  const r = await p;
+  check(what, r.status === status && (code === null || r.body?.code === code), `${r.status} ${JSON.stringify(r.body)}`);
+  return r;
+}
+
+async function login(email: string, password: string, userId: string): Promise<Session> {
+  const res = await fetch(`${API}/v1/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }),
+  });
+  const cookie = /settlx_session=([^;]+)/.exec(res.headers.get('set-cookie') ?? '')?.[1];
+  const body = await res.json();
+  if (!res.ok || !cookie || body.mfaRequired) throw new Error(`login ${email}: ${res.status} ${JSON.stringify(body)}`);
+  return new Session(cookie, userId);
+}
+
+/** A customer made by SettlX (public, crypto: the defaults), signed in. */
+async function person(op: Session, party: 'BUYER' | 'SELLER', tag: string): Promise<Session> {
+  const suffix = `${Date.now()}-${randomBytes(3).toString('hex')}`;
+  const email = `e2e-modes-${tag}-${suffix}@example.test`;
+  const made = await op.call('POST', '/v1/admin/people', { email, name: `E2E modes ${tag} ${suffix}`, party, country: 'FR' });
+  return login(email, made.password, made.userId);
+}
+
+const repo = new DealRepository();
+async function verifyKyc(...sessions: Session[]) {
+  for (const s of sessions) {
+    const k = await repo.upsertKyc({ userId: s.userId!, legalName: 'E2E Modes Trading', countryCode: 'FR', documentType: 'passport' });
+    await repo.decideKyc(k!.id, { status: 'APPROVED', reviewedBy: 'SETTLX_CLI', note: 'e2e-modes.ts' });
+  }
+}
+
+const DEAL = {
+  totalAmount: '1000.00', buyerCountry: 'FR', hsCode: '080131', originCountry: 'CI', destinationCountry: 'FR',
+  assetDescription: 'E2E modes cashew, 1 t',
+};
+const createDeal = (buyer: Session, sellerId: string, extra: Record<string, unknown>) =>
+  answer(buyer, 'POST', '/v1/deals', { ...DEAL, sellerId, ...extra });
+
+async function submit(buyer: Session, dealId: string) {
+  await buyer.call('PUT', `/v1/deals/${dealId}/milestones`, { milestones: [{ seq: 1, title: 'Delivered', pct: 100 }] });
+  await buyer.call('POST', `/v1/deals/${dealId}/submit`);
+}
+
+/** The seller's activation signature, when the deal settles on SecureX (accepting carries it there). */
+async function acceptBody(seller: Session, dealId: string, extra: Record<string, unknown>) {
+  const deal = await repo.get(dealId);
+  if (deal?.settlementChain !== 'securex') return extra;
+  const vault = randomBytes(32);
+  await registerKey(seller, vault, dealId);
+  const { signature } = await signStep(seller, vault, dealId, 'activate');
+  return { ...extra, signature };
+}
+
+const walletOn = (chain: string) =>
+  chain.startsWith('stellar-') ? Keypair.random().publicKey() : ethers.Wallet.createRandom().address;
+const wrongWalletFor = (chain: string) =>
+  chain.startsWith('stellar-') ? ethers.Wallet.createRandom().address : Keypair.random().publicKey();
+
+async function auditSince(sinceId: number, types: string[]) {
+  const rows = await db.select().from(schema.auditEvents)
+    .where(inArray(schema.auditEvents.eventType, types))
+    .orderBy(desc(schema.auditEvents.id)).limit(200);
+  return (await openRows(keys(), 'audit_events', rows.filter((r) => r.id > sinceId))) as any[];
+}
+
+async function main() {
+  const op = await operatorSession();
+  const delubac = await operatorSession('DELUBAC').catch(() => null);
+  const [lastAudit] = await db.select({ id: schema.auditEvents.id }).from(schema.auditEvents).orderBy(desc(schema.auditEvents.id)).limit(1);
+  const auditFrom = lastAudit?.id ?? 0;
+  console.log('Platform modes, part A, end to end');
+
+  // ---- the bank's currencies: SettlX only, audited ------------------------
+  // XTS is ISO 4217's code reserved for testing: never a real currency of the bank's.
+  if ((await op.call('GET', '/v1/fiat-currencies')).includes('XTS')) await op.call('DELETE', '/v1/admin/fiat-currencies/XTS');
+  check('SettlX adds a currency (any case)', (await op.call('POST', '/v1/admin/fiat-currencies', { code: 'xts' })).includes('XTS'));
+  check('and removes it', !(await op.call('DELETE', '/v1/admin/fiat-currencies/xts')).includes('XTS'));
+  await refusedWith('removing one not on the list', 404, null, answer(op, 'DELETE', '/v1/admin/fiat-currencies/XTS'));
+  const currencies: string[] = await op.call('POST', '/v1/admin/fiat-currencies', { code: 'EUR' });
+  check('EUR is on the bank\'s list', currencies.includes('EUR'), JSON.stringify(currencies));
+  await refusedWith('a currency that is not three letters is refused', 400, null, answer(op, 'POST', '/v1/admin/fiat-currencies', { code: 'EURO' }));
+
+  // ---- signup with rails --------------------------------------------------
+  await refusedWith('signup refuses rails it does not know', 400, null, answer(null, 'POST', '/v1/auth/register', {
+    email: `e2e-modes-bad-${Date.now()}@example.test`, password: randomBytes(18).toString('base64url'), party: 'BUYER', rails: 'SEPA',
+  }));
+  const fiatBuyer = await register('BUYER', { mode: 'PUBLIC', rails: 'FIAT' });
+  let profile = await fiatBuyer.call('GET', '/v1/me/profile');
+  check('a new signup is public, on the rails it chose', profile.mode === 'PUBLIC' && profile.rails === 'FIAT' && profile.bankAccounts.length === 0, JSON.stringify(profile));
+
+  const fiatSeller = await person(op, 'SELLER', 'fiat-seller');
+  check('a person SettlX creates is public, crypto', (await fiatSeller.call('GET', '/v1/me/profile')).rails === 'CRYPTO');
+  profile = await fiatSeller.call('PUT', '/v1/me/rails', { rails: 'both' });
+  check('a public user chooses fiat and crypto', profile.rails === 'BOTH');
+  await refusedWith('rails it does not know are refused', 400, null, answer(fiatSeller, 'PUT', '/v1/me/rails', { rails: 'SWIFT' }));
+  await refusedWith('an operator has no profile', 403, null, answer(op, 'GET', '/v1/me/profile'));
+
+  const cryptoBuyer = await person(op, 'BUYER', 'crypto-buyer');
+  const cryptoSeller = await person(op, 'SELLER', 'crypto-seller');
+  const driftSeller = await person(op, 'SELLER', 'drift-seller');
+  const secBuyer = await person(op, 'BUYER', 'secure-buyer');
+  const secSeller = await person(op, 'SELLER', 'secure-seller');
+  await verifyKyc(fiatBuyer, fiatSeller, cryptoBuyer, cryptoSeller, driftSeller, secBuyer, secSeller);
+
+  // ---- modes: SettlX only, audited ----------------------------------------
+  for (const s of [secBuyer, secSeller]) {
+    const made = await op.call('PUT', `/v1/admin/people/${s.userId}/mode`, { mode: 'secure' });
+    check('SettlX makes a user secure', made.mode === 'SECURE' && made.rails === 'CRYPTO', JSON.stringify(made));
+  }
+  const view = await op.call('GET', `/v1/admin/people/${fiatBuyer.userId}`);
+  check('SettlX sees a person: identity, KYC, mode, rails, accounts',
+    view.person?.userId === fiatBuyer.userId && view.kycStatus === 'APPROVED' && view.mode === 'PUBLIC' && view.rails === 'FIAT' && Array.isArray(view.bankAccounts),
+    JSON.stringify(view));
+  await refusedWith('a mode it does not know is refused', 400, null, answer(op, 'PUT', `/v1/admin/people/${fiatBuyer.userId}/mode`, { mode: 'PRIVATE' }));
+  await refusedWith('a secure user may not deal in fiat', 409, 'RAIL_NOT_ALLOWED_SECURE', answer(secBuyer, 'PUT', '/v1/me/rails', { rails: 'BOTH' }));
+
+  // ---- bank accounts ------------------------------------------------------
+  await refusedWith('an account in a currency the bank does not hold is refused', 400, 'CURRENCY_NOT_OFFERED',
+    answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { holderName: 'E2E Buyer SAS', accountNumber: 'XX00', currency: 'XYZ' }));
+  await refusedWith('an account without a holder is refused', 400, null,
+    answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { accountNumber: 'FR7600', currency: 'EUR' }));
+  const BUYER_HOLDER = `E2E Buyer SAS ${randomBytes(3).toString('hex')}`;
+  const BUYER_IBAN = `FR76${Date.now()}${randomBytes(4).toString('hex').toUpperCase()}`;
+  const buyerAcct = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { holderName: BUYER_HOLDER, accountNumber: BUYER_IBAN, currency: 'eur', bic: 'BNPAFRPP' });
+  check('a new account is stored, in upper-case currency, unverified', buyerAcct.currency === 'EUR' && !buyerAcct.verifiedAt && buyerAcct.holderName === BUYER_HOLDER);
+  const [raw] = await db.select().from(schema.bankAccounts).where(eq(schema.bankAccounts.id, buyerAcct.id));
+  check('its holder and number are sealed at rest',
+    !!raw && raw.holderName !== BUYER_HOLDER && !String(raw.holderName).includes(BUYER_HOLDER)
+      && raw.accountNumber !== BUYER_IBAN && !String(raw.accountNumber).includes(BUYER_IBAN) && raw.bic !== 'BNPAFRPP',
+    raw ? `${String(raw.holderName).slice(0, 24)}... / ${String(raw.accountNumber).slice(0, 24)}...` : 'no row');
+  const sellerAcct = await fiatSeller.call('POST', '/v1/me/bank-accounts', { holderName: 'E2E Seller SARL', accountNumber: 'FR7612345', currency: 'EUR' });
+  const sellerSpare = await fiatSeller.call('POST', '/v1/me/bank-accounts', { holderName: 'E2E Seller SARL', accountNumber: 'FR7667890', currency: 'EUR', label: 'spare' });
+  check('anyone signed in reads the bank\'s currencies', (await fiatBuyer.call('GET', '/v1/fiat-currencies')).includes('EUR'));
+  await refusedWith('someone else\'s account cannot be changed', 404, null,
+    answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { id: sellerAcct.id, holderName: 'Mine now', accountNumber: 'X1', currency: 'EUR' }));
+  await refusedWith('or removed', 404, null, answer(fiatBuyer, 'DELETE', `/v1/me/bank-accounts/${sellerAcct.id}`));
+
+  // ---- SettlX only, Delubac and customers refused -------------------------
+  const adminCalls: Array<[string, string, unknown?]> = [
+    ['GET', `/v1/admin/people/${fiatBuyer.userId}`],
+    ['PUT', `/v1/admin/people/${fiatBuyer.userId}/mode`, { mode: 'SECURE' }],
+    ['POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, {}],
+    ['POST', '/v1/admin/fiat-currencies', { code: 'GBP' }],
+    ['DELETE', '/v1/admin/fiat-currencies/EUR'],
+  ];
+  for (const [m, p, b] of adminCalls) {
+    await refusedWith(`a customer may not ${m} ${p.replace(/[0-9a-f-]{36}/g, ':id')}`, 403, null, answer(fiatBuyer, m, p, b));
+    if (delubac) await refusedWith(`nor Banque Delubac`, 403, null, answer(delubac, m, p, b));
+  }
+  if (!delubac) console.log('  --   no DELUBAC operator here: its refusals skipped');
+  check('the buyer is still public, the account still unverified',
+    (await fiatBuyer.call('GET', '/v1/me/profile')).mode === 'PUBLIC' && !(await repo.getBankAccount(buyerAcct.id))?.verifiedAt);
+
+  // ---- creating: every refusal --------------------------------------------
+  const fiat = { rail: 'FIAT', currency: 'EUR', buyerBankAccountId: buyerAcct.id };
+  await refusedWith('public buyer, secure seller: modes differ', 409, 'MODE_MISMATCH', createDeal(fiatBuyer, secSeller.userId!, fiat));
+  await refusedWith('fiat buyer, crypto seller: no rail in common', 409, 'RAIL_NOT_SHARED', createDeal(fiatBuyer, cryptoSeller.userId!, fiat));
+  await refusedWith('a secure deal is never fiat', 409, 'RAIL_NOT_ALLOWED_SECURE', createDeal(secBuyer, secSeller.userId!, { rail: 'FIAT', currency: 'EUR' }));
+  await refusedWith('fiat with no currency: not offered (never "a bank account in null")', 409, 'CURRENCY_NOT_OFFERED',
+    createDeal(fiatBuyer, fiatSeller.userId!, { rail: 'FIAT', buyerBankAccountId: buyerAcct.id }).then((r) => {
+      if (/null|undefined/.test(String(r.body?.error))) r.status = -1;
+      return r;
+    }));
+  await refusedWith('fiat in a currency the seller does not hold', 409, 'CURRENCY_NOT_OFFERED',
+    createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'JPY' }));
+  await refusedWith('fiat without a refund account', 409, 'BANK_ACCOUNT_REQUIRED',
+    createDeal(fiatBuyer, fiatSeller.userId!, { rail: 'FIAT', currency: 'EUR' }));
+  await refusedWith('fiat with someone else\'s account as the refund account', 409, 'BANK_ACCOUNT_REQUIRED',
+    createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, buyerBankAccountId: sellerAcct.id }));
+  await refusedWith('fiat with an unverified refund account', 409, 'BANK_ACCOUNT_UNVERIFIED',
+    createDeal(fiatBuyer, fiatSeller.userId!, fiat));
+
+  const chains = availableRails();
+  const chain = chains[0];
+  if (chain) {
+    await refusedWith('public crypto without a refund wallet', 409, 'WALLET_INVALID_FOR_CHAIN',
+      createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain }));
+    await refusedWith('public crypto with a wallet of another chain', 409, 'WALLET_INVALID_FOR_CHAIN',
+      createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain, buyerRefundWallet: wrongWalletFor(chain) }));
+    await refusedWith('public crypto on a chain this deployment does not run', 409, 'WALLET_INVALID_FOR_CHAIN',
+      createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain: 'bnb-testnet', buyerRefundWallet: ethers.Wallet.createRandom().address }));
+  } else {
+    console.log('  --   no rail on this deployment: public crypto checks skipped');
+  }
+
+  // ---- verification: SettlX only, audited ---------------------------------
+  const verified = await op.call('POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, {});
+  check('SettlX verifies the buyer\'s account', !!verified.verifiedAt);
+  await op.call('POST', `/v1/admin/bank-accounts/${sellerAcct.id}/verify`, {});
+
+  // ---- public fiat: created and accepted ----------------------------------
+  const created = await createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'eur' });
+  check('a public fiat deal is created', created.status === 201, `${created.status} ${JSON.stringify(created.body)}`);
+  const fiatDealId: string = created.body?.id;
+  if (fiatDealId) {
+    const d = await repo.get(fiatDealId);
+    check('stamped public, fiat, EUR, with the buyer\'s refund account',
+      d?.privacy === 'PUBLIC' && d?.rail === 'FIAT' && d?.currency === 'EUR' && d?.buyerBankAccountId === buyerAcct.id && !d?.chain, JSON.stringify(d && { p: d.privacy, r: d.rail, c: d.currency }));
+    await submit(fiatBuyer, fiatDealId);
+    await refusedWith('accepting fiat without a payout account', 409, 'BANK_ACCOUNT_REQUIRED',
+      answer(fiatSeller, 'POST', `/v1/deals/${fiatDealId}/accept`, {}));
+    await refusedWith('accepting fiat to the buyer\'s account', 409, 'BANK_ACCOUNT_REQUIRED',
+      answer(fiatSeller, 'POST', `/v1/deals/${fiatDealId}/accept`, { sellerBankAccountId: buyerAcct.id }));
+    await refusedWith('accepting fiat to an unverified account', 409, 'BANK_ACCOUNT_UNVERIFIED',
+      answer(fiatSeller, 'POST', `/v1/deals/${fiatDealId}/accept`, { sellerBankAccountId: sellerSpare.id }));
+    const acc = await answer(fiatSeller, 'POST', `/v1/deals/${fiatDealId}/accept`,
+      await acceptBody(fiatSeller, fiatDealId, { sellerBankAccountId: sellerAcct.id }));
+    const after = await repo.get(fiatDealId);
+    check('the seller accepts to a verified account of their own', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerBankAccountId === sellerAcct.id,
+      `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+
+    // ---- an account in use stays; a spare one goes; an edit unverifies ----
+    await refusedWith('an account a running deal uses cannot be removed', 409, null, answer(fiatSeller, 'DELETE', `/v1/me/bank-accounts/${sellerAcct.id}`));
+    check('a spare one can', (await answer(fiatSeller, 'DELETE', `/v1/me/bank-accounts/${sellerSpare.id}`)).status === 204);
+
+    // ---- funding a public deal is refused, at every entry -----------------
+    await refusedWith('finalising a public deal (SettlX proposes)', 409, 'PUBLIC_FUNDING_NOT_READY',
+      answer(op, 'POST', `/v1/deals/${fiatDealId}/finalise/propose`, {}));
+    await refusedWith('finalising a public deal (buyer approves)', 409, 'PUBLIC_FUNDING_NOT_READY',
+      answer(fiatBuyer, 'POST', `/v1/deals/${fiatDealId}/finalise/cosign`, {}));
+    await refusedWith('a bank transfer to fund a public deal', 409, 'PUBLIC_FUNDING_NOT_READY',
+      answer(fiatBuyer, 'POST', '/v1/transfers/bank/request', { amount: '1100', currency: 'EURC', dealId: fiatDealId }));
+    if (after?.settlementChain === 'securex') {
+      await refusedWith('a deposit into a public deal', 409, 'PUBLIC_FUNDING_NOT_READY',
+        answer(fiatBuyer, 'POST', `/v1/deals/${fiatDealId}/securex/deposits`, { network: chain }));
+    }
+    await refusedWith('the legacy escrow step', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${fiatDealId}/escrow`, {}));
+    await refusedWith('the legacy inspection step, which funds', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${fiatDealId}/inspection`, {}));
+    check('and nothing moved: still ACCEPTED, no escrow', (await repo.get(fiatDealId))?.state === 'ACCEPTED' && !(await repo.get(fiatDealId))?.escrowContractId);
+
+    const edited = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { id: buyerAcct.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}9`, currency: 'EUR' });
+    check('editing a verified account clears its verification', !edited.verifiedAt);
+  }
+
+  // ---- public crypto: created and accepted --------------------------------
+  if (chain) {
+    const refund = walletOn(chain);
+    const c = await createDeal(cryptoBuyer, cryptoSeller.userId!, { chain, buyerRefundWallet: refund });
+    check('a public crypto deal is created, the only shared rail chosen without asking', c.status === 201, `${c.status} ${JSON.stringify(c.body)}`);
+    const id: string = c.body?.id;
+    if (id) {
+      const d = await repo.get(id);
+      check('stamped public, crypto, its chain and the buyer\'s refund wallet',
+        d?.privacy === 'PUBLIC' && d?.rail === 'CRYPTO' && d?.chain === chain && d?.buyerRefundWallet === refund && !d?.currency);
+      await submit(cryptoBuyer, id);
+      await refusedWith('accepting without a payout wallet', 409, 'WALLET_INVALID_FOR_CHAIN', answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, {}));
+      await refusedWith('accepting with a wallet of another chain', 409, 'WALLET_INVALID_FOR_CHAIN',
+        answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: wrongWalletFor(chain) }));
+      const payout = walletOn(chain);
+      const acc = await answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, await acceptBody(cryptoSeller, id, { sellerPayoutWallet: payout }));
+      const after = await repo.get(id);
+      check('the seller accepts with a wallet on the deal\'s chain', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerPayoutWallet === payout,
+        `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+      await refusedWith('and the deal is not funded', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${id}/finalise/propose`, {}));
+    }
+
+    // A party whose mode changed after creation cannot accept.
+    const drift = await createDeal(cryptoBuyer, driftSeller.userId!, { chain, buyerRefundWallet: walletOn(chain) });
+    if (drift.body?.id) {
+      await submit(cryptoBuyer, drift.body.id);
+      await op.call('PUT', `/v1/admin/people/${driftSeller.userId}/mode`, { mode: 'SECURE' });
+      await refusedWith('a seller made secure since cannot accept a public deal', 409, 'MODE_MISMATCH',
+        answer(driftSeller, 'POST', `/v1/deals/${drift.body.id}/accept`, { sellerPayoutWallet: walletOn(chain) }));
+    } else check('the drift deal is created', false, JSON.stringify(drift.body));
+  }
+
+  // ---- secure: unchanged --------------------------------------------------
+  const s = await createDeal(secBuyer, secSeller.userId!, { rail: 'CRYPTO' });
+  check('a secure deal is created as before', s.status === 201, `${s.status} ${JSON.stringify(s.body)}`);
+  if (s.body?.id) {
+    const d = await repo.get(s.body.id);
+    check('stamped secure, crypto, no chain', d?.privacy === 'SECURE' && d?.rail === 'CRYPTO' && !d?.chain && !d?.currency);
+    await submit(secBuyer, s.body.id);
+    const acc = await answer(secSeller, 'POST', `/v1/deals/${s.body.id}/accept`, await acceptBody(secSeller, s.body.id, {}));
+    check('and accepted as before', acc.status === 200 && (await repo.get(s.body.id))?.state === 'ACCEPTED', `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+  }
+
+  // ---- a secure buyer's invitee waits for SettlX --------------------------
+  const inviteEmail = `e2e-modes-invitee-${Date.now()}-${randomBytes(3).toString('hex')}@example.test`;
+  const inv = await secBuyer.call('POST', '/v1/sellers/invite', { email: inviteEmail, name: `E2E invitee ${randomBytes(3).toString('hex')}` });
+  await refusedWith('a deal with the invitee, not registered yet, waits for SettlX', 409, 'SECURE_PENDING_FOR_SELLER',
+    createDeal(secBuyer, inv.userId, { rail: 'CRYPTO' }));
+  let contact = (await secBuyer.call('GET', '/v1/contacts')).find((x: any) => x.userId === inv.userId);
+  check('the buyer sees the invitee pending secure', contact?.pendingSecure === true && contact?.mode === 'PUBLIC' && contact?.registered === false, JSON.stringify(contact));
+  const token = new URL(inv.link).searchParams.get('token')!;
+  const password = randomBytes(18).toString('base64url');
+  await answer(null, 'POST', '/v1/sellers/register', { token, password });
+  const invitee = await login(inviteEmail, password, inv.userId);
+  profile = await invitee.call('GET', '/v1/me/profile');
+  check('the invitee registers public, and sees the wait too', profile.mode === 'PUBLIC' && profile.pendingSecure === true, JSON.stringify(profile));
+  await refusedWith('still waiting once registered', 409, 'SECURE_PENDING_FOR_SELLER', createDeal(secBuyer, inv.userId, { rail: 'CRYPTO' }));
+  await op.call('PUT', `/v1/admin/people/${inv.userId}/mode`, { mode: 'SECURE' });
+  contact = (await secBuyer.call('GET', '/v1/contacts')).find((x: any) => x.userId === inv.userId);
+  check('once SettlX makes them secure, nothing is pending', contact?.pendingSecure === false && contact?.mode === 'SECURE' && contact?.rails === 'CRYPTO', JSON.stringify(contact));
+  check('and the secure deal can be made', (await createDeal(secBuyer, inv.userId, { rail: 'CRYPTO' })).status === 201);
+  const others = (await fiatBuyer.call('GET', '/v1/contacts')).find((x: any) => x.userId === inv.userId);
+  check('another buyer never sees someone else\'s invitation pending', others?.pendingSecure === false);
+
+  // ---- a public user has no account ---------------------------------------
+  const acct = await cryptoBuyer.call('GET', '/v1/account');
+  check('a public user\'s account is empty, so the app hides it', acct.mode === 'PUBLIC' && Array.isArray(acct.balances) && acct.balances.length === 0, JSON.stringify(acct));
+  const fake = '00000000-0000-4000-8000-000000000000';
+  for (const [m, p, b] of [
+    ['POST', '/v1/account/deposits', { network: chain ?? 'stellar-testnet', amount: '100' }],
+    ['POST', '/v1/account/withdrawals', { legs: [] }],
+    ['POST', '/v1/account/devnet-topup', {}],
+    ['POST', `/v1/account/deposits/${fake}/devnet-pay`, {}],
+    ['POST', `/v1/account/deposits/${fake}/devnet-transfer`, {}],
+  ] as Array<[string, string, unknown]>) {
+    await refusedWith(`a public user may not ${p.replace(fake, ':id')}`, 403, 'ACCOUNT_SECURE_ONLY', answer(cryptoBuyer, m, p, b));
+  }
+  const secAcct = await answer(secBuyer, 'GET', '/v1/account');
+  check('a secure user\'s account is unchanged', secAcct.body?.mode !== 'PUBLIC', JSON.stringify(secAcct.body).slice(0, 200));
+
+  // ---- the audit log ------------------------------------------------------
+  const events = await auditSince(auditFrom, ['CUSTOMER_MODE_CHANGED', 'BANK_ACCOUNT_VERIFIED', 'FIAT_CURRENCY_ADDED', 'FIAT_CURRENCY_REMOVED', 'CUSTOMER_SELF_REGISTERED']);
+  const of = (t: string) => events.filter((e) => e.eventType === t);
+  check('every mode change is audited, from and to',
+    of('CUSTOMER_MODE_CHANGED').some((e) => e.payload?.userId === secBuyer.userId && e.payload?.from === 'PUBLIC' && e.payload?.to === 'SECURE')
+      && of('CUSTOMER_MODE_CHANGED').some((e) => e.payload?.userId === inv.userId), JSON.stringify(of('CUSTOMER_MODE_CHANGED').map((e) => e.payload)).slice(0, 400));
+  check('every verification is audited, with the holder',
+    of('BANK_ACCOUNT_VERIFIED').some((e) => e.payload?.bankAccountId === buyerAcct.id && e.payload?.holderName === BUYER_HOLDER));
+  check('currency changes are audited', of('FIAT_CURRENCY_ADDED').some((e) => e.payload?.code === 'XTS')
+    && of('FIAT_CURRENCY_REMOVED').some((e) => e.payload?.code === 'XTS'));
+  check('a signup records its mode and rails', of('CUSTOMER_SELF_REGISTERED').some((e) => e.payload?.mode === 'PUBLIC' && e.payload?.rails === 'FIAT'));
+  check('the operator is the actor', of('CUSTOMER_MODE_CHANGED').every((e) => e.actor && e.actor !== secBuyer.userId));
+
+  console.log(failures ? `\nFAIL: ${failures}` : '\nPASS');
+  process.exit(failures ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

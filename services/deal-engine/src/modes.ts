@@ -101,7 +101,7 @@ export function checkAccept(i: AcceptInput): { ok: true; stamp: AcceptStamp } | 
   if (i.deal.rail === 'FIAT') {
     const a = i.sellerPayoutAccount;
     if (!a || a.userId !== i.sellerUserId || a.currency !== i.deal.currency) {
-      return refuse('BANK_ACCOUNT_REQUIRED', `a bank account in ${i.deal.currency} is needed to be paid`);
+      return refuse('BANK_ACCOUNT_REQUIRED', `a bank account in ${i.deal.currency ?? 'the deal currency'} is needed to be paid`);
     }
     if (!a.verified) return refuse('BANK_ACCOUNT_UNVERIFIED', 'that bank account is not verified yet');
     return { ok: true, stamp: { sellerBankAccountId: a.id } };

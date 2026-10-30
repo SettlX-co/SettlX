@@ -1,0 +1,100 @@
+/**
+ * The small decisions the platform-modes routes in server.ts take before they
+ * answer: reading a mode, rails or currency from a request, whether a deal or
+ * an account is public, and whether a secure invitation is still waiting for
+ * SettlX. Pure, so they are tested here rather than through a running server;
+ * the refusal codes themselves stay in server.ts, next to the reply.
+ * See docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md.
+ */
+import type { Mode, Party, Rails } from './modes';
+
+const MODES: readonly Mode[] = ['PUBLIC', 'SECURE'];
+const RAILS: readonly Rails[] = ['FIAT', 'CRYPTO', 'BOTH'];
+
+/** `PUBLIC` or `SECURE`, in any case; anything else is null. */
+export function parseMode(v: unknown): Mode | null {
+  if (typeof v !== 'string') return null;
+  const m = v.trim().toUpperCase();
+  return (MODES as readonly string[]).includes(m) ? (m as Mode) : null;
+}
+
+/** `FIAT`, `CRYPTO` or `BOTH`, in any case; anything else is null. */
+export function parseRails(v: unknown): Rails | null {
+  if (typeof v !== 'string') return null;
+  const r = v.trim().toUpperCase();
+  return (RAILS as readonly string[]).includes(r) ? (r as Rails) : null;
+}
+
+/**
+ * An ISO 4217 code as the bank's list holds it: upper case. Absent or blank
+ * is undefined, so a fiat deal without one is refused as a currency not
+ * offered, never as "a bank account in undefined".
+ */
+export function normaliseCurrency(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const c = v.trim().toUpperCase();
+  return c ? c : undefined;
+}
+
+/** A public deal is not funded until parts B and C of platform modes exist. */
+export function fundingBlocked(deal: { privacy?: string | null }): boolean {
+  return deal.privacy === 'PUBLIC';
+}
+
+/** A public user has no account balance: money moves deal in, deal out. */
+export function accountRefused(customer: { mode?: string | null } | null): boolean {
+  return customer?.mode === 'PUBLIC';
+}
+
+/**
+ * What an invited seller who has not registered yet will be once they do:
+ * an invitation opens a public, crypto account (the defaults), and SettlX
+ * alone makes it secure.
+ */
+export const INVITED_SELLER: Party = { mode: 'PUBLIC', rails: 'CRYPTO' };
+
+export interface InviteRef { invitedBy: string | null; forMode: string | null }
+
+/**
+ * A secure buyer invited this seller for secure dealing, and SettlX has not
+ * made the seller secure yet. Both sides are told they are waiting for SettlX
+ * rather than that their modes differ.
+ */
+export function secureInvitePending(invite: InviteRef | null | undefined, buyerId: string, sellerMode: Mode): boolean {
+  return !!invite && invite.invitedBy === buyerId && invite.forMode === 'SECURE' && sellerMode !== 'SECURE';
+}
+
+export interface BankAccountInput {
+  id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
+  currency: string; label?: string;
+}
+
+const text = (v: unknown, max: number): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  return s ? s.slice(0, max) : undefined;
+};
+
+/**
+ * A bank account as a user sends it. The currency is normalised here; whether
+ * the bank offers it is the route's question (it reads the list).
+ */
+export function parseBankAccount(body: unknown): { ok: true; value: BankAccountInput } | { ok: false; error: string } {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const holderName = text(b.holderName, 200);
+  const accountNumber = text(b.accountNumber, 64);
+  const currency = normaliseCurrency(b.currency);
+  if (!holderName) return { ok: false, error: 'holderName is required' };
+  if (!accountNumber) return { ok: false, error: 'accountNumber is required' };
+  if (!currency || !/^[A-Z]{3}$/.test(currency)) return { ok: false, error: 'currency must be a three-letter ISO 4217 code' };
+  const id = text(b.id, 64);
+  if (id !== undefined && !/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: 'id must be a bank account id' };
+  return {
+    ok: true,
+    value: {
+      ...(id ? { id } : {}),
+      holderName, accountNumber, currency,
+      bic: text(b.bic, 34), bankName: text(b.bankName, 200), label: text(b.label, 100),
+    },
+  };
+}

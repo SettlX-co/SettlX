@@ -404,6 +404,9 @@ export const sellerInvites = pgTable('seller_invites', {
   name: text('name').notNull(),
   userId: uuid('user_id').notNull(),
   invitedBy: uuid('invited_by'),
+  // The inviting buyer's mode when the invitation was sent (platform modes):
+  // SECURE means the invitee waits for SettlX to make them secure.
+  forMode: text('for_mode'),
   status: text('status').notNull().default('PENDING'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

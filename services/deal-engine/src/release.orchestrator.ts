@@ -7,6 +7,7 @@ import {
   Networks,
   BASE_FEE,
 } from '@stellar/stellar-sdk';
+import { fundingBlocked } from './modes-guards';
 import {
   deployEscrowInstance,
   mintToContract,
@@ -123,6 +124,8 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
+    // Platform modes: a public deal is not funded until parts B and C exist.
+    if (fundingBlocked(deal)) throw new Error('funding for public deals is coming');
 
     // A SecureX deal is a record inside the one shared escrow, created with
     // the parties' own deal addresses. Same idempotence as below: a deal that
@@ -342,6 +345,8 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
+    // Platform modes: a public deal is not funded until parts B and C exist.
+    if (fundingBlocked(deal)) throw new Error('funding for public deals is coming');
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     if (chainOf(deal) === 'securex') {
       const r = await securexSettlement(this.repo).fund(deal as any);

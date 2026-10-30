@@ -1422,6 +1422,30 @@ export class DealRepository {
     await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
   }
 
+  /** Mode and rails of each customer among these users; a user without a customer row is absent. */
+  async customerModes(userIds: string[]): Promise<Map<string, { mode: Mode; rails: Rails }>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (!ids.length) return new Map();
+    const rows = await db.select({
+      userId: schema.customers.userId, mode: schema.customers.mode, rails: schema.customers.rails,
+    }).from(schema.customers).where(inArray(schema.customers.userId, ids));
+    return new Map(rows.map((r) => [r.userId, { mode: r.mode as Mode, rails: r.rails as Rails }]));
+  }
+
+  /** The latest invitation of each of these users: who sent it, for which mode, and whether it was used. */
+  async invitesFor(userIds: string[]): Promise<Map<string, { invitedBy: string | null; forMode: string | null; status: string }>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (!ids.length) return new Map();
+    const rows = await db.select({
+      userId: schema.sellerInvites.userId, invitedBy: schema.sellerInvites.invitedBy,
+      forMode: schema.sellerInvites.forMode, status: schema.sellerInvites.status,
+    }).from(schema.sellerInvites)
+      .where(inArray(schema.sellerInvites.userId, ids))
+      .orderBy(asc(schema.sellerInvites.createdAt));
+    // Oldest first, so the latest of a user's invitations is the one kept.
+    return new Map(rows.map((r) => [r.userId, { invitedBy: r.invitedBy, forMode: r.forMode, status: r.status }]));
+  }
+
   /** What the seller fixes when accepting a public deal. Only what is given is written. */
   async setDealAcceptStamp(dealId: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }): Promise<void> {
     const set: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {};
@@ -1790,7 +1814,7 @@ export class DealRepository {
       .where(eq(schema.customers.id, id));
   }
 
-  async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[] }) {
+  async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[]; forMode?: Mode }) {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
 
@@ -1819,7 +1843,7 @@ export class DealRepository {
       ...(await sealRow(keys(), 'seller_invites', { userId, email, name })),
       tokenDigest: await tokenDigest(keys(), token),
       emailBidx: await blindIndex(keys(), email, 'ci'),
-      invitedBy: input.invitedBy, expiresAt,
+      invitedBy: input.invitedBy, forMode: input.forMode ?? null, expiresAt,
     } as any);
 
     return { token, userId, name, email, expiresAt };

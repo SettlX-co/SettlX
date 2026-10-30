@@ -58,6 +58,11 @@ import * as mfa from './mfa';
 import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
+import { checkCreate, checkAccept, railsAllowed, type Party } from './modes';
+import {
+  parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
+  INVITED_SELLER, secureInvitePending, parseBankAccount,
+} from './modes-guards';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -471,6 +476,9 @@ function computeFee(totalAmount: string | number, feeBps: number): string {
 // Deal creation: buyer derived from session; created in DRAFT (terms/milestones added after)
 const INCOTERMS_2020 = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
 
+/** A row id as Postgres stores it. Anything else is looked up as nothing, not sent to a uuid column. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const createDealSchema = {
   body: {
     type: 'object',
@@ -504,7 +512,15 @@ const createDealSchema = {
       originCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       destinationCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       incoterm: { type: 'string', enum: [...INCOTERMS_2020] },
+      // Platform modes: the deal's one rail, and what that rail needs. Fiat:
+      // the currency (ISO 4217, any case: the route upper-cases it) and the
+      // buyer's refund account. Public crypto: the chain and the buyer's
+      // refund wallet on it. A secure deal needs none of these.
       rail: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
+      currency: { type: 'string', pattern: '^[A-Za-z]{3}$' },
+      buyerBankAccountId: { type: 'string' },
+      chain: { type: 'string' },
+      buyerRefundWallet: { type: 'string' },
     },
   },
 };
@@ -779,8 +795,12 @@ app.post('/v1/auth/register', { config: signupRateLimit }, async (req, reply) =>
     return reply.code(403).send({ error: 'self-service signup is closed on this deployment' });
   }
 
-  const { email, password, displayName, party } = (req.body as any) ?? {};
+  const { email, password, displayName, party, rails: railsIn } = (req.body as any) ?? {};
   if (!email || !password) return reply.code(400).send({ error: 'email and password required' });
+  // Platform modes: a new user is public, and deals on the rails they choose
+  // here (crypto unless they say otherwise). Only SettlX makes a user secure.
+  const rails = railsIn === undefined || railsIn === null || railsIn === '' ? 'CRYPTO' : parseRails(railsIn);
+  if (!rails) return reply.code(400).send({ error: 'rails must be FIAT, CRYPTO or BOTH' });
 
   const normalised = String(email).trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(normalised)) {
@@ -816,6 +836,8 @@ app.post('/v1/auth/register', { config: signupRateLimit }, async (req, reply) =>
     userId,
     party: chosenParty,
     displayName: name,
+    mode: 'PUBLIC',
+    rails,
   });
   if (!customer) {
     // The unique index caught a signup that raced this one between the check
@@ -824,7 +846,7 @@ app.post('/v1/auth/register', { config: signupRateLimit }, async (req, reply) =>
   }
 
   await repo.recordAudit(null, customer.id, 'CUSTOMER_SELF_REGISTERED', {
-    party: chosenParty, ip: req.ip,
+    party: chosenParty, mode: 'PUBLIC', rails, ip: req.ip,
   }).catch(() => undefined);
 
   // Signed in immediately: an account that exists but cannot be used until a
@@ -1308,6 +1330,44 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   const buyerId = u.userId;
   if (!b.sellerId) return reply.code(400).send({ error: 'sellerId required' });
   if (b.sellerId === buyerId) return reply.code(400).send({ error: 'buyer and seller must differ' });
+  if (!UUID_RE.test(String(b.sellerId))) return reply.code(404).send({ error: 'unknown buyer or seller' });
+
+  // Platform modes (modes.ts): both parties in one mode, a rail they share,
+  // crypto only when secure, and what that rail needs. The stamp this returns
+  // is the deal's for good; the parties' later settings do not change it.
+  const [buyerC, sellerRow, invites] = await Promise.all([
+    repo.customerByUserId(buyerId), repo.customerByUserId(b.sellerId), repo.invitesFor([b.sellerId]),
+  ]);
+  const invite = invites.get(b.sellerId) ?? null;
+  // An invited seller who has not registered yet deals as the account the
+  // invitation will open: public, crypto.
+  const sellerC: Party | null = sellerRow ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
+  if (!buyerC || !sellerC) return reply.code(404).send({ error: 'unknown buyer or seller' });
+  const [offered, sellerAccounts, refundAccount] = await Promise.all([
+    repo.listFiatCurrencies(),
+    sellerRow ? repo.listBankAccounts(b.sellerId) : Promise.resolve([]),
+    typeof b.buyerBankAccountId === 'string' && UUID_RE.test(b.buyerBankAccountId)
+      ? repo.getBankAccount(b.buyerBankAccountId) : Promise.resolve(null),
+  ]);
+  const checked = checkCreate({
+    buyer: buyerC, seller: sellerC, rail: b.rail,
+    currency: normaliseCurrency(b.currency), offeredCurrencies: offered, sellerCurrencies: sellerAccounts.map((a) => a.currency),
+    // Only the buyer's own account: someone else's is as good as none.
+    buyerRefundAccount: refundAccount && refundAccount.userId === buyerId
+      ? { id: refundAccount.id, userId: refundAccount.userId, currency: refundAccount.currency, verified: !!refundAccount.verifiedAt }
+      : undefined,
+    chain: typeof b.chain === 'string' ? b.chain.trim() : undefined,
+    availableChains: availableRails(),
+    buyerRefundWallet: typeof b.buyerRefundWallet === 'string' ? b.buyerRefundWallet.trim() : undefined,
+  });
+  if (!checked.ok) {
+    // A secure buyer's invitee registers public: until SettlX makes them
+    // secure, the buyer is told it is waiting for SettlX, not that the modes differ.
+    if (checked.refusal.code === 'MODE_MISMATCH' && secureInvitePending(invite, buyerId, sellerC.mode)) {
+      return reply.code(409).send({ error: 'waiting for SettlX to enable secure dealing for this seller', code: 'SECURE_PENDING_FOR_SELLER' });
+    }
+    return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
+  }
 
   const totalAmount = String(b.totalAmount ?? '0');
   // The schema pattern rejects non-numeric input but not zero — a deal for
@@ -1349,8 +1409,8 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         payoutCurrency: b.payoutCurrency ?? 'USDC',
         totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
         bufferAmount,
-        privacy: 'SECURE',
-        rail: b.rail ?? 'CRYPTO',
+        // privacy, rail and what the rail needs, from checkCreate above.
+        ...checked.stamp,
         fundedAmount, context: emptyContext,
         // Fixed now, read later: a deal stays on the chain it was made on
         // even if this deployment moves (chain-wallets.ts chainOf).
@@ -2041,10 +2101,32 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
+  // Platform modes (modes.ts): both parties still in the deal's mode, and on
+  // a public deal what the seller is paid to: a verified bank account of
+  // their own in the deal's currency, or a wallet on the deal's chain.
+  if (!deal.buyerId) return reply.code(404).send({ error: 'unknown buyer or seller' });
+  const sellerId: string = u.userId;
+  const [buyerC, sellerC] = await Promise.all([repo.customerByUserId(deal.buyerId), repo.customerByUserId(sellerId)]);
+  if (!buyerC || !sellerC) return reply.code(404).send({ error: 'unknown buyer or seller' });
+  const body = (req.body as any) ?? {};
+  const payout = typeof body.sellerBankAccountId === 'string' && UUID_RE.test(body.sellerBankAccountId)
+    ? await repo.getBankAccount(body.sellerBankAccountId) : null;
+  const accepted = checkAccept({
+    deal: { privacy: deal.privacy as any, rail: deal.rail as any, currency: deal.currency, chain: deal.chain },
+    buyer: buyerC, seller: sellerC, sellerUserId: sellerId,
+    // Only the seller's own account; checkAccept checks the owner again.
+    sellerPayoutAccount: payout && payout.userId === sellerId
+      ? { id: payout.id, userId: payout.userId, currency: payout.currency, verified: !!payout.verifiedAt }
+      : undefined,
+    sellerPayoutWallet: typeof body.sellerPayoutWallet === 'string' ? body.sellerPayoutWallet.trim() : undefined,
+  });
+  if (!accepted.ok) return reply.code(409).send({ error: accepted.refusal.message, code: accepted.refusal.code });
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
-  // moment to give theirs.
-  if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, (req.body as any) ?? {}))) return;
+  // moment to give theirs. Accepting moves no money: funding comes at
+  // finalisation, which refuses a public deal (refusePublicFunding).
+  if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
+  await repo.setDealAcceptStamp(id, accepted.stamp);
   await repo.sellerAccept(id);
   return reply.send(await repo.get(id));
 });
@@ -2061,6 +2143,17 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
 // ===========================================================================
 // VALIDATOR FINALISATION — deal-level 2-of-3 (kind=FINALISE)
 // ===========================================================================
+
+/**
+ * Public money moves deal in, deal out, on its own rail (parts B and C of
+ * platform modes). Until those exist, a public deal is not funded, so no
+ * public money can enter the secure accounts path.
+ */
+function refusePublicFunding(reply: any, deal: { privacy: string }): boolean {
+  if (!fundingBlocked(deal)) return false;
+  reply.code(409).send({ error: 'funding for public deals is coming', code: 'PUBLIC_FUNDING_NOT_READY' });
+  return true;
+}
 
 /**
  * State-transition half of activation: assumes the escrow is already funded
@@ -2106,6 +2199,8 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (deal?.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
+  // Finalisation funds the deal: refused for a public one before any approval is taken.
+  if (refusePublicFunding(reply, deal)) return;
   if (!(await screenBeforeFunding(reply, deal))) return;
   // The buyer funds this step, so the buyer is one of the two who authorise it.
   const approver = await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER']);
@@ -2131,6 +2226,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  // The quorum below provisions the escrow and funds it (provisionEscrow,
+  // activateDeal): refused for a public deal before any approval is recorded.
+  if (refusePublicFunding(reply, dealForApproval)) return;
   if (!(await screenBeforeFunding(reply, dealForApproval))) return;
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER']);
   if (!approver) return;
@@ -3232,6 +3330,8 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
     const deal = await repo.get(dealId);
     if (!deal) return reply.code(404).send({ error: 'deal not found' });
     if (deal.buyerId !== u.userId) return reply.code(403).send({ error: 'only this deal\'s buyer can fund it' });
+    // A public fiat deal is funded through part C's flow, not this request.
+    if (refusePublicFunding(reply, deal)) return;
     if (deal.rail !== 'FIAT') return reply.code(409).send({ error: 'this deal is not set up for fiat funding' });
   }
   const row = await repo.createBankTransferRequest({
@@ -3293,6 +3393,7 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   // gets minted (that's always the deal's own fixed invoice/fee amounts).
   if (row.dealId) {
     const deal = await repo.get(row.dealId);
+    if (deal && refusePublicFunding(reply, deal)) return;
     if (!deal?.escrowContractId) return reply.code(409).send({ error: 'this deal\'s escrow is not provisioned yet' });
     if (deal.state !== 'ACCEPTED' || (deal.context as any)?.escrowFunded) {
       return reply.code(409).send({ error: 'this deal is not awaiting fiat funding' });
@@ -3331,8 +3432,31 @@ app.post('/v1/transfers/bank/:id/reject', { preHandler: requireOperator }, async
 });
 
 // Contact book — now readable by any authenticated session (buyer needs the seller list).
-app.get('/v1/contacts', { preHandler: requireAuth }, async () => {
-  return repo.listContacts();
+//
+// Platform modes: each contact carries its mode and rails, so the seller
+// picker offers only sellers in the buyer's mode on a shared rail. An invited
+// seller who has not registered yet shows as the account the invitation will
+// open (public, crypto), with `registered: false`. A buyer sees
+// `pendingSecure` on a seller they invited for secure dealing whom SettlX has
+// not made secure yet.
+app.get('/v1/contacts', { preHandler: requireAuth }, async (req) => {
+  const u = (req as any).user;
+  const contacts = await repo.listContacts();
+  const ids = contacts.map((c: any) => c.userId).filter(Boolean);
+  const [modes, invites] = await Promise.all([repo.customerModes(ids), repo.invitesFor(ids)]);
+  const viewer: string | null = u?.role === 'CUSTOMER' && u.userId ? u.userId : null;
+  return contacts.map((c: any) => {
+    const invite = invites.get(c.userId) ?? null;
+    const own = modes.get(c.userId);
+    const party = own ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
+    return {
+      ...c,
+      mode: party?.mode ?? null,
+      rails: party?.rails ?? null,
+      ...(own || !invite ? {} : { registered: false }),
+      pendingSecure: !!viewer && !!party && secureInvitePending(invite, viewer, party.mode),
+    };
+  });
 });
 
 // ===========================================================================
@@ -3349,6 +3473,9 @@ app.post('/v1/deals/:id/compliance', { preHandler: requireOperator }, async (req
 
 app.post('/v1/deals/:id/escrow', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
+  const legacy = await repo.get(id);
+  if (!legacy) return reply.code(404).send({ error: 'not_found' });
+  if (refusePublicFunding(reply, legacy)) return;
   const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
   await repo.updateContext(id, { escrowProvisioned: true });
   await repo.apply(id, 'PROVISION_ESCROW', 'settlement');
@@ -3362,6 +3489,10 @@ app.post('/v1/deals/:id/escrow', { preHandler: requireOperator }, async (req, re
 
 app.post('/v1/deals/:id/inspection', { preHandler: requireOperator }, async (req, reply) => {
   const { id } = req.params as any;
+  // This legacy step funds the escrow (orch.fundEscrow below).
+  const legacy = await repo.get(id);
+  if (!legacy) return reply.code(404).send({ error: 'not_found' });
+  if (refusePublicFunding(reply, legacy)) return;
   await repo.apply(id, 'REQUEST_INSPECTION', 'system');
   await repo.updateContext(id, { inspectionPassed: true });
   await repo.apply(id, 'INSPECTION_PASS', 'inspection-gateway');
@@ -3620,8 +3751,12 @@ app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) =
   const { email, name, productTypes } = (req.body as any) ?? {};
   if (!email || !name) return reply.code(400).send({ error: 'email and name required' });
 
+  // Platform modes: the invitee registers public. A secure buyer's invitation
+  // is recorded as one for secure dealing, so both sides see it waiting for
+  // SettlX to make the seller secure (SECURE_PENDING_FOR_SELLER at creation).
+  const inviter = await repo.customerByUserId(u.userId);
   const inv = await repo.inviteSeller({
-    email, name, invitedBy: u.userId,
+    email, name, invitedBy: u.userId, forMode: inviter?.mode,
     productTypes: Array.isArray(productTypes) ? productTypes.filter((p: unknown) => typeof p === 'string') : undefined,
   });
   const link = `${APP_ORIGIN}/register?token=${inv.token}`;
@@ -3654,6 +3789,181 @@ app.post('/v1/sellers/register', async (req, reply) => {
   } catch (e: any) {
     return reply.code(400).send({ error: e.message });
   }
+});
+
+// ===========================================================================
+// PLATFORM MODES — who is public or secure, the rails each deals on, their
+// bank accounts, and the currencies the bank holds.
+// docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md
+// ===========================================================================
+
+/** The signed-in customer, or a 403 answered. A profile belongs to a customer. */
+function profileCaller(req: any, reply: any): { userId: string; sub: string } | null {
+  const u = req.user;
+  if (u?.role !== 'CUSTOMER' || !u.userId) { reply.code(403).send({ error: 'a profile belongs to a customer' }); return null; }
+  return { userId: u.userId, sub: u.sub };
+}
+
+async function profileOf(userId: string) {
+  const c = await repo.customerByUserId(userId);
+  if (!c) return null;
+  const [bankAccounts, invites] = await Promise.all([repo.listBankAccounts(userId), repo.invitesFor([userId])]);
+  const inv = invites.get(userId);
+  return {
+    mode: c.mode, rails: c.rails, bankAccounts,
+    // Invited by a secure buyer, and SettlX has not made this account secure yet.
+    pendingSecure: !!inv && inv.forMode === 'SECURE' && c.mode !== 'SECURE',
+  };
+}
+
+app.get('/v1/me/profile', { preHandler: requireAuth }, async (req, reply) => {
+  const c = profileCaller(req, reply);
+  if (!c) return;
+  const profile = await profileOf(c.userId);
+  if (!profile) return reply.code(404).send({ error: 'no customer account for this session' });
+  return reply.send(profile);
+});
+
+/** The rails I deal on. A secure account deals in crypto only. */
+app.put('/v1/me/rails', { preHandler: requireAuth }, async (req, reply) => {
+  const c = profileCaller(req, reply);
+  if (!c) return;
+  const rails = parseRails((req.body as any)?.rails);
+  if (!rails) return reply.code(400).send({ error: 'rails must be FIAT, CRYPTO or BOTH' });
+  const me = await repo.customerByUserId(c.userId);
+  if (!me) return reply.code(404).send({ error: 'no customer account for this session' });
+  if (!railsAllowed(me.mode, rails)) {
+    return reply.code(409).send({ error: 'a secure account deals in crypto only', code: 'RAIL_NOT_ALLOWED_SECURE' });
+  }
+  await repo.setCustomerRails(c.userId, rails);
+  return reply.send(await profileOf(c.userId));
+});
+
+/**
+ * Add a bank account, or change one of mine (`id`). Any change clears the
+ * verification: SettlX checked the old details, not these.
+ */
+app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply) => {
+  const c = profileCaller(req, reply);
+  if (!c) return;
+  const parsed = parseBankAccount(req.body);
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  if (!(await repo.listFiatCurrencies()).includes(parsed.value.currency)) {
+    return reply.code(400).send({ error: `the bank does not hold ${parsed.value.currency}`, code: 'CURRENCY_NOT_OFFERED' });
+  }
+  try {
+    const saved = await repo.saveBankAccount(c.userId, parsed.value);
+    return reply.code(parsed.value.id ? 200 : 201).send(saved);
+  } catch (e: any) {
+    if (String(e?.message) === 'bank account not found') return reply.code(404).send({ error: 'no such bank account of yours' });
+    throw e;
+  }
+});
+
+/** Remove one of my bank accounts, unless a deal that is not closed names it. */
+app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, reply) => {
+  const c = profileCaller(req, reply);
+  if (!c) return;
+  const { id } = req.params as any;
+  if (!UUID_RE.test(String(id))) return reply.code(404).send({ error: 'no such bank account of yours' });
+  const r = await repo.deleteBankAccount(c.userId, String(id));
+  if (r === 'not_found') return reply.code(404).send({ error: 'no such bank account of yours' });
+  if (r === 'in_use') return reply.code(409).send({ error: 'a deal that is not closed uses this account: it can be removed once that deal is over' });
+  return reply.code(204).send();
+});
+
+/** The currencies Banque Delubac holds, for fiat deals. */
+app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async () => repo.listFiatCurrencies());
+
+/** One person as a SettlX operator sees them: identity, KYC, mode, rails, bank accounts. */
+async function adminPersonView(userId: string) {
+  const [customer, contacts, modes, kyc] = await Promise.all([
+    repo.findCustomerByUserId(userId),
+    repo.listContacts(),
+    repo.customerByUserId(userId),
+    repo.kycForUser(userId).catch(() => null),
+  ]);
+  const contact: any = contacts.find((x: any) => x.userId === userId);
+  const cust: any = customer;
+  if (!cust && !contact) return null;
+  return {
+    person: {
+      userId,
+      name: contact?.name ?? cust?.displayName ?? null,
+      email: cust?.email ?? null,
+      role: contact?.role ?? cust?.party ?? null,
+      country: contact?.country ?? null,
+      productTypes: contact?.productTypes ?? [],
+      createdAt: cust?.createdAt ?? contact?.createdAt ?? null,
+    },
+    mode: modes?.mode ?? null,
+    rails: modes?.rails ?? null,
+    bankAccounts: modes ? await repo.listBankAccounts(userId) : [],
+    kycStatus: (kyc as any)?.status ?? null,
+  };
+}
+
+app.get('/v1/admin/people/:userId', { preHandler: requireSettlx }, async (req, reply) => {
+  const { userId } = req.params as any;
+  const view = UUID_RE.test(String(userId)) ? await adminPersonView(String(userId)) : null;
+  if (!view) return reply.code(404).send({ error: 'no such person' });
+  return reply.send(view);
+});
+
+/**
+ * Make a user public or secure. Deals already running keep the mode they
+ * started with; going secure sets the rails to crypto (repo.setCustomerMode).
+ */
+app.put('/v1/admin/people/:userId/mode', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { userId } = req.params as any;
+  const mode = parseMode((req.body as any)?.mode);
+  if (!mode) return reply.code(400).send({ error: 'mode must be PUBLIC or SECURE' });
+  const before = UUID_RE.test(String(userId)) ? await repo.customerByUserId(String(userId)) : null;
+  if (!before) return reply.code(404).send({ error: 'this person has no customer account' });
+  if (before.mode !== mode) {
+    await repo.setCustomerMode(before.userId, mode);
+    const after = await repo.customerByUserId(before.userId);
+    await repo.recordAudit(null, u.sub, 'CUSTOMER_MODE_CHANGED', {
+      userId: before.userId, from: before.mode, to: mode,
+      railsFrom: before.rails, railsTo: after?.rails ?? before.rails,
+    });
+  }
+  return reply.send(await adminPersonView(before.userId));
+});
+
+/** SettlX checked the holder against the KYC company name: the account can be paid or refunded. */
+app.post('/v1/admin/bank-accounts/:id/verify', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const account = UUID_RE.test(String(id)) ? await repo.verifyBankAccount(String(id), u.sub) : null;
+  if (!account) return reply.code(404).send({ error: 'no such bank account' });
+  await repo.recordAudit(null, u.sub, 'BANK_ACCOUNT_VERIFIED', {
+    bankAccountId: account.id, userId: account.userId, holderName: account.holderName, currency: account.currency,
+  });
+  return reply.send(account);
+});
+
+app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const code = normaliseCurrency((req.body as any)?.code);
+  if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  // Adding one already listed changes nothing, and is not recorded as a change.
+  if (!(await repo.listFiatCurrencies()).includes(code)) {
+    await repo.addFiatCurrency(code, u.sub);
+    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code });
+  }
+  return reply.code(201).send(await repo.listFiatCurrencies());
+});
+
+app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const code = normaliseCurrency((req.params as any).code);
+  if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  if (!(await repo.listFiatCurrencies()).includes(code)) return reply.code(404).send({ error: `${code} is not on the list` });
+  await repo.removeFiatCurrency(code);
+  await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_REMOVED', { code });
+  return reply.send(await repo.listFiatCurrencies());
 });
 
 // ===========================================================================
@@ -4434,6 +4744,7 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (refusePublicFunding(reply, deal)) return;
   if (!(await screenBeforeFunding(reply, deal))) return;
   const network = railNetwork((req.body as any)?.network);
   if (!network) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
@@ -4504,6 +4815,7 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (refusePublicFunding(reply, deal)) return;
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
   const env = await securexEnv();
@@ -4543,6 +4855,17 @@ async function screenUserBeforeMoney(reply: any, userId: string): Promise<boolea
     reply.code(503).send({ error: 'sanctions lists are not available right now: try again in a few minutes', code: 'SCREENING_UNAVAILABLE' });
     return false;
   }
+  return true;
+}
+
+/**
+ * A public user has no account balance: their money moves deal in, deal out
+ * (platform modes). Answers 403 and returns true for a public customer.
+ */
+async function refusePublicAccount(req: any, reply: any): Promise<boolean> {
+  const u = req.user;
+  if (u?.role !== 'CUSTOMER' || !u.userId || !accountRefused(await repo.customerByUserId(u.userId))) return false;
+  reply.code(403).send({ error: 'public accounts have no balance: money moves deal in, deal out', code: 'ACCOUNT_SECURE_ONLY' });
   return true;
 }
 
@@ -4589,6 +4912,11 @@ async function accountView(userId: string) {
 
 /** My SecureX account: balance, every movement, open deposits and withdrawals, and the rails. */
 app.get('/v1/account', { preHandler: requireAuth }, async (req, reply) => {
+  // A public customer has no account: an empty answer, so the app hides the screens.
+  const u = (req as any).user;
+  if (u?.role === 'CUSTOMER' && u.userId && accountRefused(await repo.customerByUserId(u.userId))) {
+    return reply.send({ mode: 'PUBLIC', balances: [] });
+  }
   const c = accountCaller(req, reply);
   if (!c) return;
   return reply.send(await accountView(c.userId));
@@ -4596,6 +4924,7 @@ app.get('/v1/account', { preHandler: requireAuth }, async (req, reply) => {
 
 /** Bring money in: a deposit address on the chosen rail, for the amount I will send. */
 app.post('/v1/account/deposits', { preHandler: requireAuth }, async (req, reply) => {
+  if (await refusePublicAccount(req, reply)) return;
   const c = accountCaller(req, reply);
   if (!c) return;
   if (!(await screenUserBeforeMoney(reply, c.userId))) return;
@@ -4625,6 +4954,7 @@ app.post('/v1/account/deposits', { preHandler: requireAuth }, async (req, reply)
 
 /** DEVNET: make my account deposit for me, from SettlX's own test USDC on that network. */
 app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth }, async (req, reply) => {
+  if (await refusePublicAccount(req, reply)) return;
   const c = accountCaller(req, reply);
   if (!c) return;
   const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
@@ -4641,6 +4971,7 @@ app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth
 
 /** DEVNET: a plain transfer of test USDC to my deposit's receiving address, as an exchange would make. */
 app.post('/v1/account/deposits/:depositId/devnet-transfer', { preHandler: requireAuth }, async (req, reply) => {
+  if (await refusePublicAccount(req, reply)) return;
   const c = accountCaller(req, reply);
   if (!c) return;
   const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
@@ -4655,6 +4986,7 @@ app.post('/v1/account/deposits/:depositId/devnet-transfer', { preHandler: requir
 
 /** DEVNET: test money straight into my account, with no deposit behind it (the devnet origin). */
 app.post('/v1/account/devnet-topup', { preHandler: requireAuth }, async (req, reply) => {
+  if (await refusePublicAccount(req, reply)) return;
   const c = accountCaller(req, reply);
   if (!c) return;
   const env = await securexEnv();
@@ -4819,6 +5151,7 @@ app.get('/v1/account/withdrawals/latest', { preHandler: requireAuth }, async (re
  * burn is refused is credited back (rails/account-sweep.ts).
  */
 app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
+  if (await refusePublicAccount(req, reply)) return;
   const c = accountCaller(req, reply);
   if (!c) return;
   if (!(await screenUserBeforeMoney(reply, c.userId))) return;
@@ -5642,6 +5975,17 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   const buffer = (total * BigInt(BUFFER_BPS)) / 10_000n;
   const fee = (total * BigInt(feeBps)) / 10_000n;
 
+  // This route only ever makes a secure deal (a record in the SecureX escrow,
+  // stamped SECURE + CRYPTO below), so every customer on it must be secure:
+  // a public user deals through POST /v1/deals, where checkCreate stamps the deal.
+  {
+    const ids = [...new Set([b.buyerId ?? u.userId, b.sellerId ?? u.userId].filter((x) => typeof x === 'string' && UUID_RE.test(x)))];
+    const parties = await repo.customerModes(ids);
+    if ([...parties.values()].some((p) => p.mode !== 'SECURE')) {
+      return reply.code(409).send({ error: 'a SecureX deal is secure: buyer and seller must both be secure', code: 'MODE_MISMATCH' });
+    }
+  }
+
   let row: { id: string } | undefined;
   {
     try {
@@ -5658,6 +6002,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         feePayer: 'BUYER',
         bufferAmount: computeFee(displayTotal, BUFFER_BPS),
         assetDescription: b.assetDescription,
+        // Secure by construction: this route writes a record into the
+        // SecureX escrow, which is how secure deals settle. Its parties were
+        // checked to be secure above.
         privacy: 'SECURE',
         rail: 'CRYPTO',
         context: { chain: 'securex' } as any,

@@ -46,6 +46,11 @@ CREATE TABLE bank_accounts (
 CREATE INDEX bank_accounts_user_idx ON bank_accounts (user_id);
 --> statement-breakpoint
 
+-- The mode of the buyer who sent an invitation: a secure buyer's invitee
+-- registers public and waits for SettlX to make them secure.
+ALTER TABLE seller_invites ADD COLUMN for_mode text;
+--> statement-breakpoint
+
 CREATE TABLE fiat_currencies (
   code text PRIMARY KEY,
   added_at timestamptz NOT NULL DEFAULT now(),
