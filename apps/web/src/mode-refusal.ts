@@ -12,6 +12,13 @@ type T = (key: string, opts?: Record<string, unknown>) => string;
 
 /** Where a refusal belongs on the form. `funding` is the action that moves money in. */
 export type ModeField = 'seller' | 'rail' | 'currency' | 'account' | 'wallet' | 'funding';
+/*
+ * Public crypto deals (part B): WALLET_CANNOT_RECEIVE is the stamped wallet
+ * (a Stellar account with no USDC trustline), DEPOSIT_WRONG_CHAIN a deposit
+ * on another chain than the deal's, and PAYOUT_PERMIT_REQUIRED /
+ * REFUND_PERMIT_REQUIRED the one-time permit a party signs with their key
+ * vault so SettlX can pay what the deal releases to them on to their wallet.
+ */
 
 export interface ModeRefusal { code: string; field: ModeField; text: string }
 
@@ -28,6 +35,10 @@ const FIELD_OF: Record<string, ModeField> = {
   BANK_ACCOUNT_UNVERIFIED: 'account',
   WALLET_INVALID_FOR_CHAIN: 'wallet',
   PUBLIC_FUNDING_NOT_READY: 'funding',
+  WALLET_CANNOT_RECEIVE: 'wallet',
+  DEPOSIT_WRONG_CHAIN: 'funding',
+  PAYOUT_PERMIT_REQUIRED: 'funding',
+  REFUND_PERMIT_REQUIRED: 'funding',
 };
 
 /** The refusal a failed request carries, or null when it is not one of the platform-modes codes. */

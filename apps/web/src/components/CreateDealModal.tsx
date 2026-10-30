@@ -174,6 +174,10 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // A seller who is in the contacts but not in my mode (a duplicated deal's
   // seller, say) cannot be dealt with.
   const sellerWrongMode = !!selectedSeller && !!profile && !selectedSeller.pendingSecure && selectedSeller.mode !== profile.mode;
+  // The deal fee for my mode and the transfer fee, as SettlX has set them (a deal keeps the fee it is created with).
+  const feeLine = profile?.dealFeeBps != null
+    ? t('deals.feeApplies', { pct: profile.dealFeeBps / 100, transfer: (profile.transferFeeBps ?? 20) / 100 })
+    : '';
   const myAccounts = profile?.bankAccounts ?? [];
   const refundAccount = myAccounts.find((a) => a.id === form.bankAccountId && a.currency === form.currency && !!a.verifiedAt);
   const walletOk = walletFormatOk(chain, form.refundWallet);
@@ -394,6 +398,8 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                 {form.totalAmount.trim().length > 0 && !amountValid && (
                   <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('deals.amountInvalid')}</p>
                 )}
+                {/* SettlX sets the fee; the buyer does not choose it. Shown so it is no surprise. */}
+                {feeLine && <p className="text-cream-dim/70 text-xs mt-1">{feeLine}</p>}
               </Field>
               <Field label={t('deals.funding')}>
                 <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}
@@ -587,6 +593,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
               <ReviewRow label={t('deals.seller')} value={selectedSeller?.name ?? t('deals.reviewNotSet')} />
               <ReviewRow label={t('deals.asset')} value={form.assetDescription || t('deals.reviewNotSet')} />
               <ReviewRow label={t('deals.amount')} value={`${form.totalAmount} ${form.fundingCurrency}`} />
+              {profile?.dealFeeBps != null && <ReviewRow label={t('deals.dealFee')} value={`${profile.dealFeeBps / 100}%`} />}
               <ReviewRow label={t('deals.funding')} value={form.fundingCurrency} />
               <ReviewRow label={t('deals.payout')} value={form.payoutCurrency} />
               <ReviewRow label={t('deals.buyerCountry')} value={form.buyerCountry ? (countryLabel(form.buyerCountry) ?? form.buyerCountry) : t('deals.reviewNotSet')} />

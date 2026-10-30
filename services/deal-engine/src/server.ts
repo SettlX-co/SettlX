@@ -2,7 +2,7 @@ import 'dotenv/config';
 import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
-import { isPublicPurpose } from './rails/public-payouts';
+import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { dealKeyRegistrationRefusal } from './deal-key-registration';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
@@ -1541,6 +1541,44 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
 });
 
 /**
+ * Money a public deal has released to a party that is not in the payout list
+ * yet, because their stamped wallet cannot receive: the payout pass leaves it
+ * on the party's deal address (still theirs) and collects it only once the
+ * wallet can be paid (rails/public-payouts.ts), so it has no payout row to
+ * show. The deal page says so ("waiting for your wallet"). Only a wallet
+ * known not to receive counts: a Horizon that does not answer is nobody's
+ * fault, and the buyer's address is not counted while it is still being
+ * funded (that money is the deposit, not a refund).
+ */
+async function publicMoneyWaitingForWallet(deal: any): Promise<Array<{ party: 'SELLER' | 'BUYER'; amount: string }>> {
+  const cfg = securex();
+  if (!cfg || deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || !deal.chain) return [];
+  try {
+    const env = await securexEnv();
+    const onChain = deal.escrowContractId ? (await cfg.sx.readDeal(deal.escrowContractId)).state : null;
+    const buyerStillFunding = !(deal.state === 'CANCELLED' || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
+    const waiting: Array<{ party: 'SELLER' | 'BUYER'; amount: string }> = [];
+    const parties = [
+      { party: 'SELLER' as const, userId: deal.sellerId, wallet: deal.sellerPayoutWallet },
+      { party: 'BUYER' as const, userId: deal.buyerId, wallet: deal.buyerRefundWallet },
+    ];
+    for (const p of parties) {
+      if (!p.userId || !p.wallet || (p.party === 'BUYER' && buyerStillFunding)) continue;
+      const holder = await dealKeyAddress(p.userId, deal.id);
+      if (!holder) continue;
+      const balance = await cfg.sx.tokenBalance(holder);
+      if (balance === 0n) continue;
+      if ((await publicWalletReceives(deal.chain, p.wallet, stellarTrusts)) !== false) continue;
+      waiting.push({ party: p.party, amount: ethers.formatUnits(balance, env.decimals) });
+    }
+    return waiting;
+  } catch (e: any) {
+    app.log.warn({ err: e?.message, dealId: deal.id }, 'could not tell what a public deal has waiting for a wallet');
+    return [];
+  }
+}
+
+/**
  * A public deal's payouts (to the seller's stamped wallet) and refunds (to
  * the buyer's), on the deal's chain, less the 0.2% transfer fee
  * (rails/public-payouts.ts). For both parties and SettlX operators. Status as
@@ -1553,13 +1591,14 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (!isDealParty((req as any).user, deal)) return reply.code(404).send({ error: 'not_found' });
-  if (deal.privacy !== 'PUBLIC') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [] });
+  if (deal.privacy !== 'PUBLIC') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
   const env = await securexEnv();
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.listPublicPayouts(id);
   return reply.send({
     network: deal.chain ?? null,
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
+    waitingForWallet: await publicMoneyWaitingForWallet(deal),
     payouts: rows.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
@@ -3914,8 +3953,13 @@ async function profileOf(userId: string) {
   if (!c) return null;
   const [bankAccounts, invites] = await Promise.all([repo.listBankAccounts(userId), repo.invitesFor([userId])]);
   const inv = invites.get(userId);
+  const fees = await repo.getFeeSettings();
   return {
     mode: c.mode, rails: c.rails, bankAccounts,
+    // What a deal I propose will cost: the deal fee for my mode (a deal is in
+    // the shared mode of its parties) and the transfer fee on every deposit and payout.
+    dealFeeBps: dealFeeFor(c.mode === 'PUBLIC' ? 'PUBLIC' : 'SECURE', fees),
+    transferFeeBps: Number(DEPOSIT_FEE_BPS),
     // The chains a public crypto deal can be settled on here (the rails this
     // deployment runs, Ethereum first): the buyer picks one when creating a deal.
     availableChains: availableRails(),
@@ -5203,9 +5247,35 @@ app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth },
   if (!c) return;
   const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on your account' });
-  const env = await securexEnv();
   const [creditRow] = await repo.depositCredits([dep.id]);
   const credited = creditRow ? await hasEntry('DEPOSIT', creditRow.depositRef) : null;
+  return reply.send(await depositProgressOf(dep, creditRow, credited, req.log));
+});
+
+/**
+ * The same for a deposit made for a deal (the buyer of a public crypto deal
+ * funds it this way): there is no account to credit, so it is done once it
+ * is minted to the buyer's deal address.
+ */
+app.get('/v1/deals/:id/securex/deposits/:depositId/progress', { preHandler: requireAuth }, async (req, reply) => {
+  const { id, depositId } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (partyOf((req as any).user, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
+  if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
+  const [creditRow] = await repo.depositCredits([dep.id]);
+  const credited = creditRow?.mintTx ? { at: creditRow.createdAt } : null;
+  return reply.send(await depositProgressOf(dep, creditRow, credited, req.log));
+});
+
+async function depositProgressOf(
+  dep: Awaited<ReturnType<DealRepository['dealDeposits']>>[number],
+  creditRow: Awaited<ReturnType<DealRepository['depositCredits']>>[number] | undefined,
+  credited: { at: any } | null | undefined,
+  log: { warn: (o: object, m: string) => void },
+) {
+  const env = await securexEnv();
   let paid: { at: string | null; tx: string; block?: number } | null = null;
   let confirmations: { have: number; need: number } | null = null;
   let via: 'wallet' | 'address' | null = null;
@@ -5245,17 +5315,17 @@ app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth },
       if (p) paid = { at: p.created_at, tx: p.transaction_hash };
     }
   } catch (e: any) {
-    req.log.warn({ err: e?.message }, 'deposit progress: chain read failed');
+    log.warn({ err: e?.message }, 'deposit progress: chain read failed');
   }
-  return reply.send({
+  return {
     id: dep.id, network: dep.network, openedAt: dep.createdAt,
     amount: ethers.formatUnits(displayToBase(String(dep.declaredAmount), env.decimals), env.decimals),
     paid, confirmations, via, forwarded,
     minted: creditRow ? { tx: creditRow.mintTx, at: creditRow.createdAt } : null,
     credited: credited ? { at: credited.at } : null,
     blockSeconds, passSeconds: Math.round(RAILS_EVERY_MS / 1000),
-  });
-});
+  };
+}
 
 /** What my balance can take out, rail by rail, and the split that takes it all. */
 app.get('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
@@ -5913,7 +5983,12 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const f = (v: bigint) => ethers.formatUnits(v, env.decimals);
   const sx = cfg.sx;
   const drivers = reserveDrivers(env.decimals);
-  const stuckAll = await repo.stuckWithdrawals();
+  // STUCK needs an operator; HELD is a public deal's payout waiting for the
+  // party's wallet to be able to receive: routine, retried every pass, and
+  // counted apart so it does not turn the map red.
+  const stuckAndHeld = await repo.stuckWithdrawals();
+  const stuckAll = stuckAndHeld.filter((w) => w.status !== 'HELD');
+  const heldAll = stuckAndHeld.filter((w) => w.status === 'HELD');
   const reserved = await publicReserved(env.decimals);
   const chains = await Promise.all(availableRails().map(async (network) => {
     const driver = drivers.find((d) => d.network === network);
@@ -5934,6 +6009,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       // Set aside here for public crypto deals (funded, not paid out yet): secure users cannot withdraw it.
       reserved: f(reserved.get(network) ?? 0n),
       stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
+      heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
     };
   }));
   const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
@@ -5981,6 +6057,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     checks: {
       everythingMintedIsBacked: supply === backed,
       noStuckPayouts: stuckAll.length === 0,
+      // Not a fault: public payouts held until the party's wallet can receive.
+      heldPublicPayouts: heldAll.length,
       hotWalletEqualsAccounts: inHot === accounts + publicInFlight,
       hotWalletMinusAccounts: f(inHot - accounts - publicInFlight),
     },

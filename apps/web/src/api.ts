@@ -27,7 +27,18 @@ export interface MyProfile {
   availableChains: string[];
   /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
   pendingSecure?: boolean;
+  /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
+  dealFeeBps?: number; transferFeeBps?: number;
 }
+/** The platform's fees (SettlX operators): the deal fees are settings, the transfer fee is fixed in the Ethereum contracts. */
+export interface AdminFees {
+  dealFeeSecureBps: number; dealFeePublicBps: number;
+  transferFeeBps: number; transferFeeFixed: boolean;
+}
+export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
+/** The server's bounds for a deal fee, in basis points. */
+export const FEE_BPS_MIN = 0;
+export const FEE_BPS_MAX = 1000;
 /** One person as a SettlX operator sees them. */
 export interface AdminPerson {
   person: {
@@ -433,13 +444,19 @@ export interface BridgeMap {
     network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string; reserved?: string;
     mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string }>;
     stuckPayouts: number; stuckAmount: string;
+    /** Public deals' payouts held here until the party's wallet can receive: routine, not a fault. */
+    heldPublicPayouts?: number;
   }>;
   securex: {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
     inEscrow: string; onDealAddresses: string; testMoney: string; publicPayoutsInHotWallet?: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
   };
-  checks: { everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
+  checks: {
+    everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string;
+    /** Public deals' payouts held until a wallet can receive (counted apart from the stuck ones). */
+    heldPublicPayouts?: number;
+  };
 }
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
@@ -458,7 +475,15 @@ export interface PublicPayout {
   status: 'REQUESTED' | 'BURNED' | 'PAID' | 'HELD'; payTx: string | null; error: string | null;
   createdAt: string; updatedAt: string;
 }
-export interface DealPayouts { network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[] }
+export interface DealPayouts {
+  network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[];
+  /**
+   * Money released to a party that has no payout yet because their stamped
+   * wallet cannot receive (a Stellar account with no USDC trustline): it
+   * waits on their deal address, still theirs, until the wallet can be paid.
+   */
+  waitingForWallet?: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
+}
 
 export type ComplianceRead =
   | { state: 'none' }
@@ -922,6 +947,9 @@ export const api = {
   account: () => req<SecurexAccount | PublicAccount>('GET', '/v1/account'),
   /** Bring money in: a deposit address on a chain, for the amount I will send. */
   openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
+  /** The same tracker for a deposit made for a deal (the buyer of a public crypto deal). */
+  dealDepositProgress: (dealId: string, depositId: string) =>
+    req<DepositProgress>('GET', `/v1/deals/${dealId}/securex/deposits/${depositId}/progress`),
   depositProgress: (depositId: string) => req<DepositProgress>('GET', `/v1/account/deposits/${depositId}/progress`),
   accountDevnetTransfer: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-transfer`, {}),
   accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
@@ -931,7 +959,8 @@ export const api = {
   /** Take money out, split over up to ten destinations on any chains (passkey). */
   accountWithdraw: (legs: WithdrawalLeg[]) => withStepUp<{ ids: string[]; status: string }>('POST', '/v1/account/withdrawals', { legs }),
   /** The one-time permit that returns what a deal pays me to my account. */
-  returnPermit: (dealId: string) => req<{ needed: boolean; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
+  /** `kind` says what the permit is for: a public crypto deal's PAYOUT (seller) or REFUND (buyer), else RETURN to my account. */
+  returnPermit: (dealId: string) => req<{ needed: boolean; kind?: 'RETURN' | 'PAYOUT' | 'REFUND'; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
   sendReturnPermit: (dealId: string, signature: string, deadline: string) =>
     req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/return-permit`, { signature, deadline }),
   /** Operators: where every unit is across the bridges, and whether it reconciles. */
@@ -1120,6 +1149,9 @@ export const api = {
    */
   verifyBankAccount: (id: string, updatedAt: string) =>
     req<BankAccount>('POST', `/v1/admin/bank-accounts/${encodeURIComponent(id)}/verify`, { updatedAt }),
+  /** SettlX operators: the deal fees (basis points) and the fixed transfer fee. */
+  adminFees: () => req<AdminFees>('GET', '/v1/admin/fees'),
+  setAdminFee: (key: FeeKey, bps: number) => req<AdminFees>('PUT', '/v1/admin/fees', { key, bps }),
   addFiatCurrency: (code: string) => req<string[]>('POST', '/v1/admin/fiat-currencies', { code }),
   removeFiatCurrency: (code: string) => req<string[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
 

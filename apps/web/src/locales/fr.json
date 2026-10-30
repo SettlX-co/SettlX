@@ -298,7 +298,9 @@
     "currenciesLoadFailed": "Les devises de la banque n'ont pas pu être chargées.",
     "retry": "Réessayer",
     "sellerUnavailable": "Indisponible : pas dans votre mode",
-    "noSellersInMode": "Aucun vendeur dans votre mode (public ou privé) pour l'instant : invitez-en un."
+    "noSellersInMode": "Aucun vendeur dans votre mode (public ou privé) pour l'instant : invitez-en un.",
+    "feeApplies": "Frais de deal {{pct}} %, fixés par SettlX, plus {{transfer}} % sur chaque dépôt et paiement.",
+    "dealFee": "Frais de deal"
   },
   "security": {
     "title": "Sécurité",
@@ -433,7 +435,8 @@
       "completed": "Terminé — tous les fonds ont été réglés.",
       "cancelled": "Ce deal a été annulé.",
       "refunded": "Ce deal a été remboursé à l'acheteur.",
-      "default": "Aucune action requise pour le moment."
+      "default": "Aucune action requise pour le moment.",
+      "buyerFundsOnChain": "Financez ce deal sur {{chain}} ci-dessous, puis approuvez le financement."
     },
     "fundByWireHeading": "Financer ce deal par virement bancaire",
     "fundByWireSubtitle": "Ce deal est configuré pour un financement fiat — l'entiercement s'active une fois le virement confirmé.",
@@ -530,7 +533,9 @@
     "acceptFiatHint": "Choisissez le compte bancaire vérifié en {{currency}} sur lequel vous voulez être payé.",
     "acceptCryptoHint": "Indiquez l'adresse du wallet sur {{chain}} où vous voulez être payé.",
     "payoutAccount": "Me payer sur",
-    "payoutWallet": "Wallet de paiement"
+    "payoutWallet": "Wallet de paiement",
+    "fundedPaidOn": "Financé et payé sur {{chain}}",
+    "acceptPermitHint": "Accepter demande à votre coffre de clés de signer un permis de paiement, une seule fois : il permet à SettlX de verser ce que le deal vous libère sur ce portefeuille sur {{chain}}, et nulle part ailleurs."
   },
   "wallet": {
     "title": "Portefeuille",
@@ -823,7 +828,20 @@
     "bankCurrenciesNone": "Aucune devise pour l’instant.",
     "removeCurrency": "Retirer {{code}}",
     "currencyCode": "Code de la devise (3 lettres)",
-    "addCurrency": "Ajouter"
+    "addCurrency": "Ajouter",
+    "fees": {
+      "title": "Frais",
+      "hint": "Les frais de deal que SettlX prélève. Un changement s’applique aux deals créés ensuite : chaque deal garde les frais avec lesquels il a été créé.",
+      "secure": "Frais de deal, deals privés",
+      "secureHint": "Prélevés sur chaque deal privé (sécurisé).",
+      "public": "Frais de deal, deals publics",
+      "publicHint": "Prélevés sur chaque deal public.",
+      "transfer": "Frais de transfert",
+      "transferHint": "Fixés par les contrats de dépôt et de paiement Ethereum : ils s’appliquent à chaque dépôt et chaque paiement, pour tout le monde, et ne se changent pas ici.",
+      "save": "Enregistrer",
+      "saved": "Frais enregistrés.",
+      "invalid": "Un pourcentage de {{min}} à {{max}}, avec deux décimales au plus."
+    }
   },
   "lc": {
     "tabTitle": "Lettre de crédit",
@@ -1399,7 +1417,57 @@
     "totalLine": "Total {{total}} {{asset}}, {{net}} versés après 0,2 %",
     "withdrawNoteSplit": "Vous signez une seule fois avec votre coffre de clés pour tous les réseaux. 0,2 % est retenu comme frais sur chacun. Un compte Stellar doit accepter les USDC de cet émetteur.",
     "leftToAllocate": "{{left}} {{asset}} pas encore répartis",
-    "nowAndLater": "{{now}} versables maintenant, le reste sous 24 h"
+    "nowAndLater": "{{now}} versables maintenant, le reste sous 24 h",
+    "public": {
+      "heading": "Argent entrant, argent sortant",
+      "subtitle": "Ce deal est financé et payé sur {{chain}}. Aucun compte n’intervient : vous payez pour ce deal, et chaque paiement et chaque remboursement va au portefeuille convenu sur le deal.",
+      "feesLabel": "Ce que cela coûte",
+      "dealFee": "Frais de deal : {{pct}} %",
+      "transferFee": "Frais de transfert : {{pct}} % sur chaque dépôt et chaque paiement, prélevés sur le montant envoyé.",
+      "refundsGoTo": "Les remboursements vont à",
+      "paidTo": "Vous êtes payé sur",
+      "sellerWaiting": "En attente que l’acheteur finance ce deal sur {{chain}}. Chaque paiement se fait sur {{chain}} uniquement.",
+      "fundHeading": "Financer sur {{chain}}",
+      "needs": "Ce deal a besoin de {{needed}} USDC sur son adresse : le prix plus le fonds de garantie de 10 %, qui paie aussi les frais de deal de {{fee}} % (ce qu’il en reste vous revient à la fin). L’adresse de votre deal détient pour l’instant {{balance}} USDC.",
+      "arrived": "Votre dépôt est arrivé.",
+      "approveHint": "Approuver le financement demande à votre coffre de clés de signer, une seule fois : le démarrage du deal, son financement, et un permis de remboursement qui permet à SettlX de verser un remboursement sur votre portefeuille de remboursement et nulle part ailleurs.",
+      "approve": "Approuver le financement",
+      "approvedWaiting": "Vous avez approuvé. En attente de la cosignature de SettlX.",
+      "missing": "Il manque encore {{missing}} USDC après les frais de transfert. Les dépôts suivants vers la même adresse s’additionnent.",
+      "openHint": "Ouvre une adresse de dépôt pour ce deal, sur cette chaîne uniquement. Le montant à envoyer est un peu supérieur à ce qui manque : les frais de transfert de {{pct}} % en sont prélevés.",
+      "open": "Montrez-moi où l’envoyer",
+      "noRail": "Ce déploiement ne peut pas recevoir de dépôts sur {{chain}} pour le moment.",
+      "partly": "{{received}} USDC reçus sur {{amount}} : envoyez le reste à la même adresse.",
+      "detected": "Nous le détectons seuls : une fois confirmé, il est émis vers l’adresse de votre deal et le deal peut être financé.",
+      "payoutsHeading": "Paiements et remboursements",
+      "noPayouts": "Rien n’a encore été payé.",
+      "payoutTo": "Paiement au vendeur",
+      "refundReason": {
+        "OVERPAYMENT": "Remboursement d’un trop-perçu",
+        "BUFFER": "Fonds de garantie inutilisé restitué",
+        "REFUND": "Remboursement à l’acheteur"
+      },
+      "milestone": "jalon {{seq}}",
+      "sentNet": "{{net}} USDC envoyés",
+      "feeOf": "frais {{fee}} sur {{gross}}",
+      "status": {
+        "REQUESTED": "En file",
+        "BURNED": "Envoyé",
+        "PAID": "Payé",
+        "HELD": "Retenu"
+      },
+      "heldMine": "Votre portefeuille ne peut pas encore recevoir : {{reason}}. Nouvel essai toutes les quelques minutes ; le paiement part dès que possible.",
+      "heldOther": "Retenu : ce portefeuille ne peut pas encore recevoir. Nouvel essai automatique.",
+      "reasonStellar": "le compte Stellar doit exister et avoir une trustline USDC",
+      "reasonGeneric": "l’adresse doit être valide sur cette chaîne",
+      "waitingMine": "En attente de votre portefeuille",
+      "waitingMineBody": "{{amount}} USDC libérés pour vous ne peuvent pas encore être payés : votre portefeuille ne peut pas recevoir sur {{chain}} ({{reason}}). Rendez-le apte à recevoir et le paiement part tout seul.",
+      "waitingOther": {
+        "SELLER": "En attente du portefeuille du vendeur",
+        "BUYER": "En attente du portefeuille de l’acheteur"
+      },
+      "waitingOtherBody": "{{amount}} USDC libérés ne peuvent pas encore être payés : ce portefeuille ne peut pas recevoir. Le paiement part tout seul dès qu’il le pourra."
+    }
   },
   "escrowLookup": {
     "title": "Consulter un enregistrement d’escrow",
@@ -1559,7 +1627,12 @@
     "returnToAccount": "Rendre au compte",
     "retried": "Remis dans la file : nouvel essai au prochain passage.",
     "returned": "Rendu au compte.",
-    "alreadyPaid": "Il avait en fait été payé : marqué payé, rien n'est rendu."
+    "alreadyPaid": "Il avait en fait été payé : marqué payé, rien n'est rendu.",
+    "heldPublic": "{{count}} paiement(s) public(s) retenu(s) jusqu’à ce que le portefeuille puisse recevoir : nouvel essai automatique",
+    "heldTitle": "Paiements publics retenus",
+    "heldHint": "Paiement ou remboursement d’un deal public dont le portefeuille ne peut pas encore recevoir (sur Stellar : pas de compte, ou pas de trustline USDC). Il est retenté seul toutes les quelques minutes : il n’y a rien à relancer ni à restituer ici. L’argent attend, toujours à la partie, qui voit pourquoi sur le deal.",
+    "heldPayout": "Paiement",
+    "heldRefund": "Remboursement"
   },
   "depositProgress": {
     "title": "Votre dépôt, en direct",
@@ -1584,7 +1657,9 @@
     "receivedAtAddress": "Reçu sur votre adresse de dépôt",
     "forwarded": "Transféré dans le contrat de dépôt de SettlX",
     "forwardedIn": "dans le bloc {{block}}, {{have}} confirmations sur {{need}}",
-    "forwarding": "gaz, autorisation et dépôt, environ trois blocs"
+    "forwarding": "gaz, autorisation et dépôt, environ trois blocs",
+    "mintedDeal": "Émis sur SecureX vers l’adresse de votre deal",
+    "doneDeal": "Dépôt reçu. Il est sur l’adresse de votre deal."
   },
   "payModal": {
     "title": "Payer {{amount}} USDC sur Ethereum (Sepolia)",
@@ -1708,7 +1783,11 @@
       "BANK_ACCOUNT_UNVERIFIED": "Ce compte bancaire n'est pas encore vérifié : SettlX doit le vérifier avant qu'il puisse servir.",
       "WALLET_INVALID_FOR_CHAIN": "Cette adresse n'est pas valide sur le réseau choisi, ou ce réseau n'est pas disponible.",
       "SECURE_PENDING_FOR_SELLER": "En attente de SettlX pour activer les transactions privées avec ce vendeur.",
-      "PUBLIC_FUNDING_NOT_READY": "Le financement des transactions publiques arrive bientôt."
+      "PUBLIC_FUNDING_NOT_READY": "Le financement des transactions publiques arrive bientôt.",
+      "WALLET_CANNOT_RECEIVE": "Ce portefeuille ne peut pas encore recevoir d’USDC sur la chaîne du deal : sur Stellar, le compte doit exister et avoir une trustline USDC.",
+      "DEPOSIT_WRONG_CHAIN": "Un deal public se finance sur sa propre chaîne uniquement : payez sur la chaîne du deal.",
+      "PAYOUT_PERMIT_REQUIRED": "Signez d’abord le permis de paiement avec votre coffre de clés : il permet à SettlX de verser ce que le deal vous libère sur votre portefeuille de paiement. Déverrouillez votre coffre de clés et réessayez.",
+      "REFUND_PERMIT_REQUIRED": "Signez d’abord le permis de remboursement avec votre coffre de clés : il permet à SettlX de verser un remboursement sur votre portefeuille de remboursement. Déverrouillez votre coffre de clés et réessayez."
     }
   },
   "bankAccounts": {

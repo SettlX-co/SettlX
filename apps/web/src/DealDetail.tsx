@@ -41,6 +41,7 @@ import { Modal } from './components/Modal';
 import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { RailsPanel } from './RailsPanel';
+import { PublicDealPanel } from './PublicDealPanel';
 import { ComplianceRecord } from './ComplianceRecord';
 import { usePolling } from './usePolling';
 
@@ -400,10 +401,15 @@ export function DealDetail({ id, onBack, onProfile }: {
   const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED';
   const active = state === 'ACTIVE';
   const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
-  // A public deal is not funded yet: see publicFundingComing below.
-  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED';
+  // A public crypto deal is funded and paid out on its own chain, from its
+  // own deposit (PublicDealPanel). A public FIAT deal is not funded yet, nor
+  // is a public deal this deployment cannot settle on SecureX.
+  const publicCrypto = deal.privacy === 'PUBLIC' && deal.rail === 'CRYPTO' && deal.settlementChain === 'securex';
+  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !publicCrypto;
+  const buyerFundsOnChain = isBuyer && publicCrypto && state === 'ACCEPTED';
   const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED' && !publicFundingComing
     && deal.rail === 'FIAT' && !!deal.escrowContractId;
+  const chainName = t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' });
 
   // --- "what's next" banner: one line, always present, telling whoever is
   // looking at the deal exactly where things stand and (if it's their turn)
@@ -417,6 +423,7 @@ export function DealDetail({ id, onBack, onProfile }: {
     if (buyerCanClaimTimelock) return { tone: 'warn', text: t('dealDetail.banner.buyerCanClaimTimelock') };
     if (publicFundingComing) return { tone: 'info', text: t('modes.refusal.PUBLIC_FUNDING_NOT_READY') };
     if (buyerAwaitingFiatFunding) return { tone: 'action', text: t('dealDetail.banner.buyerAwaitingFiatFunding') };
+    if (buyerFundsOnChain) return { tone: 'action', text: t('dealDetail.banner.buyerFundsOnChain', { chain: chainName }) };
     if (operatorCanFinalise) return { tone: 'action', text: t('dealDetail.banner.operatorCanFinalise') };
     if (state === 'DRAFT') return { tone: 'info', text: t('dealDetail.banner.draft') };
     if (state === 'PROPOSED') return { tone: 'info', text: isBuyer ? t('dealDetail.banner.buyerAwaitingSeller') : t('dealDetail.banner.awaitingSeller') };
@@ -515,6 +522,19 @@ export function DealDetail({ id, onBack, onProfile }: {
       detail: r.status === 'EXECUTED' ? `EXECUTED · ${r.state}` : `${r.signaturesCollected}/${r.threshold}`,
       tx: r.txHash,
     }));
+
+  // The buyer funds a public crypto deal by approving finalisation once the
+  // deposit has arrived: activation and the funding permit as always, and
+  // the refund permit (signedBody applies it first, so the server's gate
+  // finds the hot wallet already allowed to collect). SettlX co-signs.
+  const approveFunding = () => (finalise?.status === 'PROPOSED'
+    ? run(`co-sign finalise (${me})`, async () => api.cosignFinalise(id, await signedBody(deal, me, 'finalise')), (r) => ({
+      detail: r.status === 'EXECUTED' ? `EXECUTED · ${r.state}` : `${r.signaturesCollected}/${r.threshold}`,
+      tx: r.txHash,
+    }))
+    : run(`propose finalise (${me})`, async () => api.proposeFinalise(id, await signedBody(deal, me, 'finalise')), (r) => ({
+      detail: `${r.signaturesCollected}/${r.threshold} — ${r.status}`,
+    })));
 
   // decide which buttons a milestone row shows for the current user
   const rowActions = (m: Milestone) => {
@@ -714,7 +734,7 @@ export function DealDetail({ id, onBack, onProfile }: {
             {deal.settlementChain === 'securex' && (
               <span className="text-xs text-cream-dim border border-ink-600 rounded-full px-2.5 py-0.5"
                 title={t('dealDetail.securexHint')}>
-                {t('dealDetail.securexBadge')}
+                {publicCrypto ? t('dealDetail.fundedPaidOn', { chain: chainName }) : t('dealDetail.securexBadge')}
               </span>
             )}
             {deal.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
@@ -779,9 +799,9 @@ export function DealDetail({ id, onBack, onProfile }: {
         </div>
       </section>
 
-      {deal.settlementChain === 'securex' && (me === 'BUYER' || me === 'SELLER') && (
-        <RailsPanel deal={deal} me={me} />
-      )}
+      {deal.settlementChain === 'securex' && (me === 'BUYER' || me === 'SELLER') && (publicCrypto
+        ? <PublicDealPanel deal={deal} me={me} finalise={finalise} busy={busy} onApprove={approveFunding} />
+        : <RailsPanel deal={deal} me={me} />)}
 
       {acceptOpen && (
         <Modal onClose={() => !acceptBusy && setAcceptOpen(false)}>
@@ -804,7 +824,7 @@ export function DealDetail({ id, onBack, onProfile }: {
           ) : (
             <>
               <p className="text-cream-dim text-sm">
-                {t('dealDetail.acceptCryptoHint', { chain: t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' }) })}
+                {t('dealDetail.acceptCryptoHint', { chain: chainName })}
               </p>
               <label className="block">
                 <span className="label block mb-1.5">{t('dealDetail.payoutWallet')}</span>
@@ -817,6 +837,8 @@ export function DealDetail({ id, onBack, onProfile }: {
                 )}
                 {acceptRefusal?.field === 'wallet' && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{acceptRefusal.text}</p>}
               </label>
+              {/* The permit is signed with the key vault when accepting (signedBody applies it first). */}
+              <p className="text-cream-dim text-xs">{t('dealDetail.acceptPermitHint', { chain: chainName })}</p>
             </>
           )}
           {/* A refusal that is about neither field: the account mode changed. */}

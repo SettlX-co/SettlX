@@ -20,6 +20,6 @@ export function dealKeyRegistrationRefusal(input: {
   const party = caller.role === 'CUSTOMER' && !!caller.userId
     && (caller.userId === deal.buyerId || caller.userId === deal.sellerId);
   if (!party) return { status: 403, error: 'only the buyer or the seller of this deal can register a key for it' };
-  if (input.addressTaken) return { status: 409, error: 'this address is already the key of another deal: each deal has its own key' };
+  if (input.addressTaken) return { status: 409, error: 'this address is already another key (another deal or the other party): each deal has its own key' };
   return null;
 }

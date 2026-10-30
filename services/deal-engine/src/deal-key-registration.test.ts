@@ -24,4 +24,9 @@ describe('dealKeyRegistrationRefusal', () => {
   it('refuses an address that is already another deal key', () => {
     expect(dealKeyRegistrationRefusal({ caller: seller, deal, addressTaken: true })).toMatchObject({ status: 409 });
   });
+
+  it('says the address is already another key: of another deal or of the other party', () => {
+    expect(dealKeyRegistrationRefusal({ caller: seller, deal, addressTaken: true })?.error)
+      .toContain('already another key (another deal or the other party)');
+  });
 });
