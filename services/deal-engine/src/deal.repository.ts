@@ -10,7 +10,10 @@ import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
-import { finaliseUnderWay, stillUnfunded } from './deal-cancel';
+import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
+
+/** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
+export class FundingClaimRefused extends Error {}
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -834,9 +837,12 @@ export class DealRepository {
         // otherwise Postgres can't infer which constraint this ON CONFLICT targets.
         targetWhere: isNull(schema.releaseProposals.milestoneId),
         set: { approvals: sealedNew.approvals, status: 'PROPOSED', txHash: null, updatedAt: new Date() },
+        // A finalisation closed by a cancel stays closed: never reopened here.
+        setWhere: sql`${schema.releaseProposals.status} <> 'CANCELLED'`,
       })
       .returning();
-    // The insert/upsert always yields a row, so this is never null.
+    // No row back: the conflicting proposal is CANCELLED, so nothing was written.
+    if (!p) throw new Error('this deal was cancelled: its proposal cannot be reopened');
     return (await openRow(keys(), 'release_proposals', p))!;
   }
 
@@ -846,6 +852,14 @@ export class DealRepository {
   // trigger the on-chain release/refund.
   async addApproval(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
     return db.transaction(async (tx) => {
+      // A finalisation funds the deal: the deal row is locked first, in the
+      // same order as cancelDeal (deal, then proposal), and must still be
+      // ACCEPTED, so an approval and a cancel cannot cross.
+      if (kind === 'FINALISE') {
+        const [deal] = await tx.select({ state: schema.deals.state }).from(schema.deals)
+          .where(eq(schema.deals.id, dealId)).for('update');
+        if (deal?.state !== 'ACCEPTED') throw new Error('deal not in ACCEPTED state');
+      }
       const [p] = await tx.select().from(schema.releaseProposals)
         .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, kind)))
         .for('update')
@@ -1779,6 +1793,43 @@ export class DealRepository {
       return this.transitionInTx(tx, deal, 'CANCEL', actor, {});
     });
   }
+  /**
+   * Claim the funding of a deal, under the deal row lock: only an ACCEPTED
+   * deal, not funded, whose funding nobody claimed (deal-cancel.ts
+   * fundingClaimRefusal). Called before provisioning or funding its escrow
+   * (the finalisation that met its quorum, an operator confirming the fiat
+   * wire). While claimed the deal cannot be cancelled (cancelDeal), and a
+   * second claimant is refused. Throws the refusal otherwise.
+   */
+  async claimFunding(dealId: string) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      const refusal = fundingClaimRefusal({ state: deal.state, context: deal.context as any });
+      if (refusal) throw new FundingClaimRefused(refusal);
+      await tx.update(schema.deals)
+        .set({ context: { ...(deal.context as DealContext), fundingClaimed: true } as any, updatedAt: new Date() })
+        .where(eq(schema.deals.id, dealId));
+    });
+  }
+
+  /**
+   * Give a funding claim back when the funding stopped before any money
+   * moved (provisioning failed, the fund call threw, or the fiat path only
+   * provisioned and now waits for its wire): the deal can then be funded
+   * again, or cancelled. Only while it is still ACCEPTED and not funded.
+   */
+  async releaseFundingClaim(dealId: string) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      const ctx = (deal?.context ?? {}) as any;
+      if (!deal || deal.state !== 'ACCEPTED' || ctx.escrowFunded || !ctx.fundingClaimed) return;
+      await tx.update(schema.deals)
+        .set({ context: { ...ctx, fundingClaimed: false }, updatedAt: new Date() })
+        .where(eq(schema.deals.id, dealId));
+    });
+  }
+
   async sellerReject(dealId: string) {
     await this.updateContext(dealId, { sellerAccepted: false });
     await db.update(schema.deals).set({ proposedAt: null, updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
@@ -2777,6 +2828,15 @@ export class DealRepository {
    * person on this deal)? A deal address belongs to one party of one deal:
    * two keys on it would let one release be collected for both.
    */
+  /** A deposit was credited to this deal address (its intent's recipient), on any rail. */
+  async addressHasCreditedDeposit(address: string): Promise<boolean> {
+    const rows = await db.execute(sql`
+      SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id
+      WHERE lower(i.recipient) = lower(${address})
+      LIMIT 1`);
+    return (rows as unknown as unknown[]).length > 0;
+  }
+
   async dealKeyAddressTaken(address: string, dealId: string, subjectId: string): Promise<boolean> {
     const rows = await db.execute(sql`
       SELECT 1 FROM signing_keys

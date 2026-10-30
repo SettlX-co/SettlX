@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
-import { DealRepository } from './deal.repository';
+import { DealRepository, FundingClaimRefused } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
-import { dealKeyRegistrationRefusal } from './deal-key-registration';
+import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
@@ -2252,9 +2252,12 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   const u = (req as any).user;
   const { id } = req.params as any;
   const deal = typeof id === 'string' && UUID_RE.test(id) ? await repo.get(id) : null;
-  const proposal = deal ? await repo.getProposal(id, 'FINALISE') : null;
+  // Who may cancel is settled before anything is read off the chain.
+  if (!deal) return reply.code(404).send({ error: 'not_found' });
+  if (!cancelActor(u, deal)) return reply.code(403).send({ error: 'only the buyer of this deal or SettlX can cancel it' });
+  const proposal = await repo.getProposal(id, 'FINALISE');
   let onChain: string | null = null;
-  if (deal?.escrowContractId && chainOf(deal) === 'securex') {
+  if (deal.escrowContractId && chainOf(deal) === 'securex') {
     const cfg = securexOr503(reply);
     if (!cfg) return;
     try { onChain = (await cfg.sx.readDeal(deal.escrowContractId)).state; }
@@ -2294,6 +2297,16 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   await repo.recordAudit(id, u.sub ?? u.userId, 'DEAL_CANCELLED', {
     by: actor, from: deal!.state, privacy: deal!.privacy, rail: deal!.rail, chain: deal!.chain ?? null,
   });
+  // An escrow created on chain and never funded is cancelled there too, best
+  // effort: it holds nothing, so a failure is logged and never undoes the cancel.
+  if (onChain === 'Created' && deal.escrowContractId) {
+    try {
+      const { txHash } = await securex()!.sx.cancelDeal(deal.escrowContractId);
+      await repo.recordAudit(id, 'system', 'SECUREX_DEAL_CANCELLED', { dealId: deal.escrowContractId, txHash });
+    } catch (e: any) {
+      req.log.warn({ dealId: id, err: e?.message }, 'the deal is cancelled; cancelling its empty escrow on chain failed');
+    }
+  }
   return reply.send(await repo.get(id));
 });
 
@@ -2378,9 +2391,33 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; cont
  * instead (fundEscrowFromWire) and calls finalizeActivation directly.
  */
 async function activateDeal(dealId: string): Promise<{ state: string; controllerId?: string; fundTxHash?: string }> {
-  const funding = await orch.fundEscrow(dealId);
+  // The caller holds the deal's funding claim (repo.claimFunding). If the fund
+  // call fails, nothing reached the escrow: the claim is given back so the
+  // deal can be funded again or cancelled. If the escrow was funded and the
+  // activation after it fails, the claim is kept: the escrow holds money,
+  // so the deal must not become cancellable, and an operator finishes it.
+  let funding;
+  try { funding = await orch.fundEscrow(dealId); }
+  catch (e) {
+    await repo.releaseFundingClaim(dealId).catch(() => undefined);
+    throw e;
+  }
   const r = await finalizeActivation(dealId);
   return { ...r, fundTxHash: funding.fundTxHash };
+}
+
+/**
+ * Claim the funding of a deal before provisioning or funding its escrow
+ * (repo.claimFunding): 409 with the reason when it is not ACCEPTED, already
+ * funded, or someone else is funding it now. Returns true when claimed.
+ */
+async function claimFundingOr409(reply: any, dealId: string): Promise<boolean> {
+  try { await repo.claimFunding(dealId); return true; }
+  catch (e: any) {
+    if (!(e instanceof FundingClaimRefused)) throw e;
+    reply.code(409).send({ error: e.message });
+    return false;
+  }
 }
 
 app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (req, reply) => {
@@ -2450,11 +2487,23 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // into the contract, so it moves money despite reading as administrative.
   if (!(await requireStepUp(req, reply, { op: 'deal-finalise', dealId: id }))) return;
 
+  // The funding is claimed under the deal row lock before anything is
+  // provisioned or funded: a cancel cannot cross it (cancelDeal refuses a
+  // claimed deal), nor can a second execution of the same quorum.
+  if (!(await claimFundingOr409(reply, id))) return;
+
   // threshold met -> provision escrow (always, regardless of funding method:
   // a fiat-funded deal still needs a contract to mint into once its wire lands)
-  await repo.updateContext(id, { multisigThresholdMet: true });
-  const { contractId, timelockWindowSecs } = await orch.provisionEscrow(id);
-  await repo.updateContext(id, { escrowProvisioned: true });
+  let contractId: string, timelockWindowSecs: number;
+  try {
+    await repo.updateContext(id, { multisigThresholdMet: true });
+    ({ contractId, timelockWindowSecs } = await orch.provisionEscrow(id));
+    await repo.updateContext(id, { escrowProvisioned: true });
+  } catch (e) {
+    // Nothing funded: the claim is given back.
+    await repo.releaseFundingClaim(id).catch(() => undefined);
+    throw e;
+  }
   // Snapshot deadline for display (documents, "refund by"); the contract's
   // rolling timelock is what actually gets enforced and moves forward on release.
   await repo.setRefundDeadline(id, new Date(Date.now() + timelockWindowSecs * 1000));
@@ -2463,6 +2512,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   if (deal?.rail === 'FIAT') {
     // Funding deferred to a dealId-scoped bank transfer — see /v1/transfers/bank/:id/confirm.
     await repo.markProposalExecuted(id, 'FINALISE', '');
+    // Only provisioned: the escrow holds nothing until the wire is confirmed,
+    // which claims the funding again. Until then the deal can be cancelled.
+    await repo.releaseFundingClaim(id);
     // The fee is no longer added on top. It is drawn FROM the buffer at
     // completion (see release.orchestrator.ts closeEscrow), so a buyer wiring
     // total + fee + buffer would be over-invoiced by the fee — and the surplus
@@ -3599,6 +3651,9 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
     if (deal.state !== 'ACCEPTED' || (deal.context as any)?.escrowFunded) {
       return reply.code(409).send({ error: 'this deal is not awaiting fiat funding' });
     }
+    // Claimed under the deal row lock: a cancel arriving now is refused, and
+    // one that won the lock first makes this refuse (the deal is CANCELLED).
+    if (!(await claimFundingOr409(reply, row.dealId))) return;
     const { fundTxHash } = await activateDeal(row.dealId);
     await repo.markProposalExecuted(row.dealId, 'FINALISE', fundTxHash ?? '');
     const updated = await repo.confirmBankTransferRequest(id, {
@@ -4886,13 +4941,19 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     // Only the deal's buyer or seller, and an address that is no other deal
     // key: a deal address shared by two keys could be paid out twice.
     const deal = typeof dealId === 'string' && UUID_RE.test(dealId) ? await repo.get(dealId) : null;
-    // Once the deal has an escrow, the key it knows for the caller stays:
-    // the same one may be registered again, never a different one.
-    const current = deal?.escrowContractId ? await dealKeyAddress(subjectId, dealId) : null;
+    // A locked key (dealKeyLocked) stays: the same one may be registered
+    // again, never a different one. Asked only when it would be replaced.
+    const current = deal ? await dealKeyAddress(subjectId, dealId) : null;
+    const replacing = !!current && current.toLowerCase() !== key.address.toLowerCase();
+    const holdsMoney = async (address: string) => {
+      if (await repo.addressHasCreditedDeposit(address)) return true;
+      const hw = hotWallet();
+      return !!hw && await canCollect(hw, address);
+    };
     const refusal = dealKeyRegistrationRefusal({
       caller: u, deal,
       addressTaken: deal ? await repo.dealKeyAddressTaken(key.address, dealId, subjectId) : false,
-      replacesKeyAfterEscrow: !!current && current.toLowerCase() !== key.address.toLowerCase(),
+      replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!)),
     });
     if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
   }

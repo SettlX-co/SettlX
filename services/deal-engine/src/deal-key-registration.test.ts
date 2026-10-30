@@ -1,4 +1,4 @@
-import { dealKeyRegistrationRefusal } from './deal-key-registration';
+import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 
 const deal = { buyerId: 'u-buyer', sellerId: 'u-seller' };
 const buyer = { role: 'CUSTOMER', userId: 'u-buyer' };
@@ -30,13 +30,31 @@ describe('dealKeyRegistrationRefusal', () => {
       .toContain('already another key (another deal or the other party)');
   });
 
-  it("refuses replacing one's own key with another address once the deal has an escrow", () => {
-    const r = dealKeyRegistrationRefusal({ caller: buyer, deal, addressTaken: false, replacesKeyAfterEscrow: true });
+  it("refuses replacing one's own key with another address once it is locked", () => {
+    const r = dealKeyRegistrationRefusal({ caller: buyer, deal, addressTaken: false, replacesLockedKey: true });
     expect(r).toMatchObject({ status: 409 });
-    expect(r?.error).toContain('cannot be replaced');
+    expect(r?.error).toContain('can no longer be replaced');
   });
 
-  it('still lets the same key be registered again, and a key be replaced before there is an escrow', () => {
-    expect(dealKeyRegistrationRefusal({ caller: buyer, deal, addressTaken: false, replacesKeyAfterEscrow: false })).toBeNull();
+  it('still lets the same key be registered again, and a key that is not locked be replaced', () => {
+    expect(dealKeyRegistrationRefusal({ caller: buyer, deal, addressTaken: false, replacesLockedKey: false })).toBeNull();
+  });
+});
+
+describe('dealKeyLocked: when a party key can no longer be replaced by another address', () => {
+  const draft = { privacy: 'PUBLIC', state: 'PROPOSED', escrowContractId: null };
+  it('is open before acceptance on a public deal with nothing on the address', () => {
+    expect(dealKeyLocked(draft, false)).toBe(false);
+    expect(dealKeyLocked({ ...draft, privacy: 'SECURE', state: 'ACCEPTED' }, false)).toBe(false);
+  });
+  it('locks a public deal from ACCEPTED on', () => {
+    for (const state of ['ACCEPTED', 'ACTIVE', 'CANCELLED', 'COMPLETED']) expect(dealKeyLocked({ ...draft, state }, false)).toBe(true);
+  });
+  it('locks any deal once it has an escrow', () => {
+    expect(dealKeyLocked({ ...draft, privacy: 'SECURE', escrowContractId: '0xabc' }, false)).toBe(true);
+  });
+  it('locks any deal once its current address holds money (a credited deposit, or a permit to collect)', () => {
+    expect(dealKeyLocked({ ...draft, privacy: 'SECURE', state: 'ACCEPTED' }, true)).toBe(true);
+    expect(dealKeyLocked(draft, true)).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
+import { cancelActor, cancelRefusal, finaliseUnderWay, fundingClaimRefusal } from './deal-cancel';
 
 const buyer = { role: 'CUSTOMER', userId: 'u-buyer' };
 const seller = { role: 'CUSTOMER', userId: 'u-seller' };
@@ -67,5 +67,25 @@ describe('finaliseUnderWay', () => {
     expect(finaliseUnderWay({ status: 'EXECUTED', threshold: 2, approvals: [{}, {}] })).toBe(false);
     expect(finaliseUnderWay({ status: 'CANCELLED', threshold: 2, approvals: [{}] })).toBe(false);
     expect(finaliseUnderWay(null)).toBe(false);
+  });
+});
+
+describe('funding claimed: the deal is being funded (cosign execute, wire confirm)', () => {
+  it('makes an accepted deal not cancellable', () => {
+    expect(cancelRefusal({ ...facts, deal: { ...accepted, context: { escrowFunded: false, fundingClaimed: true } } }))
+      .toMatchObject({ status: 409, code: 'DEAL_NOT_CANCELLABLE' });
+  });
+});
+
+describe('fundingClaimRefusal: who may start funding a deal', () => {
+  it('lets an accepted deal, not funded and not claimed, be claimed', () => {
+    expect(fundingClaimRefusal({ state: 'ACCEPTED', context: { escrowFunded: false } })).toBeNull();
+    expect(fundingClaimRefusal({ state: 'ACCEPTED', context: null })).toBeNull();
+  });
+  it('refuses a cancelled deal, a funded one, and one whose funding is already claimed', () => {
+    expect(fundingClaimRefusal({ state: 'CANCELLED', context: {} })).toContain('ACCEPTED');
+    expect(fundingClaimRefusal({ state: 'ACTIVE', context: {} })).toContain('ACCEPTED');
+    expect(fundingClaimRefusal({ state: 'ACCEPTED', context: { escrowFunded: true } })).toContain('funded');
+    expect(fundingClaimRefusal({ state: 'ACCEPTED', context: { fundingClaimed: true } })).toContain('already being funded');
   });
 });

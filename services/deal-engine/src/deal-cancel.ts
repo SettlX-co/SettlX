@@ -42,23 +42,44 @@ export function finaliseUnderWay(p: { status: string; threshold: number; approva
 }
 
 /**
+ * What a deal's context says of its funding. `fundingClaimed` is set, under
+ * the deal row lock, by whoever is about to provision or fund its escrow
+ * (the finalisation that met its quorum, or an operator confirming the
+ * fiat wire): from then on the deal cannot be cancelled, and nobody else may
+ * start funding it. Released if the funding fails before any money moved.
+ */
+export interface DealFundingContext { escrowFunded?: boolean; fundingClaimed?: boolean }
+
+/**
+ * Why the funding of this deal may not be started now, or null when it may:
+ * only an accepted deal, not funded, whose funding nobody has claimed yet.
+ */
+export function fundingClaimRefusal(deal: { state: string; context?: DealFundingContext | null }): string | null {
+  if (deal.state !== 'ACCEPTED') return `the deal is ${deal.state}, not ACCEPTED: it cannot be funded`;
+  if (deal.context?.escrowFunded) return 'the deal is already funded';
+  if (deal.context?.fundingClaimed) return 'the deal is already being funded';
+  return null;
+}
+
+/**
  * The deal holds nothing yet and nothing is funding it: a cancellable state,
  * the escrow not funded (by its flag, and on chain when it has one), and no
- * finalisation under way.
+ * finalisation under way (its quorum met, or its funding claimed).
  */
 export function stillUnfunded(
-  deal: { state: string; context?: { escrowFunded?: boolean } | null },
+  deal: { state: string; context?: DealFundingContext | null },
   onChain: string | null, fundingUnderWay: boolean,
 ): boolean {
   return (CANCELLABLE_STATES as readonly string[]).includes(deal.state)
     && !deal.context?.escrowFunded
+    && !deal.context?.fundingClaimed
     && (onChain === null || UNFUNDED_ON_CHAIN.has(onChain))
     && !fundingUnderWay;
 }
 
 export interface CancelFacts {
   caller: { role?: string; userId?: string; institution?: string };
-  deal: { buyerId: string | null; state: string; context?: { escrowFunded?: boolean } | null } | null;
+  deal: { buyerId: string | null; state: string; context?: DealFundingContext | null } | null;
   /** The SecureX escrow's state on chain, when the deal has one (null otherwise). */
   onChain: string | null;
   /** The deal's finalisation has met its quorum and is funding the escrow. */
