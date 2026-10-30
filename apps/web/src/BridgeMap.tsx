@@ -70,6 +70,7 @@ export function BridgeMap() {
             {row(t('bridgeMap.vaults', { count: c.vaults.length }), c.inVaults)}
             {row(t('bridgeMap.held'), c.held, true)}
             {row(t('bridgeMap.owed'), c.owed)}
+            {Number(c.reserved ?? 0) > 0 && row(t('bridgeMap.reserved'), c.reserved!)}
             {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
             <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
           </div>

@@ -430,7 +430,7 @@ export interface AccountAvailability {
 }
 export interface BridgeMap {
   chains: Array<{
-    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string;
+    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string; reserved?: string;
     mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string }>;
     stuckPayouts: number; stuckAmount: string;
   }>;
@@ -473,7 +473,7 @@ export interface RailReserves {
   inflow: string; vaultCap: string;
   vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED'; balance: string; activeAt: string; createdAt: string; owners: string[] }>;
   moves: Array<{ id: string; toAddress: string; amount: string; reason: 'REFILL' | 'ROTATION' | 'SPREAD'; status: string; readyAt: string }>;
-  backing: string; owed: string; held: string; covered: boolean;
+  backing: string; owed: string; held: string; covered: boolean; reserved?: string;
 }
 
 export interface WithdrawalBatchTerms {

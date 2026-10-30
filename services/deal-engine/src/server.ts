@@ -34,6 +34,7 @@ import { startRails, stellarOrigin, sepoliaOrigin, availableRails, RAILS_EVERY_M
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass } from './rails/reserves';
 import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat, depositWallet, transfersInto } from './rails/sepolia';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
+import { applyReserve, reservedByChain } from './rails/reserve';
 import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
@@ -5641,8 +5642,23 @@ function parseWithdrawal(network: Network, src: any, decimals: number, balance: 
  * -- hot wallet, vaults, deposits not yet swept -- less what burned
  * withdrawals are already owed. `now` is the part the hot wallet can pay at
  * once; the rest is paid after a refill from the vaults (the vault delay).
+ *
+ * This is what SECURE users may withdraw: what public crypto deals still hold
+ * on a chain is set aside there (rails/reserve.ts) and taken off. Public
+ * payouts are queued by the public payer and never consult this.
  */
 async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>> {
+  const decimals = (await securexEnv()).decimals;
+  return applyReserve(await railLimitsBeforeReserve(), await publicReserved(decimals));
+}
+
+/** What public crypto deals still hold on each chain (rails/reserve.ts). */
+async function publicReserved(decimals: number): Promise<Map<string, bigint>> {
+  return reservedByChain(await repo.publicReserveRows(decimals));
+}
+
+/** What each rail holds and owes, before the public reserve is set aside. */
+async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigint }>> {
   const sx = securex()!.sx;
   const decimals = (await securexEnv()).decimals;
   const drivers = reserveDrivers(decimals);
@@ -5863,8 +5879,11 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
   const sx = securex()!.sx;
   const report = await reserveReport(repo, decimals, (network) =>
     sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)));
+  const reserved = await publicReserved(decimals);
   return reply.send(bigintsAsStrings(report.map((r) => ({
     ...r,
+    // What public crypto deals still hold on this chain: not for secure users to withdraw.
+    reserved: ethers.formatUnits(reserved.get(r.network) ?? 0n, decimals),
     hot: { ...r.hot, balance: ethers.formatUnits(r.hot.balance, decimals), target: ethers.formatUnits(r.hot.target, decimals) },
     inflow: ethers.formatUnits(r.inflow, decimals), vaultCap: ethers.formatUnits(r.vaultCap, decimals),
     vaults: r.vaults.map((v) => ({ ...v, balance: ethers.formatUnits(v.balance, decimals) })),
@@ -5891,6 +5910,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const sx = cfg.sx;
   const drivers = reserveDrivers(env.decimals);
   const stuckAll = await repo.stuckWithdrawals();
+  const reserved = await publicReserved(env.decimals);
   const chains = await Promise.all(availableRails().map(async (network) => {
     const driver = drivers.find((d) => d.network === network);
     const hot = network === 'stellar-testnet'
@@ -5907,6 +5927,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     return {
       network, inDepositAddresses: f(inDepositAddresses), hot: f(hot), vaults: vaults.map((v) => ({ ...v, balance: f(v.balance) })),
       inVaults: f(inVaults), held: f(held), owed: f(owed), mintedOnSecurex: f(minted), covered: held - owed >= minted,
+      // Set aside here for public crypto deals (funded, not paid out yet): secure users cannot withdraw it.
+      reserved: f(reserved.get(network) ?? 0n),
       stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
     };
   }));

@@ -9,6 +9,7 @@ import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
+import { publicFundedNet } from './rails/reserve';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -2778,6 +2779,40 @@ export class DealRepository {
         sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
       ));
     return rows.reduce((t, r) => t + BigInt(r.gross), 0n);
+  }
+
+  /**
+   * What each funded public crypto deal still holds on its chain: the rows
+   * `reservedByChain` (rails/reserve.ts) adds up.
+   *
+   * `funded` is what the escrow holds for the parties (price + guaranty fund
+   * - fee, see publicFundedNet); `paidOut` is the deal's PUBLIC_* withdrawal
+   * rows that are not FAILED, the refund of an over-payment aside (that money
+   * was never part of the funding). A row exists from the moment the money is
+   * collected into the hot wallet, after which `queued` / `railOwed` carry it.
+   *
+   * A deal counts while it runs, and once it is over for as long as a party's
+   * deal key is still open: money released or returned to a deal address and
+   * not collected yet (a wallet that cannot receive) is still owed there.
+   * Closing the last key ends it.
+   */
+  async publicReserveRows(decimals: number): Promise<Array<{ chain: string; funded: bigint; paidOut: bigint }>> {
+    const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
+    const rows = await db.execute(sql`
+      SELECT d.chain, d.total_amount, d.fee_bps,
+        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+          WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
+            AND w.status <> 'FAILED' AND COALESCE(w.reason, '') <> 'OVERPAYMENT'), 0)::text AS paid
+      FROM deals d
+      WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
+        AND d.erased_at IS NULL AND d.context->>'escrowFunded' = 'true'
+        AND (d.state NOT IN (${terminal})
+          OR EXISTS (SELECT 1 FROM signing_keys sk WHERE sk.deal_id = d.id AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'))`);
+    return (rows as unknown as Array<{ chain: string; total_amount: string; fee_bps: number; paid: string }>).map((r) => ({
+      chain: r.chain,
+      funded: publicFundedNet({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
+      paidOut: BigInt(r.paid.split('.')[0]),
+    }));
   }
 
   async withdrawalById(id: string) {
