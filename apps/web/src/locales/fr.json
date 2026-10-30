@@ -420,6 +420,16 @@
     "sellerAcceptedHint": "Vendeur a accepté — finalisez ci-dessous pour provisionner et financer l'entiercement.",
     "timelockExpiredHint": "Le délai de remboursement est dépassé sans déblocage.",
     "claimTimelockRefund": "Réclamer le remboursement",
+    "cancelDeal": "Annuler le deal",
+    "cancel": {
+      "title": "Annuler ce deal ?",
+      "message": "Le deal est annulé définitivement : il ne peut pas être rouvert. Rien n’a encore été versé dans son séquestre.",
+      "publicRefund": "Ce que vous avez déjà déposé pour ce deal vous est remboursé sur votre portefeuille de remboursement sur {{chain}}, moins les frais de transfert de 0,2 %. Votre coffre de clés peut d’abord vous demander de signer le permis de remboursement.",
+      "secureRefund": "Ce que vous avez déjà déposé pour ce deal revient sur votre compte SecureX.",
+      "confirm": "Annuler le deal",
+      "keep": "Garder le deal",
+      "notCancellable": "Ce deal ne peut plus être annulé : son séquestre est financé, ou en cours de financement. Une fois financé, seul un remboursement y met fin."
+    },
     "banner": {
       "buyerCanSubmit": "Prêt à envoyer — vérifie les détails ci-dessous, puis envoie-le au vendeur.",
       "sellerCanRespond": "Ce deal t'attend — accepte-le pour avancer, ou refuse-le.",

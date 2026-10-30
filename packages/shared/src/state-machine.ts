@@ -75,6 +75,9 @@ const TRANSITIONS: Transition[] = [
   { from: 'PROPOSED', event: 'SELLER_REJECT',   to: 'DRAFT' },
   { from: 'PROPOSED', event: 'CANCEL',          to: 'CANCELLED' },
   { from: 'DRAFT',    event: 'CANCEL',          to: 'CANCELLED' },
+  // Cancelled before funding: the buyer (or SettlX) calls the deal off while
+  // its escrow holds nothing yet. Once it is funded, only a refund ends it.
+  { from: 'ACCEPTED', event: 'CANCEL',          to: 'CANCELLED', guard: c => !c.escrowFunded },
   { from: 'ACCEPTED', event: 'FINALISE',        to: 'ACTIVE',
     guard: c => c.multisigThresholdMet && c.escrowProvisioned && c.escrowFunded },
   { from: 'ACTIVE',   event: 'COMPLETE',        to: 'COMPLETED',
@@ -82,7 +85,7 @@ const TRANSITIONS: Transition[] = [
   { from: 'ACTIVE',   event: 'RAISE_DISPUTE',   to: 'DISPUTED' },
 ];
 
-const TERMINAL: DealState[] = ['RELEASED', 'REFUNDED'];
+const TERMINAL: DealState[] = ['RELEASED', 'REFUNDED', 'CANCELLED'];
 
 export function transition(current: DealState, event: DealEvent, ctx: DealContext): DealState {
   if (TERMINAL.includes(current)) {

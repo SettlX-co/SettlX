@@ -39,6 +39,12 @@ import { publicFundedNet } from './rails/reserve';
  *   buyer's (BUFFER), all less 0.2%, PAID, the wallets' balances on the
  *   chain matching -> the reserve is released.
  *
+ *   Then, on the same chain, a deal cancelled before funding: the buyer
+ *   deposits, the seller cannot cancel, the buyer cancels (asked first for
+ *   the refund permit) -> CANCELLED, audited, not cancellable again, its
+ *   finalisation and deposits closed -> the deposit refunded to the refund
+ *   wallet (REFUND), less 0.2%, PAID -> nothing left reserved.
+ *
  * Once: a secure deal carries the secure fee (2%), and a public fiat deal is
  * still refused PUBLIC_FUNDING_NOT_READY.
  *
@@ -424,6 +430,98 @@ async function runChain(chain: Network, op: Session, secure: Secure | null, deci
   check('a public deal writes no account entry', (await answer(buyer, 'GET', '/v1/account')).body?.balances?.length === 0);
 }
 
+/**
+ * Cancelled before funding: the buyer deposits, then calls the deal off.
+ * The deposit comes back to the refund wallet (REFUND), less 0.2%, and
+ * nothing of it stays reserved.
+ */
+async function cancelBeforeFunding(chain: Network, op: Session, decimals: number) {
+  console.log(`\n== ${chain}: cancelled before funding ==`);
+  const units = (v: bigint) => ethers.formatUnits(v, decimals);
+  const base = (v: string) => ethers.parseUnits(String(v), decimals);
+
+  const buyer = await person(op, 'BUYER', `${chain}-cancel-buyer`);
+  const seller = await person(op, 'SELLER', `${chain}-cancel-seller`);
+  const refundWallet = await walletOn(chain);
+  const c = await createDeal(buyer, seller.userId!, { rail: 'CRYPTO', chain, buyerRefundWallet: refundWallet });
+  const id: string | undefined = c.body?.id;
+  if (!id) throw new Error(`no deal to cancel: ${c.status} ${JSON.stringify(c.body)}`);
+  await submit(buyer, id);
+  const sellerVault = randomBytes(32);
+  await registerKey(seller, sellerVault, id);
+  const sAct = await signStep(seller, sellerVault, id, 'activate');
+  const pp = await seller.call('GET', `/v1/deals/${id}/securex/return-permit`);
+  const sw = await dealWallet(sellerVault, id);
+  const payoutPermit = { signature: await sw.signTypedData(pp.payload.domain, pp.payload.types, pp.payload.value), deadline: pp.deadline };
+  const acc = await answer(seller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: await walletOn(chain), signature: sAct.signature, payoutPermit });
+  if (acc.status !== 200) throw new Error(`not accepted: ${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+
+  // ---- the deposit, exactly what is asked ------------------------------------
+  const reservedBefore = (await mapOf(op, chain, decimals)).reserved;
+  // A finalisation opened before the cancel: the cancel closes it.
+  await op.call('POST', `/v1/deals/${id}/finalise/propose`, {});
+  const buyerVault = randomBytes(32);
+  const buyerAddr = await registerKey(buyer, buyerVault, id);
+  const dep = await buyer.call('POST', `/v1/deals/${id}/securex/deposits`, {});
+  const paidGross = BigInt(dep.amountUnits);
+  const payTx = chain === 'stellar-testnet'
+    ? await devnetPay(stellarRail()!, dep.address, paidGross)
+    : await devnetDeposit(sepoliaRail()!, paidGross, dep.address);
+  console.log(`  paid ${units(paidGross)} on ${chain}: ${payTx}`);
+  const credited = await waitFor(() => buyer.call('GET', `/v1/deals/${id}/securex/deposits`),
+    (f: any) => f.deposits?.[0]?.status === 'CREDITED', CREDIT_WAIT_MS);
+  if (credited.timedOut) throw new Error(`the deposit was not credited: ${JSON.stringify(credited.value.deposits?.[0])}`);
+  const creditedNet = base(credited.value.deposits[0].credited);
+  check('the deposit is credited to the buyer\'s deal address, less 0.2%', creditedNet === depositNet(paidGross),
+    `${units(creditedNet)} for ${units(paidGross)}`);
+
+  // ---- the cancel ----------------------------------------------------------------
+  await refusedWith('the seller cannot cancel the deal', 403, null, answer(seller, 'POST', `/v1/deals/${id}/cancel`, {}));
+  await refusedWith('the buyer cancelling without the refund permit is asked for it', 409, 'REFUND_PERMIT_REQUIRED',
+    answer(buyer, 'POST', `/v1/deals/${id}/cancel`, {}));
+  const rp = await buyer.call('GET', `/v1/deals/${id}/securex/return-permit`);
+  check('the buyer is asked for a refund permit', rp.needed === true && rp.kind === 'REFUND', JSON.stringify({ needed: rp.needed, kind: rp.kind }));
+  const bw = await dealWallet(buyerVault, id);
+  const refundPermit = { signature: await bw.signTypedData(rp.payload.domain, rp.payload.types, rp.payload.value), deadline: rp.deadline };
+  const cancelled = await answer(buyer, 'POST', `/v1/deals/${id}/cancel`, { refundPermit });
+  check('the buyer cancels the deal with the refund permit', cancelled.status === 200 && cancelled.body?.state === 'CANCELLED',
+    `${cancelled.status} ${JSON.stringify(cancelled.body).slice(0, 300)}`);
+  check('the deal is CANCELLED in SettlX', (await repo.get(id))?.state === 'CANCELLED', (await repo.get(id))?.state);
+  const audit = await repo.getAudit(id);
+  check('the cancel is audited', audit.some((e: any) => e.eventType === 'DEAL_CANCELLED' && e.payload?.by === 'BUYER'),
+    audit.map((e: any) => e.eventType).join(', '));
+  await refusedWith('cancelling again is refused', 409, 'DEAL_NOT_CANCELLABLE', answer(buyer, 'POST', `/v1/deals/${id}/cancel`, {}));
+  const bAct = await signStep(buyer, buyerVault, id, 'activate');
+  await refusedWith('the finalisation proposed before the cancel can no longer be co-signed', 409, null,
+    answer(buyer, 'POST', `/v1/deals/${id}/finalise/cosign`, { activateSignature: bAct.signature }));
+  await refusedWith('no new deposit can be opened on it', 409, null, answer(buyer, 'POST', `/v1/deals/${id}/securex/deposits`, {}));
+
+  // ---- the deposit comes back to the refund wallet ------------------------------
+  const payouts = () => buyer.call('GET', `/v1/deals/${id}/payouts`).then((r) => r.payouts as Payout[]);
+  const got = await waitFor(async () => ({
+    rows: await payouts(),
+    wallet: await walletBalance(chain, refundWallet, decimals).catch(() => -1n),
+  }), (v) => v.rows.some((r) => r.reason === 'REFUND' && r.status === 'PAID') && v.wallet === withdrawNet(creditedNet), PAYOUT_WAIT_MS);
+  const rows = got.value.rows;
+  const row = rows.find((r) => r.reason === 'REFUND');
+  check('the deposit is refunded to the buyer\'s refund wallet on the deal\'s chain (REFUND)',
+    !!row && row.purpose === 'PUBLIC_REFUND' && row.destination === refundWallet && row.network === chain,
+    row ? JSON.stringify(row) : `timed out: ${showRows(rows)}`);
+  check('for all of it, less 0.2%', !!row && base(row.gross) === creditedNet && base(row.net) === withdrawNet(creditedNet),
+    row ? `${row.gross} -> ${row.net}, expected ${units(creditedNet)} -> ${units(withdrawNet(creditedNet))}` : 'no row');
+  check('one movement only', rows.length === 1, showRows(rows));
+  check('PAID, with its transaction', !!row && row.status === 'PAID' && !!row.payTx, row ? `${row.status} ${row.payTx ?? ''}` : 'no row');
+  if (row && row.status !== 'PAID') explainUnpaid(chain, rows);
+  check(`the refund wallet holds the deposit less 0.2% (${units(withdrawNet(creditedNet))})`, got.value.wallet === withdrawNet(creditedNet),
+    units(got.value.wallet));
+  if (row?.payTx) console.log(`  PUBLIC_REFUND REFUND: ${row.payTx}`);
+  const left = await securex()!.sx.tokenBalance(buyerAddr);
+  check('nothing is left on the buyer\'s deal address', left === 0n, units(left));
+  const freed = await waitFor(() => mapOf(op, chain, decimals), (m) => m.reserved - reservedBefore <= 0n, ROW_WAIT_MS);
+  check('nothing of the cancelled deal stays reserved on the chain', !freed.timedOut,
+    `${units(freed.value.reserved - reservedBefore)} still reserved`);
+}
+
 /** A secure deal carries 2%, and public fiat is still not funded (part C). */
 async function onceChecks(op: Session, secureBuyer: Session, secureSeller: Session) {
   console.log('\n== fees and public fiat ==');
@@ -493,6 +591,11 @@ async function main() {
       await runChain(chain, op, secure, decimals);
     } catch (e) {
       check(`${chain}: the run went to the end`, false, String((e as Error).message ?? e));
+    }
+    try {
+      await cancelBeforeFunding(chain, op, decimals);
+    } catch (e) {
+      check(`${chain}: the cancel run went to the end`, false, String((e as Error).message ?? e));
     }
   }
   try {

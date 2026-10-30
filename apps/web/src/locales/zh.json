@@ -420,6 +420,16 @@
     "sellerAcceptedHint": "卖方已接受——请在下方完成以配置并注资担保账户。",
     "timelockExpiredHint": "退款窗口期已过，仍未释放资金。",
     "claimTimelockRefund": "申请退款",
+    "cancelDeal": "取消交易",
+    "cancel": {
+      "title": "取消此交易？",
+      "message": "交易将被永久取消，无法重新开启。其托管账户中尚未存入任何资金。",
+      "publicRefund": "您已为此交易存入的款项将退回至您在 {{chain}} 上的退款钱包，扣除 0.2% 的转账费。您的密钥保管库可能会先要求您签署退款许可。",
+      "secureRefund": "您已为此交易存入的款项将退回至您的 SecureX 账户。",
+      "confirm": "取消交易",
+      "keep": "保留交易",
+      "notCancellable": "此交易已无法取消：其托管账户已注资或正在注资。注资后，只能通过退款结束交易。"
+    },
     "banner": {
       "buyerCanSubmit": "可以发送了：请查看下方详情，然后提交给卖方。",
       "sellerCanRespond": "这笔交易在等您：接受以继续，或拒绝。",

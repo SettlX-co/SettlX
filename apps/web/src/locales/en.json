@@ -420,6 +420,16 @@
     "sellerAcceptedHint": "Seller accepted — finalise below to provision & fund escrow.",
     "timelockExpiredHint": "The refund window has passed with no release.",
     "claimTimelockRefund": "Claim refund",
+    "cancelDeal": "Cancel deal",
+    "cancel": {
+      "title": "Cancel this deal?",
+      "message": "The deal is called off for good: it cannot be reopened. Nothing has been funded into its escrow yet.",
+      "publicRefund": "Anything you already deposited for it is refunded to your refund wallet on {{chain}}, less the 0.2% transfer fee. Your key vault may ask you to sign the refund permit first.",
+      "secureRefund": "Anything you already deposited for it goes back to your SecureX account.",
+      "confirm": "Cancel the deal",
+      "keep": "Keep the deal",
+      "notCancellable": "This deal can no longer be cancelled: its escrow is funded, or being funded. Once it is funded, a refund ends it."
+    },
     "banner": {
       "buyerCanSubmit": "Ready to send — review the details below, then submit to the seller.",
       "sellerCanRespond": "This deal is waiting for you — accept it to move forward, or decline it.",

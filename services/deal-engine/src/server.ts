@@ -5,6 +5,7 @@ import { returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyRegistrationRefusal } from './deal-key-registration';
+import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
@@ -2237,6 +2238,65 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
   return reply.send(await repo.get(id));
 });
 
+/**
+ * Cancel a deal before it is funded (deal-cancel.ts): the buyer, or a SettlX
+ * operator with a step-up, while the escrow holds nothing and no
+ * finalisation is funding it. What the buyer already deposited goes back by
+ * the passes that already handle a CANCELLED deal: on a public crypto deal
+ * the payout pass refunds the buyer's deal address to the refund wallet
+ * (reason REFUND), on a secure one the account sweep credits it to the
+ * buyer's account. So on a public crypto deal the buyer gives the refund
+ * permit now if they have a deal address and have not given it yet.
+ */
+app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = typeof id === 'string' && UUID_RE.test(id) ? await repo.get(id) : null;
+  const proposal = deal ? await repo.getProposal(id, 'FINALISE') : null;
+  let onChain: string | null = null;
+  if (deal?.escrowContractId && chainOf(deal) === 'securex') {
+    const cfg = securexOr503(reply);
+    if (!cfg) return;
+    try { onChain = (await cfg.sx.readDeal(deal.escrowContractId)).state; }
+    catch (e: any) {
+      req.log.warn({ err: e?.message }, 'could not read the escrow before cancelling');
+      return reply.code(502).send({ error: 'the escrow could not be read to check it holds nothing: try again' });
+    }
+  }
+  const refusal = cancelRefusal({ caller: u, deal: deal as any, onChain, fundingUnderWay: finaliseUnderWay(proposal as any) });
+  if (refusal) return reply.code(refusal.status).send({ error: refusal.error, ...(refusal.code ? { code: refusal.code } : {}) });
+  const actor = cancelActor(u, deal!)!;
+  if (actor === 'SETTLX') {
+    if (MFA_ENFORCEMENT === 'on' && !sessionUsedWebAuthn(u)) {
+      return reply.code(403).send({
+        error: 'this session was not established with a security key; operator actions require WebAuthn',
+        code: 'WEBAUTHN_REQUIRED',
+      });
+    }
+    if (!(await requireStepUp(req, reply, { op: 'deal-cancel', dealId: id }))) return;
+  }
+  // A public crypto deal refunds the buyer's deal address on to their refund
+  // wallet: the hot wallet must be allowed to collect from it. Only the buyer
+  // can sign that; an operator's cancel leaves it to the buyer to give it.
+  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && deal!.rail === 'CRYPTO' && chainOf(deal!) === 'securex' && hotWallet()
+    && await dealKeyAddress(u.userId, id)
+    && !(await gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit))) return;
+  try { await repo.cancelDeal(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
+  catch (e: any) {
+    if (String(e?.message) === 'DEAL_NOT_CANCELLABLE') {
+      return reply.code(409).send({
+        error: 'only a deal whose escrow is not funded yet can be cancelled: once it is funded, a refund ends it',
+        code: 'DEAL_NOT_CANCELLABLE',
+      });
+    }
+    throw e;
+  }
+  await repo.recordAudit(id, u.sub ?? u.userId, 'DEAL_CANCELLED', {
+    by: actor, from: deal!.state, privacy: deal!.privacy, rail: deal!.rail, chain: deal!.chain ?? null,
+  });
+  return reply.send(await repo.get(id));
+});
+
 // ===========================================================================
 // VALIDATOR FINALISATION — deal-level 2-of-3 (kind=FINALISE)
 // ===========================================================================
@@ -2357,6 +2417,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  // Only an accepted deal is finalised: not one cancelled meanwhile (whose
+  // open finalisation the cancel closed, so addApproval would refuse too).
+  if (dealForApproval.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
   // The quorum below provisions the escrow and funds it (provisionEscrow,
   // activateDeal): refused for a public deal before any approval is recorded.
   if (refusePublicFunding(reply, dealForApproval)) return;
@@ -4991,6 +5054,7 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (deal.state === 'CANCELLED') return reply.code(409).send({ error: 'this deal is cancelled: nothing more can be paid into it' });
   if (refusePublicFunding(reply, deal)) return;
   // A public deal is funded on its own chain: that is the default, and any other is refused.
   const askedNetwork = (req.body as any)?.network;

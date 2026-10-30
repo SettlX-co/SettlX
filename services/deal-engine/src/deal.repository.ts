@@ -10,6 +10,7 @@ import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
+import { finaliseUnderWay, stillUnfunded } from './deal-cancel';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -1745,6 +1746,37 @@ export class DealRepository {
       return this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
         context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp),
       });
+    });
+  }
+  /**
+   * Cancel a deal before it is funded (deal-cancel.ts): on the locked row,
+   * only from a cancellable state with the escrow not funded, and only while
+   * its finalisation has not met its quorum. An open finalisation is
+   * cancelled with it, in the same transaction, so a co-signature arriving
+   * after this cannot fund the escrow of a cancelled deal (addApproval
+   * refuses a proposal that is no longer PROPOSED). Throws
+   * 'DEAL_NOT_CANCELLABLE' otherwise.
+   */
+  async cancelDeal(dealId: string, actor: string) {
+    return db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      const [p] = await tx.select().from(schema.releaseProposals)
+        .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, 'FINALISE'),
+          isNull(schema.releaseProposals.milestoneId)))
+        .for('update')
+        .limit(1);
+      const proposal = p ? await openRow(keys(), 'release_proposals', p as any) : null;
+      // The on-chain escrow was read by the route; here, the row and the finalisation.
+      if (!stillUnfunded({ state: deal.state, context: deal.context as any }, null, finaliseUnderWay(proposal as any))) {
+        throw new Error('DEAL_NOT_CANCELLABLE');
+      }
+      if (p && p.status === 'PROPOSED') {
+        await tx.update(schema.releaseProposals)
+          .set({ status: 'CANCELLED', updatedAt: new Date() })
+          .where(eq(schema.releaseProposals.id, p.id));
+      }
+      return this.transitionInTx(tx, deal, 'CANCEL', actor, {});
     });
   }
   async sellerReject(dealId: string) {

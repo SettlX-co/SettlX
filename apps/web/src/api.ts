@@ -62,7 +62,7 @@ export interface AdminPerson {
  * release one deal must not release another, or change a password.
  */
 export type StepUpOperation =
-  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise'; dealId: string }
+  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise' | 'deal-cancel'; dealId: string }
   | { op: 'milestone-release'; dealId: string; milestoneSeq: number }
   | { op: 'add-destination'; userId: string; address: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
@@ -1186,6 +1186,13 @@ export const api = {
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
   acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
   rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
+  /**
+   * Cancel a deal whose escrow is not funded yet: its buyer, or SettlX (with
+   * a passkey). Refused with DEAL_NOT_CANCELLABLE once it is funded, and on
+   * a public crypto deal with REFUND_PERMIT_REQUIRED until the buyer has
+   * given the refund permit for what they deposited.
+   */
+  cancelDeal: (id: string) => withStepUp<Deal>('POST', `/v1/deals/${id}/cancel`, {}),
 
   // finalise governance (2-of-3)
   proposeFinalise: (id: string, signed: Record<string, unknown> = {}) =>
