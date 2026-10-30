@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from './session';
-import { isMfaChallenge, type MfaChallenge } from './api';
+import { isMfaChallenge, type MfaChallenge, type Rails } from './api';
 import { useTranslation } from 'react-i18next';
 import { Spinner } from './components/Loading';
 import { PasswordField } from './components/PasswordField';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
+import { RailsChoice } from './components/RailsChoice';
 import { useTheme } from './theme';
 import { Sun, Moon, ShieldCheck, ArrowLeft, Fingerprint } from 'lucide-react';
 import { webauthnSupported, describeCeremonyError } from './webauthn';
@@ -71,6 +72,9 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [party, setParty] = useState<'BUYER' | 'SELLER'>('BUYER');
+  // Required, with nothing pre-selected: which rails someone deals on decides
+  // who they can deal with, so it is theirs to say rather than a default.
+  const [rails, setRails] = useState<Rails | ''>('');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
 
@@ -170,6 +174,7 @@ export function Login() {
         password,
         displayName: displayName.trim() || undefined,
         party,
+        rails: rails as Rails,
       });
     } catch (ex: any) {
       // A 403 here means SIGNUP_MODE=off rather than anything the user did
@@ -352,10 +357,16 @@ export function Login() {
                 </div>
               </div>
             )}
+            {mode === 'signup' && (
+              <div className="space-y-1.5">
+                <span className="label block">{t('modes.iDealIn')}</span>
+                <RailsChoice value={rails} onChange={setRails} />
+              </div>
+            )}
             {err && <p className="text-red-600 dark:text-red-400 text-sm font-sans">{err}</p>}
             <button
               type="submit"
-              disabled={!!busy || (mode === 'signup' && password.length < MIN_PASSWORD)}
+              disabled={!!busy || (mode === 'signup' && (password.length < MIN_PASSWORD || !rails))}
               className="btn-gold w-full inline-flex items-center justify-center gap-2"
             >
               {busy === 'form' && <Spinner size={14} />}

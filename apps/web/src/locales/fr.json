@@ -27,7 +27,8 @@
     "kyc": "File de vérification",
     "securex": "SecureX",
     "vault": "Coffre de clés",
-    "howto": "Mode d’emploi"
+    "howto": "Mode d’emploi",
+    "profile": "Profil et banque"
   },
   "common": {
     "loading": "Chargement…",
@@ -794,7 +795,13 @@
     "growthTitle": "Croissance du parc utilisateurs",
     "growthRange": "{{from}} – {{to}}",
     "byRole": "Par rôle",
-    "byCountry": "Par pays"
+    "byCountry": "Par pays",
+    "bankCurrenciesTitle": "Devises de la banque",
+    "bankCurrenciesHint": "Les devises que Banque Delubac détient. Un utilisateur ne peut ajouter un compte bancaire que dans l’une d’elles.",
+    "bankCurrenciesNone": "Aucune devise pour l’instant.",
+    "removeCurrency": "Retirer {{code}}",
+    "currencyCode": "Code de la devise (3 lettres)",
+    "addCurrency": "Ajouter"
   },
   "lc": {
     "tabTitle": "Lettre de crédit",
@@ -1649,5 +1656,77 @@
     },
     "saved": "Enregistré",
     "uploaded": "Document envoyé"
+  },
+  "modes": {
+    "iDealIn": "Je traite en",
+    "rails": {
+      "FIAT": "Fiat",
+      "CRYPTO": "Crypto",
+      "BOTH": "Les deux"
+    },
+    "mode": {
+      "PUBLIC": "Public",
+      "SECURE": "Privé"
+    },
+    "secureCryptoOnly": "Les comptes privés traitent en crypto.",
+    "railNotAllowedSecure": "Un compte privé traite en crypto uniquement.",
+    "railsSaved": "Vos modes de règlement sont enregistrés.",
+    "pendingSecure": "En attente de SettlX pour activer les transactions privées sur votre compte.",
+    "accountSecureOnly": "Les comptes publics n'ont pas de solde : l'argent circule transaction par transaction."
+  },
+  "bankAccounts": {
+    "title": "Profil et banque",
+    "subtitle": "Vos modes de règlement et les comptes bancaires utilisés pour vos transactions en fiat.",
+    "railsTitle": "Je traite en",
+    "railsHint": "Fiat, crypto ou les deux : cela décide avec qui vous pouvez traiter, car les deux parties d'une transaction doivent partager un mode de règlement.",
+    "listTitle": "Comptes bancaires",
+    "listHint": "Un vendeur est payé sur l'un de ces comptes, un acheteur y est remboursé. SettlX vérifie que le titulaire correspond au nom de votre société : seul un compte vérifié peut être choisi pour une transaction.",
+    "none": "Aucun compte bancaire pour l'instant.",
+    "add": "Ajouter un compte",
+    "edit": "Modifier",
+    "verified": "Vérifié",
+    "awaiting": "En attente de vérification",
+    "removed": "Compte bancaire supprimé.",
+    "saved": "Compte bancaire enregistré.",
+    "inUse": "Une transaction qui n'est pas terminée utilise ce compte : vous pourrez le supprimer une fois cette transaction terminée.",
+    "removeTitle": "Supprimer ce compte bancaire ?",
+    "removeBody": "Le compte « {{name}} » sera retiré de votre profil.",
+    "addTitle": "Ajouter un compte bancaire",
+    "editTitle": "Modifier le compte bancaire",
+    "editVerifiedWarning": "Ce compte est vérifié. Toute modification retire la vérification : SettlX devra le vérifier de nouveau avant que vous puissiez le choisir pour une transaction.",
+    "holder": "Titulaire du compte",
+    "holderHint": "Tel qu’il figure à la banque : le nom de votre société.",
+    "accountNumber": "IBAN ou numéro de compte",
+    "bic": "BIC",
+    "bank": "Banque",
+    "currency": "Devise",
+    "pickCurrency": "Choisir une devise",
+    "label": "Libellé (facultatif)",
+    "currencyNotOffered": "La banque ne détient pas de comptes en {{currency}} : choisissez l'une des devises proposées."
+  },
+  "adminUser": {
+    "subtitle": "Identité, vérification, mode et comptes bancaires.",
+    "identity": "Identité",
+    "created": "Créé le",
+    "kyc": "Vérification KYC",
+    "modeTitle": "Mode et modes de règlement",
+    "mode": "Mode",
+    "rails": "Règlement",
+    "makeSecure": "Passer en privé",
+    "makePublic": "Passer en public",
+    "noCustomer": "Cette personne n'a pas de compte client : elle n'a pas de mode.",
+    "banksTitle": "Comptes bancaires",
+    "noBanks": "Aucun compte bancaire enregistré.",
+    "verify": "Vérifier",
+    "verifyHint": "Vérifiez que le titulaire correspond au nom de société du KYC avant de marquer un compte comme vérifié.",
+    "verifiedToast": "Compte bancaire vérifié.",
+    "modeChanged": "Mode modifié.",
+    "makeSecureTitle": "Passer cet utilisateur en privé ?",
+    "makePublicTitle": "Passer cet utilisateur en public ?",
+    "confirmIntro": "Vous modifiez le mode de {{name}}. À savoir :",
+    "confirm": "Changer le mode",
+    "consequenceRunning": "Les transactions en cours gardent le mode dans lequel elles ont commencé.",
+    "consequenceShredded": "Passer de privé à public ne ramène rien de ce qui a déjà été détruit.",
+    "consequenceBoth": "Un utilisateur « Les deux » passe en crypto quand il devient privé."
   }
 }

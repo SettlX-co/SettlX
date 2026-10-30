@@ -6,6 +6,39 @@ const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export type Currency = 'USDC' | 'EURC';
 
+/** Platform modes: SettlX sets a user's mode; the user chooses their rails. */
+export type Mode = 'PUBLIC' | 'SECURE';
+export type Rails = 'FIAT' | 'CRYPTO' | 'BOTH';
+
+/** A user's bank account, as the server sends it (dates are ISO strings). */
+export interface BankAccount {
+  id: string; userId: string; holderName: string; accountNumber: string;
+  bic: string | null; bankName: string | null; currency: string; label: string | null;
+  verifiedAt: string | null; verifiedBy: string | null; createdAt: string; updatedAt: string;
+}
+/** What a user sends to add a bank account, or to change one of theirs (`id`). */
+export interface BankAccountInput {
+  id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
+  currency: string; label?: string;
+}
+export interface MyProfile {
+  mode: Mode; rails: Rails; bankAccounts: BankAccount[];
+  /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
+  pendingSecure?: boolean;
+}
+/** One person as a SettlX operator sees them. */
+export interface AdminPerson {
+  person: {
+    userId: string; name: string | null; email: string | null; role: string | null;
+    country: string | null; productTypes: string[]; createdAt: string | null;
+  };
+  /** Null when the person has no customer account (a directory entry only). */
+  mode: Mode | null;
+  rails: Rails | null;
+  bankAccounts: BankAccount[];
+  kycStatus: string | null;
+}
+
 /**
  * The actions a step-up assertion can be bound to.
  *
@@ -109,6 +142,18 @@ export function setWebauthnRequiredHandler(fn: (() => void) | null) {
   onWebauthnRequired = fn;
 }
 
+/**
+ * Fired when the server refuses an account, deposit or withdrawal call with
+ * `ACCOUNT_SECURE_ONLY`: the signed-in customer is public and has no account
+ * balance (platform modes). Global like the two above, because any screen
+ * that still reaches an account route can get it, and the answer is always
+ * the same: leave the screen, say why, land on the deals.
+ */
+let onAccountSecureOnly: (() => void) | null = null;
+export function setAccountSecureOnlyHandler(fn: (() => void) | null) {
+  onAccountSecureOnly = fn;
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -143,6 +188,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
       onSessionExpired?.();
     }
     if (res.status === 403 && data?.code === 'WEBAUTHN_REQUIRED') onWebauthnRequired?.();
+    if (res.status === 403 && data?.code === 'ACCOUNT_SECURE_ONLY') onAccountSecureOnly?.();
     const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     (err as any).status = res.status; // expose status so callers can detect 401
@@ -342,6 +388,8 @@ export interface SecurexAccount {
   balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
   depositFeeBps: number; withdrawFeeBps: number;
   entries: AccountEntry[]; deposits: RailDeposit[]; withdrawals: AccountWithdrawal[];
+  /** Only on the answer for a public customer, who has no account: `{ mode: 'PUBLIC', balances: [] }`. */
+  mode?: 'PUBLIC';
 }
 export interface DepositProgress {
   id: string; network: RailNetwork; openedAt: string; amount: string;
@@ -755,7 +803,7 @@ export const api = {
   }) => req<{ ok: true }>('POST', '/v1/auth/password', input),
   // Returns a Session exactly as `login` does — the account is signed in on
   // creation, so the caller needs no second round trip.
-  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) =>
+  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) =>
     req<Session>('POST', '/v1/auth/register', input),
   logout: () => req<{ ok: boolean }>('POST', '/v1/auth/logout'),
   me: () => req<Session>('GET', '/v1/auth/me'),
@@ -1012,6 +1060,23 @@ export const api = {
 
   generatedDocumentUrl: (dealId: string, docId: string) =>
     `${BASE}/v1/deals/${dealId}/documents/generated/${docId}/download`,
+
+  // --- Platform modes: my profile (rails, bank accounts) and the bank's currencies ---
+  myProfile: () => req<MyProfile>('GET', '/v1/me/profile'),
+  setMyRails: (rails: Rails) => req<MyProfile>('PUT', '/v1/me/rails', { rails }),
+  /** Add a bank account, or change one of mine when `id` is given. A change clears its verification. */
+  saveBankAccount: (input: BankAccountInput) => req<BankAccount>('POST', '/v1/me/bank-accounts', input),
+  deleteBankAccount: (id: string) => req<void>('DELETE', `/v1/me/bank-accounts/${encodeURIComponent(id)}`),
+  /** The currencies Banque Delubac holds, for fiat deals. */
+  fiatCurrencies: () => req<string[]>('GET', '/v1/fiat-currencies'),
+
+  // admin — SettlX operator: one person's page, mode, bank-account checks, the bank's currencies
+  adminPerson: (userId: string) => req<AdminPerson>('GET', `/v1/admin/people/${encodeURIComponent(userId)}`),
+  setPersonMode: (userId: string, mode: Mode) =>
+    req<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/mode`, { mode }),
+  verifyBankAccount: (id: string) => req<BankAccount>('POST', `/v1/admin/bank-accounts/${encodeURIComponent(id)}/verify`, {}),
+  addFiatCurrency: (code: string) => req<string[]>('POST', '/v1/admin/fiat-currencies', { code }),
+  removeFiatCurrency: (code: string) => req<string[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
 
   // admin — SettlX operator creates buyer/seller/inspector accounts
   listPeople: () => req<Person[]>('GET', '/v1/admin/people'),

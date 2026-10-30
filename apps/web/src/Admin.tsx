@@ -5,12 +5,13 @@ import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
 import { Modal } from './components/Modal';
-import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2 } from 'lucide-react';
+import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2, Landmark, X, ChevronRight } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { useToast } from './toast';
 import { TONE_BAR_CLASS } from './components/StatusPill';
 import { PageHeader } from './components/PageHeader';
 import { SelectModal } from './components/SelectModal';
+import { AdminUser } from './AdminUser';
 
 type PartyRole = 'BUYER' | 'SELLER' | 'INSPECTOR';
 
@@ -114,6 +115,68 @@ function emptyForm() {
 const roleTone = (role: string): PillTone =>
   role === 'BUYER' ? 'gold' : role === 'SELLER' ? 'emerald' : role === 'INSPECTOR' ? 'steel' : 'neutral';
 
+/**
+ * The currencies Banque Delubac holds. A user can only add a bank account in
+ * one of these, and a fiat deal can only be made in one.
+ */
+function BankCurrencies() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState('');
+
+  useEffect(() => { api.fiatCurrencies().then(setCodes).catch((e) => { setCodes([]); toast.error(e.message); }); }, []);
+
+  const valid = /^[A-Za-z]{3}$/.test(code.trim());
+  const add = async () => {
+    if (!valid) return;
+    setBusy('add');
+    try {
+      setCodes(await api.addFiatCurrency(code.trim().toUpperCase()));
+      setCode('');
+    } catch (e: any) { toast.error(e.message); }
+    finally { setBusy(''); }
+  };
+  const remove = async (c: string) => {
+    setBusy(c);
+    try { setCodes(await api.removeFiatCurrency(c)); }
+    catch (e: any) { toast.error(e.message); }
+    finally { setBusy(''); }
+  };
+
+  return (
+    <section className="panel p-6 space-y-4">
+      <h3 className="text-lg inline-flex items-center gap-2"><Landmark size={18} className="text-gold" />{t('admin.bankCurrenciesTitle')}</h3>
+      <p className="text-cream-dim text-sm">{t('admin.bankCurrenciesHint')}</p>
+      {codes === null ? (
+        <div className="panel-flat h-10 animate-pulse" />
+      ) : codes.length === 0 ? (
+        <p className="text-cream-dim/60 text-sm">{t('admin.bankCurrenciesNone')}</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {codes.map((c) => (
+            <span key={c} className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full border border-ink-600 bg-ink-900/40 text-sm font-mono text-cream">
+              {c}
+              <button className="icon-btn !p-1 hover:!text-red-400" disabled={busy === c} onClick={() => remove(c)}
+                aria-label={t('admin.removeCurrency', { code: c })} title={t('admin.removeCurrency', { code: c })}>
+                {busy === c ? <Spinner size={11} /> : <X size={12} />}
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <form className="flex items-center gap-3" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <input className="field w-28 font-mono uppercase" maxLength={3} placeholder="EUR" value={code}
+          aria-label={t('admin.currencyCode')} onChange={(e) => setCode(e.target.value)} />
+        <button type="submit" className="btn text-sm" disabled={!valid || busy === 'add'}>
+          {busy === 'add' ? <Spinner size={13} /> : t('admin.addCurrency')}
+        </button>
+      </form>
+    </section>
+  );
+}
+
 export function Admin() {
   const { t, i18n } = useTranslation();
   const toast = useToast();
@@ -125,6 +188,8 @@ export function Admin() {
   const [importBusy, setImportBusy] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // A person's own page replaces the directory until the operator comes back.
+  const [openUser, setOpenUser] = useState<string | null>(null);
 
   const load = () => api.listPeople().then(setPeople).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
@@ -179,6 +244,8 @@ export function Admin() {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
     .map(([code, count]) => ({ label: countryLabel(code), count }));
+
+  if (openUser) return <AdminUser userId={openUser} onBack={() => { setOpenUser(null); load(); }} />;
 
   return (
     <div>
@@ -284,6 +351,8 @@ export function Admin() {
         </section>
       )}
 
+      <BankCurrencies />
+
       <section className="panel p-6">
         <h3 className="text-lg mb-4">{t('admin.directory')}</h3>
         {loading && people.length === 0 ? (
@@ -298,7 +367,8 @@ export function Admin() {
         ) : (
           <div className="space-y-2">
             {people.map((p) => (
-              <div key={p.userId} className="flex items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+              <button key={p.userId} type="button" onClick={() => setOpenUser(p.userId)}
+                className="w-full text-left flex items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl hover:border-gold/40 transition-colors">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="w-10 h-10 rounded-full bg-gold/10 text-gold flex items-center justify-center text-xs font-semibold shrink-0 uppercase">
                     {p.name.slice(0, 2)}
@@ -316,10 +386,11 @@ export function Admin() {
                     </div>
                   </div>
                 </div>
-                <span className="text-cream-dim text-xs shrink-0">
+                <span className="text-cream-dim text-xs shrink-0 inline-flex items-center gap-2">
                   {p.ratingCount > 0 ? `★${(p.ratingSum / p.ratingCount).toFixed(1)} (${p.ratingCount})` : '—'}
+                  <ChevronRight size={14} aria-hidden />
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         )}

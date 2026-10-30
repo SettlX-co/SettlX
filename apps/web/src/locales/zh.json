@@ -27,7 +27,8 @@
     "kyc": "验证队列",
     "securex": "SecureX",
     "vault": "密钥保险库",
-    "howto": "如何使用"
+    "howto": "如何使用",
+    "profile": "资料与银行"
   },
   "common": {
     "loading": "加载中…",
@@ -794,7 +795,13 @@
     "growthTitle": "用户增长情况",
     "growthRange": "{{from}} 至 {{to}}",
     "byRole": "按角色",
-    "byCountry": "按国家"
+    "byCountry": "按国家",
+    "bankCurrenciesTitle": "银行币种",
+    "bankCurrenciesHint": "Banque Delubac 持有的币种。用户只能添加这些币种的银行账户。",
+    "bankCurrenciesNone": "暂无币种。",
+    "removeCurrency": "移除 {{code}}",
+    "currencyCode": "币种代码（3 个字母）",
+    "addCurrency": "添加"
   },
   "lc": {
     "tabTitle": "信用证",
@@ -1649,5 +1656,77 @@
     },
     "saved": "已保存",
     "uploaded": "文件已上传"
+  },
+  "modes": {
+    "iDealIn": "我使用",
+    "rails": {
+      "FIAT": "法币",
+      "CRYPTO": "加密货币",
+      "BOTH": "两者"
+    },
+    "mode": {
+      "PUBLIC": "公开",
+      "SECURE": "私密"
+    },
+    "secureCryptoOnly": "私密账户仅使用加密货币。",
+    "railNotAllowedSecure": "私密账户只能使用加密货币。",
+    "railsSaved": "结算方式已保存。",
+    "pendingSecure": "正在等待 SettlX 为您的账户启用私密交易。",
+    "accountSecureOnly": "公开账户没有余额：资金按每笔交易流转。"
+  },
+  "bankAccounts": {
+    "title": "资料与银行",
+    "subtitle": "您使用的结算方式，以及法币交易所用的银行账户。",
+    "railsTitle": "我使用",
+    "railsHint": "法币、加密货币或两者。这决定您可以与谁交易，因为交易双方必须共用一种结算方式。",
+    "listTitle": "银行账户",
+    "listHint": "卖方的款项付入其中一个账户，买方的退款也退回其中一个账户。SettlX 会核对账户持有人是否与您的公司名称一致：只有已验证的账户才能用于交易。",
+    "none": "暂无银行账户。",
+    "add": "添加账户",
+    "edit": "编辑",
+    "verified": "已验证",
+    "awaiting": "等待验证",
+    "removed": "银行账户已删除。",
+    "saved": "银行账户已保存。",
+    "inUse": "有尚未结束的交易正在使用此账户：该交易结束后才能删除。",
+    "removeTitle": "删除此银行账户？",
+    "removeBody": "账户“{{name}}”将从您的资料中移除。",
+    "addTitle": "添加银行账户",
+    "editTitle": "编辑银行账户",
+    "editVerifiedWarning": "此账户已验证。任何修改都会取消验证：在您能将其用于交易之前，SettlX 需要重新核对。",
+    "holder": "账户持有人",
+    "holderHint": "与银行记录一致：您的公司名称。",
+    "accountNumber": "IBAN 或账号",
+    "bic": "BIC",
+    "bank": "银行",
+    "currency": "币种",
+    "pickCurrency": "选择币种",
+    "label": "备注名称（可选）",
+    "currencyNotOffered": "银行不持有 {{currency}} 账户：请从提供的币种中选择。"
+  },
+  "adminUser": {
+    "subtitle": "身份、验证、模式和银行账户。",
+    "identity": "身份",
+    "created": "创建时间",
+    "kyc": "KYC 验证",
+    "modeTitle": "模式与结算方式",
+    "mode": "模式",
+    "rails": "结算",
+    "makeSecure": "设为私密",
+    "makePublic": "设为公开",
+    "noCustomer": "此人没有客户账户，因此没有模式。",
+    "banksTitle": "银行账户",
+    "noBanks": "尚无银行账户。",
+    "verify": "验证",
+    "verifyHint": "将账户标记为已验证之前，请核对持有人是否与 KYC 中的公司名称一致。",
+    "verifiedToast": "银行账户已验证。",
+    "modeChanged": "模式已更改。",
+    "makeSecureTitle": "将此用户设为私密？",
+    "makePublicTitle": "将此用户设为公开？",
+    "confirmIntro": "您正在更改 {{name}} 的模式。请注意：",
+    "confirm": "更改模式",
+    "consequenceRunning": "已在进行的交易保持其开始时的模式。",
+    "consequenceShredded": "从私密改为公开，不会恢复任何已被销毁的内容。",
+    "consequenceBoth": "使用“两者”的用户在设为私密后将只使用加密货币。"
   }
 }

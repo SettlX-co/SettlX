@@ -65,7 +65,8 @@ export function AccountPanel() {
     } finally { setBusy(''); }
   };
 
-  if (!acct) return null;
+  // A public customer's answer carries no account: nothing to show.
+  if (!acct || acct.mode === 'PUBLIC') return null;
   if (following === null) {
     const latest = acct.withdrawals[0];
     // First look: a withdrawal still on its way is followed, not hidden behind a form.

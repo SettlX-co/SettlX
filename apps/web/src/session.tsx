@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, isMfaChallenge, setSessionExpiredHandler, setWebauthnRequiredHandler, type MfaChallenge, type Session } from './api';
+import { api, isMfaChallenge, setSessionExpiredHandler, setWebauthnRequiredHandler, type MfaChallenge, type Rails, type Session } from './api';
 import { getAssertion } from './webauthn';
 import { useToast } from './toast';
 import { useTranslation } from 'react-i18next';
@@ -15,7 +15,7 @@ type Ctx = {
   verifyMfa: (mfaToken: string, codeOrRecovery: { code: string } | { recoveryCode: string }) => Promise<void>;
   /** The same step, satisfied by a passkey instead of a typed code. */
   verifyMfaWithPasskey: (mfaToken: string) => Promise<void>;
-  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => Promise<void>;
+  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) => Promise<void>;
   logout: () => Promise<void>;
   /**
    * This session signed in with a password (and perhaps a code), and the
@@ -88,7 +88,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Signup returns a session, so the new account is signed in without a second
   // round trip — and without the caller having to hold the password to replay
   // it against /login.
-  const register = async (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => {
+  const register = async (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) => {
     setSession(await api.register(input));
   };
 

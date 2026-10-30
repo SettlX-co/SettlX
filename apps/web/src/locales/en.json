@@ -27,7 +27,8 @@
     "kyc": "Verification queue",
     "securex": "SecureX",
     "vault": "Key vault",
-    "howto": "How it works"
+    "howto": "How it works",
+    "profile": "Profile and bank"
   },
   "common": {
     "loading": "Loading…",
@@ -794,7 +795,13 @@
     "growthTitle": "User base growth",
     "growthRange": "{{from}} – {{to}}",
     "byRole": "By role",
-    "byCountry": "By country"
+    "byCountry": "By country",
+    "bankCurrenciesTitle": "Bank currencies",
+    "bankCurrenciesHint": "The currencies Banque Delubac holds. A user can only add a bank account in one of them.",
+    "bankCurrenciesNone": "No currency yet.",
+    "removeCurrency": "Remove {{code}}",
+    "currencyCode": "Currency code (3 letters)",
+    "addCurrency": "Add"
   },
   "lc": {
     "tabTitle": "Letter of Credit",
@@ -1649,5 +1656,77 @@
     },
     "saved": "Saved",
     "uploaded": "Document uploaded"
+  },
+  "modes": {
+    "iDealIn": "I deal in",
+    "rails": {
+      "FIAT": "Fiat",
+      "CRYPTO": "Crypto",
+      "BOTH": "Both"
+    },
+    "mode": {
+      "PUBLIC": "Public",
+      "SECURE": "Secure"
+    },
+    "secureCryptoOnly": "Secure accounts deal in crypto.",
+    "railNotAllowedSecure": "A secure account deals in crypto only.",
+    "railsSaved": "Your rails are saved.",
+    "pendingSecure": "Waiting for SettlX to enable secure dealing on your account.",
+    "accountSecureOnly": "Public accounts have no balance: money moves deal by deal."
+  },
+  "bankAccounts": {
+    "title": "Profile and bank",
+    "subtitle": "The rails you deal on, and the bank accounts your fiat deals use.",
+    "railsTitle": "I deal in",
+    "railsHint": "Fiat, crypto or both. This decides who you can deal with, because both sides of a deal must share a rail.",
+    "listTitle": "Bank accounts",
+    "listHint": "A seller is paid into one of these, a buyer is refunded into one. SettlX checks that the holder matches your company name: only a verified account can be chosen for a deal.",
+    "none": "No bank account yet.",
+    "add": "Add an account",
+    "edit": "Edit",
+    "verified": "Verified",
+    "awaiting": "Awaiting verification",
+    "removed": "Bank account removed.",
+    "saved": "Bank account saved.",
+    "inUse": "A deal that is not closed uses this account: you can remove it once that deal is over.",
+    "removeTitle": "Remove this bank account?",
+    "removeBody": "The account \"{{name}}\" will be removed from your profile.",
+    "addTitle": "Add a bank account",
+    "editTitle": "Edit the bank account",
+    "editVerifiedWarning": "This account is verified. Any change removes the verification: SettlX will have to check it again before you can choose it for a deal.",
+    "holder": "Account holder",
+    "holderHint": "As it appears at the bank: your company name.",
+    "accountNumber": "IBAN or account number",
+    "bic": "BIC",
+    "bank": "Bank",
+    "currency": "Currency",
+    "pickCurrency": "Pick a currency",
+    "label": "Label (optional)",
+    "currencyNotOffered": "The bank does not hold {{currency}}: pick one of the currencies offered."
+  },
+  "adminUser": {
+    "subtitle": "Identity, verification, mode and bank accounts.",
+    "identity": "Identity",
+    "created": "Created",
+    "kyc": "KYC verification",
+    "modeTitle": "Mode and rails",
+    "mode": "Mode",
+    "rails": "Rails",
+    "makeSecure": "Make secure",
+    "makePublic": "Make public",
+    "noCustomer": "This person has no customer account, so no mode.",
+    "banksTitle": "Bank accounts",
+    "noBanks": "No bank account on file.",
+    "verify": "Verify",
+    "verifyHint": "Check that the holder matches the KYC company name before marking an account verified.",
+    "verifiedToast": "Bank account verified.",
+    "modeChanged": "Mode changed.",
+    "makeSecureTitle": "Make this user secure?",
+    "makePublicTitle": "Make this user public?",
+    "confirmIntro": "You are changing the mode of {{name}}. Please note:",
+    "confirm": "Change mode",
+    "consequenceRunning": "Deals already running keep the mode they started with.",
+    "consequenceShredded": "Moving from secure to public does not bring back anything already shredded.",
+    "consequenceBoth": "A user who deals in both becomes crypto-only when made secure."
   }
 }
