@@ -22,9 +22,9 @@ import type { RailLimits } from './availability';
 /** One funded public crypto deal that is not yet fully paid out. */
 export interface PublicReserveRow {
   chain: string;
-  /** What the escrow holds for the parties: price + guaranty fund - fee, in base units. */
+  /** What the deal's deposits brought, less the deal fee once the escrow is funded, in base units. */
   funded: bigint;
-  /** Its PUBLIC_PAYOUT / PUBLIC_REFUND rows that are not FAILED (an over-payment's refund aside), in base units. */
+  /** Its PUBLIC_PAYOUT / PUBLIC_REFUND rows that are not FAILED, in base units. */
   paidOut: bigint;
 }
 
@@ -73,30 +73,37 @@ export function applyReserve<T extends RailLimits & { now?: bigint }>(limits: T[
   });
 }
 
+/**
+ * The deal fee in base units, as the escrow takes it out of the fund at
+ * activation (securex/actions amountsOf): SettlX's from then on, not the
+ * parties'.
+ */
+export function publicDealFee(deal: { totalAmount: string | number; feeBps: number }, decimals: number): bigint {
+  return amountsOf(deal, decimals).fee;
+}
+
 /** What the repository knows of one public crypto deal's money on its chain. */
 export interface PublicReserveFacts {
   chain: string;
   /** The escrow has been funded (the deal's `escrowFunded` flag). */
   escrowFunded: boolean;
-  /** What the funded escrow holds for the parties (publicFundedNet). */
-  fundedNet: bigint;
+  /** The deal fee (publicDealFee): taken out of the money once the escrow is funded. */
+  fee: bigint;
   /** What the deal's deposits brought in: the credited net of its deposit intents, on its chain. */
   credited: bigint;
-  /** PUBLIC_* rows not FAILED, an over-payment's refund aside: what the funded escrow has paid out. */
-  payoutRows: bigint;
-  /** PUBLIC_REFUND rows not FAILED, over-payments included: what has gone back out of the deposits. */
-  refundRows: bigint;
+  /** Every PUBLIC_PAYOUT / PUBLIC_REFUND row not FAILED, whatever its reason: what has gone back out. */
+  publicRows: bigint;
 }
 
 /**
- * One deal's reserve row, in the phase it is in -- never both, so a deal is
- * counted once. Before the escrow is funded, the money is what its deposits
- * brought (on the buyer's deal address, in the vaults), less any refund
- * already collected. From the funding on, it is the funded net less the
- * payouts, as `reservedByChain` adds up.
+ * One deal's reserve row. Everything the deal's deposits brought onto its
+ * chain is the parties' until it leaves as a payout or refund row -- less,
+ * from the funding on, the deal fee, which the escrow pays to SettlX. So an
+ * over-payment still on the buyer's deal address, or a deposit that pays
+ * after the funding, stays reserved until its refund row exists, and no row
+ * is told apart by its reason. A deal is counted once, in the phase it is in.
  */
 export function publicReserveRow(f: PublicReserveFacts): PublicReserveRow {
-  return f.escrowFunded
-    ? { chain: f.chain, funded: f.fundedNet, paidOut: f.payoutRows }
-    : { chain: f.chain, funded: f.credited, paidOut: f.refundRows };
+  const funded = f.escrowFunded ? (f.credited > f.fee ? f.credited - f.fee : 0n) : f.credited;
+  return { chain: f.chain, funded, paidOut: f.publicRows };
 }

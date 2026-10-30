@@ -9,7 +9,7 @@ import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
-import { publicFundedNet, publicReserveRow } from './rails/reserve';
+import { publicDealFee, publicReserveRow } from './rails/reserve';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -2786,14 +2786,15 @@ export class DealRepository {
    * `reservedByChain` (rails/reserve.ts) adds up. A deal is in one of two
    * phases (publicReserveRow), never both:
    *
-   * - before its escrow is funded, what its deposits brought (the credited
-   *   net of its deposit intents on its chain) less the refunds collected;
-   * - from the funding on, `funded` is what the escrow holds for the parties
-   *   (price + guaranty fund - fee, see publicFundedNet) and `paidOut` its
-   *   PUBLIC_* withdrawal rows that are not FAILED, the refund of an
-   *   over-payment aside (that money was never part of the funding). A row
-   *   exists from the moment the money is collected into the hot wallet,
-   *   after which `queued` / `railOwed` carry it.
+   * - `funded` is what its deposits brought (the credited net of its
+   *   deposit intents on its chain), less the deal fee once its escrow is
+   *   funded (the escrow pays the fee to SettlX at activation);
+   * - `paidOut` is every PUBLIC_* withdrawal row of the deal that is not
+   *   FAILED, whatever its reason. A row exists from the moment the money
+   *   is collected into the hot wallet, after which `queued` / `railOwed`
+   *   carry it. So an over-payment still on the buyer's deal address, or a
+   *   deposit that pays after the funding, stays reserved until its refund
+   *   row exists.
    *
    * A deal counts while it runs, and once it is over for as long as a party's
    * deal key is still open: money released or returned to a deal address and
@@ -2808,9 +2809,7 @@ export class DealRepository {
           WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
         COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
           WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
-            AND w.status <> 'FAILED' AND COALESCE(w.reason, '') <> 'OVERPAYMENT'), 0)::text AS payout_rows,
-        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
-          WHERE w.deal_id = d.id AND w.purpose = 'PUBLIC_REFUND' AND w.status <> 'FAILED'), 0)::text AS refund_rows
+            AND w.status <> 'FAILED'), 0)::text AS public_rows
       FROM deals d
       WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
         AND d.erased_at IS NULL
@@ -2821,12 +2820,12 @@ export class DealRepository {
     const whole = (v: string) => BigInt(v.split('.')[0]);
     return (rows as unknown as Array<{
       chain: string; total_amount: string; fee_bps: number; escrow_funded: boolean | null;
-      credited: string; payout_rows: string; refund_rows: string;
+      credited: string; public_rows: string;
     }>).map((r) => publicReserveRow({
       chain: r.chain,
       escrowFunded: r.escrow_funded === true,
-      fundedNet: publicFundedNet({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
-      credited: whole(r.credited), payoutRows: whole(r.payout_rows), refundRows: whole(r.refund_rows),
+      fee: publicDealFee({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
+      credited: whole(r.credited), publicRows: whole(r.public_rows),
     }));
   }
 
