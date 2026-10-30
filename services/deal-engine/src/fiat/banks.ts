@@ -39,3 +39,31 @@ export function currencyRemovalRefusal(code: string, c: { inUse: boolean; token:
   if (c.inUse) return `a deal that is not over is in ${code}: it can be removed once those deals are over`;
   return null;
 }
+
+/**
+ * A fiat deal whose currency has no mirror token recorded: a deal created
+ * before part C (no bank, funded in 'USDC'), or a currency listed without
+ * one. Refused rather than run in the USDC mirror by default.
+ */
+export class CurrencyTokenMissingError extends Error {
+  /** Thrown out of a route, Fastify answers 409 with the message: a refusal, not a 500. */
+  readonly statusCode = 409;
+  constructor(readonly currency: string | null) {
+    super(currency
+      ? `no mirror token is recorded for ${currency}: this fiat deal cannot settle on SecureX`
+      : 'this fiat deal has no currency: it cannot settle on SecureX');
+    this.name = 'CurrencyTokenMissingError';
+  }
+}
+
+/** null: the deployment's USDC mirror (a crypto deal). A fiat deal: its currency's token, or CurrencyTokenMissingError. */
+export async function dealTokenOf(
+  deal: { rail?: string | null; currency?: string | null },
+  tokenOfCurrency: (code: string) => Promise<string | null>,
+): Promise<string | null> {
+  if (deal.rail !== 'FIAT') return null;
+  if (!deal.currency) throw new CurrencyTokenMissingError(null);
+  const token = await tokenOfCurrency(deal.currency);
+  if (!token) throw new CurrencyTokenMissingError(deal.currency);
+  return token;
+}

@@ -1,9 +1,11 @@
 import { ethers } from 'ethers';
+import type { Securex } from '@settlx/securex';
 import { hotWallet, transferFromHot } from '../accounts/hot-wallet';
 import { debit } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { getMission } from '../controller.service';
+import { dealTokenOf } from '../fiat/banks';
 import type { SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
 import { SecurexSettlement } from './settlement';
@@ -15,16 +17,35 @@ import { SecurexSettlement } from './settlement';
  * same messages from the same configuration.
  */
 
-export async function securexEnv(): Promise<SecurexEnv> {
+/**
+ * The chain client in a mirror token: the deployment's USDC mirror when no
+ * token is named (a crypto deal), otherwise a view of the same client in that
+ * token, sharing its provider and its one registrar nonce counter.
+ */
+export function securexClient(token?: string | null): Securex {
   const cfg = securex();
   if (!cfg) throw new Error('this deployment has no SecureX configuration');
+  return token ? cfg.sx.withToken(token) : cfg.sx;
+}
+
+export async function securexEnv(token?: string | null): Promise<SecurexEnv> {
+  const cfg = securex();
+  if (!cfg) throw new Error('this deployment has no SecureX configuration');
+  const sx = securexClient(token);
   return {
-    chainId: await cfg.sx.chainId(),
+    chainId: await sx.chainId(),
     escrow: cfg.escrow,
-    decimals: await cfg.sx.tokenDecimals(),
+    decimals: await sx.tokenDecimals(),
     platform: platformAddress(),
-    permitPayload: (owner, value, deadline) => cfg.sx.permitDigest(owner, value, deadline),
+    permitPayload: (owner, value, deadline) => sx.permitDigest(owner, value, deadline),
   };
+}
+
+/** A deal's mirror token: null for a crypto deal (the USDC mirror), its currency's token for a fiat one. */
+export async function dealToken(
+  repo: DealRepository, deal: { rail?: string | null; currency?: string | null },
+): Promise<string | null> {
+  return dealTokenOf(deal, async (c) => (await repo.fiatCurrency(c))?.token ?? null);
 }
 
 export function dealKeyLookup(repo: DealRepository) {
@@ -32,19 +53,19 @@ export function dealKeyLookup(repo: DealRepository) {
     keyAddress((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any);
 }
 
-export function securexSettlement(repo: DealRepository): SecurexSettlement {
-  const cfg = securex();
-  if (!cfg) throw new Error('this deployment has no SecureX configuration');
+export function securexSettlement(repo: DealRepository, token?: string | null): SecurexSettlement {
   return new SecurexSettlement({
-    sx: cfg.sx,
-    env: securexEnv,
+    sx: securexClient(token),
+    env: () => securexEnv(token),
     dealKey: dealKeyLookup(repo),
     signatures: (dealId, action) => repo.partySignatures(dealId, action),
     platform: platformSigner,
     milestones: async (dealId) => (await repo.listMilestones(dealId)).map((m: any) => ({ id: m.id, seq: m.seq, pct: m.pct })),
     depositOpened: async (dealId) => (await repo.dealDeposits(dealId)).length > 0,
-    // The company's account pays, when this deployment has accounts.
-    fundFromAccount: hotWallet() ? async (deal, buyerAddress, missing) => {
+    // The company's account pays, when this deployment has accounts. Never
+    // for a deal in a currency's token: a fiat deal is public, and a public
+    // deal is never funded from an account.
+    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
       const hw = hotWallet()!;
       const env = await securexEnv();
       if (!deal.buyerId) throw new Error('the deal has no buyer');

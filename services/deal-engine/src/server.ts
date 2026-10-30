@@ -6,7 +6,7 @@ import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
-import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
+import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
@@ -22,7 +22,7 @@ import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, type SecurexAction } from './securex/actions';
-import { securexEnv, dealKeyLookup } from './securex/runtime';
+import { securexEnv, securexClient, dealToken, dealKeyLookup } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
@@ -335,6 +335,13 @@ function approverNames(p: any): string[] {
 
 const dealKeyAddress = dealKeyLookup(repo);
 
+/** A deal's mirror token, client, env and hot wallet: the USDC mirror's for a crypto deal, its currency's for a fiat one. */
+async function dealChain(deal: any) {
+  const token = await dealToken(repo, deal);
+  const hw = hotWallet();
+  return { token, sx: securexClient(token), env: await securexEnv(token), hw: hw && token ? hotWalletFor(hw, token) : hw };
+}
+
 async function approvalDeal(deal: any) {
   const ms = await repo.listMilestones(deal.id);
   return {
@@ -410,9 +417,11 @@ async function gateSecurexApproval(
   body: { signature?: unknown; permitDeadline?: unknown },
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
+  // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
+  const token = await dealToken(repo, deal);
   let chargeAmount: bigint | undefined;
   if (action.kind === 'charge') {
-    const env = await securexEnv();
+    const env = await securexEnv(token);
     chargeAmount = (await chargeAmountFor(deal.id, action.seq, env.decimals)) ?? undefined;
     if (!chargeAmount) {
       reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
@@ -420,7 +429,7 @@ async function gateSecurexApproval(
     }
   }
   const verdict = await checkApprovalSignature(
-    { env: securexEnv, dealKey: dealKeyAddress },
+    { env: () => securexEnv(token), dealKey: dealKeyAddress },
     await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
   );
   if (!verdict.ok) {
@@ -5108,10 +5117,10 @@ async function describeRail(network: Network) {
 
 /** What the buyer's deal address holds against what funding the deal takes. */
 async function fundingPosition(deal: any) {
-  const env = await securexEnv();
+  const { env, sx } = await dealChain(deal);
   const { toFund } = amountsOf(deal, env.decimals);
   const buyer = deal.buyerId ? await dealKeyAddress(deal.buyerId, deal.id) : null;
-  const balance = buyer ? await securex()!.sx.tokenBalance(buyer) : 0n;
+  const balance = buyer ? await sx.tokenBalance(buyer) : 0n;
   return { env, buyer, toFund, balance, shortfall: toFund > balance ? toFund - balance : 0n };
 }
 
@@ -5720,7 +5729,7 @@ async function applyCollectPermit(
 }
 
 /**
- * Platform modes part B: on a public crypto deal, the party's one-time
+ * Platform modes: on a public deal (crypto, and fiat since part C), the party's one-time
  * permit: a payout permit for the seller (at acceptance), a refund permit for
  * the buyer (when approving funding). It is the same permit as the return
  * permit below (spec section 4): it lets the hot wallet collect what the
@@ -5740,9 +5749,12 @@ async function applyCollectPermit(
  * answers. Returns false when it has answered the request.
  */
 async function gatePartyPermit(reply: any, deal: any, userId: string, party: 'BUYER' | 'SELLER', given: unknown): Promise<boolean> {
-  const hw = hotWallet();
+  const payoutReady = chainOf(deal) === 'securex' && !!hotWallet();
+  // In the deal's token, resolved only when a permit is asked for: the gate
+  // reads the hot wallet only then.
+  const hw = payoutReady && permitRequired(deal, party, false) ? (await dealChain(deal)).hw : null;
   const verdict = await checkPartyPermit(deal, party, given, {
-    payoutReady: chainOf(deal) === 'securex' && !!hw,
+    payoutReady,
     holder: () => dealKeyAddress(userId, deal.id),
     canCollect: (holder) => canCollect(hw!, holder),
     apply: async (holder, g) => {
@@ -5760,17 +5772,19 @@ async function gatePartyPermit(reply: any, deal: any, userId: string, party: 'BU
  * pays to my deal address (a tranche, a refund, the unused fund) back into my
  * SecureX account. Signed with my deal key, in my browser; applied at once.
  *
- * On a public crypto deal the same permit is the seller's payout permit and
+ * On a public deal the same permit is the seller's payout permit and
  * the buyer's refund permit (gatePartyPermit): `kind` says which, and what is
- * collected is paid on to the party's stamped wallet, never to an account.
+ * collected is paid on to the party's stamped wallet (or bank account, by
+ * wire, on a fiat deal), never to an account.
  */
 app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
-  const hw = hotWallet();
   const party = partyOf(u, deal);
-  if (chainOf(deal) !== 'securex' || !hw || !party) return reply.send({ needed: false });
+  if (chainOf(deal) !== 'securex' || !hotWallet() || !party) return reply.send({ needed: false });
+  // The permit is in the deal's token: a fiat deal's address holds its currency's mirror.
+  const hw = (await dealChain(deal)).hw!;
   const kind = permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
@@ -5783,8 +5797,8 @@ app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asy
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
-  const hw = hotWallet();
-  if (chainOf(deal) !== 'securex' || !hw || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
+  if (chainOf(deal) !== 'securex' || !hotWallet() || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
+  const hw = (await dealChain(deal)).hw!;
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   const applied = await applyCollectPermit(hw, holder, (req.body as any) ?? {});
@@ -6397,7 +6411,8 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   if (!own) {
     return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   }
-  const env = await securexEnv();
+  // The deal's own token: a fiat deal's funding permit is in its currency's mirror.
+  const { env } = await dealChain(deal);
   let chargeAmount: bigint | undefined;
   if (action.kind === 'charge') {
     chargeAmount = (await chargeAmountFor(id, action.seq, env.decimals)) ?? undefined;

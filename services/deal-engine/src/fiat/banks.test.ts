@@ -1,5 +1,7 @@
 import { ethers } from 'ethers';
-import { bankOrigin, currencyRemovalRefusal, mayActForBank, offeredCurrencies } from './banks';
+import {
+  bankOrigin, currencyRemovalRefusal, CurrencyTokenMissingError, dealTokenOf, mayActForBank, offeredCurrencies,
+} from './banks';
 
 const delubac = { id: 'b1', code: 'DELUBAC', active: true };
 it('a bank books its wires under its own origin', () => {
@@ -25,4 +27,30 @@ it('a currency leaves the list only with no mirror token and no deal that is not
   expect(currencyRemovalRefusal('EUR', { inUse: true, token: null })).toMatch(/deal that is not over is in EUR/);
   expect(currencyRemovalRefusal('EUR', { inUse: false, token: '0x0000000000000000000000000000000000000E0E' }))
     .toMatch(/mirror token stays listed/);
+});
+
+describe('dealTokenOf', () => {
+  const EUR = '0x0000000000000000000000000000000000000E0E';
+  it("a crypto deal is in the deployment's USDC mirror, without asking for a currency's token", async () => {
+    const lookup = jest.fn();
+    await expect(dealTokenOf({ rail: 'CRYPTO', currency: 'USDC' }, lookup)).resolves.toBeNull();
+    await expect(dealTokenOf({}, lookup)).resolves.toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  it("a fiat deal is in its currency's mirror token", async () => {
+    const lookup = jest.fn(async (c: string) => (c === 'EUR' ? EUR : null));
+    await expect(dealTokenOf({ rail: 'FIAT', currency: 'EUR' }, lookup)).resolves.toBe(EUR);
+    expect(lookup).toHaveBeenCalledWith('EUR');
+  });
+  it('a fiat deal whose currency has no token, or that has no currency, is refused', async () => {
+    const none = async () => null;
+    await expect(dealTokenOf({ rail: 'FIAT', currency: 'USDC' }, none)).rejects.toBeInstanceOf(CurrencyTokenMissingError);
+    await expect(dealTokenOf({ rail: 'FIAT', currency: 'USDC' }, none)).rejects.toThrow(/USDC/);
+    // Out of a route it is a 409 refusal, not a 500.
+    expect(new CurrencyTokenMissingError('USDC').statusCode).toBe(409);
+    const lookup = jest.fn();
+    const missing = dealTokenOf({ rail: 'FIAT', currency: null }, lookup);
+    await expect(missing).rejects.toBeInstanceOf(CurrencyTokenMissingError);
+    expect(lookup).not.toHaveBeenCalled();
+  });
 });

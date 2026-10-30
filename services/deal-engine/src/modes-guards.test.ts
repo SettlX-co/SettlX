@@ -107,9 +107,16 @@ describe('permitRequired', () => {
     expect(permitRequired(pubCrypto, 'SELLER', true)).toBeNull();
     expect(permitRequired(pubCrypto, 'BUYER', true)).toBeNull();
   });
-  it('a secure deal and a public fiat deal need neither', () => {
+  it('a secure deal needs neither', () => {
     expect(permitRequired({ privacy: 'SECURE', rail: 'CRYPTO' }, 'SELLER', false)).toBeNull();
-    expect(permitRequired({ privacy: 'PUBLIC', rail: 'FIAT' }, 'BUYER', false)).toBeNull();
+    expect(permitRequired({ privacy: 'SECURE', rail: 'FIAT' }, 'BUYER', false)).toBeNull();
+  });
+  it('a public fiat deal needs both, as a public crypto deal does', () => {
+    const pubFiat = { privacy: 'PUBLIC', rail: 'FIAT' };
+    expect(permitRequired(pubFiat, 'SELLER', false)).toBe('PAYOUT_PERMIT_REQUIRED');
+    expect(permitRequired(pubFiat, 'BUYER', false)).toBe('REFUND_PERMIT_REQUIRED');
+    expect(permitRequired(pubFiat, 'SELLER', true)).toBeNull();
+    expect(permitRequired(pubFiat, 'BUYER', true)).toBeNull();
   });
 });
 

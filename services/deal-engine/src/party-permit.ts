@@ -1,11 +1,12 @@
 /**
- * Platform modes part B: the payout and refund permits on a public crypto
- * deal (spec section 4). The seller gives a payout permit when accepting, the
- * buyer a refund permit when approving funding. Both are the return permit on
- * chain: an unlimited allowance from the party's deal address to the hot
- * wallet, applied at once (accounts/hot-wallet.ts applyReturnPermit), so the
- * engine can pay what the escrow releases to that address on to the party's
- * stamped wallet on the deal's chain.
+ * Platform modes: the payout and refund permits on a public deal (spec
+ * section 4; part C adds fiat deals). The seller gives a payout permit when
+ * accepting, the buyer a refund permit when approving funding. Both are the
+ * return permit on chain: an unlimited allowance from the party's deal
+ * address to the hot wallet, applied at once (accounts/hot-wallet.ts
+ * applyReturnPermit), so the engine can pay what the escrow releases to that
+ * address on to the party's stamped wallet on the deal's chain, or for a fiat
+ * deal to their bank account by wire.
  *
  * The chain is reached only through the injected deps, so the decision is
  * tested with fakes; server.ts wires the hot wallet in.
@@ -47,9 +48,11 @@ export async function checkPartyPermit(
   }
   const missing = permitRequired(deal, party, collectable);
   if (!missing) return { ok: true };
-  const wallet = party === 'SELLER' ? 'payout wallet' : 'refund wallet';
+  const onward = deal.rail === 'FIAT'
+    ? 'to your bank account by wire'
+    : `to your ${party === 'SELLER' ? 'payout wallet' : 'refund wallet'} on ${deal.chain}`;
   return {
     ok: false, status: 409, code: missing,
-    error: `sign the ${what} permit with your key vault first: it lets SettlX pay what the deal releases to you on to your ${wallet} on ${deal.chain}`,
+    error: `sign the ${what} permit with your key vault first: it lets SettlX pay what the deal releases to you on ${onward}`,
   };
 }

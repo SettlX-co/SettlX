@@ -38,7 +38,7 @@ import { DealRepository } from './deal.repository.js';
 import { resolvePartyAddress } from './party-address';
 import { secretOrUndefined } from './secrets';
 import { activeChain, chainOf } from './chain-wallets';
-import { securexSettlement, missionSeq } from './securex/runtime';
+import { securexSettlement, missionSeq, dealToken } from './securex/runtime';
 import { securex } from './securex.service';
 
 function settlxKey(): Keypair {
@@ -136,7 +136,7 @@ export class ReleaseOrchestrator {
       if (deal.escrowContractId) {
         return { contractId: deal.escrowContractId, timelockWindowSecs: deal.timelockWindowSecs ?? 60 * 24 * 3600 };
       }
-      const sx = securexSettlement(this.repo);
+      const sx = securexSettlement(this.repo, await dealToken(this.repo, deal));
       const r = await sx.provision(deal as any);
       await this.repo.setEscrowContract(dealId, r.contractId, r.timelockWindowSecs, 'ESCROW');
       await this.repo.attachSecurexEscrow(dealId, securex()!.escrow, r.contractId);
@@ -353,7 +353,7 @@ export class ReleaseOrchestrator {
     if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     if (chainOf(deal) === 'securex') {
-      const r = await securexSettlement(this.repo).fund(deal as any);
+      const r = await securexSettlement(this.repo, await dealToken(this.repo, deal)).fund(deal as any);
       return { invoiceFunded: r.invoiceFunded, feeCollected: r.feeCollected, fundTxHash: r.fundTxHash, feeTxHash: r.activateTxHash };
     }
 
@@ -459,7 +459,7 @@ export class ReleaseOrchestrator {
         // nothing from it without the buyer's signature, and there is no
         // wallet to pay to here: the SettlX seat receives it.
         if (!missionId) throw new Error('a SecureX charge is tied to an inspection mission');
-        return securexSettlement(this.repo).charge(deal as any, await missionSeq(this.repo, dealId, missionId));
+        return securexSettlement(this.repo, await dealToken(this.repo, deal)).charge(deal as any, await missionSeq(this.repo, dealId, missionId));
       }
     }
     // `Number('abc') > remaining` is false, so a non-numeric amount used to
@@ -575,7 +575,7 @@ export class ReleaseOrchestrator {
   } | null> {
     const deal = await this.repo.get(dealId);
     if (!deal) return null;
-    if (chainOf(deal) === 'securex') return securexSettlement(this.repo).close(deal as any);
+    if (chainOf(deal) === 'securex') return securexSettlement(this.repo, await dealToken(this.repo, deal)).close(deal as any);
 
     if (!this.inEscrow(deal)) {
       const remaining = (this.bufferAmountUsdc(deal) - Number(deal.bufferUsed ?? 0)).toFixed(7);
@@ -726,7 +726,7 @@ export class ReleaseOrchestrator {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
     if (chainOf(deal) === 'securex') {
-      return securexSettlement(this.repo).releaseMilestone(deal as any, milestoneId, approved ?? []);
+      return securexSettlement(this.repo, await dealToken(this.repo, deal)).releaseMilestone(deal as any, milestoneId, approved ?? []);
     }
 
     const milestones = await this.repo.listMilestones(dealId);
@@ -786,7 +786,7 @@ export class ReleaseOrchestrator {
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
     if (chainOf(deal) === 'securex') {
       // No unilateral path: the SecureX escrow refunds on two signatures only.
-      return securexSettlement(this.repo).refund(deal as any, approved ?? []);
+      return securexSettlement(this.repo, await dealToken(this.repo, deal)).refund(deal as any, approved ?? []);
     }
 
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
@@ -812,7 +812,7 @@ export class ReleaseOrchestrator {
   async refundDeadline(dealId: string): Promise<Date | null> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) return null;
-    if (chainOf(deal) === 'securex') return securexSettlement(this.repo).deadline(deal as any);
+    if (chainOf(deal) === 'securex') return securexSettlement(this.repo, await dealToken(this.repo, deal)).deadline(deal as any);
     return escrowDeadline(deal.escrowContractId);
   }
 

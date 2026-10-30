@@ -87,17 +87,18 @@ const PERMIT_REFUSAL = {
 export type PermitCode = (typeof PERMIT_REFUSAL)[keyof typeof PERMIT_REFUSAL]['code'];
 
 /**
- * On a public crypto deal, SettlX pays what the escrow releases to a party's
- * deal address on to that party's stamped wallet: the hot wallet must be
- * allowed to collect from the address first (the one-time permit, signed
- * with the party's key vault). The seller gives it when accepting (payout),
- * the buyer when approving funding (refund). `collectable` is whether the
- * hot wallet already may. Null when nothing is missing.
+ * On a public deal, SettlX pays what the escrow releases to a party's deal
+ * address on to that party's stamped wallet (crypto) or bank account (fiat,
+ * by wire): the hot wallet must be allowed to collect from the address first
+ * (the one-time permit, signed with the party's key vault). The seller gives
+ * it when accepting (payout), the buyer when approving funding (refund).
+ * `collectable` is whether the hot wallet already may. Null when nothing is
+ * missing.
  */
 export function permitRequired(
   deal: { privacy?: string | null; rail?: string | null }, party: 'BUYER' | 'SELLER', collectable: boolean,
 ): PermitCode | null {
-  if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || collectable) return null;
+  if (deal.privacy !== 'PUBLIC' || collectable) return null;
   return PERMIT_REFUSAL[party].code;
 }
 

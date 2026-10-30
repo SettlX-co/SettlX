@@ -61,7 +61,7 @@ describe('the payout and refund permit gate', () => {
       .toEqual(expect.objectContaining({ ok: false, code: 'DEAL_KEY_REQUIRED' }));
   });
 
-  it('a secure deal and a public fiat deal never reach the chain', async () => {
+  it('a secure deal never reaches the chain', async () => {
     const touched: string[] = [];
     const deps = fake({
       payoutReady: false,
@@ -69,7 +69,21 @@ describe('the payout and refund permit gate', () => {
       canCollect: async () => { touched.push('canCollect'); return false; },
     }).deps;
     expect(await checkPartyPermit({ privacy: 'SECURE', rail: 'CRYPTO' }, 'SELLER', undefined, deps)).toEqual({ ok: true });
-    expect(await checkPartyPermit({ privacy: 'PUBLIC', rail: 'FIAT' }, 'BUYER', undefined, deps)).toEqual({ ok: true });
+    expect(await checkPartyPermit({ privacy: 'SECURE', rail: 'FIAT' }, 'BUYER', undefined, deps)).toEqual({ ok: true });
     expect(touched).toEqual([]);
+  });
+
+  it('on a public fiat deal the permits are asked for, to pay on to the bank account, not a wallet on a chain', async () => {
+    const pubFiat = { privacy: 'PUBLIC', rail: 'FIAT', chain: null };
+    const seller = await checkPartyPermit(pubFiat, 'SELLER', undefined, fake().deps);
+    expect(seller).toEqual(expect.objectContaining({ ok: false, status: 409, code: 'PAYOUT_PERMIT_REQUIRED' }));
+    if (!seller.ok) {
+      expect(seller.error).toMatch(/bank account/);
+      expect(seller.error).not.toMatch(/wallet on|null/);
+    }
+    const buyer = await checkPartyPermit(pubFiat, 'BUYER', undefined, fake().deps);
+    expect(buyer).toEqual(expect.objectContaining({ ok: false, status: 409, code: 'REFUND_PERMIT_REQUIRED' }));
+    if (!buyer.ok) expect(buyer.error).toMatch(/bank account/);
+    expect(await checkPartyPermit(pubFiat, 'BUYER', { signature: '0xsig', deadline: '9999999999' }, fake().deps)).toEqual({ ok: true });
   });
 });
