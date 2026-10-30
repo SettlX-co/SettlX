@@ -28,7 +28,8 @@ export interface OnChainDeal {
 }
 
 export interface EraserDeps {
-  candidates(): Promise<Array<{ id: string; closedAt: Date }>>;
+  /** `privacy` PUBLIC: a public deal keeps everything and is skipped before anything on chain. */
+  candidates(): Promise<Array<{ id: string; closedAt: Date; privacy?: string | null }>>;
   readDeal(dealId: string): Promise<OnChainDeal>;
   balance(address: string): Promise<bigint>;
   pendingWithdrawals(dealId: string): Promise<number>;
@@ -49,6 +50,9 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
   const now = d.now ?? (() => Date.now());
   let erased = 0;
   for (const c of await d.candidates()) {
+    // Platform modes, part A: a public deal is never shredded, on chain or
+    // here. Skipped first; eraseDeal refuses it again as the last line.
+    if (c.privacy === 'PUBLIC') continue;
     if (now() - c.closedAt.getTime() < d.graceMs) continue;
     try {
       let on = await d.readDeal(c.id);

@@ -170,7 +170,8 @@ const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 100
 export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
   const r = await eraseClosedDeals({
-    candidates: async () => (await repo.closedUnerasedSecurexDeals()).map((d) => ({ id: d.id, closedAt: d.updatedAt })),
+    candidates: async () => (await repo.closedUnerasedSecurexDeals())
+      .map((d) => ({ id: d.id, closedAt: d.updatedAt, privacy: d.privacy })),
     readDeal: async (id) => sx.readDeal(chainDealId(id)),
     balance: (address) => sx.tokenBalance(address),
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),

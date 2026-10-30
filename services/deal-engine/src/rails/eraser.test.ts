@@ -2,14 +2,17 @@ import { eraseClosedDeals, type EraserDeps, type OnChainDeal } from './eraser';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number }> = {}) {
+function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null }> = {}) {
   const calls: string[] = [];
   const attested = new Set<bigint>();
   let chain: OnChainDeal = { state: over.state ?? 'Settled', buyer: '0xB', seller: '0xS' };
   const balances = over.balances ?? {};
   const deps: EraserDeps = {
-    candidates: async () => [{ id: 'd1', closedAt: new Date(Date.now() - (over.closedAgoMs ?? 600_000)) }],
-    readDeal: async () => chain,
+    candidates: async () => [{
+      id: 'd1', closedAt: new Date(Date.now() - (over.closedAgoMs ?? 600_000)),
+      ...(over.privacy !== undefined ? { privacy: over.privacy } : {}),
+    }],
+    readDeal: async () => { calls.push('read'); return chain; },
     balance: async (a) => balances[a] ?? 0n,
     pendingWithdrawals: async () => over.pending ?? 0,
     partyAttestation: async () => (over.partySig === false ? null : { nonce: 702n, signature: '0xseller' }),
@@ -30,7 +33,21 @@ describe('erasing closed deals', () => {
   it('shreds with SettlX and one party, purges the escrow, then erases', async () => {
     const w = world();
     expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 1 });
-    expect(w.calls).toEqual(['attest 703', 'attest 702', 'purge', 'erase']);
+    expect(w.calls).toEqual(['read', 'attest 703', 'attest 702', 'read', 'purge', 'erase']);
+  });
+
+  it('never touches a public deal: no read, no attestation, no purge, no erase', async () => {
+    const w = world({ privacy: 'PUBLIC' });
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+    expect(w.calls).toEqual([]);
+  });
+
+  it('erases a secure deal, and one from before the stamp (secure)', async () => {
+    for (const privacy of ['SECURE', null]) {
+      const w = world({ privacy });
+      expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 1 });
+      expect(w.calls).toContain('erase');
+    }
   });
 
   it('only erases in the database when the escrow is already purged', async () => {
@@ -38,7 +55,7 @@ describe('erasing closed deals', () => {
     await eraseClosedDeals(w.deps);
     w.calls.length = 0;
     await eraseClosedDeals(w.deps);
-    expect(w.calls).toEqual(['erase']);
+    expect(w.calls).toEqual(['read', 'erase']);
   });
 
   it('waits while money is left, a withdrawal runs, the grace period lasts, or no party has attested', async () => {
@@ -50,7 +67,7 @@ describe('erasing closed deals', () => {
       world({ state: 'Active' }),
     ]) {
       expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
-      expect(w.calls).toEqual([]);
+      expect(w.calls.filter((c) => c !== 'read')).toEqual([]);
     }
   });
 });
