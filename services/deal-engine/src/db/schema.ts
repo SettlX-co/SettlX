@@ -59,6 +59,8 @@ export const deals = pgTable('deals', {
   rail: text('rail').notNull().default('CRYPTO'),
   /** Fiat deals: ISO 4217 code. */
   currency: text('currency'),
+  /** Fiat deals: the bank holding the deal's currency at creation; never changed. */
+  bankId: uuid('bank_id'),
   /** Public crypto deals: the rails Network the money comes in and goes out on. */
   chain: text('chain'),
   buyerBankAccountId: uuid('buyer_bank_account_id'),
@@ -200,11 +202,31 @@ export const bankAccounts = pgTable('bank_accounts', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** The currencies Banque Delubac holds: what a fiat deal may be in. */
+/**
+ * Partner banks (platform modes part C): each holds fiat currencies, confirms
+ * the wires that arrive for its deals and sends the ones they pay out. Its
+ * operators are those of the institution named by its code.
+ */
+export const bankPartners = pgTable('bank_partners', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  accountHolder: text('account_holder').notNull(),
+  accountNumber: text('account_number').notNull(),
+  bic: text('bic'),
+  bankName: text('bank_name').notNull(),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** The currencies fiat deals may be in, each held by one partner bank. */
 export const fiatCurrencies = pgTable('fiat_currencies', {
   code: text('code').primaryKey(),
   addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   addedBy: uuid('added_by'),
+  bankId: uuid('bank_id').notNull(),
+  /** The currency's mirror token on SecureX, written once by `npm run fiat:token`; null until then, and not offered. */
+  token: text('token'),
 });
 
 /** Platform settings SettlX keeps in the admin interface (deal fees, in basis points). */

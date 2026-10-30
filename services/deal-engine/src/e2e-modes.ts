@@ -149,9 +149,10 @@ async function main() {
   // ---- the bank's currencies: SettlX only, audited ------------------------
   // XTS is ISO 4217's code reserved for testing: never a real currency of the bank's.
   // It is added and removed again around the fiat refusals below.
-  if ((await op.call('GET', '/v1/fiat-currencies')).includes('XTS')) await op.call('DELETE', '/v1/admin/fiat-currencies/XTS');
+  const codesOf = (list: Array<{ code: string }>) => list.map((c) => c.code);
+  if (codesOf(await op.call('GET', '/v1/admin/fiat-currencies')).includes('XTS')) await op.call('DELETE', '/v1/admin/fiat-currencies/XTS');
   await refusedWith('removing one not on the list', 404, null, answer(op, 'DELETE', '/v1/admin/fiat-currencies/XTS'));
-  const currencies: string[] = await op.call('POST', '/v1/admin/fiat-currencies', { code: 'EUR' });
+  const currencies = codesOf(await op.call('POST', '/v1/admin/fiat-currencies', { code: 'EUR' }));
   check('EUR is on the bank\'s list', currencies.includes('EUR'), JSON.stringify(currencies));
   await refusedWith('a currency that is not three letters is refused', 400, null, answer(op, 'POST', '/v1/admin/fiat-currencies', { code: 'EURO' }));
 
@@ -245,10 +246,10 @@ async function main() {
     createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'XXX' }));
   // The bank offers XTS for the length of this check; the seller holds no XTS account.
   check('SettlX puts XTS on the bank\'s list for this check',
-    (await op.call('POST', '/v1/admin/fiat-currencies', { code: 'xts' })).includes('XTS'));
+    codesOf(await op.call('POST', '/v1/admin/fiat-currencies', { code: 'xts' })).includes('XTS'));
   await refusedWith('fiat in a currency the bank offers but the seller does not hold', 409, 'CURRENCY_NOT_OFFERED',
     createDeal(fiatBuyer, fiatSeller.userId!, { ...fiat, currency: 'XTS' }));
-  check('and takes it off again', !(await op.call('DELETE', '/v1/admin/fiat-currencies/xts')).includes('XTS'));
+  check('and takes it off again', !codesOf(await op.call('DELETE', '/v1/admin/fiat-currencies/xts')).includes('XTS'));
   await refusedWith('fiat without a refund account', 409, 'BANK_ACCOUNT_REQUIRED',
     createDeal(fiatBuyer, fiatSeller.userId!, { rail: 'FIAT', currency: 'EUR' }));
   await refusedWith('fiat with someone else\'s account as the refund account', 409, 'BANK_ACCOUNT_REQUIRED',

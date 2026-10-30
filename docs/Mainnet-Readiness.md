@@ -81,7 +81,7 @@ any score it likes). A reviewer still makes every decision.
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
 | F1 | Cash into and out of company accounts | Platform | Waiting | On the bank's API (A7). |
-| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0036 or later (0033 is KYB, 0034 and 0035 platform modes). |
+| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0037 or later (0033 is KYB, 0034, 0035 and 0036 platform modes). |
 | F3 | Emails reaching inboxes, not spam: SPF, DKIM and DMARC on the sending domain | Platform | Open | |
 
 ## G. Chains to bridge

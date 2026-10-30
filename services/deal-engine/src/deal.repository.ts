@@ -11,6 +11,7 @@ import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
+import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -151,6 +152,8 @@ export class DealRepository {
     privacy: 'PUBLIC' | 'SECURE';
     rail: 'FIAT' | 'CRYPTO';
     currency?: string;
+    /** Fiat deals: the bank holding the currency now (fiat/banks.ts). */
+    bankId?: string;
     chain?: string;
     buyerBankAccountId?: string;
     buyerRefundWallet?: string;
@@ -194,6 +197,7 @@ export class DealRepository {
       privacy: input.privacy,
       rail: input.rail,
       currency: input.currency,
+      bankId: input.bankId,
       chain: input.chain,
       buyerBankAccountId: input.buyerBankAccountId,
       buyerRefundWallet: input.buyerRefundWallet,
@@ -1488,9 +1492,55 @@ export class DealRepository {
     return rows.map((r) => r.code);
   }
 
-  async addFiatCurrency(code: string, operatorId: string): Promise<void> {
+  /** Every listed currency with its bank and token, offered or not (see fiat/banks.ts offeredCurrencies). */
+  async listFiatCurrencyRows(): Promise<FiatCurrencyRow[]> {
+    return db.select({ code: schema.fiatCurrencies.code, bankId: schema.fiatCurrencies.bankId, token: schema.fiatCurrencies.token })
+      .from(schema.fiatCurrencies).orderBy(asc(schema.fiatCurrencies.code));
+  }
+
+  async fiatCurrency(code: string): Promise<FiatCurrencyRow | null> {
+    const [row] = await db.select({ code: schema.fiatCurrencies.code, bankId: schema.fiatCurrencies.bankId, token: schema.fiatCurrencies.token })
+      .from(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+    return row ?? null;
+  }
+
+  async addFiatCurrency(code: string, operatorId: string, bankId: string): Promise<void> {
     await db.insert(schema.fiatCurrencies)
-      .values({ code: code.toUpperCase(), addedBy: operatorId }).onConflictDoNothing();
+      .values({ code: code.toUpperCase(), addedBy: operatorId, bankId }).onConflictDoNothing();
+  }
+
+  async setCurrencyBank(code: string, bankId: string): Promise<void> {
+    await db.update(schema.fiatCurrencies).set({ bankId }).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+  }
+
+  /** Records the currency's mirror token, once: false when one is already recorded. */
+  async setCurrencyToken(code: string, token: string): Promise<boolean> {
+    const rows = await db.update(schema.fiatCurrencies).set({ token })
+      .where(and(eq(schema.fiatCurrencies.code, code.toUpperCase()), isNull(schema.fiatCurrencies.token)))
+      .returning({ code: schema.fiatCurrencies.code });
+    return rows.length > 0;
+  }
+
+  /** Is a deal that is not over in this currency? */
+  async fiatCurrencyInUse(code: string): Promise<boolean> {
+    const [row] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(and(eq(schema.deals.currency, code.toUpperCase()), notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES])))
+      .limit(1);
+    return !!row;
+  }
+
+  async listBankPartners(): Promise<BankPartner[]> {
+    return db.select().from(schema.bankPartners).orderBy(asc(schema.bankPartners.code));
+  }
+
+  async getBankPartner(id: string): Promise<BankPartner | null> {
+    const [row] = await db.select().from(schema.bankPartners).where(eq(schema.bankPartners.id, id));
+    return row ?? null;
+  }
+
+  async bankPartnerByCode(code: string): Promise<BankPartner | null> {
+    const [row] = await db.select().from(schema.bankPartners).where(eq(schema.bankPartners.code, code));
+    return row ?? null;
   }
 
   async removeFiatCurrency(code: string): Promise<void> {

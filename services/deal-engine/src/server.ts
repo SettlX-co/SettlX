@@ -66,6 +66,7 @@ import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
+import { offeredCurrencies } from './fiat/banks';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
@@ -1356,7 +1357,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   const sellerC: Party | null = sellerRow ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
   if (!buyerC || !sellerC) return reply.code(404).send({ error: 'unknown buyer or seller' });
   const [offered, sellerAccounts, refundAccount] = await Promise.all([
-    repo.listFiatCurrencies(),
+    offeredFiatCurrencies(),
     sellerRow ? repo.listBankAccounts(b.sellerId) : Promise.resolve([]),
     typeof b.buyerBankAccountId === 'string' && UUID_RE.test(b.buyerBankAccountId)
       ? repo.getBankAccount(b.buyerBankAccountId) : Promise.resolve(null),
@@ -1383,6 +1384,12 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // A Stellar refund wallet must exist and trust USDC, or no refund can ever reach it.
   if (checked.stamp.chain && checked.stamp.buyerRefundWallet
     && await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
+  // A fiat deal is stamped with the bank holding its currency now, and is in
+  // that currency from end to end (the deal page names EUR, not USDC).
+  const fiatCcy = checked.stamp.rail === 'FIAT' ? await repo.fiatCurrency(checked.stamp.currency!) : null;
+  if (checked.stamp.rail === 'FIAT' && !fiatCcy) {
+    return reply.code(409).send({ error: `${checked.stamp.currency} was just taken off the list`, code: 'CURRENCY_NOT_OFFERED' });
+  }
 
   const totalAmount = String(b.totalAmount ?? '0');
   // The schema pattern rejects non-numeric input but not zero — a deal for
@@ -1422,8 +1429,9 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         reference: userSuppliedReference ? b.reference : generateDealReference(),
         buyerId,
         sellerId: b.sellerId,
-        fundingCurrency: b.fundingCurrency ?? 'USDC',
-        payoutCurrency: b.payoutCurrency ?? 'USDC',
+        fundingCurrency: fiatCcy ? fiatCcy.code : (b.fundingCurrency ?? 'USDC'),
+        payoutCurrency: fiatCcy ? fiatCcy.code : (b.payoutCurrency ?? 'USDC'),
+        bankId: fiatCcy?.bankId,
         totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
         bufferAmount,
         // privacy, rail and what the rail needs, from checkCreate above.
@@ -4165,8 +4173,14 @@ app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, 
   return reply.code(204).send();
 });
 
-/** The currencies Banque Delubac holds, for fiat deals. */
-app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async () => repo.listFiatCurrencies());
+/** The codes a new fiat deal may be in: listed, its mirror token deployed and its bank active. */
+async function offeredFiatCurrencies(): Promise<string[]> {
+  const [rows, banks] = await Promise.all([repo.listFiatCurrencyRows(), repo.listBankPartners()]);
+  return offeredCurrencies(rows, banks);
+}
+
+/** The currencies a new fiat deal may be in. */
+app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async () => offeredFiatCurrencies());
 
 /** One person as a SettlX operator sees them: identity, KYC, mode, rails, bank accounts. */
 async function adminPersonView(userId: string) {
@@ -4268,26 +4282,84 @@ app.post('/v1/admin/bank-accounts/:id/verify', { preHandler: requireSettlx }, as
   return reply.send(account);
 });
 
+/** Every listed currency as SettlX sees it: its bank, its mirror token, and whether a new deal may be in it. */
+async function adminFiatCurrencies() {
+  const [rows, banks] = await Promise.all([repo.listFiatCurrencyRows(), repo.listBankPartners()]);
+  const offered = new Set(offeredCurrencies(rows, banks));
+  const byId = new Map(banks.map((bk) => [bk.id, bk]));
+  return rows.map((r) => ({
+    code: r.code, bankId: r.bankId, bankCode: byId.get(r.bankId)?.code ?? null, bankName: byId.get(r.bankId)?.name ?? null,
+    token: r.token, offered: offered.has(r.code),
+  }));
+}
+
+/** The bank a request names, or null after answering 404 for one that does not exist. */
+async function knownBank(reply: any, bankId: unknown) {
+  const bank = typeof bankId === 'string' && UUID_RE.test(bankId) ? await repo.getBankPartner(bankId) : null;
+  if (!bank) reply.code(404).send({ error: 'no such bank' });
+  return bank;
+}
+
+app.get('/v1/admin/banks', { preHandler: requireSettlx }, async (_req, reply) =>
+  reply.send((await repo.listBankPartners()).map((bk) => ({ id: bk.id, code: bk.code, name: bk.name, active: bk.active }))));
+
+app.get('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (_req, reply) => reply.send(await adminFiatCurrencies()));
+
+/**
+ * List a currency, held by the bank named; the bank may be left out only when
+ * exactly one is active. It is offered once its mirror token is deployed
+ * (`npm run fiat:token`).
+ */
 app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req, reply) => {
   const u = (req as any).user;
-  const code = normaliseCurrency((req.body as any)?.code);
+  const b = (req.body as any) ?? {};
+  const code = normaliseCurrency(b.code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
-  // Adding one already listed changes nothing, and is not recorded as a change.
-  if (!(await repo.listFiatCurrencies()).includes(code)) {
-    await repo.addFiatCurrency(code, u.sub);
-    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code });
+  let bankId: string;
+  if (b.bankId === undefined || b.bankId === null || b.bankId === '') {
+    const active = (await repo.listBankPartners()).filter((bk) => bk.active);
+    if (active.length !== 1) return reply.code(400).send({ error: 'bankId is required: name the bank that holds this currency' });
+    bankId = active[0].id;
+  } else {
+    const bank = await knownBank(reply, b.bankId);
+    if (!bank) return;
+    bankId = bank.id;
   }
-  return reply.code(201).send(await repo.listFiatCurrencies());
+  // Adding one already listed changes nothing, and is not recorded as a change.
+  if (!(await repo.fiatCurrency(code))) {
+    await repo.addFiatCurrency(code, u.sub, bankId);
+    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code, bankId });
+  }
+  return reply.code(201).send(await adminFiatCurrencies());
+});
+
+/** Move a currency to another bank. Deals already made keep the bank they were stamped with. */
+app.put('/v1/admin/fiat-currencies/:code/bank', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const code = normaliseCurrency((req.params as any).code);
+  if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const row = await repo.fiatCurrency(code);
+  if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
+  const bank = await knownBank(reply, (req.body as any)?.bankId);
+  if (!bank) return;
+  if (bank.id !== row.bankId) {
+    await repo.setCurrencyBank(code, bank.id);
+    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_BANK_CHANGED', { code, from: row.bankId, to: bank.id });
+  }
+  return reply.send(await adminFiatCurrencies());
 });
 
 app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, async (req, reply) => {
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
-  if (!(await repo.listFiatCurrencies()).includes(code)) return reply.code(404).send({ error: `${code} is not on the list` });
+  if (!(await repo.fiatCurrency(code))) return reply.code(404).send({ error: `${code} is not on the list` });
+  if (await repo.fiatCurrencyInUse(code)) {
+    return reply.code(409).send({ error: `a deal that is not over is in ${code}: it can be removed once those deals are over`, code: 'CURRENCY_IN_USE' });
+  }
   await repo.removeFiatCurrency(code);
   await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_REMOVED', { code });
-  return reply.send(await repo.listFiatCurrencies());
+  return reply.send(await adminFiatCurrencies());
 });
 
 /**
