@@ -78,6 +78,17 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
   const credits = await repo.depositCredits(deposits.map((d) => d.id));
   const withdrawals = await repo.dealWithdrawals(dealId);
   const milestones = await repo.listMilestones(dealId);
+  // The accounts a public fiat deal pays out to and refunds to, as they stand
+  // now: an account can be removed once its deal is over, so the record keeps
+  // its details, not only its id.
+  const bankAccount = async (id: string | null | undefined) => {
+    if (!id) return null;
+    const a: any = await repo.getBankAccount(id).catch(() => null);
+    return a ? {
+      id: a.id, userId: a.userId, holderName: a.holderName, accountNumber: a.accountNumber, bic: a.bic,
+      bankName: a.bankName, currency: a.currency, verifiedAt: a.verifiedAt, verifiedBy: a.verifiedBy,
+    } : { id };
+  };
   // Rail amounts are kept in the SecureX token's base units; the record says them in money.
   const decimals = await securex()?.sx.tokenDecimals().catch(() => null);
   const money = (v: string | null | undefined) => (v == null || decimals == null ? v ?? null : ethers.formatUnits(BigInt(v), decimals));
@@ -85,10 +96,19 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
     deal: {
       id: deal.id, reference: deal.reference, state: deal.state, settlementChain: deal.settlementChain,
       rail: deal.rail,
+      // Platform modes: public or secure, and where a public deal settles.
+      privacy: deal.privacy ?? null, currency: deal.currency ?? null, chain: deal.chain ?? null,
       createdAt: deal.createdAt, proposedAt: deal.proposedAt, activatedAt: deal.activatedAt, completedAt: deal.completedAt,
       updatedAt: deal.updatedAt, escrow: deal.escrowContractId ?? deal.escrowAddress ?? null,
     },
     parties: { buyer: await party(deal.buyerId), seller: await party(deal.sellerId) },
+    // Where the money of a public deal goes back to (the buyer's) and goes to (the seller's).
+    settlementAccounts: {
+      buyerBankAccountId: deal.buyerBankAccountId ?? null, sellerBankAccountId: deal.sellerBankAccountId ?? null,
+      buyerBankAccount: await bankAccount(deal.buyerBankAccountId),
+      sellerBankAccount: await bankAccount(deal.sellerBankAccountId),
+      buyerRefundWallet: deal.buyerRefundWallet ?? null, sellerPayoutWallet: deal.sellerPayoutWallet ?? null,
+    },
     amounts: {
       currency: deal.fundingCurrency, payoutCurrency: deal.payoutCurrency, total: String(deal.totalAmount),
       fee: deal.feeAmount, guarantyFund: deal.bufferAmount, funded: deal.fundedAmount,
