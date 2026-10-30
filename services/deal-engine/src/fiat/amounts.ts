@@ -13,6 +13,18 @@ import { depositGross, depositNet, withdrawNet } from '../rails/fees';
  * before it is issued, and on every wire order before it is sent.
  */
 
+/**
+ * A bank's own transaction reference in its one canonical form: trimmed,
+ * upper case, each inner run of white space one space. An arrival is unique
+ * per (bank, reference) as stored, so the same transaction typed as
+ * `dlb-1` and `DLB-1`, or `DLB  1` and `DLB 1`, is confirmed once. Its
+ * punctuation is the bank's and is kept: `DLB-1` and `DLB 1` stay two
+ * references. The arrival's step-up binds this same form.
+ */
+export function canonicalBankRef(v: string): string {
+  return v.trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
 /** One cent in the token's base units: 10^(decimals-2). */
 export function centUnit(decimals: number): bigint {
   if (!Number.isInteger(decimals) || decimals < 2) throw new Error('a mirror token for bank money carries at least 2 decimals');

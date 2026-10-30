@@ -29,7 +29,7 @@ export function dealKeyRegistrationRefusal(input: {
   if (input.replacesLockedKey) {
     return {
       status: 409,
-      error: 'this deal already has your key and it can no longer be replaced (the deal is accepted, has an escrow, or money reached your deal address): only registered again as it is',
+      error: 'this deal already has your key and it can no longer be replaced (the deal is accepted, has an escrow or an expected wire, or money reached your deal address): only registered again as it is',
     };
   }
   return null;
@@ -39,14 +39,17 @@ export function dealKeyRegistrationRefusal(input: {
  * A party's key on a deal is locked -- it may be registered again as it is,
  * never replaced by another address -- once anything names its address: on a
  * public deal from ACCEPTED on (the payout permit, the deposit's recipient),
- * on any deal once it has an escrow, and on any deal once the current address
+ * on any deal once it has an escrow, on any deal once the current address
  * holds money (`currentHoldsMoney`: a credited deposit, or the hot wallet
- * already allowed to collect from it).
+ * already allowed to collect from it), and the buyer's key once their fiat
+ * deal has an expected wire (`wireExpected`): every arrival on it is issued
+ * to the address fixed when the wire was opened.
  */
 export function dealKeyLocked(
   deal: { privacy?: string | null; state: string; escrowContractId?: string | null },
   currentHoldsMoney: boolean,
+  wireExpected = false,
 ): boolean {
-  if (currentHoldsMoney || !!deal.escrowContractId) return true;
+  if (currentHoldsMoney || wireExpected || !!deal.escrowContractId) return true;
   return deal.privacy === 'PUBLIC' && deal.state !== 'DRAFT' && deal.state !== 'PROPOSED';
 }

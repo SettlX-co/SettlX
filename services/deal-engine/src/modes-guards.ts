@@ -40,13 +40,13 @@ export function normaliseCurrency(v: unknown): string | undefined {
 }
 
 /**
- * A public fiat deal is not funded until part C of platform modes exists.
- * A public crypto deal is (part B): on its own chain, from its own deposit.
- * A public deal with no rail stamped is not known to be crypto, so it stays
- * blocked too.
+ * A public deal is funded on its rail: crypto (part B) on its own chain from
+ * its own deposit, fiat (part C) from what its wires issued to the buyer's
+ * deal address. A public deal with no rail stamped is not known to be either,
+ * so it stays blocked.
  */
 export function fundingBlocked(deal: { privacy?: string | null; rail?: string | null }): boolean {
-  return deal.privacy === 'PUBLIC' && deal.rail !== 'CRYPTO';
+  return deal.privacy === 'PUBLIC' && deal.rail !== 'CRYPTO' && deal.rail !== 'FIAT';
 }
 
 /**

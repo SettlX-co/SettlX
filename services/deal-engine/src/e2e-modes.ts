@@ -112,7 +112,8 @@ async function acceptBody(seller: Session, dealId: string, extra: Record<string,
   await registerKey(seller, vault, dealId);
   const { signature } = await signStep(seller, vault, dealId, 'activate');
   const body: Record<string, unknown> = { ...extra, signature };
-  if (deal.privacy === 'PUBLIC' && deal.rail === 'CRYPTO') {
+  // A public seller, crypto or fiat, gives the payout permit when accepting.
+  if (deal.privacy === 'PUBLIC') {
     const p = await seller.call('GET', `/v1/deals/${dealId}/securex/return-permit`);
     if (p.needed) {
       const w = await dealWallet(vault, dealId);
@@ -336,16 +337,16 @@ async function main() {
     await refusedWith('an account a running deal uses cannot be removed', 409, null, answer(fiatSeller, 'DELETE', `/v1/me/bank-accounts/${sellerAcct.id}`));
     check('a spare one can', (await answer(fiatSeller, 'DELETE', `/v1/me/bank-accounts/${sellerSpare.id}`)).status === 204);
 
-    // ---- funding a public deal is refused, at every entry -----------------
-    await refusedWith('finalising a public deal (SettlX proposes)', 409, 'PUBLIC_FUNDING_NOT_READY',
-      answer(op, 'POST', `/v1/deals/${fiatDealId}/finalise/propose`, {}));
-    await refusedWith('finalising a public deal (buyer approves)', 409, 'PUBLIC_FUNDING_NOT_READY',
-      answer(fiatBuyer, 'POST', `/v1/deals/${fiatDealId}/finalise/cosign`, {}));
-    await refusedWith('a bank transfer to fund a public deal', 409, 'PUBLIC_FUNDING_NOT_READY',
+    // ---- a public fiat deal is funded by its wire only (part C) ------------
+    await refusedWith('a bank transfer request naming the deal', 400, null,
       answer(fiatBuyer, 'POST', '/v1/transfers/bank/request', { amount: '1100', currency: 'EURC', dealId: fiatDealId }));
     if (after?.settlementChain === 'securex') {
-      await refusedWith('a deposit into a public deal', 409, 'PUBLIC_FUNDING_NOT_READY',
+      await refusedWith('a deposit into the fiat deal', 409, 'DEPOSIT_WRONG_CHAIN',
         answer(fiatBuyer, 'POST', `/v1/deals/${fiatDealId}/securex/deposits`, { network: chain }));
+      // Funding is no longer refused as such: the approval is, for what it lacks.
+      const unsigned = await answer(fiatBuyer, 'POST', `/v1/deals/${fiatDealId}/finalise/cosign`, {});
+      check('the buyer approving finalisation with no signatures is refused, for what it lacks',
+        unsigned.status >= 400 && unsigned.status < 500 && unsigned.body?.code !== 'PUBLIC_FUNDING_NOT_READY', `${unsigned.status} ${JSON.stringify(unsigned.body)}`);
     }
     await refusedWith('the legacy escrow step', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${fiatDealId}/escrow`, {}));
     await refusedWith('the legacy inspection step, which funds', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${fiatDealId}/inspection`, {}));

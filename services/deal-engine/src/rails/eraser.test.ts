@@ -2,7 +2,7 @@ import { eraseClosedDeals, type EraserDeps, type OnChainDeal } from './eraser';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null }> = {}) {
+function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number }> = {}) {
   const calls: string[] = [];
   const attested = new Set<bigint>();
   let chain: OnChainDeal = { state: over.state ?? 'Settled', buyer: '0xB', seller: '0xS' };
@@ -15,6 +15,7 @@ function world(over: Partial<{ state: string; balances: Record<string, bigint>; 
     readDeal: async () => { calls.push('read'); return chain; },
     balance: async (a) => balances[a] ?? 0n,
     pendingWithdrawals: async () => over.pending ?? 0,
+    unissuedArrivals: async () => over.unissued ?? 0,
     partyAttestation: async () => (over.partySig === false ? null : { nonce: 702n, signature: '0xseller' }),
     platformAttestation: async () => ({ nonce: 703n, signature: '0xplatform' }),
     attest: async (_id, nonce) => {
@@ -69,5 +70,18 @@ describe('erasing closed deals', () => {
       expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
       expect(w.calls.filter((c) => c !== 'read')).toEqual([]);
     }
+  });
+
+  it("waits while a confirmed wire is not issued yet: its tokens are still to reach the buyer's deal address", async () => {
+    // Every balance reads zero, yet the bank holds money the deal key is owed.
+    const w = world({ unissued: 1 });
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+    expect(w.calls.filter((c) => c !== 'read')).toEqual([]);
+    // Already purged on chain: the database (and the deal's keys) still stay.
+    const purged = world({ unissued: 1 });
+    await purged.deps.purge('d1');
+    purged.calls.length = 0;
+    expect(await eraseClosedDeals(purged.deps)).toEqual({ erased: 0 });
+    expect(purged.calls).not.toContain('erase');
   });
 });

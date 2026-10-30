@@ -764,9 +764,13 @@ export class DealRepository {
   }
 
   // --- bank-transfer funding requests (manual reconciliation rail) ---
+  /**
+   * A secure user's account top-up by wire. Never for a deal: a public fiat
+   * deal is funded by its expected wire (fiat_expected_wires); the deal and
+   * PAYOUT rows of the old fiat path stay only as history.
+   */
   async createBankTransferRequest(input: {
     userId: string; amount: string; currency: 'USDC' | 'EURC'; note?: string;
-    dealId?: string; direction?: 'DEPOSIT' | 'PAYOUT';
   }) {
     // Short, human-friendly, collision-checked reference for the wire memo.
     let reference: string;
@@ -783,7 +787,7 @@ export class DealRepository {
         })),
         referenceBidx: await blindIndex(keys(), reference, 'ci'),
         amount: input.amount, currency: input.currency,
-        dealId: input.dealId ?? null, direction: input.direction ?? 'DEPOSIT',
+        dealId: null, direction: 'DEPOSIT',
       } as any)
       .returning();
     return openRow(keys(), 'bank_transfer_requests', row);
@@ -1648,6 +1652,17 @@ export class DealRepository {
       .where(and(eq(schema.fiatArrivals.status, 'CONFIRMED'), isNull(schema.fiatArrivals.issuedAt)))
       .orderBy(asc(schema.fiatArrivals.createdAt));
     return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  /** How many of the deal's confirmed arrivals are not issued yet (the eraser waits for none). */
+  async unissuedArrivalCount(dealId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.fiatArrivals)
+      .where(and(
+        eq(schema.fiatArrivals.dealId, dealId),
+        eq(schema.fiatArrivals.status, 'CONFIRMED'),
+        isNull(schema.fiatArrivals.issuedAt),
+      ));
+    return Number(n);
   }
 
   /** An unmatched wire the bank sent back: UNMATCHED -> RETURNED only; false for any other. */

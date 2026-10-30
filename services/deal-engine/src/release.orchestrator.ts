@@ -126,7 +126,7 @@ export class ReleaseOrchestrator {
     if (!deal) throw new Error('deal not found');
     // Platform modes: a public fiat deal is not funded until part C exists; a
     // public crypto deal is, through SecureX only (its deposit, its chain).
-    if (fundingBlocked(deal)) throw new Error('funding for public deals is coming');
+    if (fundingBlocked(deal)) throw new Error('a public deal with no rail is not funded');
     if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
 
     // A SecureX deal is a record inside the one shared escrow, created with
@@ -349,7 +349,7 @@ export class ReleaseOrchestrator {
     if (!deal) throw new Error('deal not found');
     // Platform modes: a public fiat deal is not funded until part C exists; a
     // public crypto deal is, through SecureX only (its deposit, its chain).
-    if (fundingBlocked(deal)) throw new Error('funding for public deals is coming');
+    if (fundingBlocked(deal)) throw new Error('a public deal with no rail is not funded');
     if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     if (chainOf(deal) === 'securex') {

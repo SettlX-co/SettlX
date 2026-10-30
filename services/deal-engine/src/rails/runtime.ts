@@ -202,6 +202,7 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     readDeal: async (id) => sx.readDeal(chainDealId(id)),
     balance: (address) => sx.tokenBalance(address),
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
+    unissuedArrivals: (id) => repo.unissuedArrivalCount(id),
     partyAttestation: async (id) => {
       const sigs = await repo.partySignatures(id, 'destroy');
       const party = sigs.SELLER ? 'SELLER' : sigs.BUYER ? 'BUYER' : null;

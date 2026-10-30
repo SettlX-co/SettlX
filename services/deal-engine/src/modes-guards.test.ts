@@ -57,14 +57,14 @@ describe('normaliseCurrency', () => {
 });
 
 describe('fundingBlocked', () => {
-  it('blocks a public fiat deal only: public crypto is funded on its chain (part B)', () => {
-    expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'FIAT' })).toBe(true);
+  it('a public deal is funded on its rail: crypto (part B) and fiat (part C)', () => {
+    expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'FIAT' })).toBe(false);
     expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'CRYPTO' })).toBe(false);
     expect(fundingBlocked({ privacy: 'SECURE', rail: 'CRYPTO' })).toBe(false);
     // A row from before the stamp existed reads as secure (the migration's default).
     expect(fundingBlocked({})).toBe(false);
   });
-  it('a public deal with no rail stamped is blocked: it is not known to be crypto', () => {
+  it('a public deal with no rail stamped is blocked: it is not known to be crypto or fiat', () => {
     expect(fundingBlocked({ privacy: 'PUBLIC' })).toBe(true);
     expect(fundingBlocked({ privacy: 'PUBLIC', rail: null })).toBe(true);
   });

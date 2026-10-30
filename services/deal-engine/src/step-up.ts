@@ -1,4 +1,5 @@
 import { actionId } from './mfa';
+import { canonicalBankRef } from './fiat/amounts';
 
 /**
  * Step-up authentication on money movement — see docs/Authentication-Spec.md
@@ -147,10 +148,13 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.userId && raw.legs ? { op: 'account-withdraw', userId: String(raw.userId), legs: String(raw.legs) } : null;
     case 'compliance-read':
       return raw.dealId ? { op: 'compliance-read', dealId: String(raw.dealId) } : null;
-    case 'fiat-arrival':
-      return raw.expectedId && raw.bankRef && raw.amount
-        ? { op: 'fiat-arrival', expectedId: String(raw.expectedId), bankRef: String(raw.bankRef), amount: String(raw.amount) }
+    case 'fiat-arrival': {
+      // The bank reference as the desk records it (fiat/desk.ts parseArrival).
+      const bankRef = raw.bankRef ? canonicalBankRef(String(raw.bankRef)) : '';
+      return raw.expectedId && bankRef && raw.amount
+        ? { op: 'fiat-arrival', expectedId: String(raw.expectedId), bankRef, amount: String(raw.amount) }
         : null;
+    }
     case 'wire-sent':
       return raw.orderId && raw.bankRef
         ? { op: 'wire-sent', orderId: String(raw.orderId), bankRef: String(raw.bankRef) }

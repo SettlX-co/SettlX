@@ -1,6 +1,6 @@
 import { TERMINAL_DEAL_STATES } from '../deal.repository';
 import { mayActForBank } from './banks';
-import { parseMoney } from './amounts';
+import { canonicalBankRef, parseMoney } from './amounts';
 
 /**
  * The bank desk's rules (platform modes part C): who confirms an arrival,
@@ -56,8 +56,8 @@ function realDate(s: string): boolean {
 
 /**
  * What the bank's operator says arrived: the amount, the value date (not
- * after `today`, YYYY-MM-DD), the bank's own transaction reference and an
- * optional note.
+ * after `today`, YYYY-MM-DD), the bank's own transaction reference (in its
+ * canonical form) and an optional note.
  */
 export function parseArrival(body: unknown, today: string):
   { ok: true; value: { amount: string; valueDate: string; bankRef: string; note?: string } } | { ok: false; error: string } {
@@ -67,7 +67,9 @@ export function parseArrival(body: unknown, today: string):
   const valueDate = typeof b.valueDate === 'string' ? b.valueDate.trim() : '';
   if (!realDate(valueDate)) return { ok: false, error: 'value date: give the date the wire was credited, as YYYY-MM-DD' };
   if (valueDate > today) return { ok: false, error: 'value date: a wire cannot be credited after today' };
-  const bankRef = typeof b.bankRef === 'string' ? b.bankRef.trim() : '';
+  // Canonical (fiat/amounts.ts): the unique (bank, reference) cannot be
+  // passed twice by typing one transaction two ways.
+  const bankRef = typeof b.bankRef === 'string' ? canonicalBankRef(b.bankRef) : '';
   if (!BANK_REF_RE.test(bankRef)) {
     return { ok: false, error: 'bank reference: give the bank\'s own transaction reference, 1 to 64 letters, digits, spaces or . _ / -' };
   }

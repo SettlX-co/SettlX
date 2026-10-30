@@ -389,10 +389,12 @@ async function depositStillComing(reply: any, deal: any): Promise<boolean> {
   if (!mustWaitForDeposit(deal, opened, pos.shortfall)) return false;
   const left = ethers.formatUnits(pos.shortfall, pos.env.decimals);
   reply.code(409).send({
-    // A public deal is funded by its deposit alone: no account tops it up.
-    error: opened
-      ? `your deposit has not arrived yet: ${left} still to come. Approve once it has.`
-      : `fund the deal on ${deal.chain} first: ${left} to bring. Approve once it has arrived.`,
+    // A public deal is funded by its deposit, or its wires, alone: no account tops it up.
+    error: deal.rail === 'FIAT'
+      ? `your wire has not fully arrived yet: ${left} ${deal.currency} still to come. Approve once it has.`
+      : opened
+        ? `your deposit has not arrived yet: ${left} still to come. Approve once it has.`
+        : `fund the deal on ${deal.chain} first: ${left} to bring. Approve once it has arrived.`,
     code: 'DEPOSIT_PENDING',
   });
   return true;
@@ -1616,7 +1618,8 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (!isDealParty((req as any).user, deal)) return reply.code(404).send({ error: 'not_found' });
-  if (deal.privacy !== 'PUBLIC') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
+  // A public fiat deal's payouts are wire orders: GET /v1/deals/:id/wire.
+  if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
   const env = await securexEnv();
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.listPublicPayouts(id);
@@ -2238,7 +2241,7 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
   // moment to give theirs. Accepting moves no money: funding comes at
-  // finalisation, which refuses a public fiat deal (refusePublicFunding).
+  // finalisation.
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
   // A public crypto deal: the seller's payout permit, given once, now.
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
@@ -2266,9 +2269,11 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
  * finalisation is funding it. What the buyer already deposited goes back by
  * the passes that already handle a CANCELLED deal: on a public crypto deal
  * the payout pass refunds the buyer's deal address to the refund wallet
- * (reason REFUND), on a secure one the account sweep credits it to the
- * buyer's account. So on a public crypto deal the buyer gives the refund
- * permit now if they have a deal address and have not given it yet.
+ * (reason REFUND), on a public fiat deal the fiat payout pass refunds what
+ * its wires issued there to the refund bank account (REFUND), on a secure
+ * one the account sweep credits it to the buyer's account. So on a public
+ * deal the buyer gives the refund permit now if they have a deal address and
+ * have not given it yet.
  */
 app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -2300,10 +2305,11 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
     }
     if (!(await requireStepUp(req, reply, { op: 'deal-cancel', dealId: id }))) return;
   }
-  // A public crypto deal refunds the buyer's deal address on to their refund
-  // wallet: the hot wallet must be allowed to collect from it. Only the buyer
-  // can sign that; an operator's cancel leaves it to the buyer to give it.
-  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && deal!.rail === 'CRYPTO' && chainOf(deal!) === 'securex' && hotWallet()
+  // A public deal refunds the buyer's deal address on to their refund wallet
+  // (crypto) or, by a wire order, their refund bank account (fiat): the hot
+  // wallet must be allowed to collect from it. Only the buyer can sign that;
+  // an operator's cancel leaves it to the buyer to give it.
+  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && chainOf(deal!) === 'securex' && hotWallet()
     && await dealKeyAddress(u.userId, id)
     && !(await gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit))) return;
   try { await repo.cancelDeal(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
@@ -2367,14 +2373,19 @@ async function refuseWalletCannotReceive(reply: any, chain: string, wallet: stri
 
 /**
  * Public money moves deal in, deal out, on its own rail (parts B and C of
- * platform modes). A public crypto deal is funded (part B): on its own chain,
- * from its own deposit, through SecureX. A public fiat deal is not until
- * part C, and neither is a public deal settled anywhere but SecureX, so no
- * public money can enter the secure accounts path.
+ * platform modes), through SecureX: a public crypto deal from its own deposit
+ * on its own chain (part B), a public fiat deal from what its wires issued to
+ * the buyer's deal address (part C). A public deal settled anywhere but
+ * SecureX, or with no rail stamped, is not funded, so no public money can
+ * enter the secure accounts path.
  */
 function refusePublicFunding(reply: any, deal: { privacy: string; rail?: string | null; settlementChain?: string | null; context?: any }): boolean {
-  if (!fundingBlocked(deal) && !publicOffSecurex(deal, chainOf(deal))) return false;
-  reply.code(409).send({ error: 'funding for public deals is coming', code: 'PUBLIC_FUNDING_NOT_READY' });
+  if (publicOffSecurex(deal, chainOf(deal))) {
+    reply.code(409).send({ error: 'a public deal is funded through SecureX only', code: 'PUBLIC_FUNDING_NOT_READY' });
+    return true;
+  }
+  if (!fundingBlocked(deal)) return false;
+  reply.code(409).send({ error: 'a public deal with no rail is not funded', code: 'PUBLIC_FUNDING_NOT_READY' });
   return true;
 }
 
@@ -2514,8 +2525,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // claimed deal), nor can a second execution of the same quorum.
   if (!(await claimFundingOr409(reply, id))) return;
 
-  // threshold met -> provision escrow (always, regardless of funding method:
-  // a fiat-funded deal still needs a contract to mint into once its wire lands)
+  // threshold met -> provision escrow, in the deal's token (its currency's
+  // mirror on a public fiat deal), then fund it
   let contractId: string, timelockWindowSecs: number;
   try {
     await repo.updateContext(id, { multisigThresholdMet: true });
@@ -2530,26 +2541,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // rolling timelock is what actually gets enforced and moves forward on release.
   await repo.setRefundDeadline(id, new Date(Date.now() + timelockWindowSecs * 1000));
 
-  const deal = await repo.get(id);
-  if (deal?.rail === 'FIAT') {
-    // Funding deferred to a dealId-scoped bank transfer — see /v1/transfers/bank/:id/confirm.
-    await repo.markProposalExecuted(id, 'FINALISE', '');
-    // Only provisioned: the escrow holds nothing until the wire is confirmed,
-    // which claims the funding again. Until then the deal can be cancelled.
-    await repo.releaseFundingClaim(id);
-    // The fee is no longer added on top. It is drawn FROM the buffer at
-    // completion (see release.orchestrator.ts closeEscrow), so a buyer wiring
-    // total + fee + buffer would be over-invoiced by the fee — and the surplus
-    // returned at close would silently absorb the difference.
-    const outlay = deal.bufferLocation === 'ESCROW'
-      ? Number(deal.totalAmount) + Number(deal.bufferAmount ?? 0)
-      : Number(deal.totalAmount) + Number(deal.feeAmount ?? 0) + Number(deal.bufferAmount ?? 0);
-    return reply.send({
-      status: 'AWAITING_FUNDING', state: deal.state, escrowContractId: contractId,
-      amountDue: outlay.toFixed(2),
-    });
-  }
-
+  // Every deal is funded here, a public fiat one too: from what its wires
+  // issued to the buyer's deal address, as a public crypto deal is from its
+  // deposit (depositStillComing refused the buyer's approval while short).
   const { state, controllerId, fundTxHash } = await activateDeal(id);
   await repo.markProposalExecuted(id, 'FINALISE', fundTxHash ?? '');
   return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, controllerId });
@@ -3592,6 +3586,11 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
   const u = (req as any).user;
   if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
   const { amount, currency, note, dealId } = (req.body as any) ?? {};
+  // A deal is funded by its own expected wire (GET /v1/deals/:id/wire), never
+  // by a transfer request: this route only tops up a secure account.
+  if (dealId !== undefined && dealId !== null && dealId !== '') {
+    return reply.code(400).send({ error: 'a deal is paid by the wire shown on its page, not by a transfer request' });
+  }
   // Number(amount) <= 0 alone lets non-numeric input through: NaN <= 0 is
   // false, so "not-a-number" passed this check and reached the numeric
   // `amount` column's INSERT, which failed as a raw query-dumping 500.
@@ -3599,19 +3598,10 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
     return reply.code(400).send({ error: 'amount must be a positive number' });
   }
   if (currency !== 'USDC' && currency !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
-  // A wire with no deal tops up the user's own balance: public users have none.
-  if (!dealId && await refusePublicAccount(req, reply)) return;
-  if (dealId) {
-    const deal = await repo.get(dealId);
-    if (!deal) return reply.code(404).send({ error: 'deal not found' });
-    if (deal.buyerId !== u.userId) return reply.code(403).send({ error: 'only this deal\'s buyer can fund it' });
-    // A public fiat deal is funded through part C's flow, not this request.
-    if (refusePublicFunding(reply, deal)) return;
-    if (deal.rail !== 'FIAT') return reply.code(409).send({ error: 'this deal is not set up for fiat funding' });
-  }
+  // A wire tops up the user's own balance: public users have none.
+  if (await refusePublicAccount(req, reply)) return;
   const row = await repo.createBankTransferRequest({
     userId: u.userId, amount: String(amount), currency, note: typeof note === 'string' ? note.slice(0, 300) : undefined,
-    dealId: dealId || undefined, direction: 'DEPOSIT',
   });
   return reply.code(201).send({ ...row, bankDetails: DEMO_BANK_DETAILS });
 });
@@ -3639,6 +3629,12 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   const { amount, note } = (req.body as any) ?? {};
   const row = await repo.getBankTransferRequest(id);
   if (!row) return reply.code(404).send({ error: 'not_found' });
+  // The old fiat deal path (a deal funded by a transfer request, a seller's
+  // PAYOUT wire on top of the released tokens) is gone: a public fiat deal's
+  // wires are its expected wire and its wire orders.
+  if (row.dealId || row.direction === 'PAYOUT') {
+    return reply.code(409).send({ error: 'this wire belonged to the old deal path and is no longer confirmed here' });
+  }
   if (row.status !== 'PENDING') return reply.code(409).send({ error: `already ${row.status}` });
   const confirmedAmount = amount ? String(amount) : row.amount;
   if (!Number.isFinite(Number(confirmedAmount)) || Number(confirmedAmount) <= 0) {
@@ -3649,40 +3645,9 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   // have seen in the bank statement. Nothing on chain can contradict them, so
   // this is the one endpoint where the operator's word IS the money — which
   // makes a fresh assertion at the moment of confirmation worth more here than
-  // almost anywhere else. Bound to the request id rather than the amount: the
-  // amount minted is the deal's own fixed invoice, not the figure typed here.
+  // almost anywhere else. Bound to the request id: the figure typed here is
+  // checked above, and the request names whose account it tops up.
   if (!(await requireStepUp(req, reply, { op: 'bank-confirm', requestId: String(id) }))) return;
-
-  // PAYOUT (seller fiat payout traceability): no mint, the on-chain release
-  // already paid the seller — this just records the wire as sent.
-  if (row.direction === 'PAYOUT') {
-    const updated = await repo.confirmBankTransferRequest(id, {
-      reviewedBy: u.institution, amount: confirmedAmount, reviewNote: note,
-    });
-    return reply.send(updated);
-  }
-
-  // DEPOSIT scoped to a deal awaiting fiat funding: fund the escrow and
-  // activate exactly as the automatic (crypto) path does — the wired amount
-  // the operator confirms here is a reconciliation record, not what actually
-  // gets minted (that's always the deal's own fixed invoice/fee amounts).
-  if (row.dealId) {
-    const deal = await repo.get(row.dealId);
-    if (deal && refusePublicFunding(reply, deal)) return;
-    if (!deal?.escrowContractId) return reply.code(409).send({ error: 'this deal\'s escrow is not provisioned yet' });
-    if (deal.state !== 'ACCEPTED' || (deal.context as any)?.escrowFunded) {
-      return reply.code(409).send({ error: 'this deal is not awaiting fiat funding' });
-    }
-    // Claimed under the deal row lock: a cancel arriving now is refused, and
-    // one that won the lock first makes this refuse (the deal is CANCELLED).
-    if (!(await claimFundingOr409(reply, row.dealId))) return;
-    const { fundTxHash } = await activateDeal(row.dealId);
-    await repo.markProposalExecuted(row.dealId, 'FINALISE', fundTxHash ?? '');
-    const updated = await repo.confirmBankTransferRequest(id, {
-      reviewedBy: u.institution, amount: confirmedAmount, mintTxHash: fundTxHash, reviewNote: note,
-    });
-    return reply.send({ ...updated, explorer: `https://stellar.expert/explorer/testnet/tx/${fundTxHash}` });
-  }
 
   const { mintToAccount, sacFor } = await import('@settlx/settlement');
   const tokenSac = sacFor(row.currency as 'USDC' | 'EURC');
@@ -3766,7 +3731,7 @@ app.post('/v1/deals/:id/compliance', { preHandler: requireOperator }, async (req
  */
 function refuseLegacyForPublic(reply: any, deal: { privacy?: string | null }): boolean {
   if (!legacyLifecycleRefused(deal)) return false;
-  reply.code(409).send({ error: 'a public deal is funded through its own deposit, not this route', code: 'PUBLIC_FUNDING_NOT_READY' });
+  reply.code(409).send({ error: 'a public deal is funded through its own deposit or wire, not this route', code: 'PUBLIC_FUNDING_NOT_READY' });
   return true;
 }
 
@@ -4644,19 +4609,8 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   const newDeadline = await orch.refundDeadline(id).catch(() => null);
   if (newDeadline) await repo.setRefundDeadline(id, newDeadline);
 
-  // Seller chose fiat payout: the tranche still lands in their crypto wallet
-  // on-chain exactly as above, but queue a wire so an operator can pay them
-  // by bank and track it — no burn/deduction of the crypto balance.
-  const dealForPayout = await repo.get(id);
-  if (dealForPayout?.rail === 'FIAT' && dealForPayout.sellerId) {
-    await repo.createBankTransferRequest({
-      userId: dealForPayout.sellerId,
-      amount: m.trancheAmount ?? String((Number(dealForPayout.totalAmount) * m.pct) / 100),
-      currency: dealForPayout.payoutCurrency as 'USDC' | 'EURC',
-      dealId: id, direction: 'PAYOUT',
-      note: `Milestone #${m.seq} — ${m.title}`,
-    });
-  }
+  // A fiat seller is paid once: the fiat payout pass collects the released
+  // tokens from their deal address and orders the wire (fiat/payouts.ts).
 
   return reply.send({
     kind: 'RELEASE',
@@ -5043,13 +4997,20 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     const replacing = !!current && current.toLowerCase() !== key.address.toLowerCase();
     const holdsMoney = async (address: string) => {
       if (await repo.addressHasCreditedDeposit(address)) return true;
+      // In the deal's token: a fiat deal's permit is on its currency's mirror.
       const hw = hotWallet();
-      return !!hw && await canCollect(hw, address);
+      if (!hw) return false;
+      const token = await dealToken(repo, deal!);
+      return canCollect(token ? hotWalletFor(hw, token) : hw, address);
     };
+    // A fiat deal's arrivals are issued to the buyer's address fixed when
+    // its expected wire was opened: the buyer's key stays that address.
+    const wireExpected = async () => deal!.buyerId === subjectId && deal!.rail === 'FIAT'
+      && !!(await repo.expectedWireForDeal(dealId));
     const refusal = dealKeyRegistrationRefusal({
       caller: u, deal,
       addressTaken: deal ? await repo.dealKeyAddressTaken(key.address, dealId, subjectId) : false,
-      replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!)),
+      replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!), await wireExpected()),
     });
     if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
   }
@@ -5212,6 +5173,8 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
   if (deal.state === 'CANCELLED') return reply.code(409).send({ error: 'this deal is cancelled: nothing more can be paid into it' });
+  // A fiat deal is funded by wire only, never by a crypto deposit.
+  if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
   // A public deal is funded on its own chain: that is the default, and any other is refused.
   const askedNetwork = (req.body as any)?.network;
@@ -5290,6 +5253,7 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });

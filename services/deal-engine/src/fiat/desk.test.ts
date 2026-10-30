@@ -76,6 +76,20 @@ describe('reading an arrival', () => {
     expect(parseArrival(null, today).ok).toBe(false);
   });
 
+  it('keeps the bank reference in one canonical form, so one bank transaction typed two ways is confirmed once', () => {
+    const ref = (bankRef: string) => {
+      const r = parseArrival({ ...good, bankRef }, today);
+      return r.ok ? r.value.bankRef : null;
+    };
+    // Upper case, trimmed, inner runs of spaces collapsed to one.
+    expect(ref('dlb-1')).toBe('DLB-1');
+    expect(ref('DLB-1')).toBe('DLB-1');
+    expect(ref(' DLB  1 ')).toBe('DLB 1');
+    expect(ref('dlb 1')).toBe(ref('DLB  1'));
+    // Punctuation is the bank's: a dash and a space are different references.
+    expect(ref('DLB-1')).not.toBe(ref('DLB 1'));
+  });
+
   it('accepts a 64-character reference and a 300-character note', () => {
     expect(parseArrival({ ...good, bankRef: 'A'.repeat(64), note: 'n'.repeat(300) }, today).ok).toBe(true);
   });
