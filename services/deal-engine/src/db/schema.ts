@@ -958,6 +958,8 @@ export const railCursors = pgTable('rail_cursors', {
 /**
  * A withdrawal from a SecureX deal address to another chain.
  * REQUESTED -> BURNED -> PAID, or -> FAILED before anything was burned.
+ * A public deal's payout or refund (purpose PUBLIC_*) is HELD instead of
+ * FAILED or STUCK, and retried (rails/withdrawals.ts).
  */
 export const securexWithdrawals = pgTable('securex_withdrawals', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -989,6 +991,12 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   burnTx: text('burn_tx'),
   payTx: text('pay_tx'),
   error: text('error'),
+  /** ACCOUNT, or PUBLIC_PAYOUT / PUBLIC_REFUND: a public deal paying a party's stamped wallet (rails/public-payouts.ts). */
+  purpose: text('purpose').notNull().default('ACCOUNT'),
+  /** PUBLIC_PAYOUT: the latest milestone released when it was collected. */
+  milestoneSeq: integer('milestone_seq'),
+  /** PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each. */
+  collectRef: text('collect_ref').unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({

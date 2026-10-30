@@ -386,7 +386,7 @@ export interface AccountEntry {
 }
 export interface AccountWithdrawal {
   id: string; network: RailNetwork; destination: string; amount: string; fee: string; net: string;
-  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
 }
 export interface SecurexAccount {
   balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
@@ -416,7 +416,7 @@ export interface WithdrawalLatest {
   requestedAt: string | null; passSeconds: number;
   legs: Array<{
     id: string; network: RailNetwork; destination: string; amount: string; net: string;
-    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED';
+    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD';
     burnTx: string | null; payTx: string | null; error: string | null; attempts: number; updatedAt: string;
     paid: { block?: number; at: string | null; confirmations: { have: number; need: number } | null } | null;
     waitingForFunds: { refillReadyAt: string | null } | null;
@@ -436,7 +436,7 @@ export interface BridgeMap {
   }>;
   securex: {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
-    inEscrow: string; onDealAddresses: string; testMoney: string;
+    inEscrow: string; onDealAddresses: string; testMoney: string; publicPayoutsInHotWallet?: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
   };
   checks: { everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
@@ -444,7 +444,19 @@ export interface BridgeMap {
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
   attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
+  /** STUCK (an operator retries or returns it), or HELD: a public deal's payout, retried every pass, never returned. */
+  status: 'STUCK' | 'HELD';
+  purpose: 'ACCOUNT' | 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: string; milestoneSeq: number | null;
+  deal: { id: string; reference: string | null } | null;
 }
+/** A public deal's payout to the seller's stamped wallet, or refund to the buyer's (GET /v1/deals/:id/payouts). */
+export interface PublicPayout {
+  id: string; purpose: 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: 'SELLER' | 'BUYER'; milestoneSeq: number | null;
+  network: RailNetwork; destination: string; gross: string; fee: string; net: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'HELD'; payTx: string | null; error: string | null;
+  createdAt: string; updatedAt: string;
+}
+export interface DealPayouts { network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[] }
 
 export type ComplianceRead =
   | { state: 'none' }
@@ -924,6 +936,7 @@ export const api = {
   bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
   /** Operators: payouts that keep failing after their burn. */
   stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
+  dealPayouts: (dealId: string) => req<DealPayouts>('GET', `/v1/deals/${dealId}/payouts`),
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */
   returnPayout: (id: string) => withStepUp<{ ok: boolean; txHash: string | null }>('POST', `/v1/rails/withdrawals/${id}/return`, {}),

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
+import { isPublicPurpose } from './rails/public-payouts';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
@@ -1535,6 +1536,34 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
   };
+});
+
+/**
+ * A public deal's payouts (to the seller's stamped wallet) and refunds (to
+ * the buyer's), on the deal's chain, less the 0.2% transfer fee
+ * (rails/public-payouts.ts). For both parties and SettlX operators. Status as
+ * the payer keeps it: REQUESTED or BURNED (queued; BURNED waits for the hot
+ * wallet to be refilled), PAID with its transaction, or HELD (the wallet
+ * cannot receive, or the payment keeps failing: retried every pass).
+ */
+app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (!isDealParty((req as any).user, deal)) return reply.code(404).send({ error: 'not_found' });
+  if (deal.privacy !== 'PUBLIC') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [] });
+  const env = await securexEnv();
+  const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
+  const rows = await repo.listPublicPayouts(id);
+  return reply.send({
+    network: deal.chain ?? null,
+    withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
+    payouts: rows.map((w) => ({
+      id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, network: w.network, destination: w.destination,
+      gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
+      createdAt: w.createdAt, updatedAt: w.updatedAt,
+    })),
+  });
 });
 
 // --- milestones (buyer authoring, DRAFT only) ---
@@ -5875,6 +5904,9 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const inEscrow = (await token.balanceOf(cfg.escrow)) as bigint;
   const inHot = await hotBalance(hw);
   const accounts = displayToBase(await totalBalances(), env.decimals);
+  // A public deal's payout passes through the hot wallet between its
+  // collection and its burn (rails/public-payouts.ts): no account's money.
+  const publicInFlight = await repo.publicPayoutsInHotWallet();
   let onDealAddresses = 0n;
   for (const k of await repo.openSecurexDealKeys()) {
     const a = keyAddress(k.public_key_jwk as any);
@@ -5904,6 +5936,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     securex: {
       minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
       inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
+      publicPayoutsInHotWallet: f(publicInFlight),
       earlierOrigins: f(earlierOrigins),
       // Minted without going through the Issuer (the devnet faucet): backed by nothing.
       mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),
@@ -5911,8 +5944,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     checks: {
       everythingMintedIsBacked: supply === backed,
       noStuckPayouts: stuckAll.length === 0,
-      hotWalletEqualsAccounts: inHot === accounts,
-      hotWalletMinusAccounts: f(inHot - accounts),
+      hotWalletEqualsAccounts: inHot === accounts + publicInFlight,
+      hotWalletMinusAccounts: f(inHot - accounts - publicInFlight),
     },
   });
 });
@@ -5921,13 +5954,25 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
  * Payouts that keep failing after their burn (rails/withdrawals.ts: STUCK).
  * Still owed -- the collateral never left the chain -- and no longer retried
  * until an operator decides: try again, or give it back to the account.
+ *
+ * Also a public deal's payouts and refunds that are HELD (the stamped wallet
+ * cannot receive, or the payment keeps failing): retried every pass by the
+ * payer, never returned to an account; listed with their deal's reference so
+ * an operator can reach the party.
  */
 app.get('/v1/rails/withdrawals/stuck', { preHandler: requireSettlx }, async (_req, reply) => {
   const env = await securexEnv();
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
-  return reply.send((await repo.stuckWithdrawals()).map((w) => ({
-    id: w.id, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net),
+  const rows = await repo.stuckWithdrawals();
+  const references = new Map<string, string | null>();
+  for (const id of new Set(rows.flatMap((w) => (w.dealId ? [w.dealId] : [])))) {
+    references.set(id, (await repo.get(id).catch(() => null))?.reference ?? null);
+  }
+  return reply.send(rows.map((w) => ({
+    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net),
     attempts: w.attempts, error: w.error, createdAt: w.createdAt, updatedAt: w.updatedAt, fromAccount: w.dealId === null,
+    purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq,
+    deal: w.dealId ? { id: w.dealId, reference: references.get(w.dealId) ?? null } : null,
   })));
 });
 
@@ -5947,6 +5992,9 @@ app.post('/v1/rails/withdrawals/:id/retry', { preHandler: requireSettlx }, async
  */
 app.post('/v1/rails/withdrawals/:id/return', { preHandler: requireSettlx }, async (req, reply) => {
   const w = await repo.withdrawalById((req.params as any).id);
+  if (w && isPublicPurpose(w.purpose)) {
+    return reply.code(409).send({ error: "a public deal's payout goes only to the wallet stamped on the deal: it is held and retried, never returned to an account" });
+  }
   if (!w || w.status !== 'STUCK') return reply.code(409).send({ error: 'only a stuck payout can be returned' });
   if (!(await requireStepUp(req, reply, { op: 'withdrawal-return', withdrawalId: w.id }))) return;
   const r = await returnStuckPayout(repo, w.id, (req as any).user.sub);

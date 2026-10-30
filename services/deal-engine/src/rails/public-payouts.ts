@@ -1,0 +1,307 @@
+import { ethers } from 'ethers';
+import { walletValidForChain } from '../modes';
+import { withdrawNet } from './fees';
+
+/**
+ * Paying a public crypto deal out to the parties' own wallets (platform
+ * modes part B, spec section 4).
+ *
+ * A public party has no account. What the escrow releases to the seller's
+ * deal address (a tranche), and what lands on the buyer's once the escrow is
+ * funded (an over-payment, a refund, the unused buffer at the last release),
+ * is collected into the hot wallet with the permit the party gave at accept
+ * or finalise, and queued as a withdrawal to the wallet stamped on the deal
+ * (`sellerPayoutWallet` / `buyerRefundWallet`), on the deal's own chain. The
+ * withdrawal payer (rails/withdrawals.ts) burns it and pays it, less 0.2%.
+ * It is never credited to an account.
+ *
+ * Crash-safe the way the account sweep is: each payout row is keyed by the
+ * collecting transfer itself (`tx:logIndex`, read back from the chain), so a
+ * crash between collecting and recording is repaired on the next pass, and a
+ * transfer is never recorded twice.
+ */
+
+export type PayoutPurpose = 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND';
+
+export function isPublicPurpose(purpose: string | null | undefined): purpose is PayoutPurpose {
+  return purpose === 'PUBLIC_PAYOUT' || purpose === 'PUBLIC_REFUND';
+}
+
+export interface PublicMove {
+  dealId: string;
+  party: 'SELLER' | 'BUYER';
+  network: string;
+  destination: string;
+  gross: bigint;
+  purpose: PayoutPurpose;
+  milestoneSeq?: number;
+}
+
+export interface PublicPlanInput {
+  deal: {
+    id: string; privacy: string; rail: string; chain: string;
+    sellerPayoutWallet: string | null; buyerRefundWallet: string | null; state: string;
+  };
+  sellerBalance: bigint;
+  buyerBalance: bigint;
+  /** The escrow has not taken the funding yet: the buyer's deposit is still building it up. */
+  buyerStillFunding: boolean;
+  /** The latest milestone released on this deal, if any: what a seller payout is attributed to. */
+  latestReleasedSeq?: number | null;
+}
+
+/**
+ * What to pay out of a public deal's deal addresses this pass: pure, from
+ * balances and deal state. `missing` is told of a party whose stamped wallet
+ * is missing (nothing is moved for them).
+ */
+export function planPublicMoves(
+  input: PublicPlanInput,
+  missing?: (dealId: string, party: 'SELLER' | 'BUYER') => void,
+): PublicMove[] {
+  const { deal } = input;
+  if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || !deal.chain) return [];
+  const moves: PublicMove[] = [];
+  if (input.sellerBalance > 0n) {
+    if (!deal.sellerPayoutWallet) missing?.(deal.id, 'SELLER');
+    else {
+      moves.push({
+        dealId: deal.id, party: 'SELLER', network: deal.chain, destination: deal.sellerPayoutWallet,
+        gross: input.sellerBalance, purpose: 'PUBLIC_PAYOUT',
+        ...(input.latestReleasedSeq != null ? { milestoneSeq: input.latestReleasedSeq } : {}),
+      });
+    }
+  }
+  if (input.buyerBalance > 0n && !input.buyerStillFunding) {
+    if (!deal.buyerRefundWallet) missing?.(deal.id, 'BUYER');
+    else {
+      moves.push({
+        dealId: deal.id, party: 'BUYER', network: deal.chain, destination: deal.buyerRefundWallet,
+        gross: input.buyerBalance, purpose: 'PUBLIC_REFUND',
+      });
+    }
+  }
+  return moves;
+}
+
+/**
+ * Can `address` be paid on `chain` right now? Re-validated before every
+ * payout: the format (EVM checksummed and not zero, Stellar StrKey), and on
+ * Stellar that the account exists and trusts the asset. `null` when that
+ * cannot be told now (Horizon down, no Stellar rail here): try again later,
+ * blame nobody.
+ */
+export async function publicWalletReceives(
+  chain: string, address: string, stellarReceives: ((account: string) => Promise<boolean>) | null,
+): Promise<boolean | null> {
+  if (!walletValidForChain(chain, address)) return false;
+  if (!chain.startsWith('stellar-')) return true;
+  if (!stellarReceives) return null;
+  try {
+    return await stellarReceives(address);
+  } catch {
+    return null;
+  }
+}
+
+/** One open deal key, as `repo.openSecurexDealKeys()` lists it. */
+export interface PublicDealKey {
+  id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
+  state: string; buyer_id: string | null; escrow_contract_id: string | null; privacy: string;
+  rail?: string | null; chain?: string | null;
+  seller_payout_wallet?: string | null; buyer_refund_wallet?: string | null;
+  released_seq?: number | null;
+}
+
+/** A payout row, as `repo.recordPublicPayout` inserts it into securex_withdrawals. */
+export interface PublicPayoutRow {
+  dealId: string; userId: string; party: 'SELLER' | 'BUYER'; holder: string; network: string;
+  destination: string; gross: string; fee: string; net: string; redemptionRef: string;
+  payoutNonce: string | null; permitDeadline: string; permitSignature: string; intentSignature: string;
+  purpose: PayoutPurpose; milestoneSeq: number | null; collectRef: string;
+}
+
+export interface PublicPayoutDeps {
+  repo: {
+    openSecurexDealKeys(): Promise<PublicDealKey[]>;
+    /** The collect references this deal's payout rows already carry. */
+    publicCollectRefs(dealId: string): Promise<string[]>;
+    /** Insert, unless a row with the same collect reference exists; true when inserted. */
+    recordPublicPayout(row: PublicPayoutRow): Promise<boolean>;
+    closeDealKey(id: string): Promise<void>;
+    recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown): Promise<unknown>;
+  };
+  sx: { tokenBalance(address: string): Promise<bigint>; readDeal(id: string): Promise<{ state: string }> };
+  /** The SecureX hot wallet; null on a deployment without one (nothing is done). */
+  hotWallet: {
+    address: string;
+    canCollect(owner: string): Promise<boolean>;
+    collect(from: string, amount: bigint): Promise<string>;
+    /** Every transfer from `from` into the hot wallet, keyed `tx:logIndex`. */
+    collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint }>>;
+  } | null;
+  /** The deal address a key controls. */
+  addressOf(jwk: unknown): string | null;
+  /** publicWalletReceives, wired to the live Stellar rail. */
+  canReceive(chain: string, address: string): Promise<boolean | null>;
+  /** The redemption reference (and EVM payout nonce) for a payout, deterministic in `collectRef`. */
+  redemption(network: string, destination: string, gross: bigint, collectRef: string)
+    : Promise<{ redemptionRef: string; payoutNonce: string | null } | null>;
+  log: (msg: string, detail?: unknown) => void;
+  now?: () => number;
+}
+
+const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
+/** A payout burns from the hot wallet, which has approved the Issuer: no permit expires. */
+const NO_PERMIT_DAYS = 365;
+/** Said once per process, not every pass. */
+const said = new Set<string>();
+function once(key: string, say: () => void) {
+  if (said.has(key)) return;
+  said.add(key);
+  say();
+}
+
+/** Deterministic per collected transfer: the same collection can never be paid under two references. */
+export function publicRedemptionSeed(collectRef: string): string {
+  return ethers.id(`settlx-public-payout:${collectRef}`);
+}
+
+/** The EVM payout contract's nonce for a collected transfer (64 bits of its seed). */
+export function publicPayoutNonce(collectRef: string): bigint {
+  return BigInt(publicRedemptionSeed(collectRef).slice(0, 18));
+}
+
+/**
+ * One pass over the open public crypto deals: record every collection not
+ * recorded yet, collect what planPublicMoves says is owed (only when the
+ * stamped wallet can receive it now), queue it for the payer, and close a
+ * deal address once its deal is over and it is empty.
+ */
+export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queued: number }> {
+  const hw = deps.hotWallet;
+  if (!hw) return { queued: 0 };
+  const { repo, sx, log } = deps;
+  const now = deps.now ?? (() => Date.now());
+  let queued = 0;
+
+  const byDeal = new Map<string, PublicDealKey[]>();
+  for (const k of await repo.openSecurexDealKeys()) {
+    if (k.privacy !== 'PUBLIC' || k.rail !== 'CRYPTO') continue;
+    byDeal.set(k.deal_id, [...(byDeal.get(k.deal_id) ?? []), k]);
+  }
+
+  for (const [dealId, keys] of byDeal) {
+    try {
+      const head = keys[0];
+      const chain = head.chain ?? '';
+      const partyOf = (k: PublicDealKey): 'SELLER' | 'BUYER' => (k.subject_id === k.buyer_id ? 'BUYER' : 'SELLER');
+      const destinationOf = (party: 'SELLER' | 'BUYER') =>
+        party === 'SELLER' ? head.seller_payout_wallet ?? null : head.buyer_refund_wallet ?? null;
+      const parties = keys.flatMap((k) => {
+        const address = deps.addressOf(k.public_key_jwk);
+        return address ? [{ key: k, party: partyOf(k), address }] : [];
+      });
+
+      // Every transfer from a deal address into the hot wallet is a payout
+      // owed to that party: recorded here, once, whatever pass collected it.
+      // Answers how many it could not record (the address is then kept open).
+      const recordCollected = async (p: (typeof parties)[number]): Promise<number> => {
+        let unrecorded = 0;
+        const known = new Set(await repo.publicCollectRefs(dealId));
+        for (const t of await hw.collectedFrom(p.address)) {
+          if (known.has(t.ref) || t.amount <= 0n) continue;
+          const destination = destinationOf(p.party);
+          if (!destination || !chain) {
+            once(`unrecorded:${t.ref}`, () => log('public payout: collected money has no stamped wallet to go to', { dealId, party: p.party, ref: t.ref }));
+            unrecorded++;
+            continue;
+          }
+          const ref = await deps.redemption(chain, destination, t.amount, t.ref);
+          if (!ref) {
+            once(`norail:${dealId}:${chain}`, () => log('public payout: this deployment has no rail for the deal chain', { dealId, chain }));
+            unrecorded++;
+            continue;
+          }
+          const inserted = await repo.recordPublicPayout({
+            dealId, userId: p.key.subject_id, party: p.party, holder: hw.address, network: chain, destination,
+            gross: t.amount.toString(), fee: (t.amount - withdrawNet(t.amount)).toString(), net: withdrawNet(t.amount).toString(),
+            redemptionRef: ref.redemptionRef, payoutNonce: ref.payoutNonce,
+            permitDeadline: String(Math.floor(now() / 1000) + NO_PERMIT_DAYS * 86_400), permitSignature: '0x', intentSignature: '',
+            purpose: p.party === 'SELLER' ? 'PUBLIC_PAYOUT' : 'PUBLIC_REFUND',
+            milestoneSeq: p.party === 'SELLER' ? head.released_seq ?? null : null,
+            collectRef: t.ref,
+          });
+          if (inserted) {
+            queued++;
+            known.add(t.ref);
+            await repo.recordAudit(dealId, 'system', p.party === 'SELLER' ? 'PUBLIC_PAYOUT_QUEUED' : 'PUBLIC_REFUND_QUEUED', {
+              network: chain, destination, gross: t.amount.toString(), collectTx: t.tx,
+            });
+          }
+        }
+        return unrecorded;
+      };
+      const unrecorded = new Map<string, number>();
+      for (const p of parties) unrecorded.set(p.address, await recordCollected(p));
+
+      const onChain = head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null;
+      const cancelled = head.state === 'CANCELLED';
+      const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
+      const seller = parties.find((p) => p.party === 'SELLER');
+      const buyer = parties.find((p) => p.party === 'BUYER');
+      const balances = new Map<string, bigint>();
+      for (const p of parties) balances.set(p.address, await sx.tokenBalance(p.address));
+
+      const moves = planPublicMoves({
+        deal: {
+          id: dealId, privacy: head.privacy, rail: head.rail ?? '', chain, state: head.state,
+          sellerPayoutWallet: head.seller_payout_wallet ?? null, buyerRefundWallet: head.buyer_refund_wallet ?? null,
+        },
+        sellerBalance: seller ? balances.get(seller.address)! : 0n,
+        buyerBalance: buyer ? balances.get(buyer.address)! : 0n,
+        buyerStillFunding,
+        latestReleasedSeq: head.released_seq ?? null,
+      }, (id, party) => once(`missing:${id}:${party}`, () => log('public payout: the deal has no stamped wallet for this party', { dealId: id, party })));
+
+      for (const m of moves) {
+        const p = m.party === 'SELLER' ? seller! : buyer!;
+        const receives = await deps.canReceive(m.network, m.destination);
+        if (receives === null) {
+          once(`unknown:${dealId}:${m.party}`, () => log('public payout: cannot tell now whether the wallet can receive (or no rail for the chain); retried every pass', { dealId, party: m.party }));
+          continue;
+        }
+        if (!receives) {
+          // Left on the deal address, where it is still the party's: retried
+          // every pass, and the deal is marked once for the operators.
+          once(`blocked:${dealId}:${m.party}:${m.destination}`, () => {
+            log('public payout: the stamped wallet cannot receive; left on the deal address', { dealId, party: m.party });
+            void repo.recordAudit(dealId, 'system', 'PUBLIC_PAYOUT_BLOCKED', {
+              party: m.party, network: m.network, destination: m.destination, gross: m.gross.toString(),
+              reason: 'the wallet cannot receive on this chain (address, or on Stellar the account and its USDC trustline)',
+            }).catch(() => {});
+          });
+          continue;
+        }
+        if (!(await hw.canCollect(p.address))) {
+          once(`permit:${p.address}`, () => log('public payout: the party has not given the permit to collect from their deal address', { dealId, party: m.party }));
+          continue;
+        }
+        await hw.collect(p.address, m.gross);
+        unrecorded.set(p.address, await recordCollected(p));
+        balances.set(p.address, await sx.tokenBalance(p.address));
+      }
+
+      const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
+      if (over) {
+        for (const p of parties) {
+          if (balances.get(p.address) === 0n && !unrecorded.get(p.address)) await repo.closeDealKey(p.key.id);
+        }
+      }
+    } catch (e) {
+      log('public payout pass failed for a deal', { dealId, error: String(e) });
+    }
+  }
+  if (queued) log('public payouts pass', { queued });
+  return { queued };
+}

@@ -1533,7 +1533,7 @@ export class DealRepository {
       db.select({ n: sql<number>`count(*)::int` }).from(schema.securexWithdrawals)
         .where(and(
           eq(schema.securexWithdrawals.userId, userId),
-          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
+          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
         )),
     ]);
     const latest = d?.latest == null ? null : Number(d.latest);
@@ -2532,16 +2532,24 @@ export class DealRepository {
     return row;
   }
 
-  /** SecureX deal addresses not closed yet: what the account pass collects from. */
+  /**
+   * SecureX deal addresses not closed yet: what the account pass collects
+   * from (secure deals) and the public payout pass pays out of (public ones,
+   * with the deal's chain, stamped wallets and latest released milestone).
+   */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
-      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id, d.privacy
+      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id, d.privacy,
+        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
+        (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
       WHERE sk.deal_id IS NOT NULL AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'
         AND d.settlement_chain = 'securex'`);
     return rows as unknown as Array<{
       id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
       state: string; buyer_id: string | null; escrow_contract_id: string | null; privacy: string;
+      rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
+      released_seq: number | null;
     }>;
   }
 
@@ -2674,18 +2682,65 @@ export class DealRepository {
       .orderBy(desc(schema.securexWithdrawals.createdAt));
   }
 
+  /** What the payer runs: requested, burned, and public payouts HELD (retried every pass). */
   async pendingWithdrawals(network: string) {
     return db.select().from(schema.securexWithdrawals)
       .where(and(
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'HELD')`,
         eq(schema.securexWithdrawals.network, network),
       ))
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
+  /** What operators must look at: STUCK payouts, and public payouts HELD (retried every pass). */
   async stuckWithdrawals() {
     return db.select().from(schema.securexWithdrawals)
-      .where(eq(schema.securexWithdrawals.status, 'STUCK')).orderBy(schema.securexWithdrawals.createdAt);
+      .where(sql`${schema.securexWithdrawals.status} IN ('STUCK', 'HELD')`)
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  /**
+   * Record a public deal's payout or refund (rails/public-payouts.ts), once
+   * per collecting transfer: the unique collect reference makes a second
+   * insert of the same collection a no-op. True when this call inserted it.
+   */
+  async recordPublicPayout(input: {
+    dealId: string; userId: string; party: string; holder: string; network: string; destination: string;
+    gross: string; fee: string; net: string; redemptionRef: string; payoutNonce: string | null;
+    permitDeadline: string; permitSignature: string; intentSignature: string;
+    purpose: string; milestoneSeq: number | null; collectRef: string;
+  }): Promise<boolean> {
+    const rows = await db.insert(schema.securexWithdrawals).values(input)
+      .onConflictDoNothing({ target: schema.securexWithdrawals.collectRef })
+      .returning({ id: schema.securexWithdrawals.id });
+    return rows.length > 0;
+  }
+
+  /** The collect references a deal's public payouts carry. */
+  async publicCollectRefs(dealId: string): Promise<string[]> {
+    const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
+      .where(and(eq(schema.securexWithdrawals.dealId, dealId), sql`${schema.securexWithdrawals.collectRef} IS NOT NULL`));
+    return rows.map((r) => r.ref!);
+  }
+
+  /** A deal's public payouts and refunds, oldest first. */
+  async listPublicPayouts(dealId: string) {
+    return db.select().from(schema.securexWithdrawals)
+      .where(and(
+        eq(schema.securexWithdrawals.dealId, dealId),
+        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+      ))
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  /** Public payouts collected into the hot wallet and not burned yet: there, but no account's. */
+  async publicPayoutsInHotWallet(): Promise<bigint> {
+    const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
+      .where(and(
+        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+        sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
+      ));
+    return rows.reduce((t, r) => t + BigInt(r.gross), 0n);
   }
 
   async withdrawalById(id: string) {
@@ -2831,10 +2886,11 @@ export class DealRepository {
   }
 
   /** Withdrawals burned on a rail and not yet paid: what its hot wallet owes. */
-  /** Burned and not paid yet, stuck included: what the chain still owes. */
+  /** Burned and not paid yet, stuck and held-after-burn included: what the chain still owes. */
   async railOwed(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), sql`${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')`));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`(${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')
+        OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NOT NULL))`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2847,10 +2903,11 @@ export class DealRepository {
     return rows.map((r) => r.id);
   }
 
-  /** What is already queued to leave on a rail and not yet burned: it is spoken for. */
+  /** What is already queued to leave on a rail and not yet burned (a held public payout too): it is spoken for. */
   async queuedWithdrawalTotal(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), eq(schema.securexWithdrawals.status, 'REQUESTED')));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`(${schema.securexWithdrawals.status} = 'REQUESTED'
+        OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2858,7 +2915,7 @@ export class DealRepository {
     const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
       .where(and(
         eq(schema.securexWithdrawals.dealId, dealId),
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
       ));
     return rows.length;
   }

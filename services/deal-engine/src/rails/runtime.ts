@@ -7,6 +7,11 @@ import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
 import { reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
+import { canCollect, collect, collectedFrom, hotWallet } from '../accounts/hot-wallet';
+import { keyAddress } from '../securex/seats';
+import {
+  publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
+} from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
@@ -14,10 +19,11 @@ import { platformSigner } from '../securex/seats';
 import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
-  assetBalance, depositKeypair, payWithdrawal, stellarRail, sweepCredit, type StellarRail,
+  assetBalance, depositKeypair, payWithdrawal, receivesAsset, stellarRail, sweepCredit, type StellarRail,
 } from './stellar';
 import {
-  depositEvent, evmOriginId, forwardReceived, payEvmWithdrawal, payoutFloat, sepoliaRail, sweepEscrow, type SepoliaRail,
+  depositEvent, evmOriginId, evmRedemptionRef, forwardReceived, payEvmWithdrawal, payoutFloat, sepoliaRail, sweepEscrow,
+  type SepoliaRail,
 } from './sepolia';
 
 /** How often the rails look for deposits and run withdrawals. */
@@ -52,8 +58,20 @@ function pendingRows(repo: DealRepository, network: Network) {
     permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
     payoutNonce: w.payoutNonce ? BigInt(w.payoutNonce) : undefined,
     permitValue: w.permitValue ? BigInt(w.permitValue) : undefined,
-    attempts: w.attempts,
+    attempts: w.attempts, purpose: w.purpose, burnTx: w.burnTx,
   }));
+}
+
+/**
+ * Can a public payout's wallet receive now (rails/public-payouts.ts)? On
+ * Stellar the account must exist and trust the asset; only "no such
+ * account" reads as no, an outage as "cannot tell" (null).
+ */
+function publicReceives(chain: string, address: string): Promise<boolean | null> {
+  // No rail for the chain here: nothing could pay it, so nothing is collected.
+  if (!availableRails().includes(chain as Network)) return Promise.resolve(null);
+  const stellar = stellarRail();
+  return publicWalletReceives(chain, address, stellar ? (a) => receivesAsset(stellar, a) : null);
 }
 
 function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {
@@ -94,6 +112,7 @@ async function stellarTick(repo: DealRepository, sx: Sx, rail: StellarRail, deci
     ...withdrawalDeps(repo, sx, rail.network, stellarOrigin(rail), log),
     pay: (w) => payWithdrawal(rail, w.destination, w.net, w.fee, w.redemptionRef),
     treasuryBalance: () => assetBalance(rail, rail.treasury.publicKey(), decimals),
+    canReceive: (w) => publicReceives(rail.network, w.destination),
   });
   return { deposits, withdrawals };
 }
@@ -152,6 +171,7 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
     ...withdrawalDeps(repo, sx, rail.network, sepoliaOrigin(rail), log),
     pay: (w) => payEvmWithdrawal(rail, w.destination, w.gross, w.payoutNonce!),
     treasuryBalance: () => payoutFloat(rail),
+    canReceive: (w) => publicReceives(rail.network, w.destination),
   });
   return { deposits, withdrawals };
 }
@@ -198,6 +218,36 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   if (r.erased) log('erase pass', r);
 }
 
+/** The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails. */
+export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): PublicPayoutDeps {
+  const hw = hotWallet();
+  return {
+    repo,
+    sx: { tokenBalance: (a) => sx.tokenBalance(a), readDeal: (id) => sx.readDeal(id) },
+    hotWallet: hw && {
+      address: hw.address,
+      canCollect: (owner) => canCollect(hw, owner),
+      collect: (from, amount) => collect(hw, from, amount),
+      collectedFrom: (from) => collectedFrom(hw, from),
+    },
+    addressOf: (jwk) => keyAddress(jwk as any),
+    canReceive: publicReceives,
+    // Deterministic in the collecting transfer: a payout recorded twice
+    // (it cannot be: collect_ref is unique) would still burn and pay once.
+    redemption: async (network, destination, gross, collectRef) => {
+      if (network === 'stellar-testnet') return stellarRail() ? { redemptionRef: publicRedemptionSeed(collectRef), payoutNonce: null } : null;
+      if (network === 'ethereum-sepolia') {
+        const rail = sepoliaRail();
+        if (!rail) return null;
+        const nonce = publicPayoutNonce(collectRef);
+        return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
+      }
+      return null;
+    },
+    log,
+  };
+}
+
 /** One pass over every rail: credit and sweep deposits, then burn and pay withdrawals. */
 export async function railsTick(repo: DealRepository, log: Log) {
   const sx = securex()?.sx;
@@ -223,6 +273,9 @@ export async function railsTick(repo: DealRepository, log: Log) {
   }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
   try { await accountsTick(repo, decimals, log); } catch (e) { log('accounts pass failed', String(e)); }
+  // Public deals: what they released or returned goes to the parties' own
+  // wallets on the deal's chain, queued for the payer above (next pass).
+  try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }
   // Then where the reserves sit: spread, refilled, rotated (rails/reserves).
   await reservesPass(repo, decimals, log);
 }
