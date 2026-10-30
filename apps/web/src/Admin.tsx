@@ -454,6 +454,7 @@ export function Admin() {
                     <div className="flex items-center gap-2">
                       <span className="text-cream truncate">{p.name}</span>
                       <StatusPill label={roleLabel(p.role)} tone={roleTone(p.role)} />
+                      {p.mode === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
                     </div>
                     <div className="text-cream-dim text-xs mt-0.5 truncate">
                       {p.email ?? '—'} · {countryLabel(p.country)}

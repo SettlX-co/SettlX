@@ -3995,7 +3995,7 @@ app.get('/v1/proposals', { preHandler: requireOperator }, async () => {
   for (const p of rows) {
     const deal = await repo.get(p.dealId);
     out.push({
-      dealId: p.dealId, reference: deal?.reference, kind: p.kind, state: deal?.state,
+      dealId: p.dealId, reference: deal?.reference, kind: p.kind, state: deal?.state, privacy: deal?.privacy,
       totalAmount: deal?.totalAmount, fundingCurrency: deal?.fundingCurrency, payoutCurrency: deal?.payoutCurrency,
       approvals: p.approvals, threshold: p.threshold, signaturesCollected: (p.approvals as any[]).length,
     });
@@ -4683,7 +4683,7 @@ app.get('/v1/missions/mine', { preHandler: requireAuth }, async (req, reply) => 
     out.push({
       ...m,
       deal: deal ? {
-        reference: deal.reference, state: deal.state,
+        reference: deal.reference, state: deal.state, privacy: deal.privacy,
         assetDescription: deal.assetDescription, productType: deal.productType,
         destinationPort: deal.destinationPort, lcMode: deal.lcMode,
         totalAmount: deal.totalAmount, payoutCurrency: deal.payoutCurrency,

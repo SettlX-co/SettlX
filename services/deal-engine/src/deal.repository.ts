@@ -1684,6 +1684,7 @@ export class DealRepository {
       sellerId: schema.deals.sellerId,
       totalAmount: schema.deals.totalAmount,
       fundingCurrency: schema.deals.fundingCurrency,
+      privacy: schema.deals.privacy,
     }).from(schema.milestones)
       .innerJoin(schema.deals, eq(schema.milestones.dealId, schema.deals.id))
       .where(eq(schema.milestones.state, 'DISPUTED'))

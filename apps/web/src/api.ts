@@ -629,7 +629,7 @@ export interface Mission {
   deal?: {
     reference: string; state: string; assetDescription?: string;
     productType?: string; destinationPort?: string; lcMode?: boolean;
-    totalAmount?: string; payoutCurrency?: string;
+    totalAmount?: string; payoutCurrency?: string; privacy?: Mode;
   } | null;
   milestone?: { seq: number; title: string; pct: number; state: string } | null;
 }
@@ -706,6 +706,7 @@ export interface Person {
   publicKey: string; ratingSum: number; ratingCount: number;
   productTypes: string[];
   email: string | null; createdAt: string;
+  mode: Mode | null;
 }
 export interface CreatedPerson {
   userId: string; email: string; publicKey: string; password: string;
@@ -1059,7 +1060,7 @@ export const api = {
     req<{ deadline: string | null; pastDeadline: boolean }>('GET', `/v1/deals/${id}/refund/deadline`),
   openProposals: () =>
     req<Array<{
-      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string;
+      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string; privacy?: Mode;
       totalAmount?: string; fundingCurrency?: string; payoutCurrency?: string;
       approvals: Array<{ approver: string; at: string }>; threshold: number; signaturesCollected: number;
     }>>('GET', '/v1/proposals'),
@@ -1262,6 +1263,7 @@ export const api = {
     milestoneId: string; dealId: string; seq: number; title: string;
     disputeReason: string | null; disputedAt: string | null; trancheAmount: string | null;
     reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
+    privacy: Mode;
   }>>('GET', '/v1/disputes'),
 
   createDeal: (b: {
