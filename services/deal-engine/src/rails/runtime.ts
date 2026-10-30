@@ -7,10 +7,10 @@ import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
 import { reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
-import { canCollect, collect, collectedFrom, hotWallet } from '../accounts/hot-wallet';
+import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
 import {
-  publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
+  isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
 } from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
 import { chainDealId } from '../securex/actions';
@@ -58,7 +58,7 @@ function pendingRows(repo: DealRepository, network: Network) {
     permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
     payoutNonce: w.payoutNonce ? BigInt(w.payoutNonce) : undefined,
     permitValue: w.permitValue ? BigInt(w.permitValue) : undefined,
-    attempts: w.attempts, purpose: w.purpose, burnTx: w.burnTx,
+    attempts: w.attempts, purpose: w.purpose, burnTx: w.burnTx, updatedAt: new Date(w.updatedAt).getTime(),
   }));
 }
 
@@ -77,9 +77,15 @@ function publicReceives(chain: string, address: string): Promise<boolean | null>
 function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {
   return {
     pending: pendingRows(repo, network),
-    burn: (w: WithdrawalRow) => sx.redeemWithPermit(
-      w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature, w.permitValue ?? w.gross,
-    ),
+    burn: async (w: WithdrawalRow) => {
+      // A public payout burns from the hot wallet with no permit ('0x'): the
+      // Issuer must be approved on it (the account route does the same).
+      const hw = hotWallet();
+      if (isPublicPurpose(w.purpose) && hw) await ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!);
+      return sx.redeemWithPermit(
+        w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature, w.permitValue ?? w.gross,
+      );
+    },
     update: (id: string, patch: Parameters<WithdrawalDeps['update']>[1]) => repo.updateWithdrawal(id, patch),
     log,
   };
@@ -226,6 +232,7 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
     sx: { tokenBalance: (a) => sx.tokenBalance(a), readDeal: (id) => sx.readDeal(id) },
     hotWallet: hw && {
       address: hw.address,
+      ensureIssuerApproval: () => ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!),
       canCollect: (owner) => canCollect(hw, owner),
       collect: (from, amount) => collect(hw, from, amount),
       collectedFrom: (from) => collectedFrom(hw, from),

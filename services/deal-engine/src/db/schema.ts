@@ -995,6 +995,8 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   purpose: text('purpose').notNull().default('ACCOUNT'),
   /** PUBLIC_PAYOUT: the latest milestone released when it was collected. */
   milestoneSeq: integer('milestone_seq'),
+  /** PUBLIC_REFUND: OVERPAYMENT, BUFFER or REFUND, best effort from the escrow's state when collected; else null. */
+  reason: text('reason'),
   /** PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each. */
   collectRef: text('collect_ref').unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

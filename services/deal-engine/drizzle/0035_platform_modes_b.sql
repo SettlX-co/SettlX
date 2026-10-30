@@ -13,6 +13,8 @@ ALTER TABLE securex_withdrawals ADD COLUMN purpose text NOT NULL DEFAULT 'ACCOUN
 --> statement-breakpoint
 ALTER TABLE securex_withdrawals ADD COLUMN milestone_seq integer;
 --> statement-breakpoint
+ALTER TABLE securex_withdrawals ADD COLUMN reason text;
+--> statement-breakpoint
 ALTER TABLE securex_withdrawals ADD COLUMN collect_ref text;
 --> statement-breakpoint
 ALTER TABLE securex_withdrawals ADD CONSTRAINT securex_withdrawals_collect_ref_unique UNIQUE (collect_ref);

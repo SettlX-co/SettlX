@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose } from './rails/public-payouts';
+import { dealKeyRegistrationRefusal } from './deal-key-registration';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
@@ -1559,7 +1560,7 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
     network: deal.chain ?? null,
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
     payouts: rows.map((w) => ({
-      id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, network: w.network, destination: w.destination,
+      id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
       createdAt: w.createdAt, updatedAt: w.updatedAt,
     })),
@@ -4758,6 +4759,16 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
   }
   const subjectId = u.userId;
   const subjectKind = u.kind ?? 'CUSTOMER';
+  if (dealId != null) {
+    // Only the deal's buyer or seller, and an address that is no other deal
+    // key: a deal address shared by two keys could be paid out twice.
+    const deal = typeof dealId === 'string' && UUID_RE.test(dealId) ? await repo.get(dealId) : null;
+    const refusal = dealKeyRegistrationRefusal({
+      caller: u, deal,
+      addressTaken: deal ? await repo.dealKeyAddressTaken(key.address, dealId, subjectId) : false,
+    });
+    if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
+  }
   const row = await repo.registerSigningKey({
     // The validated, checksummed record -- never the caller's object. Storing
     // what arrived would persist any extra field it carried, and the address

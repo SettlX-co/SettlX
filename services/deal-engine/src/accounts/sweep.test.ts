@@ -35,23 +35,27 @@ jest.mock('./ledger', () => ({
 
 import { accountsTick } from './sweep';
 
-function key(dealId: string, privacy: string, address: string) {
+function key(dealId: string, privacy: string, address: string, subject = 'u-seller') {
   return {
-    id: `k-${dealId}`, subject_id: 'u-seller', deal_id: dealId, public_key_jwk: { address },
-    state: 'ACTIVE', buyer_id: 'u-buyer', escrow_contract_id: 'esc', privacy,
+    id: `k-${dealId}-${subject}`, subject_id: subject, deal_id: dealId, public_key_jwk: { address },
+    state: 'ACTIVE', buyer_id: 'u-buyer', seller_id: 'u-seller', escrow_contract_id: 'esc', privacy,
   };
 }
 
+const audits: Array<{ type: string; payload: any }> = [];
+const publicRefs = new Set<string>();
 function repo(keys: unknown[]) {
   return {
     uncreditedAccountDeposits: async () => [],
     failedUnburnedAccountWithdrawals: async () => [],
     openSecurexDealKeys: async () => keys,
     closeDealKey: async () => {},
+    publicCollectRefsAmong: async (refs: string[]) => new Set(refs.filter((r) => publicRefs.has(r))),
+    recordAudit: async (_d: string, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
   } as any;
 }
 
-beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); });
+beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); });
 
 describe('accountsTick', () => {
   it('never collects or credits a public deal address', async () => {
@@ -67,5 +71,21 @@ describe('accountsTick', () => {
     await accountsTick(repo([key('sec', 'SECURE', '0xSecureSeller'), key('pub', 'PUBLIC', '0xPublicSeller')]), 6, () => {});
     expect(collected).toEqual([{ from: '0xSecureSeller', amount: 500n }]);
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-seller', 'DEAL_RETURN']]);
+  });
+
+  it('never sweeps a key that belongs to neither party of the deal', async () => {
+    balances.set('0xStranger', 500n);
+    transfers.set('0xStranger', [{ ref: '0xs:0', tx: '0xs', amount: 3n }]);
+    await accountsTick(repo([key('sec', 'SECURE', '0xStranger', 'u-stranger')]), 6, () => {});
+    expect(collected).toEqual([]);
+    expect(credits).toEqual([]);
+  });
+
+  it('never credits a transfer already recorded as a public payout, and raises an alarm', async () => {
+    transfers.set('0xShared', [{ ref: '0xp:0', tx: '0xp', amount: 9n }, { ref: '0xq:1', tx: '0xq', amount: 4n }]);
+    publicRefs.add('0xp:0');
+    await accountsTick(repo([key('sec2', 'SECURE', '0xShared')]), 6, () => {});
+    expect(credits.map((c) => c.ref)).toEqual(['0xq:1']);
+    expect(audits.map((a) => [a.type, a.payload.ref])).toEqual([['DEAL_RETURN_CONFLICT', '0xp:0']]);
   });
 });

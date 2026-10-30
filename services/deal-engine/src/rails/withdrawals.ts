@@ -21,15 +21,18 @@ export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STU
  * wallet stamped on the deal and to nobody else: there is no account to give
  * it back to. So where an account withdrawal would be FAILED (refused burn)
  * or STUCK (payout keeps failing), a public one is HELD instead -- shown to
- * the operators with its deal -- and retried every pass: the burn again (a
- * no-op once done), the wallet checked again, then the payment. A wallet that
- * cannot receive holds it without trying to pay. Its burn needs no permit
- * (it burns from the hot wallet, which has approved the Issuer), so it never
- * expires either.
+ * the operators with its deal -- and retried at most every HELD_RETRY_MS.
+ * Its wallet is checked before anything happens to it in a pass: before the
+ * burn (a payout that cannot go is not burned, so the chain does not owe
+ * it), and again before the payment of one burned earlier. A wallet that
+ * cannot receive holds it. Its burn needs no permit (it burns from the hot
+ * wallet, which has approved the Issuer), so it never expires either.
  */
 const isPublic = (w: { purpose?: string | null }) => w.purpose === 'PUBLIC_PAYOUT' || w.purpose === 'PUBLIC_REFUND';
 /** What a public row's burnTx says when the Issuer had already burned it: burned, with no new transaction. */
 export const BURNED_EARLIER = 'burned-earlier';
+/** A HELD public payout is tried again at most this often (its updatedAt is the last try). */
+export const HELD_RETRY_MS = 5 * 60_000;
 
 /**
  * A burned withdrawal whose payout keeps failing is STUCK after this many
@@ -64,6 +67,8 @@ export interface WithdrawalRow {
   purpose?: string | null;
   /** Set once burned; a HELD row without it has not been burned yet. */
   burnTx?: string | null;
+  /** Last change, in ms: a HELD row waits HELD_RETRY_MS from it. */
+  updatedAt?: number;
 }
 
 export interface WithdrawalDeps {
@@ -95,7 +100,27 @@ export async function runWithdrawals(d: WithdrawalDeps)
     let status = w.status;
     if (status === 'HELD') {
       if (!pub) continue;
+      if (w.updatedAt !== undefined && now() - w.updatedAt < HELD_RETRY_MS) continue;
       status = w.burnTx ? 'BURNED' : 'REQUESTED';
+    }
+    // A public payout's wallet, checked before it is burned or paid this pass.
+    if (pub && d.canReceive && (status === 'REQUESTED' || status === 'BURNED')) {
+      let receives: boolean | null;
+      try { receives = await d.canReceive(w); } catch { receives = null; }
+      if (receives === null) {
+        // Blames nobody; a held row keeps its back-off.
+        if (w.status === 'HELD') await d.update(w.id, {});
+        log(`withdrawal ${w.id}: cannot tell now whether the wallet can receive; next try later`);
+        continue;
+      }
+      if (!receives) {
+        await d.update(w.id, {
+          status: 'HELD',
+          error: 'the wallet cannot receive on this chain (on Stellar: the account must exist and hold the USDC trustline); retried every few minutes',
+        });
+        held++;
+        continue;
+      }
     }
     if (status === 'REQUESTED') {
       if (!pub && BigInt(Math.floor(now() / 1000)) > w.permitDeadline) {
@@ -116,7 +141,7 @@ export async function runWithdrawals(d: WithdrawalDeps)
       } catch (e) {
         const message = (e as Error)?.message ?? String(e);
         if (pub) {
-          await d.update(w.id, { status: 'HELD', error: `the burn was refused, retried every pass: ${message}` });
+          await d.update(w.id, { status: 'HELD', error: `the burn was refused, retried every few minutes: ${message}` });
           log(`withdrawal ${w.id}: public payout HELD, its burn was refused`, message);
           held++;
           continue;
@@ -127,22 +152,6 @@ export async function runWithdrawals(d: WithdrawalDeps)
       }
     }
     if (status === 'BURNED') {
-      if (pub && d.canReceive) {
-        let receives: boolean | null;
-        try { receives = await d.canReceive(w); } catch { receives = null; }
-        if (receives === null) {
-          log(`withdrawal ${w.id}: cannot tell now whether the wallet can receive; next pass`);
-          continue;
-        }
-        if (!receives) {
-          await d.update(w.id, {
-            status: 'HELD',
-            error: 'the wallet cannot receive on this chain (on Stellar: the account must exist and hold the USDC trustline); retried every pass',
-          });
-          held++;
-          continue;
-        }
-      }
       if ((await d.treasuryBalance()) < w.gross) {
         // Back in the queue: nothing is wrong with it, the float is short.
         if (w.status === 'HELD') await d.update(w.id, { status: 'BURNED', error: null });
@@ -158,7 +167,7 @@ export async function runWithdrawals(d: WithdrawalDeps)
         const message = (e as Error)?.message ?? String(e);
         const attempts = (w.attempts ?? 0) + 1;
         if (pub && (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS)) {
-          await d.update(w.id, { status: 'HELD', attempts, error: `payout held after ${attempts} attempt(s), retried every pass: ${message}` });
+          await d.update(w.id, { status: 'HELD', attempts, error: `payout held after ${attempts} attempt(s), retried every few minutes: ${message}` });
           log(`withdrawal ${w.id}: public payout HELD`, message);
           held++;
         } else if (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS) {

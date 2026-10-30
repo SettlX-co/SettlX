@@ -2539,7 +2539,7 @@ export class DealRepository {
    */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
-      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id, d.privacy,
+      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.seller_id, d.escrow_contract_id, d.privacy,
         d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
         (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
@@ -2547,7 +2547,7 @@ export class DealRepository {
         AND d.settlement_chain = 'securex'`);
     return rows as unknown as Array<{
       id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
-      state: string; buyer_id: string | null; escrow_contract_id: string | null; privacy: string;
+      state: string; buyer_id: string | null; seller_id: string | null; escrow_contract_id: string | null; privacy: string;
       rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
       released_seq: number | null;
     }>;
@@ -2708,12 +2708,49 @@ export class DealRepository {
     dealId: string; userId: string; party: string; holder: string; network: string; destination: string;
     gross: string; fee: string; net: string; redemptionRef: string; payoutNonce: string | null;
     permitDeadline: string; permitSignature: string; intentSignature: string;
-    purpose: string; milestoneSeq: number | null; collectRef: string;
+    purpose: string; milestoneSeq: number | null; reason: string | null; collectRef: string;
   }): Promise<boolean> {
     const rows = await db.insert(schema.securexWithdrawals).values(input)
       .onConflictDoNothing({ target: schema.securexWithdrawals.collectRef })
       .returning({ id: schema.securexWithdrawals.id });
     return rows.length > 0;
+  }
+
+  /** The deal whose public payout row holds this collect reference, if any. */
+  async collectRefOwner(ref: string): Promise<string | null> {
+    const [row] = await db.select({ dealId: schema.securexWithdrawals.dealId }).from(schema.securexWithdrawals)
+      .where(eq(schema.securexWithdrawals.collectRef, ref)).limit(1);
+    return row?.dealId ?? null;
+  }
+
+  /** Which of these transfer refs are already a public payout's collect reference. */
+  async publicCollectRefsAmong(refs: string[]): Promise<Set<string>> {
+    if (!refs.length) return new Set();
+    const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
+      .where(inArray(schema.securexWithdrawals.collectRef, refs));
+    return new Set(rows.map((r) => r.ref!));
+  }
+
+  /** Which of these transfer refs the account ledger already holds as DEAL_RETURN credits. */
+  async dealReturnRefsAmong(refs: string[]): Promise<Set<string>> {
+    if (!refs.length) return new Set();
+    const rows = await db.select({ ref: schema.accountEntries.ref }).from(schema.accountEntries)
+      .where(and(eq(schema.accountEntries.kind, 'DEAL_RETURN'), inArray(schema.accountEntries.ref, refs)));
+    return new Set(rows.map((r) => r.ref));
+  }
+
+  /**
+   * Is `address` already some other deal key (another deal, or another
+   * person on this deal)? A deal address belongs to one party of one deal:
+   * two keys on it would let one release be collected for both.
+   */
+  async dealKeyAddressTaken(address: string, dealId: string, subjectId: string): Promise<boolean> {
+    const rows = await db.execute(sql`
+      SELECT 1 FROM signing_keys
+      WHERE deal_id IS NOT NULL AND lower(public_key_jwk->>'address') = lower(${address})
+        AND NOT (deal_id = ${dealId} AND subject_id = ${subjectId})
+      LIMIT 1`);
+    return (rows as unknown as unknown[]).length > 0;
   }
 
   /** The collect references a deal's public payouts carry. */

@@ -82,7 +82,7 @@ const HOT = '0xHot';
 function key(over: Partial<PublicDealKey> = {}): PublicDealKey {
   return {
     id: 'k-seller', subject_id: 'u-seller', deal_id: 'd1', public_key_jwk: '0xSellerAddr',
-    state: 'ACTIVE', buyer_id: 'u-buyer', escrow_contract_id: 'esc1', privacy: 'PUBLIC',
+    state: 'ACTIVE', buyer_id: 'u-buyer', seller_id: 'u-seller', escrow_contract_id: 'esc1', privacy: 'PUBLIC',
     rail: 'CRYPTO', chain: 'ethereum-sepolia', seller_payout_wallet: SELLER_WALLET, buyer_refund_wallet: BUYER_WALLET,
     released_seq: 1, ...over,
   };
@@ -98,6 +98,8 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
   const closed: string[] = [];
   const calls: string[] = [];
   const permitted = new Set(['0xSellerAddr', '0xBuyerAddr']);
+  /** account_entries refs of kind DEAL_RETURN. */
+  const dealReturns = new Set<string>();
   const deps: PublicPayoutDeps = {
     repo: {
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
@@ -107,6 +109,8 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
         rows.push(row);
         return true;
       },
+      collectRefOwner: async (ref) => rows.find((r) => r.collectRef === ref)?.dealId ?? null,
+      dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
       recordAudit: async (_d, _a, type, payload) => { audits.push({ type, payload }); },
     },
@@ -116,6 +120,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
     },
     hotWallet: {
       address: HOT,
+      ensureIssuerApproval: async () => { calls.push('approve issuer'); },
       canCollect: async (owner) => permitted.has(owner),
       collect: async (from, amount) => {
         calls.push(`collect ${from} ${amount}`);
@@ -132,19 +137,20 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
     log: () => {},
     now: () => 1_000_000_000_000,
   };
-  return { deps, bal, transfers, rows, audits, closed, calls, permitted };
+  return { deps, bal, transfers, rows, audits, closed, calls, permitted, dealReturns };
 }
+const collects = (calls: string[]) => calls.filter((c) => c.startsWith('collect'));
 
 describe('publicPayoutsTick', () => {
   it('collects a released tranche and queues it to the payout wallet, less the transfer fee', async () => {
     const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000_000n });
     expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
-    expect(w.calls).toEqual(['collect 0xSellerAddr 1000000']);
+    expect(w.calls).toEqual(['approve issuer', 'collect 0xSellerAddr 1000000']);
     expect(w.rows).toEqual([{
       dealId: 'd1', userId: 'u-seller', party: 'SELLER', holder: HOT, network: 'ethereum-sepolia', destination: SELLER_WALLET,
       gross: '1000000', fee: '2000', net: withdrawNet(1_000_000n).toString(),
       redemptionRef: 'ref:0xtx1:0', payoutNonce: '7', permitDeadline: String(1_000_000_000 + 365 * 86_400),
-      permitSignature: '0x', intentSignature: '', purpose: 'PUBLIC_PAYOUT', milestoneSeq: 1, collectRef: '0xtx1:0',
+      permitSignature: '0x', intentSignature: '', purpose: 'PUBLIC_PAYOUT', milestoneSeq: 1, reason: null, collectRef: '0xtx1:0',
     }]);
     expect(w.audits.map((a) => a.type)).toEqual(['PUBLIC_PAYOUT_QUEUED']);
   });
@@ -154,7 +160,7 @@ describe('publicPayoutsTick', () => {
     await publicPayoutsTick(w.deps);
     expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
     expect(w.rows).toHaveLength(1);
-    expect(w.calls).toHaveLength(1);
+    expect(collects(w.calls)).toHaveLength(1);
   });
 
   it('queues a collection a crash left unrecorded, without collecting again', async () => {
@@ -187,8 +193,8 @@ describe('publicPayoutsTick', () => {
   it('refunds what is left on the buyer deal address once the escrow is funded', async () => {
     const w = world([key(), buyerKey()], { '0xBuyerAddr': 900n }, 'Funded');
     await publicPayoutsTick(w.deps);
-    expect(w.rows.map((r) => [r.party, r.purpose, r.destination, r.milestoneSeq, r.userId])).toEqual([
-      ['BUYER', 'PUBLIC_REFUND', BUYER_WALLET, null, 'u-buyer'],
+    expect(w.rows.map((r) => [r.party, r.purpose, r.destination, r.milestoneSeq, r.userId, r.reason])).toEqual([
+      ['BUYER', 'PUBLIC_REFUND', BUYER_WALLET, null, 'u-buyer', 'OVERPAYMENT'],
     ]);
   });
 
@@ -247,6 +253,75 @@ describe('publicPayoutsTick', () => {
     w.deps.redemption = async () => null;
     await publicPayoutsTick(w.deps);
     expect(w.closed).toEqual(['k-buyer']);
+  });
+
+  it('lets the Issuer burn from the hot wallet before collecting anything (the payer burns with no permit)', async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10n, '0xBuyerAddr': 3n });
+    await publicPayoutsTick(w.deps);
+    expect(w.calls[0]).toBe('approve issuer');
+    expect(w.calls.filter((c) => c === 'approve issuer')).toHaveLength(1);
+  });
+
+  it('collects nothing when the Issuer approval fails', async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10n });
+    w.deps.hotWallet!.ensureIssuerApproval = async () => { throw new Error('rpc down'); };
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual([]);
+  });
+
+  it('ignores, and reports, a key that belongs to neither party of the deal', async () => {
+    const stranger = key({ id: 'k-x', subject_id: 'u-stranger', public_key_jwk: '0xStrangerAddr' });
+    const w = world([key(), buyerKey(), stranger], { '0xStrangerAddr': 50n });
+    w.permitted.add('0xStrangerAddr');
+    w.transfers.push({ from: '0xStrangerAddr', ref: '0xs:0', tx: '0xs', amount: 9n });
+    const logs: string[] = [];
+    w.deps.log = (m) => { logs.push(m); };
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual([]);
+    expect(w.rows).toEqual([]);
+    expect(logs.some((l) => /neither party/.test(l))).toBe(true);
+  });
+
+  it('pays the seller key as the seller and nothing else: a third key is not the seller', async () => {
+    const stranger = key({ id: 'k-x', subject_id: 'u-stranger', public_key_jwk: '0xStrangerAddr' });
+    const w = world([stranger, key(), buyerKey()], { '0xSellerAddr': 10n, '0xStrangerAddr': 50n });
+    w.permitted.add('0xStrangerAddr');
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual(['collect 0xSellerAddr 10']);
+    expect(w.rows.map((r) => r.userId)).toEqual(['u-seller']);
+  });
+
+  it('raises an alarm, and keeps the address open, when another deal already holds that collection', async () => {
+    const w = world([key({ deal_id: 'd-conflict' }), buyerKey({ deal_id: 'd-conflict' })], {}, 'Settled');
+    w.rows.push({ dealId: 'd-other', collectRef: '0xdup:0' } as PublicPayoutRow);
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xdup:0', tx: '0xdup', amount: 5n });
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(w.audits.map((a) => a.type)).toEqual(['PUBLIC_COLLECT_CONFLICT']);
+    expect(w.audits[0].payload).toMatchObject({ ref: '0xdup:0', heldBy: 'PUBLIC_PAYOUT of another deal', otherDealId: 'd-other' });
+    expect(w.closed).toEqual(['k-buyer']);
+  });
+
+  it('never queues a transfer the account ledger already credited as DEAL_RETURN, and raises an alarm', async () => {
+    const w = world([key({ deal_id: 'd-ledger' }), buyerKey({ deal_id: 'd-ledger' })], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xacct:2', tx: '0xacct', amount: 5n });
+    w.dealReturns.add('0xacct:2');
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(w.rows).toEqual([]);
+    expect(w.audits.map((a) => [a.type, a.payload.heldBy])).toEqual([['PUBLIC_COLLECT_CONFLICT', 'DEAL_RETURN']]);
+    expect(w.closed).toEqual(['k-buyer']);
+  });
+
+  it.each([
+    ['Funded', 'ACTIVE', 'OVERPAYMENT'],
+    ['Active', 'ACTIVE', 'OVERPAYMENT'],
+    ['Settled', 'COMPLETED', 'BUFFER'],
+    ['Refunded', 'REFUNDED', 'REFUND'],
+    ['Disputed', 'DISPUTED', 'REFUND'],
+    ['Created', 'CANCELLED', 'REFUND'],
+  ])('gives a refund collected with the escrow %s (deal %s) the reason %s', async (escrow, state, reason) => {
+    const w = world([key({ state }), buyerKey({ state })], { '0xBuyerAddr': 9n }, escrow);
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => r.reason)).toEqual([reason]);
   });
 
   it('does nothing without a hot wallet', async () => {

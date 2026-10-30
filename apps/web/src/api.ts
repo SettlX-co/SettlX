@@ -452,6 +452,8 @@ export interface StuckPayout {
 /** A public deal's payout to the seller's stamped wallet, or refund to the buyer's (GET /v1/deals/:id/payouts). */
 export interface PublicPayout {
   id: string; purpose: 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: 'SELLER' | 'BUYER'; milestoneSeq: number | null;
+  /** Refunds only, best effort: what the buyer sent beyond the funding, the unused buffer, or a refund. */
+  reason: 'OVERPAYMENT' | 'BUFFER' | 'REFUND' | null;
   network: RailNetwork; destination: string; gross: string; fee: string; net: string;
   status: 'REQUESTED' | 'BURNED' | 'PAID' | 'HELD'; payTx: string | null; error: string | null;
   createdAt: string; updatedAt: string;
