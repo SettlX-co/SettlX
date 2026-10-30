@@ -2,7 +2,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
-  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount,
+  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -109,6 +109,14 @@ describe('permitRequired', () => {
   it('a secure deal and a public fiat deal need neither', () => {
     expect(permitRequired({ privacy: 'SECURE', rail: 'CRYPTO' }, 'SELLER', false)).toBeNull();
     expect(permitRequired({ privacy: 'PUBLIC', rail: 'FIAT' }, 'BUYER', false)).toBeNull();
+  });
+});
+
+describe('dealWithdrawalRefused', () => {
+  it("a public party cannot withdraw from a deal address: payouts go only to the stamped wallet, on the deal's chain", () => {
+    expect(dealWithdrawalRefused({ privacy: 'PUBLIC' })).toBe(true);
+    expect(dealWithdrawalRefused({ privacy: 'SECURE' })).toBe(false);
+    expect(dealWithdrawalRefused({})).toBe(false);
   });
 });
 

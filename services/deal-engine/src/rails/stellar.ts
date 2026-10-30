@@ -1,6 +1,6 @@
 import { hkdfSync } from 'node:crypto';
 import {
-  Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder, type Transaction,
+  Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, NotFoundError, Operation, TransactionBuilder, type Transaction,
 } from '@stellar/stellar-sdk';
 import { secretOrUndefined } from '../secrets';
 import { toStellarAmount } from './fees';
@@ -102,6 +102,22 @@ export async function trustsAsset(rail: StellarRail, account: string): Promise<b
   } catch {
     return false;
   }
+}
+
+/**
+ * Can `account` be paid the rail's asset? Like trustsAsset, except that only
+ * "no such account" (404) reads as no: any other Horizon failure throws, so a
+ * caller can tell an outage from a wallet that cannot receive.
+ */
+export async function receivesAsset(rail: Pick<StellarRail, 'horizon' | 'asset'>, account: string): Promise<boolean> {
+  let acc;
+  try {
+    acc = await rail.horizon.loadAccount(account);
+  } catch (e: any) {
+    if (e instanceof NotFoundError || e?.response?.status === 404) return false;
+    throw e;
+  }
+  return acc.balances.some((b: any) => b.asset_code === rail.asset.code && b.asset_issuer === rail.asset.issuer);
 }
 
 /** The rail asset held by `account`, in mirror base units (6 places, truncated). */

@@ -23,7 +23,7 @@ import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { keyAddress, verifyPartySignature } from './securex/seats';
-import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance, findByMemo } from './rails/stellar';
+import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, assetBalance, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_KEYS, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
@@ -60,9 +60,10 @@ import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
+import { checkPartyPermit } from './party-permit';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
-  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit,
+  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
@@ -1374,10 +1375,8 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
   }
   // A Stellar refund wallet must exist and trust USDC, or no refund can ever reach it.
-  if (checked.stamp.chain && checked.stamp.buyerRefundWallet) {
-    const cannot = await walletReceives(checked.stamp.chain, checked.stamp.buyerRefundWallet, stellarTrusts);
-    if (cannot) return reply.code(409).send({ error: cannot.message, code: cannot.code });
-  }
+  if (checked.stamp.chain && checked.stamp.buyerRefundWallet
+    && await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
 
   const totalAmount = String(b.totalAmount ?? '0');
   // The schema pattern rejects non-numeric input but not zero — a deal for
@@ -2137,10 +2136,8 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   });
   if (!accepted.ok) return reply.code(409).send({ error: accepted.refusal.message, code: accepted.refusal.code });
   // A Stellar payout wallet must exist and trust USDC, or nothing can ever be paid to it.
-  if (deal.chain && accepted.stamp.sellerPayoutWallet) {
-    const cannot = await walletReceives(deal.chain, accepted.stamp.sellerPayoutWallet, stellarTrusts);
-    if (cannot) return reply.code(409).send({ error: cannot.message, code: cannot.code });
-  }
+  if (deal.chain && accepted.stamp.sellerPayoutWallet
+    && await refuseWalletCannotReceive(reply, deal.chain, accepted.stamp.sellerPayoutWallet)) return;
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
   // moment to give theirs. Accepting moves no money: funding comes at
@@ -2172,13 +2169,32 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
 
 /**
  * Does a Stellar account exist and trust the rail's USDC? Asked of Horizon
- * through the rail (trustsAsset); with no Stellar rail here it cannot be
- * paid, so it cannot receive. What walletReceives (modes.ts) is given.
+ * through the rail (receivesAsset: only "no such account" is a no, any other
+ * failure throws); with no Stellar rail here it cannot be paid, so it cannot
+ * receive. What walletReceives (modes.ts) is given.
  */
 const stellarTrusts = (address: string): Promise<boolean> => {
   const rail = stellarRail();
-  return rail ? trustsAsset(rail, address) : Promise.resolve(false);
+  return rail ? receivesAsset(rail, address) : Promise.resolve(false);
 };
+
+/**
+ * A refund or payout wallet that cannot be paid on its chain: 409
+ * WALLET_CANNOT_RECEIVE. Horizon failing to answer is not the wallet's fault:
+ * 503 RAIL_UNAVAILABLE. Returns true when it has answered.
+ */
+async function refuseWalletCannotReceive(reply: any, chain: string, wallet: string): Promise<boolean> {
+  let cannot;
+  try { cannot = await walletReceives(chain, wallet, stellarTrusts); }
+  catch (e: any) {
+    reply.log?.warn?.({ err: e?.message }, 'Horizon did not answer the trustline check');
+    reply.code(503).send({ error: 'the Stellar network could not be asked whether this wallet can receive USDC: try again', code: 'RAIL_UNAVAILABLE' });
+    return true;
+  }
+  if (!cannot) return false;
+  reply.code(409).send({ error: cannot.message, code: cannot.code });
+  return true;
+}
 
 /**
  * Public money moves deal in, deal out, on its own rail (parts B and C of
@@ -5386,38 +5402,19 @@ async function applyCollectPermit(
  * answers. Returns false when it has answered the request.
  */
 async function gatePartyPermit(reply: any, deal: any, userId: string, party: 'BUYER' | 'SELLER', given: unknown): Promise<boolean> {
-  const code = permitRequired(deal, party, false);
-  if (!code) return true;
-  const what = party === 'SELLER' ? 'payout' : 'refund';
   const hw = hotWallet();
-  if (chainOf(deal) !== 'securex' || !hw) {
-    reply.code(409).send({ error: 'this deployment cannot pay out a public deal: it has no SecureX hot wallet', code });
-    return false;
-  }
-  const holder = await dealKeyAddress(userId, deal.id);
-  if (!holder) {
-    reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
-    return false;
-  }
-  let collectable = await canCollect(hw, holder);
-  if (!collectable && given && typeof given === 'object') {
-    const applied = await applyCollectPermit(hw, holder, given as any);
-    if (!applied.ok) {
-      reply.code(applied.status).send({ error: `${what} permit: ${applied.error}`, code: applied.code });
-      return false;
-    }
-    collectable = await canCollect(hw, holder);
-  }
-  const missing = permitRequired(deal, party, collectable);
-  if (missing) {
-    const wallet = party === 'SELLER' ? 'payout wallet' : 'refund wallet';
-    reply.code(409).send({
-      error: `sign the ${what} permit with your key vault first: it lets SettlX pay what the deal releases to you on to your ${wallet} on ${deal.chain}`,
-      code: missing,
-    });
-    return false;
-  }
-  return true;
+  const verdict = await checkPartyPermit(deal, party, given, {
+    payoutReady: chainOf(deal) === 'securex' && !!hw,
+    holder: () => dealKeyAddress(userId, deal.id),
+    canCollect: (holder) => canCollect(hw!, holder),
+    apply: async (holder, g) => {
+      const r = await applyCollectPermit(hw!, holder, g);
+      return r.ok ? { ok: true as const } : r;
+    },
+  });
+  if (verdict.ok) return true;
+  reply.code(verdict.status).send({ error: verdict.error, code: verdict.code });
+  return false;
 }
 
 /**
@@ -5566,6 +5563,12 @@ async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown) {
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return null;
+  // A public deal's money leaves only as its payouts and refunds, to the
+  // stamped wallets on its own chain: never to a destination or rail chosen here.
+  if (dealWithdrawalRefused(deal)) {
+    reply.code(403).send({ error: 'a public deal pays out to the wallets agreed on the deal, on its own chain', code: 'ACCOUNT_SECURE_ONLY' });
+    return null;
+  }
   if (chainOf(deal) !== 'securex') { reply.code(404).send({ error: 'this deal does not settle on SecureX' }); return null; }
   const party = partyOf(u, deal);
   if (!party) { reply.code(403).send({ error: 'only the buyer or the seller withdraws from a deal' }); return null; }

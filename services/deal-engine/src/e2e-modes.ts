@@ -376,27 +376,36 @@ async function main() {
       await refusedWith('accepting with a wallet of another chain', 409, 'WALLET_INVALID_FOR_CHAIN',
         answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: wrongWalletFor(chain) }));
       const payout = (await walletOn(chain));
-      const full = await acceptBody(cryptoSeller, id, { sellerPayoutWallet: payout });
-      if (full.payoutPermit) {
-        const { payoutPermit: _omitted, ...withoutPermit } = full;
-        await refusedWith('accepting a public crypto deal without the payout permit', 409, 'PAYOUT_PERMIT_REQUIRED',
-          answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, withoutPermit));
-      }
-      const acc = await answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, full);
-      const after = await repo.get(id);
-      check('the seller accepts with a wallet on the deal\'s chain', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerPayoutWallet === payout,
-        `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
-      await refusedWith('accepting again, to another wallet, is refused', 409, null,
-        answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: (await walletOn(chain)) }));
-      check('and the payout wallet stays the one accepted', (await repo.get(id))?.sellerPayoutWallet === payout);
-      // Part B: funded on its own chain, from its own deposit.
-      if (after?.settlementChain === 'securex') {
-        const other = chains.find((c) => c !== chain) ?? 'bnb-testnet';
-        await refusedWith('a deposit on another chain than the deal\'s is refused', 409, 'DEPOSIT_WRONG_CHAIN',
-          answer(cryptoBuyer, 'POST', `/v1/deals/${id}/securex/deposits`, { network: other }));
-        const view = await answer(cryptoBuyer, 'GET', `/v1/deals/${id}/securex/deposits`);
-        check('the deposits view offers the deal\'s chain only',
-          view.status === 200 && JSON.stringify((view.body?.rails ?? []).map((r: any) => r.network)) === JSON.stringify([chain]), JSON.stringify(view.body?.rails));
+      if (d?.settlementChain !== 'securex') {
+        // Part B pays a public deal out through SecureX only: elsewhere it cannot be accepted.
+        await refusedWith('a public crypto deal not on SecureX cannot be accepted: nothing could pay it out', 409, 'PUBLIC_FUNDING_NOT_READY',
+          answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: payout }));
+      } else {
+        const full = await acceptBody(cryptoSeller, id, { sellerPayoutWallet: payout });
+        check('the payout permit is offered to sign', !!full.payoutPermit);
+        if (full.payoutPermit) {
+          const { payoutPermit: _omitted, ...withoutPermit } = full;
+          await refusedWith('accepting a public crypto deal without the payout permit', 409, 'PAYOUT_PERMIT_REQUIRED',
+            answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, withoutPermit));
+        }
+        const acc = await answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, full);
+        const after = await repo.get(id);
+        check('the seller accepts with a wallet on the deal\'s chain', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerPayoutWallet === payout,
+          `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+        await refusedWith('accepting again, to another wallet, is refused', 409, null,
+          answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: (await walletOn(chain)) }));
+        check('and the payout wallet stays the one accepted', (await repo.get(id))?.sellerPayoutWallet === payout);
+        // Part B: funded on its own chain, from its own deposit.
+        if (after?.settlementChain === 'securex') {
+          const other = chains.find((c) => c !== chain) ?? 'bnb-testnet';
+          await refusedWith('a deposit on another chain than the deal\'s is refused', 409, 'DEPOSIT_WRONG_CHAIN',
+            answer(cryptoBuyer, 'POST', `/v1/deals/${id}/securex/deposits`, { network: other }));
+          const view = await answer(cryptoBuyer, 'GET', `/v1/deals/${id}/securex/deposits`);
+          check('the deposits view offers the deal\'s chain only',
+            view.status === 200 && JSON.stringify((view.body?.rails ?? []).map((r: any) => r.network)) === JSON.stringify([chain]), JSON.stringify(view.body?.rails));
+          await refusedWith('a public party cannot withdraw from their deal address', 403, 'ACCOUNT_SECURE_ONLY',
+            answer(cryptoSeller, 'GET', `/v1/deals/${id}/securex/withdrawals`));
+        }
       }
     }
 

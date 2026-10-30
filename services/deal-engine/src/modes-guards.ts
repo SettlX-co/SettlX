@@ -91,6 +91,15 @@ export function permitRequired(
   return PERMIT_REFUSAL[party].code;
 }
 
+/**
+ * Withdrawing from a deal address to a destination and rail of the party's
+ * choosing is for secure deals. A public deal's money leaves only as its
+ * payouts and refunds, to the stamped wallet on the deal's chain.
+ */
+export function dealWithdrawalRefused(deal: { privacy?: string | null }): boolean {
+  return deal.privacy === 'PUBLIC';
+}
+
 /** Only a secure deal may be topped up from the buyer's SecureX account: a public user has none. */
 export function accountMayFund(deal: { privacy?: string | null }): boolean {
   return deal.privacy !== 'PUBLIC';
