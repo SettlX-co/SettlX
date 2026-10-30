@@ -65,7 +65,6 @@ const AUTOFILL_SCHEMA = {
     totalAmount: { type: 'string', description: 'Decimal string, e.g. "5000.00"' },
     fundingCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
     payoutCurrency: { type: 'string', enum: ['USDC', 'EURC'] },
-    rail: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
     timelockWindowSecs: { type: 'integer', enum: [1209600, 2592000, 5184000, 7776000, 10368000, 15552000], description: '14/30/60/90/120/180 days in seconds' },
     productType: { type: 'string', enum: ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'] },
     destinationPort: { type: 'string', description: '5-letter UN/LOCODE, e.g. SNDKR' },
@@ -85,7 +84,7 @@ const AUTOFILL_SCHEMA = {
     },
   },
   required: [
-    'assetDescription', 'totalAmount', 'fundingCurrency', 'payoutCurrency', 'rail',
+    'assetDescription', 'totalAmount', 'fundingCurrency', 'payoutCurrency',
     'timelockWindowSecs', 'productType', 'destinationPort', 'lcMode',
     'buyerCountry', 'governingLawCountry', 'incoterm', 'milestones',
   ],
@@ -97,7 +96,6 @@ export interface AutofillResult {
   totalAmount: string;
   fundingCurrency: 'USDC' | 'EURC';
   payoutCurrency: 'USDC' | 'EURC';
-  rail: 'CRYPTO' | 'FIAT';
   timelockWindowSecs: number;
   productType: string;
   destinationPort: string;
