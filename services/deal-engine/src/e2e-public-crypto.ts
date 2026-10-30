@@ -69,6 +69,7 @@ const check = (what: string, ok: boolean, detail = '') => {
 
 /** The raw answer, for checking refusals by status and code rather than by message. */
 async function answer(s: Session | null, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  if (s instanceof Renewing) await s.fresh();
   const res = await fetch(`${API}${path}`, {
     method,
     headers: {
@@ -100,6 +101,26 @@ async function waitFor<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms: numbe
   }
 }
 
+/**
+ * A session renewed before it can expire: a run takes 30-40 minutes, longer
+ * than an operator session (15 min) or a customer's. Renewed through the same
+ * helper that made it, every RENEW_MS.
+ */
+const RENEW_MS = 8 * 60_000;
+class Renewing extends Session {
+  private at = Date.now();
+  constructor(s: Session, private renew: () => Promise<Session>) { super(s.cookie, s.userId); }
+  async fresh(): Promise<void> {
+    if (Date.now() - this.at < RENEW_MS) return;
+    this.cookie = (await this.renew()).cookie;
+    this.at = Date.now();
+  }
+  async call(method: string, path: string, body?: unknown): Promise<any> {
+    await this.fresh();
+    return super.call(method, path, body);
+  }
+}
+
 async function login(email: string, password: string, userId: string): Promise<Session> {
   const res = await fetch(`${API}/v1/auth/login`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }),
@@ -121,7 +142,7 @@ async function person(op: Session, party: 'BUYER' | 'SELLER', tag: string, mode:
   const suffix = `${Date.now()}-${randomBytes(3).toString('hex')}`;
   const email = `e2e-public-${tag}-${suffix}@example.test`;
   const made = await op.call('POST', '/v1/admin/people', { email, name: `E2E public ${tag} ${suffix}`, party, country: 'FR' });
-  const s = await login(email, made.password, made.userId);
+  const s = new Renewing(await login(email, made.password, made.userId), () => login(email, made.password, made.userId));
   const k = await repo.upsertKyc({ userId: s.userId!, legalName: 'E2E Public Trading', countryCode: 'FR', documentType: 'passport' });
   await repo.decideKyc(k!.id, { status: 'APPROVED', reviewedBy: 'SETTLX_CLI', note: 'e2e-public-crypto.ts' });
   const profile = await s.call('GET', '/v1/me/profile');
@@ -355,7 +376,10 @@ async function runChain(chain: Network, op: Session, secure: Secure | null, deci
   }
   const settled = await cfg.sx.readDeal(chainDealId(id));
   check('the escrow settled the deal', settled.state === 'Settled', settled.state);
-  const bufferBack = settled.buffer - settled.bufferSpent;
+  // What the last release hands back to the buyer: the buffer less the deal
+  // fee the escrow took out of it at activation (securex/actions amountsOf).
+  const { buffer, fee } = amountsOf({ totalAmount: deal.totalAmount, feeBps: Number(deal.feeBps) }, decimals);
+  const bufferBack = buffer - fee;
   check('the seller was released the whole price', (tranches.get(1)! + tranches.get(2)!) === settled.total,
     `${units(tranches.get(1)! + tranches.get(2)!)} vs ${units(settled.total)}`);
 
@@ -447,7 +471,7 @@ async function main() {
   const cfg = securex();
   if (!cfg) throw new Error('this host has no SecureX configuration');
   const decimals = await cfg.sx.tokenDecimals();
-  const op = await operatorSession();
+  const op = new Renewing(await operatorSession(), () => operatorSession());
   const asked = process.argv.slice(2) as Network[];
   const wanted = asked.length ? CHAINS.filter((c) => asked.includes(c)) : CHAINS;
   console.log(`Platform modes, part B: public crypto deals, end to end (deal ${TOTAL}, over-payment ${EXTRA})`);
