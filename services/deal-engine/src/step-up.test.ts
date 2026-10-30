@@ -71,6 +71,13 @@ describe('reconstructing an operation from request input', () => {
       .toBe(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 2 }));
   });
 
+  it('reads a deal cancel, bound to its deal, and tells it apart from a refund of the same deal', () => {
+    expect(parseStepUpOperation({ op: 'deal-cancel', dealId: 'a', extra: 1 })).toEqual({ op: 'deal-cancel', dealId: 'a' });
+    expect(parseStepUpOperation({ op: 'deal-cancel' })).toBeNull();
+    expect(stepUpAction({ op: 'deal-cancel', dealId: 'a' })).not.toBe(stepUpAction({ op: 'deal-cancel', dealId: 'b' }));
+    expect(stepUpAction({ op: 'deal-cancel', dealId: 'a' })).not.toBe(stepUpAction({ op: 'deal-refund', dealId: 'a' }));
+  });
+
   it('rejects a non-numeric milestone sequence instead of binding to NaN', () => {
     expect(parseStepUpOperation({ op: 'milestone-release', dealId: 'a', milestoneSeq: 'two' })).toBeNull();
   });

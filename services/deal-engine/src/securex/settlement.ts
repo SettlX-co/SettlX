@@ -2,6 +2,7 @@ import { ethers } from 'ethers';
 import type { Securex } from '@settlx/securex';
 import { amountsOf, chainDealId, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
+import { accountMayFund } from '../modes-guards';
 
 /**
  * A SettlX deal's settlement on SecureX: the steps `ReleaseOrchestrator`
@@ -21,6 +22,8 @@ export interface SettlementDeal {
   buyerId: string | null;
   sellerId: string | null;
   rail?: string | null;
+  /** PUBLIC or SECURE (platform modes). A public deal is funded from its own deposit only. */
+  privacy?: string | null;
   timelockWindowSecs?: number | null;
   escrowContractId: string | null;
 }
@@ -36,8 +39,9 @@ export interface SettlementDeps {
    * Fund the buyer's deal address from their SecureX account: debit the
    * account once for this deal, then pay `missing` from the platform's hot
    * wallet. Throws AccountShortError when the account cannot cover it. When
-   * set, it is the only way a deal is funded: no deposit and no test money
-   * ever goes straight to a deal address.
+   * set, it is the only way a secure deal is topped up: no test money ever
+   * goes straight to its deal address. Never called for a public deal, which
+   * waits for its own deposit (DepositPendingError).
    */
   fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
   env: () => Promise<SecurexEnv>;
@@ -147,6 +151,9 @@ export class SecurexSettlement {
     // has not opened a real deposit -- one who has waits for it to arrive.
     const have = await this.d.sx.tokenBalance(buyer);
     if (have < toFund) {
+      // A public deal: its deposit on its own chain is the only money that
+      // funds it. No account (a public user has none) and no test money.
+      if (!accountMayFund(deal)) throw new DepositPendingError(toFund - have, env.decimals);
       if (this.d.fundFromAccount) {
         await this.d.fundFromAccount(deal, buyer, toFund - have);
       } else {

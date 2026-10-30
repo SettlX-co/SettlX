@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { api, isMfaChallenge, setSessionExpiredHandler, setWebauthnRequiredHandler, type MfaChallenge, type Rails, type Session } from './api';
 import { getAssertion } from './webauthn';
 import { useToast } from './toast';
+import { lock } from './signing';
+import { forgetPermits } from './securex-sign';
 import { useTranslation } from 'react-i18next';
 
 type Ctx = {
@@ -52,6 +54,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSessionExpiredHandler(() => {
       if (!sessionRef.current) return; // already signed out — nothing to announce
       sessionRef.current = null;
+      // An expired session ends the person's use of the tab as a sign-out does.
+      lock();
+      forgetPermits();
       setSession(null);
       toast.error(t('common.sessionExpired'));
     });
@@ -93,6 +98,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
+    // The key vault is open for this tab, not for this person: whoever signs
+    // in next in the same tab must not find the previous user's vault open
+    // (and so sign with their keys). Locked before anything else, so a failed
+    // sign-out request leaves it locked too.
+    lock();
+    forgetPermits();
     // Clears the passkey requirement too: the only way out of it is to sign
     // in again, and leaving the flag set would show the same blocking screen
     // to whoever signs in next -- including the operator who just did it

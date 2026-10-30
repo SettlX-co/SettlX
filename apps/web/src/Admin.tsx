@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Person, CreatedPerson, ImportResult } from './api';
+import { bpsOfPercent } from './fee-percent';
+import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
 import { Modal } from './components/Modal';
-import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2, Landmark, X, ChevronRight } from 'lucide-react';
+import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2, Landmark, X, ChevronRight, Percent } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { useToast } from './toast';
 import { TONE_BAR_CLASS } from './components/StatusPill';
@@ -173,6 +174,80 @@ function BankCurrencies() {
           {busy === 'add' ? <Spinner size={13} /> : t('admin.addCurrency')}
         </button>
       </form>
+    </section>
+  );
+}
+
+/**
+ * The platform's fees (SettlX operators). The deal fee is a setting for each
+ * kind of deal, charged on deals created afterwards (a deal keeps the fee it
+ * was created with); the transfer fee is fixed in the Ethereum deposit and
+ * payout contracts, so it is shown and cannot be changed here.
+ */
+function Fees() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [fees, setFees] = useState<AdminFees | null>(null);
+  const [draft, setDraft] = useState<Record<FeeKey, string>>({ dealFeeSecureBps: '', dealFeePublicBps: '' });
+  const [busy, setBusy] = useState<FeeKey | ''>('');
+  const adopt = (f: AdminFees) => {
+    setFees(f);
+    setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100) });
+  };
+  useEffect(() => { api.adminFees().then(adopt).catch((e) => toast.error(e.message)); }, []);
+
+  // Within the server's own bounds, which it sends with the fees.
+  const bpsOf = (percent: string) => (fees ? bpsOfPercent(percent, fees.minBps, fees.maxBps) : null);
+
+  const save = async (key: FeeKey) => {
+    const bps = bpsOf(draft[key]);
+    if (bps === null) return;
+    setBusy(key);
+    try { adopt(await api.setAdminFee(key, bps)); toast.success(t('admin.fees.saved')); }
+    catch (e: any) { toast.error(e?.body?.error ?? e.message); }
+    finally { setBusy(''); }
+  };
+
+  const row = (key: FeeKey, label: string, hint: string) => {
+    const bps = bpsOf(draft[key]);
+    const changed = !!fees && bps !== null && bps !== fees[key];
+    return (
+      <form key={key} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end" onSubmit={(e) => { e.preventDefault(); void save(key); }}>
+        <label className="block">
+          <span className="label block mb-1.5">{label}</span>
+          <span className="flex items-center gap-2">
+            <input className="field w-28" inputMode="decimal" value={draft[key]} aria-invalid={bps === null}
+              onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))} />
+            <span className="text-cream-dim text-sm">%</span>
+          </span>
+          <span className={`text-xs mt-1 block ${bps === null ? 'text-red-600 dark:text-red-400' : 'text-cream-dim/60'}`}>
+            {bps === null ? t('admin.fees.invalid', { min: (fees?.minBps ?? 0) / 100, max: (fees?.maxBps ?? 0) / 100 }) : hint}
+          </span>
+        </label>
+        <button type="submit" className="btn text-sm" disabled={!changed || busy !== ''}>
+          {busy === key ? <Spinner size={13} /> : t('admin.fees.save')}
+        </button>
+      </form>
+    );
+  };
+
+  return (
+    <section className="panel p-6 space-y-4">
+      <h3 className="text-lg inline-flex items-center gap-2"><Percent size={18} className="text-gold" />{t('admin.fees.title')}</h3>
+      <p className="text-cream-dim text-sm">{t('admin.fees.hint')}</p>
+      {fees === null ? (
+        <div className="panel-flat h-10 animate-pulse" />
+      ) : (
+        <div className="space-y-4">
+          {row('dealFeeSecureBps', t('admin.fees.secure'), t('admin.fees.secureHint'))}
+          {row('dealFeePublicBps', t('admin.fees.public'), t('admin.fees.publicHint'))}
+          <div>
+            <span className="label block mb-1.5">{t('admin.fees.transfer')}</span>
+            <p className="text-cream">{fees.transferFeeBps / 100}%</p>
+            <p className="text-cream-dim/60 text-xs mt-1">{t('admin.fees.transferHint')}</p>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -351,6 +426,8 @@ export function Admin() {
         </section>
       )}
 
+      <Fees />
+
       <BankCurrencies />
 
       <section className="panel p-6">
@@ -377,6 +454,7 @@ export function Admin() {
                     <div className="flex items-center gap-2">
                       <span className="text-cream truncate">{p.name}</span>
                       <StatusPill label={roleLabel(p.role)} tone={roleTone(p.role)} />
+                      {p.mode === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
                     </div>
                     <div className="text-cream-dim text-xs mt-0.5 truncate">
                       {p.email ?? '—'} · {countryLabel(p.country)}

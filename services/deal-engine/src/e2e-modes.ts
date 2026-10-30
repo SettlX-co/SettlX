@@ -3,9 +3,10 @@ import { randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
 import { Keypair } from '@stellar/stellar-sdk';
 import { desc, eq, inArray } from 'drizzle-orm';
-import { API, Session, operatorSession, register, registerKey, signStep } from './securex/e2e-helpers';
+import { API, Session, operatorSession, register, registerKey, signStep, dealWallet } from './securex/e2e-helpers';
 import { DealRepository, DEPOSIT_WATCH_DAYS } from './deal.repository';
 import { availableRails } from './rails/runtime';
+import { stellarRail, devnetReceiver } from './rails/stellar';
 import { db, schema } from './db/client';
 import { keys, openRows } from './crypto';
 
@@ -99,18 +100,35 @@ async function submit(buyer: Session, dealId: string) {
   await buyer.call('POST', `/v1/deals/${dealId}/submit`);
 }
 
-/** The seller's activation signature, when the deal settles on SecureX (accepting carries it there). */
+/**
+ * The seller's activation signature, when the deal settles on SecureX
+ * (accepting carries it there), and on a public crypto deal their payout
+ * permit (the return permit's payload, signed with the same deal key).
+ */
 async function acceptBody(seller: Session, dealId: string, extra: Record<string, unknown>) {
   const deal = await repo.get(dealId);
   if (deal?.settlementChain !== 'securex') return extra;
   const vault = randomBytes(32);
   await registerKey(seller, vault, dealId);
   const { signature } = await signStep(seller, vault, dealId, 'activate');
-  return { ...extra, signature };
+  const body: Record<string, unknown> = { ...extra, signature };
+  if (deal.privacy === 'PUBLIC' && deal.rail === 'CRYPTO') {
+    const p = await seller.call('GET', `/v1/deals/${dealId}/securex/return-permit`);
+    if (p.needed) {
+      const w = await dealWallet(vault, dealId);
+      body.payoutPermit = { signature: await w.signTypedData(p.payload.domain, p.payload.types, p.payload.value), deadline: p.deadline };
+    }
+  }
+  return body;
 }
 
-const walletOn = (chain: string) =>
-  chain.startsWith('stellar-') ? Keypair.random().publicKey() : ethers.Wallet.createRandom().address;
+/**
+ * A wallet on `chain` that can be paid: on Stellar an account that exists
+ * and trusts the asset (a refund or payout wallet must, part B), opened by
+ * the rail's sponsor; on Ethereum any fresh address.
+ */
+const walletOn = async (chain: string) =>
+  chain.startsWith('stellar-') ? devnetReceiver(stellarRail()!) : ethers.Wallet.createRandom().address;
 const wrongWalletFor = (chain: string) =>
   chain.startsWith('stellar-') ? ethers.Wallet.createRandom().address : Keypair.random().publicKey();
 
@@ -201,6 +219,8 @@ async function main() {
     ['POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, {}],
     ['POST', '/v1/admin/fiat-currencies', { code: 'GBP' }],
     ['DELETE', '/v1/admin/fiat-currencies/EUR'],
+    ['GET', '/v1/admin/fees'],
+    ['PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 1 }],
   ];
   for (const [m, p, b] of adminCalls) {
     await refusedWith(`a customer may not ${m} ${p.replace(/[0-9a-f-]{36}/g, ':id')}`, 403, null, answer(fiatBuyer, m, p, b));
@@ -245,6 +265,24 @@ async function main() {
       createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain, buyerRefundWallet: wrongWalletFor(chain) }));
     await refusedWith('public crypto on a chain this deployment does not run', 409, 'WALLET_INVALID_FOR_CHAIN',
       createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain: 'bnb-testnet', buyerRefundWallet: ethers.Wallet.createRandom().address }));
+    // Part B: EVM wallets are checked strictly; a Stellar one must be able to receive USDC.
+    const evm = chains.find((c) => c.startsWith('ethereum-'));
+    if (evm) {
+      await refusedWith('the zero address is not a refund wallet', 409, 'WALLET_INVALID_FOR_CHAIN',
+        createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain: evm, buyerRefundWallet: ethers.ZeroAddress }));
+      const good = ethers.Wallet.createRandom().address;
+      const i = [...good].findIndex((ch, k) => k > 1 && /[a-f]/i.test(ch));
+      const badSum = good.slice(0, i) + (good[i] === good[i].toUpperCase() ? good[i].toLowerCase() : good[i].toUpperCase()) + good.slice(i + 1);
+      await refusedWith('a mixed-case address with a wrong checksum is refused', 409, 'WALLET_INVALID_FOR_CHAIN',
+        createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain: evm, buyerRefundWallet: badSum }));
+      const lower = await createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain: evm, buyerRefundWallet: good.toLowerCase() });
+      check('an all lower-case refund wallet is accepted and stored checksummed',
+        lower.status === 201 && (await repo.get(lower.body?.id))?.buyerRefundWallet === good, `${lower.status} ${JSON.stringify(lower.body)}`);
+    }
+    if (chains.includes('stellar-testnet')) {
+      await refusedWith('a Stellar refund wallet with no account and no USDC trustline cannot receive', 409, 'WALLET_CANNOT_RECEIVE',
+        createDeal(cryptoBuyer, cryptoSeller.userId!, { rail: 'CRYPTO', chain: 'stellar-testnet', buyerRefundWallet: Keypair.random().publicKey() }));
+    }
   } else {
     console.log('  --   no rail on this deployment: public crypto checks skipped');
   }
@@ -325,7 +363,7 @@ async function main() {
 
   // ---- public crypto: created and accepted --------------------------------
   if (chain) {
-    const refund = walletOn(chain);
+    const refund = (await walletOn(chain));
     const c = await createDeal(cryptoBuyer, cryptoSeller.userId!, { chain, buyerRefundWallet: refund });
     check('a public crypto deal is created, the only shared rail chosen without asking', c.status === 201, `${c.status} ${JSON.stringify(c.body)}`);
     const id: string = c.body?.id;
@@ -337,29 +375,78 @@ async function main() {
       await refusedWith('accepting without a payout wallet', 409, 'WALLET_INVALID_FOR_CHAIN', answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, {}));
       await refusedWith('accepting with a wallet of another chain', 409, 'WALLET_INVALID_FOR_CHAIN',
         answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: wrongWalletFor(chain) }));
-      const payout = walletOn(chain);
-      const acc = await answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, await acceptBody(cryptoSeller, id, { sellerPayoutWallet: payout }));
-      const after = await repo.get(id);
-      check('the seller accepts with a wallet on the deal\'s chain', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerPayoutWallet === payout,
-        `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
-      await refusedWith('accepting again, to another wallet, is refused', 409, null,
-        answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: walletOn(chain) }));
-      check('and the payout wallet stays the one accepted', (await repo.get(id))?.sellerPayoutWallet === payout);
-      await refusedWith('and the deal is not funded', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${id}/finalise/propose`, {}));
+      const payout = (await walletOn(chain));
+      if (d?.settlementChain !== 'securex') {
+        // Part B pays a public deal out through SecureX only: elsewhere it cannot be accepted.
+        await refusedWith('a public crypto deal not on SecureX cannot be accepted: nothing could pay it out', 409, 'PUBLIC_FUNDING_NOT_READY',
+          answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: payout }));
+      } else {
+        const full = await acceptBody(cryptoSeller, id, { sellerPayoutWallet: payout });
+        check('the payout permit is offered to sign', !!full.payoutPermit);
+        if (full.payoutPermit) {
+          const { payoutPermit: _omitted, ...withoutPermit } = full;
+          await refusedWith('accepting a public crypto deal without the payout permit', 409, 'PAYOUT_PERMIT_REQUIRED',
+            answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, withoutPermit));
+        }
+        const acc = await answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, full);
+        const after = await repo.get(id);
+        check('the seller accepts with a wallet on the deal\'s chain', acc.status === 200 && after?.state === 'ACCEPTED' && after?.sellerPayoutWallet === payout,
+          `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
+        await refusedWith('accepting again, to another wallet, is refused', 409, null,
+          answer(cryptoSeller, 'POST', `/v1/deals/${id}/accept`, { sellerPayoutWallet: (await walletOn(chain)) }));
+        check('and the payout wallet stays the one accepted', (await repo.get(id))?.sellerPayoutWallet === payout);
+        // Part B: funded on its own chain, from its own deposit.
+        if (after?.settlementChain === 'securex') {
+          const other = chains.find((c) => c !== chain) ?? 'bnb-testnet';
+          await refusedWith('a deposit on another chain than the deal\'s is refused', 409, 'DEPOSIT_WRONG_CHAIN',
+            answer(cryptoBuyer, 'POST', `/v1/deals/${id}/securex/deposits`, { network: other }));
+          const view = await answer(cryptoBuyer, 'GET', `/v1/deals/${id}/securex/deposits`);
+          check('the deposits view offers the deal\'s chain only',
+            view.status === 200 && JSON.stringify((view.body?.rails ?? []).map((r: any) => r.network)) === JSON.stringify([chain]), JSON.stringify(view.body?.rails));
+          await refusedWith('a public party cannot withdraw from their deal address', 403, 'ACCOUNT_SECURE_ONLY',
+            answer(cryptoSeller, 'GET', `/v1/deals/${id}/securex/withdrawals`));
+        }
+      }
     }
 
     // A party whose mode changed after creation cannot accept.
-    const drift = await createDeal(cryptoBuyer, driftSeller.userId!, { chain, buyerRefundWallet: walletOn(chain) });
+    const drift = await createDeal(cryptoBuyer, driftSeller.userId!, { chain, buyerRefundWallet: (await walletOn(chain)) });
     if (drift.body?.id) {
       await submit(cryptoBuyer, drift.body.id);
       await op.call('PUT', `/v1/admin/people/${driftSeller.userId}/mode`, { mode: 'SECURE' });
       await refusedWith('a seller made secure since cannot accept a public deal', 409, 'MODE_MISMATCH',
-        answer(driftSeller, 'POST', `/v1/deals/${drift.body.id}/accept`, { sellerPayoutWallet: walletOn(chain) }));
+        answer(driftSeller, 'POST', `/v1/deals/${drift.body.id}/accept`, { sellerPayoutWallet: (await walletOn(chain)) }));
       // No balance and no secure deal of their own: SettlX may make them public again.
       const back = await answer(op, 'PUT', `/v1/admin/people/${driftSeller.userId}/mode`, { mode: 'PUBLIC' });
       check('an empty secure user with no running secure deal can be made public', back.status === 200 && back.body?.mode === 'PUBLIC',
         `${back.status} ${JSON.stringify(back.body)}`);
     } else check('the drift deal is created', false, JSON.stringify(drift.body));
+  }
+
+  // ---- fees are settings ---------------------------------------------------
+  if (chain) {
+    const fees = await answer(op, 'GET', '/v1/admin/fees');
+    check('SettlX reads the fees: 2% secure, 1% public, and the transfer fee is fixed',
+      fees.status === 200 && fees.body?.dealFeeSecureBps === 200 && fees.body?.dealFeePublicBps === 100
+        && fees.body?.transferFeeBps === 20 && fees.body?.transferFeeFixed === true, JSON.stringify(fees.body));
+    await refusedWith('a fee above 10% is refused', 400, null, answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 1001 }));
+    await refusedWith('a fractional fee is refused', 400, null, answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 1.5 }));
+    await refusedWith('an unknown fee is refused', 400, null, answer(op, 'PUT', '/v1/admin/fees', { key: 'transferFeeBps', bps: 10 }));
+    const before = await createDeal(cryptoBuyer, cryptoSeller.userId!, { chain, buyerRefundWallet: (await walletOn(chain)) });
+    check('a public deal made at the default carries 1%', before.status === 201 && (await repo.get(before.body?.id))?.feeBps === 100,
+      `${before.status} ${JSON.stringify(before.body)}`);
+    const set = await answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 75 });
+    check('SettlX sets the public fee to 0.75%', set.status === 200 && set.body?.dealFeePublicBps === 75 && set.body?.dealFeeSecureBps === 200, JSON.stringify(set.body));
+    try {
+      // A feeBps in the request is ignored: the fee is the setting's.
+      const after = await createDeal(cryptoBuyer, cryptoSeller.userId!, { chain, buyerRefundWallet: (await walletOn(chain)), feeBps: 5 });
+      check('a public deal made now carries 0.75%, whatever the request says',
+        after.status === 201 && (await repo.get(after.body?.id))?.feeBps === 75, `${after.status} ${JSON.stringify(after.body)}`);
+      check('a deal made before keeps its fee', (await repo.get(before.body?.id))?.feeBps === 100);
+    } finally {
+      const back = await answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 100 });
+      check('and SettlX sets it back to 1%', back.status === 200 && back.body?.dealFeePublicBps === 100, JSON.stringify(back.body));
+    }
   }
 
   // ---- secure: unchanged --------------------------------------------------
@@ -368,6 +455,7 @@ async function main() {
   if (s.body?.id) {
     const d = await repo.get(s.body.id);
     check('stamped secure, crypto, no chain', d?.privacy === 'SECURE' && d?.rail === 'CRYPTO' && !d?.chain && !d?.currency);
+    check('and it carries the secure fee, 2%', d?.feeBps === 200, String(d?.feeBps));
     await submit(secBuyer, s.body.id);
     const acc = await answer(secSeller, 'POST', `/v1/deals/${s.body.id}/accept`, await acceptBody(secSeller, s.body.id, {}));
     check('and accepted as before', acc.status === 200 && (await repo.get(s.body.id))?.state === 'ACCEPTED', `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
@@ -465,7 +553,7 @@ async function main() {
   }
   // The legacy wallet money paths, and a wire with no deal (a balance top-up).
   await refusedWith('a public user may not withdraw from the legacy wallet', 403, 'ACCOUNT_SECURE_ONLY',
-    answer(cryptoBuyer, 'POST', `/v1/wallets/${cryptoBuyer.userId}/withdraw`, { destination: walletOn('stellar-testnet'), currency: 'USDC', amount: '1' }));
+    answer(cryptoBuyer, 'POST', `/v1/wallets/${cryptoBuyer.userId}/withdraw`, { destination: Keypair.random().publicKey(), currency: 'USDC', amount: '1' }));
   const mint = await answer(cryptoBuyer, 'POST', `/v1/wallets/${cryptoBuyer.userId}/demo-mint`, { amount: '1', currency: 'USDC' });
   if (mint.status === 403 && !mint.body?.code && /not available/.test(String(mint.body?.error))) {
     console.log('  --   demo-mint is off on this deployment: its public refusal skipped');
@@ -478,7 +566,7 @@ async function main() {
   check('a secure user\'s account is unchanged', secAcct.body?.mode !== 'PUBLIC', JSON.stringify(secAcct.body).slice(0, 200));
 
   // ---- the audit log ------------------------------------------------------
-  const events = await auditSince(auditFrom, ['CUSTOMER_MODE_CHANGED', 'BANK_ACCOUNT_VERIFIED', 'FIAT_CURRENCY_ADDED', 'FIAT_CURRENCY_REMOVED', 'CUSTOMER_SELF_REGISTERED']);
+  const events = await auditSince(auditFrom, ['FEE_SETTING_CHANGED', 'CUSTOMER_MODE_CHANGED', 'BANK_ACCOUNT_VERIFIED', 'FIAT_CURRENCY_ADDED', 'FIAT_CURRENCY_REMOVED', 'CUSTOMER_SELF_REGISTERED']);
   const of = (t: string) => events.filter((e) => e.eventType === t);
   check('every mode change is audited, from and to',
     of('CUSTOMER_MODE_CHANGED').some((e) => e.payload?.userId === secBuyer.userId && e.payload?.from === 'PUBLIC' && e.payload?.to === 'SECURE')
@@ -488,6 +576,10 @@ async function main() {
   check('currency changes are audited', of('FIAT_CURRENCY_ADDED').some((e) => e.payload?.code === 'XTS')
     && of('FIAT_CURRENCY_REMOVED').some((e) => e.payload?.code === 'XTS'));
   check('a signup records its mode and rails', of('CUSTOMER_SELF_REGISTERED').some((e) => e.payload?.mode === 'PUBLIC' && e.payload?.rails === 'FIAT'));
+  if (chain) check('a fee change is audited, key, from and to',
+    of('FEE_SETTING_CHANGED').some((e) => e.payload?.key === 'dealFeePublicBps' && e.payload?.from === 100 && e.payload?.to === 75)
+      && of('FEE_SETTING_CHANGED').some((e) => e.payload?.key === 'dealFeePublicBps' && e.payload?.from === 75 && e.payload?.to === 100),
+    JSON.stringify(of('FEE_SETTING_CHANGED').map((e) => e.payload)).slice(0, 400));
   check('the operator is the actor', of('CUSTOMER_MODE_CHANGED').every((e) => e.actor && e.actor !== secBuyer.userId));
 
   console.log(failures ? `\nFAIL: ${failures}` : '\nPASS');

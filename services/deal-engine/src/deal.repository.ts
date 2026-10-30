@@ -8,6 +8,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
+import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
+import { publicDealFee, publicReserveRow } from './rails/reserve';
+import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
+
+/** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
+export class FundingClaimRefused extends Error {}
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -831,9 +837,12 @@ export class DealRepository {
         // otherwise Postgres can't infer which constraint this ON CONFLICT targets.
         targetWhere: isNull(schema.releaseProposals.milestoneId),
         set: { approvals: sealedNew.approvals, status: 'PROPOSED', txHash: null, updatedAt: new Date() },
+        // A finalisation closed by a cancel stays closed: never reopened here.
+        setWhere: sql`${schema.releaseProposals.status} <> 'CANCELLED'`,
       })
       .returning();
-    // The insert/upsert always yields a row, so this is never null.
+    // No row back: the conflicting proposal is CANCELLED, so nothing was written.
+    if (!p) throw new Error('this deal was cancelled: its proposal cannot be reopened');
     return (await openRow(keys(), 'release_proposals', p))!;
   }
 
@@ -843,6 +852,14 @@ export class DealRepository {
   // trigger the on-chain release/refund.
   async addApproval(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
     return db.transaction(async (tx) => {
+      // A finalisation funds the deal: the deal row is locked first, in the
+      // same order as cancelDeal (deal, then proposal), and must still be
+      // ACCEPTED, so an approval and a cancel cannot cross.
+      if (kind === 'FINALISE') {
+        const [deal] = await tx.select({ state: schema.deals.state }).from(schema.deals)
+          .where(eq(schema.deals.id, dealId)).for('update');
+        if (deal?.state !== 'ACCEPTED') throw new Error('deal not in ACCEPTED state');
+      }
       const [p] = await tx.select().from(schema.releaseProposals)
         .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, kind)))
         .for('update')
@@ -1480,6 +1497,29 @@ export class DealRepository {
     await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
   }
 
+  /** The deal fees SettlX has set; the default for any that has no row. */
+  async getFeeSettings(): Promise<Record<FeeKey, number>> {
+    const rows = await db.select().from(schema.platformSettings);
+    const out = { ...FEE_DEFAULTS };
+    for (const r of rows) if ((FEE_KEYS as string[]).includes(r.key)) out[r.key as FeeKey] = r.value;
+    return out;
+  }
+
+  /** Set one deal fee, reading the one it replaces in the same transaction. */
+  async setFeeSetting(key: FeeKey, bps: number, operatorId: string): Promise<{ from: number; to: number }> {
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(schema.platformSettings)
+        .where(eq(schema.platformSettings.key, key)).for('update');
+      await tx.insert(schema.platformSettings)
+        .values({ key, value: bps, updatedBy: operatorId })
+        .onConflictDoUpdate({
+          target: schema.platformSettings.key,
+          set: { value: bps, updatedAt: new Date(), updatedBy: operatorId },
+        });
+      return { from: before?.value ?? FEE_DEFAULTS[key], to: bps };
+    });
+  }
+
   /** How many secure deals this user is a party to that are not over yet. */
   async openSecureDealCount(userId: string): Promise<number> {
     const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.deals)
@@ -1509,7 +1549,7 @@ export class DealRepository {
       db.select({ n: sql<number>`count(*)::int` }).from(schema.securexWithdrawals)
         .where(and(
           eq(schema.securexWithdrawals.userId, userId),
-          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
+          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
         )),
     ]);
     const latest = d?.latest == null ? null : Number(d.latest);
@@ -1644,6 +1684,7 @@ export class DealRepository {
       sellerId: schema.deals.sellerId,
       totalAmount: schema.deals.totalAmount,
       fundingCurrency: schema.deals.fundingCurrency,
+      privacy: schema.deals.privacy,
     }).from(schema.milestones)
       .innerJoin(schema.deals, eq(schema.milestones.dealId, schema.deals.id))
       .where(eq(schema.milestones.state, 'DISPUTED'))
@@ -1722,6 +1763,74 @@ export class DealRepository {
       });
     });
   }
+  /**
+   * Cancel a deal before it is funded (deal-cancel.ts): on the locked row,
+   * only from a cancellable state with the escrow not funded, and only while
+   * its finalisation has not met its quorum. An open finalisation is
+   * cancelled with it, in the same transaction, so a co-signature arriving
+   * after this cannot fund the escrow of a cancelled deal (addApproval
+   * refuses a proposal that is no longer PROPOSED). Throws
+   * 'DEAL_NOT_CANCELLABLE' otherwise.
+   */
+  async cancelDeal(dealId: string, actor: string) {
+    return db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      const [p] = await tx.select().from(schema.releaseProposals)
+        .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, 'FINALISE'),
+          isNull(schema.releaseProposals.milestoneId)))
+        .for('update')
+        .limit(1);
+      const proposal = p ? await openRow(keys(), 'release_proposals', p as any) : null;
+      // The on-chain escrow was read by the route; here, the row and the finalisation.
+      if (!stillUnfunded({ state: deal.state, context: deal.context as any }, null, finaliseUnderWay(proposal as any))) {
+        throw new Error('DEAL_NOT_CANCELLABLE');
+      }
+      if (p && p.status === 'PROPOSED') {
+        await tx.update(schema.releaseProposals)
+          .set({ status: 'CANCELLED', updatedAt: new Date() })
+          .where(eq(schema.releaseProposals.id, p.id));
+      }
+      return this.transitionInTx(tx, deal, 'CANCEL', actor, {});
+    });
+  }
+  /**
+   * Claim the funding of a deal, under the deal row lock: only an ACCEPTED
+   * deal, not funded, whose funding nobody claimed (deal-cancel.ts
+   * fundingClaimRefusal). Called before provisioning or funding its escrow
+   * (the finalisation that met its quorum, an operator confirming the fiat
+   * wire). While claimed the deal cannot be cancelled (cancelDeal), and a
+   * second claimant is refused. Throws the refusal otherwise.
+   */
+  async claimFunding(dealId: string) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      const refusal = fundingClaimRefusal({ state: deal.state, context: deal.context as any });
+      if (refusal) throw new FundingClaimRefused(refusal);
+      await tx.update(schema.deals)
+        .set({ context: { ...(deal.context as DealContext), fundingClaimed: true } as any, updatedAt: new Date() })
+        .where(eq(schema.deals.id, dealId));
+    });
+  }
+
+  /**
+   * Give a funding claim back when the funding stopped before any money
+   * moved (provisioning failed, the fund call threw, or the fiat path only
+   * provisioned and now waits for its wire): the deal can then be funded
+   * again, or cancelled. Only while it is still ACCEPTED and not funded.
+   */
+  async releaseFundingClaim(dealId: string) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      const ctx = (deal?.context ?? {}) as any;
+      if (!deal || deal.state !== 'ACCEPTED' || ctx.escrowFunded || !ctx.fundingClaimed) return;
+      await tx.update(schema.deals)
+        .set({ context: { ...ctx, fundingClaimed: false }, updatedAt: new Date() })
+        .where(eq(schema.deals.id, dealId));
+    });
+  }
+
   async sellerReject(dealId: string) {
     await this.updateContext(dealId, { sellerAccepted: false });
     await db.update(schema.deals).set({ proposedAt: null, updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
@@ -2508,16 +2617,24 @@ export class DealRepository {
     return row;
   }
 
-  /** SecureX deal addresses not closed yet: what the account pass collects from. */
+  /**
+   * SecureX deal addresses not closed yet: what the account pass collects
+   * from (secure deals) and the public payout pass pays out of (public ones,
+   * with the deal's chain, stamped wallets and latest released milestone).
+   */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
-      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id
+      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.seller_id, d.escrow_contract_id, d.privacy,
+        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
+        (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
       WHERE sk.deal_id IS NOT NULL AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'
         AND d.settlement_chain = 'securex'`);
     return rows as unknown as Array<{
       id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
-      state: string; buyer_id: string | null; escrow_contract_id: string | null;
+      state: string; buyer_id: string | null; seller_id: string | null; escrow_contract_id: string | null; privacy: string;
+      rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
+      released_seq: number | null;
     }>;
   }
 
@@ -2650,18 +2767,159 @@ export class DealRepository {
       .orderBy(desc(schema.securexWithdrawals.createdAt));
   }
 
+  /** What the payer runs: requested, burned, and public payouts HELD (retried every pass). */
   async pendingWithdrawals(network: string) {
     return db.select().from(schema.securexWithdrawals)
       .where(and(
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'HELD')`,
         eq(schema.securexWithdrawals.network, network),
       ))
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
+  /** What operators must look at: STUCK payouts, and public payouts HELD (retried every pass). */
   async stuckWithdrawals() {
     return db.select().from(schema.securexWithdrawals)
-      .where(eq(schema.securexWithdrawals.status, 'STUCK')).orderBy(schema.securexWithdrawals.createdAt);
+      .where(sql`${schema.securexWithdrawals.status} IN ('STUCK', 'HELD')`)
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  /**
+   * Record a public deal's payout or refund (rails/public-payouts.ts), once
+   * per collecting transfer: the unique collect reference makes a second
+   * insert of the same collection a no-op. True when this call inserted it.
+   */
+  async recordPublicPayout(input: {
+    dealId: string; userId: string; party: string; holder: string; network: string; destination: string;
+    gross: string; fee: string; net: string; redemptionRef: string; payoutNonce: string | null;
+    permitDeadline: string; permitSignature: string; intentSignature: string;
+    purpose: string; milestoneSeq: number | null; reason: string | null; collectRef: string;
+  }): Promise<boolean> {
+    const rows = await db.insert(schema.securexWithdrawals).values(input)
+      .onConflictDoNothing({ target: schema.securexWithdrawals.collectRef })
+      .returning({ id: schema.securexWithdrawals.id });
+    return rows.length > 0;
+  }
+
+  /** The deal whose public payout row holds this collect reference, if any. */
+  async collectRefOwner(ref: string): Promise<string | null> {
+    const [row] = await db.select({ dealId: schema.securexWithdrawals.dealId }).from(schema.securexWithdrawals)
+      .where(eq(schema.securexWithdrawals.collectRef, ref)).limit(1);
+    return row?.dealId ?? null;
+  }
+
+  /** Which of these transfer refs are already a public payout's collect reference. */
+  async publicCollectRefsAmong(refs: string[]): Promise<Set<string>> {
+    if (!refs.length) return new Set();
+    const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
+      .where(inArray(schema.securexWithdrawals.collectRef, refs));
+    return new Set(rows.map((r) => r.ref!));
+  }
+
+  /** Which of these transfer refs the account ledger already holds as DEAL_RETURN credits. */
+  async dealReturnRefsAmong(refs: string[]): Promise<Set<string>> {
+    if (!refs.length) return new Set();
+    const rows = await db.select({ ref: schema.accountEntries.ref }).from(schema.accountEntries)
+      .where(and(eq(schema.accountEntries.kind, 'DEAL_RETURN'), inArray(schema.accountEntries.ref, refs)));
+    return new Set(rows.map((r) => r.ref));
+  }
+
+  /**
+   * Is `address` already some other deal key (another deal, or another
+   * person on this deal)? A deal address belongs to one party of one deal:
+   * two keys on it would let one release be collected for both.
+   */
+  /** A deposit was credited to this deal address (its intent's recipient), on any rail. */
+  async addressHasCreditedDeposit(address: string): Promise<boolean> {
+    const rows = await db.execute(sql`
+      SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id
+      WHERE lower(i.recipient) = lower(${address})
+      LIMIT 1`);
+    return (rows as unknown as unknown[]).length > 0;
+  }
+
+  async dealKeyAddressTaken(address: string, dealId: string, subjectId: string): Promise<boolean> {
+    const rows = await db.execute(sql`
+      SELECT 1 FROM signing_keys
+      WHERE deal_id IS NOT NULL AND lower(public_key_jwk->>'address') = lower(${address})
+        AND NOT (deal_id = ${dealId} AND subject_id = ${subjectId})
+      LIMIT 1`);
+    return (rows as unknown as unknown[]).length > 0;
+  }
+
+  /** The collect references a deal's public payouts carry. */
+  async publicCollectRefs(dealId: string): Promise<string[]> {
+    const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
+      .where(and(eq(schema.securexWithdrawals.dealId, dealId), sql`${schema.securexWithdrawals.collectRef} IS NOT NULL`));
+    return rows.map((r) => r.ref!);
+  }
+
+  /** A deal's public payouts and refunds, oldest first. */
+  async listPublicPayouts(dealId: string) {
+    return db.select().from(schema.securexWithdrawals)
+      .where(and(
+        eq(schema.securexWithdrawals.dealId, dealId),
+        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+      ))
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  /** Public payouts collected into the hot wallet and not burned yet: there, but no account's. */
+  async publicPayoutsInHotWallet(): Promise<bigint> {
+    const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
+      .where(and(
+        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+        sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
+      ));
+    return rows.reduce((t, r) => t + BigInt(r.gross), 0n);
+  }
+
+  /**
+   * What each public crypto deal holds on its chain: one row per deal, which
+   * `reservedByChain` (rails/reserve.ts) adds up. A deal is in one of two
+   * phases (publicReserveRow), never both:
+   *
+   * - `funded` is what its deposits brought (the credited net of its
+   *   deposit intents on its chain), less the deal fee once its escrow is
+   *   funded (the escrow pays the fee to SettlX at activation);
+   * - `paidOut` is every PUBLIC_* withdrawal row of the deal that is not
+   *   FAILED, whatever its reason. A row exists from the moment the money
+   *   is collected into the hot wallet, after which `queued` / `railOwed`
+   *   carry it. So an over-payment still on the buyer's deal address, or a
+   *   deposit that pays after the funding, stays reserved until its refund
+   *   row exists.
+   *
+   * A deal counts while it runs, and once it is over for as long as a party's
+   * deal key is still open: money released or returned to a deal address and
+   * not collected yet (a wallet that cannot receive) is still owed there.
+   * Closing the last key ends it.
+   */
+  async publicReserveRows(decimals: number): Promise<Array<{ chain: string; funded: bigint; paidOut: bigint }>> {
+    const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
+    const rows = await db.execute(sql`
+      SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
+        COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
+          WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
+        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+          WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
+            AND w.status <> 'FAILED'), 0)::text AS public_rows
+      FROM deals d
+      WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
+        AND d.erased_at IS NULL
+        AND (d.context->>'escrowFunded' = 'true'
+          OR EXISTS (SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id WHERE i.deal_id = d.id))
+        AND (d.state NOT IN (${terminal})
+          OR EXISTS (SELECT 1 FROM signing_keys sk WHERE sk.deal_id = d.id AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'))`);
+    const whole = (v: string) => BigInt(v.split('.')[0]);
+    return (rows as unknown as Array<{
+      chain: string; total_amount: string; fee_bps: number; escrow_funded: boolean | null;
+      credited: string; public_rows: string;
+    }>).map((r) => publicReserveRow({
+      chain: r.chain,
+      escrowFunded: r.escrow_funded === true,
+      fee: publicDealFee({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
+      credited: whole(r.credited), publicRows: whole(r.public_rows),
+    }));
   }
 
   async withdrawalById(id: string) {
@@ -2807,10 +3065,11 @@ export class DealRepository {
   }
 
   /** Withdrawals burned on a rail and not yet paid: what its hot wallet owes. */
-  /** Burned and not paid yet, stuck included: what the chain still owes. */
+  /** Burned and not paid yet, stuck and held-after-burn included: what the chain still owes. */
   async railOwed(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), sql`${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')`));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`(${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')
+        OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NOT NULL))`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2823,10 +3082,11 @@ export class DealRepository {
     return rows.map((r) => r.id);
   }
 
-  /** What is already queued to leave on a rail and not yet burned: it is spoken for. */
+  /** What is already queued to leave on a rail and not yet burned (a held public payout too): it is spoken for. */
   async queuedWithdrawalTotal(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), eq(schema.securexWithdrawals.status, 'REQUESTED')));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`(${schema.securexWithdrawals.status} = 'REQUESTED'
+        OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2834,7 +3094,7 @@ export class DealRepository {
     const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
       .where(and(
         eq(schema.securexWithdrawals.dealId, dealId),
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
       ));
     return rows.length;
   }

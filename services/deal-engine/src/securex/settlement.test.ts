@@ -122,6 +122,43 @@ describe('funding and activating', () => {
     expect(calls).toEqual([]);
   });
 
+  // Platform modes part B: a public deal is funded from its own deposit, on
+  // its own chain. No account pays for it and no test money tops it up.
+  it('a public deal that is short waits for its deposit: the account is never asked', async () => {
+    const fromAccount: any[] = [];
+    const { s, calls, stored } = harness({ fundFromAccount: async (...a) => { fromAccount.push(a); } }, 'Active', 100_000_000n);
+    await signedFunding(stored);
+    await expect(s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) }))
+      .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 1_000_000_000n });
+    expect(fromAccount).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('a public deal with no deposit opened is not given test money either', async () => {
+    const { s, calls, stored } = harness({ depositOpened: async () => false }, 'Active', 0n);
+    await signedFunding(stored);
+    await expect(s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) }))
+      .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 1_100_000_000n });
+    expect(calls).toEqual([]);
+  });
+
+  it('a public deal whose deposit has fully arrived is funded from it, with no top-up', async () => {
+    const fromAccount: any[] = [];
+    const { s, calls, stored } = harness({ fundFromAccount: async (...a) => { fromAccount.push(a); } }, 'Active', 1_100_000_000n);
+    await signedFunding(stored);
+    await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+    expect(fromAccount).toEqual([]);
+    expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+  });
+
+  it('a secure deal that is short is still topped up from the account', async () => {
+    const fromAccount: any[] = [];
+    const { s, stored } = harness({ fundFromAccount: async (_d, addr, missing) => { fromAccount.push([addr, missing]); } }, 'Active', 100_000_000n);
+    await signedFunding(stored);
+    await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+    expect(fromAccount).toEqual([[buyerKey.address, 1_000_000_000n]]);
+  });
+
   it('refuses to fund before the buyer has signed the permit', async () => {
     const { s } = harness();
     await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/permit/);

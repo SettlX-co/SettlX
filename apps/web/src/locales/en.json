@@ -227,7 +227,9 @@
       "awaitingActivation": "Awaiting activation",
       "inProgress": "In progress",
       "disputed": "Disputed",
-      "claimRefund": "Refund available — claim it"
+      "claimRefund": "Refund available — claim it",
+      "fundOnChain": "Fund this deal on its chain",
+      "awaitingFundingOnChain": "Waiting for the buyer to fund on the deal’s chain"
     },
     "lcMode": "Issue as Letter of Credit",
     "lcModeHint": "Generates a formal documentary credit for this deal.",
@@ -298,7 +300,9 @@
     "currenciesLoadFailed": "The bank's currencies could not be loaded.",
     "retry": "Try again",
     "sellerUnavailable": "Not available: not in your mode",
-    "noSellersInMode": "No seller in your mode (public or private) yet: invite one."
+    "noSellersInMode": "No seller in your mode (public or private) yet: invite one.",
+    "feeApplies": "Deal fee {{pct}}%, set by SettlX, plus {{transfer}}% on each deposit and payout.",
+    "dealFee": "Deal fee"
   },
   "security": {
     "title": "Security",
@@ -416,6 +420,16 @@
     "sellerAcceptedHint": "Seller accepted — finalise below to provision & fund escrow.",
     "timelockExpiredHint": "The refund window has passed with no release.",
     "claimTimelockRefund": "Claim refund",
+    "cancelDeal": "Cancel deal",
+    "cancel": {
+      "title": "Cancel this deal?",
+      "message": "The deal is called off for good: it cannot be reopened. Nothing has been funded into its escrow yet.",
+      "publicRefund": "Anything you already deposited for it is refunded to your refund wallet on {{chain}}, less the 0.2% transfer fee. Your key vault may ask you to sign the refund permit first.",
+      "secureRefund": "Anything you already deposited for it goes back to your SecureX account.",
+      "confirm": "Cancel the deal",
+      "keep": "Keep the deal",
+      "notCancellable": "This deal can no longer be cancelled: its escrow is funded, or being funded. Once it is funded, a refund ends it."
+    },
     "banner": {
       "buyerCanSubmit": "Ready to send — review the details below, then submit to the seller.",
       "sellerCanRespond": "This deal is waiting for you — accept it to move forward, or decline it.",
@@ -433,7 +447,8 @@
       "completed": "Complete — all funds have been settled.",
       "cancelled": "This deal was cancelled.",
       "refunded": "This deal was refunded to the buyer.",
-      "default": "No action needed right now."
+      "default": "No action needed right now.",
+      "buyerFundsOnChain": "Fund this deal on {{chain}} below, then approve funding."
     },
     "fundByWireHeading": "Fund this deal by bank wire",
     "fundByWireSubtitle": "This deal is set up for fiat funding — the escrow activates once your wire is confirmed.",
@@ -530,7 +545,9 @@
     "acceptFiatHint": "Choose the verified bank account in {{currency}} you want to be paid into.",
     "acceptCryptoHint": "Give the wallet address on {{chain}} you want to be paid at.",
     "payoutAccount": "Pay me into",
-    "payoutWallet": "Payout wallet"
+    "payoutWallet": "Payout wallet",
+    "fundedPaidOn": "Funded and paid on {{chain}}",
+    "acceptPermitHint": "Accepting asks your key vault to sign a payout permit, once: it lets SettlX pay what the deal releases to you on to this wallet on {{chain}}, and nowhere else."
   },
   "wallet": {
     "title": "Wallet",
@@ -823,7 +840,20 @@
     "bankCurrenciesNone": "No currency yet.",
     "removeCurrency": "Remove {{code}}",
     "currencyCode": "Currency code (3 letters)",
-    "addCurrency": "Add"
+    "addCurrency": "Add",
+    "fees": {
+      "title": "Fees",
+      "hint": "The deal fees SettlX charges. A change applies to deals created afterwards: each deal keeps the fee it was created with.",
+      "secure": "Deal fee, private deals",
+      "secureHint": "Charged on each private (secure) deal.",
+      "public": "Deal fee, public deals",
+      "publicHint": "Charged on each public deal.",
+      "transfer": "Transfer fee",
+      "transferHint": "Fixed by the Ethereum deposit and payout contracts: it applies to every deposit and every payout, for everyone, and cannot be changed here.",
+      "save": "Save",
+      "saved": "Fee saved.",
+      "invalid": "A percentage from {{min}} to {{max}}, with two decimals at most."
+    }
   },
   "lc": {
     "tabTitle": "Letter of Credit",
@@ -1399,7 +1429,59 @@
     "totalLine": "Total {{total}} {{asset}}, {{net}} paid out after 0.2%",
     "withdrawNoteSplit": "You sign once with your key vault for every rail. 0.2% is kept as a fee on each. A Stellar account must accept USDC from this issuer.",
     "leftToAllocate": "{{left}} {{asset}} not yet allocated",
-    "nowAndLater": "{{now}} payable now, the rest within 24 h"
+    "nowAndLater": "{{now}} payable now, the rest within 24 h",
+    "public": {
+      "heading": "Money in, money out",
+      "subtitle": "This deal is funded and paid out on {{chain}}. No account is involved: you pay in for this deal, and every payout and refund goes to the wallet agreed on the deal.",
+      "feesLabel": "What it costs",
+      "dealFee": "Deal fee: {{pct}}%",
+      "transferFee": "Transfer fee: {{pct}}% on every deposit and every payout, taken from the amount sent.",
+      "refundsGoTo": "Refunds go to",
+      "paidTo": "You are paid to",
+      "sellerWaiting": "Waiting for the buyer to fund this deal on {{chain}}. Every payout is made on {{chain}} only.",
+      "fundHeading": "Fund on {{chain}}",
+      "needs": "This deal needs {{needed}} USDC on its address: the price plus the 10% guaranty fund, which also pays the {{fee}}% deal fee (what is left of it comes back to you at the end). Your deal address holds {{balance}} USDC so far.",
+      "arrived": "Your deposit has arrived.",
+      "approveHint": "Approving funding asks your key vault to sign, once: the start of the deal, its funding, and a refund permit that lets SettlX pay a refund on to your refund wallet and nowhere else.",
+      "approve": "Approve funding",
+      "approvedWaiting": "You have approved. Waiting for SettlX to co-sign.",
+      "missing": "Still missing: {{missing}} USDC after the transfer fee. Further deposits to the same address add up.",
+      "openHint": "Opens a deposit address for this deal, on this chain only. The amount to send is a little more than what is missing: the {{pct}}% transfer fee is taken from it.",
+      "open": "Show me where to send it",
+      "noRail": "This deployment cannot take deposits on {{chain}} right now.",
+      "partly": "Received {{received}} of {{amount}} USDC so far: send the rest to the same address.",
+      "detected": "We detect it on our own: once it is confirmed it is minted to your deal address and the deal can be funded.",
+      "payoutsHeading": "Payouts and refunds",
+      "noPayouts": "Nothing has been paid out yet.",
+      "payoutTo": "Payout to the seller",
+      "refundReason": {
+        "OVERPAYMENT": "Refund of an overpayment",
+        "BUFFER": "Unused guaranty fund returned",
+        "REFUND": "Refund to the buyer"
+      },
+      "milestone": "milestone {{seq}}",
+      "sentNet": "{{net}} USDC sent",
+      "feeOf": "fee {{fee}} of {{gross}}",
+      "status": {
+        "REQUESTED": "Queued",
+        "BURNED": "Sent",
+        "PAID": "Paid",
+        "HELD": "Held"
+      },
+      "heldMine": "Your wallet cannot receive yet: {{reason}}. It is tried again every few minutes and goes out as soon as it can.",
+      "heldOther": "Held: that wallet cannot receive yet. It is tried again automatically.",
+      "reasonStellar": "the Stellar account must exist and hold a USDC trustline",
+      "reasonGeneric": "the address must be valid on this chain",
+      "waitingMine": "Waiting for your wallet",
+      "waitingMineBody": "{{amount}} USDC released to you cannot be paid yet: your wallet cannot receive on {{chain}} ({{reason}}). Make it able to receive and it is paid out by itself.",
+      "waitingOther": {
+        "SELLER": "Waiting for the seller's wallet",
+        "BUYER": "Waiting for the buyer's wallet"
+      },
+      "waitingOtherBody": "{{amount}} USDC released cannot be paid yet: that wallet cannot receive. It is paid out by itself once it can.",
+      "fundingUnavailable": "Could not read where the funding stands. It is tried again in a few seconds.",
+      "heldPayment": "Payout held: the payment did not go through. It is tried again every few minutes."
+    }
   },
   "escrowLookup": {
     "title": "Look up an escrow record",
@@ -1422,6 +1504,7 @@
     "notCovered": "NOT covered: {{held}} held for {{owed}} minted and owed",
     "hot": "Hot wallet: {{balance}} (target {{target}})",
     "inflow": "{{amount}} deposited, being spread into vaults",
+    "reservedPublic": "Set aside for public deals: {{amount}} (not available to secure withdrawals)",
     "vault": "Vault",
     "status": "Status",
     "balance": "Balance (cap {{cap}})",
@@ -1537,6 +1620,7 @@
     "vaults": "Vaults ({{count}})",
     "held": "Held",
     "owed": "Owed to withdrawals",
+    "reserved": "Set aside for public deals",
     "minted": "Minted on SecureX against it",
     "covered": "Covered",
     "notCovered": "Not covered",
@@ -1557,7 +1641,12 @@
     "returnToAccount": "Return to account",
     "retried": "Back in the queue: it is tried again on the next pass.",
     "returned": "Returned to the account.",
-    "alreadyPaid": "It was paid after all: marked paid, nothing returned."
+    "alreadyPaid": "It was paid after all: marked paid, nothing returned.",
+    "heldPublic": "{{count}} public payout(s) held until the party’s wallet can receive: retried automatically",
+    "heldTitle": "Held public payouts",
+    "heldHint": "A public deal’s payout or refund whose wallet cannot receive yet (on Stellar: no account, or no USDC trustline). It is retried every few minutes by itself: there is nothing to retry or return here. The money waits, still the party’s, and the party sees why on the deal.",
+    "heldPayout": "Payout",
+    "heldRefund": "Refund"
   },
   "depositProgress": {
     "title": "Your deposit, live",
@@ -1582,7 +1671,9 @@
     "receivedAtAddress": "Received at your deposit address",
     "forwarded": "Forwarded into SettlX's deposit contract",
     "forwardedIn": "in block {{block}}, {{have}} of {{need}} confirmations",
-    "forwarding": "gas, approval and deposit, about three blocks"
+    "forwarding": "gas, approval and deposit, about three blocks",
+    "mintedDeal": "Minted on SecureX to your deal address",
+    "doneDeal": "Deposit received. It is on your deal address."
   },
   "payModal": {
     "title": "Pay {{amount}} USDC on Ethereum (Sepolia)",
@@ -1706,7 +1797,11 @@
       "BANK_ACCOUNT_UNVERIFIED": "That bank account is not verified yet: SettlX has to verify it before it can be used.",
       "WALLET_INVALID_FOR_CHAIN": "This address is not valid on the chosen network, or the network is not available.",
       "SECURE_PENDING_FOR_SELLER": "Waiting for SettlX to enable private dealing for this seller.",
-      "PUBLIC_FUNDING_NOT_READY": "Funding for public deals is coming."
+      "PUBLIC_FUNDING_NOT_READY": "Funding for public deals is coming.",
+      "WALLET_CANNOT_RECEIVE": "This wallet cannot receive USDC on the deal’s chain yet: on Stellar the account must exist and hold a USDC trustline.",
+      "DEPOSIT_WRONG_CHAIN": "A public deal is funded on its own chain only: pay on the chain of the deal.",
+      "PAYOUT_PERMIT_REQUIRED": "Sign the payout permit with your key vault first: it lets SettlX pay what the deal releases to you on to your payout wallet. Unlock your key vault and try again.",
+      "REFUND_PERMIT_REQUIRED": "Sign the refund permit with your key vault first: it lets SettlX pay a refund on to your refund wallet. Unlock your key vault and try again."
     }
   },
   "bankAccounts": {

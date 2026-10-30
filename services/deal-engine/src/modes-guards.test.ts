@@ -2,6 +2,8 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
+  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
+  legacyLifecycleRefused,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -55,11 +57,90 @@ describe('normaliseCurrency', () => {
 });
 
 describe('fundingBlocked', () => {
-  it('blocks a public deal only', () => {
-    expect(fundingBlocked({ privacy: 'PUBLIC' })).toBe(true);
-    expect(fundingBlocked({ privacy: 'SECURE' })).toBe(false);
+  it('blocks a public fiat deal only: public crypto is funded on its chain (part B)', () => {
+    expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'FIAT' })).toBe(true);
+    expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'CRYPTO' })).toBe(false);
+    expect(fundingBlocked({ privacy: 'SECURE', rail: 'CRYPTO' })).toBe(false);
     // A row from before the stamp existed reads as secure (the migration's default).
     expect(fundingBlocked({})).toBe(false);
+  });
+  it('a public deal with no rail stamped is blocked: it is not known to be crypto', () => {
+    expect(fundingBlocked({ privacy: 'PUBLIC' })).toBe(true);
+    expect(fundingBlocked({ privacy: 'PUBLIC', rail: null })).toBe(true);
+  });
+});
+
+describe('publicOffSecurex', () => {
+  it('a public deal is funded through SecureX only', () => {
+    expect(publicOffSecurex({ privacy: 'PUBLIC' }, 'stellar')).toBe(true);
+    expect(publicOffSecurex({ privacy: 'PUBLIC' }, 'securex')).toBe(false);
+    expect(publicOffSecurex({ privacy: 'SECURE' }, 'stellar')).toBe(false);
+  });
+});
+
+describe("the chain lock on a public deal's deposits", () => {
+  const pub = { privacy: 'PUBLIC', chain: 'ethereum-sepolia' };
+  it('a public deal takes deposits on its own chain only', () => {
+    expect(depositChainRefused(pub, 'ethereum-sepolia')).toBe(false);
+    expect(depositChainRefused(pub, 'stellar-testnet')).toBe(true);
+    // No chain stamped: nothing matches.
+    expect(depositChainRefused({ privacy: 'PUBLIC', chain: null }, 'ethereum-sepolia')).toBe(true);
+  });
+  it('a secure deal takes deposits on any rail', () => {
+    expect(depositChainRefused({ privacy: 'SECURE', chain: null }, 'stellar-testnet')).toBe(false);
+  });
+  it("the deposits view lists only the deal's chain for a public deal", () => {
+    const rails = ['ethereum-sepolia', 'stellar-testnet'];
+    expect(depositNetworksFor(pub, rails)).toEqual(['ethereum-sepolia']);
+    expect(depositNetworksFor({ privacy: 'PUBLIC', chain: 'bnb-mainnet' }, rails)).toEqual([]);
+    expect(depositNetworksFor({ privacy: 'SECURE' }, rails)).toEqual(rails);
+  });
+});
+
+describe('permitRequired', () => {
+  const pubCrypto = { privacy: 'PUBLIC', rail: 'CRYPTO' };
+  it('on a public crypto deal the seller needs a payout permit and the buyer a refund permit', () => {
+    expect(permitRequired(pubCrypto, 'SELLER', false)).toBe('PAYOUT_PERMIT_REQUIRED');
+    expect(permitRequired(pubCrypto, 'BUYER', false)).toBe('REFUND_PERMIT_REQUIRED');
+  });
+  it('once the hot wallet may collect from the deal address, nothing more is needed', () => {
+    expect(permitRequired(pubCrypto, 'SELLER', true)).toBeNull();
+    expect(permitRequired(pubCrypto, 'BUYER', true)).toBeNull();
+  });
+  it('a secure deal and a public fiat deal need neither', () => {
+    expect(permitRequired({ privacy: 'SECURE', rail: 'CRYPTO' }, 'SELLER', false)).toBeNull();
+    expect(permitRequired({ privacy: 'PUBLIC', rail: 'FIAT' }, 'BUYER', false)).toBeNull();
+  });
+});
+
+describe('dealWithdrawalRefused', () => {
+  it("a public party cannot withdraw from a deal address: payouts go only to the stamped wallet, on the deal's chain", () => {
+    expect(dealWithdrawalRefused({ privacy: 'PUBLIC' })).toBe(true);
+    expect(dealWithdrawalRefused({ privacy: 'SECURE' })).toBe(false);
+    expect(dealWithdrawalRefused({})).toBe(false);
+  });
+});
+
+describe('funding from an account', () => {
+  it("a secure deal may be topped up from the buyer's account, a public one never", () => {
+    expect(accountMayFund({ privacy: 'SECURE' })).toBe(true);
+    expect(accountMayFund({})).toBe(true);
+    expect(accountMayFund({ privacy: 'PUBLIC' })).toBe(false);
+  });
+  it('a public deal waits for its deposit whenever it is short, opened or not', () => {
+    expect(mustWaitForDeposit({ privacy: 'PUBLIC' }, false, 1n)).toBe(true);
+    expect(mustWaitForDeposit({ privacy: 'PUBLIC' }, true, 1n)).toBe(true);
+    expect(mustWaitForDeposit({ privacy: 'PUBLIC' }, false, 0n)).toBe(false);
+  });
+  it("only a secure deal's returns are swept into an account", () => {
+    expect(sweptToAccount({ privacy: 'SECURE' })).toBe(true);
+    expect(sweptToAccount({})).toBe(true);
+    expect(sweptToAccount({ privacy: 'PUBLIC' })).toBe(false);
+  });
+  it('a secure deal waits only for a deposit it opened', () => {
+    expect(mustWaitForDeposit({ privacy: 'SECURE' }, true, 1n)).toBe(true);
+    expect(mustWaitForDeposit({ privacy: 'SECURE' }, false, 1n)).toBe(false);
+    expect(mustWaitForDeposit({ privacy: 'SECURE' }, true, 0n)).toBe(false);
   });
 });
 
@@ -236,5 +317,13 @@ describe('verifyBlockedByKyc', () => {
     expect(verifyBlockedByKyc('REJECTED')).toMatch(/KYC is rejected, not approved/);
     expect(verifyBlockedByKyc(null)).toMatch(/KYC is not submitted/);
     expect(verifyBlockedByKyc(undefined)).toMatch(/approved KYC/);
+  });
+});
+
+describe('legacyLifecycleRefused', () => {
+  it('refuses the legacy escrow and inspection routes for every public deal, crypto included', () => {
+    expect(legacyLifecycleRefused({ privacy: 'PUBLIC' })).toBe(true);
+    expect(legacyLifecycleRefused({ privacy: 'SECURE' })).toBe(false);
+    expect(legacyLifecycleRefused({ privacy: null })).toBe(false);
   });
 });

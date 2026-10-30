@@ -39,6 +39,11 @@ export function BridgeMap() {
   }, []);
   if (error && !map) return null;
   if (!map) return null;
+  // STUCK payouts need an operator. HELD ones are a public deal's payout
+  // waiting for the party's wallet to be able to receive: retried by
+  // themselves, never retried or returned by hand, and no fault of ours.
+  const stuckRows = stuck.filter((w) => w.status !== 'HELD');
+  const heldRows = stuck.filter((w) => w.status === 'HELD');
   const check = (ok: boolean, label: string, detail?: string) => (
     <p className={`flex items-center gap-2 text-sm ${ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
       {ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}{label}{detail && <span className="text-cream-dim"> · {detail}</span>}
@@ -57,7 +62,12 @@ export function BridgeMap() {
       </div>
       <div className="space-y-1">
         {check(map.checks.everythingMintedIsBacked, t('bridgeMap.backed'))}
-        {check(map.checks.noStuckPayouts, map.checks.noStuckPayouts ? t('bridgeMap.noStuck') : t('bridgeMap.someStuck', { count: stuck.length }))}
+        {check(map.checks.noStuckPayouts, map.checks.noStuckPayouts ? t('bridgeMap.noStuck') : t('bridgeMap.someStuck', { count: stuckRows.length }))}
+        {heldRows.length > 0 && (
+          <p className="flex items-center gap-2 text-sm text-cream-dim">
+            <AlertTriangle size={15} />{t('bridgeMap.heldPublic', { count: heldRows.length })}
+          </p>
+        )}
         {check(map.checks.hotWalletEqualsAccounts, t('bridgeMap.accountsMatch'),
           map.checks.hotWalletEqualsAccounts ? undefined : t('bridgeMap.difference', { diff: map.checks.hotWalletMinusAccounts }))}
       </div>
@@ -70,6 +80,7 @@ export function BridgeMap() {
             {row(t('bridgeMap.vaults', { count: c.vaults.length }), c.inVaults)}
             {row(t('bridgeMap.held'), c.held, true)}
             {row(t('bridgeMap.owed'), c.owed)}
+            {Number(c.reserved ?? 0) > 0 && row(t('bridgeMap.reserved'), c.reserved!)}
             {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
             <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
           </div>
@@ -87,11 +98,11 @@ export function BridgeMap() {
           <p className="mt-2 font-mono text-[11px] text-cream-dim break-all">{map.securex.hotWallet.address}</p>
         </div>
       </div>
-      {stuck.length > 0 && (
+      {stuckRows.length > 0 && (
         <div className="space-y-2">
           <h3 className="text-cream font-medium">{t('bridgeMap.stuckTitle')}</h3>
           <p className="text-cream-dim text-sm">{t('bridgeMap.stuckHint')}</p>
-          {stuck.map((w) => (
+          {stuckRows.map((w) => (
             <div key={w.id} className="rounded-xl border border-red-500/40 p-3 text-sm space-y-1">
               <p>
                 {m(w.amount)} USDC · {t(`rails.railName.${w.network}`)} → <span className="font-mono text-xs">{w.destination}</span>
@@ -106,6 +117,23 @@ export function BridgeMap() {
                   {busy === `return-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.returnToAccount')}
                 </button>
               </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {heldRows.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-cream font-medium">{t('bridgeMap.heldTitle')}</h3>
+          <p className="text-cream-dim text-sm">{t('bridgeMap.heldHint')}</p>
+          {heldRows.map((w) => (
+            <div key={w.id} className="rounded-xl border border-ink-600 p-3 text-sm space-y-1">
+              <p>
+                {m(w.amount)} USDC · {t(`rails.railName.${w.network}`)} → <span className="font-mono text-xs">{w.destination}</span>
+                {w.deal && <span className="text-cream-dim"> · {w.deal.reference ?? w.deal.id.slice(0, 8)}</span>}
+                <span className="text-cream-dim"> · {w.purpose === 'PUBLIC_REFUND' ? t('bridgeMap.heldRefund') : t('bridgeMap.heldPayout')}
+                  {w.milestoneSeq != null ? ` #${w.milestoneSeq}` : ''} · {new Date(w.updatedAt).toLocaleString()}</span>
+              </p>
+              {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
             </div>
           ))}
         </div>

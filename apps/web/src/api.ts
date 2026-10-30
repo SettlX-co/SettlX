@@ -27,7 +27,17 @@ export interface MyProfile {
   availableChains: string[];
   /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
   pendingSecure?: boolean;
+  /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
+  dealFeeBps?: number; transferFeeBps?: number;
 }
+/** The platform's fees (SettlX operators): the deal fees are settings, the transfer fee is fixed in the Ethereum contracts. */
+export interface AdminFees {
+  dealFeeSecureBps: number; dealFeePublicBps: number;
+  /** The server's bounds for a deal fee, in basis points. */
+  minBps: number; maxBps: number;
+  transferFeeBps: number; transferFeeFixed: boolean;
+}
+export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
 /** One person as a SettlX operator sees them. */
 export interface AdminPerson {
   person: {
@@ -52,7 +62,7 @@ export interface AdminPerson {
  * release one deal must not release another, or change a password.
  */
 export type StepUpOperation =
-  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise'; dealId: string }
+  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise' | 'deal-cancel'; dealId: string }
   | { op: 'milestone-release'; dealId: string; milestoneSeq: number }
   | { op: 'add-destination'; userId: string; address: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
@@ -386,7 +396,7 @@ export interface AccountEntry {
 }
 export interface AccountWithdrawal {
   id: string; network: RailNetwork; destination: string; amount: string; fee: string; net: string;
-  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
 }
 export interface SecurexAccount {
   balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
@@ -416,7 +426,7 @@ export interface WithdrawalLatest {
   requestedAt: string | null; passSeconds: number;
   legs: Array<{
     id: string; network: RailNetwork; destination: string; amount: string; net: string;
-    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED';
+    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD';
     burnTx: string | null; payTx: string | null; error: string | null; attempts: number; updatedAt: string;
     paid: { block?: number; at: string | null; confirmations: { have: number; need: number } | null } | null;
     waitingForFunds: { refillReadyAt: string | null } | null;
@@ -430,20 +440,50 @@ export interface AccountAvailability {
 }
 export interface BridgeMap {
   chains: Array<{
-    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string;
+    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string; reserved?: string;
     mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string }>;
     stuckPayouts: number; stuckAmount: string;
+    /** Public deals' payouts held here until the party's wallet can receive: routine, not a fault. */
+    heldPublicPayouts?: number;
   }>;
   securex: {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
-    inEscrow: string; onDealAddresses: string; testMoney: string;
+    inEscrow: string; onDealAddresses: string; testMoney: string; publicPayoutsInHotWallet?: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
   };
-  checks: { everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
+  checks: {
+    everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string;
+    /** Public deals' payouts held until a wallet can receive (counted apart from the stuck ones). */
+    heldPublicPayouts?: number;
+  };
 }
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
   attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
+  /** STUCK (an operator retries or returns it), or HELD: a public deal's payout, retried every pass, never returned. */
+  status: 'STUCK' | 'HELD';
+  purpose: 'ACCOUNT' | 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: string; milestoneSeq: number | null;
+  deal: { id: string; reference: string | null } | null;
+}
+/** A public deal's payout to the seller's stamped wallet, or refund to the buyer's (GET /v1/deals/:id/payouts). */
+export interface PublicPayout {
+  id: string; purpose: 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: 'SELLER' | 'BUYER'; milestoneSeq: number | null;
+  /** Refunds only, best effort: what the buyer sent beyond the funding, the unused buffer, or a refund. */
+  reason: 'OVERPAYMENT' | 'BUFFER' | 'REFUND' | null;
+  network: RailNetwork; destination: string; gross: string; fee: string; net: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'HELD'; payTx: string | null; error: string | null;
+  /** HELD only: the wallet cannot receive, or the payment itself keeps failing. */
+  heldReason?: 'WALLET' | 'PAYMENT' | null;
+  createdAt: string; updatedAt: string;
+}
+export interface DealPayouts {
+  network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[];
+  /**
+   * Money released to a party that has no payout yet because their stamped
+   * wallet cannot receive (a Stellar account with no USDC trustline): it
+   * waits on their deal address, still theirs, until the wallet can be paid.
+   */
+  waitingForWallet?: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
 }
 
 export type ComplianceRead =
@@ -459,7 +499,7 @@ export interface RailReserves {
   inflow: string; vaultCap: string;
   vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED'; balance: string; activeAt: string; createdAt: string; owners: string[] }>;
   moves: Array<{ id: string; toAddress: string; amount: string; reason: 'REFILL' | 'ROTATION' | 'SPREAD'; status: string; readyAt: string }>;
-  backing: string; owed: string; held: string; covered: boolean;
+  backing: string; owed: string; held: string; covered: boolean; reserved?: string;
 }
 
 export interface WithdrawalBatchTerms {
@@ -589,7 +629,7 @@ export interface Mission {
   deal?: {
     reference: string; state: string; assetDescription?: string;
     productType?: string; destinationPort?: string; lcMode?: boolean;
-    totalAmount?: string; payoutCurrency?: string;
+    totalAmount?: string; payoutCurrency?: string; privacy?: Mode;
   } | null;
   milestone?: { seq: number; title: string; pct: number; state: string } | null;
 }
@@ -666,6 +706,7 @@ export interface Person {
   publicKey: string; ratingSum: number; ratingCount: number;
   productTypes: string[];
   email: string | null; createdAt: string;
+  mode: Mode | null;
 }
 export interface CreatedPerson {
   userId: string; email: string; publicKey: string; password: string;
@@ -908,6 +949,9 @@ export const api = {
   account: () => req<SecurexAccount | PublicAccount>('GET', '/v1/account'),
   /** Bring money in: a deposit address on a chain, for the amount I will send. */
   openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
+  /** The same tracker for a deposit made for a deal (the buyer of a public crypto deal). */
+  dealDepositProgress: (dealId: string, depositId: string) =>
+    req<DepositProgress>('GET', `/v1/deals/${dealId}/securex/deposits/${depositId}/progress`),
   depositProgress: (depositId: string) => req<DepositProgress>('GET', `/v1/account/deposits/${depositId}/progress`),
   accountDevnetTransfer: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-transfer`, {}),
   accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
@@ -917,13 +961,15 @@ export const api = {
   /** Take money out, split over up to ten destinations on any chains (passkey). */
   accountWithdraw: (legs: WithdrawalLeg[]) => withStepUp<{ ids: string[]; status: string }>('POST', '/v1/account/withdrawals', { legs }),
   /** The one-time permit that returns what a deal pays me to my account. */
-  returnPermit: (dealId: string) => req<{ needed: boolean; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
+  /** `kind` says what the permit is for: a public crypto deal's PAYOUT (seller) or REFUND (buyer), else RETURN to my account. */
+  returnPermit: (dealId: string) => req<{ needed: boolean; kind?: 'RETURN' | 'PAYOUT' | 'REFUND'; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
   sendReturnPermit: (dealId: string, signature: string, deadline: string) =>
     req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/return-permit`, { signature, deadline }),
   /** Operators: where every unit is across the bridges, and whether it reconciles. */
   bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
   /** Operators: payouts that keep failing after their burn. */
   stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
+  dealPayouts: (dealId: string) => req<DealPayouts>('GET', `/v1/deals/${dealId}/payouts`),
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */
   returnPayout: (id: string) => withStepUp<{ ok: boolean; txHash: string | null }>('POST', `/v1/rails/withdrawals/${id}/return`, {}),
@@ -1014,7 +1060,7 @@ export const api = {
     req<{ deadline: string | null; pastDeadline: boolean }>('GET', `/v1/deals/${id}/refund/deadline`),
   openProposals: () =>
     req<Array<{
-      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string;
+      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string; privacy?: Mode;
       totalAmount?: string; fundingCurrency?: string; payoutCurrency?: string;
       approvals: Array<{ approver: string; at: string }>; threshold: number; signaturesCollected: number;
     }>>('GET', '/v1/proposals'),
@@ -1105,6 +1151,9 @@ export const api = {
    */
   verifyBankAccount: (id: string, updatedAt: string) =>
     req<BankAccount>('POST', `/v1/admin/bank-accounts/${encodeURIComponent(id)}/verify`, { updatedAt }),
+  /** SettlX operators: the deal fees (basis points) and the fixed transfer fee. */
+  adminFees: () => req<AdminFees>('GET', '/v1/admin/fees'),
+  setAdminFee: (key: FeeKey, bps: number) => req<AdminFees>('PUT', '/v1/admin/fees', { key, bps }),
   addFiatCurrency: (code: string) => req<string[]>('POST', '/v1/admin/fiat-currencies', { code }),
   removeFiatCurrency: (code: string) => req<string[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
 
@@ -1138,6 +1187,13 @@ export const api = {
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
   acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
   rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
+  /**
+   * Cancel a deal whose escrow is not funded yet: its buyer, or SettlX (with
+   * a passkey). Refused with DEAL_NOT_CANCELLABLE once it is funded, and on
+   * a public crypto deal with REFUND_PERMIT_REQUIRED until the buyer has
+   * given the refund permit for what they deposited.
+   */
+  cancelDeal: (id: string) => withStepUp<Deal>('POST', `/v1/deals/${id}/cancel`, {}),
 
   // finalise governance (2-of-3)
   proposeFinalise: (id: string, signed: Record<string, unknown> = {}) =>
@@ -1207,6 +1263,7 @@ export const api = {
     milestoneId: string; dealId: string; seq: number; title: string;
     disputeReason: string | null; disputedAt: string | null; trancheAmount: string | null;
     reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
+    privacy: Mode;
   }>>('GET', '/v1/disputes'),
 
   createDeal: (b: {

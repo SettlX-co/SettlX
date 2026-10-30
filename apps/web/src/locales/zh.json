@@ -227,7 +227,9 @@
       "awaitingActivation": "等待启用",
       "inProgress": "进行中",
       "disputed": "争议中",
-      "claimRefund": "可退款：去申请"
+      "claimRefund": "可退款：去申请",
+      "fundOnChain": "请在其所在的链上为这笔交易出资",
+      "awaitingFundingOnChain": "正在等待买方在交易所在的链上出资"
     },
     "lcMode": "以信用证方式开立",
     "lcModeHint": "为此交易生成正式的跟单信用证。",
@@ -298,7 +300,9 @@
     "currenciesLoadFailed": "无法加载银行的币种。",
     "retry": "重试",
     "sellerUnavailable": "不可用：不在您的模式中",
-    "noSellersInMode": "您的模式（公开或私密）下暂无卖方：请邀请一位。"
+    "noSellersInMode": "您的模式（公开或私密）下暂无卖方：请邀请一位。",
+    "feeApplies": "交易费 {{pct}}%，由 SettlX 设定，另加每笔存款和付款 {{transfer}}%。",
+    "dealFee": "交易费"
   },
   "security": {
     "title": "安全",
@@ -416,6 +420,16 @@
     "sellerAcceptedHint": "卖方已接受——请在下方完成以配置并注资担保账户。",
     "timelockExpiredHint": "退款窗口期已过，仍未释放资金。",
     "claimTimelockRefund": "申请退款",
+    "cancelDeal": "取消交易",
+    "cancel": {
+      "title": "取消此交易？",
+      "message": "交易将被永久取消，无法重新开启。其托管账户中尚未存入任何资金。",
+      "publicRefund": "您已为此交易存入的款项将退回至您在 {{chain}} 上的退款钱包，扣除 0.2% 的转账费。您的密钥保管库可能会先要求您签署退款许可。",
+      "secureRefund": "您已为此交易存入的款项将退回至您的 SecureX 账户。",
+      "confirm": "取消交易",
+      "keep": "保留交易",
+      "notCancellable": "此交易已无法取消：其托管账户已注资或正在注资。注资后，只能通过退款结束交易。"
+    },
     "banner": {
       "buyerCanSubmit": "可以发送了：请查看下方详情，然后提交给卖方。",
       "sellerCanRespond": "这笔交易在等您：接受以继续，或拒绝。",
@@ -433,7 +447,8 @@
       "completed": "已完成：所有资金均已结算。",
       "cancelled": "此交易已取消。",
       "refunded": "此交易已退款给买方。",
-      "default": "目前无需操作。"
+      "default": "目前无需操作。",
+      "buyerFundsOnChain": "请在下方通过 {{chain}} 为这笔交易出资，然后批准出资。"
     },
     "fundByWireHeading": "通过银行电汇为此交易注资",
     "fundByWireSubtitle": "此交易已设置为法币注资方式——电汇确认后担保账户即会激活。",
@@ -530,7 +545,9 @@
     "acceptFiatHint": "请选择您希望收款的{{currency}}已验证银行账户。",
     "acceptCryptoHint": "请填写您希望在 {{chain}} 上收款的钱包地址。",
     "payoutAccount": "收款至",
-    "payoutWallet": "收款钱包"
+    "payoutWallet": "收款钱包",
+    "fundedPaidOn": "在 {{chain}} 上出资并支付",
+    "acceptPermitHint": "接受时，您的密钥库会一次性签署一份付款许可：它让 SettlX 只能把交易为您释放的款项付到您在 {{chain}} 上的这个钱包，不能付到别处。"
   },
   "wallet": {
     "title": "钱包",
@@ -823,7 +840,20 @@
     "bankCurrenciesNone": "暂无币种。",
     "removeCurrency": "移除 {{code}}",
     "currencyCode": "币种代码（3 个字母）",
-    "addCurrency": "添加"
+    "addCurrency": "添加",
+    "fees": {
+      "title": "费用",
+      "hint": "SettlX 收取的交易费。修改只适用于之后创建的交易：每笔交易保留其创建时的费用。",
+      "secure": "交易费，私密交易",
+      "secureHint": "对每笔私密（安全）交易收取。",
+      "public": "交易费，公开交易",
+      "publicHint": "对每笔公开交易收取。",
+      "transfer": "转账费",
+      "transferHint": "由以太坊存款和付款合约固定：对所有人的每笔存款和每笔付款生效，无法在此修改。",
+      "save": "保存",
+      "saved": "费用已保存。",
+      "invalid": "请输入 {{min}} 到 {{max}} 之间的百分比，最多两位小数。"
+    }
   },
   "lc": {
     "tabTitle": "信用证",
@@ -1399,7 +1429,59 @@
     "totalLine": "合计 {{total}} {{asset}}，扣除 0.2% 后实付 {{net}}",
     "withdrawNoteSplit": "您只需用密钥保险库为所有网络签名一次。每笔收取 0.2% 手续费。Stellar 账户必须接受此发行方的 USDC。",
     "leftToAllocate": "尚有 {{left}} {{asset}} 未分配",
-    "nowAndLater": "{{now}} 可立即支付，其余 24 小时内支付"
+    "nowAndLater": "{{now}} 可立即支付，其余 24 小时内支付",
+    "public": {
+      "heading": "资金流入与流出",
+      "subtitle": "这笔交易在 {{chain}} 上出资并支付。不涉及任何账户：您为这笔交易付款，每一笔付款和退款都会发送到交易中约定的钱包。",
+      "feesLabel": "费用",
+      "dealFee": "交易费：{{pct}}%",
+      "transferFee": "转账费：每笔存款和每笔付款收取 {{pct}}%，从发送金额中扣除。",
+      "refundsGoTo": "退款发送至",
+      "paidTo": "您的收款地址",
+      "sellerWaiting": "正在等待买方在 {{chain}} 上为这笔交易出资。所有付款只在 {{chain}} 上进行。",
+      "fundHeading": "在 {{chain}} 上出资",
+      "needs": "这笔交易的地址上需要 {{needed}} USDC：价款加 10% 的保证金，保证金同时支付 {{fee}}% 的交易费（剩余部分最后退还给您）。您的交易地址目前持有 {{balance}} USDC。",
+      "arrived": "您的存款已到账。",
+      "approveHint": "批准出资时，您的密钥库会一次性签署：交易开始、出资，以及一份退款许可，让 SettlX 只能把退款付到您的退款钱包，不能付到别处。",
+      "approve": "批准出资",
+      "approvedWaiting": "您已批准。正在等待 SettlX 共同签署。",
+      "missing": "扣除转账费后仍差 {{missing}} USDC。再向同一地址存入的款项会累加。",
+      "openHint": "为这笔交易开设一个存款地址，仅限这条链。需要发送的金额比缺口略多：转账费 {{pct}}% 将从中扣除。",
+      "open": "告诉我发到哪里",
+      "noRail": "此部署目前无法在 {{chain}} 上接收存款。",
+      "partly": "已收到 {{received}} / {{amount}} USDC：请把余款发到同一地址。",
+      "detected": "我们会自行检测到款项：确认后会铸造到您的交易地址，交易即可出资。",
+      "payoutsHeading": "付款与退款",
+      "noPayouts": "尚未支付任何款项。",
+      "payoutTo": "付给卖方",
+      "refundReason": {
+        "OVERPAYMENT": "多付款项退款",
+        "BUFFER": "未使用的保证金退还",
+        "REFUND": "退款给买方"
+      },
+      "milestone": "里程碑 {{seq}}",
+      "sentNet": "已发送 {{net}} USDC",
+      "feeOf": "费用 {{fee}}（总额 {{gross}}）",
+      "status": {
+        "REQUESTED": "排队中",
+        "BURNED": "已发送",
+        "PAID": "已支付",
+        "HELD": "已暂扣"
+      },
+      "heldMine": "您的钱包暂时无法接收：{{reason}}。系统每隔几分钟重试一次，一旦可以就会发出。",
+      "heldOther": "已暂扣：该钱包暂时无法接收。系统会自动重试。",
+      "reasonStellar": "Stellar 账户必须存在并持有 USDC 信任线",
+      "reasonGeneric": "地址必须在这条链上有效",
+      "waitingMine": "等待您的钱包",
+      "waitingMineBody": "为您释放的 {{amount}} USDC 暂时无法支付：您的钱包无法在 {{chain}} 上接收（{{reason}}）。让它可以接收后，款项会自动发出。",
+      "waitingOther": {
+        "SELLER": "等待卖方的钱包",
+        "BUYER": "等待买方的钱包"
+      },
+      "waitingOtherBody": "已释放的 {{amount}} USDC 暂时无法支付：该钱包无法接收。一旦可以，款项会自动发出。",
+      "fundingUnavailable": "无法读取出资进度，几秒后会重试。",
+      "heldPayment": "付款已暂扣：支付未成功。系统每隔几分钟重试一次。"
+    }
   },
   "escrowLookup": {
     "title": "查询托管记录",
@@ -1422,6 +1504,7 @@
     "notCovered": "未覆盖：持有 {{held}}，对应已发行及应付 {{owed}}",
     "hot": "热钱包：{{balance}}（目标 {{target}}）",
     "inflow": "已存入 {{amount}}，正在分配到各金库",
+    "reservedPublic": "为公开交易预留：{{amount}}（不可用于安全提取）",
     "vault": "金库",
     "status": "状态",
     "balance": "余额（上限 {{cap}}）",
@@ -1537,6 +1620,7 @@
     "vaults": "金库（{{count}}）",
     "held": "持有",
     "owed": "应付提取",
+    "reserved": "为公开交易预留",
     "minted": "据此在 SecureX 上发行",
     "covered": "已覆盖",
     "notCovered": "未覆盖",
@@ -1557,7 +1641,12 @@
     "returnToAccount": "退回账户",
     "retried": "已重新排队：下次处理时重试。",
     "returned": "已退回账户。",
-    "alreadyPaid": "其实已经支付：已标记为已支付，未退回任何金额。"
+    "alreadyPaid": "其实已经支付：已标记为已支付，未退回任何金额。",
+    "heldPublic": "有 {{count}} 笔公开付款被暂扣，等待对方钱包可以接收：自动重试",
+    "heldTitle": "被暂扣的公开付款",
+    "heldHint": "公开交易中钱包暂时无法接收的付款或退款（Stellar 上：没有账户，或没有 USDC 信任线）。系统每隔几分钟自行重试：这里无需重试或退回。款项仍在等待，仍属于该方，对方可在交易页面看到原因。",
+    "heldPayout": "付款",
+    "heldRefund": "退款"
   },
   "depositProgress": {
     "title": "您的存款进度（实时）",
@@ -1582,7 +1671,9 @@
     "receivedAtAddress": "已到达您的存款地址",
     "forwarded": "已转入 SettlX 的存款合约",
     "forwardedIn": "区块 {{block}}，确认 {{have}}/{{need}}",
-    "forwarding": "Gas、授权和存款，约三个区块"
+    "forwarding": "Gas、授权和存款，约三个区块",
+    "mintedDeal": "已在 SecureX 上铸造到您的交易地址",
+    "doneDeal": "存款已收到，已在您的交易地址上。"
   },
   "payModal": {
     "title": "在 Ethereum（Sepolia）上支付 {{amount}} USDC",
@@ -1706,7 +1797,11 @@
       "BANK_ACCOUNT_UNVERIFIED": "该银行账户尚未验证：需要 SettlX 验证后才能使用。",
       "WALLET_INVALID_FOR_CHAIN": "此地址在所选网络上无效，或该网络不可用。",
       "SECURE_PENDING_FOR_SELLER": "正在等待 SettlX 为该卖方启用私密交易。",
-      "PUBLIC_FUNDING_NOT_READY": "公开交易的资金功能即将推出。"
+      "PUBLIC_FUNDING_NOT_READY": "公开交易的资金功能即将推出。",
+      "WALLET_CANNOT_RECEIVE": "该钱包暂时无法在交易所在的链上接收 USDC：在 Stellar 上，账户必须存在并持有 USDC 信任线。",
+      "DEPOSIT_WRONG_CHAIN": "公开交易只能在其自己的链上出资：请在交易所在的链上付款。",
+      "PAYOUT_PERMIT_REQUIRED": "请先用您的密钥库签署付款许可：它让 SettlX 把交易为您释放的款项付到您的收款钱包。请解锁密钥库后重试。",
+      "REFUND_PERMIT_REQUIRED": "请先用您的密钥库签署退款许可：它让 SettlX 把退款付到您的退款钱包。请解锁密钥库后重试。"
     }
   },
   "bankAccounts": {

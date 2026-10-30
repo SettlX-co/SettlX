@@ -34,6 +34,9 @@ export type StepUpOperation =
   // Provisions the escrow and, for a crypto-funded deal, immediately mints the
   // invoice and buffer into it. It looks administrative and is not.
   | { op: 'deal-finalise'; dealId: string }
+  // A SettlX operator cancelling a deal before it is funded: it decides
+  // where the buyer's deposit goes (back), so it is bound to the deal.
+  | { op: 'deal-cancel'; dealId: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
   // Registering a destination is a money-moving action in disguise:
   // `withdrawal_destinations.verified` defaults to true, so a newly added
@@ -100,6 +103,7 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
     case 'deal-release':
     case 'deal-refund':
     case 'deal-finalise':
+    case 'deal-cancel':
       return raw.dealId ? { op: raw.op, dealId: String(raw.dealId) } : null;
     case 'add-destination':
       return raw.userId && raw.address
