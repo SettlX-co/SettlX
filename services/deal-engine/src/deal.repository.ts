@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
@@ -7,6 +7,7 @@ import { deleteBlob } from './blob-store';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
+import { railsAllowed, type Mode, type Rails } from './modes';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -81,6 +82,20 @@ const dealSecretStore: DealSecrets = {
 };
 setDealSecrets(dealSecretStore);
 
+/**
+ * Where a deal is over: a bank account it names can then be deleted. Every
+ * other state is open. (There is no CLOSED or REJECTED state: a rejected
+ * proposal goes back to DRAFT, which is still open.)
+ */
+export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED'] as const;
+
+/** A user's bank account, decrypted. */
+export interface BankAccount {
+  id: string; userId: string; holderName: string; accountNumber: string;
+  bic: string | null; bankName: string | null; currency: string; label: string | null;
+  verifiedAt: Date | null; verifiedBy: string | null; createdAt: Date; updatedAt: Date;
+}
+
 export class DealRepository {
   async create(input: {
     reference: string;
@@ -106,7 +121,13 @@ export class DealRepository {
     hsCode?: string;
     originCountry?: string;
     destinationCountry?: string;
-    rail?: string;
+    /** Platform modes: stamped at creation, never changed (part A). */
+    privacy: 'PUBLIC' | 'SECURE';
+    rail: 'FIAT' | 'CRYPTO';
+    currency?: string;
+    chain?: string;
+    buyerBankAccountId?: string;
+    buyerRefundWallet?: string;
     bufferAmount?: string;
     settlementChain?: 'stellar' | 'securex';
   }) {
@@ -144,7 +165,12 @@ export class DealRepository {
       feeBps: input.feeBps,
       feeAmount: input.feeAmount,
       feePayer: input.feePayer ?? 'BUYER',
-      rail: input.rail ?? 'CRYPTO',
+      privacy: input.privacy,
+      rail: input.rail,
+      currency: input.currency,
+      chain: input.chain,
+      buyerBankAccountId: input.buyerBankAccountId,
+      buyerRefundWallet: input.buyerRefundWallet,
       bufferAmount: input.bufferAmount,
       fundedAmount: input.fundedAmount,
       state: 'DRAFT',
@@ -1239,6 +1265,7 @@ export class DealRepository {
 
   async createCustomer(input: {
     email: string; passwordHash: string; userId: string; party: string; displayName?: string;
+    mode?: Mode; rails?: Rails;
   }) {
     // Normalise BEFORE sealing, not after. An `email:` key placed after the
     // spread overwrites the sealed ciphertext with plaintext — which is what
@@ -1282,8 +1309,126 @@ export class DealRepository {
       publicKey: c.publicKey, ratingSum: c.ratingSum, ratingCount: c.ratingCount,
       productTypes: c.productTypes ?? [],
       email: byUserId.get(c.userId)?.email ?? null,
+      mode: (byUserId.get(c.userId)?.mode as Mode | undefined) ?? null,
+      rails: (byUserId.get(c.userId)?.rails as Rails | undefined) ?? null,
       createdAt: c.createdAt,
     }));
+  }
+
+  // --- Platform modes, part A ---------------------------------------------
+
+  async customerByUserId(userId: string): Promise<{ userId: string; mode: Mode; rails: Rails; party: string } | null> {
+    const [c] = await db.select({
+      userId: schema.customers.userId, mode: schema.customers.mode,
+      rails: schema.customers.rails, party: schema.customers.party,
+    }).from(schema.customers).where(eq(schema.customers.userId, userId)).limit(1);
+    return c ? { userId: c.userId, mode: c.mode as Mode, rails: c.rails as Rails, party: c.party } : null;
+  }
+
+  /** A secure user deals in crypto only, so going secure also sets the rails. */
+  async setCustomerMode(userId: string, mode: Mode): Promise<void> {
+    await db.update(schema.customers)
+      .set(mode === 'SECURE' ? { mode, rails: 'CRYPTO' } : { mode })
+      .where(eq(schema.customers.userId, userId));
+  }
+
+  /** Refuses fiat rails for a secure user, so no path can store that pair. */
+  async setCustomerRails(userId: string, rails: Rails): Promise<void> {
+    const c = await this.customerByUserId(userId);
+    if (!c) throw new Error('customer not found');
+    if (!railsAllowed(c.mode, rails)) throw new Error('RAIL_NOT_ALLOWED_SECURE: a secure account deals in crypto only');
+    await db.update(schema.customers).set({ rails }).where(eq(schema.customers.userId, userId));
+  }
+
+  async listBankAccounts(userId: string): Promise<BankAccount[]> {
+    const rows = await db.select().from(schema.bankAccounts)
+      .where(eq(schema.bankAccounts.userId, userId))
+      .orderBy(asc(schema.bankAccounts.createdAt));
+    return openRows(keys(), 'bank_accounts', rows) as Promise<BankAccount[]>;
+  }
+
+  async getBankAccount(id: string): Promise<BankAccount | null> {
+    const [row] = await db.select().from(schema.bankAccounts).where(eq(schema.bankAccounts.id, id)).limit(1);
+    return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
+  }
+
+  /**
+   * Adds an account, or changes the caller's own. A change clears the
+   * verification: the operator checked the old details.
+   */
+  async saveBankAccount(userId: string, input: {
+    id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
+    currency: string; label?: string;
+  }): Promise<BankAccount> {
+    const { id, currency } = input;
+    const sealed = await sealRow(keys(), 'bank_accounts', {
+      id, userId,
+      holderName: input.holderName, accountNumber: input.accountNumber,
+      bic: input.bic ?? null, bankName: input.bankName ?? null, label: input.label ?? null,
+    });
+    const values = {
+      userId,
+      holderName: sealed.holderName, accountNumber: sealed.accountNumber,
+      bic: sealed.bic, bankName: sealed.bankName, label: sealed.label,
+      currency: currency.toUpperCase(),
+    };
+    if (id) {
+      const [row] = await db.update(schema.bankAccounts)
+        .set({ ...values, verifiedAt: null, verifiedBy: null, updatedAt: new Date() } as any)
+        .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId)))
+        .returning();
+      if (!row) throw new Error('bank account not found');
+      return (await openRow(keys(), 'bank_accounts', row)) as BankAccount;
+    }
+    const [row] = await db.insert(schema.bankAccounts).values({ id: sealed.id, ...values } as any).returning();
+    return (await openRow(keys(), 'bank_accounts', row)) as BankAccount;
+  }
+
+  /** 'in_use' while a deal that is not over still names the account. */
+  async deleteBankAccount(userId: string, id: string): Promise<'deleted' | 'in_use' | 'not_found'> {
+    const [own] = await db.select({ id: schema.bankAccounts.id }).from(schema.bankAccounts)
+      .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId))).limit(1);
+    if (!own) return 'not_found';
+    const [open] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(and(
+        or(eq(schema.deals.buyerBankAccountId, id), eq(schema.deals.sellerBankAccountId, id)),
+        notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
+      )).limit(1);
+    if (open) return 'in_use';
+    await db.delete(schema.bankAccounts)
+      .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId)));
+    return 'deleted';
+  }
+
+  async verifyBankAccount(id: string, operatorId: string): Promise<BankAccount | null> {
+    const [row] = await db.update(schema.bankAccounts)
+      .set({ verifiedAt: new Date(), verifiedBy: operatorId })
+      .where(eq(schema.bankAccounts.id, id)).returning();
+    return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
+  }
+
+  async listFiatCurrencies(): Promise<string[]> {
+    const rows = await db.select({ code: schema.fiatCurrencies.code }).from(schema.fiatCurrencies)
+      .orderBy(asc(schema.fiatCurrencies.code));
+    return rows.map((r) => r.code);
+  }
+
+  async addFiatCurrency(code: string, operatorId: string): Promise<void> {
+    await db.insert(schema.fiatCurrencies)
+      .values({ code: code.toUpperCase(), addedBy: operatorId }).onConflictDoNothing();
+  }
+
+  async removeFiatCurrency(code: string): Promise<void> {
+    await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+  }
+
+  /** What the seller fixes when accepting a public deal. Only what is given is written. */
+  async setDealAcceptStamp(dealId: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }): Promise<void> {
+    const set: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {};
+    if (stamp.sellerBankAccountId !== undefined) set.sellerBankAccountId = stamp.sellerBankAccountId;
+    if (stamp.sellerPayoutWallet !== undefined) set.sellerPayoutWallet = stamp.sellerPayoutWallet;
+    if (Object.keys(set).length === 0) return;
+    await db.update(schema.deals).set(set).where(eq(schema.deals.id, dealId));
   }
 
   async addMilestone(dealId: string, m: { seq: number; title: string; description?: string; pct: number }) {
@@ -2560,6 +2705,8 @@ export class DealRepository {
     return db.select({ id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt })
       .from(schema.deals)
       .where(and(
+        // a public deal keeps everything: it is never shredded (platform modes, part A)
+        eq(schema.deals.privacy, 'SECURE'),
         eq(schema.deals.settlementChain, 'securex'),
         isNull(schema.deals.erasedAt),
         inArray(schema.deals.state, ['COMPLETED', 'RELEASED', 'REFUNDED']),

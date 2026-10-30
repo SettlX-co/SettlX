@@ -21,6 +21,8 @@ async function main() {
     payoutCurrency: 'USDC',
     totalAmount: '1000000.00',
     feeBps: 200,
+    privacy: 'SECURE',
+    rail: 'CRYPTO',
     context: ctx,
   });
   console.log(`Created deal ${deal.reference} — state=${deal.state}, fxMode=${deal.fxMode}`);

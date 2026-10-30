@@ -1349,6 +1349,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         payoutCurrency: b.payoutCurrency ?? 'USDC',
         totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
         bufferAmount,
+        privacy: 'SECURE',
         rail: b.rail ?? 'CRYPTO',
         fundedAmount, context: emptyContext,
         // Fixed now, read later: a deal stays on the chain it was made on
@@ -5657,6 +5658,8 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         feePayer: 'BUYER',
         bufferAmount: computeFee(displayTotal, BUFFER_BPS),
         assetDescription: b.assetDescription,
+        privacy: 'SECURE',
+        rail: 'CRYPTO',
         context: { chain: 'securex' } as any,
         settlementChain: 'securex',
       });
