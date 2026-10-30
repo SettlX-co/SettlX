@@ -308,15 +308,14 @@ export interface MfaStatus {
   webAuthnConfigured: boolean;
 }
 
-export type SettlementMethod = 'CRYPTO' | 'FIAT';
+/** A deal's one rail: funding and payout always use the same one. */
+export type Rail = 'FIAT' | 'CRYPTO';
 
 export interface AssistantAutofillResult {
   assetDescription: string;
   totalAmount: string;
   fundingCurrency: Currency;
   payoutCurrency: Currency;
-  fundingMethod: SettlementMethod;
-  payoutMethod: SettlementMethod;
   timelockWindowSecs: number;
   productType: string;
   destinationPort: string;
@@ -482,8 +481,18 @@ export interface Deal {
   totalAmount: string;
   fundingCurrency: Currency;
   payoutCurrency: Currency;
-  fundingMethod: SettlementMethod;
-  payoutMethod: SettlementMethod;
+  /** Stamped at creation from the parties' shared mode; never changes. Secure deals show a "Privé" badge. */
+  privacy: Mode;
+  /** The one rail the deal funds and pays on, stamped at creation. */
+  rail: Rail;
+  /** Fiat deals: the ISO 4217 currency. */
+  currency?: string | null;
+  /** Public crypto deals: the rails network the money comes in and goes out on. */
+  chain?: string | null;
+  buyerBankAccountId?: string | null;
+  sellerBankAccountId?: string | null;
+  buyerRefundWallet?: string | null;
+  sellerPayoutWallet?: string | null;
   bufferAmount?: string;
   bufferUsed?: string;
   feeBps: number;
@@ -638,6 +647,13 @@ export interface Contact {
   // e.g. ["AGRI"]). Empty means unspecified — treat as matching any category,
   // not as matching none.
   productTypes: string[];
+  /** The contact's platform mode, or null for a directory entry with no customer account. */
+  mode?: Mode | null;
+  rails?: Rails | null;
+  /** False for an invited seller who has not registered yet. */
+  registered?: false;
+  /** Invited by me for secure dealing, and SettlX has not made them secure yet. */
+  pendingSecure?: boolean;
 }
 
 export interface Person {
@@ -1185,7 +1201,9 @@ export const api = {
   createDeal: (b: {
     sellerId: string; totalAmount: string;
     fundingCurrency: Currency; payoutCurrency: Currency;
-    fundingMethod?: SettlementMethod; payoutMethod?: SettlementMethod;
+    /** Public deals only: the rail (the server presets it when only one is shared) and what that rail needs. */
+    rail?: Rail; currency?: string; buyerBankAccountId?: string;
+    chain?: string; buyerRefundWallet?: string;
     assetDescription?: string;
     productType?: string;
     destinationPort?: string;

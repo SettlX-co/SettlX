@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { COUNTRIES } from '../api';
-import type { Contact } from '../api';
+import type { Contact, Mode } from '../api';
 import { Modal } from './Modal';
 import { Search, Star, CheckCircle2, ChevronDown, UserPlus } from 'lucide-react';
 
@@ -11,8 +11,13 @@ import { Search, Star, CheckCircle2, ChevronDown, UserPlus } from 'lucide-react'
  * rating/country context) stops being usable. The trigger button mirrors
  * `.field` so it sits in a form exactly like any other input.
  */
-export function SellerPicker({ sellers, value, onChange, onInvite, category, categoryLabel }: {
+export function SellerPicker({ sellers, value, onChange, onInvite, category, categoryLabel, buyerMode }: {
   sellers: Contact[];
+  // A deal is between two users in the same mode (public or private), so only
+  // sellers in the buyer's mode are listed. A seller the buyer invited for
+  // private dealing is listed too, but waits for SettlX and cannot be picked.
+  // Null while the buyer's mode is not known yet: the server enforces it anyway.
+  buyerMode?: Mode | null;
   value: string;
   onChange: (userId: string) => void;
   onInvite: () => Promise<string | null>;
@@ -26,6 +31,8 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
 
+  const inMode = (s: Contact) => !buyerMode || s.mode === buyerMode || !!s.pendingSecure;
+  sellers = sellers.filter(inMode);
   const selected = sellers.find((s) => s.userId === value);
   const countryLabel = (code?: string) => code ? (COUNTRIES.find((c) => c.code === code)?.[i18n.language === 'fr' ? 'fr' : 'en'] ?? code) : null;
 
@@ -79,10 +86,12 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
               const isSelected = s.userId === value;
               const label = countryLabel(s.country);
               const isSpecialist = category ? s.productTypes.includes(category) : false;
+              const waiting = !!s.pendingSecure;
               return (
-                <button key={s.id} type="button" onClick={() => { onChange(s.userId); setOpen(false); }}
+                <button key={s.id} type="button" disabled={waiting} onClick={() => { onChange(s.userId); setOpen(false); }}
                   className={`flex items-center gap-3 w-full p-3 rounded-xl border text-left transition-colors ${
-                    isSelected ? 'border-gold/50 bg-gold/5' : 'border-ink-600/60 hover:border-gold/30 hover:bg-ink-700/30'
+                    waiting ? 'border-ink-600/60 opacity-60 cursor-not-allowed'
+                      : isSelected ? 'border-gold/50 bg-gold/5' : 'border-ink-600/60 hover:border-gold/30 hover:bg-ink-700/30'
                   }`}>
                   <span className="w-9 h-9 rounded-full bg-gold/10 text-gold flex items-center justify-center text-xs font-semibold shrink-0">
                     {initials(s.name)}
@@ -101,6 +110,7 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
                         <span className="px-1.5 py-0.5 rounded-full border border-gold/35 text-gold text-[10px]">{categoryLabel}</span>
                       )}
                     </div>
+                    {waiting && <div className="text-gold text-xs mt-1">{t('deals.sellerPendingSecure')}</div>}
                   </div>
                   {isSelected && <CheckCircle2 size={16} className="text-gold shrink-0" />}
                 </button>

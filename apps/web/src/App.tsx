@@ -435,7 +435,7 @@ function Shell() {
               onGo={(screen) => setView({ name: screen } as View)}
             />
           )}
-          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
+          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} onProfile={() => setView({ name: 'profile' })} />}
           {view.name === 'approvals' && isOperator && !isCustodian && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}

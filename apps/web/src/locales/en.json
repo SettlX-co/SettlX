@@ -183,12 +183,6 @@
     "none": "None",
     "funding": "Funding",
     "payout": "Payout",
-    "fundingMethod": "Funding method",
-    "payoutMethod": "Payout method",
-    "methodCrypto": "Crypto (automatic)",
-    "methodFiat": "Bank wire (manual)",
-    "fundingMethodHint": "Fiat: the buyer funds escrow via a tracked bank wire instead of an automatic deposit.",
-    "payoutMethodHint": "Fiat: the seller is still paid on-chain, plus a wire is queued for the operator to send manually.",
     "refundWindow": "Auto-refund window",
     "days14": "14 days",
     "days30": "30 days",
@@ -281,7 +275,25 @@
     "sortBy": "Sort by",
     "sortNewest": "Newest first",
     "sortBuyer": "Buyer A–Z",
-    "sortSeller": "Seller A–Z"
+    "sortSeller": "Seller A–Z",
+    "rail": "Settlement rail",
+    "pickRail": "Pick a rail",
+    "railOnly": "Settled in {{rail}}: the one rail you both deal on.",
+    "railSecure": "Crypto, through your private account",
+    "railSecureHint": "A private deal is settled in crypto through your private account: there is nothing more to choose.",
+    "currency": "Currency",
+    "pickCurrency": "Pick a currency",
+    "refundAccount": "Refund account",
+    "pickAccount": "Pick a verified account",
+    "noVerifiedAccount": "You have no verified bank account in {{currency}}.",
+    "accountsAwaiting": "Your {{currency}} account is waiting for SettlX to verify it.",
+    "goToBankAccounts": "Open my bank accounts",
+    "chain": "Network",
+    "refundWallet": "Refund wallet",
+    "refundWalletHint": "If the deal is refunded, the money returns to this address on the network above.",
+    "walletInvalidFor": "This is not a valid address on {{chain}}.",
+    "sellerPendingSecure": "Waiting for SettlX to enable private dealing for this seller.",
+    "profileLoadFailed": "Your profile could not be loaded: close this window and try again."
   },
   "security": {
     "title": "Security",
@@ -508,7 +520,12 @@
     "finishNow": "Finish it now",
     "securexTx": "SecureX tx {{hash}}",
     "erasedTitle": "This deal has been erased",
-    "erasedBody": "It closed with nothing left to pay out, and on {{date}} its key was destroyed: its description, terms, documents and history can no longer be read by anyone, not you, not the other party, not SettlX. What the law requires (who traded, when, and the amounts moved) is kept by SettlX compliance alone, for the legal retention period, and then destroyed."
+    "erasedBody": "It closed with nothing left to pay out, and on {{date}} its key was destroyed: its description, terms, documents and history can no longer be read by anyone, not you, not the other party, not SettlX. What the law requires (who traded, when, and the amounts moved) is kept by SettlX compliance alone, for the legal retention period, and then destroyed.",
+    "acceptModalTitle": "Accept this deal",
+    "acceptFiatHint": "Choose the verified bank account in {{currency}} you want to be paid into.",
+    "acceptCryptoHint": "Give the wallet address on {{chain}} you want to be paid at.",
+    "payoutAccount": "Pay me into",
+    "payoutWallet": "Payout wallet"
   },
   "wallet": {
     "title": "Wallet",
@@ -1673,7 +1690,19 @@
     "railsSaved": "Your rails are saved.",
     "pendingSecure": "Waiting for SettlX to enable private dealing on your account.",
     "accountSecureOnly": "Public accounts have no balance: money moves deal by deal.",
-    "railsRequired": "Choose fiat, crypto or both to continue."
+    "railsRequired": "Choose fiat, crypto or both to continue.",
+    "refusal": {
+      "MODE_MISMATCH": "You and this seller are not both public or both private: pick a seller in your mode.",
+      "MODE_MISMATCH_ACCEPT": "Your account mode changed: contact SettlX.",
+      "RAIL_NOT_SHARED": "You and this seller have no rail in common (fiat or crypto): either of you can change theirs in the profile.",
+      "RAIL_NOT_ALLOWED_SECURE": "A private deal is in crypto only.",
+      "CURRENCY_NOT_OFFERED": "That currency is not offered by the bank, or this seller has no account in it: pick another.",
+      "BANK_ACCOUNT_REQUIRED": "A bank account in this currency is needed: add one in your profile.",
+      "BANK_ACCOUNT_UNVERIFIED": "That bank account is not verified yet: SettlX has to verify it before it can be used.",
+      "WALLET_INVALID_FOR_CHAIN": "This address is not valid on the chosen network, or the network is not available.",
+      "SECURE_PENDING_FOR_SELLER": "Waiting for SettlX to enable private dealing for this seller.",
+      "PUBLIC_FUNDING_NOT_READY": "Funding for public deals is coming."
+    }
   },
   "bankAccounts": {
     "title": "Profile and bank",

@@ -34,7 +34,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
   onOpen: (id: string) => void;
   onVerify?: () => void;
   /** Opens another screen of the app -- used by the first-steps checklist. */
-  onGo?: (screen: FirstStepsScreen) => void;
+  onGo?: (screen: FirstStepsScreen | 'profile') => void;
 }) {
   const { session } = useSession();
   const { t } = useTranslation();
@@ -202,7 +202,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
       case 'PROPOSED':
         return isSeller ? t('deals.hint.awaitingYourResponse') : isBuyer ? t('deals.hint.awaitingSeller') : null;
       case 'ACCEPTED':
-        if (isBuyer && d.fundingMethod === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
+        if (isBuyer && d.rail === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
         return t('deals.hint.awaitingActivation');
       case 'ACTIVE':
         if (isBuyer && pastRefundDeadline(d)) return t('deals.hint.claimRefund');
@@ -221,7 +221,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
   const needsAction = (d: Deal): boolean => {
     if (isBuyer) {
       if (d.state === 'DRAFT') return true;
-      if (d.state === 'ACCEPTED' && d.fundingMethod === 'FIAT' && !!d.escrowContractId) return true;
+      if (d.state === 'ACCEPTED' && d.rail === 'FIAT' && !!d.escrowContractId) return true;
       if (d.state === 'ACTIVE' && pastRefundDeadline(d)) return true;
     }
     if (isSeller && d.state === 'PROPOSED') return true;
@@ -353,7 +353,10 @@ export function Deals({ onOpen, onVerify, onGo }: {
                       )}
                     </div>
                   </div>
-                  <StatusPill label={dealStateLabel(t, d.state)} tone={dealStateTone(d.state)} />
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <StatusPill label={dealStateLabel(t, d.state)} tone={dealStateTone(d.state)} />
+                    {d.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
+                  </div>
                 </div>
 
                 {!NO_PROGRESS_STATES.has(d.state) && (
@@ -408,6 +411,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
           onCreated={onDealCreated}
           onInviteSeller={openInviteFlow}
           onVerify={onVerify}
+          onProfile={onGo ? () => onGo('profile') : undefined}
         />
       )}
 

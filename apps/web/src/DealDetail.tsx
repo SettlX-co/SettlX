@@ -2,7 +2,10 @@ import { signedBody, securexRefusal, signSecurexStep } from './securex-sign';
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, BankTransferRequest, BankDetails, Currency } from './api';
+import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, BankTransferRequest, BankDetails, Currency, MyProfile } from './api';
+import { modeRefusal } from './mode-refusal';
+import type { ModeRefusal } from './mode-refusal';
+import { VerifiedAccountPicker, walletFormatOk } from './components/RailDetails';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import {
@@ -131,7 +134,11 @@ function auditEventLabel(eventType: string): string {
   return eventType.toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 }
 
-export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
+export function DealDetail({ id, onBack, onProfile }: {
+  id: string; onBack: () => void;
+  /** Opens the profile, where bank accounts are added and their verification shows. */
+  onProfile?: () => void;
+}) {
   const { session } = useSession();
   const { t, i18n } = useTranslation();
   const toast = useToast();
@@ -178,6 +185,16 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [msProps, setMsProps] = useState<Record<number, Proposal>>({});
   const [log, setLog] = useState<Array<{ label: string; ok: boolean; detail: string; tx?: string }>>([]);
   const [busy, setBusy] = useState('');
+  // The seller accepting a public deal says where they are paid first: a
+  // verified account in the deal's currency, or a wallet on its chain.
+  const [acceptOpen, setAcceptOpen] = useState(false);
+  const [acceptProfile, setAcceptProfile] = useState<MyProfile | null>(null);
+  const [acceptProfileFailed, setAcceptProfileFailed] = useState(false);
+  const [acceptAccountId, setAcceptAccountId] = useState('');
+  const [acceptWallet, setAcceptWallet] = useState('');
+  const [acceptBusy, setAcceptBusy] = useState(false);
+  const [acceptRefusal, setAcceptRefusal] = useState<ModeRefusal | null>(null);
+  const [acceptErr, setAcceptErr] = useState('');
   const [audit, setAudit] = useState<{
     chainIntact: boolean; count: number;
     events: Array<{ eventType: string; actor: string; payload: any; thisHash: string; createdAt: string }>;
@@ -252,9 +269,36 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       setLog((l) => [{ label, ok: true, ...p }, ...l]);
       await reload();
     } catch (e: any) {
-      setLog((l) => [{ label, ok: false, detail: securexRefusal(e) ?? e.message }, ...l]);
+      setLog((l) => [{ label, ok: false, detail: modeRefusal(e, t, 'accept')?.text ?? securexRefusal(e) ?? e.message }, ...l]);
     } finally {
       setBusy('');
+    }
+  };
+
+  // Accepting a private deal is one click, as before. A public one first asks
+  // where the seller is paid, so the profile (their accounts) is read now.
+  const openAccept = () => {
+    setAcceptOpen(true); setAcceptRefusal(null); setAcceptErr(''); setAcceptProfileFailed(false);
+    setAcceptAccountId(''); setAcceptWallet('');
+    api.myProfile().then(setAcceptProfile).catch(() => setAcceptProfileFailed(true));
+  };
+  const submitAccept = async () => {
+    if (!deal) return;
+    setAcceptBusy(true); setAcceptRefusal(null); setAcceptErr('');
+    try {
+      const signed = await signedBody(deal, 'SELLER', 'activate');
+      const r = await api.acceptDeal(id, {
+        ...signed,
+        ...(deal.rail === 'FIAT' ? { sellerBankAccountId: acceptAccountId } : { sellerPayoutWallet: acceptWallet.trim() }),
+      });
+      setLog((l) => [{ label: 'accept deal', ok: true, detail: r.state }, ...l]);
+      setAcceptOpen(false);
+      await reload();
+    } catch (e: any) {
+      const r = modeRefusal(e, t, 'accept');
+      if (r) setAcceptRefusal(r); else setAcceptErr(securexRefusal(e) ?? e.message);
+    } finally {
+      setAcceptBusy(false);
     }
   };
 
@@ -356,8 +400,10 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED';
   const active = state === 'ACTIVE';
   const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
-  const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED'
-    && deal.fundingMethod === 'FIAT' && !!deal.escrowContractId;
+  // A public deal is not funded yet: see publicFundingComing below.
+  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED';
+  const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED' && !publicFundingComing
+    && deal.rail === 'FIAT' && !!deal.escrowContractId;
 
   // --- "what's next" banner: one line, always present, telling whoever is
   // looking at the deal exactly where things stand and (if it's their turn)
@@ -369,6 +415,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
     if (buyerCanSubmit) return { tone: 'action', text: t('dealDetail.banner.buyerCanSubmit') };
     if (sellerCanRespond) return { tone: 'action', text: t('dealDetail.banner.sellerCanRespond') };
     if (buyerCanClaimTimelock) return { tone: 'warn', text: t('dealDetail.banner.buyerCanClaimTimelock') };
+    if (publicFundingComing) return { tone: 'info', text: t('modes.refusal.PUBLIC_FUNDING_NOT_READY') };
     if (buyerAwaitingFiatFunding) return { tone: 'action', text: t('dealDetail.banner.buyerAwaitingFiatFunding') };
     if (operatorCanFinalise) return { tone: 'action', text: t('dealDetail.banner.operatorCanFinalise') };
     if (state === 'DRAFT') return { tone: 'info', text: t('dealDetail.banner.draft') };
@@ -427,7 +474,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       setTransferResult(r);
       toast.success(t('dealDetail.transferRequested'));
       await reload();
-    } catch (e: any) { toast.error(e.message); }
+    } catch (e: any) { toast.error(modeRefusal(e, t, 'accept')?.text ?? e.message); }
     finally { setTransferBusy(false); }
   };
 
@@ -631,8 +678,9 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
       assetDescription: deal.assetDescription ?? '',
       fundingCurrency: deal.fundingCurrency,
       payoutCurrency: deal.payoutCurrency,
-      fundingMethod: deal.fundingMethod,
-      payoutMethod: deal.payoutMethod,
+      // A public deal's rail carries over; the accounts and wallets do not,
+      // they are asked again for the new deal.
+      ...(deal.privacy === 'PUBLIC' ? { rail: deal.rail, currency: deal.currency ?? undefined, chain: deal.chain ?? undefined } : {}),
       productType: deal.productType ?? 'AGRI',
       destinationPort: deal.destinationPort ?? '',
       lcMode: deal.lcMode ?? false,
@@ -669,6 +717,7 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
                 {t('dealDetail.securexBadge')}
               </span>
             )}
+            {deal.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
             <StatusPill label={dealStateLabel(t, state)} tone={dealStateTone(state)} />
           </div>
         </div>
@@ -690,7 +739,8 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
               {sellerCanRespond && (
                 <>
                   <button disabled={!!busy} className="btn-gold"
-                    onClick={() => run('accept deal', async () => api.acceptDeal(id, await signedBody(deal, 'SELLER', 'activate')), (r) => ({ detail: r.state }))}>
+                    onClick={() => deal.privacy === 'PUBLIC' ? openAccept()
+                      : run('accept deal', async () => api.acceptDeal(id, await signedBody(deal, 'SELLER', 'activate')), (r) => ({ detail: r.state }))}>
                     {busy === 'accept deal' ? <Spinner size={13} /> : t('dealDetail.acceptDeal')}
                   </button>
                   <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
@@ -731,6 +781,58 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
 
       {deal.settlementChain === 'securex' && (me === 'BUYER' || me === 'SELLER') && (
         <RailsPanel deal={deal} me={me} />
+      )}
+
+      {acceptOpen && (
+        <Modal onClose={() => !acceptBusy && setAcceptOpen(false)}>
+          <h3 className="text-xl pr-6">{t('dealDetail.acceptModalTitle')}</h3>
+          {deal.rail === 'FIAT' ? (
+            <>
+              <p className="text-cream-dim text-sm">{t('dealDetail.acceptFiatHint', { currency: deal.currency ?? '' })}</p>
+              {acceptProfile ? (
+                <div>
+                  <span className="label block mb-1.5">{t('dealDetail.payoutAccount')}</span>
+                  <VerifiedAccountPicker accounts={acceptProfile.bankAccounts} currency={deal.currency ?? ''}
+                    value={acceptAccountId} onChange={(v) => { setAcceptRefusal(null); setAcceptAccountId(v); }}
+                    title={t('dealDetail.payoutAccount')} onProfile={onProfile ? () => { setAcceptOpen(false); onProfile(); } : undefined} />
+                  {acceptRefusal?.field === 'account' && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{acceptRefusal.text}</p>}
+                </div>
+              ) : acceptProfileFailed
+                ? <p className="text-red-600 dark:text-red-400 text-sm">{t('deals.profileLoadFailed')}</p>
+                : <Spinner size={16} />}
+            </>
+          ) : (
+            <>
+              <p className="text-cream-dim text-sm">
+                {t('dealDetail.acceptCryptoHint', { chain: t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' }) })}
+              </p>
+              <label className="block">
+                <span className="label block mb-1.5">{t('dealDetail.payoutWallet')}</span>
+                <input className="field w-full font-mono" value={acceptWallet} spellCheck={false} autoComplete="off"
+                  onChange={(e) => { setAcceptRefusal(null); setAcceptWallet(e.target.value); }} />
+                {acceptWallet.trim().length > 0 && !walletFormatOk(deal.chain ?? '', acceptWallet) && acceptRefusal?.field !== 'wallet' && (
+                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">
+                    {t('deals.walletInvalidFor', { chain: t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' }) })}
+                  </p>
+                )}
+                {acceptRefusal?.field === 'wallet' && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{acceptRefusal.text}</p>}
+              </label>
+            </>
+          )}
+          {/* A refusal that is about neither field: the account mode changed. */}
+          {acceptRefusal && acceptRefusal.field !== 'account' && acceptRefusal.field !== 'wallet' && (
+            <p className="text-red-600 dark:text-red-400 text-sm">{acceptRefusal.text}</p>
+          )}
+          {acceptErr && <p className="text-red-600 dark:text-red-400 text-sm">{acceptErr}</p>}
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-ink-600">
+            <button className="text-cream-dim hover:text-cream text-sm px-2" disabled={acceptBusy} onClick={() => setAcceptOpen(false)}>{t('common.cancel')}</button>
+            <button className="btn-gold inline-flex items-center gap-2" onClick={submitAccept}
+              disabled={acceptBusy || !acceptProfile
+                || (deal.rail === 'FIAT' ? !acceptAccountId : !walletFormatOk(deal.chain ?? '', acceptWallet))}>
+              {acceptBusy && <Spinner size={13} />}{t('dealDetail.acceptDeal')}
+            </button>
+          </div>
+        </Modal>
       )}
 
       {log.length > 0 && (
@@ -1368,6 +1470,9 @@ export function DealDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </section>
       )}
       {/* --- finalise: SettlX + the buyer --- */}
+      {showFinaliseGov && publicFundingComing && (
+        <p className="text-cream-dim text-sm lc-noprint">{t('modes.refusal.PUBLIC_FUNDING_NOT_READY')}</p>
+      )}
       {showFinaliseGov && (
         <Governance
           chain={deal.settlementChain}

@@ -183,12 +183,6 @@
     "none": "Aucun",
     "funding": "Financement",
     "payout": "Paiement",
-    "fundingMethod": "Mode de financement",
-    "payoutMethod": "Mode de paiement",
-    "methodCrypto": "Crypto (automatique)",
-    "methodFiat": "Virement bancaire (manuel)",
-    "fundingMethodHint": "Fiat : l'acheteur finance l'entiercement par virement bancaire suivi plutôt qu'un dépôt automatique.",
-    "payoutMethodHint": "Fiat : le vendeur est quand même payé on-chain, plus un virement est mis en file pour que l'opérateur l'envoie manuellement.",
     "refundWindow": "Délai de remboursement automatique",
     "days14": "14 jours",
     "days30": "30 jours",
@@ -281,7 +275,25 @@
     "sortBy": "Trier par",
     "sortNewest": "Plus récents",
     "sortBuyer": "Acheteur A–Z",
-    "sortSeller": "Vendeur A–Z"
+    "sortSeller": "Vendeur A–Z",
+    "rail": "Mode de règlement",
+    "pickRail": "Choisir un mode de règlement",
+    "railOnly": "Règlement en {{rail}} : le seul mode que vous partagez.",
+    "railSecure": "Crypto, via votre compte privé",
+    "railSecureHint": "Une transaction privée est réglée en crypto via votre compte privé : il n'y a rien d'autre à choisir.",
+    "currency": "Devise",
+    "pickCurrency": "Choisir une devise",
+    "refundAccount": "Compte de remboursement",
+    "pickAccount": "Choisir un compte vérifié",
+    "noVerifiedAccount": "Vous n'avez aucun compte bancaire vérifié en {{currency}}.",
+    "accountsAwaiting": "Votre compte en {{currency}} attend d'être vérifié par SettlX.",
+    "goToBankAccounts": "Ouvrir mes comptes bancaires",
+    "chain": "Réseau",
+    "refundWallet": "Wallet de remboursement",
+    "refundWalletHint": "Si la transaction est remboursée, l'argent revient à cette adresse sur le réseau ci-dessus.",
+    "walletInvalidFor": "Cette adresse n'est pas valide sur {{chain}}.",
+    "sellerPendingSecure": "En attente de SettlX pour activer les transactions privées avec ce vendeur.",
+    "profileLoadFailed": "Votre profil n'a pas pu être chargé : fermez cette fenêtre et réessayez."
   },
   "security": {
     "title": "Sécurité",
@@ -508,7 +520,12 @@
     "finishNow": "Terminer maintenant",
     "securexTx": "tx SecureX {{hash}}",
     "erasedTitle": "Cette transaction a été effacée",
-    "erasedBody": "Il s'est clôturé sans plus rien à verser, et le {{date}} sa clé a été détruite : sa description, ses conditions, ses documents et son historique ne peuvent plus être lus par personne, ni vous, ni l'autre partie, ni SettlX. Ce que la loi exige (qui a traité, quand, et les montants transférés) est conservé par la seule conformité de SettlX, pendant la durée légale de conservation, puis détruit."
+    "erasedBody": "Il s'est clôturé sans plus rien à verser, et le {{date}} sa clé a été détruite : sa description, ses conditions, ses documents et son historique ne peuvent plus être lus par personne, ni vous, ni l'autre partie, ni SettlX. Ce que la loi exige (qui a traité, quand, et les montants transférés) est conservé par la seule conformité de SettlX, pendant la durée légale de conservation, puis détruit.",
+    "acceptModalTitle": "Accepter cette transaction",
+    "acceptFiatHint": "Choisissez le compte bancaire vérifié en {{currency}} sur lequel vous voulez être payé.",
+    "acceptCryptoHint": "Indiquez l'adresse du wallet sur {{chain}} où vous voulez être payé.",
+    "payoutAccount": "Me payer sur",
+    "payoutWallet": "Wallet de paiement"
   },
   "wallet": {
     "title": "Portefeuille",
@@ -1673,7 +1690,19 @@
     "railsSaved": "Vos modes de règlement sont enregistrés.",
     "pendingSecure": "En attente de SettlX pour activer les transactions privées sur votre compte.",
     "accountSecureOnly": "Les comptes publics n'ont pas de solde : l'argent circule transaction par transaction.",
-    "railsRequired": "Choisissez fiat, crypto ou les deux pour continuer."
+    "railsRequired": "Choisissez fiat, crypto ou les deux pour continuer.",
+    "refusal": {
+      "MODE_MISMATCH": "Vous et ce vendeur n'êtes pas tous deux publics ou tous deux privés : choisissez un vendeur de votre mode.",
+      "MODE_MISMATCH_ACCEPT": "Le mode de votre compte a changé : contactez SettlX.",
+      "RAIL_NOT_SHARED": "Vous et ce vendeur n'avez aucun mode de règlement en commun (fiat ou crypto) : l'un de vous peut modifier le sien dans son profil.",
+      "RAIL_NOT_ALLOWED_SECURE": "Une transaction privée se règle en crypto uniquement.",
+      "CURRENCY_NOT_OFFERED": "Cette devise n'est pas proposée par la banque, ou ce vendeur n'a pas de compte dans cette devise : choisissez-en une autre.",
+      "BANK_ACCOUNT_REQUIRED": "Un compte bancaire dans cette devise est nécessaire : ajoutez-en un dans votre profil.",
+      "BANK_ACCOUNT_UNVERIFIED": "Ce compte bancaire n'est pas encore vérifié : SettlX doit le vérifier avant qu'il puisse servir.",
+      "WALLET_INVALID_FOR_CHAIN": "Cette adresse n'est pas valide sur le réseau choisi, ou ce réseau n'est pas disponible.",
+      "SECURE_PENDING_FOR_SELLER": "En attente de SettlX pour activer les transactions privées avec ce vendeur.",
+      "PUBLIC_FUNDING_NOT_READY": "Le financement des transactions publiques arrive bientôt."
+    }
   },
   "bankAccounts": {
     "title": "Profil et banque",

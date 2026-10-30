@@ -183,12 +183,6 @@
     "none": "无",
     "funding": "资金来源",
     "payout": "付款方式",
-    "fundingMethod": "资金到账方式",
-    "payoutMethod": "付款方式",
-    "methodCrypto": "加密货币（自动）",
-    "methodFiat": "银行电汇（手动）",
-    "fundingMethodHint": "法币：买方通过可追踪的银行电汇为担保账户注资，而非自动存款。",
-    "payoutMethodHint": "法币：卖方仍在链上收到付款，同时电汇会排队等待运营方手动发送。",
     "refundWindow": "自动退款窗口期",
     "days14": "14 天",
     "days30": "30 天",
@@ -281,7 +275,25 @@
     "sortBy": "排序",
     "sortNewest": "最新优先",
     "sortBuyer": "按买方 A–Z",
-    "sortSeller": "按卖方 A–Z"
+    "sortSeller": "按卖方 A–Z",
+    "rail": "结算方式",
+    "pickRail": "选择结算方式",
+    "railOnly": "以{{rail}}结算：这是你们唯一共用的结算方式。",
+    "railSecure": "加密货币，通过您的私密账户",
+    "railSecureHint": "私密交易通过您的私密账户以加密货币结算：无需再选择。",
+    "currency": "币种",
+    "pickCurrency": "选择币种",
+    "refundAccount": "退款账户",
+    "pickAccount": "选择已验证的账户",
+    "noVerifiedAccount": "您没有{{currency}}的已验证银行账户。",
+    "accountsAwaiting": "您的{{currency}}账户正在等待 SettlX 验证。",
+    "goToBankAccounts": "打开我的银行账户",
+    "chain": "网络",
+    "refundWallet": "退款钱包",
+    "refundWalletHint": "如果交易退款，资金将退回上述网络上的此地址。",
+    "walletInvalidFor": "这不是 {{chain}} 上的有效地址。",
+    "sellerPendingSecure": "正在等待 SettlX 为该卖方启用私密交易。",
+    "profileLoadFailed": "无法加载您的资料：请关闭此窗口后重试。"
   },
   "security": {
     "title": "安全",
@@ -508,7 +520,12 @@
     "finishNow": "立即完成",
     "securexTx": "SecureX 交易 {{hash}}",
     "erasedTitle": "此交易已被抹除",
-    "erasedBody": "该交易已结束且无待付款项，其密钥已于 {{date}} 销毁：交易描述、条款、文件和历史记录任何人都无法再读取，包括您、对方和 SettlX。法律要求保存的内容（谁进行了交易、何时、转移了多少金额）仅由 SettlX 合规部门在法定保存期内保存，期满后销毁。"
+    "erasedBody": "该交易已结束且无待付款项，其密钥已于 {{date}} 销毁：交易描述、条款、文件和历史记录任何人都无法再读取，包括您、对方和 SettlX。法律要求保存的内容（谁进行了交易、何时、转移了多少金额）仅由 SettlX 合规部门在法定保存期内保存，期满后销毁。",
+    "acceptModalTitle": "接受此交易",
+    "acceptFiatHint": "请选择您希望收款的{{currency}}已验证银行账户。",
+    "acceptCryptoHint": "请填写您希望在 {{chain}} 上收款的钱包地址。",
+    "payoutAccount": "收款至",
+    "payoutWallet": "收款钱包"
   },
   "wallet": {
     "title": "钱包",
@@ -1673,7 +1690,19 @@
     "railsSaved": "结算方式已保存。",
     "pendingSecure": "正在等待 SettlX 为您的账户启用私密交易。",
     "accountSecureOnly": "公开账户没有余额：资金按每笔交易流转。",
-    "railsRequired": "请选择法币、加密货币或两者以继续。"
+    "railsRequired": "请选择法币、加密货币或两者以继续。",
+    "refusal": {
+      "MODE_MISMATCH": "您与该卖方不是同为公开或同为私密：请选择与您模式相同的卖方。",
+      "MODE_MISMATCH_ACCEPT": "您的账户模式已变更：请联系 SettlX。",
+      "RAIL_NOT_SHARED": "您与该卖方没有共同的结算方式（法币或加密货币）：任何一方都可以在资料中修改自己的结算方式。",
+      "RAIL_NOT_ALLOWED_SECURE": "私密交易只能使用加密货币。",
+      "CURRENCY_NOT_OFFERED": "银行不提供该币种，或该卖方没有此币种的账户：请选择其他币种。",
+      "BANK_ACCOUNT_REQUIRED": "需要此币种的银行账户：请在资料中添加。",
+      "BANK_ACCOUNT_UNVERIFIED": "该银行账户尚未验证：需要 SettlX 验证后才能使用。",
+      "WALLET_INVALID_FOR_CHAIN": "此地址在所选网络上无效，或该网络不可用。",
+      "SECURE_PENDING_FOR_SELLER": "正在等待 SettlX 为该卖方启用私密交易。",
+      "PUBLIC_FUNDING_NOT_READY": "公开交易的资金功能即将推出。"
+    }
   },
   "bankAccounts": {
     "title": "资料与银行",
