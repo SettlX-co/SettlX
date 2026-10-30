@@ -29,11 +29,11 @@ function fundingLine(env: StepEnv): { fundingCurrency: string; payoutCurrency: s
   };
 }
 
-async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSplitMilestones>, fundingMethod: 'CRYPTO' | 'FIAT') {
+async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSplitMilestones>, rail: 'CRYPTO' | 'FIAT') {
   const { fundingCurrency, payoutCurrency } = fundingLine(env);
   const buyer = await loginBuyer(env.apiUrl);
   const seller = await loginSeller(env.apiUrl);
-  env.log(`Creating deal on deal-engine API for ${env.amount} ${fundingCurrency} (${fundingMethod} funding)...`);
+  env.log(`Creating deal on deal-engine API for ${env.amount} ${fundingCurrency} (${rail} rail)...`);
   const deal = await buyer.call('POST', '/v1/deals', {
     sellerId: seller.userId,
     fundingCurrency, payoutCurrency,
@@ -41,7 +41,10 @@ async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSp
     feeBps: env.params.feeBps ?? 200,
     buyerCountry: env.buyerCountry,
     ...complianceFields(env),
-    fundingMethod,
+    // The deal's one rail (platform modes): money in and out on it. The
+    // seeded buyer and seller are secure, so a secure CRYPTO deal needs
+    // nothing more; FIAT is refused for them (see the fiat-funding scenario).
+    rail,
     ...(env.params.productType ? { productType: env.params.productType } : {}),
     ...(env.params.incoterm ? { incoterm: env.params.incoterm } : {}),
     ...(env.params.destinationPort ? { destinationPort: env.params.destinationPort } : {}),

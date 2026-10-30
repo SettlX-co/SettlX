@@ -47,7 +47,17 @@ or 10 of a national tariff), `originCountry` and `destinationCountry` (ISO 3166 
 `^[A-Z]{2}$`: the countries the goods leave and reach). A body without them is a `400`.
 Optional: `reference`, `fundingCurrency` and `payoutCurrency` (`USDC`/`EURC`), `feeBps`,
 `lcMode`, `assetDescription`, `productType`, `destinationPort` (UN/LOCODE),
-`governingLawCountry`, `incoterm`, `fundingMethod` and `payoutMethod` (`CRYPTO`/`FIAT`).
+`governingLawCountry`, `incoterm`, and the deal's one rail with what it needs:
+`rail` (`CRYPTO`/`FIAT`: money comes in and goes out on the same rail), `currency`
+(ISO 4217, fiat only), `buyerBankAccountId` (the buyer's verified refund account in that
+currency, fiat only), `chain` (one of the deployment's rails, e.g. `ethereum-sepolia`,
+public crypto only) and `buyerRefundWallet` (an address on that chain, public crypto only).
+Buyer and seller must be in the same mode (public or secure) and share the rail; a secure
+deal is always `CRYPTO` and needs none of the others. A refusal is a `409` with a `code`:
+`MODE_MISMATCH`, `RAIL_NOT_SHARED`, `RAIL_NOT_ALLOWED_SECURE`, `CURRENCY_NOT_OFFERED`,
+`BANK_ACCOUNT_REQUIRED`, `BANK_ACCOUNT_UNVERIFIED`, `WALLET_INVALID_FOR_CHAIN` or
+`SECURE_PENDING_FOR_SELLER` (see
+`docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md`).
 
 Returns `201` with the created deal (state `DRAFT`).
 
