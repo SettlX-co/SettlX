@@ -369,8 +369,10 @@ export const fiatWireOrders = pgTable('fiat_wire_orders', {
 
 /**
  * The balance a bank's operator reports its custody account holds for a
- * currency, as of a date (fiat/backing.ts). The latest per bank and currency
- * is compared with what the account should hold; every report is kept.
+ * currency, as of a date (fiat/backing.ts), with what the account was
+ * expected to hold when it was reported: the latest per bank and currency is
+ * compared with that, so money moving after it shows no difference. Every
+ * report is kept.
  */
 export const fiatCustodyReports = pgTable('fiat_custody_reports', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -379,6 +381,8 @@ export const fiatCustodyReports = pgTable('fiat_custody_reports', {
   /** Bank money, whole cents. */
   balance: numeric('balance', { precision: 20, scale: 2 }).notNull(),
   asOf: date('as_of', { mode: 'string' }).notNull(),
+  /** What the account should have held when the report was recorded, whole cents, either sign. */
+  expectedCustody: numeric('expected_custody', { precision: 20, scale: 2 }).notNull(),
   reportedBy: uuid('reported_by').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({

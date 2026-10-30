@@ -67,7 +67,7 @@ import { permittedApprover, custodianMayPerform, type ApproverIdentity } from '.
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
 import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError } from './fiat/banks';
-import { backingRow, type BackingRow } from './fiat/backing';
+import { backingRow, withReport, type BackingRow } from './fiat/backing';
 import { arrivalAmounts, baseToMoney, centsText, fiatWireAmount, moneyToBase } from './fiat/amounts';
 import {
   ALREADY_CONFIRMED, arrivalClosed, arrivalRefusal, deskShows, destinationSnapshot, notThisBank, parseArrival, parseCustody, parseSent,
@@ -5445,19 +5445,32 @@ async function fiatDecimals(currency: string): Promise<number> {
  * The backing check (fiat/backing.ts) for one bank, or every bank (null, for
  * SettlX): per bank and currency, the tokens in circulation under the bank's
  * origin on the Issuer, what its custody account should hold, the balance it
- * last reported, and the difference. A currency without a mirror token has
- * none in circulation, and is counted in cents.
+ * last reported, and its difference. A currency without a mirror token has
+ * none in circulation, and is counted in cents. A row whose Issuer read
+ * fails is marked unavailable (its last report still shown), and the rest of
+ * the desk still loads.
  */
-async function backingRows(bankId: string | null, currency?: string): Promise<BackingRow[]> {
+async function backingRows(bankId: string | null): Promise<BackingRow[]> {
   const banks = new Map((await repo.listBankPartners()).map((b) => [b.id, b]));
   const rows: BackingRow[] = [];
   for (const p of await repo.backingPairs()) {
     const bank = banks.get(p.bankId);
-    if (!bank || (bankId && p.bankId !== bankId) || (currency && p.currency !== currency)) continue;
-    const decimals = p.token ? await tokenDecimalsOf(p.token) : 2;
-    const tokensInCirculation = p.token ? await securexClient(p.token).backing(bankOrigin(bank.code)) : 0n;
-    const { arrivals, orders } = await repo.custodyInputs(p.bankId, p.currency, decimals);
+    if (!bank || (bankId && p.bankId !== bankId)) continue;
     const report = await repo.latestCustodyReport(p.bankId, p.currency);
+    let decimals = 2;
+    let tokensInCirculation: bigint | null = 0n;
+    if (p.token) {
+      try {
+        decimals = await tokenDecimalsOf(p.token);
+        tokensInCirculation = await securexClient(p.token).backing(bankOrigin(bank.code));
+      } catch (e) {
+        app.log.warn({ bank: bank.code, currency: p.currency, error: String(e) }, 'backing check: the Issuer could not be read');
+        tokensInCirculation = null;
+      }
+    }
+    const { arrivals, orders } = tokensInCirculation === null
+      ? { arrivals: [], orders: [] }
+      : await repo.custodyInputs(p.bankId, p.currency, decimals);
     rows.push(backingRow({
       bankId: p.bankId, bankCode: bank.code, currency: p.currency, token: p.token, decimals,
       tokensInCirculation, arrivals, orders, report,
@@ -5481,7 +5494,8 @@ async function deskOrderView(o: WireOrder, ctx?: { bankCode?: string; dealRefere
   return {
     id: o.id, dealId: o.dealId, dealReference, bankCode,
     currency: o.currency, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
-    net: baseToMoney(BigInt(o.net), await fiatDecimals(o.currency)),
+    // Null when the token's decimals cannot be read now (SecureX unreachable): the desk still loads.
+    net: await fiatDecimals(o.currency).then((d) => baseToMoney(BigInt(o.net), d), () => null),
     status: o.status, heldReason: o.heldReason, bankRef: o.bankRef, sentDate: o.sentDate ? String(o.sentDate) : null,
     // What the bank writes on the wire, so the party sees which order it pays.
     wireReference: `SXO-${o.id.slice(0, 8).toUpperCase()}`,
@@ -5564,34 +5578,39 @@ app.get('/v1/bank/desk', { preHandler: requireOperator }, async (req, reply) => 
 });
 
 /**
- * The bank's operator reports what its custody account holds for one of its
- * currencies, as of a date: recorded, compared with what the account should
- * hold, and answered with the bank's backing check. A non-zero difference is
- * shown on the desk, to the bank and to SettlX.
+ * The bank's operator reports what its custody account holds for a currency
+ * of its backing check, as of a date: recorded with what the account should
+ * hold at this moment, which its difference is measured against, audited,
+ * and answered with the bank's backing check. A non-zero difference is shown
+ * on the desk, to the bank and to SettlX.
  */
 app.post('/v1/bank/custody', { preHandler: requireOperator }, async (req, reply) => {
   const u = (req as any).user;
   const bank = await deskBankOf(u);
   if (!bank) return refuse(reply, notThisBank({ name: 'a partner bank' }));
-  const code = String((req.body as any)?.currency ?? '').trim().toUpperCase();
-  const currency = code ? await repo.fiatCurrency(code) : null;
-  if (!currency || currency.bankId !== bank.id) {
-    return reply.code(400).send({ error: `${bank.name} does not hold ${code || 'that currency'}`, code: 'CURRENCY_NOT_OFFERED' });
-  }
   const parsed = parseCustody(req.body, new Date().toISOString().slice(0, 10));
   if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
-  // Read before anything is recorded: SecureX down answers before it, not after.
-  await backingRows(bank.id, currency.code);
-  await repo.recordCustodyReport({
-    bankId: bank.id, currency: currency.code, balance: parsed.value.balance, asOf: parsed.value.asOf, reportedBy: u.sub,
-  });
+  // Read once, before anything is recorded: the expected balance of this
+  // moment is stored with the report, and SecureX down answers here. Any
+  // currency the bank's backing check shows: one it holds, or one moved to
+  // another bank whose money it still has.
   const backing = await backingRows(bank.id);
-  const row = backing.find((r) => r.currency === currency.code);
-  await repo.recordAudit(null, u.sub, 'FIAT_CUSTODY_REPORTED', {
-    bank: bank.code, currency: currency.code, balance: parsed.value.balance, asOf: parsed.value.asOf,
-    expected: row?.expectedCustody ?? null, difference: row?.difference ?? null,
+  const row = backing.find((r) => r.currency === parsed.value.currency);
+  if (!row) {
+    return reply.code(400).send({ error: `${bank.name} does not hold ${parsed.value.currency}`, code: 'CURRENCY_NOT_OFFERED' });
+  }
+  if (row.unavailable || row.expectedNow === null) {
+    return reply.code(503).send({ error: 'SecureX cannot be read now: the balance the account should hold is unknown, so nothing is recorded; report it again shortly' });
+  }
+  const report = await repo.recordCustodyReport({
+    bankId: bank.id, currency: row.currency, balance: parsed.value.balance, asOf: parsed.value.asOf, expected: row.expectedNow, reportedBy: u.sub,
   });
-  return reply.send({ backing });
+  const reported = withReport(row, report);
+  await repo.recordAudit(null, u.sub, 'FIAT_CUSTODY_REPORTED', {
+    bank: bank.code, currency: row.currency, balance: parsed.value.balance, asOf: parsed.value.asOf,
+    expected: row.expectedNow, difference: reported.difference,
+  });
+  return reply.send({ backing: backing.map((r) => (r === row ? reported : r)) });
 });
 
 /**

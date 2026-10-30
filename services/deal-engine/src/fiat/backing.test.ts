@@ -1,4 +1,4 @@
-import { backingRow, expectedCustody, type CustodyArrival, type CustodyOrder } from './backing';
+import { backingRow, expectedCustody, withReport, type CustodyArrival, type CustodyOrder } from './backing';
 
 const arr = (o: Partial<CustodyArrival>) => ({ status: 'CONFIRMED', amount: 500_000_000n, issued: 499_000_000n, issuedAt: new Date(), ...o }) as CustodyArrival;
 const ord = (o: Partial<CustodyOrder>) => ({ status: 'QUEUED', gross: 600_000_000n, net: 598_800_000n, burnedAt: null, reissuedAt: null, ...o }) as CustodyOrder;
@@ -54,21 +54,50 @@ describe('a backing row', () => {
     bankId: 'b1', bankCode: 'DELUBAC', currency: 'EUR', token: '0xT', decimals: 6,
     arrivals: [arr({ amount: 1_000_000n, issued: 998_000n })], orders: [] as CustodyOrder[],
   };
+  const at = new Date('2026-10-31T08:00:00Z');
+  const report = (balance: string, expected: string) => ({ balance, asOf: '2026-10-30', createdAt: at, expected });
 
-  it('shows the tokens and the expected balance to the cent, and no difference without a report', () => {
+  it('shows the tokens at the full precision of the token, the expected balance to the cent, and no difference without a report', () => {
     expect(backingRow({ ...base, tokensInCirculation: 998_000n, report: null })).toEqual({
       bankId: 'b1', bankCode: 'DELUBAC', currency: 'EUR', token: '0xT',
-      tokensInCirculation: '0.99', expectedCustody: '1.00', reported: null, difference: null,
+      tokensInCirculation: '0.998000', expectedNow: '1.00', reported: null, difference: null,
     });
   });
 
-  it('gives the difference as the reported balance less the expected one, either sign', () => {
-    const report = (balance: string) => ({ balance, asOf: '2026-10-30', createdAt: new Date('2026-10-31T08:00:00Z') });
-    const row = backingRow({ ...base, tokensInCirculation: 998_000n, report: report('1.00') });
-    expect(row.reported).toEqual({ balance: '1.00', asOf: '2026-10-30', reportedAt: '2026-10-31T08:00:00.000Z' });
+  it('gives the difference as the reported balance less what was expected when it was reported, either sign', () => {
+    const row = backingRow({ ...base, tokensInCirculation: 998_000n, report: report('1.00', '1.00') });
+    expect(row.reported).toEqual({ balance: '1.00', asOf: '2026-10-30', reportedAt: '2026-10-31T08:00:00.000Z', expected: '1.00' });
     expect(row.difference).toBe('0.00');
-    expect(backingRow({ ...base, tokensInCirculation: 998_000n, report: report('0.75') }).difference).toBe('-0.25');
-    expect(backingRow({ ...base, tokensInCirculation: 998_000n, report: report('1234.5') }).difference).toBe('1233.50');
+    expect(backingRow({ ...base, tokensInCirculation: 998_000n, report: report('0.75', '1.00') }).difference).toBe('-0.25');
+    expect(backingRow({ ...base, tokensInCirculation: 998_000n, report: report('1234.5', '1.00') }).difference).toBe('1233.50');
+    expect(backingRow({ ...base, tokensInCirculation: 998_000n, report: report('0.00', '-0.50') }).difference).toBe('0.50');
+  });
+
+  it('keeps the difference of a report as it was when money moves after it; the expected balance now moves', () => {
+    const before = backingRow({ ...base, tokensInCirculation: 998_000n, report: report('1.00', '1.00') });
+    expect(before).toMatchObject({ expectedNow: '1.00', difference: '0.00' });
+    // 2.00 more arrive and are issued after the report.
+    const after = backingRow({
+      ...base, tokensInCirculation: 2_994_000n, arrivals: [...base.arrivals, arr({ amount: 2_000_000n, issued: 1_996_000n })],
+      report: report('1.00', '1.00'),
+    });
+    expect(after).toMatchObject({ tokensInCirculation: '2.994000', expectedNow: '3.00', difference: '0.00' });
+    expect(after.reported!.expected).toBe('1.00');
+  });
+
+  it('marks a row whose Issuer read failed unavailable, and still gives the last report and its difference', () => {
+    expect(backingRow({ ...base, tokensInCirculation: null, report: report('0.90', '1.00') })).toEqual({
+      bankId: 'b1', bankCode: 'DELUBAC', currency: 'EUR', token: '0xT',
+      tokensInCirculation: null, expectedNow: null, unavailable: true,
+      reported: { balance: '0.90', asOf: '2026-10-30', reportedAt: '2026-10-31T08:00:00.000Z', expected: '1.00' },
+      difference: '-0.10',
+    });
+  });
+
+  it('takes a new report in place of the last one', () => {
+    const row = backingRow({ ...base, tokensInCirculation: 998_000n, report: report('5.00', '1.00') });
+    const next = withReport(row, { balance: '1.01', asOf: '2026-10-31', createdAt: at, expected: '1.00' });
+    expect(next).toMatchObject({ expectedNow: '1.00', difference: '0.01', reported: { balance: '1.01', asOf: '2026-10-31', expected: '1.00' } });
   });
 
   it('counts no tokens for a currency without a mirror token', () => {
@@ -76,6 +105,6 @@ describe('a backing row', () => {
       ...base, token: null, decimals: 2, tokensInCirculation: 0n,
       arrivals: [arr({ status: 'UNMATCHED', amount: 12_345n, issued: null, issuedAt: null })], report: null,
     });
-    expect(row).toMatchObject({ token: null, tokensInCirculation: '0.00', expectedCustody: '123.45' });
+    expect(row).toMatchObject({ token: null, tokensInCirculation: '0.00', expectedNow: '123.45' });
   });
 });

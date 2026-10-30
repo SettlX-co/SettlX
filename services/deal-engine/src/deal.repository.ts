@@ -13,7 +13,7 @@ import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
 import { SYSTEM_SENT, type HeldReason, type WireOrderRow } from './fiat/payouts';
-import type { CustodyArrival, CustodyOrder } from './fiat/backing';
+import type { CustodyArrival, CustodyOrder, CustodyReport } from './fiat/backing';
 import { moneyToBase } from './fiat/amounts';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
@@ -1861,17 +1861,24 @@ export class DealRepository {
     };
   }
 
-  async recordCustodyReport(r: { bankId: string; currency: string; balance: string; asOf: string; reportedBy: string }): Promise<void> {
-    await db.insert(schema.fiatCustodyReports).values(r);
+  /** Records a report with what the account was expected to hold at that moment; the report as stored. */
+  async recordCustodyReport(r: {
+    bankId: string; currency: string; balance: string; asOf: string; expected: string; reportedBy: string;
+  }): Promise<CustodyReport> {
+    const c = schema.fiatCustodyReports;
+    const [row] = await db.insert(c).values({
+      bankId: r.bankId, currency: r.currency, balance: r.balance, asOf: r.asOf, expectedCustody: r.expected, reportedBy: r.reportedBy,
+    }).returning({ balance: c.balance, asOf: c.asOf, createdAt: c.createdAt, expected: c.expectedCustody });
+    return { balance: String(row.balance), asOf: String(row.asOf), createdAt: row.createdAt, expected: String(row.expected) };
   }
 
-  /** The latest balance the bank reported for the currency, or null. */
-  async latestCustodyReport(bankId: string, currency: string): Promise<{ balance: string; asOf: string; createdAt: Date } | null> {
+  /** The latest balance the bank reported for the currency, with what was expected then, or null. */
+  async latestCustodyReport(bankId: string, currency: string): Promise<CustodyReport | null> {
     const c = schema.fiatCustodyReports;
-    const [row] = await db.select({ balance: c.balance, asOf: c.asOf, createdAt: c.createdAt }).from(c)
+    const [row] = await db.select({ balance: c.balance, asOf: c.asOf, createdAt: c.createdAt, expected: c.expectedCustody }).from(c)
       .where(and(eq(c.bankId, bankId), eq(c.currency, currency)))
       .orderBy(desc(c.createdAt), desc(c.id)).limit(1);
-    return row ? { balance: String(row.balance), asOf: String(row.asOf), createdAt: row.createdAt } : null;
+    return row ? { balance: String(row.balance), asOf: String(row.asOf), createdAt: row.createdAt, expected: String(row.expected) } : null;
   }
 
   /** Orders the pass checks against their stamped account again: QUEUED or HELD. */

@@ -45,38 +45,78 @@ export function expectedCustody(backing: bigint, arrivals: CustodyArrival[], ord
   return out;
 }
 
+/**
+ * A balance the bank reported, with what the account was expected to hold
+ * when it was reported (two decimals, either sign): a report is compared with
+ * the expected balance of its own moment, so money moving after it never
+ * shows as a difference.
+ */
+export interface CustodyReport { balance: string; asOf: string; createdAt: Date; expected: string }
+
 export interface BackingRow {
   bankId: string; bankCode: string; currency: string; token: string | null;
-  tokensInCirculation: string; expectedCustody: string;
-  reported: { balance: string; asOf: string; reportedAt: string } | null;
-  difference: string | null;          // reported − expected, null without a report
+  /** At the token's full precision; null when the Issuer could not be read now. */
+  tokensInCirculation: string | null;
+  /** What the account should hold now, to the cent; null when the Issuer could not be read now. */
+  expectedNow: string | null;
+  /** Set when the Issuer could not be read now: the figures of now are missing, the last report is not. */
+  unavailable?: true;
+  reported: { balance: string; asOf: string; reportedAt: string; expected: string } | null;
+  difference: string | null;          // reported balance − expected when reported, null without a report
+}
+
+/** Cents as a two-decimal figure, either sign. */
+function signedText(c: bigint): string {
+  return c < 0n ? `-${centsText(-c)}` : centsText(c);
+}
+
+/** A two-decimal figure, either sign, in cents ("-1.25" -> -125n). */
+function signedCents(s: string): bigint {
+  const t = String(s).trim();
+  return t.startsWith('-') ? -moneyToBase(t.slice(1), 2) : moneyToBase(t, 2);
+}
+
+/** Base units at the token's full precision: 998000n, 6 -> "0.998000". */
+function unitsText(units: bigint, decimals: number): string {
+  const neg = units < 0n;
+  const abs = neg ? -units : units;
+  const one = 10n ** BigInt(decimals);
+  const frac = decimals > 0 ? `.${(abs % one).toString().padStart(decimals, '0')}` : '';
+  return `${neg ? '-' : ''}${abs / one}${frac}`;
+}
+
+/** The row with this report as its latest: the difference is the report's balance less what was expected when it was made. */
+export function withReport(row: BackingRow, report: CustodyReport | null): BackingRow {
+  if (!report) return { ...row, reported: null, difference: null };
+  const balance = moneyToBase(report.balance, 2);
+  const expected = signedCents(report.expected);
+  return {
+    ...row,
+    reported: { balance: centsText(balance), asOf: report.asOf, reportedAt: new Date(report.createdAt).toISOString(), expected: signedText(expected) },
+    difference: signedText(balance - expected),
+  };
 }
 
 /**
  * One bank's and currency's line of the backing check, as the bank desk
- * shows it: two-decimal figures, and the difference as the reported balance
- * less the expected one (null until the bank reports).
+ * shows it: the tokens in circulation (null when the Issuer could not be
+ * read: the row is then marked unavailable), what the account should hold
+ * now, the last report and its difference.
  */
 export function backingRow(i: {
   bankId: string; bankCode: string; currency: string; token: string | null; decimals: number;
-  tokensInCirculation: bigint; arrivals: CustodyArrival[]; orders: CustodyOrder[];
-  report: { balance: string; asOf: string; createdAt: Date } | null;
+  tokensInCirculation: bigint | null; arrivals: CustodyArrival[]; orders: CustodyOrder[];
+  report: CustodyReport | null;
 }): BackingRow {
-  const cent = centUnit(i.decimals);
-  // Whole cents, cut toward zero: the expected figure is whole cents by
-  // construction (each arrival's amount, each order's net); the tokens in
-  // circulation are not (an arrival issues its amount less 0.2%).
-  const cents = (units: bigint) => units / cent;
-  const signed = (c: bigint) => (c < 0n ? `-${centsText(-c)}` : centsText(c));
-  const expected = cents(expectedCustody(i.tokensInCirculation, i.arrivals, i.orders));
-  const reported = i.report ? moneyToBase(i.report.balance, 2) : null;
-  return {
-    bankId: i.bankId, bankCode: i.bankCode, currency: i.currency, token: i.token,
-    tokensInCirculation: signed(cents(i.tokensInCirculation)),
-    expectedCustody: signed(expected),
-    reported: i.report
-      ? { balance: centsText(reported!), asOf: i.report.asOf, reportedAt: new Date(i.report.createdAt).toISOString() }
-      : null,
-    difference: reported === null ? null : signed(reported - expected),
-  };
+  const head = { bankId: i.bankId, bankCode: i.bankCode, currency: i.currency, token: i.token };
+  if (i.tokensInCirculation === null) {
+    return withReport({ ...head, tokensInCirculation: null, expectedNow: null, unavailable: true, reported: null, difference: null }, i.report);
+  }
+  // Whole cents by construction (each arrival's amount, each order's net),
+  // cut toward zero all the same.
+  const expected = expectedCustody(i.tokensInCirculation, i.arrivals, i.orders) / centUnit(i.decimals);
+  return withReport({
+    ...head, tokensInCirculation: unitsText(i.tokensInCirculation, i.decimals), expectedNow: signedText(expected),
+    reported: null, difference: null,
+  }, i.report);
 }

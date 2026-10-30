@@ -107,15 +107,16 @@ CREATE INDEX fiat_wire_orders_deal_idx ON fiat_wire_orders (deal_id);
 --> statement-breakpoint
 CREATE INDEX fiat_wire_orders_status_idx ON fiat_wire_orders (status);
 --> statement-breakpoint
--- The balance a bank's operator reports its custody account holds for a currency, as of a date: the backing check
--- compares the latest with what the account should hold (the tokens in circulation under the bank's origin plus what
--- the bank keeps beyond them).
+-- The balance a bank's operator reports its custody account holds for a currency, as of a date, with what the account
+-- was expected to hold when it was reported (the tokens in circulation under the bank's origin plus what the bank keeps
+-- beyond them): the backing check's difference is the one, less the other, so money moving later shows no difference.
 CREATE TABLE fiat_custody_reports (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   bank_id uuid NOT NULL REFERENCES bank_partners(id),
   currency text NOT NULL,
   balance numeric(20, 2) NOT NULL,
   as_of date NOT NULL,
+  expected_custody numeric(20, 2) NOT NULL,
   reported_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
