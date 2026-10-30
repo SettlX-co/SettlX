@@ -4,7 +4,7 @@ import { ethers } from 'ethers';
 import { Keypair } from '@stellar/stellar-sdk';
 import { desc, eq, inArray } from 'drizzle-orm';
 import { API, Session, operatorSession, register, registerKey, signStep } from './securex/e2e-helpers';
-import { DealRepository } from './deal.repository';
+import { DealRepository, DEPOSIT_WATCH_DAYS } from './deal.repository';
 import { availableRails } from './rails/runtime';
 import { db, schema } from './db/client';
 import { keys, openRows } from './crypto';
@@ -411,20 +411,31 @@ async function main() {
   check('SettlX sees the whole book, both modes', fullBook.some((x) => x.userId === secSeller.userId) && fullBook.some((x) => x.userId === fiatSeller.userId));
 
   // ---- money on its way in or out keeps a secure user secure ----------------
-  // Written straight to the database: an open deposit (no recipient or rail,
-  // so no watcher reads it) and a withdrawal STUCK at zero (the worker runs
-  // only REQUESTED and BURNED ones), each closed again after its check.
+  // Written straight to the database: a deposit the watcher could still
+  // credit (a recipient, on network 'e2e-modes', which no watcher runs) and a
+  // withdrawal STUCK at zero (the worker runs only REQUESTED and BURNED ones),
+  // each closed again after its check: the deposit by moving its opening
+  // beyond the watch window, which is what ends it.
   const holder = await person(op, 'BUYER', 'pending-money');
   await verifyKyc(holder);
   await op.call('PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'SECURE' });
   const [intent] = await db.insert(schema.depositIntents).values({
     userId: holder.userId!, accountRef: `e2e-modes-${randomBytes(8).toString('hex')}`, origin: 'e2e-modes', currency: 'USDC',
     declaredAmount: '0', quotedFee: '0', quotedNet: '0', expiresAt: new Date(Date.now() + 3_600_000),
+    network: 'e2e-modes', recipient: ethers.Wallet.createRandom().address,
   }).returning();
-  const depositBlock = await refusedWith('a secure user with an open deposit cannot be made public', 409, 'MODE_CHANGE_BLOCKED',
+  const depositBlock = await refusedWith('a secure user with a deposit that can still be credited cannot be made public', 409, 'MODE_CHANGE_BLOCKED',
     answer(op, 'PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'PUBLIC' }));
-  check('the refusal names the deposit', /deposit/.test(String(depositBlock.body?.error)), String(depositBlock.body?.error));
+  check('the refusal names the deposit and the date the block lifts',
+    /deposit/.test(String(depositBlock.body?.error)) && /until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/.test(String(depositBlock.body?.error)),
+    String(depositBlock.body?.error));
+  // Expired is not over: a payment after expiry is still credited.
   await db.update(schema.depositIntents).set({ status: 'EXPIRED' }).where(eq(schema.depositIntents.id, intent.id));
+  await refusedWith('an expired deposit still inside the watch window still blocks', 409, 'MODE_CHANGE_BLOCKED',
+    answer(op, 'PUT', `/v1/admin/people/${holder.userId}/mode`, { mode: 'PUBLIC' }));
+  await db.update(schema.depositIntents)
+    .set({ createdAt: new Date(Date.now() - (DEPOSIT_WATCH_DAYS + 1) * 86_400_000) })
+    .where(eq(schema.depositIntents.id, intent.id));
   const w = await repo.createWithdrawal({
     userId: holder.userId!, party: 'BUYER', holder: 'e2e-modes', network: 'e2e-modes', destination: 'e2e-modes',
     gross: '0', fee: '0', net: '0', redemptionRef: `e2e-modes-${randomBytes(8).toString('hex')}`,

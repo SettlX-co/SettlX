@@ -72,7 +72,12 @@ export function acceptRefusedInState(state: string): boolean {
  */
 export function modeChangeBlock(
   from: Mode, to: Mode,
-  held: { balance: string; openSecureDeals: number; openDepositIntents?: number; pendingWithdrawals?: number },
+  held: {
+    balance: string; openSecureDeals: number;
+    /** Deposits the watcher can still credit, and when the last of them stops being watched. */
+    openDepositIntents?: number; depositsCreditableUntil?: Date | null;
+    pendingWithdrawals?: number;
+  },
 ): string | null {
   if (from !== 'SECURE' || to !== 'PUBLIC') return null;
   const reasons: string[] = [];
@@ -84,7 +89,9 @@ export function modeChangeBlock(
   // public user does not have: it would be stranded.
   const deposits = held.openDepositIntents ?? 0;
   if (deposits > 0) {
-    reasons.push(`${deposits} deposit${deposits === 1 ? ' is' : 's are'} still open, waiting for a payment that would credit their SecureX account`);
+    const until = held.depositsCreditableUntil
+      ? ` until ${held.depositsCreditableUntil.toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+    reasons.push(`${deposits} deposit${deposits === 1 ? '' : 's'} can still be credited to their SecureX account${until}`);
   }
   const withdrawals = held.pendingWithdrawals ?? 0;
   if (withdrawals > 0) {

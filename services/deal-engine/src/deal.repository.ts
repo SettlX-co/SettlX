@@ -90,6 +90,17 @@ setDealSecrets(dealSecretStore);
  */
 export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED', 'SETTLED'] as const;
 
+/**
+ * How long a deposit is watched for payments after it is opened, whatever its
+ * status: a payment after expiry is still that user's money and is credited.
+ */
+export const DEPOSIT_WATCH_DAYS = 30;
+/** A deposit the watcher still reads: it has a recipient and is inside the window. */
+const depositWatched = () => and(
+  sql`${schema.depositIntents.recipient} IS NOT NULL`,
+  sql`${schema.depositIntents.createdAt} > now() - ${sql.raw(`interval '${DEPOSIT_WATCH_DAYS} days'`)}`,
+);
+
 /** What the seller fixes when accepting a public deal, as deal columns. Only what is given is written. */
 export function acceptStampColumns(stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }) {
   const set: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {};
@@ -1481,20 +1492,32 @@ export class DealRepository {
   }
 
   /**
-   * Money on its way to or from this user's secure account: deposits still
-   * waiting for their payment, and withdrawals not paid out (or failed) yet.
+   * Money on its way to or from this user's secure account: deposits the
+   * watcher can still credit (any status: a late or repeat payment is
+   * credited), with when the latest of them leaves the window, and
+   * withdrawals not paid out (or failed) yet.
    */
-  async pendingMoneyFor(userId: string): Promise<{ openDepositIntents: number; pendingWithdrawals: number }> {
+  async pendingMoneyFor(userId: string): Promise<{
+    openDepositIntents: number; depositsCreditableUntil: Date | null; pendingWithdrawals: number;
+  }> {
     const [[d], [w]] = await Promise.all([
-      db.select({ n: sql<number>`count(*)::int` }).from(schema.depositIntents)
-        .where(and(eq(schema.depositIntents.userId, userId), eq(schema.depositIntents.status, 'AWAITING'))),
+      db.select({
+        n: sql<number>`count(*)::int`,
+        latest: sql<number | null>`(extract(epoch from max(${schema.depositIntents.createdAt})) * 1000)::float8`,
+      }).from(schema.depositIntents)
+        .where(and(eq(schema.depositIntents.userId, userId), depositWatched())),
       db.select({ n: sql<number>`count(*)::int` }).from(schema.securexWithdrawals)
         .where(and(
           eq(schema.securexWithdrawals.userId, userId),
           sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
         )),
     ]);
-    return { openDepositIntents: Number(d?.n ?? 0), pendingWithdrawals: Number(w?.n ?? 0) };
+    const latest = d?.latest == null ? null : Number(d.latest);
+    return {
+      openDepositIntents: Number(d?.n ?? 0),
+      depositsCreditableUntil: latest == null ? null : new Date(latest + DEPOSIT_WATCH_DAYS * 86_400_000),
+      pendingWithdrawals: Number(w?.n ?? 0),
+    };
   }
 
   /** Everyone this user has a deal with, as buyer or seller. */
@@ -2557,8 +2580,7 @@ export class DealRepository {
   async watchedDealDeposits(network: string) {
     return db.select().from(schema.depositIntents).where(and(
       eq(schema.depositIntents.network, network),
-      sql`${schema.depositIntents.recipient} IS NOT NULL`,
-      sql`${schema.depositIntents.createdAt} > now() - interval '30 days'`,
+      depositWatched(),
     ));
   }
 
@@ -2819,7 +2841,9 @@ export class DealRepository {
 
   /** Closed SecureX deals not yet erased: candidates for the eraser. */
   async closedUnerasedSecurexDeals() {
-    return db.select({ id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt })
+    return db.select({
+      id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt, privacy: schema.deals.privacy,
+    })
       .from(schema.deals)
       .where(and(
         // a public deal keeps everything: it is never shredded (platform modes, part A)

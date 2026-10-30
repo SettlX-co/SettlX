@@ -158,8 +158,14 @@ describe('modeChangeBlock', () => {
     expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, balance: '0.000000' })).toBeNull();
   });
   it('waits for an open deposit: its payment would credit a secure account a public user does not have', () => {
-    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 1 })).toMatch(/1 deposit is still open/);
-    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 2 })).toMatch(/2 deposits are still open/);
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 1 })).toMatch(/1 deposit can still be credited/);
+    expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 2 })).toMatch(/2 deposits can still be credited/);
+  });
+  it('names the date a deposit can no longer be credited, when the block lifts', () => {
+    const until = new Date('2026-11-29T14:03:27.000Z');
+    const why = modeChangeBlock('SECURE', 'PUBLIC', { ...clear, openDepositIntents: 2, depositsCreditableUntil: until })!;
+    expect(why).toMatch(/2 deposits can still be credited/);
+    expect(why).toMatch(/until 2026-11-29 14:03 UTC/);
   });
   it('and for every withdrawal to be paid out', () => {
     expect(modeChangeBlock('SECURE', 'PUBLIC', { ...clear, pendingWithdrawals: 1 })).toMatch(/1 withdrawal is not paid out yet/);

@@ -65,7 +65,7 @@ jest.mock('./crypto', () => ({
   openRow: async (_k: unknown, _t: string, row: Record<string, unknown>) => row,
 }));
 
-import { DealRepository } from './deal.repository';
+import { DealRepository, DEPOSIT_WATCH_DAYS } from './deal.repository';
 
 const repo = new DealRepository();
 beforeEach(() => {
@@ -139,6 +139,34 @@ describe('saveBankAccount', () => {
     await repo.saveBankAccount('u1', input);
     expect(updates).toHaveLength(1);
     expect(updates[0].set).toMatchObject({ verifiedAt: null, verifiedBy: null });
+  });
+});
+
+describe('pendingMoneyFor: what keeps a secure user secure', () => {
+  const text = (w: unknown) => JSON.stringify(w);
+  it('counts every deposit the watcher can still credit, whatever its status', async () => {
+    const latest = Date.parse('2026-10-30T12:00:00.000Z');
+    selectResults.push([{ n: 2, latest }], [{ n: 0 }]);
+    const r = await repo.pendingMoneyFor('u1');
+    expect(r.openDepositIntents).toBe(2);
+    // The block lifts when the latest one leaves the watcher's window.
+    expect(r.depositsCreditableUntil?.toISOString())
+      .toBe(new Date(latest + DEPOSIT_WATCH_DAYS * 86_400_000).toISOString());
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'depositIntents.userId', 'u1')).toBe(true);
+    // No status filter: an EXPIRED or CREDITED intent is still watched, and still credited.
+    expect(conds(w).some((c) => c.op === 'eq' && c.args[0] === 'depositIntents.status')).toBe(false);
+    expect(text(w)).toContain('IS NOT NULL');
+    expect(text(w)).toContain(`interval '${DEPOSIT_WATCH_DAYS} days'`);
+  });
+  it('uses the watcher\'s own window', async () => {
+    selectResults.push([]);
+    await repo.watchedDealDeposits('stellar-testnet');
+    expect(JSON.stringify(selects[0].where)).toContain(`interval '${DEPOSIT_WATCH_DAYS} days'`);
+  });
+  it('names no date when nothing can be credited', async () => {
+    selectResults.push([{ n: 0, latest: null }], [{ n: 1 }]);
+    expect(await repo.pendingMoneyFor('u1')).toEqual({ openDepositIntents: 0, depositsCreditableUntil: null, pendingWithdrawals: 1 });
   });
 });
 
