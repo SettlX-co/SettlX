@@ -27,3 +27,15 @@ export function offeredCurrencies(rows: FiatCurrencyRow[], banks: Array<{ id: st
   const active = new Set(banks.filter((b) => b.active).map((b) => b.id));
   return rows.filter((r) => !!r.token && active.has(r.bankId)).map((r) => r.code).sort();
 }
+
+/**
+ * Why a listed currency may not be taken off the list, or null when it may.
+ * Its mirror token is written once: removing and re-adding the currency would
+ * forget it and let a second mirror be deployed, so a currency with a token
+ * stays listed.
+ */
+export function currencyRemovalRefusal(code: string, c: { inUse: boolean; token: string | null }): string | null {
+  if (c.token) return `${code} has its mirror token ${c.token}: a currency with a mirror token stays listed`;
+  if (c.inUse) return `a deal that is not over is in ${code}: it can be removed once those deals are over`;
+  return null;
+}

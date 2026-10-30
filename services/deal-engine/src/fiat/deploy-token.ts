@@ -21,14 +21,29 @@ export function tokenArgs(argv: string[], decimals: number) {
 }
 
 const GAS = { gasPrice: 0, gasLimit: 6_000_000 } as const;
+const DEVNET_CHAIN_ID = 90210;
+
+/**
+ * The key the token is deployed and administered with. Its DEFAULT_ADMIN_ROLE
+ * can grant MINTER_ROLE later, so it must be a cold key: the always-online
+ * registrar (relay) key stands in only on the devnet (chain id 90210).
+ */
+export function tokenAdminKey(env: Record<string, string | undefined>): { key: string; devnetFallback: boolean } {
+  if (env.SECUREX_TOKEN_ADMIN_KEY) return { key: env.SECUREX_TOKEN_ADMIN_KEY, devnetFallback: false };
+  if (Number(env.SECUREX_CHAIN_ID) === DEVNET_CHAIN_ID && env.SECUREX_REGISTRAR_KEY) {
+    return { key: env.SECUREX_REGISTRAR_KEY, devnetFallback: true };
+  }
+  throw new Error('SECUREX_TOKEN_ADMIN_KEY is not set: the token admin can grant minting, so it must be a cold key'
+    + ' (the registrar key stands in only on the devnet, chain id 90210)');
+}
 
 async function main() {
   const env = process.env;
   for (const k of ['SECUREX_RPC', 'SECUREX_CHAIN_ID', 'SECUREX_TOKEN', 'SECUREX_ISSUER']) if (!env[k]) throw new Error(`${k} is not set`);
   const provider = makeProvider(env.SECUREX_RPC!, Number(env.SECUREX_CHAIN_ID));
-  const key = env.SECUREX_TOKEN_ADMIN_KEY ?? env.SECUREX_REGISTRAR_KEY;
-  if (!key) throw new Error('SECUREX_TOKEN_ADMIN_KEY (or, on a devnet, SECUREX_REGISTRAR_KEY) is not set');
-  if (!env.SECUREX_TOKEN_ADMIN_KEY) console.log('token admin: the registrar key (devnet). Set SECUREX_TOKEN_ADMIN_KEY elsewhere.');
+  if (!ethers.isAddress(env.SECUREX_ISSUER)) throw new Error(`SECUREX_ISSUER ${env.SECUREX_ISSUER} is not an address`);
+  const { key, devnetFallback } = tokenAdminKey(env);
+  if (devnetFallback) console.log('token admin: the registrar key (devnet only). Set SECUREX_TOKEN_ADMIN_KEY elsewhere.');
   const admin = new ethers.NonceManager(new ethers.Wallet(key, provider));
   const usdc = new ethers.Contract(env.SECUREX_TOKEN!, ['function decimals() view returns (uint8)'], provider);
   const args = tokenArgs(process.argv.slice(2), Number(await usdc.decimals()));
@@ -42,9 +57,15 @@ async function main() {
   const deployed = await factory.deploy(args.name, args.symbol, args.decimals, await admin.getAddress(), GAS);
   await awaitReceipt(provider, deployed.deploymentTransaction()!.hash);
   const address = await deployed.getAddress();
+  // Said before anything else is done with it, so a crash past here leaves the address to pick up from.
+  console.log(`${args.symbol} deployed at ${address}; granting MINTER_ROLE to the Issuer ${env.SECUREX_ISSUER}`);
   const token = new ethers.Contract(address, art.abi, admin);
-  const grant = await token.grantRole(await token.MINTER_ROLE(), env.SECUREX_ISSUER, GAS);
+  const minter = await token.MINTER_ROLE();
+  const grant = await token.grantRole(minter, env.SECUREX_ISSUER, GAS);
   await awaitReceipt(provider, grant.hash);
+  if (!(await token.hasRole(minter, env.SECUREX_ISSUER))) {
+    throw new Error(`the Issuer ${env.SECUREX_ISSUER} is not a minter of ${address} after the grant: not recorded for ${args.code}`);
+  }
   if (!(await repo.setCurrencyToken(args.code, address))) throw new Error(`${args.code} got a token meanwhile; ${address} is unused`);
   await repo.recordAudit(null, 'system', 'FIAT_TOKEN_DEPLOYED', { code: args.code, token: address, symbol: args.symbol, decimals: args.decimals });
   console.log(`${args.symbol} ${address}: minter = Issuer ${env.SECUREX_ISSUER}; recorded for ${args.code}`);

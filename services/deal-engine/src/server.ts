@@ -66,7 +66,7 @@ import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
-import { offeredCurrencies } from './fiat/banks';
+import { offeredCurrencies, currencyRemovalRefusal } from './fiat/banks';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
@@ -4315,8 +4315,18 @@ app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req,
   const b = (req.body as any) ?? {};
   const code = normaliseCurrency(b.code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const named = !(b.bankId === undefined || b.bankId === null || b.bankId === '');
+  // Adding one already listed changes nothing, and is not recorded as a change;
+  // naming another bank for it is a move, which has its own route.
+  const listed = await repo.fiatCurrency(code);
+  if (listed) {
+    if (named && b.bankId !== listed.bankId) {
+      return reply.code(409).send({ error: `${code} is already listed with another bank: move it with PUT /v1/admin/fiat-currencies/${code}/bank` });
+    }
+    return reply.code(201).send(await adminFiatCurrencies());
+  }
   let bankId: string;
-  if (b.bankId === undefined || b.bankId === null || b.bankId === '') {
+  if (!named) {
     const active = (await repo.listBankPartners()).filter((bk) => bk.active);
     if (active.length !== 1) return reply.code(400).send({ error: 'bankId is required: name the bank that holds this currency' });
     bankId = active[0].id;
@@ -4325,11 +4335,8 @@ app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req,
     if (!bank) return;
     bankId = bank.id;
   }
-  // Adding one already listed changes nothing, and is not recorded as a change.
-  if (!(await repo.fiatCurrency(code))) {
-    await repo.addFiatCurrency(code, u.sub, bankId);
-    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code, bankId });
-  }
+  await repo.addFiatCurrency(code, u.sub, bankId);
+  await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code, bankId });
   return reply.code(201).send(await adminFiatCurrencies());
 });
 
@@ -4340,7 +4347,9 @@ app.put('/v1/admin/fiat-currencies/:code/bank', { preHandler: requireSettlx }, a
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
   const row = await repo.fiatCurrency(code);
   if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
-  const bank = await knownBank(reply, (req.body as any)?.bankId);
+  const askedBank = (req.body as any)?.bankId;
+  if (typeof askedBank !== 'string' || !UUID_RE.test(askedBank)) return reply.code(400).send({ error: 'bankId is required: the id of the bank that will hold this currency' });
+  const bank = await knownBank(reply, askedBank);
   if (!bank) return;
   if (bank.id !== row.bankId) {
     await repo.setCurrencyBank(code, bank.id);
@@ -4353,10 +4362,11 @@ app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, asy
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
-  if (!(await repo.fiatCurrency(code))) return reply.code(404).send({ error: `${code} is not on the list` });
-  if (await repo.fiatCurrencyInUse(code)) {
-    return reply.code(409).send({ error: `a deal that is not over is in ${code}: it can be removed once those deals are over`, code: 'CURRENCY_IN_USE' });
-  }
+  const row = await repo.fiatCurrency(code);
+  if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
+  // A currency with a mirror token stays listed (its token is written once), and one a live deal is in waits for it.
+  const refusal = currencyRemovalRefusal(code, { token: row.token, inUse: !row.token && await repo.fiatCurrencyInUse(code) });
+  if (refusal) return reply.code(409).send({ error: refusal, code: 'CURRENCY_IN_USE' });
   await repo.removeFiatCurrency(code);
   await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_REMOVED', { code });
   return reply.send(await adminFiatCurrencies());
