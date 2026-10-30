@@ -319,6 +319,52 @@ export const fiatArrivals = pgTable('fiat_arrivals', {
   byDeal: index('fiat_arrivals_deal_idx').on(t.dealId),
 }));
 
+/**
+ * A wire a public fiat deal pays out (to the seller) or refunds (to the
+ * buyer), sent by the bank holding the deal's currency (fiat/payouts.ts). One
+ * order per collection from a deal address: `collectRef` (the collecting
+ * transfer's `tx:logIndex`) is unique, so a collection never becomes two
+ * orders. Amounts are the mirror token's base units; `net` is always a whole
+ * number of cents. QUEUED until the bank's operator marks it SENT, which burns
+ * `gross`; RETURNED if it bounced, which issues `gross` again and HOLDs it
+ * until the account is verified again; HELD while the account cannot be paid.
+ */
+export const fiatWireOrders = pgTable('fiat_wire_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  party: text('party').notNull(),              // SELLER | BUYER
+  userId: uuid('user_id').notNull(),
+  bankAccountId: uuid('bank_account_id').notNull(),
+  purpose: text('purpose').notNull(),          // PAYOUT | REFUND
+  reason: text('reason'),                      // a refund's: OVERPAYMENT | BUFFER | REFUND
+  milestoneSeq: integer('milestone_seq'),
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  status: text('status').notNull().default('QUEUED'),   // QUEUED | SENT | RETURNED | HELD
+  heldReason: text('held_reason'),             // ACCOUNT | RETURNED
+  /** The bank's own reference for the wire it sent, canonical (fiat/amounts.ts canonicalBankRef). */
+  bankRef: text('bank_ref'),
+  sentDate: date('sent_date', { mode: 'string' }),
+  sentBy: uuid('sent_by'),
+  /** How many times it was marked sent: each attempt burns, and re-issues, under references of its own. */
+  attempt: integer('attempt').notNull().default(0),
+  burnTx: text('burn_tx'),
+  burnedAt: timestamp('burned_at', { withTimezone: true }),
+  returnedAt: timestamp('returned_at', { withTimezone: true }),
+  reissueTx: text('reissue_tx'),
+  reissuedAt: timestamp('reissued_at', { withTimezone: true }),
+  collectRef: text('collect_ref').notNull().unique(),
+  collectTx: text('collect_tx').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byDeal: index('fiat_wire_orders_deal_idx').on(t.dealId),
+  byStatus: index('fiat_wire_orders_status_idx').on(t.status),
+}));
+
 export const releaseProposals = pgTable('release_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),
   dealId: uuid('deal_id').notNull(),

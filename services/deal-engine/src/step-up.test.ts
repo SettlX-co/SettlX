@@ -107,6 +107,14 @@ describe('the bank desk operations', () => {
     expect(parseStepUpOperation({ op: 'wire-sent', orderId: 'o1' })).toBeNull();
   });
 
+  it('binds a wire sent to its canonical bank reference, as the desk records it', () => {
+    const op = { op: 'wire-sent', orderId: 'o1', bankRef: 'DLB OUT-1' };
+    expect(parseStepUpOperation({ ...op, bankRef: ' dlb  out-1 ' })).toEqual(op);
+    expect(stepUpAction(parseStepUpOperation({ ...op, bankRef: 'dlb out-1' })!)).toBe(stepUpAction(op as any));
+    expect(stepUpAction(parseStepUpOperation({ ...op, bankRef: 'DLB-OUT-1' })!)).not.toBe(stepUpAction(op as any));
+    expect(parseStepUpOperation({ ...op, bankRef: '   ' })).toBeNull();
+  });
+
   it('reads a wire marked returned, bound to its order', () => {
     expect(parseStepUpOperation({ op: 'wire-returned', orderId: 'o1', bankRef: 'x' })).toEqual({ op: 'wire-returned', orderId: 'o1' });
     expect(parseStepUpOperation({ op: 'wire-returned' })).toBeNull();

@@ -1,4 +1,4 @@
-import { ALREADY_CONFIRMED, arrivalRefusal, notThisBank, parseArrival, unmatchedReturnRefusal } from './desk';
+import { ALREADY_CONFIRMED, arrivalRefusal, notThisBank, parseArrival, parseSent, returnedRefusal, sentRefusal, unmatchedReturnRefusal } from './desk';
 import { TERMINAL_DEAL_STATES } from '../deal.repository';
 
 jest.mock('../db/client', () => ({ db: {}, schema: {} }));
@@ -100,5 +100,71 @@ describe('returning an unmatched wire', () => {
     expect(unmatchedReturnRefusal({ status: 'UNMATCHED' })).toBeNull();
     expect(unmatchedReturnRefusal({ status: 'CONFIRMED' })).toMatchObject({ status: 409, code: 'ARRIVAL_NOT_UNMATCHED' });
     expect(unmatchedReturnRefusal({ status: 'RETURNED' })).toMatchObject({ status: 409, code: 'ARRIVAL_NOT_UNMATCHED' });
+  });
+});
+
+describe('marking a wire order sent', () => {
+  const queued = { status: 'QUEUED' as const };
+
+  it("is the bank's own active operators only", () => {
+    for (const caller of [{ role: 'OPERATOR', institution: 'SETTLX' }, { role: 'OPERATOR', institution: 'OTHERBANK' }, { role: 'CUSTOMER', institution: 'DELUBAC' }]) {
+      expect(sentRefusal({ caller, bank: DELUBAC, order: queued, problem: null })).toMatchObject({ status: 403, code: 'NOT_THIS_BANK' });
+    }
+    expect(sentRefusal({ caller: delubacOperator, bank: { ...DELUBAC, active: false }, order: queued, problem: null }))
+      .toMatchObject({ status: 403, code: 'NOT_THIS_BANK' });
+    expect(sentRefusal({ caller: delubacOperator, bank: DELUBAC, order: queued, problem: null })).toBeNull();
+  });
+
+  it('is only for a queued order', () => {
+    for (const status of ['SENT', 'RETURNED', 'HELD'] as const) {
+      expect(sentRefusal({ caller: delubacOperator, bank: DELUBAC, order: { status }, problem: null }))
+        .toMatchObject({ status: 409, code: 'WIRE_ORDER_NOT_QUEUED' });
+    }
+  });
+
+  it('is refused while the destination account cannot be paid, saying it waits for SettlX to verify it again', () => {
+    for (const problem of ['MISSING', 'NOT_OWNER', 'UNVERIFIED', 'WRONG_CURRENCY'] as const) {
+      const r = sentRefusal({ caller: delubacOperator, bank: DELUBAC, order: queued, problem });
+      expect(r).toMatchObject({ status: 409, code: 'WIRE_ORDER_NOT_QUEUED' });
+      expect(r!.error).toMatch(/the destination account changed and waits for SettlX to verify it again/);
+    }
+    // Who asks comes first: SettlX is told it is not its bank, whatever the account.
+    expect(sentRefusal({ caller: { role: 'OPERATOR', institution: 'SETTLX' }, bank: DELUBAC, order: queued, problem: 'UNVERIFIED' }))
+      .toMatchObject({ code: 'NOT_THIS_BANK' });
+  });
+});
+
+describe('marking a wire order returned', () => {
+  it("is the bank's own operators only, for a sent order only", () => {
+    expect(returnedRefusal({ caller: { role: 'OPERATOR', institution: 'SETTLX' }, bank: DELUBAC, order: { status: 'SENT' } }))
+      .toMatchObject({ status: 403, code: 'NOT_THIS_BANK' });
+    expect(returnedRefusal({ caller: delubacOperator, bank: DELUBAC, order: { status: 'SENT' } })).toBeNull();
+    for (const status of ['QUEUED', 'RETURNED', 'HELD'] as const) {
+      expect(returnedRefusal({ caller: delubacOperator, bank: DELUBAC, order: { status } }))
+        .toMatchObject({ status: 409, code: 'WIRE_ORDER_NOT_SENT' });
+    }
+  });
+});
+
+describe('reading a wire sent', () => {
+  const today = '2026-10-30';
+
+  it('reads the bank reference, in its canonical form, and the date sent', () => {
+    expect(parseSent({ bankRef: ' dlb  out-7 ', sentDate: '2026-10-30' }, today))
+      .toEqual({ ok: true, value: { bankRef: 'DLB OUT-7', sentDate: '2026-10-30' } });
+  });
+
+  it('refuses a missing or malformed reference, a malformed date and a date after today', () => {
+    for (const bad of [
+      { bankRef: '  ', sentDate: today },
+      { bankRef: 'x'.repeat(65), sentDate: today },
+      { bankRef: 'ref;DROP', sentDate: today },
+      { bankRef: 12, sentDate: today },
+      { bankRef: 'DLB-1', sentDate: '30/10/2026' },
+      { bankRef: 'DLB-1', sentDate: '2026-02-30' },
+      { bankRef: 'DLB-1', sentDate: '2026-10-31' },
+      { bankRef: 'DLB-1' },
+      null,
+    ]) expect(parseSent(bad, today).ok).toBe(false);
   });
 });

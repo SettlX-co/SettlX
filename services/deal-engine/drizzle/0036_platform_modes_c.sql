@@ -66,3 +66,42 @@ CREATE TABLE fiat_arrivals (
 );
 --> statement-breakpoint
 CREATE INDEX fiat_arrivals_deal_idx ON fiat_arrivals (deal_id);
+--> statement-breakpoint
+-- What a public fiat deal pays out or refunds by wire: one order per collection from a deal address (collect_ref, the
+-- collecting transfer's tx:logIndex, is unique), to the party's stamped bank account, less 0.2% to a whole cent.
+-- QUEUED until the bank's operator marks it SENT (which burns gross), RETURNED if it bounced (gross issued again),
+-- HELD while the account cannot be paid. Amounts are the mirror token's base units.
+CREATE TABLE fiat_wire_orders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  deal_id uuid NOT NULL,
+  bank_id uuid NOT NULL REFERENCES bank_partners(id),
+  currency text NOT NULL,
+  party text NOT NULL,
+  user_id uuid NOT NULL,
+  bank_account_id uuid NOT NULL,
+  purpose text NOT NULL,
+  reason text,
+  milestone_seq integer,
+  gross text NOT NULL,
+  fee text NOT NULL,
+  net text NOT NULL,
+  status text NOT NULL DEFAULT 'QUEUED',
+  held_reason text,
+  bank_ref text,
+  sent_date date,
+  sent_by uuid,
+  attempt integer NOT NULL DEFAULT 0,
+  burn_tx text,
+  burned_at timestamptz,
+  returned_at timestamptz,
+  reissue_tx text,
+  reissued_at timestamptz,
+  collect_ref text NOT NULL UNIQUE,
+  collect_tx text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+--> statement-breakpoint
+CREATE INDEX fiat_wire_orders_deal_idx ON fiat_wire_orders (deal_id);
+--> statement-breakpoint
+CREATE INDEX fiat_wire_orders_status_idx ON fiat_wire_orders (status);

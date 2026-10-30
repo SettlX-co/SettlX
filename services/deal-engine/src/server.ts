@@ -66,10 +66,13 @@ import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
-import { offeredCurrencies, currencyRemovalRefusal, mayActForBank } from './fiat/banks';
-import { arrivalAmounts, centsText, fiatWireAmount, moneyToBase } from './fiat/amounts';
-import { ALREADY_CONFIRMED, arrivalRefusal, notThisBank, parseArrival, unmatchedReturnRefusal } from './fiat/desk';
-import { issueConfirmedArrival } from './fiat/runtime';
+import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, CurrencyTokenMissingError } from './fiat/banks';
+import { arrivalAmounts, baseToMoney, centsText, fiatWireAmount, moneyToBase } from './fiat/amounts';
+import {
+  ALREADY_CONFIRMED, arrivalRefusal, notThisBank, parseArrival, parseSent, returnedRefusal, sentRefusal, unmatchedReturnRefusal,
+} from './fiat/desk';
+import { issueConfirmedArrival, settleWireOrder } from './fiat/runtime';
+import { accountProblem, type AccountProblem, type WireStatus } from './fiat/payouts';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
@@ -4113,7 +4116,9 @@ app.put('/v1/me/rails', { preHandler: requireAuth }, async (req, reply) => {
 
 /**
  * Add a bank account, or change one of mine (`id`). Any change clears the
- * verification: SettlX checked the old details, not these.
+ * verification: SettlX checked the old details, not these. An account a
+ * running deal pays to may be fixed (its wire orders wait until SettlX
+ * verifies it again), but not moved to another currency.
  */
 app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply) => {
   const c = profileCaller(req, reply);
@@ -4130,7 +4135,7 @@ app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply)
     if (String(e?.message) === 'bank account not found') return reply.code(404).send({ error: 'no such bank account of yours' });
     if (String(e?.message) === 'bank account in use') {
       return reply.code(409).send({
-        error: 'a deal that is not closed uses this account: it can be changed once that deal is over',
+        error: 'a deal that is not over pays to this account: its currency cannot change (its details can, and SettlX verifies them again)',
         code: 'BANK_ACCOUNT_IN_USE',
       });
     }
@@ -5302,6 +5307,19 @@ async function dealWire(deal: any) {
   const missing = funding ? pos.shortfall : 0n;
   const wire = await repo.expectedWireForDeal(deal.id);
   const arrivals = await repo.arrivalsForDeal(deal.id);
+  const orders = await repo.wireOrdersForDeal(deal.id);
+  // Money on a party's deal address that waits for their stamped account
+  // (fiat/payouts.ts): the buyer's only once it is past funding.
+  const waitingForBankAccount: Array<{ party: 'SELLER' | 'BUYER'; problem: AccountProblem }> = [];
+  for (const party of ['SELLER', 'BUYER'] as const) {
+    const userId: string | null = party === 'SELLER' ? deal.sellerId : deal.buyerId;
+    if (!userId || (party === 'BUYER' && funding)) continue;
+    const address = party === 'BUYER' ? pos.buyer : await dealKeyAddress(userId, deal.id);
+    if (!address || (party === 'BUYER' ? pos.balance : await sx.tokenBalance(address)) === 0n) continue;
+    const accountId: string | null = party === 'SELLER' ? deal.sellerBankAccountId : deal.buyerBankAccountId;
+    const problem = accountId ? accountProblem(await repo.getBankAccount(accountId), userId, deal.currency) : 'MISSING';
+    if (problem) waitingForBankAccount.push({ party, problem });
+  }
   const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
   return {
     currency: deal.currency,
@@ -5318,8 +5336,14 @@ async function dealWire(deal: any) {
       id: a.id, amount: String(a.amount), issued: a.issued ? ethers.formatUnits(BigInt(a.issued), decimals) : null,
       valueDate: String(a.valueDate), bankRef: a.bankRef, issuedAt: iso(a.issuedAt), createdAt: iso(a.createdAt)!,
     })),
-    orders: [] as unknown[],                 // wire orders: platform modes part C, Task 5
-    waitingForBankAccount: [] as unknown[],  // Task 5
+    orders: orders.map((o) => ({
+      id: o.id, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
+      gross: ethers.formatUnits(BigInt(o.gross), decimals), fee: ethers.formatUnits(BigInt(o.fee), decimals),
+      net: baseToMoney(BigInt(o.net), decimals),
+      status: o.status, heldReason: o.heldReason, bankRef: o.bankRef, sentDate: o.sentDate ? String(o.sentDate) : null,
+      createdAt: iso(o.createdAt)!,
+    })),
+    waitingForBankAccount,
   };
 }
 
@@ -5395,6 +5419,31 @@ function refuse(reply: any, r: { status: number; code: string; error: string }) 
   return reply.code(r.status).send({ error: r.error, code: r.code });
 }
 
+/** A mirror token's decimals, read once per token. */
+const fiatTokenDecimals = new Map<string, number>();
+async function fiatDecimals(currency: string): Promise<number> {
+  const token = (await repo.fiatCurrency(currency))?.token;
+  if (!token) throw new CurrencyTokenMissingError(currency);
+  if (!fiatTokenDecimals.has(token)) fiatTokenDecimals.set(token, await securexClient(token).tokenDecimals());
+  return fiatTokenDecimals.get(token)!;
+}
+
+/** Why a wire order's stamped account cannot be paid now, or null. */
+async function wireOrderProblem(o: { bankAccountId: string; userId: string; currency: string }): Promise<AccountProblem | null> {
+  return accountProblem(await repo.getBankAccount(o.bankAccountId), o.userId, o.currency);
+}
+
+/**
+ * Hold a queued order whose account cannot be paid now, before any refusal is
+ * said: no wire goes to an account SettlX has not verified as it now is. The
+ * pass queues it again once it has (fiat/runtime.ts).
+ */
+async function holdForAccount(o: { id: string; dealId: string; party: string }, problem: AccountProblem): Promise<void> {
+  if (await repo.setWireOrderState(o.id, 'HELD', 'ACCOUNT')) {
+    await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_ORDER_HELD', { orderId: o.id, party: o.party, problem });
+  }
+}
+
 /**
  * The bank desk: the wires expected and the arrivals recorded. A bank's
  * operators see their bank's only, and act on them; SettlX sees every bank's
@@ -5410,8 +5459,10 @@ app.get('/v1/bank/desk', { preHandler: requireOperator }, async (req, reply) => 
   if (!settlx && !own) return reply.send({ actsFor: null, expected: [], arrivals: [], orders: [], backing: [] });
   const scope = own?.id ?? null;
   const codeOf = new Map(banks.map((b) => [b.id, b.code]));
-  const [wires, arrivals] = await Promise.all([repo.listExpectedWires(scope), repo.listArrivals(scope)]);
-  const dealIds = [...new Set([...wires.map((w) => w.dealId), ...arrivals.map((a) => a.dealId).filter((d): d is string => !!d)])];
+  const [wires, arrivals, orders] = await Promise.all([repo.listExpectedWires(scope), repo.listArrivals(scope), repo.listWireOrders(scope)]);
+  const dealIds = [...new Set([
+    ...wires.map((w) => w.dealId), ...arrivals.map((a) => a.dealId).filter((d): d is string => !!d), ...orders.map((o) => o.dealId),
+  ])];
   const deals = new Map((await Promise.all(dealIds.map((d) => repo.get(d).catch(() => null)))).filter(Boolean).map((d: any) => [d.id, d]));
   const names = await repo.partyNames([...deals.values()].map((d: any) => d.buyerId));
   const receivedCents = new Map<string, bigint>();
@@ -5439,7 +5490,25 @@ app.get('/v1/bank/desk', { preHandler: requireOperator }, async (req, reply) => 
       currency: a.currency, amount: String(a.amount), valueDate: String(a.valueDate), bankRef: a.bankRef,
       status: a.status, issuedAt: iso(a.issuedAt), note: a.note ?? null, createdAt: iso(a.createdAt)!,
     })),
-    orders: [] as unknown[],   // wire orders: platform modes part C, Task 5
+    orders: await Promise.all(orders.map(async (o) => {
+      // Details SettlX has not verified as they now are are never shown to
+      // the bank to send to (the order is held: sentRefusal, fiatTick).
+      const stamped = await repo.getBankAccount(o.bankAccountId);
+      const account = accountProblem(stamped, o.userId, o.currency) ? null : stamped;
+      return {
+        id: o.id, dealId: o.dealId, dealReference: (deals.get(o.dealId) as any)?.reference ?? '', bankCode: codeOf.get(o.bankId) ?? '',
+        currency: o.currency, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
+        net: baseToMoney(BigInt(o.net), await fiatDecimals(o.currency)),
+        status: o.status, heldReason: o.heldReason, bankRef: o.bankRef, sentDate: o.sentDate ? String(o.sentDate) : null,
+        // What the bank writes on the wire, so the party sees which order it pays.
+        wireReference: `SXO-${o.id.slice(0, 8).toUpperCase()}`,
+        destination: {
+          holderName: account?.holderName ?? '', accountNumber: account?.accountNumber ?? '',
+          bic: account?.bic ?? null, bankName: account?.bankName ?? null,
+        },
+        createdAt: iso(o.createdAt)!,
+      };
+    })),
     backing: [] as unknown[],  // the backing check: Task 6
   });
 });
@@ -5505,6 +5574,79 @@ app.post('/v1/bank/arrivals/unmatched', { preHandler: requireOperator }, async (
     arrivalId, bank: bank.code, currency: currency.code, amount: parsed.value.amount, bankRef: parsed.value.bankRef, valueDate: parsed.value.valueDate,
   });
   return reply.code(201).send(await repo.getArrival(arrivalId));
+});
+
+/**
+ * The bank's operator sent a wire order, after a passkey check bound to the
+ * order and the bank's reference for the wire. Only then are its tokens
+ * burned, under the bank's origin: at once, or on the next pass. A queued
+ * order whose stamped account cannot be paid now (edited and not verified
+ * again, say) is held instead, and nothing is sent.
+ */
+app.post('/v1/bank/wire-orders/:id/sent', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const order = UUID_RE.test(String(id)) ? await repo.getWireOrder(id) : null;
+  if (!order) return reply.code(404).send({ error: 'no such wire order' });
+  const bank = await repo.getBankPartner(order.bankId);
+  if (!bank) return reply.code(404).send({ error: 'no such wire order' });
+  const problem = await wireOrderProblem(order);
+  if (problem && order.status === 'QUEUED' && mayActForBank(u, bank)) await holdForAccount(order, problem);
+  const refusal = sentRefusal({ caller: u, bank, order: { status: order.status as WireStatus }, problem });
+  if (refusal) return refuse(reply, refusal);
+  const parsed = parseSent(req.body, new Date().toISOString().slice(0, 10));
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  // Read before the passkey ceremony: SecureX down answers before it, not after.
+  const decimals = await fiatDecimals(order.currency);
+  if (!(await requireStepUp(req, reply, { op: 'wire-sent', orderId: order.id, bankRef: parsed.value.bankRef }))) return;
+  // Checked again: the account may have been edited during the ceremony.
+  const again = await wireOrderProblem(order);
+  if (again) {
+    await holdForAccount(order, again);
+    return refuse(reply, sentRefusal({ caller: u, bank, order: { status: 'QUEUED' }, problem: again })!);
+  }
+  const sent = await repo.markWireOrderSent(order.id, { ...parsed.value, sentBy: u.sub });
+  if (!sent) {
+    // Sent, or held, meanwhile.
+    const now = await repo.getWireOrder(order.id);
+    return refuse(reply, sentRefusal({ caller: u, bank, order: { status: (now?.status ?? 'SENT') as WireStatus }, problem: null })
+      ?? { status: 409, code: 'WIRE_ORDER_NOT_QUEUED', error: 'this wire order changed meanwhile: reload the desk' });
+  }
+  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_SENT', {
+    orderId: order.id, bankRef: parsed.value.bankRef, sentDate: parsed.value.sentDate, net: baseToMoney(BigInt(order.net), decimals),
+  });
+  await settleWireOrder(repo, sent, (m, d) => req.log.warn({ d }, m));
+  return reply.send(await repo.getWireOrder(order.id));
+});
+
+/**
+ * A wire the bank sent came back, after a passkey check bound to the order:
+ * the bank holds the money again, so its tokens are issued again to the hot
+ * wallet (at once, or on the next pass), and the order is held until SettlX
+ * verifies the account again.
+ */
+app.post('/v1/bank/wire-orders/:id/returned', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const order = UUID_RE.test(String(id)) ? await repo.getWireOrder(id) : null;
+  if (!order) return reply.code(404).send({ error: 'no such wire order' });
+  const bank = await repo.getBankPartner(order.bankId);
+  if (!bank) return reply.code(404).send({ error: 'no such wire order' });
+  const refusal = returnedRefusal({ caller: u, bank, order: { status: order.status as WireStatus } });
+  if (refusal) return refuse(reply, refusal);
+  const decimals = await fiatDecimals(order.currency);
+  if (!(await requireStepUp(req, reply, { op: 'wire-returned', orderId: order.id }))) return;
+  const returned = await repo.markWireOrderReturned(order.id, u.sub);
+  if (!returned) {
+    const now = await repo.getWireOrder(order.id);
+    return refuse(reply, returnedRefusal({ caller: u, bank, order: { status: (now?.status ?? 'RETURNED') as WireStatus } })
+      ?? { status: 409, code: 'WIRE_ORDER_NOT_SENT', error: 'this wire order changed meanwhile: reload the desk' });
+  }
+  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_RETURNED', {
+    orderId: order.id, bankRef: order.bankRef, attempt: order.attempt, net: baseToMoney(BigInt(order.net), decimals),
+  });
+  await settleWireOrder(repo, returned, (m, d) => req.log.warn({ d }, m));
+  return reply.send(await repo.getWireOrder(order.id));
 });
 
 /** The bank sent an unmatched wire back (at the bank, outside the app): recorded as returned. */

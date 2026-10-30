@@ -1,10 +1,12 @@
 import { TERMINAL_DEAL_STATES } from '../deal.repository';
 import { mayActForBank } from './banks';
 import { canonicalBankRef, parseMoney } from './amounts';
+import type { AccountProblem, WireStatus } from './payouts';
 
 /**
  * The bank desk's rules (platform modes part C): who confirms an arrival,
- * what an arrival must say, and when an unmatched wire may be marked returned.
+ * what an arrival must say, when an unmatched wire may be marked returned,
+ * and who marks a wire order sent or returned, when.
  * Pure, so the routes in server.ts only turn a verdict into a reply.
  *
  * Each code is written as `code: 'X'`: error-code-coverage.test.ts reads them
@@ -92,4 +94,63 @@ export function unmatchedReturnRefusal(a: { status: string }): DeskRefusal | nul
       ? 'this wire is already marked returned'
       : 'this arrival was confirmed against a deal: only an unmatched wire is returned from here',
   };
+}
+
+type Caller = { role?: string; institution?: string };
+type DeskBank = { code: string; name: string; active: boolean };
+
+/**
+ * Why this caller may not mark this wire order sent, or null. Only the
+ * bank's own operators send its wires, only a queued order is sent, and never
+ * to an account that cannot be paid now (the route holds the order first).
+ */
+export function sentRefusal(i: { caller: Caller; bank: DeskBank; order: { status: WireStatus }; problem: AccountProblem | null }): DeskRefusal | null {
+  if (!mayActForBank(i.caller, i.bank)) return notThisBank(i.bank);
+  if (i.order.status !== 'QUEUED') {
+    return {
+      status: 409, code: 'WIRE_ORDER_NOT_QUEUED',
+      error: i.order.status === 'HELD'
+        ? 'this wire order is held: it waits for its destination account to be verified again'
+        : `this wire order is already ${i.order.status === 'SENT' ? 'sent' : 'returned'}: only a queued order is sent`,
+    };
+  }
+  if (i.problem) {
+    return {
+      status: 409, code: 'WIRE_ORDER_NOT_QUEUED',
+      error: 'the destination account changed and waits for SettlX to verify it again: do not send this wire',
+    };
+  }
+  return null;
+}
+
+/** Why this caller may not mark this wire order returned, or null: only a sent order comes back. */
+export function returnedRefusal(i: { caller: Caller; bank: DeskBank; order: { status: WireStatus } }): DeskRefusal | null {
+  if (!mayActForBank(i.caller, i.bank)) return notThisBank(i.bank);
+  if (i.order.status !== 'SENT') {
+    return {
+      status: 409, code: 'WIRE_ORDER_NOT_SENT',
+      error: i.order.status === 'RETURNED' || i.order.status === 'HELD'
+        ? 'this wire order is already marked returned'
+        : 'this wire order is not sent: only a sent wire comes back',
+    };
+  }
+  return null;
+}
+
+/**
+ * What the bank's operator says about a wire it sent: its own transaction
+ * reference (canonical, as an arrival's) and the date it went out (not after
+ * `today`, YYYY-MM-DD).
+ */
+export function parseSent(body: unknown, today: string):
+  { ok: true; value: { bankRef: string; sentDate: string } } | { ok: false; error: string } {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const bankRef = typeof b.bankRef === 'string' ? canonicalBankRef(b.bankRef) : '';
+  if (!BANK_REF_RE.test(bankRef)) {
+    return { ok: false, error: 'bank reference: give the bank\'s own reference for the wire sent, 1 to 64 letters, digits, spaces or . _ / -' };
+  }
+  const sentDate = typeof b.sentDate === 'string' ? b.sentDate.trim() : '';
+  if (!realDate(sentDate)) return { ok: false, error: 'date sent: give the date the wire went out, as YYYY-MM-DD' };
+  if (sentDate > today) return { ok: false, error: 'date sent: a wire cannot be sent after today' };
+  return { ok: true, value: { bankRef, sentDate } };
 }

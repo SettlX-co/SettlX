@@ -155,10 +155,13 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
         ? { op: 'fiat-arrival', expectedId: String(raw.expectedId), bankRef, amount: String(raw.amount) }
         : null;
     }
-    case 'wire-sent':
-      return raw.orderId && raw.bankRef
-        ? { op: 'wire-sent', orderId: String(raw.orderId), bankRef: String(raw.bankRef) }
+    case 'wire-sent': {
+      // The bank reference as the desk records it (fiat/desk.ts parseSent).
+      const bankRef = raw.bankRef ? canonicalBankRef(String(raw.bankRef)) : '';
+      return raw.orderId && bankRef
+        ? { op: 'wire-sent', orderId: String(raw.orderId), bankRef }
         : null;
+    }
     case 'wire-returned':
       return raw.orderId ? { op: 'wire-returned', orderId: String(raw.orderId) } : null;
     default:

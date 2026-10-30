@@ -1,4 +1,4 @@
-import { arrivalDepositRef } from './amounts';
+import { arrivalDepositRef, wireRedemptionRef, wireReissueRef } from './amounts';
 import { bankOrigin } from './banks';
 
 /**
@@ -10,6 +10,8 @@ import { bankOrigin } from './banks';
 export interface FiatChain {
   /** Issuer.issue in `token`; `{ txHash: null }` when `depositRef` was already used (done before). */
   issue(token: string, to: string, amount: bigint, origin: string, depositRef: string): Promise<{ txHash: string | null }>;
+  /** Issuer.redeem in `token` from the hot wallet (approved once, no permit); `{ txHash: null }` when `redemptionRef` was already used. */
+  redeemFromHot(token: string, amount: bigint, origin: string, redemptionRef: string): Promise<{ txHash: string | null }>;
 }
 
 /**
@@ -24,4 +26,32 @@ export async function issueArrival(
 ): Promise<{ txHash: string | null }> {
   if (a.issued <= 0n) throw new Error(`arrival ${a.id} issues nothing`);
   return c.issue(a.token, a.recipient, a.issued, bankOrigin(a.bankCode), arrivalDepositRef(a.id));
+}
+
+/**
+ * A wire order the bank's operator marked sent: what was collected for it
+ * (its gross) is burned from the hot wallet under the bank's origin, so the
+ * tokens in circulation follow the money that left the bank. One reference
+ * per attempt: a retry of the same attempt burns nothing more, a resend after
+ * a return (attempt 2) burns again under a new one.
+ */
+export async function burnSentOrder(
+  c: FiatChain, o: { id: string; token: string; gross: bigint; attempt: number; bankCode: string },
+): Promise<{ txHash: string | null }> {
+  if (o.attempt < 1) throw new Error(`wire order ${o.id} is not sent`);
+  if (o.gross <= 0n) throw new Error(`wire order ${o.id} burns nothing`);
+  return c.redeemFromHot(o.token, o.gross, bankOrigin(o.bankCode), wireRedemptionRef(o.id, o.attempt));
+}
+
+/**
+ * A sent wire order that came back: the bank holds the money again, so what
+ * was burned is issued again to the hot wallet under the bank's origin, once
+ * per attempt.
+ */
+export async function reissueReturnedOrder(
+  c: FiatChain, o: { id: string; token: string; gross: bigint; attempt: number; bankCode: string; hotWallet: string },
+): Promise<{ txHash: string | null }> {
+  if (o.attempt < 1) throw new Error(`wire order ${o.id} is not sent`);
+  if (o.gross <= 0n) throw new Error(`wire order ${o.id} issues nothing`);
+  return c.issue(o.token, o.hotWallet, o.gross, bankOrigin(o.bankCode), wireReissueRef(o.id, o.attempt));
 }
