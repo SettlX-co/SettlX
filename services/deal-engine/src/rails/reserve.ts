@@ -72,3 +72,31 @@ export function applyReserve<T extends RailLimits & { now?: bigint }>(limits: T[
     };
   });
 }
+
+/** What the repository knows of one public crypto deal's money on its chain. */
+export interface PublicReserveFacts {
+  chain: string;
+  /** The escrow has been funded (the deal's `escrowFunded` flag). */
+  escrowFunded: boolean;
+  /** What the funded escrow holds for the parties (publicFundedNet). */
+  fundedNet: bigint;
+  /** What the deal's deposits brought in: the credited net of its deposit intents, on its chain. */
+  credited: bigint;
+  /** PUBLIC_* rows not FAILED, an over-payment's refund aside: what the funded escrow has paid out. */
+  payoutRows: bigint;
+  /** PUBLIC_REFUND rows not FAILED, over-payments included: what has gone back out of the deposits. */
+  refundRows: bigint;
+}
+
+/**
+ * One deal's reserve row, in the phase it is in -- never both, so a deal is
+ * counted once. Before the escrow is funded, the money is what its deposits
+ * brought (on the buyer's deal address, in the vaults), less any refund
+ * already collected. From the funding on, it is the funded net less the
+ * payouts, as `reservedByChain` adds up.
+ */
+export function publicReserveRow(f: PublicReserveFacts): PublicReserveRow {
+  return f.escrowFunded
+    ? { chain: f.chain, funded: f.fundedNet, paidOut: f.payoutRows }
+    : { chain: f.chain, funded: f.credited, paidOut: f.refundRows };
+}

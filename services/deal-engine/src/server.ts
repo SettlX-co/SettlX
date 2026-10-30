@@ -5649,7 +5649,11 @@ function parseWithdrawal(network: Network, src: any, decimals: number, balance: 
  */
 async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>> {
   const decimals = (await securexEnv()).decimals;
-  return applyReserve(await railLimitsBeforeReserve(), await publicReserved(decimals));
+  // The reserve is read BEFORE what is queued and owed: a payout row created
+  // between the two reads is then counted twice for that instant (safe)
+  // rather than in neither (which would let secure users take it).
+  const reserved = await publicReserved(decimals);
+  return applyReserve(await railLimitsBeforeReserve(), reserved);
 }
 
 /** What public crypto deals still hold on each chain (rails/reserve.ts). */

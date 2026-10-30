@@ -1,4 +1,4 @@
-import { applyReserve, publicFundedNet, reservedByChain } from './reserve';
+import { applyReserve, publicFundedNet, publicReserveRow, reservedByChain } from './reserve';
 import { checkLegs, freeOn, proposeSplit, type RailLimits } from './availability';
 import { planPublicMoves } from './public-payouts';
 
@@ -91,5 +91,34 @@ describe('setting the reserve aside on the chain', () => {
       sellerBalance: asked, buyerBalance: 0n, buyerStillFunding: false,
     });
     expect(moves).toEqual([expect.objectContaining({ network: 'ethereum-sepolia', gross: asked, purpose: 'PUBLIC_PAYOUT' })]);
+  });
+});
+
+describe('publicReserveRow: one phase per deal, never both', () => {
+  const base = { chain: 'ethereum-sepolia', fundedNet: 1_090n, credited: 0n, payoutRows: 0n, refundRows: 0n };
+
+  it('before the escrow is funded, what its deposits brought is held, less refunds already collected', () => {
+    expect(publicReserveRow({ ...base, escrowFunded: false, credited: 600n })).toEqual({ chain: 'ethereum-sepolia', funded: 600n, paidOut: 0n });
+    expect(publicReserveRow({ ...base, escrowFunded: false, credited: 600n, refundRows: 600n })).toEqual({ chain: 'ethereum-sepolia', funded: 600n, paidOut: 600n });
+    expect(reservedByChain([publicReserveRow({ ...base, escrowFunded: false, credited: 600n, refundRows: 600n })]).get('ethereum-sepolia') ?? 0n).toBe(0n);
+  });
+
+  it('before funding, the funded net is not what counts: only what has actually arrived', () => {
+    const r = reservedByChain([publicReserveRow({ ...base, escrowFunded: false, credited: 0n })]);
+    expect(r.get('ethereum-sepolia') ?? 0n).toBe(0n);
+  });
+
+  it('once the escrow is funded, the funded net less the payouts takes over, and the deposits are no longer counted', () => {
+    const funded = publicReserveRow({ ...base, escrowFunded: true, credited: 1_200n, payoutRows: 500n, refundRows: 700n });
+    expect(funded).toEqual({ chain: 'ethereum-sepolia', funded: 1_090n, paidOut: 500n });
+    expect(reservedByChain([funded]).get('ethereum-sepolia')).toBe(590n);
+  });
+
+  it('the hand-over of a deal funded exactly holds the same money, once, on both sides of the funding', () => {
+    // 1090 arrives exactly, then the escrow takes it: reserved is 1090 on both sides of the funding.
+    const before = reservedByChain([publicReserveRow({ ...base, escrowFunded: false, credited: 1_090n })]);
+    const after = reservedByChain([publicReserveRow({ ...base, escrowFunded: true, credited: 1_090n })]);
+    expect(before.get('ethereum-sepolia')).toBe(1_090n);
+    expect(after.get('ethereum-sepolia')).toBe(1_090n);
   });
 });

@@ -9,7 +9,7 @@ import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
-import { publicFundedNet } from './rails/reserve';
+import { publicFundedNet, publicReserveRow } from './rails/reserve';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -2782,14 +2782,18 @@ export class DealRepository {
   }
 
   /**
-   * What each funded public crypto deal still holds on its chain: the rows
-   * `reservedByChain` (rails/reserve.ts) adds up.
+   * What each public crypto deal holds on its chain: one row per deal, which
+   * `reservedByChain` (rails/reserve.ts) adds up. A deal is in one of two
+   * phases (publicReserveRow), never both:
    *
-   * `funded` is what the escrow holds for the parties (price + guaranty fund
-   * - fee, see publicFundedNet); `paidOut` is the deal's PUBLIC_* withdrawal
-   * rows that are not FAILED, the refund of an over-payment aside (that money
-   * was never part of the funding). A row exists from the moment the money is
-   * collected into the hot wallet, after which `queued` / `railOwed` carry it.
+   * - before its escrow is funded, what its deposits brought (the credited
+   *   net of its deposit intents on its chain) less the refunds collected;
+   * - from the funding on, `funded` is what the escrow holds for the parties
+   *   (price + guaranty fund - fee, see publicFundedNet) and `paidOut` its
+   *   PUBLIC_* withdrawal rows that are not FAILED, the refund of an
+   *   over-payment aside (that money was never part of the funding). A row
+   *   exists from the moment the money is collected into the hot wallet,
+   *   after which `queued` / `railOwed` carry it.
    *
    * A deal counts while it runs, and once it is over for as long as a party's
    * deal key is still open: money released or returned to a deal address and
@@ -2799,19 +2803,30 @@ export class DealRepository {
   async publicReserveRows(decimals: number): Promise<Array<{ chain: string; funded: bigint; paidOut: bigint }>> {
     const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
     const rows = await db.execute(sql`
-      SELECT d.chain, d.total_amount, d.fee_bps,
+      SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
+        COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
+          WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
         COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
           WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
-            AND w.status <> 'FAILED' AND COALESCE(w.reason, '') <> 'OVERPAYMENT'), 0)::text AS paid
+            AND w.status <> 'FAILED' AND COALESCE(w.reason, '') <> 'OVERPAYMENT'), 0)::text AS payout_rows,
+        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+          WHERE w.deal_id = d.id AND w.purpose = 'PUBLIC_REFUND' AND w.status <> 'FAILED'), 0)::text AS refund_rows
       FROM deals d
       WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
-        AND d.erased_at IS NULL AND d.context->>'escrowFunded' = 'true'
+        AND d.erased_at IS NULL
+        AND (d.context->>'escrowFunded' = 'true'
+          OR EXISTS (SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id WHERE i.deal_id = d.id))
         AND (d.state NOT IN (${terminal})
           OR EXISTS (SELECT 1 FROM signing_keys sk WHERE sk.deal_id = d.id AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'))`);
-    return (rows as unknown as Array<{ chain: string; total_amount: string; fee_bps: number; paid: string }>).map((r) => ({
+    const whole = (v: string) => BigInt(v.split('.')[0]);
+    return (rows as unknown as Array<{
+      chain: string; total_amount: string; fee_bps: number; escrow_funded: boolean | null;
+      credited: string; payout_rows: string; refund_rows: string;
+    }>).map((r) => publicReserveRow({
       chain: r.chain,
-      funded: publicFundedNet({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
-      paidOut: BigInt(r.paid.split('.')[0]),
+      escrowFunded: r.escrow_funded === true,
+      fundedNet: publicFundedNet({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
+      credited: whole(r.credited), payoutRows: whole(r.payout_rows), refundRows: whole(r.refund_rows),
     }));
   }
 
