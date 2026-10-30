@@ -227,7 +227,9 @@
       "awaitingActivation": "Awaiting activation",
       "inProgress": "In progress",
       "disputed": "Disputed",
-      "claimRefund": "Refund available — claim it"
+      "claimRefund": "Refund available — claim it",
+      "fundOnChain": "Fund this deal on its chain",
+      "awaitingFundingOnChain": "Waiting for the buyer to fund on the deal’s chain"
     },
     "lcMode": "Issue as Letter of Credit",
     "lcModeHint": "Generates a formal documentary credit for this deal.",
@@ -1466,7 +1468,9 @@
         "SELLER": "Waiting for the seller's wallet",
         "BUYER": "Waiting for the buyer's wallet"
       },
-      "waitingOtherBody": "{{amount}} USDC released cannot be paid yet: that wallet cannot receive. It is paid out by itself once it can."
+      "waitingOtherBody": "{{amount}} USDC released cannot be paid yet: that wallet cannot receive. It is paid out by itself once it can.",
+      "fundingUnavailable": "Could not read where the funding stands. It is tried again in a few seconds.",
+      "heldPayment": "Payout held: the payment did not go through. It is tried again every few minutes."
     }
   },
   "escrowLookup": {

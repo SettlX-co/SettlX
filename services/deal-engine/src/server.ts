@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { DealRepository } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
+import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyRegistrationRefusal } from './deal-key-registration';
 import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
@@ -26,7 +27,7 @@ import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { keyAddress, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, assetBalance, findByMemo } from './rails/stellar';
-import { dealFeeFor, FEE_KEYS, validFeeBps, type FeeKey } from './settings';
+import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
@@ -1556,19 +1557,19 @@ async function publicMoneyWaitingForWallet(deal: any): Promise<Array<{ party: 'S
   try {
     const env = await securexEnv();
     const onChain = deal.escrowContractId ? (await cfg.sx.readDeal(deal.escrowContractId)).state : null;
-    const buyerStillFunding = !(deal.state === 'CANCELLED' || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
+    const funding = stillFunding(onChain, deal.state);
     const waiting: Array<{ party: 'SELLER' | 'BUYER'; amount: string }> = [];
     const parties = [
       { party: 'SELLER' as const, userId: deal.sellerId, wallet: deal.sellerPayoutWallet },
       { party: 'BUYER' as const, userId: deal.buyerId, wallet: deal.buyerRefundWallet },
     ];
     for (const p of parties) {
-      if (!p.userId || !p.wallet || (p.party === 'BUYER' && buyerStillFunding)) continue;
+      if (!p.userId || !p.wallet || (p.party === 'BUYER' && funding)) continue;
       const holder = await dealKeyAddress(p.userId, deal.id);
       if (!holder) continue;
       const balance = await cfg.sx.tokenBalance(holder);
-      if (balance === 0n) continue;
-      if ((await publicWalletReceives(deal.chain, p.wallet, stellarTrusts)) !== false) continue;
+      const receives = balance === 0n ? null : await publicWalletReceives(deal.chain, p.wallet, stellarTrusts);
+      if (!isWaitingForWallet({ party: p.party, wallet: p.wallet, holds: balance > 0n, receives, buyerStillFunding: funding })) continue;
       waiting.push({ party: p.party, amount: ethers.formatUnits(balance, env.decimals) });
     }
     return waiting;
@@ -1602,6 +1603,8 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
     payouts: rows.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
+      // HELD: the wallet cannot receive, or the payment itself keeps failing.
+      heldReason: heldReasonOf(w),
       createdAt: w.createdAt, updatedAt: w.updatedAt,
     })),
   });
@@ -4165,7 +4168,7 @@ app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, asy
  */
 async function feesView() {
   const s = await repo.getFeeSettings();
-  return { ...s, transferFeeBps: Number(DEPOSIT_FEE_BPS), transferFeeFixed: true };
+  return { ...s, minBps: FEE_BPS_MIN, maxBps: FEE_BPS_MAX, transferFeeBps: Number(DEPOSIT_FEE_BPS), transferFeeFixed: true };
 }
 
 app.get('/v1/admin/fees', { preHandler: requireSettlx }, async (_req, reply) => reply.send(await feesView()));
@@ -5261,7 +5264,8 @@ app.get('/v1/deals/:id/securex/deposits/:depositId/progress', { preHandler: requ
   const { id, depositId } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
-  if (partyOf((req as any).user, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  const refused = dealDepositProgressRefusal(partyOf((req as any).user, deal));
+  if (refused) return reply.code(refused.status).send({ error: refused.error });
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
   const [creditRow] = await repo.depositCredits([dep.id]);
@@ -5986,9 +5990,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // STUCK needs an operator; HELD is a public deal's payout waiting for the
   // party's wallet to be able to receive: routine, retried every pass, and
   // counted apart so it does not turn the map red.
-  const stuckAndHeld = await repo.stuckWithdrawals();
-  const stuckAll = stuckAndHeld.filter((w) => w.status !== 'HELD');
-  const heldAll = stuckAndHeld.filter((w) => w.status === 'HELD');
+  const { stuck: stuckAll, held: heldAll } = splitStuckAndHeld(await repo.stuckWithdrawals());
   const reserved = await publicReserved(env.decimals);
   const chains = await Promise.all(availableRails().map(async (network) => {
     const driver = drivers.find((d) => d.network === network);

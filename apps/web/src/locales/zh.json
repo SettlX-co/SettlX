@@ -227,7 +227,9 @@
       "awaitingActivation": "等待启用",
       "inProgress": "进行中",
       "disputed": "争议中",
-      "claimRefund": "可退款：去申请"
+      "claimRefund": "可退款：去申请",
+      "fundOnChain": "请在其所在的链上为这笔交易出资",
+      "awaitingFundingOnChain": "正在等待买方在交易所在的链上出资"
     },
     "lcMode": "以信用证方式开立",
     "lcModeHint": "为此交易生成正式的跟单信用证。",
@@ -1466,7 +1468,9 @@
         "SELLER": "等待卖方的钱包",
         "BUYER": "等待买方的钱包"
       },
-      "waitingOtherBody": "已释放的 {{amount}} USDC 暂时无法支付：该钱包无法接收。一旦可以，款项会自动发出。"
+      "waitingOtherBody": "已释放的 {{amount}} USDC 暂时无法支付：该钱包无法接收。一旦可以，款项会自动发出。",
+      "fundingUnavailable": "无法读取出资进度，几秒后会重试。",
+      "heldPayment": "付款已暂扣：支付未成功。系统每隔几分钟重试一次。"
     }
   },
   "escrowLookup": {

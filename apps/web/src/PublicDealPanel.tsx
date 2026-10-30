@@ -45,6 +45,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
   const chain = deal.chain ?? '';
   const chainName = t(`rails.railName.${chain}`, { defaultValue: chain });
   const [funding, setFunding] = useState<DealFunding | null>(null);
+  const [fundingFailed, setFundingFailed] = useState(false);
   const [payouts, setPayouts] = useState<DealPayouts | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -60,7 +61,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
 
   const refresh = useCallback(async () => {
     if (iAmBuyer && beforeFunding) {
-      try { setFunding(await api.securexDeposits(deal.id)); } catch { /* shown as absent */ }
+      try { setFunding(await api.securexDeposits(deal.id)); setFundingFailed(false); } catch { setFundingFailed(true); }
     }
     try { setPayouts(await api.dealPayouts(deal.id)); } catch { /* shown as absent */ }
   }, [deal.id, iAmBuyer, beforeFunding]);
@@ -145,6 +146,10 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
         <p className="mt-5 text-sm text-cream-dim">{t('rails.public.sellerWaiting', { chain: chainName })}</p>
       )}
 
+      {iAmBuyer && beforeFunding && !funding && fundingFailed && (
+        <p className="mt-5 text-sm text-red-600 dark:text-red-400">{t('rails.public.fundingUnavailable')}</p>
+      )}
+
       {/* ---- the buyer funds on the deal's chain ---- */}
       {iAmBuyer && beforeFunding && funding && (
         <div className="mt-6 space-y-4">
@@ -167,9 +172,12 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
             </div>
           ) : (
             <>
-              <p className="text-sm text-cream-dim">
-                {t('rails.public.missing', { missing: m(funding.missing) })}
-              </p>
+              {/* With a deposit open, "what to send" below says it; a missing of 0 above it would read as nothing to do. */}
+              {!active && (
+                <p className="text-sm text-cream-dim">
+                  {t('rails.public.missing', { missing: m(funding.shortfall) })}
+                </p>
+              )}
 
               {!active && (
                 <div className="space-y-2">
@@ -319,16 +327,18 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                   <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                     <span>{t('rails.public.sentNet', { net: m(p.net) })}</span>
                     <span className="text-cream-dim text-xs">{t('rails.public.feeOf', { fee: m(p.fee), gross: m(p.gross) })}</span>
-                    {p.payTx && (
-                      <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer" href={TX_LINK[p.network](p.payTx)}>{t('dealDetail.tx')}</a>
-                    )}
+                    {p.payTx && (TX_LINK[p.network]
+                      ? <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer" href={TX_LINK[p.network](p.payTx)}>{t('dealDetail.tx')}</a>
+                      : <span className="font-mono text-xs text-cream-dim" title={p.payTx}>{p.payTx.slice(0, 10)}…</span>)}
                     <span className="text-cream-dim/70 text-xs">{new Date(p.updatedAt).toLocaleString()}</span>
                   </div>
                   <p className="text-cream-dim/70 text-xs font-mono break-all">→ {p.destination}</p>
                   {p.status === 'HELD' && (
                     <div className="text-xs space-y-0.5">
                       <p className="text-red-600 dark:text-red-400">
-                        {p.party === me ? t('rails.public.heldMine', { reason: defaultReason }) : t('rails.public.heldOther')}
+                        {p.heldReason === 'WALLET'
+                          ? (p.party === me ? t('rails.public.heldMine', { reason: defaultReason }) : t('rails.public.heldOther'))
+                          : t('rails.public.heldPayment')}
                       </p>
                       {p.error && <p className="text-cream-dim/70 break-words">{p.error}</p>}
                     </div>

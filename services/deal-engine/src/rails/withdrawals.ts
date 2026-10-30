@@ -13,6 +13,7 @@
  * hot wallet from the vaults for it, and it is paid as soon as that lands.
  * Requests are only accepted up to what a rail's reserves hold in total.
  */
+import { HELD_WALLET_ERROR } from './public-views';
 
 export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD';
 
@@ -116,7 +117,7 @@ export async function runWithdrawals(d: WithdrawalDeps)
       if (!receives) {
         await d.update(w.id, {
           status: 'HELD',
-          error: 'the wallet cannot receive on this chain (on Stellar: the account must exist and hold the USDC trustline); retried every few minutes',
+          error: HELD_WALLET_ERROR,
         });
         held++;
         continue;

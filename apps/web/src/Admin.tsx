@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, COUNTRIES, FEE_BPS_MAX, FEE_BPS_MIN } from './api';
+import { api, COUNTRIES } from './api';
+import { bpsOfPercent } from './fee-percent';
 import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
@@ -177,14 +178,6 @@ function BankCurrencies() {
   );
 }
 
-/** A fee typed as a percentage ("1", "0.5") in basis points, or null when it is not a number the server will take. */
-function bpsOf(percent: string): number | null {
-  const v = percent.trim().replace(',', '.');
-  if (!/^d+(.d{0,2})?$/.test(v)) return null;
-  const bps = Math.round(Number(v) * 100);
-  return bps >= FEE_BPS_MIN && bps <= FEE_BPS_MAX ? bps : null;
-}
-
 /**
  * The platform's fees (SettlX operators). The deal fee is a setting for each
  * kind of deal, charged on deals created afterwards (a deal keeps the fee it
@@ -202,6 +195,9 @@ function Fees() {
     setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100) });
   };
   useEffect(() => { api.adminFees().then(adopt).catch((e) => toast.error(e.message)); }, []);
+
+  // Within the server's own bounds, which it sends with the fees.
+  const bpsOf = (percent: string) => (fees ? bpsOfPercent(percent, fees.minBps, fees.maxBps) : null);
 
   const save = async (key: FeeKey) => {
     const bps = bpsOf(draft[key]);
@@ -225,7 +221,7 @@ function Fees() {
             <span className="text-cream-dim text-sm">%</span>
           </span>
           <span className={`text-xs mt-1 block ${bps === null ? 'text-red-600 dark:text-red-400' : 'text-cream-dim/60'}`}>
-            {bps === null ? t('admin.fees.invalid', { min: FEE_BPS_MIN / 100, max: FEE_BPS_MAX / 100 }) : hint}
+            {bps === null ? t('admin.fees.invalid', { min: (fees?.minBps ?? 0) / 100, max: (fees?.maxBps ?? 0) / 100 }) : hint}
           </span>
         </label>
         <button type="submit" className="btn text-sm" disabled={!changed || busy !== ''}>

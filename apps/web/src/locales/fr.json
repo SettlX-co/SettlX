@@ -227,7 +227,9 @@
       "awaitingActivation": "En attente d'activation",
       "inProgress": "En cours",
       "disputed": "En litige",
-      "claimRefund": "Remboursement disponible — le réclamer"
+      "claimRefund": "Remboursement disponible — le réclamer",
+      "fundOnChain": "Financez ce deal sur sa chaîne",
+      "awaitingFundingOnChain": "En attente que l’acheteur finance sur la chaîne du deal"
     },
     "lcMode": "Émettre comme lettre de crédit",
     "lcModeHint": "Génère un crédit documentaire formel pour cette transaction.",
@@ -1466,7 +1468,9 @@
         "SELLER": "En attente du portefeuille du vendeur",
         "BUYER": "En attente du portefeuille de l’acheteur"
       },
-      "waitingOtherBody": "{{amount}} USDC libérés ne peuvent pas encore être payés : ce portefeuille ne peut pas recevoir. Le paiement part tout seul dès qu’il le pourra."
+      "waitingOtherBody": "{{amount}} USDC libérés ne peuvent pas encore être payés : ce portefeuille ne peut pas recevoir. Le paiement part tout seul dès qu’il le pourra.",
+      "fundingUnavailable": "Impossible de lire l’état du financement. Nouvel essai dans quelques secondes.",
+      "heldPayment": "Paiement retenu : le règlement n’a pas abouti. Nouvel essai toutes les quelques minutes."
     }
   },
   "escrowLookup": {

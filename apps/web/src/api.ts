@@ -33,12 +33,11 @@ export interface MyProfile {
 /** The platform's fees (SettlX operators): the deal fees are settings, the transfer fee is fixed in the Ethereum contracts. */
 export interface AdminFees {
   dealFeeSecureBps: number; dealFeePublicBps: number;
+  /** The server's bounds for a deal fee, in basis points. */
+  minBps: number; maxBps: number;
   transferFeeBps: number; transferFeeFixed: boolean;
 }
 export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
-/** The server's bounds for a deal fee, in basis points. */
-export const FEE_BPS_MIN = 0;
-export const FEE_BPS_MAX = 1000;
 /** One person as a SettlX operator sees them. */
 export interface AdminPerson {
   person: {
@@ -473,6 +472,8 @@ export interface PublicPayout {
   reason: 'OVERPAYMENT' | 'BUFFER' | 'REFUND' | null;
   network: RailNetwork; destination: string; gross: string; fee: string; net: string;
   status: 'REQUESTED' | 'BURNED' | 'PAID' | 'HELD'; payTx: string | null; error: string | null;
+  /** HELD only: the wallet cannot receive, or the payment itself keeps failing. */
+  heldReason?: 'WALLET' | 'PAYMENT' | null;
   createdAt: string; updatedAt: string;
 }
 export interface DealPayouts {
