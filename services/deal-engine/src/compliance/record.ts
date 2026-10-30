@@ -84,7 +84,7 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
   return {
     deal: {
       id: deal.id, reference: deal.reference, state: deal.state, settlementChain: deal.settlementChain,
-      fundingMethod: deal.fundingMethod, payoutMethod: deal.payoutMethod,
+      rail: deal.rail,
       createdAt: deal.createdAt, proposedAt: deal.proposedAt, activatedAt: deal.activatedAt, completedAt: deal.completedAt,
       updatedAt: deal.updatedAt, escrow: deal.escrowContractId ?? deal.escrowAddress ?? null,
     },

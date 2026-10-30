@@ -53,8 +53,18 @@ export const deals = pgTable('deals', {
   // Settlement rail chosen at creation — CRYPTO funds/pays automatically as
   // today; FIAT defers funding to a dealId-scoped bank transfer (buyer side)
   // or queues a manual wire for operator traceability (seller payout side).
-  fundingMethod: text('funding_method').notNull().default('CRYPTO'), // CRYPTO | FIAT
-  payoutMethod: text('payout_method').notNull().default('CRYPTO'),  // CRYPTO | FIAT
+  /** PUBLIC | SECURE, stamped at creation from the parties' shared mode. Never changes. */
+  privacy: text('privacy').notNull().default('SECURE'),
+  /** FIAT | CRYPTO. Funding and payout always use the same rail. */
+  rail: text('rail').notNull().default('CRYPTO'),
+  /** Fiat deals: ISO 4217 code. */
+  currency: text('currency'),
+  /** Public crypto deals: the rails Network the money comes in and goes out on. */
+  chain: text('chain'),
+  buyerBankAccountId: uuid('buyer_bank_account_id'),
+  sellerBankAccountId: uuid('seller_bank_account_id'),
+  buyerRefundWallet: text('buyer_refund_wallet'),
+  sellerPayoutWallet: text('seller_payout_wallet'),
   // Ancillary-cost buffer: 10% of totalAmount, funded alongside the invoice,
   // returned to the buyer at COMPLETED if unused.
   bufferAmount: numeric('buffer_amount', { precision: 20, scale: 7 }),
@@ -174,6 +184,29 @@ export const withdrawalDestinations = pgTable('withdrawal_destinations', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const bankAccounts = pgTable('bank_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  holderName: text('holder_name').notNull(),
+  accountNumber: text('account_number').notNull(),
+  bic: text('bic'),
+  bankName: text('bank_name'),
+  currency: text('currency').notNull(),
+  label: text('label'),
+  /** Set by a SettlX operator after checking the holder against KYC; cleared by any edit. */
+  verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  verifiedBy: uuid('verified_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** The currencies Banque Delubac holds: what a fiat deal may be in. */
+export const fiatCurrencies = pgTable('fiat_currencies', {
+  code: text('code').primaryKey(),
+  addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  addedBy: uuid('added_by'),
+});
+
 // Bank-transfer funding requests: manual-reconciliation rail (no real banking
 // partner is integrated) — a customer declares an incoming wire with a unique
 // reference, an operator matches it against the real bank statement and
@@ -268,6 +301,10 @@ export const customers = pgTable('customers', {
   userId: uuid('user_id').notNull(),
   party: text('party').notNull(),       // 'BUYER' | 'SELLER'
   displayName: text('display_name'),
+  /** PUBLIC | SECURE. Set only by a SettlX operator. New users are public. */
+  mode: text('mode').notNull().default('PUBLIC'),
+  /** FIAT | CRYPTO | BOTH. Chosen by the user; a secure user is CRYPTO. */
+  rails: text('rails').notNull().default('CRYPTO'),
   /** As on `operators`. A customer can be issued a temporary password too. */
   mustChangePassword: boolean('must_change_password').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

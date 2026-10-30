@@ -178,6 +178,11 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     scope: { kind: 'user', column: 'userId' },
     text: ['label'],
   },
+  bank_accounts: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'userId' },
+    text: ['holderName', 'accountNumber', 'bic', 'bankName', 'label'],
+  },
   controller_profiles: {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },

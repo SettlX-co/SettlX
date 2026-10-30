@@ -239,6 +239,13 @@
       "when": 1793178000000,
       "tag": "0033_kyb",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793264400000,
+      "tag": "0034_platform_modes",
+      "breakpoints": true
     }
   ]
 }

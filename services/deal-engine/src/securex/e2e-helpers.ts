@@ -75,7 +75,7 @@ export async function operatorSession(): Promise<Session> {
 
 export async function newDeal(buyer: Session, seller: Session, totalAmount = '1000.00'): Promise<string> {
   const deal = await buyer.call('POST', '/v1/deals', {
-    sellerId: seller.userId, totalAmount, buyerCountry: 'FR', fundingMethod: 'CRYPTO',
+    sellerId: seller.userId, totalAmount, buyerCountry: 'FR', rail: 'CRYPTO',
     hsCode: '080131', originCountry: 'CI', destinationCountry: 'FR',
     assetDescription: 'E2E cashew, 2 t',
   });

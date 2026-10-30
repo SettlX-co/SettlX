@@ -18,7 +18,7 @@ const env: SecurexEnv = {
 
 const deal: SettlementDeal = {
   id: '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', totalAmount: '1000.00', feeBps: 200,
-  buyerId: 'b', sellerId: 's', fundingMethod: 'CRYPTO', timelockWindowSecs: 30 * 86400,
+  buyerId: 'b', sellerId: 's', rail: 'CRYPTO', timelockWindowSecs: 30 * 86400,
   escrowContractId: null,
 };
 const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
@@ -77,7 +77,7 @@ describe('creating the escrow', () => {
 
   it('refuses a deal to be funded by bank transfer', async () => {
     const { s } = harness();
-    await expect(s.provision({ ...deal, fundingMethod: 'FIAT' })).rejects.toThrow(/crypto/);
+    await expect(s.provision({ ...deal, rail: 'FIAT' })).rejects.toThrow(/crypto/);
   });
 });
 

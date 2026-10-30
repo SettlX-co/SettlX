@@ -20,7 +20,7 @@ export interface SettlementDeal {
   feeBps: number;
   buyerId: string | null;
   sellerId: string | null;
-  fundingMethod?: string | null;
+  rail?: string | null;
   timelockWindowSecs?: number | null;
   escrowContractId: string | null;
 }
@@ -99,7 +99,7 @@ export class SecurexSettlement {
   }
 
   async provision(deal: SettlementDeal): Promise<{ contractId: string; timelockWindowSecs: number; txHash: string }> {
-    if (deal.fundingMethod && deal.fundingMethod !== 'CRYPTO') {
+    if (deal.rail && deal.rail !== 'CRYPTO') {
       throw new Error('a SecureX deal is funded in crypto; bank-transfer funding is not available on SecureX');
     }
     const { buyer, seller } = await this.parties(deal);

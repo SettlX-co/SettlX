@@ -504,8 +504,7 @@ const createDealSchema = {
       originCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       destinationCountry: { type: 'string', pattern: '^[A-Z]{2}$' },
       incoterm: { type: 'string', enum: [...INCOTERMS_2020] },
-      fundingMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
-      payoutMethod: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
+      rail: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
     },
   },
 };
@@ -1350,8 +1349,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         payoutCurrency: b.payoutCurrency ?? 'USDC',
         totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
         bufferAmount,
-        fundingMethod: b.fundingMethod ?? 'CRYPTO',
-        payoutMethod: b.payoutMethod ?? 'CRYPTO',
+        rail: b.rail ?? 'CRYPTO',
         fundedAmount, context: emptyContext,
         // Fixed now, read later: a deal stays on the chain it was made on
         // even if this deployment moves (chain-wallets.ts chainOf).
@@ -2094,7 +2092,7 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; cont
  * already be provisioned (finalise/cosign does this for every deal regardless
  * of funding method, since a fiat-funded deal still needs a contract to mint
  * into once its bank transfer is confirmed). Called immediately for
- * fundingMethod=CRYPTO; the FIAT path funds via a bank transfer confirmation
+ * rail=CRYPTO; the FIAT path funds via a bank transfer confirmation
  * instead (fundEscrowFromWire) and calls finalizeActivation directly.
  */
 async function activateDeal(dealId: string): Promise<{ state: string; controllerId?: string; fundTxHash?: string }> {
@@ -2166,7 +2164,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   await repo.setRefundDeadline(id, new Date(Date.now() + timelockWindowSecs * 1000));
 
   const deal = await repo.get(id);
-  if (deal?.fundingMethod === 'FIAT') {
+  if (deal?.rail === 'FIAT') {
     // Funding deferred to a dealId-scoped bank transfer — see /v1/transfers/bank/:id/confirm.
     await repo.markProposalExecuted(id, 'FINALISE', '');
     // The fee is no longer added on top. It is drawn FROM the buffer at
@@ -3233,7 +3231,7 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
     const deal = await repo.get(dealId);
     if (!deal) return reply.code(404).send({ error: 'deal not found' });
     if (deal.buyerId !== u.userId) return reply.code(403).send({ error: 'only this deal\'s buyer can fund it' });
-    if (deal.fundingMethod !== 'FIAT') return reply.code(409).send({ error: 'this deal is not set up for fiat funding' });
+    if (deal.rail !== 'FIAT') return reply.code(409).send({ error: 'this deal is not set up for fiat funding' });
   }
   const row = await repo.createBankTransferRequest({
     userId: u.userId, amount: String(amount), currency, note: typeof note === 'string' ? note.slice(0, 300) : undefined,
@@ -3893,7 +3891,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   // on-chain exactly as above, but queue a wire so an operator can pay them
   // by bank and track it — no burn/deduction of the crypto balance.
   const dealForPayout = await repo.get(id);
-  if (dealForPayout?.payoutMethod === 'FIAT' && dealForPayout.sellerId) {
+  if (dealForPayout?.rail === 'FIAT' && dealForPayout.sellerId) {
     await repo.createBankTransferRequest({
       userId: dealForPayout.sellerId,
       amount: m.trancheAmount ?? String((Number(dealForPayout.totalAmount) * m.pct) / 100),

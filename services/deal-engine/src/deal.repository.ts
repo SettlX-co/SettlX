@@ -106,8 +106,7 @@ export class DealRepository {
     hsCode?: string;
     originCountry?: string;
     destinationCountry?: string;
-    fundingMethod?: string;
-    payoutMethod?: string;
+    rail?: string;
     bufferAmount?: string;
     settlementChain?: 'stellar' | 'securex';
   }) {
@@ -145,8 +144,7 @@ export class DealRepository {
       feeBps: input.feeBps,
       feeAmount: input.feeAmount,
       feePayer: input.feePayer ?? 'BUYER',
-      fundingMethod: input.fundingMethod ?? 'CRYPTO',
-      payoutMethod: input.payoutMethod ?? 'CRYPTO',
+      rail: input.rail ?? 'CRYPTO',
       bufferAmount: input.bufferAmount,
       fundedAmount: input.fundedAmount,
       state: 'DRAFT',
