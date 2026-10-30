@@ -7,8 +7,8 @@ import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
 import { amountsOf, chainDealId } from './securex/actions';
 import { availableRails, type Network } from './rails/runtime';
-import { stellarRail, devnetReceiver, devnetPay, assetBalance } from './rails/stellar';
-import { sepoliaRail, devnetDeposit } from './rails/sepolia';
+import { stellarRail, devnetReceiver, assetBalance } from './rails/stellar';
+import { sepoliaRail } from './rails/sepolia';
 import { depositNet, withdrawNet } from './rails/fees';
 import { publicFundedNet } from './rails/reserve';
 
@@ -290,19 +290,29 @@ async function runChain(chain: Network, op: Session, secure: Secure | null, deci
   const { toFund } = amountsOf({ totalAmount: deal.totalAmount, feeBps: Number(deal.feeBps) }, decimals);
   check('it asks for just enough that, less 0.2%, the price and the buffer are covered',
     base(dep.net) >= toFund && base(dep.net) - toFund < 10n ** BigInt(Math.max(decimals - 3, 0)), `${dep.amount} -> ${dep.net} for ${units(toFund)}`);
-  const paidGross = BigInt(dep.amountUnits) + base(EXTRA);
-  const payTx = chain === 'stellar-testnet'
-    ? await devnetPay(stellarRail()!, dep.address, paidGross)
-    : await devnetDeposit(sepoliaRail()!, paidGross, dep.address);
-  console.log(`  paid ${units(paidGross)} on ${chain} (asked ${dep.amount}): ${payTx}`);
+  // The over-payment: a second deposit for EXTRA, opened while the first is
+  // still open (a buyer may bring up to the whole shortfall another way), so
+  // together they bring more than the deal needs. Both are paid through the
+  // engine's own devnet route: its rail and its nonce manager on the shared
+  // operator key, never a second one in this process.
+  const extra = await buyer.call('POST', `/v1/deals/${id}/securex/deposits`, { amount: EXTRA });
+  const paidGross = BigInt(dep.amountUnits) + BigInt(extra.amountUnits);
+  for (const d of [dep, extra]) {
+    const paid = await buyer.call('POST', `/v1/deals/${id}/securex/deposits/${d.id}/devnet-pay`, {});
+    console.log(`  paid ${d.amount} on ${chain}: ${paid.txHash}`);
+  }
+  console.log(`  paid ${units(paidGross)} in all (the deal asked ${dep.amount})`);
 
+  const ours = (f: any) => (f.deposits ?? []).filter((x: any) => x.id === dep.id || x.id === extra.id);
   const credited = await waitFor(() => buyer.call('GET', `/v1/deals/${id}/securex/deposits`),
-    (f: any) => f.deposits?.[0]?.status === 'CREDITED' && base(f.deposits[0].received) >= paidGross, CREDIT_WAIT_MS);
-  const d0 = credited.value.deposits?.[0];
-  check('the whole payment was credited to the buyer\'s deal address, less 0.2%',
-    !credited.timedOut && base(d0.credited) === depositNet(paidGross), credited.timedOut ? `timed out: ${JSON.stringify(d0)}` : JSON.stringify(d0));
-  if (credited.timedOut) throw new Error('the deposit was not credited');
-  const creditedNet = base(d0.credited);
+    (f: any) => ours(f).length === 2 && ours(f).every((x: any) => x.status === 'CREDITED'), CREDIT_WAIT_MS);
+  const both = ours(credited.value);
+  const creditedNet: bigint = both.reduce((t: bigint, x: any) => t + base(x.credited), 0n);
+  check('both payments were credited to the buyer\'s deal address, each less 0.2%',
+    !credited.timedOut && creditedNet === depositNet(BigInt(dep.amountUnits)) + depositNet(BigInt(extra.amountUnits)),
+    credited.timedOut ? `timed out: ${JSON.stringify(both)}` : JSON.stringify(both));
+  if (credited.timedOut) throw new Error('the deposits were not credited');
+  check('together more than the deal needs', creditedNet > toFund, `${units(creditedNet)} vs ${units(toFund)}`);
   const reservedFunding = (await mapOf(op, chain, decimals)).reserved - reservedBefore;
   check('while it waits for finalise, the chain reserves what the deposit brought', reservedFunding === creditedNet,
     `${units(reservedFunding)} vs ${units(creditedNet)}`);
@@ -464,9 +474,8 @@ async function cancelBeforeFunding(chain: Network, op: Session, decimals: number
   const buyerAddr = await registerKey(buyer, buyerVault, id);
   const dep = await buyer.call('POST', `/v1/deals/${id}/securex/deposits`, {});
   const paidGross = BigInt(dep.amountUnits);
-  const payTx = chain === 'stellar-testnet'
-    ? await devnetPay(stellarRail()!, dep.address, paidGross)
-    : await devnetDeposit(sepoliaRail()!, paidGross, dep.address);
+  // Through the engine's own devnet route: its nonce manager on the shared operator key.
+  const { txHash: payTx } = await buyer.call('POST', `/v1/deals/${id}/securex/deposits/${dep.id}/devnet-pay`, {});
   console.log(`  paid ${units(paidGross)} on ${chain}: ${payTx}`);
   const credited = await waitFor(() => buyer.call('GET', `/v1/deals/${id}/securex/deposits`),
     (f: any) => f.deposits?.[0]?.status === 'CREDITED', CREDIT_WAIT_MS);
