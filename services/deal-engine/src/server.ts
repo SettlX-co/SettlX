@@ -24,6 +24,7 @@ import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { keyAddress, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, assetBalance, findByMemo } from './rails/stellar';
+import { dealFeeFor, FEE_KEYS, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
@@ -492,7 +493,6 @@ const createDealSchema = {
       // as a raw, query-dumping 500, and "-500" was silently accepted,
       // creating a negative-amount DRAFT deal.
       totalAmount: { type: 'string', pattern: '^\\d+(\\.\\d{1,2})?$' },
-      feeBps: { type: 'integer', minimum: 0, maximum: 10000 },
       lcMode: { type: 'boolean' },
       assetDescription: { type: 'string' },
       productType: { type: 'string', enum: ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'] },
@@ -527,11 +527,9 @@ const createDealSchema = {
 // back to the buyer at COMPLETED if unused (controller fees, etc.).
 const BUFFER_BPS = 1000;
 
-// The platform's fee on a deal: 2% of the price, paid by the buyer out of the
-// buffer above. One constant for both chains -- the Stellar route had this as
-// a bare `?? 200` and the SecureX route as a bare `0`, which is how the two
-// came to charge different amounts for the same service without anyone
-// deciding that they should.
+// The platform's fee on a deal is a setting (settings.ts), 2% secure and 1%
+// public by default; POST /v1/deals reads it. This is only the default the
+// SecureX demo route (/v1/securex/deals) takes when its caller names none.
 const DEAL_FEE_BPS = 200;
 
 // Health
@@ -1372,7 +1370,9 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // nothing isn't meaningful and would divide-by-zero-adjacent every % based
   // milestone/buffer computation downstream.
   if (Number(totalAmount) <= 0) return reply.code(400).send({ error: 'totalAmount must be greater than zero' });
-  const feeBps = b.feeBps ?? DEAL_FEE_BPS;
+  // The fee is the platform's setting for the deal's privacy, never the request's: SettlX sets it,
+  // and the deal keeps the fee it was created with.
+  const feeBps = dealFeeFor(checked.stamp.privacy, await repo.getFeeSettings());
   const feeAmount = computeFee(totalAmount, feeBps);
   const bufferAmount = computeFee(totalAmount, BUFFER_BPS);
   const fundedAmount = Number(totalAmount).toFixed(7);
@@ -4025,6 +4025,32 @@ app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, asy
   await repo.removeFiatCurrency(code);
   await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_REMOVED', { code });
   return reply.send(await repo.listFiatCurrencies());
+});
+
+/**
+ * The platform's deal fees, in basis points: one for secure deals, one for
+ * public ones. Changing one affects deals created afterwards; a deal keeps the
+ * fee it was created with. The transfer fee is shown for reference only: it is
+ * fixed in the Ethereum contracts and is not a setting.
+ */
+async function feesView() {
+  const s = await repo.getFeeSettings();
+  return { ...s, transferFeeBps: Number(DEPOSIT_FEE_BPS), transferFeeFixed: true };
+}
+
+app.get('/v1/admin/fees', { preHandler: requireSettlx }, async (_req, reply) => reply.send(await feesView()));
+
+app.put('/v1/admin/fees', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const { key, bps } = ((req.body as any) ?? {}) as { key?: unknown; bps?: unknown };
+  if (typeof key !== 'string' || !(FEE_KEYS as string[]).includes(key)) {
+    return reply.code(400).send({ error: `key must be one of ${FEE_KEYS.join(', ')}` });
+  }
+  if (!validFeeBps(bps)) return reply.code(400).send({ error: 'bps must be a whole number from 0 to 1000' });
+  const { from, to } = await repo.setFeeSetting(key as FeeKey, bps, u.sub);
+  // Setting it to what it already is changes nothing, and is not recorded as a change.
+  if (from !== to) await repo.recordAudit(null, u.sub, 'FEE_SETTING_CHANGED', { key, from, to });
+  return reply.send(await feesView());
 });
 
 // ===========================================================================

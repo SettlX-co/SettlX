@@ -8,6 +8,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
+import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -1478,6 +1479,29 @@ export class DealRepository {
 
   async removeFiatCurrency(code: string): Promise<void> {
     await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+  }
+
+  /** The deal fees SettlX has set; the default for any that has no row. */
+  async getFeeSettings(): Promise<Record<FeeKey, number>> {
+    const rows = await db.select().from(schema.platformSettings);
+    const out = { ...FEE_DEFAULTS };
+    for (const r of rows) if ((FEE_KEYS as string[]).includes(r.key)) out[r.key as FeeKey] = r.value;
+    return out;
+  }
+
+  /** Set one deal fee, reading the one it replaces in the same transaction. */
+  async setFeeSetting(key: FeeKey, bps: number, operatorId: string): Promise<{ from: number; to: number }> {
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(schema.platformSettings)
+        .where(eq(schema.platformSettings.key, key)).for('update');
+      await tx.insert(schema.platformSettings)
+        .values({ key, value: bps, updatedBy: operatorId })
+        .onConflictDoUpdate({
+          target: schema.platformSettings.key,
+          set: { value: bps, updatedAt: new Date(), updatedBy: operatorId },
+        });
+      return { from: before?.value ?? FEE_DEFAULTS[key], to: bps };
+    });
   }
 
   /** How many secure deals this user is a party to that are not over yet. */

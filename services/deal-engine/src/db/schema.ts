@@ -207,6 +207,14 @@ export const fiatCurrencies = pgTable('fiat_currencies', {
   addedBy: uuid('added_by'),
 });
 
+/** Platform settings SettlX keeps in the admin interface (deal fees, in basis points). */
+export const platformSettings = pgTable('platform_settings', {
+  key: text('key').primaryKey(),
+  value: integer('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: uuid('updated_by'),
+});
+
 // Bank-transfer funding requests: manual-reconciliation rail (no real banking
 // partner is integrated) — a customer declares an incoming wire with a unique
 // reference, an operator matches it against the real bank statement and

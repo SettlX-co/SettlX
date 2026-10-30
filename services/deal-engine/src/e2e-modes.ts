@@ -201,6 +201,8 @@ async function main() {
     ['POST', `/v1/admin/bank-accounts/${buyerAcct.id}/verify`, {}],
     ['POST', '/v1/admin/fiat-currencies', { code: 'GBP' }],
     ['DELETE', '/v1/admin/fiat-currencies/EUR'],
+    ['GET', '/v1/admin/fees'],
+    ['PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 1 }],
   ];
   for (const [m, p, b] of adminCalls) {
     await refusedWith(`a customer may not ${m} ${p.replace(/[0-9a-f-]{36}/g, ':id')}`, 403, null, answer(fiatBuyer, m, p, b));
@@ -362,12 +364,39 @@ async function main() {
     } else check('the drift deal is created', false, JSON.stringify(drift.body));
   }
 
+  // ---- fees are settings ---------------------------------------------------
+  if (chain) {
+    const fees = await answer(op, 'GET', '/v1/admin/fees');
+    check('SettlX reads the fees: 2% secure, 1% public, and the transfer fee is fixed',
+      fees.status === 200 && fees.body?.dealFeeSecureBps === 200 && fees.body?.dealFeePublicBps === 100
+        && fees.body?.transferFeeBps === 20 && fees.body?.transferFeeFixed === true, JSON.stringify(fees.body));
+    await refusedWith('a fee above 10% is refused', 400, null, answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 1001 }));
+    await refusedWith('a fractional fee is refused', 400, null, answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 1.5 }));
+    await refusedWith('an unknown fee is refused', 400, null, answer(op, 'PUT', '/v1/admin/fees', { key: 'transferFeeBps', bps: 10 }));
+    const before = await createDeal(cryptoBuyer, cryptoSeller.userId!, { chain, buyerRefundWallet: walletOn(chain) });
+    check('a public deal made at the default carries 1%', before.status === 201 && (await repo.get(before.body?.id))?.feeBps === 100,
+      `${before.status} ${JSON.stringify(before.body)}`);
+    const set = await answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 75 });
+    check('SettlX sets the public fee to 0.75%', set.status === 200 && set.body?.dealFeePublicBps === 75 && set.body?.dealFeeSecureBps === 200, JSON.stringify(set.body));
+    try {
+      // A feeBps in the request is ignored: the fee is the setting's.
+      const after = await createDeal(cryptoBuyer, cryptoSeller.userId!, { chain, buyerRefundWallet: walletOn(chain), feeBps: 5 });
+      check('a public deal made now carries 0.75%, whatever the request says',
+        after.status === 201 && (await repo.get(after.body?.id))?.feeBps === 75, `${after.status} ${JSON.stringify(after.body)}`);
+      check('a deal made before keeps its fee', (await repo.get(before.body?.id))?.feeBps === 100);
+    } finally {
+      const back = await answer(op, 'PUT', '/v1/admin/fees', { key: 'dealFeePublicBps', bps: 100 });
+      check('and SettlX sets it back to 1%', back.status === 200 && back.body?.dealFeePublicBps === 100, JSON.stringify(back.body));
+    }
+  }
+
   // ---- secure: unchanged --------------------------------------------------
   const s = await createDeal(secBuyer, secSeller.userId!, { rail: 'CRYPTO' });
   check('a secure deal is created as before', s.status === 201, `${s.status} ${JSON.stringify(s.body)}`);
   if (s.body?.id) {
     const d = await repo.get(s.body.id);
     check('stamped secure, crypto, no chain', d?.privacy === 'SECURE' && d?.rail === 'CRYPTO' && !d?.chain && !d?.currency);
+    check('and it carries the secure fee, 2%', d?.feeBps === 200, String(d?.feeBps));
     await submit(secBuyer, s.body.id);
     const acc = await answer(secSeller, 'POST', `/v1/deals/${s.body.id}/accept`, await acceptBody(secSeller, s.body.id, {}));
     check('and accepted as before', acc.status === 200 && (await repo.get(s.body.id))?.state === 'ACCEPTED', `${acc.status} ${JSON.stringify(acc.body).slice(0, 300)}`);
@@ -478,7 +507,7 @@ async function main() {
   check('a secure user\'s account is unchanged', secAcct.body?.mode !== 'PUBLIC', JSON.stringify(secAcct.body).slice(0, 200));
 
   // ---- the audit log ------------------------------------------------------
-  const events = await auditSince(auditFrom, ['CUSTOMER_MODE_CHANGED', 'BANK_ACCOUNT_VERIFIED', 'FIAT_CURRENCY_ADDED', 'FIAT_CURRENCY_REMOVED', 'CUSTOMER_SELF_REGISTERED']);
+  const events = await auditSince(auditFrom, ['FEE_SETTING_CHANGED', 'CUSTOMER_MODE_CHANGED', 'BANK_ACCOUNT_VERIFIED', 'FIAT_CURRENCY_ADDED', 'FIAT_CURRENCY_REMOVED', 'CUSTOMER_SELF_REGISTERED']);
   const of = (t: string) => events.filter((e) => e.eventType === t);
   check('every mode change is audited, from and to',
     of('CUSTOMER_MODE_CHANGED').some((e) => e.payload?.userId === secBuyer.userId && e.payload?.from === 'PUBLIC' && e.payload?.to === 'SECURE')
@@ -488,6 +517,10 @@ async function main() {
   check('currency changes are audited', of('FIAT_CURRENCY_ADDED').some((e) => e.payload?.code === 'XTS')
     && of('FIAT_CURRENCY_REMOVED').some((e) => e.payload?.code === 'XTS'));
   check('a signup records its mode and rails', of('CUSTOMER_SELF_REGISTERED').some((e) => e.payload?.mode === 'PUBLIC' && e.payload?.rails === 'FIAT'));
+  if (chain) check('a fee change is audited, key, from and to',
+    of('FEE_SETTING_CHANGED').some((e) => e.payload?.key === 'dealFeePublicBps' && e.payload?.from === 100 && e.payload?.to === 75)
+      && of('FEE_SETTING_CHANGED').some((e) => e.payload?.key === 'dealFeePublicBps' && e.payload?.from === 75 && e.payload?.to === 100),
+    JSON.stringify(of('FEE_SETTING_CHANGED').map((e) => e.payload)).slice(0, 400));
   check('the operator is the actor', of('CUSTOMER_MODE_CHANGED').every((e) => e.actor && e.actor !== secBuyer.userId));
 
   console.log(failures ? `\nFAIL: ${failures}` : '\nPASS');
