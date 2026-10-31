@@ -5,17 +5,26 @@
 // fiat rails.
 const updates: Array<Record<string, unknown>> = [];
 let customerRow: Record<string, unknown> | undefined;
+/** What the next plain selects answer, in order; once empty, `customerRow`. */
+const selectQueue: unknown[][] = [];
 
 jest.mock('./db/client', () => {
   const select = () => {
     const q: any = {
-      from: () => q, where: () => q, limit: () => q,
-      then: (res: (v: unknown) => unknown) => res(customerRow ? [customerRow] : []),
+      from: () => q, innerJoin: () => q, where: () => q, limit: () => q,
+      then: (res: (v: unknown) => unknown) => res(selectQueue.length ? selectQueue.shift() : customerRow ? [customerRow] : []),
     };
     return q;
   };
   const update = () => ({
-    set: (values: Record<string, unknown>) => ({ where: async () => { updates.push(values); } }),
+    set: (values: Record<string, unknown>) => ({
+      where: () => {
+        updates.push(values);
+        const done: any = Promise.resolve();
+        done.returning = async () => [{ id: 'acc1', ...values }];
+        return done;
+      },
+    }),
   });
   // A transaction over one deal row: what it reads, what it writes.
   const transaction = async (fn: (tx: unknown) => unknown) => {
@@ -43,12 +52,13 @@ jest.mock('./crypto', () => ({
   ...jest.requireActual('./crypto'),
   keys: () => ({}),
   sealRow: async (_k: unknown, _t: string, row: Record<string, unknown>) => row,
+  openRow: async (_k: unknown, _t: string, row: Record<string, unknown>) => row,
 }));
 
 import { DealRepository, TERMINAL_DEAL_STATES, acceptStampColumns } from './deal.repository';
 
 const repo = new DealRepository();
-beforeEach(() => { updates.length = 0; customerRow = undefined; txLog.length = 0; dealRow = undefined; });
+beforeEach(() => { updates.length = 0; customerRow = undefined; txLog.length = 0; dealRow = undefined; selectQueue.length = 0; });
 
 describe('open and over deals', () => {
   it('only a deal that has finished one way or another frees its bank account', () => {
@@ -121,5 +131,30 @@ describe('sellerAccept', () => {
   });
   it('refuses a deal that does not exist', async () => {
     await expect(repo.sellerAccept('nope')).rejects.toThrow(/not found/);
+  });
+});
+
+describe('saveBankAccount: an account a deal that is not over names', () => {
+  const edit = { id: 'acc1', holderName: 'Seller SA', accountNumber: 'FR76 0000 0000 0000', currency: 'EUR' };
+
+  it('may be edited in its currency mid-deal, and its verification is cleared until SettlX verifies it again', async () => {
+    // The caller's own account, in EUR; a running deal names it.
+    selectQueue.push([{ id: 'acc1', currency: 'EUR' }], [{ id: 'd1' }]);
+    const saved: any = await repo.saveBankAccount('u1', edit);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ holderName: 'Seller SA', currency: 'EUR', verifiedAt: null, verifiedBy: null });
+    expect(saved.verifiedAt).toBeNull();
+  });
+
+  it('cannot change currency', async () => {
+    selectQueue.push([{ id: 'acc1', currency: 'EUR' }], [{ id: 'd1' }]);
+    await expect(repo.saveBankAccount('u1', { ...edit, currency: 'chf' })).rejects.toThrow('bank account in use');
+    expect(updates).toEqual([]);
+  });
+
+  it('changes currency freely once no running deal, wire order or open deal address needs it', async () => {
+    selectQueue.push([{ id: 'acc1', currency: 'EUR' }], [], [], []);
+    await repo.saveBankAccount('u1', { ...edit, currency: 'CHF' });
+    expect(updates[0]).toMatchObject({ currency: 'CHF', verifiedAt: null });
   });
 });

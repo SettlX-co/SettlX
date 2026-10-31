@@ -46,7 +46,7 @@ import { publicFundedNet } from './rails/reserve';
  *   wallet (REFUND), less 0.2%, PAID -> nothing left reserved.
  *
  * Once: a secure deal carries the secure fee (2%), and a public fiat deal is
- * still refused PUBLIC_FUNDING_NOT_READY.
+ * created and accepted (its wire, funding and payouts are part C's).
  *
  * Run ON THE HOST, against the running service, with the service's .env (it
  * reads the database, mints operator sessions and pays test deposits with
@@ -531,7 +531,7 @@ async function cancelBeforeFunding(chain: Network, op: Session, decimals: number
     `${units(freed.value.reserved - reservedBefore)} still reserved`);
 }
 
-/** A secure deal carries 2%, and public fiat is still not funded (part C). */
+/** A secure deal carries 2%, and a public fiat deal is created and accepted (its wire and funding are part C's). */
 async function onceChecks(op: Session, secureBuyer: Session, secureSeller: Session) {
   console.log('\n== fees and public fiat ==');
   const fees = await op.call('GET', '/v1/admin/fees');
@@ -541,7 +541,7 @@ async function onceChecks(op: Session, secureBuyer: Session, secureSeller: Sessi
   check('a new secure deal carries the secure fee, 2%', s.status === 201 && sd?.privacy === 'SECURE' && sd?.feeBps === 200,
     `${s.status} ${sd?.privacy} ${sd?.feeBps}`);
 
-  // Public fiat: created and accepted, as in e2e-modes, then every funding entry refused.
+  // Public fiat: created and accepted, as in e2e-modes.
   const fb = await person(op, 'BUYER', 'fiat-buyer');
   const fs = await person(op, 'SELLER', 'fiat-seller');
   for (const x of [fb, fs]) await x.call('PUT', '/v1/me/rails', { rails: 'FIAT' });
@@ -561,17 +561,15 @@ async function onceChecks(op: Session, secureBuyer: Session, secureSeller: Sessi
     const v = randomBytes(32);
     await registerKey(fs, v, fid);
     body.signature = (await signStep(fs, v, fid, 'activate')).signature;
+    // A public fiat seller gives the payout permit too (part C), in the currency's token.
+    const pp = await fs.call('GET', `/v1/deals/${fid}/securex/return-permit`);
+    if (pp.needed) {
+      const w = await dealWallet(v, fid);
+      body.payoutPermit = { signature: await w.signTypedData(pp.payload.domain, pp.payload.types, pp.payload.value), deadline: pp.deadline };
+    }
   }
   const acc = await answer(fs, 'POST', `/v1/deals/${fid}/accept`, body);
   check('and accepted', acc.status === 200, `${acc.status} ${JSON.stringify(acc.body).slice(0, 200)}`);
-  await refusedWith('finalising a public fiat deal is still refused', 409, 'PUBLIC_FUNDING_NOT_READY',
-    answer(op, 'POST', `/v1/deals/${fid}/finalise/propose`, {}));
-  if (fdeal?.settlementChain === 'securex') {
-    await refusedWith('and so is a deposit into it', 409, 'PUBLIC_FUNDING_NOT_READY',
-      answer(fb, 'POST', `/v1/deals/${fid}/securex/deposits`, { network: availableRails()[0] }));
-  }
-  await refusedWith('and a bank transfer to fund it', 409, 'PUBLIC_FUNDING_NOT_READY',
-    answer(fb, 'POST', '/v1/transfers/bank/request', { amount: '1100', currency: 'EURC', dealId: fid }));
 }
 
 async function main() {

@@ -57,4 +57,12 @@ describe('dealKeyLocked: when a party key can no longer be replaced by another a
     expect(dealKeyLocked({ ...draft, privacy: 'SECURE', state: 'ACCEPTED' }, true)).toBe(true);
     expect(dealKeyLocked(draft, true)).toBe(true);
   });
+  it("locks the buyer's key once a fiat deal has an expected wire: its arrivals are issued to the address fixed when it opened", () => {
+    // Whatever else the deal says: the wire names the address until the deal is over.
+    expect(dealKeyLocked(draft, false, true)).toBe(true);
+    expect(dealKeyLocked({ ...draft, privacy: 'SECURE', state: 'ACCEPTED' }, false, true)).toBe(true);
+    // No wire expected: as before.
+    expect(dealKeyLocked(draft, false, false)).toBe(false);
+    expect(dealKeyLocked(draft, false)).toBe(false);
+  });
 });

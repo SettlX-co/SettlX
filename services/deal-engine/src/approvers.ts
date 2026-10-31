@@ -89,9 +89,9 @@ export function permittedApprover(
 }
 
 /**
- * May Banque Delubac perform this request?
+ * May a partner bank (Banque Delubac first) perform this request?
  *
- * It is the fiat custodian: it sees everything an operator sees and changes
+ * It is a fiat custodian: it sees everything an operator sees and changes
  * nothing, except the fiat transfers it exists to execute. Expressed as one
  * predicate over method and route rather than a per-route allowlist, because
  * "read-only" has to hold for routes nobody has written yet — an allowlist is a
@@ -101,5 +101,10 @@ export function custodianMayPerform(method: string, routeUrl: string): boolean {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   // Confirming a wire it has seen land, or rejecting one it has not, IS the
   // custodian's job.
-  return /^\/v1\/transfers\/bank\/[^/]+\/(confirm|reject)$/.test(routeUrl);
+  if (/^\/v1\/transfers\/bank\/[^/]+\/(confirm|reject)$/.test(routeUrl)) return true;
+  // And its bank desk (public fiat deals): the arrivals it confirms, the
+  // unmatched wires it sends back, the wire orders it executes, the custody
+  // balance it reports. Each route checks again that the caller acts for
+  // the bank concerned (fiat/desk.ts).
+  return /^\/v1\/bank\/(expected\/[^/]+\/arrivals|arrivals\/unmatched|arrivals\/[^/]+\/returned|wire-orders\/[^/]+\/(sent|returned)|custody)$/.test(routeUrl);
 }

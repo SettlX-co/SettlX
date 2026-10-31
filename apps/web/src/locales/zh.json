@@ -5,7 +5,7 @@
     "approvals": "审批",
     "disputes": "争议",
     "treasury": "资金库",
-    "bankTransfers": "银行转账",
+    "bankTransfers": "账户充值",
     "wallet": "钱包",
     "control": "检验",
     "templates": "模板",
@@ -28,7 +28,8 @@
     "securex": "SecureX",
     "vault": "密钥保险库",
     "howto": "如何使用",
-    "profile": "资料与银行"
+    "profile": "资料与银行",
+    "bankDesk": "银行工作台"
   },
   "common": {
     "loading": "加载中…",
@@ -229,7 +230,9 @@
       "disputed": "争议中",
       "claimRefund": "可退款：去申请",
       "fundOnChain": "请在其所在的链上为这笔交易出资",
-      "awaitingFundingOnChain": "正在等待买方在交易所在的链上出资"
+      "awaitingFundingOnChain": "正在等待买方在交易所在的链上出资",
+      "payByWire": "请通过银行电汇支付这笔交易",
+      "awaitingWire": "等待买方电汇"
     },
     "lcMode": "以信用证方式开立",
     "lcModeHint": "为此交易生成正式的跟单信用证。",
@@ -428,13 +431,13 @@
       "secureRefund": "您已为此交易存入的款项将退回至您的 SecureX 账户。",
       "confirm": "取消交易",
       "keep": "保留交易",
-      "notCancellable": "此交易已无法取消：其托管账户已注资或正在注资。注资后，只能通过退款结束交易。"
+      "notCancellable": "此交易已无法取消：其托管账户已注资或正在注资。注资后，只能通过退款结束交易。",
+      "fiatRefund": "已到账的款项将退回您的退款账户，扣除 0.2%。您的密钥库可能会先要求您签署退款许可。"
     },
     "banner": {
       "buyerCanSubmit": "可以发送了：请查看下方详情，然后提交给卖方。",
       "sellerCanRespond": "这笔交易在等您：接受以继续，或拒绝。",
       "buyerCanClaimTimelock": "退款窗口期已过，仍未释放资金，您现在可以申请取回资金。",
-      "buyerAwaitingFiatFunding": "请在下方通过银行电汇为此交易注资，以启用担保账户。",
       "operatorCanFinalise": "卖方已接受：请在“治理”标签页中完成确认，以配置并注资担保账户。",
       "draft": "草稿：卖方暂时看不到。",
       "buyerAwaitingSeller": "已发送给卖方，等待对方接受或拒绝。",
@@ -448,15 +451,9 @@
       "cancelled": "此交易已取消。",
       "refunded": "此交易已退款给买方。",
       "default": "目前无需操作。",
-      "buyerFundsOnChain": "请在下方通过 {{chain}} 为这笔交易出资，然后批准出资。"
+      "buyerFundsOnChain": "请在下方通过 {{chain}} 为这笔交易出资，然后批准出资。",
+      "buyerPaysByWire": "请通过下方的银行电汇支付这笔交易，款项到账后再批准出资。"
     },
-    "fundByWireHeading": "通过银行电汇为此交易注资",
-    "fundByWireSubtitle": "此交易已设置为法币注资方式——电汇确认后担保账户即会激活。",
-    "amountDueHint": "应付总额：{{amount}} {{currency}}（发票金额 + 手续费 + 10% 缓冲金）",
-    "amountDueHintFund": "应付总额：{{amount}} {{currency}}（发票金额加 10% 担保金：平台费从担保金中支付，交易未用完的部分会退还）",
-    "requestTransfer": "申请银行转账",
-    "transferRequested": "银行转账申请已创建——请查看下方电汇信息。",
-    "myTransfersForDeal": "本交易的我的转账记录",
     "invoice": "发票金额",
     "fee": "手续费",
     "asset": "货物",
@@ -547,7 +544,9 @@
     "payoutAccount": "收款至",
     "payoutWallet": "收款钱包",
     "fundedPaidOn": "在 {{chain}} 上出资并支付",
-    "acceptPermitHint": "接受时，您的密钥库会一次性签署一份付款许可：它让 SettlX 只能把交易为您释放的款项付到您在 {{chain}} 上的这个钱包，不能付到别处。"
+    "acceptPermitHint": "接受时，您的密钥库会一次性签署一份付款许可：它让 SettlX 只能把交易为您释放的款项付到您在 {{chain}} 上的这个钱包，不能付到别处。",
+    "fundedPaidByWire": "通过银行电汇出资并支付",
+    "acceptFiatPermitHint": "接受时，您的密钥库会一次性签署一份付款许可：它让 SettlX 只能把交易为您释放的款项电汇到这个账户，不能付到别处。"
   },
   "wallet": {
     "title": "钱包",
@@ -619,22 +618,17 @@
     "escrowTvlUsdc": "担保账户 TVL（USDC）",
     "escrowTvlEurc": "担保账户 TVL（EURC）",
     "tvlHint": "所有进行中担保账户当前 SAC 余额之和，而非静态的初始注资金额。",
-    "activeDeals": "已注资担保账户的进行中交易",
+    "activeDeals": "以 USDC 托管的进行中交易",
     "feeAccount": "平台手续费账户"
   },
   "bankTransfers": {
-    "heading": "银行转账",
+    "heading": "通过电汇的账户充值",
     "subtitle": "人工对账队列——确认前请将每笔申请与真实银行对账单进行核对。",
     "noPending": "没有待处理的转账申请。",
     "reference": "编号",
     "requester": "申请人",
     "deal": "交易",
-    "payout": "付款",
-    "deposit": "存款",
     "accountTopUp": "账户充值",
-    "markWired": "标记为已汇出",
-    "amount": "金额",
-    "note": "备注",
     "submitted": "提交时间",
     "confirm": "确认",
     "reject": "拒绝",
@@ -836,7 +830,7 @@
     "byRole": "按角色",
     "byCountry": "按国家",
     "bankCurrenciesTitle": "银行币种",
-    "bankCurrenciesHint": "Banque Delubac 持有的币种。用户只能添加这些币种的银行账户。",
+    "bankCurrenciesHint": "每种已列出的货币由一家合作银行持有。用户可以用其中任何一种添加银行账户。只有在其镜像代币部署后，新交易才能使用该货币。",
     "bankCurrenciesNone": "暂无币种。",
     "removeCurrency": "移除 {{code}}",
     "currencyCode": "币种代码（3 个字母）",
@@ -853,6 +847,21 @@
       "save": "保存",
       "saved": "费用已保存。",
       "invalid": "请输入 {{min}} 到 {{max}} 之间的百分比，最多两位小数。"
+    },
+    "currencies": {
+      "code": "币种",
+      "bank": "银行",
+      "token": "镜像代币",
+      "pickBank": "选择银行",
+      "bankFor": "持有 {{code}} 的银行",
+      "bankInactive": "未启用",
+      "moved": "{{code}} 已迁移。已创建的交易保留原银行。",
+      "offered": "可用",
+      "notOffered": "不可用",
+      "tokenMissing": "缺少代币 — 新交易不可用",
+      "tokenHint": "部署命令：",
+      "inUseToken": "{{code}} 已有镜像代币：将保留在列表中。",
+      "inUseDeal": "有尚未结束的交易使用 {{code}}：待这些交易结束后再移除。"
     }
   },
   "lc": {
@@ -1818,13 +1827,13 @@
     "awaiting": "等待验证",
     "removed": "银行账户已删除。",
     "saved": "银行账户已保存。",
-    "inUse": "有尚未结束的交易正在使用此账户：该交易结束后才能删除。",
-    "inUseEdit": "有尚未结束的交易正在使用此账户：该交易结束后才能修改。",
+    "inUse": "有尚未结束的交易或尚未汇出的电汇正在使用此账户：该交易结束且其电汇汇出后才能删除。",
+    "inUseEdit": "一笔尚未结束的交易或尚未汇出的电汇会付款到此账户：其币种不能更改。其他信息可以修改，SettlX 会重新核对。",
     "removeTitle": "删除此银行账户？",
     "removeBody": "账户“{{name}}”将从您的资料中移除。",
     "addTitle": "添加银行账户",
     "editTitle": "编辑银行账户",
-    "editVerifiedWarning": "此账户已验证。任何修改都会取消验证：在您能将其用于交易之前，SettlX 需要重新核对。",
+    "editVerifiedWarning": "此账户已验证。任何修改都会取消验证：SettlX 需要重新核对。在此之前，您不能将其用于交易，付往该账户的付款和退款也会等待。",
     "holder": "账户持有人",
     "holderHint": "与银行记录一致：您的公司名称。",
     "accountNumber": "IBAN 或账号",
@@ -1865,5 +1874,179 @@
     "modeChangeFailed": "无法更改模式：{{reason}}",
     "kycCompany": "KYC 公司：",
     "kycLegal": "法定名称："
+  },
+  "fiatDeal": {
+    "heading": "资金进出，通过银行电汇",
+    "fundedBy": "通过银行电汇出资并支付（{{bank}}）。",
+    "feesLabel": "费用",
+    "dealFee": "交易费：{{pct}}%",
+    "transferFee": "转账费：每笔转入和转出电汇收取 {{pct}}%。",
+    "unavailable": "暂时无法显示这笔交易的电汇。请稍后再试。",
+    "waitingMine": "等待您的银行账户",
+    "waitingOther": {
+      "SELLER": "等待卖方的银行账户",
+      "BUYER": "等待买方的银行账户"
+    },
+    "problem": {
+      "MISSING": "这笔交易尚未设置银行账户。款项会等待直到设置为止。",
+      "NOT_OWNER": "为这笔交易设置的银行账户已不属于该方。款项在等待。",
+      "UNVERIFIED": "银行账户已被修改：SettlX 需要重新验证。在此之前款项会等待。",
+      "WRONG_CURRENCY": "为这笔交易设置的银行账户币种与交易不符。款项在等待。"
+    },
+    "openAccounts": "打开我的银行账户",
+    "sellerWaiting": "买方通过银行电汇支付这笔交易。随着各里程碑放款，款项会电汇到您的银行账户。",
+    "payHeading": "通过银行电汇支付",
+    "openHint": "您将获得银行账户、确切金额和电汇备注。您的密钥库会先要求您一次性签署退款许可：这样所有到账款项都可以随时电汇退回您的退款账户。",
+    "open": "通过电汇支付",
+    "sendExactly": "请向此账户电汇恰好 {{amount}} {{currency}}：",
+    "holder": "账户持有人",
+    "accountNumber": "IBAN 或账号",
+    "bic": "BIC",
+    "bankName": "银行",
+    "amount": "金额（{{currency}}）",
+    "reference": "电汇备注",
+    "referenceHint": "请在电汇中按所示原样填写此备注：银行据此将您的电汇与这笔交易对应。",
+    "feeHint": "金额已包含到账时收取的 {{pct}}% 转账费。",
+    "sentOn": "您已标记于 {{date}} 汇出。",
+    "iSent": "我已汇出",
+    "received": "已为交易到账：{{received}} / {{needed}} {{currency}}（已扣转账费）。",
+    "missing": "仍需电汇：{{amount}} {{currency}}。",
+    "arrived": "款项已全部到账。",
+    "approvedWaiting": "您已批准。等待 SettlX 联署。",
+    "approveWhenArrived": "再到账 {{amount}} {{currency}} 后即可批准出资。",
+    "approveHint": "批准出资时，您的密钥库会一次性签署：交易的启动及其出资。",
+    "approve": "批准出资",
+    "arrivalsHeading": "已收到的电汇",
+    "valueDate": "起息日 {{date}}",
+    "bankRef": "银行流水号 {{ref}}",
+    "credited": "已扣转账费后计入交易 {{amount}} {{currency}}。",
+    "crediting": "正在计入交易。",
+    "ordersHeading": "转出电汇",
+    "noOrders": "尚未转出任何款项。",
+    "purpose": {
+      "PAYOUT": "付款给卖方"
+    },
+    "reason": {
+      "OVERPAYMENT": "多付款项退款",
+      "BUFFER": "未使用的保证金退还",
+      "REFUND": "退款给买方"
+    },
+    "milestone": "里程碑 {{seq}}",
+    "keptAsFee": "作为费用保留",
+    "keptAsFeeHint": "扣除转账费后 {{amount}} {{currency}} 不足一分：不会电汇，作为费用保留。",
+    "netToWire": "待电汇 {{amount}} {{currency}}",
+    "netWired": "已电汇 {{amount}} {{currency}}",
+    "fee": "费用 {{fee}}（共 {{gross}}）",
+    "sentRef": "已于 {{date}} 汇出，银行流水号 {{ref}}",
+    "held": {
+      "ACCOUNT": "已暂扣：银行账户需由 SettlX 重新验证。验证后即会汇出。",
+      "RETURNED": "已暂扣：电汇被退回。SettlX 重新验证账户后会再次汇出。"
+    },
+    "status": {
+      "QUEUED": "排队中",
+      "SENT": "已汇出",
+      "RETURNED": "已退回",
+      "HELD": "已暂扣"
+    }
+  },
+  "bankDesk": {
+    "title": "银行工作台",
+    "subtitle": "{{bank}} 的电汇：确认到账，执行转出指令，报告托管账户余额。",
+    "readOnly": "只读：由银行的操作员在此操作。",
+    "pickCurrency": "选择币种",
+    "bankRefHint": "银行对该笔交易的流水号，与对账单一致。",
+    "note": "备注（可选）",
+    "col": {
+      "deal": "交易",
+      "bank": "银行",
+      "buyer": "买方",
+      "wireReference": "电汇备注",
+      "amount": "金额",
+      "received": "已收到",
+      "missing": "尚缺",
+      "buyerSent": "买方称已汇出",
+      "valueDate": "起息日",
+      "bankRef": "银行流水号",
+      "status": "状态",
+      "to": "收款方",
+      "net": "应汇金额",
+      "sentDate": "汇出日期",
+      "currency": "币种"
+    },
+    "expected": {
+      "title": "转入电汇",
+      "hint": "每笔交易的买方按所示金额并附电汇备注汇款。每笔到账的电汇请凭银行流水号确认一次。",
+      "none": "没有待收的电汇。",
+      "complete": "已足额",
+      "confirm": "确认到账",
+      "confirmTitle": "确认一笔到账电汇",
+      "confirmBody": "交易 {{deal}}，备注 {{reference}}，应收 {{amount}} {{currency}}。请填写对账单上的内容，并用您的通行密钥确认。",
+      "confirmedToast": "已确认到账。"
+    },
+    "arrivals": {
+      "title": "到账记录",
+      "none": "尚无电汇到账。",
+      "noDeal": "无对应交易：需退回",
+      "issuing": "正在入账",
+      "returned": "已由银行退回"
+    },
+    "arrivalStatus": {
+      "CONFIRMED": "已确认",
+      "UNMATCHED": "未匹配",
+      "RETURNED": "已退回"
+    },
+    "unmatched": {
+      "record": "登记未匹配的电汇",
+      "title": "登记未匹配的电汇",
+      "body": "与任何待收电汇都不匹配的电汇。登记它是为了让托管账户对得上；不会入账，并由银行退回。",
+      "recordedToast": "已登记未匹配的电汇。"
+    },
+    "orders": {
+      "title": "转出电汇",
+      "hint": "待汇出的付款和退款，每笔都汇往 SettlX 已验证的账户。请在每笔电汇上填写备注，然后用银行流水号标记为已汇出。",
+      "none": "没有待汇出的款项。",
+      "markSent": "标记为已汇出",
+      "sentTitle": "已汇出",
+      "sentTitleOne": "将此电汇标记为已汇出",
+      "sentBody": "{{amount}} {{currency}}，备注 {{reference}}，汇往：",
+      "sentToast": "已标记为已汇出。",
+      "heldTitle": "已暂扣：请勿汇出",
+      "markReturned": "标记为已退回",
+      "returnTitle": "这笔电汇被退回了吗？",
+      "returnBody": "{{amount}} {{currency}}，备注 {{reference}}。标记为已退回后，该指令将暂扣，直到 SettlX 重新验证账户。",
+      "returnedToast": "{{reference}} 已标记为已退回。"
+    },
+    "held": {
+      "ACCOUNT": "账户需由 SettlX 重新验证：请勿汇出。",
+      "RETURNED": "电汇已退回：等待 SettlX 重新验证账户。"
+    },
+    "custody": {
+      "title": "托管",
+      "hint": "每种币种：流通中的代币、托管账户应持有的金额，以及最近报告的余额。差额不为零时以红色显示。",
+      "none": "暂无币种。",
+      "tokens": "流通中的代币",
+      "expectedNow": "当前应持有",
+      "reported": "最近报告",
+      "expectedThen": "当时应持有",
+      "difference": "差额",
+      "unavailable": "暂时无法读取 SecureX",
+      "asOf": "截至 {{date}}",
+      "notReported": "尚未报告",
+      "reportTitle": "报告托管余额",
+      "balance": "余额",
+      "asOfLabel": "截至日期",
+      "report": "报告",
+      "reportedToast": "已报告 {{currency}} 余额。",
+      "unreachable": "暂时无法读取 SecureX，因此未作记录。请稍后重新报告。"
+    },
+    "refusal": {
+      "NOT_THIS_BANK": "只有该银行自己的操作员可以处理其电汇。",
+      "ARRIVAL_ALREADY_CONFIRMED": "该银行流水号的电汇已登记。每笔电汇只登记一次。",
+      "WIRE_NOT_EXPECTED": "这笔交易不再接收电汇。请将其登记为未匹配电汇并退回。",
+      "ARRIVAL_NOT_UNMATCHED": "此处只退回未匹配的电汇。这笔已确认或已退回。",
+      "WIRE_ORDER_NOT_QUEUED": "这笔电汇不在待汇出状态：已汇出，或因账户需重新验证而暂扣。请勿汇出。",
+      "WIRE_ORDER_NOT_SENT": "这笔电汇未汇出，或已标记为已退回。",
+      "CURRENCY_NOT_OFFERED": "您的银行不持有该币种。"
+    }
   }
 }

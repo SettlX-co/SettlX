@@ -64,6 +64,7 @@ any score it likes). A reviewer still makes every decision.
 | D5 | Secrets out of `.env` into a key management service or HSM: hot wallet key, compliance root key, deposit seed, JWT secret, column encryption keys | Platform | Open | |
 | D6 | The 2-of-3 vault keys given to three separate holders, on hardware | SettlX | Open | |
 | D7 | Incident runbook: pausing deposits and withdrawals, rotating a compromised key, handling stuck payouts | Platform | Open | |
+| D8 | Each fiat mirror token's admin is a cold key, never the relay (registrar) key: its admin role can grant minting | Platform | Open | `npm run fiat:token` needs `SECUREX_TOKEN_ADMIN_KEY` off the devnet; the registrar key stands in only on chain ID 90210. |
 
 ## E. Moving to real networks
 
@@ -81,7 +82,7 @@ any score it likes). A reviewer still makes every decision.
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
 | F1 | Cash into and out of company accounts | Platform | Waiting | On the bank's API (A7). |
-| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0036 or later (0033 is KYB, 0034 and 0035 platform modes). |
+| F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0037 or later (0033 is KYB, 0034, 0035 and 0036 platform modes). |
 | F3 | Emails reaching inboxes, not spam: SPF, DKIM and DMARC on the sending domain | Platform | Open | |
 
 ## G. Chains to bridge

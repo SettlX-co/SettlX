@@ -40,13 +40,13 @@ export function normaliseCurrency(v: unknown): string | undefined {
 }
 
 /**
- * A public fiat deal is not funded until part C of platform modes exists.
- * A public crypto deal is (part B): on its own chain, from its own deposit.
- * A public deal with no rail stamped is not known to be crypto, so it stays
- * blocked too.
+ * A public deal is funded on its rail: crypto (part B) on its own chain from
+ * its own deposit, fiat (part C) from what its wires issued to the buyer's
+ * deal address. A public deal with no rail stamped is not known to be either,
+ * so it stays blocked.
  */
 export function fundingBlocked(deal: { privacy?: string | null; rail?: string | null }): boolean {
-  return deal.privacy === 'PUBLIC' && deal.rail !== 'CRYPTO';
+  return deal.privacy === 'PUBLIC' && deal.rail !== 'CRYPTO' && deal.rail !== 'FIAT';
 }
 
 /**
@@ -87,17 +87,18 @@ const PERMIT_REFUSAL = {
 export type PermitCode = (typeof PERMIT_REFUSAL)[keyof typeof PERMIT_REFUSAL]['code'];
 
 /**
- * On a public crypto deal, SettlX pays what the escrow releases to a party's
- * deal address on to that party's stamped wallet: the hot wallet must be
- * allowed to collect from the address first (the one-time permit, signed
- * with the party's key vault). The seller gives it when accepting (payout),
- * the buyer when approving funding (refund). `collectable` is whether the
- * hot wallet already may. Null when nothing is missing.
+ * On a public deal, SettlX pays what the escrow releases to a party's deal
+ * address on to that party's stamped wallet (crypto) or bank account (fiat,
+ * by wire): the hot wallet must be allowed to collect from the address first
+ * (the one-time permit, signed with the party's key vault). The seller gives
+ * it when accepting (payout), the buyer when approving funding (refund).
+ * `collectable` is whether the hot wallet already may. Null when nothing is
+ * missing.
  */
 export function permitRequired(
   deal: { privacy?: string | null; rail?: string | null }, party: 'BUYER' | 'SELLER', collectable: boolean,
 ): PermitCode | null {
-  if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || collectable) return null;
+  if (deal.privacy !== 'PUBLIC' || collectable) return null;
   return PERMIT_REFUSAL[party].code;
 }
 

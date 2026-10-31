@@ -13,6 +13,7 @@ import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
 } from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
+import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
 import { platformSigner } from '../securex/seats';
@@ -201,6 +202,7 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     readDeal: async (id) => sx.readDeal(chainDealId(id)),
     balance: (address) => sx.tokenBalance(address),
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
+    unissuedArrivals: (id) => repo.unissuedArrivalCount(id),
     partyAttestation: async (id) => {
       const sigs = await repo.partySignatures(id, 'destroy');
       const party = sigs.SELLER ? 'SELLER' : sigs.BUYER ? 'BUYER' : null;
@@ -283,6 +285,9 @@ export async function railsTick(repo: DealRepository, log: Log) {
   // Public deals: what they released or returned goes to the parties' own
   // wallets on the deal's chain, queued for the payer above (next pass).
   try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }
+  // Public fiat deals: issue what the banks confirmed, wire out what the deals
+  // released or returned, burn or re-issue what the banks sent or got back (fiat/runtime).
+  try { await fiatTick(repo, log); } catch (e) { log('fiat pass failed', String(e)); }
   // Then where the reserves sit: spread, refilled, rotated (rails/reserves).
   await reservesPass(repo, decimals, log);
 }

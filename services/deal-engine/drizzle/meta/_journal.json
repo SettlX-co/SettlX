@@ -253,6 +253,13 @@
       "when": 1793350800000,
       "tag": "0035_platform_modes_b",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793437200000,
+      "tag": "0036_platform_modes_c",
+      "breakpoints": true
     }
   ]
 }

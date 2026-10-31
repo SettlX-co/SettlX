@@ -103,9 +103,9 @@ export class SecurexSettlement {
   }
 
   async provision(deal: SettlementDeal): Promise<{ contractId: string; timelockWindowSecs: number; txHash: string }> {
-    if (deal.rail && deal.rail !== 'CRYPTO') {
-      throw new Error('a SecureX deal is funded in crypto; bank-transfer funding is not available on SecureX');
-    }
+    // A public fiat deal's escrow is in its currency's mirror token (the
+    // caller's client is bound to it); a secure deal is in crypto only.
+    if (deal.rail === 'FIAT' && deal.privacy !== 'PUBLIC') throw new Error('secure deals are in crypto only');
     const { buyer, seller } = await this.parties(deal);
     if (!buyer) throw new Error('the buyer has not registered a key for this deal');
     if (!seller) throw new Error('the seller has not registered a key for this deal');

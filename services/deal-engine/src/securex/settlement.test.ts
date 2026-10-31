@@ -75,9 +75,16 @@ describe('creating the escrow', () => {
     expect(r.contractId).toBe(chainDealId(deal.id));
   });
 
-  it('refuses a deal to be funded by bank transfer', async () => {
-    const { s } = harness();
-    await expect(s.provision({ ...deal, rail: 'FIAT' })).rejects.toThrow(/crypto/);
+  it("creates a public fiat deal: its escrow is in its currency's mirror token", async () => {
+    const { s, calls } = harness();
+    await s.provision({ ...deal, rail: 'FIAT', privacy: 'PUBLIC' });
+    expect(calls.map((c) => c[0])).toContain('createDeal');
+  });
+
+  it('refuses a secure deal funded by bank transfer', async () => {
+    const { s, calls } = harness();
+    await expect(s.provision({ ...deal, rail: 'FIAT', privacy: 'SECURE' })).rejects.toThrow(/secure deals are in crypto/);
+    expect(calls).toEqual([]);
   });
 });
 

@@ -5,7 +5,7 @@
     "approvals": "Approbations",
     "disputes": "Litiges",
     "treasury": "Trésorerie",
-    "bankTransfers": "Virements",
+    "bankTransfers": "Alimentations de compte",
     "wallet": "Portefeuille",
     "control": "Contrôles",
     "templates": "Modèles",
@@ -28,7 +28,8 @@
     "securex": "SecureX",
     "vault": "Coffre de clés",
     "howto": "Mode d’emploi",
-    "profile": "Profil et banque"
+    "profile": "Profil et banque",
+    "bankDesk": "Guichet bancaire"
   },
   "common": {
     "loading": "Chargement…",
@@ -229,7 +230,9 @@
       "disputed": "En litige",
       "claimRefund": "Remboursement disponible — le réclamer",
       "fundOnChain": "Financez ce deal sur sa chaîne",
-      "awaitingFundingOnChain": "En attente que l’acheteur finance sur la chaîne du deal"
+      "awaitingFundingOnChain": "En attente que l’acheteur finance sur la chaîne du deal",
+      "payByWire": "Payez ce deal par virement",
+      "awaitingWire": "En attente du virement de l’acheteur"
     },
     "lcMode": "Émettre comme lettre de crédit",
     "lcModeHint": "Génère un crédit documentaire formel pour cette transaction.",
@@ -428,13 +431,13 @@
       "secureRefund": "Ce que vous avez déjà déposé pour ce deal revient sur votre compte SecureX.",
       "confirm": "Annuler le deal",
       "keep": "Garder le deal",
-      "notCancellable": "Ce deal ne peut plus être annulé : son séquestre est financé, ou en cours de financement. Une fois financé, seul un remboursement y met fin."
+      "notCancellable": "Ce deal ne peut plus être annulé : son séquestre est financé, ou en cours de financement. Une fois financé, seul un remboursement y met fin.",
+      "fiatRefund": "Ce qui est arrivé retourne sur votre compte de remboursement, moins 0,2 %. Votre coffre de clés peut d’abord vous demander de signer le permis de remboursement."
     },
     "banner": {
       "buyerCanSubmit": "Prêt à envoyer — vérifie les détails ci-dessous, puis envoie-le au vendeur.",
       "sellerCanRespond": "Ce deal t'attend — accepte-le pour avancer, ou refuse-le.",
       "buyerCanClaimTimelock": "Le délai de remboursement est dépassé sans déblocage — tu peux récupérer tes fonds maintenant.",
-      "buyerAwaitingFiatFunding": "Finance ce deal par virement bancaire ci-dessous pour activer l'entiercement.",
       "operatorCanFinalise": "Le vendeur a accepté — finalise dans l'onglet Gouvernance pour provisionner et financer l'entiercement.",
       "draft": "Brouillon — pas encore visible par le vendeur.",
       "buyerAwaitingSeller": "Envoyé au vendeur — en attente de sa réponse (acceptation ou refus).",
@@ -448,15 +451,9 @@
       "cancelled": "Ce deal a été annulé.",
       "refunded": "Ce deal a été remboursé à l'acheteur.",
       "default": "Aucune action requise pour le moment.",
-      "buyerFundsOnChain": "Financez ce deal sur {{chain}} ci-dessous, puis approuvez le financement."
+      "buyerFundsOnChain": "Financez ce deal sur {{chain}} ci-dessous, puis approuvez le financement.",
+      "buyerPaysByWire": "Payez ce deal par virement bancaire ci-dessous, puis approuvez le financement une fois le virement arrivé."
     },
-    "fundByWireHeading": "Financer ce deal par virement bancaire",
-    "fundByWireSubtitle": "Ce deal est configuré pour un financement fiat — l'entiercement s'active une fois le virement confirmé.",
-    "amountDueHint": "Total dû : {{amount}} {{currency}} (facture + frais + marge de 10 %)",
-    "amountDueHintFund": "Total dû : {{amount}} {{currency}} (facture + fonds de garantie de 10 % — les frais de plateforme sont prélevés sur ce fonds, et ce que la transaction n’utilise pas vous est restitué)",
-    "requestTransfer": "Demander un virement",
-    "transferRequested": "Demande de virement créée — voir les coordonnées ci-dessous.",
-    "myTransfersForDeal": "Mes virements pour ce deal",
     "invoice": "Facture",
     "fee": "Frais",
     "asset": "Actif",
@@ -547,7 +544,9 @@
     "payoutAccount": "Me payer sur",
     "payoutWallet": "Wallet de paiement",
     "fundedPaidOn": "Financé et payé sur {{chain}}",
-    "acceptPermitHint": "Accepter demande à votre coffre de clés de signer un permis de paiement, une seule fois : il permet à SettlX de verser ce que le deal vous libère sur ce portefeuille sur {{chain}}, et nulle part ailleurs."
+    "acceptPermitHint": "Accepter demande à votre coffre de clés de signer un permis de paiement, une seule fois : il permet à SettlX de verser ce que le deal vous libère sur ce portefeuille sur {{chain}}, et nulle part ailleurs.",
+    "fundedPaidByWire": "Financé et payé par virement bancaire",
+    "acceptFiatPermitHint": "Accepter demande à votre coffre de clés de signer un permis de paiement, une seule fois : il permet à SettlX de virer ce que le deal vous libère sur ce compte, et nulle part ailleurs."
   },
   "wallet": {
     "title": "Portefeuille",
@@ -619,22 +618,17 @@
     "escrowTvlUsdc": "TVL escrow (USDC)",
     "escrowTvlEurc": "TVL escrow (EURC)",
     "tvlHint": "Somme des soldes SAC courants des escrows actifs, pas le montant financé figé en base.",
-    "activeDeals": "Deals actifs avec escrow financé",
+    "activeDeals": "Deals actifs en escrow USDC",
     "feeAccount": "Compte de frais plateforme"
   },
   "bankTransfers": {
-    "heading": "Virements bancaires",
+    "heading": "Alimentations de compte par virement",
     "subtitle": "File de rapprochement manuel — vérifiez chaque demande sur le relevé bancaire réel avant de confirmer.",
     "noPending": "Aucune demande de virement en attente.",
     "reference": "Référence",
     "requester": "Demandeur",
     "deal": "Deal",
-    "payout": "Paiement",
-    "deposit": "Dépôt",
     "accountTopUp": "Alimentation compte",
-    "markWired": "Marquer viré",
-    "amount": "Montant",
-    "note": "Note",
     "submitted": "Soumis le",
     "confirm": "Confirmer",
     "reject": "Rejeter",
@@ -836,7 +830,7 @@
     "byRole": "Par rôle",
     "byCountry": "Par pays",
     "bankCurrenciesTitle": "Devises de la banque",
-    "bankCurrenciesHint": "Les devises que Banque Delubac détient. Un utilisateur ne peut ajouter un compte bancaire que dans l’une d’elles.",
+    "bankCurrenciesHint": "Chaque devise listée est détenue par une banque partenaire. Un utilisateur peut ajouter un compte bancaire dans n’importe laquelle. Un nouveau deal ne peut être dans une devise qu’une fois son jeton miroir déployé.",
     "bankCurrenciesNone": "Aucune devise pour l’instant.",
     "removeCurrency": "Retirer {{code}}",
     "currencyCode": "Code de la devise (3 lettres)",
@@ -853,6 +847,21 @@
       "save": "Enregistrer",
       "saved": "Frais enregistrés.",
       "invalid": "Un pourcentage de {{min}} à {{max}}, avec deux décimales au plus."
+    },
+    "currencies": {
+      "code": "Devise",
+      "bank": "Banque",
+      "token": "Jeton miroir",
+      "pickBank": "Choisir une banque",
+      "bankFor": "Banque qui détient {{code}}",
+      "bankInactive": "inactive",
+      "moved": "{{code}} déplacée. Les deals déjà créés gardent leur banque.",
+      "offered": "Proposée",
+      "notOffered": "Non proposée",
+      "tokenMissing": "Jeton manquant — non proposée pour les nouveaux deals",
+      "tokenHint": "Déployez-le avec",
+      "inUseToken": "{{code}} a un jeton miroir : elle reste listée.",
+      "inUseDeal": "Un deal en cours est en {{code}} : retirez-la une fois ces deals terminés."
     }
   },
   "lc": {
@@ -1818,13 +1827,13 @@
     "awaiting": "En attente de vérification",
     "removed": "Compte bancaire supprimé.",
     "saved": "Compte bancaire enregistré.",
-    "inUse": "Une transaction qui n'est pas terminée utilise ce compte : vous pourrez le supprimer une fois cette transaction terminée.",
-    "inUseEdit": "Une transaction qui n'est pas terminée utilise ce compte : vous pourrez le modifier une fois cette transaction terminée.",
+    "inUse": "Une transaction en cours, ou un virement encore à envoyer, utilise ce compte : vous pourrez le supprimer une fois cette transaction terminée et ses virements envoyés.",
+    "inUseEdit": "Un deal en cours, ou un virement encore à envoyer, paie sur ce compte : sa devise ne peut pas changer. Ses autres informations le peuvent, et SettlX les vérifie à nouveau.",
     "removeTitle": "Supprimer ce compte bancaire ?",
     "removeBody": "Le compte « {{name}} » sera retiré de votre profil.",
     "addTitle": "Ajouter un compte bancaire",
     "editTitle": "Modifier le compte bancaire",
-    "editVerifiedWarning": "Ce compte est vérifié. Toute modification retire la vérification : SettlX devra le vérifier de nouveau avant que vous puissiez le choisir pour une transaction.",
+    "editVerifiedWarning": "Ce compte est vérifié. Toute modification retire la vérification : SettlX doit le contrôler à nouveau. D’ici là, vous ne pouvez pas le choisir pour un deal, et les paiements et remboursements vers ce compte attendent.",
     "holder": "Titulaire du compte",
     "holderHint": "Tel qu’il figure à la banque : le nom de votre société.",
     "accountNumber": "IBAN ou numéro de compte",
@@ -1865,5 +1874,179 @@
     "modeChangeFailed": "Le mode n’a pas pu être modifié : {{reason}}",
     "kycCompany": "Société KYC :",
     "kycLegal": "nom légal :"
+  },
+  "fiatDeal": {
+    "heading": "Argent entrant et sortant, par virement",
+    "fundedBy": "Financé et payé par virement bancaire ({{bank}}).",
+    "feesLabel": "Ce que cela coûte",
+    "dealFee": "Frais de deal : {{pct}} %",
+    "transferFee": "Frais de transfert : {{pct}} % sur chaque virement entrant et sortant.",
+    "unavailable": "Les virements du deal ne peuvent pas être affichés pour le moment. Réessayez dans un instant.",
+    "waitingMine": "En attente de votre compte bancaire",
+    "waitingOther": {
+      "SELLER": "En attente du compte bancaire du vendeur",
+      "BUYER": "En attente du compte bancaire de l’acheteur"
+    },
+    "problem": {
+      "MISSING": "Aucun compte bancaire n’est défini pour ce deal. L’argent attend qu’il le soit.",
+      "NOT_OWNER": "Le compte bancaire défini pour ce deal n’appartient plus à cette partie. L’argent attend.",
+      "UNVERIFIED": "Le compte bancaire a été modifié : SettlX doit le vérifier à nouveau. L’argent attend jusque-là.",
+      "WRONG_CURRENCY": "Le compte bancaire défini pour ce deal n’est pas dans la devise du deal. L’argent attend."
+    },
+    "openAccounts": "Ouvrir mes comptes bancaires",
+    "sellerWaiting": "L’acheteur paie ce deal par virement bancaire. Vous êtes payé par virement sur votre compte bancaire au fil des jalons libérés.",
+    "payHeading": "Payer par virement bancaire",
+    "openHint": "Vous obtenez le compte de la banque, le montant exact et une référence pour votre virement. Votre coffre de clés vous demande d’abord de signer le permis de remboursement, une seule fois : tout ce qui arrive peut alors toujours être reviré sur votre compte de remboursement.",
+    "open": "Payer par virement",
+    "sendExactly": "Virez exactement {{amount}} {{currency}} sur ce compte :",
+    "holder": "Titulaire du compte",
+    "accountNumber": "IBAN ou numéro de compte",
+    "bic": "BIC",
+    "bankName": "Banque",
+    "amount": "Montant ({{currency}})",
+    "reference": "Référence du virement",
+    "referenceHint": "Indiquez cette référence sur le virement exactement comme affichée : c’est ainsi que la banque rattache votre virement à ce deal.",
+    "feeHint": "Le montant inclut les frais de transfert de {{pct}} % prélevés à l’arrivée.",
+    "sentOn": "Vous avez indiqué l’avoir envoyé le {{date}}.",
+    "iSent": "Je l’ai envoyé",
+    "received": "Arrivé pour le deal : {{received}} sur {{needed}} {{currency}}, après les frais de transfert.",
+    "missing": "Reste à virer : {{amount}} {{currency}}.",
+    "arrived": "Tout est arrivé.",
+    "approvedWaiting": "Vous avez approuvé. En attente de la cosignature de SettlX.",
+    "approveWhenArrived": "Vous pourrez approuver le financement une fois {{amount}} {{currency}} de plus arrivés.",
+    "approveHint": "Approuver le financement demande à votre coffre de clés de signer, une seule fois : le démarrage du deal et son financement.",
+    "approve": "Approuver le financement",
+    "arrivalsHeading": "Virements reçus",
+    "valueDate": "Date de valeur {{date}}",
+    "bankRef": "Référence bancaire {{ref}}",
+    "credited": "{{amount}} {{currency}} crédités au deal, après les frais de transfert.",
+    "crediting": "En cours de crédit au deal.",
+    "ordersHeading": "Virements sortants",
+    "noOrders": "Rien n’a encore été viré.",
+    "purpose": {
+      "PAYOUT": "Paiement au vendeur"
+    },
+    "reason": {
+      "OVERPAYMENT": "Remboursement d’un trop-perçu",
+      "BUFFER": "Fonds de garantie inutilisé restitué",
+      "REFUND": "Remboursement à l’acheteur"
+    },
+    "milestone": "jalon {{seq}}",
+    "keptAsFee": "Conservé en frais",
+    "keptAsFeeHint": "{{amount}} {{currency}} fait moins d’un centime une fois les frais de transfert prélevés : ce n’est pas viré, c’est conservé en frais.",
+    "netToWire": "{{amount}} {{currency}} à virer",
+    "netWired": "{{amount}} {{currency}} virés",
+    "fee": "frais {{fee}} sur {{gross}}",
+    "sentRef": "Envoyé le {{date}}, référence bancaire {{ref}}",
+    "held": {
+      "ACCOUNT": "Retenu : le compte bancaire doit être vérifié à nouveau par SettlX. Il est envoyé dès que c’est fait.",
+      "RETURNED": "Retenu : le virement est revenu. Il est renvoyé une fois le compte vérifié à nouveau par SettlX."
+    },
+    "status": {
+      "QUEUED": "En file",
+      "SENT": "Envoyé",
+      "RETURNED": "Revenu",
+      "HELD": "Retenu"
+    }
+  },
+  "bankDesk": {
+    "title": "Guichet bancaire",
+    "subtitle": "Les virements de {{bank}} : confirmez ce qui arrive, envoyez ce qui est ordonné, déclarez le solde du compte de conservation.",
+    "readOnly": "Lecture seule : les opérateurs de la banque agissent ici.",
+    "pickCurrency": "Choisir une devise",
+    "bankRefHint": "La référence de la banque pour cette opération, comme sur le relevé.",
+    "note": "Note (facultatif)",
+    "col": {
+      "deal": "Deal",
+      "bank": "Banque",
+      "buyer": "Acheteur",
+      "wireReference": "Référence du virement",
+      "amount": "Montant",
+      "received": "Reçu",
+      "missing": "Manquant",
+      "buyerSent": "Envoyé selon l’acheteur",
+      "valueDate": "Date de valeur",
+      "bankRef": "Référence bancaire",
+      "status": "Statut",
+      "to": "Vers",
+      "net": "Montant à envoyer",
+      "sentDate": "Date d’envoi",
+      "currency": "Devise"
+    },
+    "expected": {
+      "title": "Virements entrants",
+      "hint": "L’acheteur de chaque deal vire le montant affiché avec sa référence. Confirmez chaque virement reçu, une seule fois, avec la référence de la banque.",
+      "none": "Aucun virement attendu.",
+      "complete": "Complet",
+      "confirm": "Confirmer l’arrivée",
+      "confirmTitle": "Confirmer un virement reçu",
+      "confirmBody": "Deal {{deal}}, référence {{reference}}, {{amount}} {{currency}} attendus. Indiquez ce que montre le relevé. Votre clé d’accès le confirme.",
+      "confirmedToast": "Arrivée confirmée."
+    },
+    "arrivals": {
+      "title": "Arrivées",
+      "none": "Aucun virement n’est encore arrivé.",
+      "noDeal": "Aucun deal : à renvoyer",
+      "issuing": "En cours de crédit",
+      "returned": "Renvoyé par la banque"
+    },
+    "arrivalStatus": {
+      "CONFIRMED": "Confirmé",
+      "UNMATCHED": "Non rattaché",
+      "RETURNED": "Renvoyé"
+    },
+    "unmatched": {
+      "record": "Enregistrer un virement non rattaché",
+      "title": "Enregistrer un virement non rattaché",
+      "body": "Un virement qui ne correspond à aucun virement attendu. Il est enregistré pour que le compte de conservation soit juste, rien n’est crédité, et la banque le renvoie.",
+      "recordedToast": "Virement non rattaché enregistré."
+    },
+    "orders": {
+      "title": "Virements sortants",
+      "hint": "Paiements et remboursements à envoyer, chacun vers le compte vérifié par SettlX. Indiquez la référence sur chaque virement, puis marquez-le envoyé avec la référence de votre banque.",
+      "none": "Rien à envoyer.",
+      "markSent": "Marquer envoyé",
+      "sentTitle": "Envoyés",
+      "sentTitleOne": "Marquer ce virement envoyé",
+      "sentBody": "{{amount}} {{currency}}, référence {{reference}}, vers :",
+      "sentToast": "Virement marqué envoyé.",
+      "heldTitle": "Retenus : ne pas envoyer",
+      "markReturned": "Marquer revenu",
+      "returnTitle": "Ce virement est-il revenu ?",
+      "returnBody": "{{amount}} {{currency}}, référence {{reference}}. Une fois marqué revenu, l’ordre est retenu jusqu’à ce que SettlX vérifie à nouveau le compte.",
+      "returnedToast": "{{reference}} marqué revenu."
+    },
+    "held": {
+      "ACCOUNT": "Le compte doit être vérifié à nouveau par SettlX : ne pas envoyer.",
+      "RETURNED": "Le virement est revenu : il attend que SettlX vérifie à nouveau le compte."
+    },
+    "custody": {
+      "title": "Conservation",
+      "hint": "Pour chaque devise : les jetons en circulation, ce que le compte de conservation doit détenir, et le dernier solde déclaré. Une différence non nulle apparaît en rouge.",
+      "none": "Aucune devise pour l’instant.",
+      "tokens": "Jetons en circulation",
+      "expectedNow": "Doit détenir",
+      "reported": "Dernier déclaré",
+      "expectedThen": "Devait détenir alors",
+      "difference": "Différence",
+      "unavailable": "SecureX illisible pour le moment",
+      "asOf": "au {{date}}",
+      "notReported": "Pas encore déclaré",
+      "reportTitle": "Déclarer le solde de conservation",
+      "balance": "Solde",
+      "asOfLabel": "Au",
+      "report": "Déclarer",
+      "reportedToast": "Solde {{currency}} déclaré.",
+      "unreachable": "SecureX est illisible pour le moment : rien n’a été enregistré. Déclarez-le de nouveau dans un instant."
+    },
+    "refusal": {
+      "NOT_THIS_BANK": "Seuls les opérateurs de la banque agissent sur ses virements.",
+      "ARRIVAL_ALREADY_CONFIRMED": "Un virement avec cette référence bancaire est déjà enregistré. Chaque virement est enregistré une seule fois.",
+      "WIRE_NOT_EXPECTED": "Aucun virement n’est plus attendu pour ce deal. Enregistrez-le comme non rattaché et renvoyez-le.",
+      "ARRIVAL_NOT_UNMATCHED": "Seul un virement non rattaché est renvoyé d’ici. Celui-ci est confirmé, ou déjà renvoyé.",
+      "WIRE_ORDER_NOT_QUEUED": "Ce virement n’attend pas d’être envoyé : il est déjà envoyé, ou retenu jusqu’à une nouvelle vérification du compte. Ne l’envoyez pas.",
+      "WIRE_ORDER_NOT_SENT": "Ce virement n’a pas été envoyé, ou est déjà marqué revenu.",
+      "CURRENCY_NOT_OFFERED": "Votre banque ne détient pas cette devise."
+    }
   }
 }

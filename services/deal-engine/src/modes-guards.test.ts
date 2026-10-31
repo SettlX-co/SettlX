@@ -57,14 +57,14 @@ describe('normaliseCurrency', () => {
 });
 
 describe('fundingBlocked', () => {
-  it('blocks a public fiat deal only: public crypto is funded on its chain (part B)', () => {
-    expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'FIAT' })).toBe(true);
+  it('a public deal is funded on its rail: crypto (part B) and fiat (part C)', () => {
+    expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'FIAT' })).toBe(false);
     expect(fundingBlocked({ privacy: 'PUBLIC', rail: 'CRYPTO' })).toBe(false);
     expect(fundingBlocked({ privacy: 'SECURE', rail: 'CRYPTO' })).toBe(false);
     // A row from before the stamp existed reads as secure (the migration's default).
     expect(fundingBlocked({})).toBe(false);
   });
-  it('a public deal with no rail stamped is blocked: it is not known to be crypto', () => {
+  it('a public deal with no rail stamped is blocked: it is not known to be crypto or fiat', () => {
     expect(fundingBlocked({ privacy: 'PUBLIC' })).toBe(true);
     expect(fundingBlocked({ privacy: 'PUBLIC', rail: null })).toBe(true);
   });
@@ -107,9 +107,16 @@ describe('permitRequired', () => {
     expect(permitRequired(pubCrypto, 'SELLER', true)).toBeNull();
     expect(permitRequired(pubCrypto, 'BUYER', true)).toBeNull();
   });
-  it('a secure deal and a public fiat deal need neither', () => {
+  it('a secure deal needs neither', () => {
     expect(permitRequired({ privacy: 'SECURE', rail: 'CRYPTO' }, 'SELLER', false)).toBeNull();
-    expect(permitRequired({ privacy: 'PUBLIC', rail: 'FIAT' }, 'BUYER', false)).toBeNull();
+    expect(permitRequired({ privacy: 'SECURE', rail: 'FIAT' }, 'BUYER', false)).toBeNull();
+  });
+  it('a public fiat deal needs both, as a public crypto deal does', () => {
+    const pubFiat = { privacy: 'PUBLIC', rail: 'FIAT' };
+    expect(permitRequired(pubFiat, 'SELLER', false)).toBe('PAYOUT_PERMIT_REQUIRED');
+    expect(permitRequired(pubFiat, 'BUYER', false)).toBe('REFUND_PERMIT_REQUIRED');
+    expect(permitRequired(pubFiat, 'SELLER', true)).toBeNull();
+    expect(permitRequired(pubFiat, 'BUYER', true)).toBeNull();
   });
 });
 

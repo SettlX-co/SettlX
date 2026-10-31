@@ -6,7 +6,7 @@ import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
-import { hotWallet, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
+import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
@@ -22,7 +22,7 @@ import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, type SecurexAction } from './securex/actions';
-import { securexEnv, dealKeyLookup } from './securex/runtime';
+import { securexEnv, securexClient, dealToken, dealKeyLookup } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
@@ -66,6 +66,16 @@ import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
+import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError } from './fiat/banks';
+import { backingRow, withReport, type BackingRow } from './fiat/backing';
+import { arrivalAmounts, baseToMoney, centsText, fiatWireAmount, moneyToBase } from './fiat/amounts';
+import {
+  ALREADY_CONFIRMED, arrivalClosed, arrivalRefusal, deskShows, destinationSnapshot, notThisBank, parseArrival, parseCustody, parseSent,
+  returnedRefusal, sentRefusal, unmatchedReturnRefusal,
+} from './fiat/desk';
+import { issueConfirmedArrival, settleWireOrder } from './fiat/runtime';
+import { SYSTEM_SENT, accountProblem, type AccountProblem, type WireStatus } from './fiat/payouts';
+import type { WireOrder } from './deal.repository';
 import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
@@ -246,19 +256,21 @@ async function requireOperator(req: any, reply: any) {
       return reply.code(403).send({ error: 'operator access required' });
     }
 
-    // Banque Delubac is the fiat custodian: it sees everything an operator
-    // sees, and changes nothing except the fiat transfers it is there to
-    // execute. Enforced here rather than route by route because "read-only"
-    // has to mean every route, including ones added later — a per-route
-    // allowlist is a list somebody eventually forgets to extend.
+    // Every partner bank (Banque Delubac first) is a fiat custodian: it sees
+    // everything an operator sees, and changes nothing except the fiat
+    // transfers it is there to execute. Any institution other than SettlX is
+    // one, so a bank added later cannot inherit write access. Enforced here
+    // rather than route by route because "read-only" has to mean every route,
+    // including ones added later — a per-route allowlist is a list somebody
+    // eventually forgets to extend.
     //
-    // GET is the read surface. The two exceptions are the bank-transfer
-    // decisions, which ARE the custodian's job: confirming a wire it has seen
-    // land, or rejecting one it has not.
-    if (req.user?.institution === 'DELUBAC'
+    // GET is the read surface. The exceptions are the bank's own work
+    // (approvers.ts custodianMayPerform): confirming a wire it has seen land,
+    // or rejecting one it has not, and its bank desk.
+    if (req.user?.institution !== 'SETTLX'
         && !custodianMayPerform(req.method, req.routeOptions?.url ?? req.url ?? '')) {
       return reply.code(403).send({
-        error: 'Banque Delubac has read access and executes fiat transfers; it does not change deal state',
+        error: 'a partner bank has read access and executes fiat transfers; it does not change deal state',
         code: 'CUSTODIAN_READ_ONLY',
       });
     }
@@ -334,6 +346,13 @@ function approverNames(p: any): string[] {
 
 const dealKeyAddress = dealKeyLookup(repo);
 
+/** A deal's mirror token, client, env and hot wallet: the USDC mirror's for a crypto deal, its currency's for a fiat one. */
+async function dealChain(deal: any) {
+  const token = await dealToken(repo, deal);
+  const hw = hotWallet();
+  return { token, sx: securexClient(token), env: await securexEnv(token), hw: hw && token ? hotWalletFor(hw, token) : hw };
+}
+
 async function approvalDeal(deal: any) {
   const ms = await repo.listMilestones(deal.id);
   return {
@@ -376,10 +395,13 @@ async function depositStillComing(reply: any, deal: any): Promise<boolean> {
   if (!mustWaitForDeposit(deal, opened, pos.shortfall)) return false;
   const left = ethers.formatUnits(pos.shortfall, pos.env.decimals);
   reply.code(409).send({
-    // A public deal is funded by its deposit alone: no account tops it up.
-    error: opened
-      ? `your deposit has not arrived yet: ${left} still to come. Approve once it has.`
-      : `fund the deal on ${deal.chain} first: ${left} to bring. Approve once it has arrived.`,
+    // A public deal is funded by its deposit, or its wires, alone: no account tops it up.
+    // A wire's figure is what is still to send, in cents rounded up, as the deal's wire panel shows it.
+    error: deal.rail === 'FIAT'
+      ? `your wire has not fully arrived yet: ${fiatWireAmount(pos.shortfall, pos.env.decimals)} ${deal.currency} still to come. Approve once it has.`
+      : opened
+        ? `your deposit has not arrived yet: ${left} still to come. Approve once it has.`
+        : `fund the deal on ${deal.chain} first: ${left} to bring. Approve once it has arrived.`,
     code: 'DEPOSIT_PENDING',
   });
   return true;
@@ -409,9 +431,11 @@ async function gateSecurexApproval(
   body: { signature?: unknown; permitDeadline?: unknown },
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
+  // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
+  const token = await dealToken(repo, deal);
   let chargeAmount: bigint | undefined;
   if (action.kind === 'charge') {
-    const env = await securexEnv();
+    const env = await securexEnv(token);
     chargeAmount = (await chargeAmountFor(deal.id, action.seq, env.decimals)) ?? undefined;
     if (!chargeAmount) {
       reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
@@ -419,7 +443,7 @@ async function gateSecurexApproval(
     }
   }
   const verdict = await checkApprovalSignature(
-    { env: securexEnv, dealKey: dealKeyAddress },
+    { env: () => securexEnv(token), dealKey: dealKeyAddress },
     await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
   );
   if (!verdict.ok) {
@@ -1356,7 +1380,7 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   const sellerC: Party | null = sellerRow ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
   if (!buyerC || !sellerC) return reply.code(404).send({ error: 'unknown buyer or seller' });
   const [offered, sellerAccounts, refundAccount] = await Promise.all([
-    repo.listFiatCurrencies(),
+    offeredFiatCurrencies(),
     sellerRow ? repo.listBankAccounts(b.sellerId) : Promise.resolve([]),
     typeof b.buyerBankAccountId === 'string' && UUID_RE.test(b.buyerBankAccountId)
       ? repo.getBankAccount(b.buyerBankAccountId) : Promise.resolve(null),
@@ -1383,6 +1407,12 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // A Stellar refund wallet must exist and trust USDC, or no refund can ever reach it.
   if (checked.stamp.chain && checked.stamp.buyerRefundWallet
     && await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
+  // A fiat deal is stamped with the bank holding its currency now, and is in
+  // that currency from end to end (the deal page names EUR, not USDC).
+  const fiatCcy = checked.stamp.rail === 'FIAT' ? await repo.fiatCurrency(checked.stamp.currency!) : null;
+  if (checked.stamp.rail === 'FIAT' && !fiatCcy) {
+    return reply.code(409).send({ error: `${checked.stamp.currency} was just taken off the list`, code: 'CURRENCY_NOT_OFFERED' });
+  }
 
   const totalAmount = String(b.totalAmount ?? '0');
   // The schema pattern rejects non-numeric input but not zero — a deal for
@@ -1422,8 +1452,9 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         reference: userSuppliedReference ? b.reference : generateDealReference(),
         buyerId,
         sellerId: b.sellerId,
-        fundingCurrency: b.fundingCurrency ?? 'USDC',
-        payoutCurrency: b.payoutCurrency ?? 'USDC',
+        fundingCurrency: fiatCcy ? fiatCcy.code : (b.fundingCurrency ?? 'USDC'),
+        payoutCurrency: fiatCcy ? fiatCcy.code : (b.payoutCurrency ?? 'USDC'),
+        bankId: fiatCcy?.bankId,
         totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
         bufferAmount,
         // privacy, rail and what the rail needs, from checkCreate above.
@@ -1594,7 +1625,8 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (!isDealParty((req as any).user, deal)) return reply.code(404).send({ error: 'not_found' });
-  if (deal.privacy !== 'PUBLIC') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
+  // A public fiat deal's payouts are wire orders: GET /v1/deals/:id/wire.
+  if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
   const env = await securexEnv();
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.listPublicPayouts(id);
@@ -2216,7 +2248,7 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
   // moment to give theirs. Accepting moves no money: funding comes at
-  // finalisation, which refuses a public fiat deal (refusePublicFunding).
+  // finalisation.
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
   // A public crypto deal: the seller's payout permit, given once, now.
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
@@ -2244,9 +2276,11 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
  * finalisation is funding it. What the buyer already deposited goes back by
  * the passes that already handle a CANCELLED deal: on a public crypto deal
  * the payout pass refunds the buyer's deal address to the refund wallet
- * (reason REFUND), on a secure one the account sweep credits it to the
- * buyer's account. So on a public crypto deal the buyer gives the refund
- * permit now if they have a deal address and have not given it yet.
+ * (reason REFUND), on a public fiat deal the fiat payout pass refunds what
+ * its wires issued there to the refund bank account (REFUND), on a secure
+ * one the account sweep credits it to the buyer's account. So on a public
+ * deal the buyer gives the refund permit now if they have a deal address and
+ * have not given it yet.
  */
 app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
@@ -2278,10 +2312,11 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
     }
     if (!(await requireStepUp(req, reply, { op: 'deal-cancel', dealId: id }))) return;
   }
-  // A public crypto deal refunds the buyer's deal address on to their refund
-  // wallet: the hot wallet must be allowed to collect from it. Only the buyer
-  // can sign that; an operator's cancel leaves it to the buyer to give it.
-  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && deal!.rail === 'CRYPTO' && chainOf(deal!) === 'securex' && hotWallet()
+  // A public deal refunds the buyer's deal address on to their refund wallet
+  // (crypto) or, by a wire order, their refund bank account (fiat): the hot
+  // wallet must be allowed to collect from it. Only the buyer can sign that;
+  // an operator's cancel leaves it to the buyer to give it.
+  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && chainOf(deal!) === 'securex' && hotWallet()
     && await dealKeyAddress(u.userId, id)
     && !(await gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit))) return;
   try { await repo.cancelDeal(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
@@ -2345,14 +2380,19 @@ async function refuseWalletCannotReceive(reply: any, chain: string, wallet: stri
 
 /**
  * Public money moves deal in, deal out, on its own rail (parts B and C of
- * platform modes). A public crypto deal is funded (part B): on its own chain,
- * from its own deposit, through SecureX. A public fiat deal is not until
- * part C, and neither is a public deal settled anywhere but SecureX, so no
- * public money can enter the secure accounts path.
+ * platform modes), through SecureX: a public crypto deal from its own deposit
+ * on its own chain (part B), a public fiat deal from what its wires issued to
+ * the buyer's deal address (part C). A public deal settled anywhere but
+ * SecureX, or with no rail stamped, is not funded, so no public money can
+ * enter the secure accounts path.
  */
 function refusePublicFunding(reply: any, deal: { privacy: string; rail?: string | null; settlementChain?: string | null; context?: any }): boolean {
-  if (!fundingBlocked(deal) && !publicOffSecurex(deal, chainOf(deal))) return false;
-  reply.code(409).send({ error: 'funding for public deals is coming', code: 'PUBLIC_FUNDING_NOT_READY' });
+  if (publicOffSecurex(deal, chainOf(deal))) {
+    reply.code(409).send({ error: 'a public deal is funded through SecureX only', code: 'PUBLIC_FUNDING_NOT_READY' });
+    return true;
+  }
+  if (!fundingBlocked(deal)) return false;
+  reply.code(409).send({ error: 'a public deal with no rail is not funded', code: 'PUBLIC_FUNDING_NOT_READY' });
   return true;
 }
 
@@ -2383,12 +2423,11 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; cont
 }
 
 /**
- * Funds the escrow (automatic mint) and activates the deal. Escrow must
- * already be provisioned (finalise/cosign does this for every deal regardless
- * of funding method, since a fiat-funded deal still needs a contract to mint
- * into once its bank transfer is confirmed). Called immediately for
- * rail=CRYPTO; the FIAT path funds via a bank transfer confirmation
- * instead (fundEscrowFromWire) and calls finalizeActivation directly.
+ * Funds the escrow and activates the deal. Escrow must already be
+ * provisioned (finalise/cosign does this for every deal). Called once the
+ * finalise quorum is met, for every deal: a public crypto deal is funded
+ * from its deposit, a public fiat one from what its confirmed wires issued
+ * to the buyer's deal address (fiat/runtime.ts), a secure one as before.
  */
 async function activateDeal(dealId: string): Promise<{ state: string; controllerId?: string; fundTxHash?: string }> {
   // The caller holds the deal's funding claim (repo.claimFunding). If the fund
@@ -2492,8 +2531,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // claimed deal), nor can a second execution of the same quorum.
   if (!(await claimFundingOr409(reply, id))) return;
 
-  // threshold met -> provision escrow (always, regardless of funding method:
-  // a fiat-funded deal still needs a contract to mint into once its wire lands)
+  // threshold met -> provision escrow, in the deal's token (its currency's
+  // mirror on a public fiat deal), then fund it
   let contractId: string, timelockWindowSecs: number;
   try {
     await repo.updateContext(id, { multisigThresholdMet: true });
@@ -2508,26 +2547,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // rolling timelock is what actually gets enforced and moves forward on release.
   await repo.setRefundDeadline(id, new Date(Date.now() + timelockWindowSecs * 1000));
 
-  const deal = await repo.get(id);
-  if (deal?.rail === 'FIAT') {
-    // Funding deferred to a dealId-scoped bank transfer — see /v1/transfers/bank/:id/confirm.
-    await repo.markProposalExecuted(id, 'FINALISE', '');
-    // Only provisioned: the escrow holds nothing until the wire is confirmed,
-    // which claims the funding again. Until then the deal can be cancelled.
-    await repo.releaseFundingClaim(id);
-    // The fee is no longer added on top. It is drawn FROM the buffer at
-    // completion (see release.orchestrator.ts closeEscrow), so a buyer wiring
-    // total + fee + buffer would be over-invoiced by the fee — and the surplus
-    // returned at close would silently absorb the difference.
-    const outlay = deal.bufferLocation === 'ESCROW'
-      ? Number(deal.totalAmount) + Number(deal.bufferAmount ?? 0)
-      : Number(deal.totalAmount) + Number(deal.feeAmount ?? 0) + Number(deal.bufferAmount ?? 0);
-    return reply.send({
-      status: 'AWAITING_FUNDING', state: deal.state, escrowContractId: contractId,
-      amountDue: outlay.toFixed(2),
-    });
-  }
-
+  // Every deal is funded here, a public fiat one too: from what its wires
+  // issued to the buyer's deal address, as a public crypto deal is from its
+  // deposit (depositStillComing refused the buyer's approval while short).
   const { state, controllerId, fundTxHash } = await activateDeal(id);
   await repo.markProposalExecuted(id, 'FINALISE', fundTxHash ?? '');
   return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, controllerId });
@@ -3570,6 +3592,11 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
   const u = (req as any).user;
   if (u.role !== 'CUSTOMER') return reply.code(403).send({ error: 'customers only' });
   const { amount, currency, note, dealId } = (req.body as any) ?? {};
+  // A deal is funded by its own expected wire (GET /v1/deals/:id/wire), never
+  // by a transfer request: this route only tops up a secure account.
+  if (dealId !== undefined && dealId !== null && dealId !== '') {
+    return reply.code(400).send({ error: 'a deal is paid by the wire shown on its page, not by a transfer request' });
+  }
   // Number(amount) <= 0 alone lets non-numeric input through: NaN <= 0 is
   // false, so "not-a-number" passed this check and reached the numeric
   // `amount` column's INSERT, which failed as a raw query-dumping 500.
@@ -3577,19 +3604,10 @@ app.post('/v1/transfers/bank/request', { preHandler: requireAuth }, async (req, 
     return reply.code(400).send({ error: 'amount must be a positive number' });
   }
   if (currency !== 'USDC' && currency !== 'EURC') return reply.code(400).send({ error: 'currency must be USDC or EURC' });
-  // A wire with no deal tops up the user's own balance: public users have none.
-  if (!dealId && await refusePublicAccount(req, reply)) return;
-  if (dealId) {
-    const deal = await repo.get(dealId);
-    if (!deal) return reply.code(404).send({ error: 'deal not found' });
-    if (deal.buyerId !== u.userId) return reply.code(403).send({ error: 'only this deal\'s buyer can fund it' });
-    // A public fiat deal is funded through part C's flow, not this request.
-    if (refusePublicFunding(reply, deal)) return;
-    if (deal.rail !== 'FIAT') return reply.code(409).send({ error: 'this deal is not set up for fiat funding' });
-  }
+  // A wire tops up the user's own balance: public users have none.
+  if (await refusePublicAccount(req, reply)) return;
   const row = await repo.createBankTransferRequest({
     userId: u.userId, amount: String(amount), currency, note: typeof note === 'string' ? note.slice(0, 300) : undefined,
-    dealId: dealId || undefined, direction: 'DEPOSIT',
   });
   return reply.code(201).send({ ...row, bankDetails: DEMO_BANK_DETAILS });
 });
@@ -3617,6 +3635,12 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   const { amount, note } = (req.body as any) ?? {};
   const row = await repo.getBankTransferRequest(id);
   if (!row) return reply.code(404).send({ error: 'not_found' });
+  // The old fiat deal path (a deal funded by a transfer request, a seller's
+  // PAYOUT wire on top of the released tokens) is gone: a public fiat deal's
+  // wires are its expected wire and its wire orders.
+  if (row.dealId || row.direction === 'PAYOUT') {
+    return reply.code(409).send({ error: 'this wire belonged to the old deal path and is no longer confirmed here' });
+  }
   if (row.status !== 'PENDING') return reply.code(409).send({ error: `already ${row.status}` });
   const confirmedAmount = amount ? String(amount) : row.amount;
   if (!Number.isFinite(Number(confirmedAmount)) || Number(confirmedAmount) <= 0) {
@@ -3627,40 +3651,9 @@ app.post('/v1/transfers/bank/:id/confirm', { preHandler: requireOperator }, asyn
   // have seen in the bank statement. Nothing on chain can contradict them, so
   // this is the one endpoint where the operator's word IS the money — which
   // makes a fresh assertion at the moment of confirmation worth more here than
-  // almost anywhere else. Bound to the request id rather than the amount: the
-  // amount minted is the deal's own fixed invoice, not the figure typed here.
+  // almost anywhere else. Bound to the request id: the figure typed here is
+  // checked above, and the request names whose account it tops up.
   if (!(await requireStepUp(req, reply, { op: 'bank-confirm', requestId: String(id) }))) return;
-
-  // PAYOUT (seller fiat payout traceability): no mint, the on-chain release
-  // already paid the seller — this just records the wire as sent.
-  if (row.direction === 'PAYOUT') {
-    const updated = await repo.confirmBankTransferRequest(id, {
-      reviewedBy: u.institution, amount: confirmedAmount, reviewNote: note,
-    });
-    return reply.send(updated);
-  }
-
-  // DEPOSIT scoped to a deal awaiting fiat funding: fund the escrow and
-  // activate exactly as the automatic (crypto) path does — the wired amount
-  // the operator confirms here is a reconciliation record, not what actually
-  // gets minted (that's always the deal's own fixed invoice/fee amounts).
-  if (row.dealId) {
-    const deal = await repo.get(row.dealId);
-    if (deal && refusePublicFunding(reply, deal)) return;
-    if (!deal?.escrowContractId) return reply.code(409).send({ error: 'this deal\'s escrow is not provisioned yet' });
-    if (deal.state !== 'ACCEPTED' || (deal.context as any)?.escrowFunded) {
-      return reply.code(409).send({ error: 'this deal is not awaiting fiat funding' });
-    }
-    // Claimed under the deal row lock: a cancel arriving now is refused, and
-    // one that won the lock first makes this refuse (the deal is CANCELLED).
-    if (!(await claimFundingOr409(reply, row.dealId))) return;
-    const { fundTxHash } = await activateDeal(row.dealId);
-    await repo.markProposalExecuted(row.dealId, 'FINALISE', fundTxHash ?? '');
-    const updated = await repo.confirmBankTransferRequest(id, {
-      reviewedBy: u.institution, amount: confirmedAmount, mintTxHash: fundTxHash, reviewNote: note,
-    });
-    return reply.send({ ...updated, explorer: `https://stellar.expert/explorer/testnet/tx/${fundTxHash}` });
-  }
 
   const { mintToAccount, sacFor } = await import('@settlx/settlement');
   const tokenSac = sacFor(row.currency as 'USDC' | 'EURC');
@@ -3744,7 +3737,7 @@ app.post('/v1/deals/:id/compliance', { preHandler: requireOperator }, async (req
  */
 function refuseLegacyForPublic(reply: any, deal: { privacy?: string | null }): boolean {
   if (!legacyLifecycleRefused(deal)) return false;
-  reply.code(409).send({ error: 'a public deal is funded through its own deposit, not this route', code: 'PUBLIC_FUNDING_NOT_READY' });
+  reply.code(409).send({ error: 'a public deal is funded through its own deposit or wire, not this route', code: 'PUBLIC_FUNDING_NOT_READY' });
   return true;
 }
 
@@ -4126,7 +4119,9 @@ app.put('/v1/me/rails', { preHandler: requireAuth }, async (req, reply) => {
 
 /**
  * Add a bank account, or change one of mine (`id`). Any change clears the
- * verification: SettlX checked the old details, not these.
+ * verification: SettlX checked the old details, not these. An account a
+ * running deal pays to may be fixed (its wire orders wait until SettlX
+ * verifies it again), but not moved to another currency.
  */
 app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply) => {
   const c = profileCaller(req, reply);
@@ -4143,7 +4138,7 @@ app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply)
     if (String(e?.message) === 'bank account not found') return reply.code(404).send({ error: 'no such bank account of yours' });
     if (String(e?.message) === 'bank account in use') {
       return reply.code(409).send({
-        error: 'a deal that is not closed uses this account: it can be changed once that deal is over',
+        error: 'a deal, or a wire still to be sent, pays to this account: its currency cannot change (its details can, and SettlX verifies them again)',
         code: 'BANK_ACCOUNT_IN_USE',
       });
     }
@@ -4151,7 +4146,7 @@ app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply)
   }
 });
 
-/** Remove one of my bank accounts, unless a deal that is not closed names it. */
+/** Remove one of my bank accounts, unless money may still be wired to it (a running deal, a wire order, an open deal address). */
 app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, reply) => {
   const c = profileCaller(req, reply);
   if (!c) return;
@@ -4160,13 +4155,23 @@ app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, 
   const r = await repo.deleteBankAccount(c.userId, String(id));
   if (r === 'not_found') return reply.code(404).send({ error: 'no such bank account of yours' });
   if (r === 'in_use') {
-    return reply.code(409).send({ error: 'a deal that is not closed uses this account: it can be removed once that deal is over', code: 'BANK_ACCOUNT_IN_USE' });
+    return reply.code(409).send({ error: 'a deal, or a wire still to be sent, uses this account: it can be removed once that deal is over and its wires sent', code: 'BANK_ACCOUNT_IN_USE' });
   }
   return reply.code(204).send();
 });
 
-/** The currencies Banque Delubac holds, for fiat deals. */
-app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async () => repo.listFiatCurrencies());
+/** The codes a new fiat deal may be in: listed, its mirror token deployed and its bank active. */
+async function offeredFiatCurrencies(): Promise<string[]> {
+  const [rows, banks] = await Promise.all([repo.listFiatCurrencyRows(), repo.listBankPartners()]);
+  return offeredCurrencies(rows, banks);
+}
+
+/**
+ * The currencies a new fiat deal may be in; with `?listed=1`, every listed
+ * currency, which is what a bank account may be in (POST /v1/me/bank-accounts).
+ */
+app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async (req) =>
+  (String((req.query as any)?.listed ?? '') === '1' ? repo.listFiatCurrencies() : offeredFiatCurrencies()));
 
 /** One person as a SettlX operator sees them: identity, KYC, mode, rails, bank accounts. */
 async function adminPersonView(userId: string) {
@@ -4268,26 +4273,94 @@ app.post('/v1/admin/bank-accounts/:id/verify', { preHandler: requireSettlx }, as
   return reply.send(account);
 });
 
+/** Every listed currency as SettlX sees it: its bank, its mirror token, and whether a new deal may be in it. */
+async function adminFiatCurrencies() {
+  const [rows, banks] = await Promise.all([repo.listFiatCurrencyRows(), repo.listBankPartners()]);
+  const offered = new Set(offeredCurrencies(rows, banks));
+  const byId = new Map(banks.map((bk) => [bk.id, bk]));
+  return rows.map((r) => ({
+    code: r.code, bankId: r.bankId, bankCode: byId.get(r.bankId)?.code ?? null, bankName: byId.get(r.bankId)?.name ?? null,
+    token: r.token, offered: offered.has(r.code),
+  }));
+}
+
+/** The bank a request names, or null after answering 404 for one that does not exist. */
+async function knownBank(reply: any, bankId: unknown) {
+  const bank = typeof bankId === 'string' && UUID_RE.test(bankId) ? await repo.getBankPartner(bankId) : null;
+  if (!bank) reply.code(404).send({ error: 'no such bank' });
+  return bank;
+}
+
+app.get('/v1/admin/banks', { preHandler: requireSettlx }, async (_req, reply) =>
+  reply.send((await repo.listBankPartners()).map((bk) => ({ id: bk.id, code: bk.code, name: bk.name, active: bk.active }))));
+
+app.get('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (_req, reply) => reply.send(await adminFiatCurrencies()));
+
+/**
+ * List a currency, held by the bank named; the bank may be left out only when
+ * exactly one is active. It is offered once its mirror token is deployed
+ * (`npm run fiat:token`).
+ */
 app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req, reply) => {
   const u = (req as any).user;
-  const code = normaliseCurrency((req.body as any)?.code);
+  const b = (req.body as any) ?? {};
+  const code = normaliseCurrency(b.code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
-  // Adding one already listed changes nothing, and is not recorded as a change.
-  if (!(await repo.listFiatCurrencies()).includes(code)) {
-    await repo.addFiatCurrency(code, u.sub);
-    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code });
+  const named = !(b.bankId === undefined || b.bankId === null || b.bankId === '');
+  // Adding one already listed changes nothing, and is not recorded as a change;
+  // naming another bank for it is a move, which has its own route.
+  const listed = await repo.fiatCurrency(code);
+  if (listed) {
+    if (named && b.bankId !== listed.bankId) {
+      return reply.code(409).send({ error: `${code} is already listed with another bank: move it with PUT /v1/admin/fiat-currencies/${code}/bank` });
+    }
+    return reply.code(201).send(await adminFiatCurrencies());
   }
-  return reply.code(201).send(await repo.listFiatCurrencies());
+  let bankId: string;
+  if (!named) {
+    const active = (await repo.listBankPartners()).filter((bk) => bk.active);
+    if (active.length !== 1) return reply.code(400).send({ error: 'bankId is required: name the bank that holds this currency' });
+    bankId = active[0].id;
+  } else {
+    const bank = await knownBank(reply, b.bankId);
+    if (!bank) return;
+    bankId = bank.id;
+  }
+  await repo.addFiatCurrency(code, u.sub, bankId);
+  await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_ADDED', { code, bankId });
+  return reply.code(201).send(await adminFiatCurrencies());
+});
+
+/** Move a currency to another bank. Deals already made keep the bank they were stamped with. */
+app.put('/v1/admin/fiat-currencies/:code/bank', { preHandler: requireSettlx }, async (req, reply) => {
+  const u = (req as any).user;
+  const code = normaliseCurrency((req.params as any).code);
+  if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const row = await repo.fiatCurrency(code);
+  if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
+  const askedBank = (req.body as any)?.bankId;
+  if (typeof askedBank !== 'string' || !UUID_RE.test(askedBank)) return reply.code(400).send({ error: 'bankId is required: the id of the bank that will hold this currency' });
+  const bank = await knownBank(reply, askedBank);
+  if (!bank) return;
+  if (bank.id !== row.bankId) {
+    await repo.setCurrencyBank(code, bank.id);
+    await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_BANK_CHANGED', { code, from: row.bankId, to: bank.id });
+  }
+  return reply.send(await adminFiatCurrencies());
 });
 
 app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, async (req, reply) => {
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
-  if (!(await repo.listFiatCurrencies()).includes(code)) return reply.code(404).send({ error: `${code} is not on the list` });
+  const row = await repo.fiatCurrency(code);
+  if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
+  // A currency with a mirror token stays listed (its token is written once), and one a live deal is in waits for it.
+  const refusal = currencyRemovalRefusal(code, { token: row.token, inUse: !row.token && await repo.fiatCurrencyInUse(code) });
+  if (refusal) return reply.code(409).send({ error: refusal, code: 'CURRENCY_IN_USE' });
   await repo.removeFiatCurrency(code);
   await repo.recordAudit(null, u.sub, 'FIAT_CURRENCY_REMOVED', { code });
-  return reply.send(await repo.listFiatCurrencies());
+  return reply.send(await adminFiatCurrencies());
 });
 
 /**
@@ -4548,19 +4621,8 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   const newDeadline = await orch.refundDeadline(id).catch(() => null);
   if (newDeadline) await repo.setRefundDeadline(id, newDeadline);
 
-  // Seller chose fiat payout: the tranche still lands in their crypto wallet
-  // on-chain exactly as above, but queue a wire so an operator can pay them
-  // by bank and track it — no burn/deduction of the crypto balance.
-  const dealForPayout = await repo.get(id);
-  if (dealForPayout?.rail === 'FIAT' && dealForPayout.sellerId) {
-    await repo.createBankTransferRequest({
-      userId: dealForPayout.sellerId,
-      amount: m.trancheAmount ?? String((Number(dealForPayout.totalAmount) * m.pct) / 100),
-      currency: dealForPayout.payoutCurrency as 'USDC' | 'EURC',
-      dealId: id, direction: 'PAYOUT',
-      note: `Milestone #${m.seq} — ${m.title}`,
-    });
-  }
+  // A fiat seller is paid once: the fiat payout pass collects the released
+  // tokens from their deal address and orders the wire (fiat/payouts.ts).
 
   return reply.send({
     kind: 'RELEASE',
@@ -4947,13 +5009,20 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     const replacing = !!current && current.toLowerCase() !== key.address.toLowerCase();
     const holdsMoney = async (address: string) => {
       if (await repo.addressHasCreditedDeposit(address)) return true;
+      // In the deal's token: a fiat deal's permit is on its currency's mirror.
       const hw = hotWallet();
-      return !!hw && await canCollect(hw, address);
+      if (!hw) return false;
+      const token = await dealToken(repo, deal!);
+      return canCollect(token ? hotWalletFor(hw, token) : hw, address);
     };
+    // A fiat deal's arrivals are issued to the buyer's address fixed when
+    // its expected wire was opened: the buyer's key stays that address.
+    const wireExpected = async () => deal!.buyerId === subjectId && deal!.rail === 'FIAT'
+      && !!(await repo.expectedWireForDeal(dealId));
     const refusal = dealKeyRegistrationRefusal({
       caller: u, deal,
       addressTaken: deal ? await repo.dealKeyAddressTaken(key.address, dealId, subjectId) : false,
-      replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!)),
+      replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!), await wireExpected()),
     });
     if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
   }
@@ -5026,10 +5095,10 @@ async function describeRail(network: Network) {
 
 /** What the buyer's deal address holds against what funding the deal takes. */
 async function fundingPosition(deal: any) {
-  const env = await securexEnv();
+  const { env, sx } = await dealChain(deal);
   const { toFund } = amountsOf(deal, env.decimals);
   const buyer = deal.buyerId ? await dealKeyAddress(deal.buyerId, deal.id) : null;
-  const balance = buyer ? await securex()!.sx.tokenBalance(buyer) : 0n;
+  const balance = buyer ? await sx.tokenBalance(buyer) : 0n;
   return { env, buyer, toFund, balance, shortfall: toFund > balance ? toFund - balance : 0n };
 }
 
@@ -5116,6 +5185,8 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
   if (deal.state === 'CANCELLED') return reply.code(409).send({ error: 'this deal is cancelled: nothing more can be paid into it' });
+  // A fiat deal is funded by wire only, never by a crypto deposit.
+  if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
   // A public deal is funded on its own chain: that is the default, and any other is refused.
   const askedNetwork = (req.body as any)?.network;
@@ -5194,6 +5265,7 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
@@ -5208,6 +5280,521 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
     ? await devnetPay(stellarRail()!, dep.accountRef, amount)
     : await devnetDeposit(sepoliaRail()!, amount, dep.accountRef);
   return reply.send({ txHash });
+});
+
+// ---------------------------------------------------------------------------
+// Public fiat deals (platform modes part C): the buyer wires the deal's bank,
+// the bank's own operators confirm each arrival, and each confirmed arrival
+// issues its amount less 0.2% in the currency's mirror token to the buyer's
+// deal address, under the bank's origin (fiat/runtime.ts).
+// ---------------------------------------------------------------------------
+
+/** A fiat deal from before banks held currencies has no bank: refused, never assumed. */
+function noBankRefused(reply: any, deal: any): boolean {
+  if (deal.bankId) return false;
+  reply.code(409).send({ error: 'this fiat deal was created before partner banks held currencies: it cannot be funded by wire' });
+  return true;
+}
+
+function isPublicFiat(deal: any): boolean {
+  return deal.privacy === 'PUBLIC' && deal.rail === 'FIAT';
+}
+
+/**
+ * What the deal page shows about the deal's wire: where to send it, what
+ * arrived, what is missing, the wire orders out. `viewer` is the party asking
+ * (it sees only its own account waiting), or null for an operator (both).
+ */
+async function dealWire(deal: any, viewer: 'SELLER' | 'BUYER' | null) {
+  const bank = (await repo.getBankPartner(deal.bankId))!;
+  const pos = await fundingPosition(deal);
+  const { decimals } = pos.env;
+  // While the buyer's address is still building the funding up, what it holds
+  // is what arrived; once the escrow has taken it, the deal had all it needed.
+  const sx = securexClient(await dealToken(repo, deal));
+  const onChain = deal.escrowContractId ? (await sx.readDeal(deal.escrowContractId)).state : null;
+  const funding = stillFunding(onChain, deal.state);
+  const received = funding || deal.state === 'CANCELLED' ? pos.balance : pos.toFund;
+  const missing = funding ? pos.shortfall : 0n;
+  const wire = await repo.expectedWireForDeal(deal.id);
+  const arrivals = await repo.arrivalsForDeal(deal.id);
+  const orders = await repo.wireOrdersForDeal(deal.id);
+  // Money on a party's deal address that waits for their stamped account
+  // (fiat/payouts.ts): the buyer's only once it is past funding.
+  const waitingForBankAccount: Array<{ party: 'SELLER' | 'BUYER'; problem: AccountProblem }> = [];
+  for (const party of ['SELLER', 'BUYER'] as const) {
+    if (viewer && viewer !== party) continue;
+    const userId: string | null = party === 'SELLER' ? deal.sellerId : deal.buyerId;
+    if (!userId || (party === 'BUYER' && funding)) continue;
+    const address = party === 'BUYER' ? pos.buyer : await dealKeyAddress(userId, deal.id);
+    if (!address || (party === 'BUYER' ? pos.balance : await sx.tokenBalance(address)) === 0n) continue;
+    const accountId: string | null = party === 'SELLER' ? deal.sellerBankAccountId : deal.buyerBankAccountId;
+    const problem = accountId ? accountProblem(await repo.getBankAccount(accountId), userId, deal.currency) : 'MISSING';
+    if (problem) waitingForBankAccount.push({ party, problem });
+  }
+  const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
+  return {
+    currency: deal.currency,
+    transferFeeBps: Number(DEPOSIT_FEE_BPS),
+    bank: { name: bank.name, accountHolder: bank.accountHolder, accountNumber: bank.accountNumber, bic: bank.bic, bankName: bank.bankName },
+    expected: wire
+      ? { id: wire.id, reference: wire.reference, amount: String(wire.expectedAmount), buyerSentAt: iso(wire.buyerSentAt), createdAt: iso(wire.createdAt)! }
+      : null,
+    needed: ethers.formatUnits(pos.toFund, decimals),
+    received: ethers.formatUnits(received, decimals),
+    missing: ethers.formatUnits(missing, decimals),
+    missingWire: fiatWireAmount(missing, decimals),
+    arrivals: arrivals.map((a) => ({
+      id: a.id, amount: String(a.amount), issued: a.issued ? ethers.formatUnits(BigInt(a.issued), decimals) : null,
+      valueDate: String(a.valueDate), bankRef: a.bankRef, issuedAt: iso(a.issuedAt), createdAt: iso(a.createdAt)!,
+    })),
+    orders: orders.map((o) => ({
+      id: o.id, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
+      gross: ethers.formatUnits(BigInt(o.gross), decimals), fee: ethers.formatUnits(BigInt(o.fee), decimals),
+      net: baseToMoney(BigInt(o.net), decimals),
+      status: o.status, heldReason: o.heldReason, bankRef: o.bankRef, sentDate: o.sentDate ? String(o.sentDate) : null,
+      // Under a cent once 0.2% is taken: never wired, kept as fee (fiat/payouts.ts).
+      keptAsFee: o.sentBy === SYSTEM_SENT,
+      createdAt: iso(o.createdAt)!,
+    })),
+    waitingForBankAccount,
+  };
+}
+
+/** The deal's wire: its parties and operators. */
+app.get('/v1/deals/:id/wire', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return;
+  if (!isPublicFiat(deal) || (u.role !== 'OPERATOR' && !partyOf(u, deal))) return reply.code(404).send({ error: 'not_found' });
+  if (noBankRefused(reply, deal)) return;
+  if (chainOf(deal) !== 'securex') return reply.code(409).send({ error: 'this deal does not settle on SecureX' });
+  return reply.send(await dealWire(deal, partyOf(u, deal) ?? null));
+});
+
+/**
+ * The buyer opens the deal's expected wire: the amount to send (the smallest
+ * that covers the funding once 0.2% is taken), and a reference to write on
+ * it. Opened once; asking again answers the same wire. The refund permit is
+ * asked here, not only at approval: money can arrive before approval, and a
+ * deal cancelled by SettlX must be able to give it back without the buyer.
+ */
+app.post('/v1/deals/:id/wire', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (!isPublicFiat(deal) || chainOf(deal) !== 'securex') {
+    return reply.code(409).send({ error: 'only a public fiat deal on SecureX is funded by wire' });
+  }
+  if (deal.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
+  if (noBankRefused(reply, deal)) return;
+  if (!(await screenBeforeFunding(reply, deal))) return;
+  if (!(await dealKeyAddress(u.userId, deal.id))) {
+    return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  }
+  if (!(await gatePartyPermit(reply, deal, u.userId, 'BUYER', (req.body as any)?.refundPermit))) return;
+  const bank = await repo.getBankPartner(deal.bankId);
+  if (!bank?.active) return reply.code(409).send({ error: 'the deal\'s bank is not taking wires right now' });
+  const pos = await fundingPosition(deal);
+  const before = await repo.expectedWireForDeal(deal.id);
+  const wire = before ?? await repo.openExpectedWire({
+    dealId: deal.id, bankId: bank.id, currency: deal.currency,
+    expectedAmount: fiatWireAmount(pos.toFund, pos.env.decimals), recipient: pos.buyer!,
+  });
+  if (!before) await repo.recordAudit(deal.id, u.sub, 'FIAT_WIRE_EXPECTED', { reference: wire.reference, amount: String(wire.expectedAmount) });
+  return reply.send(await dealWire(deal, 'BUYER'));
+});
+
+/** The buyer says the wire is on its way: shown to the bank, which still confirms what lands. */
+app.post('/v1/deals/:id/wire/sent', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  if (!isPublicFiat(deal)) return reply.code(409).send({ error: 'only a public fiat deal is funded by wire' });
+  const wire = await repo.expectedWireForDeal(deal.id);
+  if (!wire) return reply.code(409).send({ error: 'open the deal\'s wire first: it gives the amount and the reference to send' });
+  await repo.markWireSentByBuyer(deal.id, new Date());
+  await repo.recordAudit(deal.id, u.sub, 'FIAT_WIRE_SENT_BY_BUYER', { reference: wire.reference });
+  return reply.send(await dealWire(deal, 'BUYER'));
+});
+
+/** The bank this operator acts for: its own, if active; null for SettlX (read-only) and anyone else. */
+async function deskBankOf(u: any) {
+  if (u?.role !== 'OPERATOR' || !u.institution || u.institution === 'SETTLX') return null;
+  const bank = await repo.bankPartnerByCode(String(u.institution));
+  return bank && mayActForBank(u, bank) ? bank : null;
+}
+
+function refuse(reply: any, r: { status: number; code: string; error: string }) {
+  return reply.code(r.status).send({ error: r.error, code: r.code });
+}
+
+/** A mirror token's decimals, read once per token. */
+const fiatTokenDecimals = new Map<string, number>();
+async function tokenDecimalsOf(token: string): Promise<number> {
+  if (!fiatTokenDecimals.has(token)) fiatTokenDecimals.set(token, await securexClient(token).tokenDecimals());
+  return fiatTokenDecimals.get(token)!;
+}
+async function fiatDecimals(currency: string): Promise<number> {
+  const token = (await repo.fiatCurrency(currency))?.token;
+  if (!token) throw new CurrencyTokenMissingError(currency);
+  return tokenDecimalsOf(token);
+}
+
+/**
+ * The backing check (fiat/backing.ts) for one bank, or every bank (null, for
+ * SettlX): per bank and currency, the tokens in circulation under the bank's
+ * origin on the Issuer, what its custody account should hold, the balance it
+ * last reported, and its difference. A currency without a mirror token has
+ * none in circulation, and is counted in cents. A row whose Issuer read
+ * fails is marked unavailable (its last report still shown), and the rest of
+ * the desk still loads.
+ */
+async function backingRows(bankId: string | null): Promise<BackingRow[]> {
+  const banks = new Map((await repo.listBankPartners()).map((b) => [b.id, b]));
+  const rows: BackingRow[] = [];
+  for (const p of await repo.backingPairs()) {
+    const bank = banks.get(p.bankId);
+    if (!bank || (bankId && p.bankId !== bankId)) continue;
+    const report = await repo.latestCustodyReport(p.bankId, p.currency);
+    let decimals = 2;
+    let tokensInCirculation: bigint | null = 0n;
+    if (p.token) {
+      try {
+        decimals = await tokenDecimalsOf(p.token);
+        tokensInCirculation = await securexClient(p.token).backing(bankOrigin(bank.code));
+      } catch (e) {
+        app.log.warn({ bank: bank.code, currency: p.currency, error: String(e) }, 'backing check: the Issuer could not be read');
+        tokensInCirculation = null;
+      }
+    }
+    const { arrivals, orders } = tokensInCirculation === null
+      ? { arrivals: [], orders: [] }
+      : await repo.custodyInputs(p.bankId, p.currency, decimals);
+    rows.push(backingRow({
+      bankId: p.bankId, bankCode: bank.code, currency: p.currency, token: p.token, decimals,
+      tokensInCirculation, arrivals, orders, report,
+    }));
+  }
+  return rows.sort((a, b) => a.bankCode.localeCompare(b.bankCode) || a.currency.localeCompare(b.currency));
+}
+
+/**
+ * A wire order as the bank desk shows it. The destination is shown only while
+ * its account can be paid: details SettlX has not verified as they now are
+ * are never given to the bank to send to (the order is held: sentRefusal,
+ * fiatTick).
+ */
+async function deskOrderView(o: WireOrder, ctx?: { bankCode?: string; dealReference?: string }) {
+  const stamped = await repo.getBankAccount(o.bankAccountId);
+  const account = accountProblem(stamped, o.userId, o.currency) ? null : stamped;
+  const bankCode = ctx?.bankCode ?? (await repo.getBankPartner(o.bankId))?.code ?? '';
+  const dealReference = ctx?.dealReference ?? ((await repo.get(o.dealId).catch(() => null)) as any)?.reference ?? '';
+  const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
+  return {
+    id: o.id, dealId: o.dealId, dealReference, bankCode,
+    currency: o.currency, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
+    // Null when the token's decimals cannot be read now (SecureX unreachable): the desk still loads.
+    net: await fiatDecimals(o.currency).then((d) => baseToMoney(BigInt(o.net), d), () => null),
+    status: o.status, heldReason: o.heldReason, bankRef: o.bankRef, sentDate: o.sentDate ? String(o.sentDate) : null,
+    // What the bank writes on the wire, so the party sees which order it pays.
+    wireReference: `SXO-${o.id.slice(0, 8).toUpperCase()}`,
+    destination: {
+      holderName: account?.holderName ?? '', accountNumber: account?.accountNumber ?? '',
+      bic: account?.bic ?? null, bankName: account?.bankName ?? null,
+    },
+    createdAt: iso(o.createdAt)!,
+  };
+}
+
+/** Why a wire order's stamped account cannot be paid now, or null. */
+async function wireOrderProblem(o: { bankAccountId: string; userId: string; currency: string }): Promise<AccountProblem | null> {
+  return accountProblem(await repo.getBankAccount(o.bankAccountId), o.userId, o.currency);
+}
+
+/**
+ * Hold a queued order whose account cannot be paid now, before any refusal is
+ * said: no wire goes to an account SettlX has not verified as it now is. The
+ * pass queues it again once it has (fiat/runtime.ts).
+ */
+async function holdForAccount(o: { id: string; dealId: string; party: string }, problem: AccountProblem): Promise<void> {
+  if (await repo.setWireOrderState(o.id, 'HELD', 'ACCOUNT')) {
+    await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_ORDER_HELD', { orderId: o.id, party: o.party, problem });
+  }
+}
+
+/**
+ * The bank desk: the wires expected and the arrivals recorded. A bank's
+ * operators see their bank's only, and act on them; SettlX sees every bank's
+ * and acts on none.
+ */
+app.get('/v1/bank/desk', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const banks = await repo.listBankPartners();
+  const actsFor = await deskBankOf(u);
+  const settlx = u.institution === 'SETTLX';
+  // A bank's own rows, active or not; nothing for an institution that is no bank.
+  const own = settlx ? null : banks.find((b) => b.code === u.institution) ?? null;
+  if (!settlx && !own) return reply.send({ actsFor: null, expected: [], arrivals: [], orders: [], backing: [] });
+  const scope = own?.id ?? null;
+  const codeOf = new Map(banks.map((b) => [b.id, b.code]));
+  const [wires, arrivals, orders] = await Promise.all([repo.listExpectedWires(scope), repo.listArrivals(scope), repo.listWireOrders(scope)]);
+  const dealIds = [...new Set([
+    ...wires.map((w) => w.dealId), ...arrivals.map((a) => a.dealId).filter((d): d is string => !!d), ...orders.map((o) => o.dealId),
+  ])];
+  const deals = new Map((await Promise.all(dealIds.map((d) => repo.get(d).catch(() => null)))).filter(Boolean).map((d: any) => [d.id, d]));
+  const names = await repo.partyNames([...deals.values()].map((d: any) => d.buyerId));
+  const receivedCents = new Map<string, bigint>();
+  for (const a of arrivals) {
+    if (a.status !== 'CONFIRMED' || !a.expectedId) continue;
+    receivedCents.set(a.expectedId, (receivedCents.get(a.expectedId) ?? 0n) + moneyToBase(String(a.amount), 2));
+  }
+  const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
+  return reply.send({
+    actsFor: actsFor ? { bankId: actsFor.id, code: actsFor.code, name: actsFor.name } : null,
+    expected: wires.map((w) => {
+      const deal: any = deals.get(w.dealId);
+      const amount = moneyToBase(String(w.expectedAmount), 2);
+      const received = receivedCents.get(w.id) ?? 0n;
+      return {
+        id: w.id, dealId: w.dealId, dealReference: deal?.reference ?? '', bankCode: codeOf.get(w.bankId) ?? '',
+        currency: w.currency, reference: w.reference, amount: String(w.expectedAmount),
+        received: centsText(received), missing: centsText(amount > received ? amount - received : 0n),
+        buyerName: (deal?.buyerId && names[deal.buyerId]) || '', buyerSentAt: iso(w.buyerSentAt),
+        dealState: deal?.state ?? '', createdAt: iso(w.createdAt)!,
+      };
+    }),
+    arrivals: arrivals.map((a) => ({
+      id: a.id, bankCode: codeOf.get(a.bankId) ?? '', dealReference: a.dealId ? ((deals.get(a.dealId) as any)?.reference ?? null) : null,
+      currency: a.currency, amount: String(a.amount), valueDate: String(a.valueDate), bankRef: a.bankRef,
+      status: a.status, issuedAt: iso(a.issuedAt), note: a.note ?? null, createdAt: iso(a.createdAt)!,
+    })),
+    // Dust the system settled itself was never wired: not the bank's to see.
+    orders: await Promise.all(orders.filter(deskShows).map((o) => deskOrderView(o, {
+      bankCode: codeOf.get(o.bankId) ?? '', dealReference: (deals.get(o.dealId) as any)?.reference ?? '',
+    }))),
+    backing: await backingRows(scope),
+  });
+});
+
+/**
+ * The bank's operator reports what its custody account holds for a currency
+ * of its backing check, as of a date: recorded with what the account should
+ * hold at this moment, which its difference is measured against, audited,
+ * and answered with the bank's backing check. A non-zero difference is shown
+ * on the desk, to the bank and to SettlX.
+ */
+app.post('/v1/bank/custody', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const bank = await deskBankOf(u);
+  if (!bank) return refuse(reply, notThisBank({ name: 'a partner bank' }));
+  const parsed = parseCustody(req.body, new Date().toISOString().slice(0, 10));
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  // Read once, before anything is recorded: the expected balance of this
+  // moment is stored with the report, and SecureX down answers here. Any
+  // currency the bank's backing check shows: one it holds, or one moved to
+  // another bank whose money it still has.
+  const backing = await backingRows(bank.id);
+  const row = backing.find((r) => r.currency === parsed.value.currency);
+  if (!row) {
+    return reply.code(400).send({ error: `${bank.name} does not hold ${parsed.value.currency}`, code: 'CURRENCY_NOT_OFFERED' });
+  }
+  if (row.unavailable || row.expectedNow === null) {
+    return reply.code(503).send({ error: 'SecureX cannot be read now: the balance the account should hold is unknown, so nothing is recorded; report it again shortly' });
+  }
+  const report = await repo.recordCustodyReport({
+    bankId: bank.id, currency: row.currency, balance: parsed.value.balance, asOf: parsed.value.asOf, expected: row.expectedNow, reportedBy: u.sub,
+  });
+  const reported = withReport(row, report);
+  await repo.recordAudit(null, u.sub, 'FIAT_CUSTODY_REPORTED', {
+    bank: bank.code, currency: row.currency, balance: parsed.value.balance, asOf: parsed.value.asOf,
+    expected: row.expectedNow, difference: reported.difference,
+  });
+  return reply.send({ backing: backing.map((r) => (r === row ? reported : r)) });
+});
+
+/**
+ * The bank's operator confirms a wire that landed for a deal, after a passkey
+ * check bound to the expected wire, the bank's reference and the amount. Once
+ * per bank reference, enforced by the database. The arrival issues its amount
+ * less 0.2% to the buyer's deal address at once, or on the next pass.
+ */
+app.post('/v1/bank/expected/:id/arrivals', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const wire = UUID_RE.test(String(id)) ? await repo.getExpectedWire(id) : null;
+  if (!wire) return reply.code(404).send({ error: 'no such expected wire' });
+  const bank = await repo.getBankPartner(wire.bankId);
+  const deal = await repo.get(wire.dealId);
+  if (!bank || !deal) return reply.code(404).send({ error: 'no such expected wire' });
+  const settled = arrivalRefusal({ caller: u, bank, dealState: deal.state, dealErased: !!deal.erasedAt });
+  if (settled) return refuse(reply, settled);
+  // Read before the passkey ceremony: SecureX down answers before it, not after.
+  const token = await dealToken(repo, deal);
+  const { decimals } = await securexEnv(token);
+  // What is issued must still be refundable: the buyer's deal address open,
+  // the escrow not closed on chain (fiat/payouts.ts closes keys once over).
+  const onChain = deal.escrowContractId ? (await securexClient(token).readDeal(deal.escrowContractId)).state : null;
+  const buyerKey = deal.buyerId ? await repo.dealSigningKey(deal.buyerId, deal.id) : null;
+  const refusal = arrivalRefusal({ caller: u, bank, dealState: deal.state, dealErased: !!deal.erasedAt, closed: arrivalClosed(buyerKey, onChain) });
+  if (refusal) return refuse(reply, refusal);
+  const parsed = parseArrival(req.body, new Date().toISOString().slice(0, 10));
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  if (!(await requireStepUp(req, reply, { op: 'fiat-arrival', expectedId: wire.id, bankRef: parsed.value.bankRef, amount: parsed.value.amount }))) return;
+  // Read again after the ceremony: the deal, the buyer's deal address (the
+  // payout pass closes it once nothing is left) and the escrow may have moved
+  // while the operator held the passkey, and an arrival issued to a closed
+  // address would never be refunded.
+  const nowDeal = await repo.get(deal.id);
+  if (!nowDeal) return reply.code(404).send({ error: 'no such expected wire' });
+  const nowOnChain = nowDeal.escrowContractId ? (await securexClient(token).readDeal(nowDeal.escrowContractId)).state : null;
+  const nowBuyerKey = nowDeal.buyerId ? await repo.dealSigningKey(nowDeal.buyerId, nowDeal.id) : null;
+  const late = arrivalRefusal({ caller: u, bank, dealState: nowDeal.state, dealErased: !!nowDeal.erasedAt, closed: arrivalClosed(nowBuyerKey, nowOnChain) });
+  if (late) return refuse(reply, late);
+  const a = arrivalAmounts(parsed.value.amount, decimals);
+  const arrivalId = randomUUID();
+  const recorded = await repo.recordArrival({
+    id: arrivalId, bankId: bank.id, expectedId: wire.id, dealId: deal.id, currency: wire.currency,
+    amount: parsed.value.amount, valueDate: parsed.value.valueDate, bankRef: parsed.value.bankRef,
+    status: 'CONFIRMED', issued: a.issued.toString(), fee: a.fee.toString(), note: parsed.value.note ?? null, confirmedBy: u.sub,
+  });
+  if (recorded === 'duplicate') return refuse(reply, ALREADY_CONFIRMED);
+  await repo.recordAudit(deal.id, u.sub, 'FIAT_ARRIVAL_CONFIRMED', {
+    arrivalId, bank: bank.code, amount: parsed.value.amount, bankRef: parsed.value.bankRef, valueDate: parsed.value.valueDate, source: 'MANUAL',
+  });
+  await issueConfirmedArrival(repo, (await repo.getArrival(arrivalId))!, (m, d) => req.log.warn({ d }, m));
+  return reply.code(201).send(await repo.getArrival(arrivalId));
+});
+
+/**
+ * A wire that landed at the bank and matches no expected wire: recorded, so
+ * the custody account adds up, and sent back by the bank. Nothing is issued.
+ */
+app.post('/v1/bank/arrivals/unmatched', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const bank = await deskBankOf(u);
+  if (!bank) return refuse(reply, notThisBank({ name: 'a partner bank' }));
+  const code = String((req.body as any)?.currency ?? '').trim().toUpperCase();
+  const currency = code ? await repo.fiatCurrency(code) : null;
+  if (!currency || currency.bankId !== bank.id) {
+    return reply.code(400).send({ error: `${bank.name} does not hold ${code || 'that currency'}`, code: 'CURRENCY_NOT_OFFERED' });
+  }
+  const parsed = parseArrival(req.body, new Date().toISOString().slice(0, 10));
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  const arrivalId = randomUUID();
+  const recorded = await repo.recordArrival({
+    id: arrivalId, bankId: bank.id, expectedId: null, dealId: null, currency: currency.code,
+    amount: parsed.value.amount, valueDate: parsed.value.valueDate, bankRef: parsed.value.bankRef,
+    status: 'UNMATCHED', issued: null, fee: null, note: parsed.value.note ?? null, confirmedBy: u.sub,
+  });
+  if (recorded === 'duplicate') return refuse(reply, ALREADY_CONFIRMED);
+  await repo.recordAudit(null, u.sub, 'FIAT_ARRIVAL_UNMATCHED', {
+    arrivalId, bank: bank.code, currency: currency.code, amount: parsed.value.amount, bankRef: parsed.value.bankRef, valueDate: parsed.value.valueDate,
+  });
+  return reply.code(201).send(await repo.getArrival(arrivalId));
+});
+
+/**
+ * The bank's operator sent a wire order, after a passkey check bound to the
+ * order and the bank's reference for the wire. Only then are its tokens
+ * burned, under the bank's origin: at once, or on the next pass. A queued
+ * order whose stamped account cannot be paid now (edited and not verified
+ * again, say) is held instead, and nothing is sent.
+ */
+app.post('/v1/bank/wire-orders/:id/sent', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const order = UUID_RE.test(String(id)) ? await repo.getWireOrder(id) : null;
+  if (!order) return reply.code(404).send({ error: 'no such wire order' });
+  const bank = await repo.getBankPartner(order.bankId);
+  if (!bank) return reply.code(404).send({ error: 'no such wire order' });
+  const problem = await wireOrderProblem(order);
+  if (problem && order.status === 'QUEUED' && mayActForBank(u, bank)) await holdForAccount(order, problem);
+  const refusal = sentRefusal({ caller: u, bank, order: { status: order.status as WireStatus }, problem });
+  if (refusal) return refuse(reply, refusal);
+  const parsed = parseSent(req.body, new Date().toISOString().slice(0, 10));
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  // Read before the passkey ceremony: SecureX down answers before it, not after.
+  const decimals = await fiatDecimals(order.currency);
+  if (!(await requireStepUp(req, reply, { op: 'wire-sent', orderId: order.id, bankRef: parsed.value.bankRef }))) return;
+  // Checked again: the account may have been edited during the ceremony.
+  const account = await repo.getBankAccount(order.bankAccountId);
+  const again = accountProblem(account, order.userId, order.currency);
+  if (again || !account) {
+    await holdForAccount(order, again ?? 'MISSING');
+    return refuse(reply, sentRefusal({ caller: u, bank, order: { status: 'QUEUED' }, problem: again ?? 'MISSING' })!);
+  }
+  // Sent only if the account is, in the same statement, the one just read and verified.
+  const sent = await repo.markWireOrderSent(order.id, { ...parsed.value, sentBy: u.sub, accountSeen: new Date(account.updatedAt) });
+  if (!sent) {
+    // Sent or held meanwhile, or the account changed since it was read.
+    const now = await repo.getWireOrder(order.id);
+    const changed = now?.status === 'QUEUED' ? (await wireOrderProblem(order)) ?? 'UNVERIFIED' : null;
+    if (changed && now?.status === 'QUEUED') await holdForAccount(order, changed);
+    return refuse(reply, sentRefusal({ caller: u, bank, order: { status: (now?.status ?? 'SENT') as WireStatus }, problem: changed })
+      ?? { status: 409, code: 'WIRE_ORDER_NOT_QUEUED', error: 'this wire order changed meanwhile: reload the desk' });
+  }
+  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_SENT', {
+    orderId: order.id, bankRef: parsed.value.bankRef, sentDate: parsed.value.sentDate, net: baseToMoney(BigInt(order.net), decimals),
+    // Where it went, as SettlX had verified it (account number masked).
+    destination: destinationSnapshot({ ...account, currency: order.currency }),
+  });
+  await settleWireOrder(repo, sent, (m, d) => req.log.warn({ d }, m));
+  return reply.send(await deskOrderView((await repo.getWireOrder(order.id))!, { bankCode: bank.code }));
+});
+
+/**
+ * A wire the bank sent came back, after a passkey check bound to the order:
+ * the bank holds the money again, so its tokens are issued again to the hot
+ * wallet (at once, or on the next pass), and the order is held until SettlX
+ * verifies the account again.
+ */
+app.post('/v1/bank/wire-orders/:id/returned', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const order = UUID_RE.test(String(id)) ? await repo.getWireOrder(id) : null;
+  if (!order) return reply.code(404).send({ error: 'no such wire order' });
+  const bank = await repo.getBankPartner(order.bankId);
+  if (!bank) return reply.code(404).send({ error: 'no such wire order' });
+  const refusal = returnedRefusal({ caller: u, bank, order: { status: order.status as WireStatus, sentBy: order.sentBy } });
+  if (refusal) return refuse(reply, refusal);
+  const decimals = await fiatDecimals(order.currency);
+  if (!(await requireStepUp(req, reply, { op: 'wire-returned', orderId: order.id }))) return;
+  const returned = await repo.markWireOrderReturned(order.id, u.sub);
+  if (!returned) {
+    const now = await repo.getWireOrder(order.id);
+    return refuse(reply, returnedRefusal({ caller: u, bank, order: { status: (now?.status ?? 'RETURNED') as WireStatus } })
+      ?? { status: 409, code: 'WIRE_ORDER_NOT_SENT', error: 'this wire order changed meanwhile: reload the desk' });
+  }
+  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_RETURNED', {
+    orderId: order.id, bankRef: order.bankRef, attempt: order.attempt, net: baseToMoney(BigInt(order.net), decimals),
+  });
+  await settleWireOrder(repo, returned, (m, d) => req.log.warn({ d }, m));
+  return reply.send(await deskOrderView((await repo.getWireOrder(order.id))!, { bankCode: bank.code }));
+});
+
+/** The bank sent an unmatched wire back (at the bank, outside the app): recorded as returned. */
+app.post('/v1/bank/arrivals/:id/returned', { preHandler: requireOperator }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const arrival = UUID_RE.test(String(id)) ? await repo.getArrival(id) : null;
+  if (!arrival) return reply.code(404).send({ error: 'no such arrival' });
+  const bank = await repo.getBankPartner(arrival.bankId);
+  if (!bank || !mayActForBank(u, bank)) return refuse(reply, notThisBank({ name: bank?.name ?? 'a partner bank' }));
+  const refusal = unmatchedReturnRefusal(arrival);
+  if (refusal) return refuse(reply, refusal);
+  if (!(await repo.markArrivalReturned(arrival.id))) {
+    // Returned meanwhile by another of the bank's operators.
+    return refuse(reply, unmatchedReturnRefusal({ status: 'RETURNED' })!);
+  }
+  await repo.recordAudit(null, u.sub, 'FIAT_ARRIVAL_RETURNED', {
+    arrivalId: arrival.id, bank: bank.code, currency: arrival.currency, amount: String(arrival.amount), bankRef: arrival.bankRef,
+  });
+  return reply.send(await repo.getArrival(arrival.id));
 });
 
 // ---------------------------------------------------------------------------
@@ -5638,7 +6225,7 @@ async function applyCollectPermit(
 }
 
 /**
- * Platform modes part B: on a public crypto deal, the party's one-time
+ * Platform modes: on a public deal (crypto, and fiat since part C), the party's one-time
  * permit: a payout permit for the seller (at acceptance), a refund permit for
  * the buyer (when approving funding). It is the same permit as the return
  * permit below (spec section 4): it lets the hot wallet collect what the
@@ -5658,9 +6245,12 @@ async function applyCollectPermit(
  * answers. Returns false when it has answered the request.
  */
 async function gatePartyPermit(reply: any, deal: any, userId: string, party: 'BUYER' | 'SELLER', given: unknown): Promise<boolean> {
-  const hw = hotWallet();
+  const payoutReady = chainOf(deal) === 'securex' && !!hotWallet();
+  // In the deal's token, resolved only when a permit is asked for: the gate
+  // reads the hot wallet only then.
+  const hw = payoutReady && permitRequired(deal, party, false) ? (await dealChain(deal)).hw : null;
   const verdict = await checkPartyPermit(deal, party, given, {
-    payoutReady: chainOf(deal) === 'securex' && !!hw,
+    payoutReady,
     holder: () => dealKeyAddress(userId, deal.id),
     canCollect: (holder) => canCollect(hw!, holder),
     apply: async (holder, g) => {
@@ -5678,17 +6268,19 @@ async function gatePartyPermit(reply: any, deal: any, userId: string, party: 'BU
  * pays to my deal address (a tranche, a refund, the unused fund) back into my
  * SecureX account. Signed with my deal key, in my browser; applied at once.
  *
- * On a public crypto deal the same permit is the seller's payout permit and
+ * On a public deal the same permit is the seller's payout permit and
  * the buyer's refund permit (gatePartyPermit): `kind` says which, and what is
- * collected is paid on to the party's stamped wallet, never to an account.
+ * collected is paid on to the party's stamped wallet (or bank account, by
+ * wire, on a fiat deal), never to an account.
  */
 app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
-  const hw = hotWallet();
   const party = partyOf(u, deal);
-  if (chainOf(deal) !== 'securex' || !hw || !party) return reply.send({ needed: false });
+  if (chainOf(deal) !== 'securex' || !hotWallet() || !party) return reply.send({ needed: false });
+  // The permit is in the deal's token: a fiat deal's address holds its currency's mirror.
+  const hw = (await dealChain(deal)).hw!;
   const kind = permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
@@ -5701,8 +6293,8 @@ app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asy
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
-  const hw = hotWallet();
-  if (chainOf(deal) !== 'securex' || !hw || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
+  if (chainOf(deal) !== 'securex' || !hotWallet() || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
+  const hw = (await dealChain(deal)).hw!;
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   const applied = await applyCollectPermit(hw, holder, (req.body as any) ?? {});
@@ -6315,7 +6907,8 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   if (!own) {
     return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   }
-  const env = await securexEnv();
+  // The deal's own token: a fiat deal's funding permit is in its currency's mirror.
+  const { env } = await dealChain(deal);
   let chargeAmount: bigint | undefined;
   if (action.kind === 'charge') {
     chargeAmount = (await chargeAmountFor(id, action.seq, env.decimals)) ?? undefined;

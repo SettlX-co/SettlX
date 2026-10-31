@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric, date } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
@@ -59,6 +59,8 @@ export const deals = pgTable('deals', {
   rail: text('rail').notNull().default('CRYPTO'),
   /** Fiat deals: ISO 4217 code. */
   currency: text('currency'),
+  /** Fiat deals: the bank holding the deal's currency at creation; never changed. */
+  bankId: uuid('bank_id'),
   /** Public crypto deals: the rails Network the money comes in and goes out on. */
   chain: text('chain'),
   buyerBankAccountId: uuid('buyer_bank_account_id'),
@@ -200,11 +202,31 @@ export const bankAccounts = pgTable('bank_accounts', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** The currencies Banque Delubac holds: what a fiat deal may be in. */
+/**
+ * Partner banks (platform modes part C): each holds fiat currencies, confirms
+ * the wires that arrive for its deals and sends the ones they pay out. Its
+ * operators are those of the institution named by its code.
+ */
+export const bankPartners = pgTable('bank_partners', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  accountHolder: text('account_holder').notNull(),
+  accountNumber: text('account_number').notNull(),
+  bic: text('bic'),
+  bankName: text('bank_name').notNull(),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** The currencies fiat deals may be in, each held by one partner bank. */
 export const fiatCurrencies = pgTable('fiat_currencies', {
   code: text('code').primaryKey(),
   addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   addedBy: uuid('added_by'),
+  bankId: uuid('bank_id').notNull(),
+  /** The currency's mirror token on SecureX, written once by `npm run fiat:token`; null until then, and not offered. */
+  token: text('token'),
 });
 
 /** Platform settings SettlX keeps in the admin interface (deal fees, in basis points). */
@@ -241,6 +263,131 @@ export const bankTransferRequests = pgTable('bank_transfer_requests', {
   mintTxHash: text('mint_tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * The wire a public fiat deal's buyer is asked to send (platform modes part
+ * C): one per deal, with a reference of its own for the transfer's memo, to
+ * the bank that holds the deal's currency. What arrives is issued to
+ * `recipient`, the buyer's deal address.
+ */
+export const fiatExpectedWires = pgTable('fiat_expected_wires', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull().unique(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  /** `SXW-` and 8 upper-case hex digits. */
+  reference: text('reference').notNull().unique(),
+  /** Bank money, whole cents: the smallest wire whose issue covers the deal's funding. */
+  expectedAmount: numeric('expected_amount', { precision: 20, scale: 2 }).notNull(),
+  recipient: text('recipient').notNull(),
+  buyerSentAt: timestamp('buyer_sent_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A wire the bank saw land on its custody account, confirmed by the bank's
+ * own operator. One row per bank transaction: (bank, bank reference) is
+ * unique in the database, so an arrival is confirmed at most once. A
+ * CONFIRMED arrival issues `issued` base units (its amount less 0.2%) to the
+ * expected wire's recipient, once, with the arrival's id as the Issuer's
+ * depositRef; an UNMATCHED one names no deal and issues nothing, and is
+ * RETURNED once the bank has sent it back.
+ */
+export const fiatArrivals = pgTable('fiat_arrivals', {
+  id: uuid('id').primaryKey(),
+  bankId: uuid('bank_id').notNull(),
+  expectedId: uuid('expected_id'),
+  dealId: uuid('deal_id'),
+  currency: text('currency').notNull(),
+  amount: numeric('amount', { precision: 20, scale: 2 }).notNull(),
+  valueDate: date('value_date', { mode: 'string' }).notNull(),
+  bankRef: text('bank_ref').notNull(),
+  status: text('status').notNull(),            // CONFIRMED | UNMATCHED | RETURNED
+  /** MANUAL: the bank's operator. A bank API or arrival notice later confirms through the same step. */
+  source: text('source').notNull().default('MANUAL'),
+  /** Base units issued (amount less 0.2%), and the fee kept; null on an unmatched wire. */
+  issued: text('issued'),
+  fee: text('fee'),
+  issueTx: text('issue_tx'),
+  issuedAt: timestamp('issued_at', { withTimezone: true }),
+  note: text('note'),
+  confirmedBy: uuid('confirmed_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  bankRef: unique('fiat_arrivals_bank_ref_unique').on(t.bankId, t.bankRef),
+  byDeal: index('fiat_arrivals_deal_idx').on(t.dealId),
+}));
+
+/**
+ * A wire a public fiat deal pays out (to the seller) or refunds (to the
+ * buyer), sent by the bank holding the deal's currency (fiat/payouts.ts). One
+ * order per collection from a deal address: `collectRef` (the collecting
+ * transfer's `tx:logIndex`) is unique, so a collection never becomes two
+ * orders. Amounts are the mirror token's base units; `net` is always a whole
+ * number of cents. QUEUED until the bank's operator marks it SENT, which burns
+ * `gross`; RETURNED if it bounced, which issues `gross` again and HOLDs it
+ * until the account is verified again; HELD while the account cannot be paid.
+ * Dust (net under a cent) is recorded SENT by 'SYSTEM': burned, kept as fee.
+ */
+export const fiatWireOrders = pgTable('fiat_wire_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  party: text('party').notNull(),              // SELLER | BUYER
+  userId: uuid('user_id').notNull(),
+  bankAccountId: uuid('bank_account_id').notNull(),
+  purpose: text('purpose').notNull(),          // PAYOUT | REFUND
+  reason: text('reason'),                      // a refund's: OVERPAYMENT | BUFFER | REFUND
+  milestoneSeq: integer('milestone_seq'),
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  status: text('status').notNull().default('QUEUED'),   // QUEUED | SENT | RETURNED | HELD
+  heldReason: text('held_reason'),             // ACCOUNT | RETURNED
+  /** The bank's own reference for the wire it sent, canonical (fiat/amounts.ts canonicalBankRef). */
+  bankRef: text('bank_ref'),
+  sentDate: date('sent_date', { mode: 'string' }),
+  /** The operator who marked it sent, or 'SYSTEM' (fiat/payouts.ts SYSTEM_SENT) for dust kept as fee, never wired. */
+  sentBy: text('sent_by'),
+  /** How many times it was marked sent: each attempt burns, and re-issues, under references of its own. */
+  attempt: integer('attempt').notNull().default(0),
+  burnTx: text('burn_tx'),
+  burnedAt: timestamp('burned_at', { withTimezone: true }),
+  returnedAt: timestamp('returned_at', { withTimezone: true }),
+  reissueTx: text('reissue_tx'),
+  reissuedAt: timestamp('reissued_at', { withTimezone: true }),
+  collectRef: text('collect_ref').notNull().unique(),
+  collectTx: text('collect_tx').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byDeal: index('fiat_wire_orders_deal_idx').on(t.dealId),
+  byStatus: index('fiat_wire_orders_status_idx').on(t.status),
+}));
+
+/**
+ * The balance a bank's operator reports its custody account holds for a
+ * currency, as of a date (fiat/backing.ts), with what the account was
+ * expected to hold when it was reported: the latest per bank and currency is
+ * compared with that, so money moving after it shows no difference. Every
+ * report is kept.
+ */
+export const fiatCustodyReports = pgTable('fiat_custody_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  /** Bank money, whole cents. */
+  balance: numeric('balance', { precision: 20, scale: 2 }).notNull(),
+  asOf: date('as_of', { mode: 'string' }).notNull(),
+  /** What the account should have held when the report was recorded, whole cents, either sign. */
+  expectedCustody: numeric('expected_custody', { precision: 20, scale: 2 }).notNull(),
+  reportedBy: uuid('reported_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byBank: index('fiat_custody_reports_bank_idx').on(t.bankId, t.currency, t.createdAt),
+}));
 
 export const releaseProposals = pgTable('release_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),

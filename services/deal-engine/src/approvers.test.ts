@@ -118,6 +118,20 @@ describe('Delubac is read-only apart from its own custodial work', () => {
     expect(may('POST', '/v1/transfers/bank/:id/reject')).toBe(true);
   });
 
+  it('acts on its own bank desk: arrivals, unmatched wires, wire orders and custody', () => {
+    for (const route of [
+      '/v1/bank/expected/:id/arrivals',
+      '/v1/bank/arrivals/unmatched',
+      '/v1/bank/arrivals/:id/returned',
+      '/v1/bank/wire-orders/:id/sent',
+      '/v1/bank/wire-orders/:id/returned',
+      '/v1/bank/custody',
+    ]) expect(may('POST', route)).toBe(true);
+    expect(may('POST', '/v1/bank/expected/:id/arrivals/extra')).toBe(false);
+    expect(may('POST', '/v1/bank/wire-orders/:id/cancel')).toBe(false);
+    expect(may('POST', '/v1/deals/:id/escrow')).toBe(false);
+  });
+
   it('cannot change deal state', () => {
     expect(may('POST', '/v1/deals/:id/escrow')).toBe(false);
     expect(may('POST', '/v1/deals/:id/compliance')).toBe(false);

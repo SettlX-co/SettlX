@@ -14,6 +14,7 @@ import { Disputes } from './Disputes';
 import { Treasury } from './Treasury';
 import { Dashboard } from './Dashboard';
 import { BankTransfers } from './BankTransfers';
+import { BankDesk } from './BankDesk';
 import { Control } from './Control';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
@@ -23,7 +24,7 @@ import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen, Landmark as BankIcon,
+  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen, Landmark as BankIcon, Banknote,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -53,6 +54,7 @@ type View =
   | { name: 'disputes' }
   | { name: 'treasury' }
   | { name: 'bankTransfers' }
+  | { name: 'bankDesk' }
   | { name: 'control' }
   | { name: 'templates' }
   | { name: 'admin' }
@@ -95,7 +97,7 @@ function Shell() {
     const labelKey: Record<Exclude<View['name'], 'deal'>, string> = {
       dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
-      bankTransfers: 'nav.bankTransfers', control: 'nav.control',
+      bankTransfers: 'nav.bankTransfers', bankDesk: 'nav.bankDesk', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
       verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
       howto: 'nav.howto', profile: 'nav.profile',
@@ -210,6 +212,8 @@ function Shell() {
     { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
+    // A partner bank's operators act on their bank's wires here; SettlX reads every bank's.
+    { name: 'bankDesk', labelKey: 'nav.bankDesk', icon: Banknote, show: isOperator },
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
     { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: hasAccount },
@@ -442,6 +446,7 @@ function Shell() {
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}
           {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
+          {view.name === 'bankDesk' && isOperator && <BankDesk />}
           {view.name === 'wallet' && hasAccount && <Wallet />}
           {view.name === 'profile' && isCustomer && !isController && <BankAccounts />}
           {view.name === 'verification' && isCustomer && <Verification />}
