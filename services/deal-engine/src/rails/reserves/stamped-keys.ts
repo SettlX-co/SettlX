@@ -137,7 +137,7 @@ export const isMovable = (status: string, pair: StampedPair) =>
  * engine cannot move. `amount` is already formatted; `ids` are the vaults.
  */
 export const atRiskLine = (network: string, amount: string, ids: string[]) =>
-  `reserves: ${network}: ${amount} sits in vaults SettlX cannot move (${ids.join(', ')}): it is not counted as held; it is a loss to make good (runbook §9.18)`;
+  `reserves: ${network}: ${amount} sits in vaults SettlX cannot move (${ids.join(', ')}): it is not counted as held; unless the engine drains it into a vault of its own, it is a loss to make good (runbook §9.18)`;
 
 /** The expected pairs, in words, for messages. */
 export const describeExpected = (e: ExpectedKeys) =>

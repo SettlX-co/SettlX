@@ -97,6 +97,6 @@ describe('classifyStamped and isMovable: the one reading of a vault\'s pair, sha
 
   it('the line names the network, the amount, the vaults and the runbook section', () => {
     expect(atRiskLine('n', '50.0', ['V1', 'V2'])).toBe(
-      'reserves: n: 50.0 sits in vaults SettlX cannot move (V1, V2): it is not counted as held; it is a loss to make good (runbook §9.18)');
+      'reserves: n: 50.0 sits in vaults SettlX cannot move (V1, V2): it is not counted as held; unless the engine drains it into a vault of its own, it is a loss to make good (runbook §9.18)');
   });
 });

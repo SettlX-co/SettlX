@@ -689,7 +689,7 @@ describe('reserves the engine cannot move are said to be at risk, once an hour p
     });
     await w.tick();
     expect(atRiskLines(w)).toEqual([
-      `LOG reserves: ${net}: 50000.0 sits in vaults SettlX cannot move (F, Q): it is not counted as held; it is a loss to make good (runbook §9.18) `,
+      `LOG reserves: ${net}: 50000.0 sits in vaults SettlX cannot move (F, Q): it is not counted as held; unless the engine drains it into a vault of its own, it is a loss to make good (runbook §9.18) `,
     ]);
     for (let i = 0; i < 3; i++) { w.advance(60_000); await w.tick(); }
     expect(atRiskLines(w)).toHaveLength(1);
