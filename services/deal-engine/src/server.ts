@@ -396,8 +396,9 @@ async function depositStillComing(reply: any, deal: any): Promise<boolean> {
   const left = ethers.formatUnits(pos.shortfall, pos.env.decimals);
   reply.code(409).send({
     // A public deal is funded by its deposit, or its wires, alone: no account tops it up.
+    // A wire's figure is what is still to send, in cents rounded up, as the deal's wire panel shows it.
     error: deal.rail === 'FIAT'
-      ? `your wire has not fully arrived yet: ${left} ${deal.currency} still to come. Approve once it has.`
+      ? `your wire has not fully arrived yet: ${fiatWireAmount(pos.shortfall, pos.env.decimals)} ${deal.currency} still to come. Approve once it has.`
       : opened
         ? `your deposit has not arrived yet: ${left} still to come. Approve once it has.`
         : `fund the deal on ${deal.chain} first: ${left} to bring. Approve once it has arrived.`,
@@ -4166,8 +4167,12 @@ async function offeredFiatCurrencies(): Promise<string[]> {
   return offeredCurrencies(rows, banks);
 }
 
-/** The currencies a new fiat deal may be in. */
-app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async () => offeredFiatCurrencies());
+/**
+ * The currencies a new fiat deal may be in; with `?listed=1`, every listed
+ * currency, which is what a bank account may be in (POST /v1/me/bank-accounts).
+ */
+app.get('/v1/fiat-currencies', { preHandler: requireAuth }, async (req) =>
+  (String((req.query as any)?.listed ?? '') === '1' ? repo.listFiatCurrencies() : offeredFiatCurrencies()));
 
 /** One person as a SettlX operator sees them: identity, KYC, mode, rails, bank accounts. */
 async function adminPersonView(userId: string) {
