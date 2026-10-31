@@ -108,6 +108,37 @@ export function isSettlxPair(e: ExpectedKeys, owner1: string, owner2: string): b
 export const isSettlxCosigner = (e: ExpectedKeys, owner1: string) =>
   same(owner1, e.cosigner) || (!!e.nextCosigner && same(owner1, e.nextCosigner));
 
+/**
+ * How a vault's stamped pair stands against SettlX's, as plan.ts reads it
+ * (`VaultState.stampedPair`): `ours`; `foreign`, whose owner 1 is still
+ * SettlX's co-signer, so the engine can still sign a move out of it;
+ * `foreign-cosigner`, whose owner 1 is not; and `unknown`, which the runner
+ * assigns when the chain read failed (classifyStamped never returns it).
+ */
+export type StampedPair = 'ours' | 'foreign' | 'foreign-cosigner' | 'unknown';
+
+/** The one classification of a vault's (owner 1, owner 2): the runner and the reserve report both read it here. */
+export function classifyStamped(e: ExpectedKeys, owner1: string, owner2: string): Exclude<StampedPair, 'unknown'> {
+  if (isSettlxPair(e, owner1, owner2)) return 'ours';
+  return isSettlxCosigner(e, owner1) ? 'foreign' : 'foreign-cosigner';
+}
+
+/**
+ * Whether the engine could move the vault's balance: it is neither RETIRED
+ * nor QUARANTINED and carries SettlX's pair. Whatever else a vault holds is
+ * not a reserve but a loss to make good (runbook §9.18): the reserve report,
+ * the rail limits and the rails map leave it out of what is held.
+ */
+export const isMovable = (status: string, pair: StampedPair) =>
+  status !== 'RETIRED' && status !== 'QUARANTINED' && pair === 'ours';
+
+/**
+ * The line logged (at most hourly per network) while money sits in vaults the
+ * engine cannot move. `amount` is already formatted; `ids` are the vaults.
+ */
+export const atRiskLine = (network: string, amount: string, ids: string[]) =>
+  `reserves: ${network}: ${amount} sits in vaults SettlX cannot move (${ids.join(', ')}): it is not counted as held; it is a loss to make good (runbook §9.18)`;
+
 /** The expected pairs, in words, for messages. */
 export const describeExpected = (e: ExpectedKeys) =>
   `(${e.cosigner}, ${e.cold})${e.nextCosigner ? `, or (${e.nextCosigner}, ${e.nextCold ? `${e.cold} or ${e.nextCold}` : e.cold}) while the co-signer is replaced` : ''}`;

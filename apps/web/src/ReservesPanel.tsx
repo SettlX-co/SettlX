@@ -11,7 +11,9 @@ import { Spinner } from './components/Loading';
  * The hot wallet against its target (5% of the rail's reserves, at most
  * 500,000), every vault against its 500,000 cap with its status and age, the
  * transfers between them and when each may run, and the check that what is
- * held covers everything minted and everything owed.
+ * held covers everything minted and everything owed. Money in vaults SettlX
+ * cannot move (quarantined, or keys that are not SettlX's) is shown as at risk,
+ * never as held, with what must be made good.
  */
 export function ReservesPanel() {
   const { t } = useTranslation();
@@ -51,6 +53,13 @@ export function ReservesPanel() {
                 : t('reserves.notCovered', { held: fmtMoney(r.held), owed: fmtMoney(String(Number(r.backing) + Number(r.owed))) })}
             </span>
           </div>
+          {(Number(r.atRisk) > 0 || Number(r.shortfall) > 0) && (
+            <p className="text-red-600 dark:text-red-400">
+              {Number(r.atRisk) > 0 && t('reserves.atRisk', { amount: fmtMoney(r.atRisk) })}
+              {Number(r.atRisk) > 0 && Number(r.shortfall) > 0 && ' '}
+              {Number(r.shortfall) > 0 && t('reserves.toMakeGood', { amount: fmtMoney(r.shortfall) })}
+            </p>
+          )}
           <p>
             {t('reserves.hot', { balance: fmtMoney(r.hot.balance), target: fmtMoney(r.hot.target) })}{' '}
             <span className="font-mono text-xs text-cream-dim" title={r.hot.address}>{short(r.hot.address)}</span>
@@ -64,7 +73,10 @@ export function ReservesPanel() {
               {r.vaults.filter((v) => v.status !== 'RETIRED').map((v) => (
                 <tr key={v.id} className="border-t border-ink-600/50">
                   <td className="py-1 font-mono" title={v.address}>{short(v.address)}</td>
-                  <td>{t(`reserves.state.${v.status}`)}</td>
+                  <td>
+                    {t(`reserves.state.${v.status}`)}
+                    {!v.movable && <span className="text-red-600 dark:text-red-400"> · {t('reserves.cannotMove')}</span>}
+                  </td>
                   <td className="text-right">{fmtMoney(v.balance)}</td>
                   <td className="text-right">{ago(v.activeAt)}</td>
                 </tr>

@@ -673,3 +673,65 @@ describe('final review I-1: money goes only into vaults stamped with SettlX\'s o
     ]);
   });
 });
+
+describe('reserves the engine cannot move are said to be at risk, once an hour per network, and counted as no reserve', () => {
+  const atRiskLines = (w: ReturnType<typeof world>) => w.log.filter((l) => l.includes('sits in vaults SettlX cannot move'));
+
+  it('a QUARANTINED vault and a foreign one are named with their total; the line comes back hourly, not every pass', async () => {
+    const net = 'at-risk-hourly';
+    const w = world({
+      network: net, hot: 15n * K,
+      vaults: [
+        { id: 'GOOD', address: 'GOOD', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 100n * K },
+        { id: 'Q', address: 'Q', status: 'QUARANTINED', activeAt: old(86400_000), replaces: null, balance: 40n * K, stamped: ['A', 'B'] },
+        { id: 'F', address: 'F', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 10n * K, stamped: ['A', 'B'] },
+      ],
+    });
+    await w.tick();
+    expect(atRiskLines(w)).toEqual([
+      `LOG reserves: ${net}: 50000.0 sits in vaults SettlX cannot move (F, Q): it is not counted as held; it is a loss to make good (runbook §9.18) `,
+    ]);
+    for (let i = 0; i < 3; i++) { w.advance(60_000); await w.tick(); }
+    expect(atRiskLines(w)).toHaveLength(1);
+    w.advance(3600_000);
+    await w.tick();
+    expect(atRiskLines(w)).toHaveLength(2);
+  });
+
+  it('no line while every vault is SettlX\'s, and none for an empty QUARANTINED vault', async () => {
+    const net = 'at-risk-none';
+    const w = world({
+      network: net, hot: 15n * K,
+      vaults: [
+        { id: 'GOOD', address: 'GOOD', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 100n * K },
+        { id: 'Q', address: 'Q', status: 'QUARANTINED', activeAt: old(86400_000), replaces: null, balance: 0n, stamped: ['A', 'B'] },
+      ],
+    });
+    await w.tick();
+    expect(atRiskLines(w)).toEqual([]);
+  });
+
+  it('the gate is per network: another rail with money at risk logs its own line in the same hour', async () => {
+    const mk = (network: string) => world({
+      network, hot: 15n * K,
+      vaults: [{ id: 'Q', address: 'Q', status: 'QUARANTINED', activeAt: old(86400_000), replaces: null, balance: 1n * K, stamped: ['A', 'B'] }],
+    });
+    const [a, b] = [mk('at-risk-net-a'), mk('at-risk-net-b')];
+    await a.tick();
+    await b.tick();
+    expect(atRiskLines(a)).toHaveLength(1);
+    expect(atRiskLines(b)).toHaveLength(1);
+  });
+
+  it('a QUARANTINED vault whose balance cannot be read is said so, not guessed at, and does not stop the pass', async () => {
+    const net = 'at-risk-read';
+    const w = world({
+      network: net, hot: 15n * K,
+      vaults: [{ id: 'Q', address: 'Q', status: 'QUARANTINED', activeAt: old(86400_000), replaces: null, balance: 5n * K, stamped: ['A', 'B'] }],
+    });
+    (w.driver as any).vaultBalance = async () => { throw new Error('rpc blip'); };
+    await expect(w.tick()).resolves.toBeDefined();
+    expect(atRiskLines(w)).toEqual([]);
+    expect(w.log.filter((l) => l.includes('could not read the balance of a QUARANTINED vault'))).toHaveLength(1);
+  });
+});

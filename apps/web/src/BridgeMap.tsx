@@ -11,7 +11,8 @@ const m = (v: string) => fmtMoney(v, 2);
  * Where every unit is, across the bridges (operators).
  *
  * Each origin chain holds the collateral: deposit addresses not yet swept,
- * the hot wallet, the vaults; SecureX holds what was minted against it: in
+ * the hot wallet, the vaults SettlX can move (what sits in vaults it cannot is
+ * shown apart, as at risk, and counts as no collateral); SecureX holds what was minted against it: in
  * the platform's hot wallet (company accounts), in escrow (live deals), and
  * on deal addresses not yet collected. Two checks must always hold.
  */
@@ -67,8 +68,13 @@ export function BridgeMap() {
             <h3 className="text-cream font-medium mb-2">{t(`rails.railName.${c.network}`)}</h3>
             {row(t('bridgeMap.inDepositAddresses'), c.inDepositAddresses)}
             {row(t('bridgeMap.hot'), c.hot)}
-            {row(t('bridgeMap.vaults', { count: c.vaults.length }), c.inVaults)}
+            {row(t('bridgeMap.vaults', { count: c.vaults.filter((v) => v.movable).length }), c.inVaults)}
             {row(t('bridgeMap.held'), c.held, true)}
+            {Number(c.atRisk) > 0 && (
+              <div className="flex justify-between gap-4 py-1 border-b border-ink-600/50 text-sm text-red-600 dark:text-red-400">
+                <span>{t('bridgeMap.atRisk')}</span><span className="font-medium">{m(c.atRisk)}</span>
+              </div>
+            )}
             {row(t('bridgeMap.owed'), c.owed)}
             {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
             <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>

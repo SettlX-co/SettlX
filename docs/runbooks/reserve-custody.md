@@ -1501,6 +1501,24 @@ A vault that comes back with another pair anyway (the keys changed while it was 
 
 `custody:migrate` applies the same rule to every v2 vault it sends to, and quarantines a vault it builds with another pair, stopping the run.
 
+### 9.18 Reserves at risk
+
+Money in a vault the deal-engine cannot move is not a reserve. The engine reports it as **at risk**, never as held, so a rail never looks covered because of it.
+
+A vault is **movable** only if all of these hold:
+- its status is neither RETIRED nor QUARANTINED (§9.17);
+- its owner 1 and owner 2, read from the chain each pass (§9.17), are SettlX's pair, or during a planned replacement the next pair (§4.9).
+
+Every other vault that is not RETIRED is not movable, and what it holds is at risk. That covers a QUARANTINED vault, a vault whose pair is not SettlX's (whether or not owner 1 is still the co-signer, so even one the engine can drain into a replacement), and a vault whose keys could not be read this pass.
+
+What changes for a vault that is not movable:
+- `GET /v1/rails/reserves`: the vault has `movable: false`; the rail's `held` is the hot wallet, the deposits not yet swept and the movable vaults; `atRisk` is the sum of the others; `covered` is `held >= backing + owed`; `shortfall` is `backing + owed - held` when positive, else 0. The reserves panel shows "At risk: X in vaults SettlX cannot move. To make good: Y." while either is not 0.
+- `GET /v1/rails/map`: `held` and `inVaults` count movable vaults only, `atRisk` is shown beside them, and `covered` is judged on that `held`.
+- The capacity the withdrawal limits offer counts movable vaults only, so no one is offered money the engine cannot pay out. The hot wallet's target ignores the others too.
+- The engine logs, at most once an hour per network: `reserves: <network>: <amount> sits in vaults SettlX cannot move (<ids>): it is not counted as held; it is a loss to make good (runbook §9.18)`.
+
+The shortfall is a loss to be made good, from the insurance or the company's own funds, and reported as one; it is not a reserve and is not recovered by waiting. Making it good means paying into the rail's hot wallet or a vault carrying SettlX's pair, where the engine can move it. The keys are a separate job, handled by §4.4 and §8 (`KeysChanged` / `keys`): once the money is back in a vault the engine can move, `atRisk` falls with it, and the shortfall closes as `held` rises.
+
 ---
 
 ## 10. Out of scope

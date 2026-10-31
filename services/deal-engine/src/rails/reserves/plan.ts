@@ -140,6 +140,8 @@ export interface Policy {
   rotateAfterMs: number;
   /** One pending transfer out per vault at a time (Stellar sequence numbers). */
   oneOutflowPerVault: boolean;
+  /** The token's decimals: only to write amounts in the runner's log lines. */
+  decimals: number;
 }
 
 export type Action =
@@ -157,6 +159,7 @@ export const DEFAULT_POLICY = (unit: bigint): Policy => ({
   hotMax: 500_000n * unit,
   rotateAfterMs: 30 * 24 * 3600 * 1000,
   oneOutflowPerVault: false,
+  decimals: unit.toString().length - 1,
 });
 
 const min = (a: bigint, b: bigint) => (a < b ? a : b);

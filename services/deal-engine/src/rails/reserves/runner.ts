@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { ethers } from 'ethers';
 import { NotSent } from '../outcome';
 import { planReserves, type Action, type Policy, type RailState, type VaultState } from './plan';
-import { ForeignStampedKeys, foreignVaultLine, isSettlxCosigner, isSettlxPair, quarantinedVaultLine, type ExpectedKeys } from './stamped-keys';
+import { atRiskLine, classifyStamped, ForeignStampedKeys, foreignVaultLine, isMovable, isSettlxPair, quarantinedVaultLine, type ExpectedKeys } from './stamped-keys';
 
 /**
  * Carries out the reserve plan on one rail, and runs moves that are due.
@@ -242,7 +243,8 @@ export async function reservesTick(
   d: ReserveDriver, s: ReserveStore, policy: Policy, log: (m: string, x?: unknown) => void, now = new Date(),
 ): Promise<{ done: Action[]; executed: number }> {
   // A QUARANTINED vault carries a stamped pair that is not SettlX's: it is in no plan at all.
-  const rows = (await s.vaults(d.network)).filter((v) => v.status !== 'RETIRED' && v.status !== 'QUARANTINED');
+  const stored = await s.vaults(d.network);
+  const rows = stored.filter((v) => v.status !== 'RETIRED' && v.status !== 'QUARANTINED');
   const errorText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 500);
   /** Log a line about move or vault `id` at most once an hour per `kind`. */
   const hourly = (kind: string, id: string, line: string, x?: unknown) => {
@@ -458,10 +460,10 @@ export async function reservesTick(
     // And whether those two keys are SettlX's at all, read from the chain every pass, whatever the records say
     // or the vault's status: two keys the multisig chose would be two of its three owners (final review I-1).
     const stampedPair = await d.stampedKeys(v).then(([o1, o2]): VaultState['stampedPair'] => {
-      if (isSettlxPair(d.expectedKeys, o1, o2)) return 'ours';
-      const drains = isSettlxCosigner(d.expectedKeys, o1);
-      hourly('foreign', v.id, foreignVaultLine(d.network, v.id, v.address, o1, o2, drains));
-      return drains ? 'foreign' : 'foreign-cosigner';
+      const pair = classifyStamped(d.expectedKeys, o1, o2);
+      if (pair === 'ours') return pair;
+      hourly('foreign', v.id, foreignVaultLine(d.network, v.id, v.address, o1, o2, pair === 'foreign'));
+      return pair;
     }, (e): VaultState['stampedPair'] => {
       log(`${d.network}: vault ${v.address}: could not read its stamped keys (owner 1, owner 2); nothing out of it or into it this pass`, errorText(e));
       return 'unknown';
@@ -477,6 +479,23 @@ export async function reservesTick(
     refillsPending: stillPending.filter((m) => m.reason === 'REFILL').reduce((t, m) => t + m.amount, 0n),
     vaults, now,
   };
+  // Money in a vault the engine cannot move (QUARANTINED, or a stamped pair that is not SettlX's, or unread) is no reserve:
+  // the report and the rail limits leave it out of what is held, and it is said here, at most once an hour per network.
+  // A QUARANTINED vault is in no plan, so its balance is read here, and a read that fails leaves it out of this pass's line.
+  const atRisk = [
+    ...vaults.filter((v) => !isMovable(v.status, v.stampedPair ?? 'ours')).map((v) => ({ id: v.id, balance: v.balance })),
+    ...await Promise.all(stored.filter((v) => v.status === 'QUARANTINED').map(async (v) => ({
+      id: v.id,
+      balance: await d.vaultBalance(v.address).catch((e) => {
+        hourly('atrisk-read', v.id, `${d.network}: vault ${v.address}: could not read the balance of a QUARANTINED vault`, errorText(e));
+        return 0n;
+      }),
+    }))),
+  ].filter((v) => v.balance > 0n);
+  if (atRisk.length) {
+    const total = atRisk.reduce((t, v) => t + v.balance, 0n);
+    hourly('at-risk', d.network, atRiskLine(d.network, ethers.formatUnits(total, policy.decimals), atRisk.map((v) => v.id)));
+  }
   // A drain proposed into a vault before its stamped key was declared still lands there (the vault is listed):
   // say where that money ends up, and what it takes to get it out.
   for (const m of stillPending.filter((x) => x.reason === 'ROTATION' && x.toVault)) {

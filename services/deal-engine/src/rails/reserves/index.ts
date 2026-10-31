@@ -6,7 +6,7 @@ import { DEFAULT_POLICY, hotTarget, type Policy } from './plan';
 import { reservesTick, type MoveRow, type ReserveDriver, type ReserveStore, type VaultRow } from './runner';
 import { stellarReserveDriver } from './stellar-vaults';
 import { sepoliaReserveDriver, sepoliaVaultDeps } from './sepolia-vaults';
-import { expectedKeysFromEnv, SEPOLIA_NETWORK, STELLAR_NETWORK } from './stamped-keys';
+import { classifyStamped, expectedKeysFromEnv, isMovable, SEPOLIA_NETWORK, STELLAR_NETWORK } from './stamped-keys';
 
 /**
  * The rails' reserves, spread and rotated (see plan.ts for the rules).
@@ -184,25 +184,58 @@ export async function reservesPass(
   return { busy };
 }
 
-/** Every wallet a rail's reserves sit in, what it holds, and whether the whole covers what is owed. */
-export async function reserveReport(repo: DealRepository, decimals: number, backingOf: (network: string) => Promise<bigint>) {
+/**
+ * What each of a rail's stored vaults holds, and whether the engine could move
+ * it (stamped-keys.ts isMovable): a vault that is RETIRED holds nothing and is
+ * not read; a QUARANTINED one is not movable and its keys need no read; any
+ * other has its stamped pair read from the chain, as the runner does each pass
+ * (never from rail_vaults.owners), and a read that fails counts as 'unknown',
+ * so not movable. Money in a vault that is not movable is at risk, not held:
+ * every figure that says what a rail holds or can pay out sums the movable ones.
+ */
+export async function vaultHoldings<V extends { id: string; address: string; status: string; activeAt: Date; replaces: string | null }>(
+  d: ReserveDriver, rows: V[],
+): Promise<Array<V & { balance: bigint; movable: boolean }>> {
+  return Promise.all(rows.map(async (v) => {
+    if (v.status === 'RETIRED') return { ...v, balance: 0n, movable: false };
+    const balance = await d.vaultBalance(v.address);
+    if (v.status === 'QUARANTINED') return { ...v, balance, movable: false };
+    const pair = await d.stampedKeys(v as unknown as VaultRow).then(([o1, o2]) => classifyStamped(d.expectedKeys, o1, o2), () => 'unknown' as const);
+    return { ...v, balance, movable: isMovable(v.status, pair) };
+  }));
+}
+
+/**
+ * Every wallet a rail's reserves sit in, what it holds, and whether the whole
+ * covers what is owed. `held` counts the hot wallet, the deposits not yet
+ * swept and the vaults the engine can move; `atRisk` is what sits in vaults it
+ * cannot (a loss to make good, runbook §9.18), and never makes a rail look
+ * covered; `shortfall` is what is missing from `held`. `deps` is for tests.
+ */
+export async function reserveReport(
+  repo: DealRepository, decimals: number, backingOf: (network: string) => Promise<bigint>,
+  deps: { drivers?: ReserveDriver[] } = {},
+) {
   const store = reserveStore(repo);
   const policy = reservePolicy(decimals);
-  return Promise.all(reserveDrivers(decimals).map(async (d) => {
+  return Promise.all((deps.drivers ?? reserveDrivers(decimals)).map(async (d) => {
     const rows = await repo.railVaults(d.network);
-    const vaults = await Promise.all(rows.map(async (v) => ({
+    const vaults = (await vaultHoldings(d, rows.map((v) => ({ ...v, status: v.status as string })))).map((v) => ({
       id: v.id, address: v.address, status: v.status, owners: v.owners, activeAt: v.activeAt, createdAt: v.createdAt,
-      retiredAt: v.retiredAt, replaces: v.replaces, balance: v.status === 'RETIRED' ? 0n : await d.vaultBalance(v.address),
-    })));
+      retiredAt: v.retiredAt, replaces: v.replaces, balance: v.balance, movable: v.movable,
+    }));
     const hot = await d.hotBalance();
     const inflow = await d.inflowBalance();
     const owed = await store.owed(d.network);
     const backing = await backingOf(d.network);
-    const held = hot + inflow + vaults.reduce((t, v) => t + v.balance, 0n);
-    const live = vaults.filter((v) => v.status !== 'RETIRED').map((v) => ({
+    const held = hot + inflow + vaults.filter((v) => v.movable).reduce((t, v) => t + v.balance, 0n);
+    const atRisk = vaults.filter((v) => !v.movable).reduce((t, v) => t + v.balance, 0n);
+    const live = vaults.filter((v) => v.movable).map((v) => ({
       id: v.id, status: v.status as any, balance: v.balance, activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: 0n, pendingIn: 0n, hasPendingOut: false,
     }));
+    // Every unit minted on this rail, and every unit burned and not yet paid, must be held somewhere the engine can move it.
+    const needed = backing + owed;
     return {
       network: d.network,
       hot: { address: d.hotAddress(), balance: hot, target: hotTarget({ hot, inflow, owed, refillsPending: 0n, vaults: live, now: new Date() }, policy) },
@@ -210,9 +243,9 @@ export async function reserveReport(repo: DealRepository, decimals: number, back
       vaultCap: policy.vaultCap,
       vaults,
       moves: (await repo.railVaultMoves(d.network)).slice(0, 50),
-      backing, owed, held,
-      // Every unit minted on this rail, and every unit burned and not yet paid, is held somewhere.
-      covered: held >= backing + owed,
+      backing, owed, held, atRisk,
+      covered: held >= needed,
+      shortfall: needed > held ? needed - held : 0n,
     };
   }));
 }

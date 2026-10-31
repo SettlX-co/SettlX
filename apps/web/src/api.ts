@@ -375,8 +375,8 @@ export interface AccountAvailability {
 }
 export interface BridgeMap {
   chains: Array<{
-    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; held: string; owed: string;
-    mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string }>;
+    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string;
+    mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string; movable: boolean }>;
     stuckPayouts: number; stuckAmount: string;
   }>;
   securex: {
@@ -402,9 +402,10 @@ export interface RailReserves {
   network: RailNetwork;
   hot: { address: string; balance: string; target: string };
   inflow: string; vaultCap: string;
-  vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED'; balance: string; activeAt: string; createdAt: string; owners: string[] }>;
+  vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED' | 'QUARANTINED'; balance: string; movable: boolean; activeAt: string; createdAt: string; owners: string[] }>;
   moves: Array<{ id: string; toAddress: string; amount: string; reason: 'REFILL' | 'ROTATION' | 'SPREAD'; status: string; readyAt: string }>;
-  backing: string; owed: string; held: string; covered: boolean;
+  /** `held` counts only vaults the engine can move; `atRisk` is what sits in the others, and `shortfall` what held lacks of backing + owed. */
+  backing: string; owed: string; held: string; atRisk: string; shortfall: string; covered: boolean;
 }
 
 export interface WithdrawalBatchTerms {

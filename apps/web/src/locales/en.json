@@ -1401,13 +1401,17 @@
     "retired": "{{n}} retired vault(s), emptied into their replacements.",
     "runsAt": "can run {{at}}",
     "rotateNow": "Replace these vaults now",
+    "atRisk": "At risk: {{amount}} in vaults SettlX cannot move.",
+    "toMakeGood": "To make good: {{amount}}.",
+    "cannotMove": "SettlX cannot move it",
     "hours": "{{n}} h",
     "days": "{{n}} d",
     "state": {
       "ANNOUNCED": "Announced (waiting)",
       "ACTIVE": "Active",
       "ROTATING": "Being replaced",
-      "RETIRED": "Retired"
+      "RETIRED": "Retired",
+      "QUARANTINED": "Quarantined"
     },
     "reason": {
       "REFILL": "Refill of the hot wallet",
@@ -1507,6 +1511,7 @@
     "hot": "Hot wallet",
     "vaults": "Vaults ({{count}})",
     "held": "Held",
+    "atRisk": "At risk, not held (vaults SettlX cannot move)",
     "owed": "Owed to withdrawals",
     "minted": "Minted on SecureX against it",
     "covered": "Covered",

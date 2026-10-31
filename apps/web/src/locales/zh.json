@@ -1401,13 +1401,17 @@
     "retired": "已退役金库 {{n}} 个，资金已转入替代金库。",
     "runsAt": "可于 {{at}} 执行",
     "rotateNow": "立即更换这些金库",
+    "atRisk": "风险中：{{amount}} 位于 SettlX 无法转移的金库。",
+    "toMakeGood": "待补足：{{amount}}。",
+    "cannotMove": "SettlX 无法转移",
     "hours": "{{n}} 小时",
     "days": "{{n}} 天",
     "state": {
       "ANNOUNCED": "已公告（等待中）",
       "ACTIVE": "启用",
       "ROTATING": "更换中",
-      "RETIRED": "已退役"
+      "RETIRED": "已退役",
+      "QUARANTINED": "已隔离"
     },
     "reason": {
       "REFILL": "补充热钱包",
@@ -1507,6 +1511,7 @@
     "hot": "热钱包",
     "vaults": "金库（{{count}}）",
     "held": "持有",
+    "atRisk": "风险中，不计入持有（SettlX 无法转移的金库）",
     "owed": "应付提取",
     "minted": "据此在 SecureX 上发行",
     "covered": "已覆盖",

@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { Keypair } from '@stellar/stellar-sdk';
 import { reserveNetworks } from './index';
-import { describeExpected, expectedKeysFromEnv, isSettlxCosigner, isSettlxPair } from './stamped-keys';
+import { atRiskLine, classifyStamped, describeExpected, expectedKeysFromEnv, isMovable, isSettlxCosigner, isSettlxPair } from './stamped-keys';
 
 /** The stamped pair the engine is configured with (final review I-1). */
 const evm = () => ethers.Wallet.createRandom().address;
@@ -72,5 +72,31 @@ describe('reserveNetworks: the rails refuse to start a network with vaults whose
     const [co, cold] = [evm(), evm()];
     expect(reserveNetworks({ RAILS_SEPOLIA_REGISTRY: evm(), RAILS_SEPOLIA_FACTORY: evm(), RAILS_SEPOLIA_COSIGNER: co, RAILS_SEPOLIA_COLD: cold }))
       .toEqual({ stellar: undefined, sepolia: { cosigner: co, cold } });
+  });
+});
+
+describe('classifyStamped and isMovable: the one reading of a vault\'s pair, shared by the runner and the reserve report', () => {
+  const e = { cosigner: '0xCO', cold: '0xCOLD' };
+  it('ours; foreign while owner 1 is still the co-signer; foreign-cosigner otherwise', () => {
+    expect(classifyStamped(e, '0xco', '0xcold')).toBe('ours');
+    expect(classifyStamped(e, '0xCO', '0xOLDCOLD')).toBe('foreign');
+    expect(classifyStamped(e, '0xA', '0xCOLD')).toBe('foreign-cosigner');
+    expect(classifyStamped(e, '0xA', '0xB')).toBe('foreign-cosigner');
+    // During a replacement the next pair is ours too.
+    expect(classifyStamped({ ...e, nextCosigner: '0xN' }, '0xN', '0xCOLD')).toBe('ours');
+  });
+
+  it('only a vault that is neither RETIRED nor QUARANTINED and carries SettlX\'s pair is movable', () => {
+    for (const status of ['ANNOUNCED', 'ACTIVE', 'ROTATING']) {
+      expect(isMovable(status, 'ours')).toBe(true);
+      for (const pair of ['foreign', 'foreign-cosigner', 'unknown'] as const) expect(isMovable(status, pair)).toBe(false);
+    }
+    expect(isMovable('QUARANTINED', 'ours')).toBe(false);
+    expect(isMovable('RETIRED', 'ours')).toBe(false);
+  });
+
+  it('the line names the network, the amount, the vaults and the runbook section', () => {
+    expect(atRiskLine('n', '50.0', ['V1', 'V2'])).toBe(
+      'reserves: n: 50.0 sits in vaults SettlX cannot move (V1, V2): it is not counted as held; it is a loss to make good (runbook §9.18)');
   });
 });

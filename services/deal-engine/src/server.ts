@@ -28,7 +28,7 @@ import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNe
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
 import { startRails, stellarOrigin, sepoliaOrigin, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
-import { reserveDrivers, reservePolicy, reserveReport, reservesPass } from './rails/reserves';
+import { reserveDrivers, reservePolicy, reserveReport, reservesPass, vaultHoldings } from './rails/reserves';
 import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat, depositWallet, transfersInto } from './rails/sepolia';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
 import { newAccountRef } from './deposit-intent';
@@ -5050,8 +5050,10 @@ function parseWithdrawal(network: Network, src: any, decimals: number, balance: 
 
 /**
  * What each rail can pay out (see rails/availability.ts): everything it holds
- * -- hot wallet, vaults, deposits not yet swept -- less what burned
- * withdrawals are already owed. `now` is the part the hot wallet can pay at
+ * -- hot wallet, vaults the engine can move, deposits not yet swept -- less
+ * what burned withdrawals are already owed. A vault it cannot move (QUARANTINED,
+ * or a stamped pair that is not SettlX's) pays nothing out: its balance is at
+ * risk, not held (runbook §9.18). `now` is the part the hot wallet can pay at
  * once; the rest is paid after a refill from the vaults (the vault delay).
  */
 async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>> {
@@ -5064,8 +5066,7 @@ async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>>
       ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), decimals)
       : await payoutFloat(sepoliaRail()!);
     const inVaults = driver
-      ? (await Promise.all((await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED').map((v) => driver.vaultBalance(v.address))))
-        .reduce((t, b) => t + b, 0n)
+      ? (await vaultHoldings(driver, await repo.railVaults(network))).filter((v) => v.movable).reduce((t, v) => t + v.balance, 0n)
       : 0n;
     const inflow = driver ? await driver.inflowBalance() : 0n;
     const owed = await repo.railOwed(network);
@@ -5268,7 +5269,9 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
 /**
  * Proof of reserves, for operators: every wallet each rail's reserves sit in
  * (hot wallet, vaults with their owners and age), the transfers between them,
- * and whether what is held covers everything minted and everything owed.
+ * and whether what is held covers everything minted and everything owed. What
+ * sits in vaults the engine cannot move is `atRisk`, not held, and `shortfall`
+ * is what a loss would have to make good (runbook §9.18).
  */
 app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, reply) => {
   const decimals = (await securexEnv()).decimals;
@@ -5282,17 +5285,20 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
     vaults: r.vaults.map((v) => ({ ...v, balance: ethers.formatUnits(v.balance, decimals) })),
     moves: r.moves.map((m) => ({ ...m, amount: ethers.formatUnits(BigInt(m.amount), decimals), signed: undefined })),
     backing: ethers.formatUnits(r.backing, decimals), owed: ethers.formatUnits(r.owed, decimals), held: ethers.formatUnits(r.held, decimals),
+    atRisk: ethers.formatUnits(r.atRisk, decimals), shortfall: ethers.formatUnits(r.shortfall, decimals),
   }))));
 });
 
 /**
  * Where every unit is, across the bridges (operators). Per origin chain: what
- * sits in deposit addresses not yet swept, the hot wallet and the vaults, what
- * is owed to burned withdrawals, and what SecureX has minted against it. On
- * SecureX: what is minted in all, and where it is -- the platform's hot wallet
- * (company accounts), the escrow (live deals), deal addresses not yet
- * collected. And the two checks that must always hold: everything minted is
- * backed, and the hot wallet holds exactly what company accounts add up to.
+ * sits in deposit addresses not yet swept, the hot wallet and the vaults the
+ * engine can move, what sits in vaults it cannot (`atRisk`: not held, a loss to
+ * make good, runbook §9.18), what is owed to burned withdrawals, and what
+ * SecureX has minted against it. On SecureX: what is minted in all, and where
+ * it is -- the platform's hot wallet (company accounts), the escrow (live
+ * deals), deal addresses not yet collected. And the two checks that must
+ * always hold: everything minted is backed, and the hot wallet holds exactly
+ * what company accounts add up to.
  */
 app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) => {
   const cfg = securex();
@@ -5309,16 +5315,19 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), env.decimals)
       : await payoutFloat(sepoliaRail()!);
     const stuck = stuckAll.filter((w) => w.network === network);
-    const vaults = driver ? (await Promise.all((await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED')
-      .map(async (v) => ({ address: v.address, status: v.status, balance: await driver.vaultBalance(v.address) })))) : [];
-    const inVaults = vaults.reduce((t, v) => t + v.balance, 0n);
+    const vaults = driver
+      ? (await vaultHoldings(driver, (await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED')))
+        .map((v) => ({ address: v.address, status: v.status, balance: v.balance, movable: v.movable }))
+      : [];
+    const inVaults = vaults.filter((v) => v.movable).reduce((t, v) => t + v.balance, 0n);
+    const atRisk = vaults.filter((v) => !v.movable).reduce((t, v) => t + v.balance, 0n);
     const inDepositAddresses = driver ? await driver.inflowBalance() : 0n;
     const owed = await repo.railOwed(network);
     const minted = await sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!));
     const held = hot + inVaults + inDepositAddresses;
     return {
       network, inDepositAddresses: f(inDepositAddresses), hot: f(hot), vaults: vaults.map((v) => ({ ...v, balance: f(v.balance) })),
-      inVaults: f(inVaults), held: f(held), owed: f(owed), mintedOnSecurex: f(minted), covered: held - owed >= minted,
+      inVaults: f(inVaults), atRisk: f(atRisk), held: f(held), owed: f(owed), mintedOnSecurex: f(minted), covered: held - owed >= minted,
       stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
     };
   }));

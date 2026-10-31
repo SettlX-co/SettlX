@@ -1401,13 +1401,17 @@
     "retired": "{{n}} coffre(s) retiré(s), vidé(s) dans leurs remplaçants.",
     "runsAt": "exécutable {{at}}",
     "rotateNow": "Remplacer ces coffres maintenant",
+    "atRisk": "À risque : {{amount}} dans des coffres que SettlX ne peut pas déplacer.",
+    "toMakeGood": "À compenser : {{amount}}.",
+    "cannotMove": "SettlX ne peut pas le déplacer",
     "hours": "{{n}} h",
     "days": "{{n}} j",
     "state": {
       "ANNOUNCED": "Annoncé (en attente)",
       "ACTIVE": "Actif",
       "ROTATING": "En remplacement",
-      "RETIRED": "Retiré"
+      "RETIRED": "Retiré",
+      "QUARANTINED": "En quarantaine"
     },
     "reason": {
       "REFILL": "Réapprovisionnement du portefeuille chaud",
@@ -1507,6 +1511,7 @@
     "hot": "Portefeuille chaud",
     "vaults": "Coffres ({{count}})",
     "held": "Détenu",
+    "atRisk": "À risque, non détenu (coffres que SettlX ne peut pas déplacer)",
     "owed": "Dû aux retraits",
     "minted": "Émis sur SecureX en contrepartie",
     "covered": "Couvert",

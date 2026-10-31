@@ -94,10 +94,6 @@ All five are done. Each entry says what was built and where it stops.
 - Verify the Stellar RPC event paging (`getEvents` short pages) and that it returns `closeTime`. The co-signer now checks both tokens' decimals at start.
 - Move non-rail tokens and the v1 FeeVault by hand (runbook §5.1).
 
-**Before live use, for the dev team**
-
-- The reserve report, the rail limits and `/v1/rails/map` count the balance of a QUARANTINED vault (one stamped with keys that are not SettlX's) as reserves SettlX holds, though the engine cannot move it.
-
 **Accepted follow-ups**
 
 - A watch on the Sepolia admin Safe (`SEPOLIA_ADMIN`: owner, threshold, module and guard changes).
@@ -197,7 +193,7 @@ A final whole-branch review found no Critical: no path by which one key, one mac
 
 | Id | Finding | Answer |
 | --- | --- | --- |
-| I-1 | the multisig `setKeys` to keys it holds; the engine builds vaults with them and sweeps or parks into them; two of its keys then move them out, and one guardian's veto does not stop it | Fixed in the deal-engine: it knows SettlX's pair per network (`RAILS_<NET>_COSIGNER`, `_COLD`, and the `_NEXT_` pair during a replacement) and refuses to start a rail with vaults without it; it reads every vault's owner 1 and owner 2 from the chain each pass, and a vault with another pair is never swept, parked or drained into nor a refill source, whatever its record says; it opens no vault while the factory or registry stamps another pair, and records QUARANTINED, outside every plan, one that comes back with it anyway. `custody:check` reports both; the monitor's `KeysChanged` / `keys` page says what to do; runbook §0, §4.4, §4.9, §5.6, §8 and §9.17. Residual: two parties, the multisig and the deal-engine compromised together (open item 2) |
+| I-1 | the multisig `setKeys` to keys it holds; the engine builds vaults with them and sweeps or parks into them; two of its keys then move them out, and one guardian's veto does not stop it | Fixed in the deal-engine: it knows SettlX's pair per network (`RAILS_<NET>_COSIGNER`, `_COLD`, and the `_NEXT_` pair during a replacement) and refuses to start a rail with vaults without it; it reads every vault's owner 1 and owner 2 from the chain each pass, and a vault with another pair is never swept, parked or drained into nor a refill source, whatever its record says; it opens no vault while the factory or registry stamps another pair, and records QUARANTINED, outside every plan, one that comes back with it anyway. `custody:check` reports both; the monitor's `KeysChanged` / `keys` page says what to do; runbook §0, §4.4, §4.9, §5.6, §8 and §9.17. What such a vault holds is reported as at risk, not held (runbook §9.18). Residual: two parties, the multisig and the deal-engine compromised together (open item 2) |
 | I-2 | O-03 called closed; the headers said the admin can never list an address of its own | Reworded, not closed in code: the status line, the O-03 row, COV:O-03 and COV:O-10, the `VaultRegistry` and `RedemptionPayout` headers and the guarantee's float sentence now say the multisig can grant itself `FACTORY_ROLE` and list any address, which pages, waits one delay and is answered by two guardians |
 | Minor 1 | co-signer comments said one guardian declares | Fixed |
 | Minor 2 | COV:O-11 not mapped | Mapped: see R-08 |
@@ -211,7 +207,7 @@ Its scoped re-review found every item above answered, and two more:
 | Id | Finding | Answer |
 | --- | --- | --- |
 | Re-review Important | "a compromised multisig alone cannot get reserves into such a vault" was false for deposits waiting in the Sepolia escrow: escrow roles have no delay, so the multisig grants itself `SWEEPER_ROLE`, lists its own address through `FACTORY_ROLE` and sweeps to it one delay later, with no deal-engine involved | Reworded in open item 2 and runbook §0 and §8, then closed in code in private blockchain `e6c7f6a`: once its registry is set, every escrow role grant and every revocation, the sweeper's included (an instant one would let the multisig remove the honest sweeper and let deposits pile up), is scheduled, paged `RoleChangeScheduled` and applied one registry delay later, through the schedule the payout now shares (`DelayedRoles`, the payout's ABI unchanged); `deployCustodyV2` makes every escrow grant before `setRegistry`; the monitor pages the escrow's `RoleChangeScheduled` and `RoleChangeCancelled`. Open item 2 and runbook §0, §4.5 and §8 state the escrow guarantee |
-| Re-review Minor | the reserve report, rail limits and rails map count a QUARANTINED vault's balance as reserves held | Listed under "Before live use, for the dev team" |
+| Re-review Minor | the reserve report, rail limits and rails map count a QUARANTINED vault's balance as reserves held | Fixed: money in a vault the engine cannot move is reported as at risk, not held. A vault is movable only if it is neither RETIRED nor QUARANTINED and its owner 1 and owner 2 (read from the chain, as the planner reads them) are SettlX's pair, current or next. The balance of any other vault is `atRisk`: left out of `held`, of the `covered` check, of the capacity the withdrawal limits offer and of the hot target, so it never makes a rail look covered. The report states the `shortfall` (backing + owed - held), `/v1/rails/reserves` and `/v1/rails/map` carry `atRisk`, both operator panels show it, and the engine logs it at most hourly per network as a loss to make good, not a reserve (runbook §9.18) |
 
 ## Still out of scope
 
