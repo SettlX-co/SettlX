@@ -30,9 +30,14 @@
  *     rail_vaults records, on Sepolia also each forbidden address) can sign
  *     for it:
  *       Sepolia, CUSTODY_ADMIN: it has code (not an EOA, not an EIP-7702
- *       delegation), and that code is a Safe proxy: at most 200 bytes,
- *       holding the masterCopy() selector a619486e and a DELEGATECALL (f4);
- *       its storage slot 0 (the singleton it runs) is a known Safe singleton
+ *       delegation), and that code is, byte for byte, the runtime code a
+ *       canonical Safe proxy factory (CUSTODY_SAFE_PROXY_FACTORIES,
+ *       comma-separated; by default SafeProxyFactory 1.4.1 and
+ *       GnosisSafeProxyFactory 1.3.0 and 1.3.0 eip155) deploys for its
+ *       singleton: the factory's proxyCreationCode() with the singleton
+ *       appended, run as a contract creation by eth_call, gives that code;
+ *       any listed factory with code on the chain may match. Its storage
+ *       slot 0 (the singleton it runs) is a known Safe singleton
  *       (CUSTODY_SAFE_SINGLETONS, comma-separated; by default Safe and SafeL2
  *       1.4.1 and 1.3.0, the latter also in its eip155 deployment) that has
  *       code; no guard is set (slot keccak256("guard_manager.guard.address")
@@ -115,14 +120,15 @@ const EVM_TEST_CHAINS = [11155111n, 31337n, 31338n];
 const SAFE_SENTINEL = '0x0000000000000000000000000000000000000001';
 const SAFE_MODULE_PAGE = 10;
 /**
- * A Safe proxy's runtime code is short: it loads the singleton from slot 0,
- * answers masterCopy() (selector a619486e) itself, and DELEGATECALLs (f4)
- * everything else to the singleton. A contract that only answers the Safe's
- * views is no Safe (audit DE:M-5).
+ * Safe proxy factories by default: SafeProxyFactory 1.4.1, GnosisSafeProxyFactory
+ * 1.3.0 and its eip155 deployment (canonical addresses, the same on every
+ * chain). The admin's code must be exactly what one of them deploys: a
+ * contract that only answers the Safe's views, or a proxy with one extra
+ * path for one key, is no Safe (audit DE:M-5).
  */
-const SAFE_PROXY_MAX_BYTES = 200;
-const MASTER_COPY_SELECTOR = 'a619486e';
-const DELEGATECALL = 'f4';
+export const DEFAULT_SAFE_PROXY_FACTORIES = [
+  '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67', '0xa6B71E26C5e0845f74c812102Ca7114b6a896AB2', '0xC22834581EbC8527d974F8a1c97E1bEA4EF910BC',
+];
 /** Safe singletons by default: Safe and SafeL2 1.4.1, 1.3.0, and 1.3.0 eip155 (the canonical deployments, the same on every chain). */
 export const DEFAULT_SAFE_SINGLETONS = [
   '0x41675C099F32341bf84BFc5382aF534df5C7461a', '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762',
@@ -208,7 +214,10 @@ export type AdminMultisigFact =
        * raw word when it is none; `guard` and `fallbackHandler` likewise.
        */
       proxy?: {
-        bytes: number; masterCopy: boolean; delegatecall: boolean;
+        /** The listed proxy factories (CUSTODY_SAFE_PROXY_FACTORIES) that have code on this chain. */
+        factories: string[];
+        /** The first of them that deploys, for `singleton`, exactly the admin's runtime code; null when none does. */
+        matchedFactory: string | null;
         singleton: string; singletonHasCode: boolean; guard: string; fallbackHandler: string;
         /** CUSTODY_SAFE_SINGLETONS and CUSTODY_SAFE_FALLBACK_HANDLERS, as checked. */
         knownSingletons: string[]; knownFallbackHandlers: string[];
@@ -268,13 +277,10 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
     if (m.code === 'delegated') return [`${n}: admin ${a} is an externally owned key delegating its code (EIP-7702), not a Safe multisig`];
     const x = m.proxy;
     if (x) {
-      if (x.bytes > SAFE_PROXY_MAX_BYTES || !x.masterCopy || !x.delegatecall) {
-        const why = [
-          ...(x.bytes > SAFE_PROXY_MAX_BYTES ? [`${x.bytes} bytes, more than a proxy's ${SAFE_PROXY_MAX_BYTES}`] : []),
-          ...(x.masterCopy ? [] : [`no masterCopy() selector ${MASTER_COPY_SELECTOR}`]),
-          ...(x.delegatecall ? [] : ['no DELEGATECALL']),
-        ];
-        out.push(`${n}: admin ${a} code is not a Safe proxy (${why.join(', ')}): a contract that only answers the Safe's views can be held by one key`);
+      if (x.factories.length === 0) {
+        out.push(`${n}: none of the Safe proxy factories (CUSTODY_SAFE_PROXY_FACTORIES) has code on this chain, so admin ${a}'s code cannot be compared with a Safe proxy`);
+      } else if (!x.matchedFactory) {
+        out.push(`${n}: admin ${a} code matches no Safe proxy factory's proxy for singleton ${x.singleton} (CUSTODY_SAFE_PROXY_FACTORIES): a contract that only answers the Safe's views, or a proxy with a path of its own, can be held by one key`);
       }
       if (!x.knownSingletons.some((s) => same(s, x.singleton))) {
         out.push(`${n}: admin ${a} runs singleton ${x.singleton} (storage slot 0), not a known Safe singleton (CUSTODY_SAFE_SINGLETONS): a modified singleton may accept one signature`);
@@ -469,6 +475,8 @@ function addressesFromEnv(env: Record<string, string | undefined>, k: string, fa
   for (const x of xs) if (!ethers.isAddress(x)) throw new Error(`${k}: ${x} is not an address`);
   return xs;
 }
+/** CUSTODY_SAFE_PROXY_FACTORIES: the Safe proxy factories whose proxy the admin's code must be; DEFAULT_SAFE_PROXY_FACTORIES when unset. */
+export const safeProxyFactoriesFromEnv = (env: Record<string, string | undefined>) => addressesFromEnv(env, 'CUSTODY_SAFE_PROXY_FACTORIES', DEFAULT_SAFE_PROXY_FACTORIES);
 /** CUSTODY_SAFE_SINGLETONS: the Safe singletons the admin proxy may run; DEFAULT_SAFE_SINGLETONS when unset. */
 export const safeSingletonsFromEnv = (env: Record<string, string | undefined>) => addressesFromEnv(env, 'CUSTODY_SAFE_SINGLETONS', DEFAULT_SAFE_SINGLETONS);
 /** CUSTODY_SAFE_FALLBACK_HANDLERS: the fallback handlers the admin Safe may have set; DEFAULT_SAFE_FALLBACK_HANDLERS when unset. */
@@ -510,10 +518,10 @@ async function codeOf(d: SepoliaCheckDeps, address: string): Promise<string> {
   return raw;
 }
 
-/** Whether `hex` (no 0x) holds the bytes `needle` (hex) on a byte boundary. */
-function holdsBytes(hex: string, needle: string): boolean {
-  for (let i = hex.indexOf(needle); i >= 0; i = hex.indexOf(needle, i + 1)) if (i % 2 === 0) return true;
-  return false;
+/** Hex bytes, type-checked, lower-cased. */
+function hexBytes(v: unknown, what: string): string {
+  if (typeof v !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(v)) throw new Error(`${what}: expected hex bytes, got ${String(v)}`);
+  return v.toLowerCase();
 }
 
 /** A storage slot as an address when its upper 12 bytes are zero, else the raw word (never an address, never a known one). */
@@ -525,10 +533,22 @@ async function slotAddress(d: SepoliaCheckDeps, address: string, slot: string, w
 
 /** What the admin's code and storage say of it as a Safe proxy (DE:M-5). */
 async function safeProxyFact(d: SepoliaCheckDeps, address: string, code: string): Promise<NonNullable<Extract<AdminMultisigFact, { kind: 'evm' }>['proxy']>> {
-  const hex = code.slice(2).toLowerCase();
   const singleton = await slotAddress(d, address, ethers.toBeHex(0, 32), 'singleton');
+  // What each listed factory would deploy for this singleton: its creation code with the singleton as the
+  // constructor argument, run as a contract creation (eth_call with no `to`), returns the runtime code.
+  const factories: string[] = [];
+  let matchedFactory: string | null = null;
+  for (const f of d.config.safeProxyFactories) {
+    if ((await codeOf(d, f)) === '0x') continue;
+    factories.push(f);
+    if (matchedFactory || !ethers.isAddress(singleton)) continue;
+    const creation = hexBytes(await d.proxyCreationCode(f), `${f}.proxyCreationCode`);
+    const arg = ethers.AbiCoder.defaultAbiCoder().encode(['address'], [singleton]).slice(2);
+    const runtime = hexBytes(await d.simulateCreation(creation + arg), `eth_call creating ${f}'s proxy`);
+    if (runtime === code.toLowerCase()) matchedFactory = f;
+  }
   return {
-    bytes: hex.length / 2, masterCopy: holdsBytes(hex, MASTER_COPY_SELECTOR), delegatecall: holdsBytes(hex, DELEGATECALL),
+    factories, matchedFactory,
     singleton,
     singletonHasCode: ethers.isAddress(singleton) && (await codeOf(d, singleton)) !== '0x',
     guard: await slotAddress(d, address, SAFE_GUARD_SLOT, 'guard'),
@@ -632,8 +652,8 @@ export interface SepoliaCheckDeps {
     minDelay?: number;
     /** CUSTODY_MIN_SAFE_THRESHOLD (default 2). */
     minSafeThreshold: number;
-    /** CUSTODY_SAFE_SINGLETONS and CUSTODY_SAFE_FALLBACK_HANDLERS (defaults: DEFAULT_SAFE_*). */
-    safeSingletons: string[]; safeFallbackHandlers: string[];
+    /** CUSTODY_SAFE_PROXY_FACTORIES, CUSTODY_SAFE_SINGLETONS and CUSTODY_SAFE_FALLBACK_HANDLERS (defaults: DEFAULT_SAFE_*). */
+    safeProxyFactories: string[]; safeSingletons: string[]; safeFallbackHandlers: string[];
   };
   registry: Access & {
     GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; guardianRemovalDelay: Read<[]>;
@@ -654,6 +674,10 @@ export interface SepoliaCheckDeps {
   codeAt(address: string): Promise<unknown>;
   /** eth_getStorageAt: the 32-byte word at `slot` (0x-hex). */
   storageAt(address: string, slot: string): Promise<unknown>;
+  /** A Safe proxy factory's proxyCreationCode() (bytes). */
+  proxyCreationCode(factory: string): Promise<unknown>;
+  /** eth_call of a contract creation (no `to`) with `data` as its init code: the runtime code it would deploy. */
+  simulateCreation(data: string): Promise<unknown>;
   /** The Safe views at `address` (owners, threshold, modules); a call reverting (CALL_EXCEPTION) or undecodable (BAD_DATA) means "not a Safe". */
   safeAt(address: string): { getThreshold: Read<[]>; getOwners: Read<[]>; getModulesPaginated: Read<[string, number]> };
   repo: CustodyRepo;
@@ -1011,6 +1035,7 @@ async function main() {
   const repo = new DealRepository();
   const minDelay = minDelayFromEnv(env);
   const minSafeThreshold = minSafeThresholdFromEnv(env);
+  const safeProxyFactories = safeProxyFactoriesFromEnv(env);
   const safeSingletons = safeSingletonsFromEnv(env);
   const safeFallbackHandlers = safeFallbackHandlersFromEnv(env);
   const skip = list(env, 'CUSTODY_SKIP_NETWORKS');
@@ -1043,7 +1068,7 @@ async function main() {
           ],
           hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
-          minDelay, minSafeThreshold, safeSingletons, safeFallbackHandlers,
+          minDelay, minSafeThreshold, safeProxyFactories, safeSingletons, safeFallbackHandlers,
         },
         registry: new ethers.Contract(registry, abi('VaultRegistry'), p) as any,
         factory: new ethers.Contract(env.RAILS_SEPOLIA_FACTORY!, abi('VaultFactory'), p) as any,
@@ -1057,6 +1082,8 @@ async function main() {
         tokenDecimals: () => token.decimals(),
         codeAt: (x) => p.getCode(x),
         storageAt: (x, slot) => p.getStorage(x, slot),
+        proxyCreationCode: (f) => new ethers.Contract(f, ['function proxyCreationCode() pure returns (bytes)'], p).proxyCreationCode(),
+        simulateCreation: (data) => p.call({ data }),
         safeAt: (x) => new ethers.Contract(x, SAFE_VIEWS, p) as any,
         repo,
       });
