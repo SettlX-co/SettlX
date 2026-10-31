@@ -11,10 +11,11 @@ const m = (v: string) => fmtMoney(v, 2);
  * Where every unit is, across the bridges (operators).
  *
  * Each origin chain holds the collateral: deposit addresses not yet swept,
- * the hot wallet, the vaults SettlX can move (what sits in vaults it cannot is
- * shown apart, as at risk, and counts as no collateral); SecureX holds what was minted against it: in
- * the platform's hot wallet (company accounts), in escrow (live deals), and
- * on deal addresses not yet collected. Two checks must always hold.
+ * the hot wallet, the vaults SettlX can move (what sits in vaults it cannot
+ * is shown apart, as at risk, and counts as no collateral); SecureX holds what
+ * was minted against it: in the platform's hot wallet (company accounts), in
+ * escrow (live deals), and on deal addresses not yet collected. Two checks
+ * must always hold.
  */
 export function BridgeMap() {
   const { t } = useTranslation();

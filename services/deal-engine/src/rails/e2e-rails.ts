@@ -60,7 +60,10 @@ interface RailView {
   elsewhere: string;
 }
 
-/** What the rail holds in all its vaults (rails/reserves): deposits may already have been parked there. */
+/**
+ * What the rail holds in all its vaults (rails/reserves), the ones the engine cannot move included: deposits
+ * may already have been parked there, and this is a devnet check of where they went, not a reserve figure.
+ */
 async function inVaults(network: Network, decimals: number): Promise<bigint> {
   const driver = reserveDrivers(decimals).find((d) => d.network === network);
   if (!driver) return 0n;

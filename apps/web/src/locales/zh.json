@@ -1404,6 +1404,7 @@
     "atRisk": "风险中：{{amount}} 位于 SettlX 无法转移的金库。",
     "toMakeGood": "待补足：{{amount}}。",
     "cannotMove": "SettlX 无法转移",
+    "unreadable": "无法读取其密钥",
     "hours": "{{n}} 小时",
     "days": "{{n}} 天",
     "state": {

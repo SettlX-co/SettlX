@@ -75,7 +75,7 @@ export function ReservesPanel() {
                   <td className="py-1 font-mono" title={v.address}>{short(v.address)}</td>
                   <td>
                     {t(`reserves.state.${v.status}`)}
-                    {!v.movable && <span className="text-red-600 dark:text-red-400"> · {t('reserves.cannotMove')}</span>}
+                    {!v.movable && <span className="text-red-600 dark:text-red-400"> · {t(v.unreadable ? 'reserves.unreadable' : 'reserves.cannotMove')}</span>}
                   </td>
                   <td className="text-right">{fmtMoney(v.balance)}</td>
                   <td className="text-right">{ago(v.activeAt)}</td>

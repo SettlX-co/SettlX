@@ -1404,6 +1404,7 @@
     "atRisk": "À risque : {{amount}} dans des coffres que SettlX ne peut pas déplacer.",
     "toMakeGood": "À compenser : {{amount}}.",
     "cannotMove": "SettlX ne peut pas le déplacer",
+    "unreadable": "clés illisibles",
     "hours": "{{n}} h",
     "days": "{{n}} j",
     "state": {

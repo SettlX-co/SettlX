@@ -1,4 +1,4 @@
-import { CANCELLING, PASS_LOCK_NAMESPACE, reserveReport, reserveStore, UNCONFIRMED, vaultHoldings, withPassLock, type PassLockConn } from '.';
+import { CANCELLING, PASS_LOCK_NAMESPACE, reserveReport, reserveStore, sumByMovable, UNCONFIRMED, vaultHoldings, withPassLock, type PassLockConn } from '.';
 
 /** The store over a fake repository: what lands in rail_vault_moves, and how it reads back. */
 function fakeRepo() {
@@ -204,5 +204,46 @@ describe('vaultHoldings: the one count of what a rail\'s vaults hold, shared by 
     expect(h.filter((x) => !x.movable).reduce((t, x) => t + x.balance, 0n)).toBe(18n);
     // Neither a QUARANTINED nor a RETIRED vault's keys are read: neither could be movable.
     expect(reads).toEqual(['A', 'F']);
+  });
+});
+
+describe('a vault whose stamped keys cannot be read', () => {
+  const t0 = new Date(0);
+  const v = (id: string) => ({ id, address: id, status: 'ACTIVE', activeAt: t0, replaces: null });
+  const broken = (network: string): any => ({
+    network, expectedKeys: { cosigner: 'o1', cold: 'o2' }, vaultBalance: async () => 9n,
+    stampedKeys: async () => { throw new Error('rpc blip'); },
+  });
+
+  it('is flagged unreadable, and counted at risk, not held', async () => {
+    const h = await vaultHoldings(broken('unread-flag'), [v('U')]);
+    expect(h).toEqual([expect.objectContaining({ id: 'U', movable: false, unreadable: true, balance: 9n })]);
+    expect(sumByMovable(h)).toEqual({ movable: 0n, atRisk: 9n });
+  });
+
+  it('is logged at most once an hour per vault, whoever polls', async () => {
+    const lines: string[] = [];
+    const log = (m: string) => { lines.push(m); };
+    const d = broken('unread-hourly');
+    const t0 = new Date('2026-11-26T12:00:00Z');
+    await vaultHoldings(d, [v('U'), v('W')], log, t0);
+    await vaultHoldings(d, [v('U'), v('W')], log, new Date(t0.getTime() + 60_000));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^unread-hourly: vault U: could not read its stamped keys; its balance is counted as at risk/);
+    await vaultHoldings(d, [v('U')], log, new Date(t0.getTime() + 3600_000));
+    expect(lines).toHaveLength(3);
+  });
+
+  it('a vault that reads fine is not flagged', async () => {
+    const d: any = { network: 'unread-ok', expectedKeys: { cosigner: 'o1', cold: 'o2' }, vaultBalance: async () => 1n, stampedKeys: async () => ['o1', 'o2'] };
+    expect((await vaultHoldings(d, [v('A')]))[0]).toEqual(expect.objectContaining({ movable: true, unreadable: false }));
+  });
+});
+
+describe('sumByMovable: the one split every route uses', () => {
+  it('movable balances and the rest (at risk) are summed apart', () => {
+    expect(sumByMovable([{ balance: 5n, movable: true }, { balance: 7n, movable: false }, { balance: 11n, movable: true }, { balance: 13n, movable: false }]))
+      .toEqual({ movable: 16n, atRisk: 20n });
+    expect(sumByMovable([])).toEqual({ movable: 0n, atRisk: 0n });
   });
 });

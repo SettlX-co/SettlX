@@ -28,7 +28,7 @@ import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNe
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
 import { startRails, stellarOrigin, sepoliaOrigin, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
-import { reserveDrivers, reservePolicy, reserveReport, reservesPass, vaultHoldings } from './rails/reserves';
+import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
 import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat, depositWallet, transfersInto } from './rails/sepolia';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
 import { newAccountRef } from './deposit-intent';
@@ -5066,7 +5066,7 @@ async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>>
       ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), decimals)
       : await payoutFloat(sepoliaRail()!);
     const inVaults = driver
-      ? (await vaultHoldings(driver, await repo.railVaults(network))).filter((v) => v.movable).reduce((t, v) => t + v.balance, 0n)
+      ? sumByMovable(await vaultHoldings(driver, await repo.railVaults(network), (m, x) => app.log.warn({ x }, m))).movable
       : 0n;
     const inflow = driver ? await driver.inflowBalance() : 0n;
     const owed = await repo.railOwed(network);
@@ -5277,7 +5277,8 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
   const decimals = (await securexEnv()).decimals;
   const sx = securex()!.sx;
   const report = await reserveReport(repo, decimals, (network) =>
-    sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)));
+    sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)),
+    { log: (m, x) => app.log.warn({ x }, m) });
   return reply.send(bigintsAsStrings(report.map((r) => ({
     ...r,
     hot: { ...r.hot, balance: ethers.formatUnits(r.hot.balance, decimals), target: ethers.formatUnits(r.hot.target, decimals) },
@@ -5316,11 +5317,10 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       : await payoutFloat(sepoliaRail()!);
     const stuck = stuckAll.filter((w) => w.network === network);
     const vaults = driver
-      ? (await vaultHoldings(driver, (await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED')))
-        .map((v) => ({ address: v.address, status: v.status, balance: v.balance, movable: v.movable }))
+      ? (await vaultHoldings(driver, (await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED'), (m, x) => app.log.warn({ x }, m)))
+        .map((v) => ({ address: v.address, status: v.status, balance: v.balance, movable: v.movable, unreadable: v.unreadable }))
       : [];
-    const inVaults = vaults.filter((v) => v.movable).reduce((t, v) => t + v.balance, 0n);
-    const atRisk = vaults.filter((v) => !v.movable).reduce((t, v) => t + v.balance, 0n);
+    const { movable: inVaults, atRisk } = sumByMovable(vaults);
     const inDepositAddresses = driver ? await driver.inflowBalance() : 0n;
     const owed = await repo.railOwed(network);
     const minted = await sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!));

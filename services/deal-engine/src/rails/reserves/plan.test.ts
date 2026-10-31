@@ -23,6 +23,17 @@ describe('spreading a rail\'s reserves', () => {
     expect(hotTarget(big, policy)).toBe(500n * K);
   });
 
+  it('the target counts the vaults the engine can move, not one whose pair is not another pair or an unread one', () => {
+    const rest = [vault('a', 900n * K)];
+    const target = (extra: VaultState) => hotTarget(state({ hot: 100n * K, vaults: [...rest, extra] }), policy);
+    // 5% of (100 + 900) = 50K, and of (100 + 900 + 1000) = 100K; a vault the engine can move adds to it, one it cannot does not.
+    expect(target(vault('o', 1000n * K, { stampedPair: 'ours' }))).toBe(100n * K);
+    expect(target(vault('o', 1000n * K))).toBe(100n * K);
+    for (const stampedPair of ['foreign', 'foreign-cosigner', 'unknown'] as const) {
+      expect(target(vault('x', 1000n * K, { stampedPair }))).toBe(50n * K);
+    }
+  });
+
   it('sweeps deposits into the vaults with the most room, never past 500K each', () => {
     const a = planReserves(state({ hot: 50n * K, inflow: 700n * K, vaults: [vault('a', 400n * K), vault('b', 0n)] }), policy);
     expect(a.filter((x) => x.kind === 'sweep')).toEqual([

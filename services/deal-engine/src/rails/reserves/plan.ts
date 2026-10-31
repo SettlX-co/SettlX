@@ -1,3 +1,5 @@
+import { isMovable } from './stamped-keys';
+
 /**
  * Where a rail's reserves should sit, and what to move to get there.
  *
@@ -164,8 +166,14 @@ export const DEFAULT_POLICY = (unit: bigint): Policy => ({
 
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
 
+/**
+ * The hot wallet's target: a share of the reserves, which are the hot wallet,
+ * the deposits not yet swept and the vaults the engine can move. A vault whose
+ * stamped pair is not SettlX's or could not be read is no reserve (isMovable),
+ * so it does not raise the target; the reserve report shows the same figure.
+ */
 export function hotTarget(s: RailState, p: Policy): bigint {
-  const live = s.vaults.filter((v) => v.status === 'ACTIVE' || v.status === 'ROTATING');
+  const live = s.vaults.filter((v) => (v.status === 'ACTIVE' || v.status === 'ROTATING') && isMovable(v.status, v.stampedPair ?? 'ours'));
   const reserves = s.hot + s.inflow + live.reduce((t, v) => t + v.balance, 0n);
   return min((reserves * p.hotBps) / 10_000n, p.hotMax);
 }

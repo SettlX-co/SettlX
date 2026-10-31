@@ -698,6 +698,30 @@ describe('reserves the engine cannot move are said to be at risk, once an hour p
     expect(atRiskLines(w)).toHaveLength(2);
   });
 
+  it('a vault that newly is at risk says so at once, even within the hour; an unchanged set does not repeat', async () => {
+    const net = 'at-risk-new';
+    const w = world({
+      network: net, hot: 15n * K,
+      vaults: [
+        { id: 'GOOD', address: 'GOOD', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 100n * K },
+        { id: 'Q', address: 'Q', status: 'QUARANTINED', activeAt: old(86400_000), replaces: null, balance: 40n * K, stamped: ['A', 'B'] },
+      ],
+    });
+    await w.tick();
+    expect(atRiskLines(w)).toHaveLength(1);
+    // The multisig's keys land on GOOD's neighbour a minute later: a new id, so a new line naming both.
+    w.vaults.push({ id: 'F', address: 'F', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, stamped: ['A', 'B'] } as any);
+    w.bal.set('F', 10n * K);
+    w.stampedOf.set('F', ['A', 'B']);
+    w.advance(60_000);
+    await w.tick();
+    expect(atRiskLines(w)).toHaveLength(2);
+    expect(atRiskLines(w)[1]).toContain('50000.0 sits in vaults SettlX cannot move (F, Q)');
+    w.advance(60_000);
+    await w.tick();
+    expect(atRiskLines(w)).toHaveLength(2);
+  });
+
   it('no line while every vault is SettlX\'s, and none for an empty QUARANTINED vault', async () => {
     const net = 'at-risk-none';
     const w = world({

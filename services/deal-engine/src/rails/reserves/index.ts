@@ -194,15 +194,40 @@ export async function reservesPass(
  * every figure that says what a rail holds or can pay out sums the movable ones.
  */
 export async function vaultHoldings<V extends { id: string; address: string; status: string; activeAt: Date; replaces: string | null }>(
-  d: ReserveDriver, rows: V[],
-): Promise<Array<V & { balance: bigint; movable: boolean }>> {
+  d: ReserveDriver, rows: V[], log?: (m: string, x?: unknown) => void, now = new Date(),
+): Promise<Array<V & { balance: bigint; movable: boolean; unreadable: boolean }>> {
   return Promise.all(rows.map(async (v) => {
-    if (v.status === 'RETIRED') return { ...v, balance: 0n, movable: false };
+    if (v.status === 'RETIRED') return { ...v, balance: 0n, movable: false, unreadable: false };
     const balance = await d.vaultBalance(v.address);
-    if (v.status === 'QUARANTINED') return { ...v, balance, movable: false };
-    const pair = await d.stampedKeys(v as unknown as VaultRow).then(([o1, o2]) => classifyStamped(d.expectedKeys, o1, o2), () => 'unknown' as const);
-    return { ...v, balance, movable: isMovable(v.status, pair) };
+    if (v.status === 'QUARANTINED') return { ...v, balance, movable: false, unreadable: false };
+    let unreadable = false;
+    const pair = await d.stampedKeys(v as unknown as VaultRow).then(([o1, o2]) => classifyStamped(d.expectedKeys, o1, o2), (e) => {
+      unreadable = true;
+      // Said once an hour per vault, so a request path that polls (the panels, the withdrawal limits) does not repeat it.
+      const key = `${d.network}|${v.id}`;
+      const last = unreadLogged.get(key);
+      if (log && (last === undefined || now.getTime() - last >= UNREAD_LOG_EVERY_MS)) {
+        unreadLogged.set(key, now.getTime());
+        log(`${d.network}: vault ${v.address}: could not read its stamped keys; its balance is counted as at risk, not held, until it can be read`, String((e as Error)?.message ?? e).slice(0, 500));
+      }
+      return 'unknown' as const;
+    });
+    return { ...v, balance, movable: isMovable(v.status, pair), unreadable };
   }));
+}
+
+/** Vaults (network|id) whose unreadable stamped keys vaultHoldings last logged, and when. */
+const unreadLogged = new Map<string, number>();
+const UNREAD_LOG_EVERY_MS = 3600_000;
+
+/** What the movable vaults hold, and what the others do (at risk): the one sum the report, the rails map and the rail limits share. */
+export function sumByMovable(holdings: Array<{ balance: bigint; movable: boolean }>): { movable: bigint; atRisk: bigint } {
+  let movable = 0n;
+  let atRisk = 0n;
+  for (const h of holdings) {
+    if (h.movable) movable += h.balance; else atRisk += h.balance;
+  }
+  return { movable, atRisk };
 }
 
 /**
@@ -210,26 +235,27 @@ export async function vaultHoldings<V extends { id: string; address: string; sta
  * covers what is owed. `held` counts the hot wallet, the deposits not yet
  * swept and the vaults the engine can move; `atRisk` is what sits in vaults it
  * cannot (a loss to make good, runbook §9.18), and never makes a rail look
- * covered; `shortfall` is what is missing from `held`. `deps` is for tests.
+ * covered; `shortfall` is what is missing from `held`. `deps` is for tests, and `log`
+ * says a vault whose keys could not be read.
  */
 export async function reserveReport(
   repo: DealRepository, decimals: number, backingOf: (network: string) => Promise<bigint>,
-  deps: { drivers?: ReserveDriver[] } = {},
+  deps: { drivers?: ReserveDriver[]; log?: (m: string, x?: unknown) => void } = {},
 ) {
   const store = reserveStore(repo);
   const policy = reservePolicy(decimals);
   return Promise.all((deps.drivers ?? reserveDrivers(decimals)).map(async (d) => {
     const rows = await repo.railVaults(d.network);
-    const vaults = (await vaultHoldings(d, rows.map((v) => ({ ...v, status: v.status as string })))).map((v) => ({
+    const vaults = (await vaultHoldings(d, rows.map((v) => ({ ...v, status: v.status as string })), deps.log)).map((v) => ({
       id: v.id, address: v.address, status: v.status, owners: v.owners, activeAt: v.activeAt, createdAt: v.createdAt,
-      retiredAt: v.retiredAt, replaces: v.replaces, balance: v.balance, movable: v.movable,
+      retiredAt: v.retiredAt, replaces: v.replaces, balance: v.balance, movable: v.movable, unreadable: v.unreadable,
     }));
     const hot = await d.hotBalance();
     const inflow = await d.inflowBalance();
     const owed = await store.owed(d.network);
     const backing = await backingOf(d.network);
-    const held = hot + inflow + vaults.filter((v) => v.movable).reduce((t, v) => t + v.balance, 0n);
-    const atRisk = vaults.filter((v) => !v.movable).reduce((t, v) => t + v.balance, 0n);
+    const { movable: inMovable, atRisk } = sumByMovable(vaults);
+    const held = hot + inflow + inMovable;
     const live = vaults.filter((v) => v.movable).map((v) => ({
       id: v.id, status: v.status as any, balance: v.balance, activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: 0n, pendingIn: 0n, hasPendingOut: false,

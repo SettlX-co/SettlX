@@ -1404,6 +1404,7 @@
     "atRisk": "At risk: {{amount}} in vaults SettlX cannot move.",
     "toMakeGood": "To make good: {{amount}}.",
     "cannotMove": "SettlX cannot move it",
+    "unreadable": "could not read its keys",
     "hours": "{{n}} h",
     "days": "{{n}} d",
     "state": {

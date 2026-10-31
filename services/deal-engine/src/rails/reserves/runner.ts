@@ -494,7 +494,8 @@ export async function reservesTick(
   ].filter((v) => v.balance > 0n);
   if (atRisk.length) {
     const total = atRisk.reduce((t, v) => t + v.balance, 0n);
-    hourly('at-risk', d.network, atRiskLine(d.network, ethers.formatUnits(total, policy.decimals), atRisk.map((v) => v.id)));
+    // Keyed on which vaults are at risk, so a vault that newly is says so at once, while an unchanged set repeats hourly.
+    hourly('at-risk', atRisk.map((v) => v.id).sort().join(','), atRiskLine(d.network, ethers.formatUnits(total, policy.decimals), atRisk.map((v) => v.id)));
   }
   // A drain proposed into a vault before its stamped key was declared still lands there (the vault is listed):
   // say where that money ends up, and what it takes to get it out.
