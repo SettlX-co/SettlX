@@ -41,6 +41,9 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
  *     MaxPayoutScheduled): each pages the day it is scheduled, while two
  *     guardians can still declare the payout, and so does each cancellation
  *     (RoleChangeCancelled, MaxPayoutCancelled), so a human sees every move.
+ *     Once its registry is set, every escrow role change is scheduled the
+ *     same way: its RoleChangeScheduled pages with what to do while there is
+ *     time (ESCROW_ROLE_CHANGE_ADVICE), its RoleChangeCancelled too.
  *     An admin drain pages as Drained. Their routine events (Paid, Funded,
  *     Parked, Deposited, Swept) do not page; an event they should not emit
  *     does;
@@ -230,8 +233,16 @@ export const KEYS_CHANGED_ADVICE = 'If this key change was not planned (runbook 
 /** Said with every vault cancel (runbook §4.4). */
 export const CANCELLED_ADVICE = 'a cancel nobody planned means a stolen stamped key (the co-signer or the cold key): '
   + 'the deal-engine cancels only moves that can never run, and logs each one; the admin declares a stolen key (runbook §4.4)';
+/**
+ * Said with every escrow RoleChangeScheduled (runbook §4.2, §8). The change
+ * applies one registry delay later; by then the escrow must be paused and
+ * swept empty, or the address the admin listed declared.
+ */
+export const ESCROW_ROLE_CHANGE_ADVICE = 'If this escrow role change was not planned: one guardian pauses the escrow now '
+  + 'and the deal-engine keeps sweeping it, so the role finds it empty when it applies; two guardians declare any vault '
+  + 'the admin listed (runbook §4.2, §8)';
 const PAUSE_EVENTS = ['event Paused(address account)', 'event Unpaused(address account)'];
-// private blockchain contracts/origin/RedemptionPayout.sol and DepositEscrow.sol.
+// private blockchain contracts/origin/RedemptionPayout.sol and DepositEscrow.sol (their role schedule: DelayedRoles.sol).
 const PAYOUT = new ethers.Interface([
   'event MaxPayoutSet(uint256 previous, uint256 current)',
   'event MaxPayoutScheduled(uint256 value, uint64 at)',
@@ -248,6 +259,8 @@ const PAYOUT = new ethers.Interface([
 ]);
 const ESCROW = new ethers.Interface([
   'event RegistrySet(address registry)',
+  'event RoleChangeScheduled(bytes32 indexed role, address indexed account, bool grant, uint64 at)',
+  'event RoleChangeCancelled(bytes32 indexed role, address indexed account, bool grant)',
   'event Deposited(bytes32 indexed depositRef, bytes32 indexed accountRef, address indexed depositor, address token, uint256 gross, uint256 fee, uint256 net)',
   'event Swept(address indexed to, uint256 amount)',
   ...PAUSE_EVENTS,
@@ -485,7 +498,8 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     const where = `Sepolia ${name}`;
     if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
     if (TRAFFIC.has(ev.name)) continue;
-    const advice = name === 'factory' && ev.name === 'KeysChanged' ? ` -- ${KEYS_CHANGED_ADVICE}` : '';
+    const advice = name === 'factory' && ev.name === 'KeysChanged' ? ` -- ${KEYS_CHANGED_ADVICE}`
+      : name === 'escrow' && ev.name === 'RoleChangeScheduled' ? ` -- ${ESCROW_ROLE_CHANGE_ADVICE}` : '';
     await page(`${where} ${describe(ev)} (tx ${l.transactionHash})${advice}`, !ROUTINE.has(ev.name));
     if (name === 'payout' && (ev.name === 'MaxPayoutSet' || ev.name === 'MaxPayoutScheduled')) {
       const max = (ev.name === 'MaxPayoutSet' ? ev.args.current : ev.args.value) as bigint;

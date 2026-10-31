@@ -7,7 +7,7 @@ import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  alert, CANCELLED_ADVICE, checkPayout, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
+  alert, CANCELLED_ADVICE, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
   payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
 } from './monitor';
 
@@ -66,6 +66,8 @@ const PAY = new ethers.Interface([
 const ESC = new ethers.Interface([
   ...ROLE,
   'event RegistrySet(address registry)',
+  'event RoleChangeScheduled(bytes32 indexed role, address indexed account, bool grant, uint64 at)',
+  'event RoleChangeCancelled(bytes32 indexed role, address indexed account, bool grant)',
   'event Deposited(bytes32 indexed depositRef, bytes32 indexed accountRef, address indexed depositor, address token, uint256 gross, uint256 fee, uint256 net)',
   'event Swept(address indexed to, uint256 amount)',
 ]);
@@ -162,6 +164,30 @@ test.each([
   const { pages, page } = pager();
   await pollEvm(evmSource([log(PAY, payout, name, [...args])]), W(), audit(), page, 1, 10);
   expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(new RegExp(`^Sepolia payout ${text.source}`)) }]);
+});
+
+test('an escrow RoleChangeScheduled pages urgently, naming the escrow, with what to do while it waits', async () => {
+  const { pages, page } = pager();
+  const who = a();
+  await pollEvm(evmSource([log(ESC, escrow, 'RoleChangeScheduled', [ethers.id('SWEEPER_ROLE'), who, true, 1_700_000_000n])]), W(), audit(), page, 1, 10);
+  expect(pages).toEqual([{
+    urgent: true,
+    text: `Sepolia escrow RoleChangeScheduled(role=SWEEPER_ROLE, account=${who}, grant=true, at=1700000000) (tx ${'0x' + 'ee'.repeat(32)}) -- ${ESCROW_ROLE_CHANGE_ADVICE}`,
+  }]);
+  expect(ESCROW_ROLE_CHANGE_ADVICE).toMatch(/one guardian pauses the escrow now/);
+  expect(ESCROW_ROLE_CHANGE_ADVICE).toMatch(/two guardians declare any vault the admin listed/);
+});
+
+test("an escrow RoleChangeCancelled pages urgently, naming the escrow; the payout's schedule carries no escrow advice", async () => {
+  const { pages, page } = pager();
+  await pollEvm(evmSource([
+    log(ESC, escrow, 'RoleChangeCancelled', [ethers.id('PAUSER_ROLE'), a(), false]),
+    log(PAY, payout, 'RoleChangeScheduled', [ethers.id('PAYER_ROLE'), a(), true, 1_700_000_000n]),
+  ]), W(), audit(), page, 1, 10);
+  expect(pages.map((x) => x.urgent)).toEqual([true, true]);
+  expect(pages[0].text).toMatch(/^Sepolia escrow RoleChangeCancelled\(role=PAUSER_ROLE, account=0x\w+, grant=false\) \(tx 0x\w+\)$/);
+  expect(pages[1].text).toMatch(/^Sepolia payout RoleChangeScheduled\(/);
+  expect(pages[1].text).not.toContain(ESCROW_ROLE_CHANGE_ADVICE);
 });
 
 test('a MaxPayoutScheduled that would make the threshold miss a max payout warns the day it is scheduled', async () => {
