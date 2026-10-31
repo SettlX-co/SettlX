@@ -23,15 +23,23 @@ describe('spreading a rail\'s reserves', () => {
     expect(hotTarget(big, policy)).toBe(500n * K);
   });
 
-  it('the target counts the vaults the engine can move, not one whose pair is not another pair or an unread one', () => {
+  it("the target counts the vaults the engine can move and one unread this pass, not one whose pair is not SettlX's", () => {
     const rest = [vault('a', 900n * K)];
     const target = (extra: VaultState) => hotTarget(state({ hot: 100n * K, vaults: [...rest, extra] }), policy);
     // 5% of (100 + 900) = 50K, and of (100 + 900 + 1000) = 100K; a vault the engine can move adds to it, one it cannot does not.
     expect(target(vault('o', 1000n * K, { stampedPair: 'ours' }))).toBe(100n * K);
     expect(target(vault('o', 1000n * K))).toBe(100n * K);
-    for (const stampedPair of ['foreign', 'foreign-cosigner', 'unknown'] as const) {
+    for (const stampedPair of ['foreign', 'foreign-cosigner'] as const) {
       expect(target(vault('x', 1000n * K, { stampedPair }))).toBe(50n * K);
     }
+    // One failed key read must not drop the target and park the float.
+    expect(target(vault('u', 1000n * K, { stampedPair: 'unknown' }))).toBe(100n * K);
+  });
+
+  it("parks nothing when a vault's keys could not be read this pass", () => {
+    const vaults = [vault('a', 900n * K, { stampedPair: 'ours' }), vault('u', 1000n * K, { stampedPair: 'unknown' })];
+    // At target with every vault counted (5% of 2000K = 100K).
+    expect(planReserves(state({ hot: 100n * K, vaults }), policy).filter((x) => x.kind === 'park')).toEqual([]);
   });
 
   it('sweeps deposits into the vaults with the most room, never past 500K each', () => {

@@ -169,11 +169,15 @@ const min = (a: bigint, b: bigint) => (a < b ? a : b);
 /**
  * The hot wallet's target: a share of the reserves, which are the hot wallet,
  * the deposits not yet swept and the vaults the engine can move. A vault whose
- * stamped pair is not SettlX's or could not be read is no reserve (isMovable),
- * so it does not raise the target; the reserve report shows the same figure.
+ * stamped pair is not SettlX's is no reserve (isMovable), so it does not raise
+ * the target; the reserve report shows the same figure. A pair that could not
+ * be read this pass ('unknown') still counts here, though the report shows it
+ * at risk: otherwise one failed read would drop the target, park the hot
+ * wallet's float into vaults, and leave withdrawals waiting a vault delay for
+ * the refill.
  */
 export function hotTarget(s: RailState, p: Policy): bigint {
-  const live = s.vaults.filter((v) => (v.status === 'ACTIVE' || v.status === 'ROTATING') && isMovable(v.status, v.stampedPair ?? 'ours'));
+  const live = s.vaults.filter((v) => (v.status === 'ACTIVE' || v.status === 'ROTATING') && isMovable(v.status, v.stampedPair === undefined || v.stampedPair === 'unknown' ? 'ours' : v.stampedPair));
   const reserves = s.hot + s.inflow + live.reduce((t, v) => t + v.balance, 0n);
   return min((reserves * p.hotBps) / 10_000n, p.hotMax);
 }
