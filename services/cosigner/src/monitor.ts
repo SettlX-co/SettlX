@@ -4,6 +4,7 @@ import { rpc, scValToNative, nativeToScVal, type xdr } from '@stellar/stellar-sd
 import type { AuditLog } from './audit';
 import { EVM_NETWORK, STELLAR_NETWORK } from './server';
 import { RPC_TIMEOUT_MS, timed } from './timeout';
+import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
 
 /**
  * Runs on the co-signer host, not the deal-engine's: it must keep watching
@@ -86,9 +87,6 @@ export async function heartbeat(url: string | undefined): Promise<void> {
   const r = await fetch(url, { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) });
   if (!r.ok) throw new Error(`heartbeat answered HTTP ${r.status}`);
 }
-
-/** MONITOR_MAX_HEAD_AGE_SECS when unset. */
-export const DEFAULT_MAX_HEAD_AGE_SECS = 600;
 
 /** A watch that cannot trust what it reads: paged as a stall in its own words, not as a failed poll. */
 export class Stalled extends Error {}

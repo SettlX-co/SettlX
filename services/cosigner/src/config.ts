@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { ethers } from 'ethers';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import type { Limits } from './policy';
-import { DEFAULT_MAX_HEAD_AGE_SECS } from './monitor';
 
 /**
  * Everything comes from this host's own environment file
@@ -46,6 +45,9 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './monitor';
  * same monitor with no listener, no HMAC key, no signing keys and no limits.
  * A key file set there is refused, so a watcher can never sign.
  */
+/** MONITOR_MAX_HEAD_AGE_SECS when unset; the monitor's own default too. */
+export const DEFAULT_MAX_HEAD_AGE_SECS = 600;
+
 const FORBIDDEN = ['COSIGNER_HMAC_KEY', 'SEPOLIA_COSIGNER_KEY', 'STELLAR_COSIGNER_SECRET'];
 const NEXT = ['SEPOLIA_NEXT_COSIGNER', 'SEPOLIA_NEXT_COLD', 'STELLAR_NEXT_COSIGNER', 'STELLAR_NEXT_COLD'];
 
