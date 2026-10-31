@@ -352,12 +352,22 @@ test('the known vaults survive a restart; a missing, broken or other-deployment 
   expect(knownVaults(p, registry, factory, 100).syncedTo).toBe(99);
   // Review of task 4, m3: a file that parses but has no valid vault list counts as missing.
   const source = `${registry}/${factory}`.toLowerCase();
-  for (const vaults of ['x', null, [v1, 'junk'], [v1, 7]]) {
-    writeFileSync(p, JSON.stringify({ source, syncedTo: 500, vaults }));
+  const invalid: unknown[] = [
+    {}, null, [], 42, 'text', true, // whole files that parse but are not a vault file
+    { source, syncedTo: 500 }, // no list
+    ...['x', null, 42, {}, [v1, 'junk'], [v1, 7]].map((vaults) => ({ source, syncedTo: 500, vaults })), // a wrong shape
+  ];
+  for (const content of invalid) {
+    quiet.mockClear();
+    writeFileSync(p, JSON.stringify(content));
     const k2 = knownVaults(p, registry, factory, 100);
     expect([k2.addresses.size, k2.syncedTo]).toEqual([0, 99]);
+    expect(quiet.mock.calls).toEqual([[expect.stringMatching(/no valid vault list; the Sepolia vault list is read again from block 100$/)]]);
   }
-  expect(quiet).toHaveBeenCalledWith(expect.stringMatching(/no valid vault list; the Sepolia vault list is read again from block 100$/));
+  quiet.mockClear();
+  writeFileSync(p, '{"torn');
+  knownVaults(p, registry, factory, 100);
+  expect(quiet.mock.calls).toEqual([[expect.stringMatching(/not readable JSON; the Sepolia vault list is read again from block 100$/)]]);
   quiet.mockRestore();
 });
 

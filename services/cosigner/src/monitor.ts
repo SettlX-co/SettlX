@@ -288,13 +288,17 @@ export function knownVaults(path: string, registry: string, factory: string, sta
   const again = (why: string) => console.error(`${path}: ${why}; the Sepolia vault list is read again from block ${startBlock}`);
   let saved: { source?: unknown; syncedTo?: unknown; vaults?: unknown } = {};
   if (existsSync(path)) {
-    try { saved = JSON.parse(readFileSync(path, 'utf8')); } catch { saved = {}; again('not readable JSON'); }
-    const v = (saved ?? {}).vaults;
-    if (typeof saved !== 'object' || saved === null || !Array.isArray(v) || !v.every((x) => typeof x === 'string' && ethers.isAddress(x))) {
-      if (Object.keys(saved ?? {}).length > 0) again('no valid vault list');
-      saved = {};
-    } else if (saved.source !== source) {
-      again('written for another registry or factory');
+    let parsed: unknown;
+    let json = true;
+    try { parsed = JSON.parse(readFileSync(path, 'utf8')); } catch { json = false; }
+    const v = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { vaults?: unknown }).vaults : undefined;
+    if (!json) {
+      again('not readable JSON');
+    } else if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && ethers.isAddress(x))) {
+      again('no valid vault list'); // {}, null, [], a number, a wrong shape: each one is logged and rebuilt
+    } else {
+      saved = parsed as typeof saved;
+      if (saved.source !== source) again('written for another registry or factory');
     }
   }
   const addresses = new Set((Array.isArray(saved.vaults) ? saved.vaults as string[] : []).map((v) => v.toLowerCase()));

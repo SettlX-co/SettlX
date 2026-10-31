@@ -162,11 +162,19 @@ test('one record stamped in the future (a clock that jumped ahead) does not swit
   const day = 24 * 3600 * 1000;
   expect(a.signedSince('n', now - day)).toBe(30n);
   expect(AuditLog.open(p).signedSince('n', now - day)).toBe(30n);
-  // Refills far older than the window asked for are still dropped from memory, against the caller's clock.
-  a.signedSince('n', now + 30 * day);
-  expect((a as any).recent).toEqual([]);
-  expect(a.signedSince('n', now - day)).toBe(0n); // gone from memory until the next restart
-  expect(AuditLog.open(p).signedSince('n', now - day)).toBe(30n);
+});
+
+// Re-review of task 4: one call made while the host clock is far ahead must not drop anything.
+test('a clock that reads 8 days ahead for one call and then comes back still gets the right 24 h total', () => {
+  const a = AuditLog.open(path());
+  const now = 1_800_000_000_000;
+  const day = 24 * 3600 * 1000;
+  a.append(rec({ at: now - 2000, id: 'v:1', amount: '10' }));
+  a.append(rec({ at: now - 1000, id: 'v:2', amount: '7' }));
+  a.append(rec({ at: now - 2 * day, id: 'v:old', amount: '100' })); // outside the window
+  expect(a.signedSince('n', now - day)).toBe(17n);
+  expect(a.signedSince('n', now + 8 * day - day)).toBe(0n); // while the clock is ahead: nothing in that window
+  expect(a.signedSince('n', now - day)).toBe(17n); // the clock is back: the same total, in this process
 });
 
 test('a refusal of another network or reason is not suppressed by one of this kind, and the window survives a restart', () => {
