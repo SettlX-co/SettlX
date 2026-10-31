@@ -235,12 +235,13 @@ export const CANCELLED_ADVICE = 'a cancel nobody planned means a stolen stamped 
   + 'the deal-engine cancels only moves that can never run, and logs each one; the admin declares a stolen key (runbook §4.4)';
 /**
  * Said with every escrow RoleChangeScheduled (runbook §4.2, §8). The change
- * applies one registry delay later; by then the escrow must be paused and
- * swept empty, or the address the admin listed declared.
+ * applies one registry delay later: a pause bounds what it reaches to what
+ * arrived before the pause (the engine's sweeps help only while its vaults
+ * stay listed), and only declaring the address the admin listed stops it.
  */
-export const ESCROW_ROLE_CHANGE_ADVICE = 'If this escrow role change was not planned: one guardian pauses the escrow now '
-  + 'and the deal-engine keeps sweeping it, so the role finds it empty when it applies; two guardians declare any vault '
-  + 'the admin listed (runbook §4.2, §8)';
+export const ESCROW_ROLE_CHANGE_ADVICE = 'If this escrow role change was not planned: one guardian pauses the escrow now, '
+  + 'which bounds what the role can reach to what arrived before the pause (the deal-engine sweeps what it can, unless its '
+  + 'vaults were delisted); two guardians declare any vault the admin listed, which stops it entirely (runbook §4.2, §8)';
 const PAUSE_EVENTS = ['event Paused(address account)', 'event Unpaused(address account)'];
 // private blockchain contracts/origin/RedemptionPayout.sol and DepositEscrow.sol (their role schedule: DelayedRoles.sol).
 const PAYOUT = new ethers.Interface([
