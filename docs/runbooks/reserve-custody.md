@@ -12,7 +12,7 @@ Code this runbook describes:
 
 Every SettlX command runs as `corepack pnpm ...`, because `pnpm` is not on the PATH. Every vault has the same owner order on both chains: `[owner 0 = server key, owner 1 = co-signer, owner 2 = cold key]`.
 
-**What the design guarantees.** No single key, machine or guardian can take vault reserves, and no single guardian can freeze routine reserve movement; a stolen stamped key can cancel pending transfers until the admin declares it. While one honest guardian holds the role and watches, a compromised admin multisig cannot rescue a vault into a target of its choosing for at least the guardian-removal delay (14 days). The payout float (at most the hot ceiling) is not reserves: the host's payer key can spend it, and a compromised admin can take it after one registry delay unless two guardians declare the payout, or the payout address it announces, compromised in that window. Every step pages. Past that window a compromised multisig is not contained.
+**What the design guarantees.** No single key, machine or guardian can take vault reserves, and no single guardian can freeze routine reserve movement; a stolen stamped key can cancel pending transfers until the admin declares it. While one honest guardian holds the role and watches, a compromised admin multisig cannot rescue a vault into a target of its choosing for at least the guardian-removal delay (14 days). The payout float (at most the hot ceiling) is not reserves: the host's payer key can spend it, and a compromised admin can take it after one registry delay unless two guardians declare the payout, or the address it would drain the float to (a payout address it announces, or a vault it lists), compromised in that window. Every step pages. Within that window the multisig is contained against rescues by the guardians' veto, and against ordinary transfers out of vaults stamped with keys it chose by the deal-engine, which puts money only into vaults stamped with SettlX's own pair (below). Past that window a compromised multisig is not contained.
 - Every transfer out of a vault needs two of its three owners and waits the vault delay (24 h). Rescues wait it too.
 - **Declaring** an address compromised takes **two guardians**, or the multisig alone. One guardian's call is only a vote (`CompromiseVoted` / `cmp_vote`); it takes effect when a second, different guardian votes within one registry delay of the first (§4.1).
 - **Vetoing** a rescue target takes **one guardian** (or the multisig). A vetoed vault never receives a rescue, but stays listed and a destination for ordinary transfers, so a veto can stop a rescue and never routine movement.
@@ -23,7 +23,8 @@ Every SettlX command runs as `corepack pnpm ...`, because `pnpm` is not on the P
 
 What it does not guarantee:
 - It is time, not a cryptographic guarantee. Once the honest guardians' removal is final, a guardian the multisig planted can co-sign its rescues into a target nobody vetoed. The defence is the pages: an unplanned `RoleGranted` / `grd_add` or `GuardianRemovalScheduled` / `grd_rm` is an incident (§8). Nothing on chain cancels a scheduled removal, not even the guardians. What the guardians can do in those 14 days is veto every vault the multisig could rescue into, at its announcement, and escalate off chain, to the other key holders and the SettlX team.
-- A stolen stamped key (the co-signer or the cold key) can cancel every pending transfer on every vault until the multisig declares it (§4.4).
+- A stolen stamped key (the co-signer or the cold key) can cancel every pending transfer on every vault until the multisig declares it (§4.4). Every vault cancel pages (§8).
+- **The stamped pair is the multisig's to change, at once** (`setKeys` / `set_keys`, paged `KeysChanged` / `keys`). Every vault built after a change carries the new pair, and two keys the multisig holds are two of that vault's three owners: an ordinary 2-of-3 transfer empties it after the vault delay, and a veto, which only stops rescues, does not stop that. What keeps reserves out of such a vault is the deal-engine: it opens no vault while the factory or registry stamps a pair other than its own `RAILS_SEPOLIA_COSIGNER` / `RAILS_SEPOLIA_COLD` (`RAILS_STELLAR_…` on Stellar), and never sweeps, parks or drains into, nor refills out of, a vault whose owner 1 and owner 2 are not that pair (§8 `KeysChanged`). So a compromised multisig alone cannot get reserves into such a vault: it takes **two parties**, the multisig and the deal-engine (its host or its configuration), compromised together. The answer to an unplanned key change is to stop the deal-engine and have two guardians declare every vault built since and every address announced since (§8). The new keys themselves are protected: only the multisig could declare them.
 - **What one rogue guardian can still do:**
   - veto every vault as a rescue target, the existing ones and each new one at its announcement. Its vetoes outlive its removal. A real rescue (a vault left with fewer than two healthy owners) then waits until its removal is final: the guardian-removal delay (14 days) after the multisig schedules it, and anyone carries it out once due, within the 7-day window after which it would lapse (§4.5). Then it waits for a vault built after that (one delay to list it) and the rescue's own delay;
   - pause the Sepolia payout and escrow: it holds `PAUSER_ROLE` on both. Another guardian unpauses. The multisig holds no `PAUSER_ROLE` on the payout and cannot get one at once (a grant waits one delay), and revoking the rogue guardian's payout `PAUSER_ROLE` waits one delay too; on the escrow the multisig can grant itself `PAUSER_ROLE` and revoke the guardian's at once;
@@ -57,9 +58,11 @@ Machines:
 
 Nobody else holds a vault key. No host ever holds two owner keys of one vault.
 
-Rules the contracts and deploy scripts enforce, which this table must respect:
+Rules this table must respect. The contracts enforce some, the deploy scripts the rest, as each says:
 - **At least two guardians per chain.** At least two must be *senior*, meaning they have held the role for a full delay. Declaring takes two guardians within one delay (§4.1), so with only two, one guardian out of reach leaves declaring to the multisig: three or more, reachable at any hour, is better.
-- **A guardian is never** the co-signer, the cold key, the admin (the Safe or the Stellar admin account), the operator or the deployer. A protected (stamped) key can never become a guardian, and a guardian can never be protected.
+- **A guardian is never** the co-signer, the cold key, the admin (the Safe or the Stellar admin account), the operator or the deployer.
+  - The registries enforce the first three, on both chains: a protected (stamped) key can never become a guardian, and a guardian can never be protected; and the admin can never be a guardian. On Sepolia, granting `GUARDIAN_ROLE` to an account holding `DEFAULT_ADMIN_ROLE` reverts `IsAdmin`, and granting `DEFAULT_ADMIN_ROLE` to a guardian reverts `IsGuardian`; on Stellar `add_guardian` refuses the admin.
+  - The deploy scripts enforce the operator and the deployer at deployment. After it, nothing on chain stops the multisig granting the guardian role to the operator: `custody:check` reports it (§6.3), and `RoleGranted` / `grd_add` pages.
 - **One person, separate keys.** If the cold-key holder is also a guardian, their cold key and their guardian key are two different addresses on each chain, ideally on two different hardware wallets. The registries refuse to make the cold key a guardian.
 - **The co-signer and the cold key are different keys.** Both are "stamped" into every vault and "protected" in the registry.
 - **Admin:**
@@ -356,6 +359,7 @@ A vote you did not cast, from another guardian, pages `CompromiseVoted` / `cmp_v
 
 **Vetoing a rescue target.** Do it **when an unplanned vault is announced**, not only when a rescue appears. The multisig can propose a rescue minutes before your removal is final, and you might be gone when it runs; a veto made at the announcement outlives you.
 - **When:** any vault nobody planned, as soon as it pages: an `Announced(kind=1)` with no matching `VaultCreated` from the deal-engine's factory; a `VaultCreated` the deal-engine did not make; a vault built after an unplanned `KeysChanged` / `keys`; anything listed after an unplanned `FACTORY_ROLE` grant; and, at the latest, the target of any unannounced rescue.
+- A veto only stops rescues. A vault built after an unplanned `KeysChanged` / `keys` needs more: the deal-engine stopped, and two guardians declaring it (§8, `KeysChanged`).
 - **Sepolia:** VaultRegistry → Write Contract → `vetoRescueTarget(who = <vault>)`. The page `RescueTargetVetoed(who=…, by=<you>)` follows.
 - **Stellar:** Stellar Lab, the registry, `veto_rescue_target` with `by` = your G and `who` = the vault. The page is `veto`.
 - Read `rescueVetoed(who)` / `is_rescue_vetoed(who)`: it must be `true`.
@@ -519,6 +523,7 @@ Only the multisig can declare a stamped key.
    - **New cold key:** the new cold address for `SEPOLIA_COLD` and/or `STELLAR_COLD`.
    - **New co-signer:** generate the new keys (§2.2) into new key files, and point `SEPOLIA_COSIGNER_KEY_FILE` / `STELLAR_COSIGNER_SECRET_FILE` at them. (`*_NEXT_COSIGNER` does not help here: a declared co-signer's signatures no longer count on chain. It is for a planned rotation, §4.9.) Keep the same `COSIGNER_AUDIT_PATH`: the log holds the ids already signed, and the monitor matches proposals against it. Shred the old key files only once the old key's vaults are drained.
    - Stop the deal-engine for the rotation. From the moment the new pair is stamped until the co-signer is restarted with it, the co-signer refuses every move into a vault built with the new pair: "destination vault not co-owned by the co-signer and cold key".
+   - Prepare the deal-engine's own pair the same way: `RAILS_SEPOLIA_COSIGNER` / `RAILS_SEPOLIA_COLD` and `RAILS_STELLAR_COSIGNER` / `RAILS_STELLAR_COLD` in `services/deal-engine/.env` become the new pair. Until they do, the engine opens no vault with the new pair (`the factory stamps keys that are not SettlX's`), so the replacements of step 1 are never built.
 3. Rotate the stamped pair for new vaults:
    - **Sepolia:** the Safe calls `VaultFactory.setKeys(newCosigner, newCold)`. Pass the unchanged key as it is.
    - **Stellar:** the admin calls `set_keys(cosigner, cold)`.
@@ -529,7 +534,8 @@ Only the multisig can declare a stamped key.
    2. Confirm that the monitor paged `Sepolia factory KeysChanged(cosigner=…, cold=…)` and/or `Stellar registry keys: […]` with the new pair.
    3. Confirm that the restart produced **no** "stamps cosigner … this co-signer is …" mismatch page.
    4. Confirm that `curl …/v1/keys` from the deal-engine host shows the new co-signer addresses, if they changed.
-   5. Restart the deal-engine.
+   5. Set the deal-engine's `RAILS_<NET>_COSIGNER` / `RAILS_<NET>_COLD` to the new pair (step 2), and restart it.
+   - From then on the old vaults carry a pair that is not the engine's: each is logged, at most once an hour, as `vault <id> carries stamped keys that are not SettlX's (…)`, and it takes nothing and is no refill source, as in step 1. With the co-signer unchanged (cold key declared), the line ends `its owner 1 is still the co-signer, so the engine replaces it and empties it`; with a new co-signer it ends `the co-signer is none of its owners, so whatever it holds is for a human to move` (step 5).
    - A co-signer that knows the new cold key refuses moves into vaults that still carry the old cold key. That is what you want: money only goes into new vaults from now on. The deal-engine sends no sweep or park into an old vault either (step 1).
    - A new co-signer is not an owner of the old vaults, so it cannot co-sign anything out of them.
 5. Move each existing vault into a new one:
@@ -709,6 +715,7 @@ While they are set, the co-signer also signs a **ROTATION** into a listed, undec
 1. **New keys.** On the co-signer host, generate the new keys as in §2.2, but into new files: `/etc/settlx-cosigner/keys/sepolia.next` and `stellar.next`. Print their addresses. Do not point the service at them yet. Back them up as in §2.2.
    - The next co-signer, and the next cold key if it changes, must not be a Safe owner, a Stellar admin signer or a guardian on either chain, exactly as for the current pair (§1). The deploy scripts and the registries check this only for the pair stamped at deployment. `custody:check` reports a Safe owner or Stellar admin signer that is a live vault's owner 1 or owner 2 once the next pair's vaults exist (step 3), but not a guardian. Check the next pair against §1 by hand now, before anything is stamped.
 2. **Announce the next pair.** Set `SEPOLIA_NEXT_COSIGNER`, `STELLAR_NEXT_COSIGNER` (and the `*_NEXT_COLD` variables if the cold key changes), then `sudo systemctl restart settlx-cosigner`. Check the start log line `… also signs ROTATIONs into vaults of the next co-signer …`. A second key holder reviews the change, as for a limit (§3).
+   - Set the same pair in the deal-engine's `.env`, `RAILS_SEPOLIA_NEXT_COSIGNER`, `RAILS_STELLAR_NEXT_COSIGNER` (and `RAILS_<NET>_NEXT_COLD`), and restart it. Without them the engine opens no vault once the next pair is stamped (step 3), and sends nothing into one.
 3. **Stamp the next pair.** On Sepolia the Safe calls `VaultFactory.setKeys(<next co-signer>, <cold or next cold>)`; on Stellar the admin calls `set_keys(cosigner, cold)`. Expect the pages `KeysChanged` / `keys`. From now on every new vault, rotation replacements included, is built with the next pair.
    - The current co-signer is not an owner of these new vaults: until step 5, a refill out of one is refused (`not an owner of this vault`), as is a spread into one. Refills come out of the old vaults meanwhile. Keep the window short.
    - A restart of the co-signer in this window pages a key mismatch. That is expected until step 5.
@@ -722,7 +729,8 @@ While they are set, the co-signer also signs a **ROTATION** into a listed, undec
    2. Set `SEPOLIA_COLD` / `STELLAR_COLD` to the next cold key if it changed.
    3. Remove the `*_NEXT_*` variables.
    4. `sudo systemctl restart settlx-cosigner`. Keep the same `COSIGNER_AUDIT_PATH`.
-   5. Confirm that there is no key mismatch page, and that `curl …/v1/keys` from the deal-engine host shows the new addresses.
+   5. In the deal-engine's `.env`: `RAILS_<NET>_COSIGNER` (and `RAILS_<NET>_COLD` if it changed) become the next pair, the `RAILS_<NET>_NEXT_*` variables go, and the deal-engine restarts.
+   6. Confirm that there is no key mismatch page, and that `curl …/v1/keys` from the deal-engine host shows the new addresses.
 6. **Old keys.** Shred the old key files once every old vault is retired with nothing in it. Until then, keep them sealed: they are still owner 1 of any old vault left.
 
 ---
@@ -941,6 +949,7 @@ On `usecert-vps`, edit `services/deal-engine/.env`. Back it up first, and shred 
   - `RAILS_STELLAR_REGISTRY`, `RAILS_STELLAR_SOROBAN_RPC`;
   - `RAILS_COSIGNER_URL=http://<cosigner tailscale name>:<port>` (origin only, no path);
   - `RAILS_COSIGNER_HMAC_KEY` (through the secrets provider in use: env, or a `SECRET_DIR` file);
+  - `RAILS_SEPOLIA_COSIGNER`, `RAILS_SEPOLIA_COLD`, `RAILS_STELLAR_COSIGNER` and `RAILS_STELLAR_COLD`: the stamped pair, the co-signer's addresses from `GET /v1/keys` (§2.6) and the cold-key holder's (§1). The deal-engine refuses to start a rail with vaults without them, opens no vault while the factory or registry stamps another pair, and puts money only into vaults stamped with this one. `custody:check` needs them too;
   - `RAILS_SEPOLIA_HOT_CEILING` (= the co-signer's `SEPOLIA_HOT_CEILING`);
   - `CUSTODY_ADMIN` (the Safe), `CUSTODY_GUARDIANS`, `CUSTODY_STELLAR_ADMIN` and `CUSTODY_STELLAR_GUARDIANS`;
   - `CUSTODY_FORBIDDEN_ADDRESSES`: the old deployer, the old governance address and the v2 deployer.
@@ -1045,7 +1054,7 @@ corepack pnpm --filter @settlx/deal-engine custody:check
 
 Then re-run the audit's read-only checks (section 8):
 
-- [ ] Every ACTIVE vault's `owner1` is the co-signer and `owner2` the cold key.
+- [ ] Every ACTIVE vault's `owner1` is the co-signer and `owner2` the cold key: the pair the factory or registry stamps, and also the deal-engine's own `RAILS_<NET>_COSIGNER` / `RAILS_<NET>_COLD`. `custody:check` compares both: a factory or registry stamping a pair other than the configured one is a finding (`… stamps (…), not SettlX's pair …`), and so is every live vault carrying one, a QUARANTINED one included (`vault … carries stamped keys that are not SettlX's`).
 - [ ] `rail_vault_keys` has exactly one row per non-retired vault, and none for retired ones.
 - [ ] The registry `delay()` is 86400 on both chains.
 - [ ] The registry `guardianRemovalDelay()` / `guardian_removal_delay()` is 1209600 (14 days) on both chains.
@@ -1129,7 +1138,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `GuardianRemovalLapsed(who=…)` | A scheduled removal was not carried out within 7 days of falling due, and was cleared (by anyone, or by a fresh schedule, which then pages `GuardianRemovalScheduled`). | Expected only when a planned removal was dropped. The guardian keeps the role. |
 | `RoleGranted(role=GUARDIAN_ROLE, account=…)` | A new guardian. | Must be planned. An unplanned one is a possible sleeper; it becomes senior after a full delay. Treat every vault announced from now on as a possible rescue target and veto those nobody planned. |
 | `RoleGranted`/`RoleRevoked`/`RoleAdminChanged` (any other role, registry or factory) | Admin or factory role change. | Must match a planned Safe transaction. `DEFAULT_ADMIN_ROLE` to anyone but the Safe, or `FACTORY_ROLE`/`CREATOR_ROLE` to an unknown address, is an incident: the multisig revokes it, and guardians veto every vault listed meanwhile and declare any address listed as a vault that the factory did not build (a `FACTORY_ROLE` holder can list any address). |
-| `Sepolia factory KeysChanged(cosigner=…, cold=…)` | New stamped pair for new vaults. | Must be a planned change. After a stamped-key incident (§4.4), apply the co-signer's env change and restart it at once (§4.4 step 4): until then it refuses moves into new vaults, and it pages a key mismatch at its next start. In a planned replacement (§4.9) the co-signer keeps its keys until the old vaults are drained, and signs only ROTATIONs into the new vaults meanwhile. |
+| `Sepolia factory KeysChanged(cosigner=…, cold=…) -- If this key change was not planned …` | New stamped pair for every vault built from now on. The multisig sets it at once. | Must be a planned change. After a stamped-key incident (§4.4), apply the co-signer's and the deal-engine's env change and restart both (§4.4 step 4): until then the co-signer refuses moves into new vaults and pages a key mismatch at its next start, and the engine opens none. In a planned replacement (§4.9) the co-signer keeps its keys until the old vaults are drained, and signs only ROTATIONs into the new vaults meanwhile. **Not planned:** two keys the multisig holds would be two of three owners of every new vault. 1. Stop the deal-engine (`pm2 stop settlx-deal-engine`, or its unit), at once, whatever its log says: it should already refuse (`the factory stamps keys that are not SettlX's`), but with the host or its `.env` also in the attacker's hands it would not. 2. Two guardians declare every vault built since (`VaultCreated` after this page, and any `Announced(kind=1)`) and every address announced since (`Announced(kind=2)`), each before it can receive money or be sent to: a declared vault is delisted, so nothing is swept or parked into it, and a declared destination can receive nothing (§4.2). One guardian also vetoes each such vault (§4.2). The new keys are protected: only the multisig could declare them, and guardians cannot. 3. Run `custody:check`: it reports the factory's pair and every vault carrying it. 4. Start the deal-engine again only once the multisig has set SettlX's pair back, or after a review of every vault it lists. |
 | `VaultCreated(…)` / `VaultRetired(…)` (low priority) | Routine rotation. | Check that `owner0` and the vault appear in the deal-engine's reserves panel. A vault the deal-engine did not create, or a retirement it did not make, means the creator key was stolen. A stolen creator key can mint `[attacker, co-signer, cold]` vaults that list after 24 h, and retire empty vaults. The Safe revokes `CREATOR_ROLE` from the operator; one guardian vetoes the rogue vault at once, and two guardians declare it. |
 | `unrecognised event <topic>` | An event the monitor does not know. | Look the transaction up on Etherscan. |
 
@@ -1142,6 +1151,7 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `… RescueProposed(id=…, signer=…)` | An owner rescue, or an admin rescue (`signer` = the Safe). | Must be announced (§4.3). If not, one guardian vetoes the target (§4.2). |
 | `… AdminRescueCosigned(id=…, guardian=…)` | A senior guardian co-signed an admin rescue. | Ask that guardian at once. If they did not sign it, their key leaked: veto the target at once, then two guardians (or the Safe) declare the guardian, which strips its seniority, and the Safe schedules its removal. |
 | `… -- co-signature not checked (watch-only)` (low priority, a guardian's watcher only) | The watcher cannot tell who signed (§4.7). | Compare with the co-signer's pages. If the co-signer's heartbeat check is down, look up the `propose` transaction and treat an unannounced move as `NOT co-signed by us`. |
+| `Sepolia vault … Cancelled(id=…) -- a cancel nobody planned means a stolen stamped key …` | One owner cancelled a pending transfer. | Tie it to the deal-engine's log (`move <id> cancelled on the chain: <cause>`, §9.14) or to a cold-key cancel someone announced (§4.2). If neither: a stamped key (the co-signer or the cold key) is stolen and can cancel every pending transfer on every vault. The multisig declares it (§4.4); the engine records such a cancel as EXECUTED `already-done:<id>` (§9.14), so the page is where it shows. |
 
 ### Sepolia payout and escrow (all URGENT)
 
@@ -1200,7 +1210,7 @@ So nothing pages for payments out of the treasury account or for changes to its 
 | `grd_rm: <who> <due>` | A guardian removal was **scheduled**. | As for `GuardianRemovalScheduled`. |
 | `grd_out: <who>` | A scheduled removal became final. | Expected only after a planned `grd_rm`. |
 | `grd_lapse: <who>` | A scheduled removal was not finalized within 7 days of its due time and was cleared (by `expire_guardian_removal`, or by a fresh `remove_guardian`, which then pages `grd_rm`). | As for Sepolia `GuardianRemovalLapsed`. |
-| `keys: [cosigner, cold]` | `set_keys` changed the stamped pair. | As for `KeysChanged`. Stellar has no separate "protected" event: `keys` and the constructor are the protections. |
+| `keys: [cosigner, cold] -- If this key change was not planned …` | `set_keys` changed the stamped pair for every vault built from now on. | As for `KeysChanged`, unplanned case included: stop the deal-engine, and two guardians declare every vault built since (`announced` kind 1) and every address announced since (kind 2). On Stellar a park is a plain token transfer that nothing on chain checks, so the deal-engine's own refusal is the only check before one. Stellar has no separate "protected" event: `keys` and the constructor are the protections. |
 
 ### Stellar vaults (only vaults the registry built)
 
@@ -1210,6 +1220,7 @@ So nothing pages for payments out of the treasury account or for changes to its 
 | `… -- NOT co-signed by us` (URGENT) | As for Sepolia. |
 | `… rescue id=… by=<owner or admin>` | As for `RescueProposed`: veto its target if nobody announced it. |
 | `… cosigned id=… by=<guardian>` | As for `AdminRescueCosigned`. |
+| `… cancelled id=… by=<owner> -- a cancel nobody planned means a stolen stamped key …` | As for Sepolia `Cancelled`. `by` names the owner that cancelled: owner 0 is the deal-engine's, owners 1 and 2 the co-signer and the cold key. |
 
 ### The monitor itself
 
@@ -1224,7 +1235,7 @@ So nothing pages for payments out of the treasury account or for changes to its 
 | `Stellar registry stamps cosigner … this co-signer is …` | The same, on Stellar (`keys()`, `STELLAR_COLD`). |
 | The dead-man check's "down" alert (from the heartbeat service, not the webhook) | No healthy pass for period plus grace: the co-signer is down, crash-looping, hung, or a watch keeps failing or is behind. See §2.7. |
 
-**Not paged:** `Executed`/`Cancelled` and `executed`/`cancelled`; the payout's `Paid`, `Funded` and `Parked` and the escrow's `Deposited` and `Swept`, except as float transfers above `PAYOUT_ALERT_ABOVE`; RPC errors that recover within the stall window; a heartbeat ping that failed (logged as `heartbeat not delivered: …`, sent again after the next pass); and the deal-engine's own failures. Those are in the deal-engine log.
+**Not paged:** `Executed` and `executed`; the payout's `Paid`, `Funded` and `Parked` and the escrow's `Deposited` and `Swept`, except as float transfers above `PAYOUT_ALERT_ABOVE`; RPC errors that recover within the stall window; a heartbeat ping that failed (logged as `heartbeat not delivered: …`, sent again after the next pass); and the deal-engine's own failures. Those are in the deal-engine log.
 
 **Not watched at all: the admin's own configuration.** The monitor watches the custody contracts, not the admin itself. On Sepolia a Safe owner added or removed, a threshold change, a module enabled or a guard set (`AddedOwner`, `RemovedOwner`, `ChangedThreshold`, `EnabledModule`, `ChangedGuard`) pages nothing; on Stellar neither does a `set_options` on the admin account (signers, weights, thresholds). `custody:check` catches the result (§6.3), but only when someone runs it. Until a watch on the Safe (`SEPOLIA_ADMIN`) exists, which is an accepted follow-up, run `custody:check` after every planned admin change and at every drill (§7), and have the key holders read the Safe's and the admin account's history on Etherscan and Stellar Expert.
 
@@ -1468,6 +1479,19 @@ Each reserves pass holds a Postgres session advisory lock for its rail, for the 
 ### 9.16 A testnet registry with a delay of 0
 
 A registry deployed with a delay of 0, which the contracts allow on test chains but neither deploy script does (both refuse a vault delay that is not a positive whole number), can never complete a guardian vote: a vote counts for one delay, so for no time at all. Only the multisig can declare on such a registry. Never deploy one outside a unit test.
+
+### 9.17 A vault whose stamped pair is not SettlX's
+
+The deal-engine reads every vault's owner 1 and owner 2 from the chain, each pass (never from `rail_vaults.owners`), and compares them with `RAILS_<NET>_COSIGNER` / `RAILS_<NET>_COLD`, or during a planned replacement the next pair (§4.9). A vault that does not carry one of them:
+- is never swept, parked or drained into, and is never a refill source, whatever its status;
+- is logged at most once an hour as `<network>: vault <id> carries stamped keys that are not SettlX's (<owner1>, <owner2>): the multisig changed the keys; …`;
+- if ACTIVE, gets a replacement (once the factory stamps SettlX's pair again) and is drained into it, but only while its owner 1 is still SettlX's co-signer; then retired once empty, like any rotating vault. Otherwise its money, if any, is a human's to move (owner 0 and whichever stamped key is SettlX's, §4.8), and two guardians declare any address a transfer out of it is proposed to (§4.2).
+
+The engine opens no vault while the factory or registry stamps another pair: the replacement or new vault it plans fails with `the factory stamps keys that are not SettlX's (…)` (`the registry stamps …` on Stellar), at most once an hour, and nothing is sent. Deposits stay in the escrow and float in the hot wallet meanwhile.
+
+A vault that comes back with another pair anyway (the keys changed while it was being built) is recorded **QUARANTINED**: kept with its owner-0 key, which can cancel a transfer out of it, but in no plan at all, neither filled, drained, replaced nor retired. `custody:check` reports it each run. Once it is confirmed empty and nothing is pending out of it: retire it on the chain (Sepolia: the operator's `factory.retire(<vault>)`, or the Safe's `remove`; Stellar: the creator's `retire_vault`), then `UPDATE rail_vaults SET status = 'RETIRED', retired_at = now() WHERE address = '<vault>' AND status = 'QUARANTINED'` and `DELETE FROM rail_vault_keys WHERE vault_id = (SELECT id FROM rail_vaults WHERE address = '<vault>')`.
+
+`custody:migrate` applies the same rule to every v2 vault it sends to, and quarantines a vault it builds with another pair, stopping the run.
 
 ---
 
