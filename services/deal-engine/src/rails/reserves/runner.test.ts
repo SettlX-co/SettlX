@@ -21,7 +21,7 @@ function world(opts: {
    * that it never expires (keepsCosignature).
    */
   cosigns?: boolean;
-  /** Vaults (by id) whose owner 0 a guardian declared. */
+  /** Vaults (by id) whose owner 0 is declared compromised. */
   declared?: string[];
   /** Vaults (by id) whose owner-0 read fails. */
   declaredReadFails?: string[];
@@ -231,7 +231,7 @@ describe('carrying out the reserve plan', () => {
   });
 });
 
-describe('a vault whose owner 0 a guardian declared', () => {
+describe('a vault whose owner 0 is declared compromised', () => {
   it('is never asked about or planned from, and is logged once per vault, not every pass', async () => {
     const w = world({ network: 'declared-once', hot: 0n, owed: 100n * K, vaults: [vault('A', 400n * K), vault('B', 300n * K)], declared: ['A'] });
     await tick(w);
@@ -361,7 +361,7 @@ describe('a move that failed after the co-signer signed it (EVM: the signature n
     const w = evmWorld(['notSent']);
     w.driver.proposeMove = (async (_v, _s, _to, _amount, _ref, _reason, _notAfter, cosig) => {
       await cosig?.keep?.('0xcosig1');
-      w.chain.declared.add('A'); // a guardian acts between the co-signature and the broadcast
+      w.chain.declared.add('A'); // owner 0 is declared between the co-signature and the broadcast
       throw new NotSent('estimateGas: execution reverted: signer compromised');
     }) as ReserveDriver['proposeMove'];
     await tick(w);

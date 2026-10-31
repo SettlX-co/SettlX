@@ -33,7 +33,8 @@ import { planReserves, type Action, type Policy, type RailState, type VaultState
  * listed -- marks it FAILED, and its error says the signature still counts
  * (runbook §9.4).
  *
- * A vault whose owner 0 a guardian declared is not planned from at all: no
+ * A vault whose owner 0 is declared compromised (by two guardians or the
+ * admin) is not planned from at all: no
  * request for it ever reaches the co-signer. It is logged once per process.
  */
 
@@ -93,14 +94,14 @@ export interface ReserveDriver {
    * where an authorisation expires within minutes (Stellar).
    */
   keepsCosignature: boolean;
-  /** Whether a guardian declared the vault's owner 0 (the one key held here) compromised in the registry. */
+  /** Whether the vault's owner 0 (the one key held here) is declared compromised in the registry (two guardians or the admin). */
   serverKeyDeclared(vault: VaultRow): Promise<boolean>;
   /** Whether the vault's owner 1 (the co-signer key) is declared compromised in the registry: its signature can never be used. */
   cosignerKeyDeclared(vault: VaultRow): Promise<boolean>;
   /**
    * Whether the registry still lists the vault as a vault (kind 1), even while
    * its delay runs -- the co-signer's own test for signing a REFILL out of it.
-   * False once a guardian declared the vault itself or the admin removed it:
+   * False once the vault itself is declared (two guardians or the admin) or the admin removed it:
    * then only a ROTATION may leave it, and nothing may enter it.
    */
   vaultListed(vault: VaultRow): Promise<boolean>;

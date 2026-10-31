@@ -17,7 +17,8 @@ export function vaultDelaySecs(network: string, env: Record<string, string | und
 
 /**
  * How long a scheduled guardian removal waits: 14 days. A guardian keeps its
- * veto (declaring a rescue target) until its removal is final, and the
+ * veto (vetoing a rescue target; declaring an address compromised takes two
+ * guardians or the admin) until its removal is final, and the
  * admin's fastest path to a rescue is one delay for a planted guardian's
  * seniority plus one for the rescue itself; 14 days keeps every honest
  * guardian in its role well past that, with every step paging. The registries

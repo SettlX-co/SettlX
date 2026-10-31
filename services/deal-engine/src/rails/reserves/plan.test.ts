@@ -61,7 +61,7 @@ describe('spreading a rail\'s reserves', () => {
     expect(a.filter((x) => x.kind === 'refill').map((x: any) => x.vaultId)).toEqual(['b']);
   });
 
-  describe('a vault whose owner 0 a guardian declared', () => {
+  describe('a vault whose owner 0 is declared compromised', () => {
     const declared = (id: string, balance: bigint, over: Partial<VaultState> = {}) => vault(id, balance, { serverKey: 'declared', ...over });
 
     it('is never a refill source, even when it is the fullest', () => {

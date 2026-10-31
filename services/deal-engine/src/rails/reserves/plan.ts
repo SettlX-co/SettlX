@@ -17,8 +17,8 @@
  * the chain; one left with money and no replacement that is live or coming
  * (it was retired, or its owner 0 is declared) gets a fresh replacement.
  *
- * A vault whose owner 0 (the server key held here) a guardian declared can no
- * longer move money with that key: nothing is planned out of it (no refill,
+ * A vault whose owner 0 (the server key held here) is declared compromised
+ * (two guardians or the admin) can no longer move money with that key: nothing is planned out of it (no refill,
  * no drain, no rotation) and nothing into it. Its money waits for the
  * co-signer and the cold key (runbook §4.2). Since it is never rotated, an
  * ACTIVE one is never retired here: once the rescue has emptied it, it is
@@ -28,8 +28,8 @@
  * declared for moves out of it and takes nothing in, but its room is only
  * unknown, not gone: money it could have taken never opens a new vault.
  *
- * A vault the registry no longer lists (a guardian declared the vault itself,
- * or the admin removed it) can only be emptied: the co-signer refuses a
+ * A vault the registry no longer lists (the vault itself was declared, by two
+ * guardians or the admin, or the admin removed it) can only be emptied: the co-signer refuses a
  * REFILL out of it and the chain refuses anything into it, but signs a
  * ROTATION out of it. So it is never a refill source and takes nothing in;
  * an ACTIVE one gets a replacement at once, however young, and is drained
@@ -62,7 +62,7 @@ export interface VaultState {
   /** Stellar can hold only one pre-signed transfer out per vault at a time. */
   hasPendingOut: boolean;
   /**
-   * Whether a guardian declared the vault's owner 0 compromised (nothing is
+   * Whether the vault's owner 0 is declared compromised (nothing is
    * planned out of or into it), or this pass could not tell (nothing out of
    * or into it this pass, and its room still counts against opening a new
    * vault). Absent means healthy.
