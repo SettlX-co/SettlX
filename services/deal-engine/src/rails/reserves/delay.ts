@@ -1,8 +1,10 @@
 /**
- * How long a vault transfer and a new destination wait. One place, so no
- * driver or script can pick its own. A day unless a test network is
- * explicitly allowed to run faster for a demo; the contracts enforce the
- * same floor on every chain that is not a test network.
+ * How long a vault transfer and a new destination wait, for every SettlX
+ * driver and script. A day unless a test network is explicitly allowed to
+ * run faster for a demo. The EVM custody set is deployed from the private
+ * blockchain repo (deploy-custody-v2.ts), which applies the same rule to
+ * VAULT_DELAY_SECS; the contracts enforce the floor on every chain that is
+ * not a test network.
  */
 export const TESTNETS: readonly string[] = ['ethereum-sepolia', 'stellar-testnet'];
 const DAY = 86400;
