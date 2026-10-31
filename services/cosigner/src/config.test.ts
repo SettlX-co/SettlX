@@ -39,6 +39,9 @@ test('limits are in each network\'s token units: 6 decimals on Sepolia, 7 (stroo
   expect(c.sepolia!.signing!.limits.perMove).toBe(500_000n * 10n ** 6n);
   expect(c.stellar!.signing!.limits.perMove).toBe(500_000n * 10n ** 7n);
   expect(loadConfig(env({ SEPOLIA_DECIMALS: '18' })).sepolia!.signing!.limits.per24h).toBe(1_000_000n * 10n ** 18n);
+  // What the start compares with the token's own decimals, watch-only included.
+  expect([c.sepolia!.decimals, c.stellar!.decimals]).toEqual([6, 7]);
+  expect(loadConfig(env({ STELLAR_DECIMALS: '6' })).stellar!.decimals).toBe(6);
 });
 
 test('a network is off when its RPC is not set', () => {

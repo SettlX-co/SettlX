@@ -7,7 +7,7 @@ import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer } from './server';
 import { alert, checkPayout, evmTick, heartbeat, knownVaults, runMonitor, stellarTick, type Page } from './monitor';
-import { checkStamp, startRead } from './start';
+import { checkDecimals, checkStamp, startRead } from './start';
 
 const SEPOLIA_CHAIN_ID = 11155111n;
 
@@ -33,6 +33,9 @@ async function main() {
     // Every start-up read is bounded (RPC_TIMEOUT_MS): a hung endpoint fails the start rather than hanging it.
     const { chainId } = await startRead(provider.getNetwork(), 'Sepolia getNetwork');
     if (chainId !== SEPOLIA_CHAIN_ID) throw new Error(`SEPOLIA_RPC is chain ${chainId}, not Sepolia`);
+    // Every limit and PAYOUT_ALERT_ABOVE were converted with SEPOLIA_DECIMALS: it must be the token's.
+    const erc20 = new ethers.Contract(sepolia.token, ['function decimals() view returns (uint8)'], provider);
+    await checkDecimals('SEPOLIA_TOKEN', 'SEPOLIA_DECIMALS', () => erc20.decimals() as Promise<bigint>, sepolia.decimals);
     const payoutView = new ethers.Contract(sepolia.hot, ['function token() view returns (address)',
       'function maxPayout() view returns (uint256)', 'function feeBps() view returns (uint16)'], provider);
     const checked = await checkPayout({
@@ -57,6 +60,7 @@ async function main() {
     // Same idea as the EVM chain-id check: signatures are bound to the passphrase, and facts must come from that network.
     const { passphrase } = await startRead(soroban.getNetwork(), 'Stellar getNetwork');
     if (passphrase !== stellar.passphrase) throw new Error(`STELLAR_RPC serves "${passphrase}", not STELLAR_PASSPHRASE "${stellar.passphrase}"`);
+    await checkDecimals('STELLAR_ASSET_CONTRACT', 'STELLAR_DECIMALS', () => view(stellar.asset, 'decimals', []), stellar.decimals);
     if (stellar.signing) {
       await checkStamp('Stellar registry', async () => (await view(stellar.registry, 'keys', [])) as [string, string],
         stellar.signing.keypair.publicKey(), stellar.cold, page);

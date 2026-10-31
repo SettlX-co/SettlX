@@ -14,7 +14,8 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './monitor';
  *
  * Limits are written in whole tokens and converted to each network's token
  * units: SEPOLIA_DECIMALS (default 6, test USDC) and STELLAR_DECIMALS
- * (default 7: Stellar Asset Contract amounts are in stroops).
+ * (default 7: Stellar Asset Contract amounts are in stroops). At start each is
+ * compared with the token's own decimals, and a mismatch stops the service.
  * PAYOUT_ALERT_ABOVE (required with Sepolia, above 0) is in whole tokens too.
  * At start it is compared with the net leg of a max payout (maxPayout less
  * the fee, monitor.ts checkPayout): a threshold that would miss one is paged
@@ -119,6 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     return { listen: { host: need('COSIGNER_HOST'), port }, hmacKey: Buffer.from(hmacHex, 'hex') };
   })();
 
+  // Checked against the token's own decimals at start (start.ts checkDecimals).
   const sepolia = env.SEPOLIA_RPC ? (() => {
     const decimals = decimalsOf('SEPOLIA', 6);
     const cold = evmAddress('SEPOLIA_COLD');
@@ -134,7 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     return {
       rpc: need('SEPOLIA_RPC'), registry: evmAddress('SEPOLIA_REGISTRY'), factory: evmAddress('SEPOLIA_FACTORY'),
       token: evmAddress('SEPOLIA_TOKEN'), hot: evmAddress('SEPOLIA_PAYOUT'), escrow: evmAddress('SEPOLIA_ESCROW'),
-      cold, startBlock: int('SEPOLIA_START_BLOCK'),
+      cold, startBlock: int('SEPOLIA_START_BLOCK'), decimals,
       payoutAlertAbove: (() => {
         const v = amount('PAYOUT_ALERT_ABOVE', decimals);
         if (v <= 0n) throw new Error('PAYOUT_ALERT_ABOVE must be above 0');
@@ -145,6 +147,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   })() : null;
 
   const stellar = env.STELLAR_RPC ? (() => {
+    const decimals = decimalsOf('STELLAR', 7);
     const cold = stellarAddress('STELLAR_COLD');
     const signing = watchOnly ? null : (() => {
       let keypair: Keypair;
@@ -153,12 +156,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
         throw new Error('STELLAR_COSIGNER_SECRET_FILE does not hold a valid secret key');
       }
       const next = nextPair('STELLAR', keypair.publicKey(), cold, stellarAddress, (a, b) => a === b);
-      return { keypair, limits: limits('STELLAR', decimalsOf('STELLAR', 7)), ...next };
+      return { keypair, limits: limits('STELLAR', decimals), ...next };
     })();
     return {
       rpc: need('STELLAR_RPC'), passphrase: need('STELLAR_PASSPHRASE'), registry: stellarAddress('STELLAR_REGISTRY'),
       asset: stellarAddress('STELLAR_ASSET_CONTRACT'), hot: stellarAddress('STELLAR_HOT'), cold,
-      startLedger: int('STELLAR_START_LEDGER'), signing,
+      startLedger: int('STELLAR_START_LEDGER'), decimals, signing,
     };
   })() : null;
 
