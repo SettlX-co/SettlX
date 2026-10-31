@@ -434,6 +434,18 @@ async function drain(d: MigrationDeps, s: State): Promise<Step> {
   for (const [what, , at] of pausables(d).filter((p) => p[1] === 'payout')) {
     const float = await d.sepolia.balanceOf(at);
     if (float === 0n) continue;
+    // A guarded payout drains only to what its guard lists; the sink is listed on the old registry alone. An
+    // older generation has no guard() at all (an empty revert): it drains anywhere.
+    let guard: string | null;
+    try {
+      const raw = await legacyRoleId(() => d.sepolia.read('payout', at, 'guard'));
+      guard = raw === null ? null : String(raw);
+    } catch (e) {
+      throw new Error(`${what} ${at} holds ${float} and its guard cannot be read (${String((e as Error)?.message ?? e)}): drain it by hand into a v2 vault with its admin key, then run again`);
+    }
+    if (guard !== null && !same(guard, ethers.ZeroAddress) && !same(guard, l.registry)) {
+      throw new Error(`${what} ${at} holds ${float} but drains only to wallets listed on its guard ${guard}, not on the old registry: drain it by hand into a v2 vault with its admin key, then run again`);
+    }
     await assertV2Target(d, s, SEPOLIA, sink.address);
     const k = await needHolder(d, what, 'payout', at, 'DEFAULT_ADMIN_ROLE', 'draining it');
     await d.sepolia.write(k, 'payout', at, 'drain', [sink.address, float]);
@@ -772,7 +784,7 @@ const LEGACY_ABI: Record<LegacyKind, string[]> = {
   ],
   payout: [
     ...ROLE_ABI, ...PAUSE_ABI, 'function PAYER_ROLE() view returns (bytes32)', 'function FUNDER_ROLE() view returns (bytes32)',
-    'function drain(address to, uint256 amount)',
+    'function drain(address to, uint256 amount)', 'function guard() view returns (address)',
   ],
   escrow: [
     ...ROLE_ABI, ...PAUSE_ABI, 'function SWEEPER_ROLE() view returns (bytes32)',

@@ -43,13 +43,15 @@ function fakeEvm() {
   const entries = new Map<string, { kind: number; activeAt: number }>();
   const compromised = new Set<string>();
   const escrowRegistry = new Map<string, string>();
+  /** A payout's guard; 'none' for a generation without a guard() getter (an empty revert). Unset: the zero address. */
+  const payoutGuard = new Map<string, string>();
   const vaults = new Map<string, { owners: string[]; pending: Map<string, { to: string; amount: bigint; readyAt: bigint }>; spent: Set<string> }>();
   const treasuryPending = new Map<string, { token: string; to: string; amount: bigint; readyAt: bigint }>();
   const v2 = new Set<string>();
   const writes: Write[] = [];
   const faults: { fn: string; at?: string; when: 'before' | 'after' }[] = [];
   const w = {
-    t: 1_000_000, chainId, keys, legacy, token, balances, paused, entries, compromised, escrowRegistry, vaults, treasuryPending, v2, writes,
+    t: 1_000_000, chainId, keys, legacy, token, balances, paused, entries, compromised, escrowRegistry, payoutGuard, vaults, treasuryPending, v2, writes,
     bal: (a: string) => balances.get(lc(a)) ?? 0n,
     setBal: (a: string, v: bigint) => { balances.set(lc(a), v); },
     grant: (c: string, r: string, who: string) => { roles.add(`${lc(c)}|${role(r)}|${lc(who)}`); },
@@ -77,6 +79,11 @@ function fakeEvm() {
           return treasuryPending.get(a[0]) ?? { token: ethers.ZeroAddress, to: ethers.ZeroAddress, amount: 0n, readyAt: 0n };
         case 'spent': return vaults.get(lc(at))!.spent.has(a[0]);
         case 'registry': return escrowRegistry.get(lc(at)) ?? ethers.ZeroAddress;
+        case 'guard': {
+          const g = payoutGuard.get(lc(at));
+          if (g === 'none') throw Object.assign(new Error('missing revert data'), { code: 'CALL_EXCEPTION', data: '0x' });
+          return g ?? ethers.ZeroAddress;
+        }
         default: throw new Error(`fake: no view ${kind}.${fn}`);
       }
     },
@@ -781,5 +788,46 @@ describe('R-08: the previous payout generation (RAILS_SEPOLIA_LEGACY_PAYOUT_PREV
     expect(previousLegacyWarnings({ RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS: '0x1' })).toEqual([both[1]]);
     expect(previousLegacyWarnings({ RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS: '0x2' })).toEqual([both[0]]);
     expect(previousLegacyWarnings({ RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS: '0x1', RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS: '0x2' })).toEqual([]);
+  });
+});
+
+describe('review fix round 1: a payout guarded by another registry is not drained blind', () => {
+  test('its guard is not the old registry: phase 3 stops in words before draining it, and resumes once it is drained by hand', async () => {
+    const f = setup();
+    const prev = f.w.legacy.payoutPrevious!;
+    const other = ethers.Wallet.createRandom().address;
+    f.w.payoutGuard.set(lc(prev), other);
+    await f.run();
+    f.w.t += REGISTRY_DELAY + 1;
+    await expect(f.run()).rejects.toThrow(new RegExp(`previous payout ${prev} holds 7 but drains only to wallets listed on its guard ${other}, not on the old registry: drain it by hand into a v2 vault with its admin key, then run again`));
+    expect(f.writesOf('drain', prev)).toEqual([]);
+    expect(f.load().phase).toBe(3);
+    f.w.setBal(prev, 0n); // drained by hand
+    await f.drive();
+    expect(f.load().phase).toBe(DONE_PHASE);
+  });
+
+  test('a guard that is the old registry, or no guard() getter at all (an older generation), is drained', async () => {
+    for (const g of ['registry', 'none']) {
+      const f = setup();
+      const prev = f.w.legacy.payoutPrevious!;
+      f.w.payoutGuard.set(lc(prev), g === 'registry' ? f.w.legacy.registry : 'none');
+      await f.drive();
+      expect(f.writesOf('drain', prev)).toHaveLength(1);
+      expect(f.w.bal(prev)).toBe(0n);
+    }
+  });
+
+  test('a guard read that fails otherwise stops the run in words', async () => {
+    const f = setup();
+    const prev = f.w.legacy.payoutPrevious!;
+    const read = f.deps.sepolia.read;
+    f.deps.sepolia.read = async (kind, at, fn, args) => {
+      if (fn === 'guard' && lc(at) === lc(prev)) throw new Error('rpc timeout');
+      return read(kind, at, fn, args);
+    };
+    await f.run();
+    f.w.t += REGISTRY_DELAY + 1;
+    await expect(f.run()).rejects.toThrow(/previous payout .* holds 7 and its guard cannot be read \(rpc timeout\): drain it by hand/);
   });
 });
