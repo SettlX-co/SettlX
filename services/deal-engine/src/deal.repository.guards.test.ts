@@ -207,6 +207,40 @@ describe('a bank account money may still be wired to', () => {
   });
 });
 
+describe('closing a public fiat deal\'s buyer address', () => {
+  const sqlText = (w: unknown) => JSON.stringify(w);
+  it('closes it in one statement, only while no arrival waits to be issued and as many are issued as the pass counted', async () => {
+    updateResult = [{ id: 'k-buyer' }];
+    expect(await repo.closeBuyerDealKey('k-buyer', 'd1', 2)).toBe(true);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].set.closedAt).toBeInstanceOf(Date);
+    const w = updates[0].where as Cond;
+    expect(w.op).toBe('and');
+    expect(has(w, 'eq', 'signingKeys.id', 'k-buyer')).toBe(true);
+    expect(has(w, 'isNull', 'signingKeys.closedAt')).toBe(true);
+    const [notWaiting, sameIssued] = w.args.slice(2).map(sqlText);
+    expect(notWaiting).toContain('NOT EXISTS (SELECT 1 FROM fiat_arrivals a WHERE ');
+    expect(notWaiting).toContain('a.issued_at IS NULL');
+    expect(notWaiting).toContain("a.status = 'CONFIRMED'");
+    expect(notWaiting).toContain('"d1"');
+    expect(sameIssued).toContain('(SELECT count(*)::int FROM fiat_arrivals a WHERE ');
+    expect(sameIssued).toContain('a.issued_at IS NOT NULL) = ');
+    expect(sameIssued).toContain('"d1"');
+    expect(sameIssued).toMatch(/,2[,\]]/);
+  });
+  it('says so when it did not close (an arrival came meanwhile, or it was closed already)', async () => {
+    updateResult = [];
+    expect(await repo.closeBuyerDealKey('k-buyer', 'd1', 0)).toBe(false);
+  });
+  it('reads the deal\'s confirmed arrivals, counted', async () => {
+    selectResults.push([{ unissued: 1, issued: 3 }]);
+    expect(await repo.arrivalReading('d1')).toEqual({ unissued: 1, issued: 3 });
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'fiatArrivals.dealId', 'd1')).toBe(true);
+    expect(has(w, 'eq', 'fiatArrivals.status', 'CONFIRMED')).toBe(true);
+  });
+});
+
 describe('pendingMoneyFor: what keeps a secure user secure', () => {
   const text = (w: unknown) => JSON.stringify(w);
   it('counts every deposit the watcher can still credit, whatever its status', async () => {

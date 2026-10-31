@@ -125,6 +125,23 @@ export function wireOrderNext(
 }
 
 /** One open deal key, as `repo.openSecurexDealKeys()` lists it, with the fiat columns. */
+/** A deal's confirmed arrivals, counted: not issued yet, and issued. */
+export interface ArrivalReading { unissued: number; issued: number }
+
+/**
+ * Whether the buyer's deal address may close, given the pass's reading of the
+ * deal's arrivals taken before it read the address's balance (`seen`) and the
+ * arrivals as they are when it closes (`now`). Tokens only reach the buyer's
+ * address through an arrival's issue, recorded (issued_at) after it happened
+ * on chain: an arrival not issued yet may still land, and one issued since the
+ * reading may have landed after the balance was read. Either keeps it open.
+ * Counted, not timed: the database, the service and the chain need not agree
+ * on the clock. closeBuyerDealKey decides this in the same statement as the close.
+ */
+export function buyerKeyMayClose(seen: ArrivalReading, now: ArrivalReading): boolean {
+  return seen.unissued === 0 && now.unissued === 0 && now.issued === seen.issued;
+}
+
 export interface FiatDealKey extends PublicDealKey {
   currency: string | null; bank_id: string | null; seller_bank_account_id: string | null; buyer_bank_account_id: string | null;
 }
@@ -151,9 +168,15 @@ export interface FiatPayoutDeps {
     /** The deal whose wire order holds this collect reference, if any. */
     wireCollectRefOwner(ref: string): Promise<string | null>;
     getBankAccount(id: string): Promise<{ id: string; userId: string; currency: string; verifiedAt: Date | null } | null>;
-    /** Confirmed arrivals of the deal not issued yet: the buyer's address stays open for them. */
-    unissuedArrivalCount(dealId: string): Promise<number>;
+    /** The deal's confirmed arrivals, counted, read before the buyer's balance is. */
+    arrivalReading(dealId: string): Promise<ArrivalReading>;
     closeDealKey(id: string): Promise<void>;
+    /**
+     * Closes the buyer's deal address only if, as it closes, buyerKeyMayClose
+     * holds against `issuedSeen` (the reading's issued count): one statement,
+     * so an arrival recorded or issued meanwhile keeps it open. True if closed.
+     */
+    closeBuyerDealKey(id: string, dealId: string, issuedSeen: number): Promise<boolean>;
     recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown): Promise<unknown>;
   };
   /** The currency's token-bound SecureX reads and hot wallet; null when it has no token or no hot wallet (nothing is done). */
@@ -292,6 +315,9 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
       const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       const seller = parties.find((p) => p.party === 'SELLER');
       const buyer = parties.find((p) => p.party === 'BUYER');
+      // Read before the balances: what the buyer's address may still be
+      // issued is judged against this when it closes (buyerKeyMayClose).
+      const reading = buyer ? await repo.arrivalReading(dealId) : null;
       const balances = new Map<string, bigint>();
       for (const p of parties) balances.set(p.address, await sx.tokenBalance(p.address));
 
@@ -331,12 +357,16 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
       const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
       if (over) {
         // A confirmed arrival not issued yet is still coming to the buyer's
-        // address (fiat/runtime.ts issues it whatever the deal's state): the
-        // address stays open so this pass refunds it.
-        const arriving = buyer ? await repo.unissuedArrivalCount(dealId) : 0;
+        // address (fiat/runtime.ts issues it whatever the deal's state), and
+        // one issued since the reading may have landed after the balance was
+        // read: the address stays open so a later pass refunds it.
         for (const p of parties) {
-          if (p.party === 'BUYER' && arriving > 0) continue;
-          if (balances.get(p.address) === 0n && !unrecorded.get(p.address)) await repo.closeDealKey(p.key.id);
+          if (balances.get(p.address) !== 0n || unrecorded.get(p.address)) continue;
+          if (p.party === 'SELLER') { await repo.closeDealKey(p.key.id); continue; }
+          if (!reading || reading.unissued > 0) continue;
+          if (!(await repo.closeBuyerDealKey(p.key.id, dealId, reading.issued))) {
+            once(`arrived:${dealId}:${reading.issued}`, () => log('fiat payout: an arrival came to the buyer address since it was read; kept open for the next pass', { dealId }));
+          }
         }
       }
     } catch (e) {

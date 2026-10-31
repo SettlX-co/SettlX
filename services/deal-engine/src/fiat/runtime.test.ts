@@ -2,7 +2,7 @@ jest.mock('../db/client', () => ({ db: {}, schema: {} }));
 
 import { fiatTick, type FiatTickDeps } from './runtime';
 import type { FiatChain } from './moves';
-import { SYSTEM_SENT, type FiatDealKey, type FiatPayoutDeps, type WireOrderRow } from './payouts';
+import { SYSTEM_SENT, buyerKeyMayClose, type FiatDealKey, type FiatPayoutDeps, type WireOrderRow } from './payouts';
 import { deskShows } from './desk';
 import { bankOrigin } from './banks';
 import { arrivalDepositRef, wireRedemptionRef, wireReissueRef } from './amounts';
@@ -107,8 +107,13 @@ describe('fiatTick', () => {
         recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
         getBankAccount: w.repo.getBankAccount,
-        unissuedArrivalCount: async () => w.arrivals.filter((a) => !a.issuedAt).length,
+        arrivalReading: async () => ({ unissued: w.arrivals.filter((a) => !a.issuedAt).length, issued: w.arrivals.filter((a) => a.issuedAt).length }),
         closeDealKey: async (id) => { closed.push(id); },
+        closeBuyerDealKey: async (id, _d, seen) => {
+          if (!buyerKeyMayClose({ unissued: 0, issued: seen }, { unissued: w.arrivals.filter((a) => !a.issuedAt).length, issued: w.arrivals.filter((a) => a.issuedAt).length })) return false;
+          closed.push(id);
+          return true;
+        },
         recordAudit: w.repo.recordAudit,
       },
       forCurrency: async () => ({
@@ -155,8 +160,13 @@ describe('fiatTick', () => {
         recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
         getBankAccount: w.repo.getBankAccount,
-        unissuedArrivalCount: async () => w.arrivals.filter((a) => !a.issuedAt).length,
+        arrivalReading: async () => ({ unissued: w.arrivals.filter((a) => !a.issuedAt).length, issued: w.arrivals.filter((a) => a.issuedAt).length }),
         closeDealKey: async (id) => { w.closedKeys.push(id); },
+        closeBuyerDealKey: async (id, _d, seen) => {
+          if (!buyerKeyMayClose({ unissued: 0, issued: seen }, { unissued: w.arrivals.filter((a) => !a.issuedAt).length, issued: w.arrivals.filter((a) => a.issuedAt).length })) return false;
+          w.closedKeys.push(id);
+          return true;
+        },
         recordAudit: w.repo.recordAudit,
       },
       forCurrency: async () => ({
@@ -241,8 +251,9 @@ describe('fiatTick', () => {
         },
         wireCollectRefOwner: async () => null,
         getBankAccount: w.repo.getBankAccount,
-        unissuedArrivalCount: async () => 0,
+        arrivalReading: async () => ({ unissued: 0, issued: 0 }),
         closeDealKey: async () => {},
+        closeBuyerDealKey: async () => false,
         recordAudit: w.repo.recordAudit,
       },
       forCurrency: async () => ({

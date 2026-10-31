@@ -3064,6 +3064,37 @@ export class DealRepository {
     await db.update(schema.signingKeys).set({ closedAt: new Date() }).where(eq(schema.signingKeys.id, id));
   }
 
+  /** A public fiat deal's confirmed arrivals, counted (fiat/payouts.ts ArrivalReading). */
+  async arrivalReading(dealId: string): Promise<{ unissued: number; issued: number }> {
+    const [r] = await db.select({
+      unissued: sql<number>`count(*) FILTER (WHERE ${schema.fiatArrivals.issuedAt} IS NULL)::int`,
+      issued: sql<number>`count(*) FILTER (WHERE ${schema.fiatArrivals.issuedAt} IS NOT NULL)::int`,
+    }).from(schema.fiatArrivals)
+      .where(and(eq(schema.fiatArrivals.dealId, dealId), eq(schema.fiatArrivals.status, 'CONFIRMED')));
+    return { unissued: Number(r?.unissued ?? 0), issued: Number(r?.issued ?? 0) };
+  }
+
+  /**
+   * Closes a public fiat deal's buyer address only if buyerKeyMayClose
+   * (fiat/payouts.ts) still holds as it closes: no confirmed arrival of the
+   * deal is waiting to be issued, and as many are issued as the pass counted
+   * before it read the balance. Decided in this one statement, so an arrival
+   * recorded or issued meanwhile keeps the address open (and one recorded
+   * after it, fiat/runtime.ts opens again before issuing). True if closed.
+   */
+  async closeBuyerDealKey(id: string, dealId: string, issuedSeen: number): Promise<boolean> {
+    const confirmed = sql`a.deal_id = ${dealId} AND a.status = 'CONFIRMED'`;
+    const rows = await db.update(schema.signingKeys).set({ closedAt: new Date() })
+      .where(and(
+        eq(schema.signingKeys.id, id),
+        isNull(schema.signingKeys.closedAt),
+        sql`NOT EXISTS (SELECT 1 FROM fiat_arrivals a WHERE ${confirmed} AND a.issued_at IS NULL)`,
+        sql`(SELECT count(*)::int FROM fiat_arrivals a WHERE ${confirmed} AND a.issued_at IS NOT NULL) = ${issuedSeen}`,
+      ))
+      .returning({ id: schema.signingKeys.id });
+    return rows.length > 0;
+  }
+
   /**
    * Opens the buyer's deal address of this deal again if it was closed, so
    * the payout pass (fiat/payouts.ts, which walks open addresses only) refunds

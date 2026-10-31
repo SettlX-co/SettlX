@@ -1,5 +1,5 @@
 import {
-  SYSTEM_SENT, accountProblem, fiatPayoutsTick, planFiatMoves, wireOrderNext,
+  SYSTEM_SENT, accountProblem, buyerKeyMayClose, fiatPayoutsTick, planFiatMoves, wireOrderNext,
   type FiatDealKey, type FiatPayoutDeps, type FiatPlanInput, type WireOrderRow,
 } from './payouts';
 import { wireOrderAmounts } from './amounts';
@@ -16,6 +16,19 @@ function input(over: Partial<FiatPlanInput> = {}, deal: Partial<FiatPlanInput['d
     sellerBalance: 0n, buyerBalance: 0n, buyerStillFunding: false, ...over,
   };
 }
+
+describe('buyerKeyMayClose', () => {
+  it('closes only when nothing was or is waiting to be issued and nothing was issued since the reading', () => {
+    expect(buyerKeyMayClose({ unissued: 0, issued: 2 }, { unissued: 0, issued: 2 })).toBe(true);
+    expect(buyerKeyMayClose({ unissued: 0, issued: 0 }, { unissued: 0, issued: 0 })).toBe(true);
+    // Issued since the reading: it may have landed after the balance was read.
+    expect(buyerKeyMayClose({ unissued: 0, issued: 2 }, { unissued: 0, issued: 3 })).toBe(false);
+    // Recorded since the reading, not issued yet.
+    expect(buyerKeyMayClose({ unissued: 0, issued: 2 }, { unissued: 1, issued: 2 })).toBe(false);
+    // Waiting already when read.
+    expect(buyerKeyMayClose({ unissued: 1, issued: 0 }, { unissued: 0, issued: 1 })).toBe(false);
+  });
+});
 
 describe('planFiatMoves', () => {
   it('pays everything on the seller deal address by wire to the seller\'s stamped account, for the latest released milestone', () => {
@@ -139,6 +152,10 @@ function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowStat
     [BUYER_ACCOUNT, { id: BUYER_ACCOUNT, userId: 'u-buyer', currency: 'EUR', verifiedAt: new Date('2026-10-01') }],
   ]);
   const unissued = new Map<string, number>();
+  const issued = new Map<string, number>();
+  const now = (dealId: string) => ({ unissued: unissued.get(dealId) ?? 0, issued: issued.get(dealId) ?? 0 });
+  /** Called after each balance read: a concurrent arrival can be issued there. */
+  const hooks: { afterBalanceRead?: (address: string) => void } = {};
   const tokens: Record<string, boolean> = { EUR: true };
   const deps: FiatPayoutDeps = {
     repo: {
@@ -151,14 +168,20 @@ function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowStat
       },
       wireCollectRefOwner: async (ref) => rows.find((r) => r.collectRef === ref)?.dealId ?? null,
       getBankAccount: async (id) => accounts.get(id) ?? null,
-      unissuedArrivalCount: async (dealId) => unissued.get(dealId) ?? 0,
+      arrivalReading: async (dealId) => now(dealId),
       closeDealKey: async (id) => { closed.push(id); },
+      // As the statement does: the decision against the arrivals as they are now.
+      closeBuyerDealKey: async (id, dealId, issuedSeen) => {
+        if (closed.includes(id) || !buyerKeyMayClose({ unissued: 0, issued: issuedSeen }, now(dealId))) return false;
+        closed.push(id);
+        return true;
+      },
       recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
     },
     forCurrency: async (currency) => (tokens[currency] ? {
       decimals: DECIMALS,
       sx: {
-        tokenBalance: async (a) => bal.get(a) ?? 0n,
+        tokenBalance: async (a) => { const v = bal.get(a) ?? 0n; hooks.afterBalanceRead?.(a); return v; },
         readDeal: async () => ({ state: escrowState }),
       },
       hotWallet: {
@@ -177,7 +200,7 @@ function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowStat
     addressOf: (jwk) => String(jwk),
     log: (m) => { logs.push(m); },
   };
-  return { deps, bal, transfers, rows, audits, closed, calls, logs, permitted, accounts, unissued, tokens };
+  return { deps, bal, transfers, rows, audits, closed, calls, logs, permitted, accounts, unissued, issued, hooks, tokens };
 }
 const collects = (calls: string[]) => calls.filter((c) => c.startsWith('collect'));
 
@@ -322,6 +345,31 @@ describe('fiatPayoutsTick', () => {
     await fiatPayoutsTick(w.deps);
     expect(w.rows.map((r) => [r.party, r.reason])).toEqual([['BUYER', 'REFUND']]);
     expect(w.closed.sort()).toEqual(['k-buyer', 'k-seller']);
+  });
+
+  it('keeps the buyer address open when an arrival is issued to it after the pass read its balance, and refunds and closes it on the next pass', async () => {
+    const w = world([key({ state: 'CANCELLED' }), buyerKey({ state: 'CANCELLED' })], {}, 'Created');
+    // The race: the pass reads the buyer balance (0), then an arrival recorded
+    // meanwhile is issued to it on chain and recorded issued, before the close.
+    w.hooks.afterBalanceRead = (a) => {
+      if (a !== '0xBuyerAddr' || w.issued.get('d1')) return;
+      w.bal.set('0xBuyerAddr', 499_000_000n);
+      w.issued.set('d1', 1);
+    };
+    await fiatPayoutsTick(w.deps);
+    expect(w.closed).toEqual(['k-seller']);
+    expect(w.logs).toContain('fiat payout: an arrival came to the buyer address since it was read; kept open for the next pass');
+    w.hooks.afterBalanceRead = undefined;
+    await fiatPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.party, r.reason, r.gross])).toEqual([['BUYER', 'REFUND', '499000000']]);
+    expect(w.closed.sort()).toEqual(['k-buyer', 'k-seller']);
+  });
+
+  it('keeps it open too when an arrival is recorded, not issued yet, after the reading', async () => {
+    const w = world([key({ state: 'CANCELLED' }), buyerKey({ state: 'CANCELLED' })], {}, 'Created');
+    w.hooks.afterBalanceRead = (a) => { if (a === '0xBuyerAddr') w.unissued.set('d1', 1); };
+    await fiatPayoutsTick(w.deps);
+    expect(w.closed).toEqual(['k-seller']);
   });
 
   it('records what is left under a cent on the buyer address after funding as dust kept as fee: settled at once, by the system, never for the bank to send', async () => {
