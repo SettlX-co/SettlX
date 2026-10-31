@@ -190,9 +190,27 @@ const declaredLogged = new Set<string>();
 const delistedLogged = new Set<string>();
 /** Vaults (network|id) already logged as having a stamped key (owner 1 or 2) declared: likewise once per process. */
 const stampedLogged = new Set<string>();
-/** Moves (network|id) stuck because owner 0 cannot cancel them, and when each was last logged: at most once an hour. */
-const stuckLogged = new Map<string, number>();
-const STUCK_LOG_EVERY_MS = 3600_000;
+/**
+ * Lines about one move that would otherwise repeat every pass (stuck, its
+ * cancel refused, not run yet, draining into a vault with a stamped key
+ * declared), by network|kind|id, and when each was last logged: at most once
+ * an hour per move and kind.
+ */
+const moveLogged = new Map<string, number>();
+const MOVE_LOG_EVERY_MS = 3600_000;
+
+/** Which stamped keys of a vault are declared, in words. */
+const stampedKeys = (o1: boolean, o2: boolean) =>
+  [...(o1 ? ['owner 1 (the co-signer key)'] : []), ...(o2 ? ['owner 2 (the cold key)'] : [])].join(' and ');
+/**
+ * What becomes of the money in a vault with a stamped key declared: with owner
+ * 1 declared the co-signer can no longer sign, so only the runbook §4.4 manual
+ * drain (owner 0 and the cold key) moves it; with only the cold key declared,
+ * owner 0 and the co-signer still sign, and the engine drains it.
+ */
+const stampedFate = (o1: boolean) => (o1
+  ? 'the engine cannot drain it: its money needs the runbook §4.4 manual drain (owner 0 and the cold key)'
+  : 'the engine drains it into its replacement (owner 0 and the co-signer still sign; runbook §4.4)');
 
 /** What a co-signed REFILL that can never be broadcast leaves behind (runbook §9.4). */
 export const STILL_COUNTED = 'the co-signer still counts the signature until it is spent or the cold-key ceremony uses it';
@@ -204,6 +222,14 @@ export async function reservesTick(
 ): Promise<{ done: Action[]; executed: number }> {
   const rows = (await s.vaults(d.network)).filter((v) => v.status !== 'RETIRED');
   const errorText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 500);
+  /** Log a line about move `id` at most once an hour per `kind`. */
+  const hourly = (kind: string, id: string, line: string, x?: unknown) => {
+    const key = `${d.network}|${kind}|${id}`;
+    const last = moveLogged.get(key);
+    if (last !== undefined && now.getTime() - last < MOVE_LOG_EVERY_MS) return;
+    moveLogged.set(key, now.getTime());
+    log(line, x);
+  };
 
   /** Why a co-signed move out of `from` to `to` can never be broadcast, or null while it still can. */
   const permanentlyRefused = async (from: VaultRow, to: string): Promise<string | null> => {
@@ -310,12 +336,7 @@ export async function reservesTick(
     }
     if (declared) {
       // Its owner 0 can no longer cancel: the cold key must (runbook). It keeps counting meanwhile.
-      const key = `${d.network}|${m.id}`;
-      const last = stuckLogged.get(key);
-      if (last === undefined || now.getTime() - last >= STUCK_LOG_EVERY_MS) {
-        stuckLogged.set(key, now.getTime());
-        log(`reserve move stuck: ${m.id} ${cause}`);
-      }
+      hourly('stuck', m.id, `reserve move stuck: ${m.id} ${cause}`);
       return;
     }
     await s.setMove(m.id, { cancelling: true, error: cause });
@@ -326,7 +347,7 @@ export async function reservesTick(
     } catch (e) {
       // Certainly not on the chain, and no earlier cancel can land: an ordinary proposed move again.
       if (e instanceof NotSent && !again) await s.setMove(m.id, { cancelling: false, error: `${cause}; its cancel was refused: ${errorText(e)}`.slice(0, 500) });
-      log(`${d.network}: move ${m.id} could not be cancelled (${cause})`, errorText(e));
+      hourly('cancel', m.id, `${d.network}: move ${m.id} could not be cancelled (${cause})`, errorText(e));
     }
   };
   /** A move carrying the CANCELLING mark: CANCELLED once its id is spent, the cancel sent again while it is pending. */
@@ -363,8 +384,8 @@ export async function reservesTick(
       const cause = e instanceof NotSent
         ? await stuckCause(from, m).catch((x) => { log(`${d.network}: move ${m.id}: could not tell whether it can still execute`, errorText(x)); return null; })
         : null;
-      if (cause) await cancelStuck(from, m, cause, false).catch((x) => log(`${d.network}: move ${m.id}: could not be cancelled`, errorText(x)));
-      else log(`${d.network}: move ${m.id} could not run yet`, String(e));
+      if (cause) await cancelStuck(from, m, cause, false).catch((x) => hourly('cancel', m.id, `${d.network}: move ${m.id}: could not be cancelled`, errorText(x)));
+      else hourly('run', m.id, `${d.network}: move ${m.id} could not run yet`, String(e));
     }
   }
   const stillPending = (await s.moves(d.network, 'PROPOSED'));
@@ -405,7 +426,7 @@ export async function reservesTick(
       const key = `${d.network}|${v.id}`;
       if ((o1 || o2) && !stampedLogged.has(key)) {
         stampedLogged.add(key);
-        log(`${d.network}: vault ${v.address} has its ${o1 ? 'owner 1 (the co-signer key)' : 'owner 2 (the cold key)'}${o1 && o2 ? ' and owner 2 (the cold key)' : ''} declared compromised; no refill out of it and nothing into it, and the engine replaces it (runbook §4.4)`);
+        log(`${d.network}: vault ${v.address} has ${stampedKeys(o1, o2)} declared compromised; no refill out of it and nothing into it, and the engine replaces it; ${stampedFate(o1)}`);
       }
       return { owner1Declared: o1, owner2Declared: o2 };
     }, (e) => {
@@ -423,6 +444,14 @@ export async function reservesTick(
     refillsPending: stillPending.filter((m) => m.reason === 'REFILL').reduce((t, m) => t + m.amount, 0n),
     vaults, now,
   };
+  // A drain proposed into a vault before its stamped key was declared still lands there (the vault is listed):
+  // say where that money ends up, and what it takes to get it out.
+  for (const m of stillPending.filter((x) => x.reason === 'ROTATION' && x.toVault)) {
+    const into = vaults.find((v) => v.id === m.toVault);
+    if (!into || (into.owner1Declared !== true && into.owner2Declared !== true)) continue;
+    const at = rows.find((r) => r.id === into.id)?.address ?? into.id;
+    hourly('into', m.id, `${d.network}: move ${m.id} drains ${m.amount} into vault ${at}, which has ${stampedKeys(into.owner1Declared === true, into.owner2Declared === true)} declared compromised; once it lands, ${stampedFate(into.owner1Declared === true)}`);
+  }
   const actions = planReserves(state, { ...policy, oneOutflowPerVault: d.oneOutflowPerVault });
 
   const done: Action[] = [];

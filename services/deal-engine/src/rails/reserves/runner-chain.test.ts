@@ -415,7 +415,9 @@ describe('DE:M-4, DE:L-2: a vault whose co-signer key or cold key is declared is
     expect(w.vaults.find((v) => v.id === 'OLD')!.status).toBe('ROTATING');
     expect(w.vaults.filter((v) => v.replaces === 'OLD')).toHaveLength(1);
     expect(w.moves.filter((m) => m.fromVault === 'OLD')).toEqual([]);
-    expect(w.log.some((l) => l.includes('vault OLD has its owner 1 (the co-signer key) declared compromised'))).toBe(true);
+    expect(w.log.filter((l) => l.includes('vault OLD has owner 1 (the co-signer key) declared compromised'))).toEqual([
+      'LOG sepolia-fake: vault OLD has owner 1 (the co-signer key) declared compromised; no refill out of it and nothing into it, and the engine replaces it; the engine cannot drain it: its money needs the runbook §4.4 manual drain (owner 0 and the cold key) ',
+    ]);
     w.advance(DELAY + 1);
     await w.tick();
     expect(w.bal.get('HOT')!).toBeGreaterThanOrEqual(100n * K);
@@ -465,5 +467,73 @@ describe('DE:L-1: the replacement and the old vault\'s ROTATING are one write (P
     for (let i = 0; i < 4; i++) { w.advance(DELAY + 1); await w.tick(); }
     expect(w.bal.get('D')).toBe(0n);
     expect(w.vaults.find((v) => v.id === 'D')!.status).toBe('RETIRED');
+  });
+});
+
+describe('review fix round 1: lines about one move are logged at most once an hour', () => {
+  it('"could not run yet" for an execution with an unknown outcome', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    const id = w.moves[0].id;
+    (w.driver as any).executeMove = async () => { throw new Error('transaction 0xe: no receipt after 600000 ms; outcome unknown'); };
+    w.advance(DELAY + 1);
+    const lines = () => w.log.filter((l) => l.startsWith(`LOG sepolia-fake: move ${id} could not run yet`)).length;
+    for (let i = 0; i < 4; i++) { await w.tick(); w.advance(DELAY / 4 - 1); }
+    expect(lines()).toBe(1);
+    w.advance(DELAY);
+    await w.tick();
+    expect(lines()).toBe(2);
+  });
+
+  it('"could not be cancelled" for a cancel refused every time', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    const id = w.moves[0].id;
+    w.listed.delete('HOT');
+    w.cancels.push(...Array(10).fill('notSent'));
+    w.advance(DELAY + 1);
+    const lines = () => w.log.filter((l) => l.startsWith(`LOG sepolia-fake: move ${id} could not be cancelled`)).length;
+    for (let i = 0; i < 4; i++) { await w.tick(); w.advance(DELAY / 4 - 1); }
+    expect(w.cancels.length).toBeLessThan(10); // tried every pass
+    expect(lines()).toBe(1);
+    w.advance(DELAY);
+    await w.tick();
+    expect(lines()).toBe(2);
+  });
+});
+
+describe('review fix round 1: a drain into a vault whose stamped key is declared says where the money ends up', () => {
+  const into = (owner1Declared: boolean, owner2Declared: boolean) => {
+    const w = world({
+      hot: 15n * K,
+      vaults: [
+        { id: 'X', address: 'X', status: 'ROTATING', activeAt: old(40 * 86400_000), replaces: null, balance: 300n * K },
+        { id: 'R', address: 'R', status: 'ACTIVE', activeAt: old(86400_000), replaces: 'X', balance: 0n },
+      ],
+    });
+    return { w, declare: () => { Object.assign(w.vaults.find((v) => v.id === 'R')!, { owner1Declared, owner2Declared }); } };
+  };
+
+  it('owner 1 declared: the line names the vault and the runbook §4.4 manual drain, once an hour', async () => {
+    const { w, declare } = into(true, false);
+    await w.tick(); // X -> R proposed
+    const id = w.moves[0].id;
+    declare();
+    await w.tick();
+    await w.tick();
+    expect(w.log.filter((l) => l.includes(`move ${id} drains`))).toEqual([
+      `LOG sepolia-fake: move ${id} drains 300000000000 into vault R, which has owner 1 (the co-signer key) declared compromised; once it lands, the engine cannot drain it: its money needs the runbook §4.4 manual drain (owner 0 and the cold key) `,
+    ]);
+  });
+
+  it('only the cold key declared: the line says the engine drains it on', async () => {
+    const { w, declare } = into(false, true);
+    await w.tick();
+    const id = w.moves[0].id;
+    declare();
+    await w.tick();
+    expect(w.log.filter((l) => l.includes(`move ${id} drains`))).toEqual([
+      `LOG sepolia-fake: move ${id} drains 300000000000 into vault R, which has owner 2 (the cold key) declared compromised; once it lands, the engine drains it into its replacement (owner 0 and the co-signer still sign; runbook §4.4) `,
+    ]);
   });
 });
