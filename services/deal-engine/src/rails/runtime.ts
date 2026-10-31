@@ -222,7 +222,9 @@ export async function railsTick(repo: DealRepository, log: Log) {
   }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
   try { await accountsTick(repo, decimals, log); } catch (e) { log('accounts pass failed', String(e)); }
-  // Then where the reserves sit: spread, refilled, rotated (rails/reserves).
+  // Then where the reserves sit: spread, refilled, rotated (rails/reserves). The `running` flag
+  // below covers this process only; the pass takes each rail's advisory lock, so it also skips a
+  // rail while the rotate endpoint or another process runs a pass on it.
   await reservesPass(repo, decimals, log);
 }
 

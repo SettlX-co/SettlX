@@ -5412,7 +5412,11 @@ app.post('/v1/rails/reserves/:network/rotate', { preHandler: requireOperator }, 
   if (!availableRails().includes(network)) return reply.code(404).send({ error: 'no such rail here' });
   if (!(await requireStepUp(req, reply, { op: 'reserves-rotate', network }))) return;
   const decimals = (await securexEnv()).decimals;
-  await reservesPass(repo, decimals, (m, x) => app.log.info({ x }, m), { rotateNow: network });
+  const { busy } = await reservesPass(repo, decimals, (m, x) => app.log.info({ x }, m), { rotateNow: network });
+  // Another pass holds the rail's lock (the background tick, or a second press): nothing was planned here.
+  if (busy.includes(network)) {
+    return reply.code(409).send({ error: 'a reserves pass is already running on this rail; nothing was rotated, try again once it ends', code: 'RESERVES_PASS_RUNNING' });
+  }
   return reply.send({ ok: true });
 });
 

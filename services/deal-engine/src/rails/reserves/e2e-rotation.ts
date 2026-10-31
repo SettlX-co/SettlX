@@ -40,7 +40,8 @@ async function main() {
   console.log(`${network}: ${old.length} active vault(s), ${heldBefore} held`);
   check('there is something to rotate', old.length > 0);
 
-  await reservesPass(repo, decimals, (m, x) => console.log(`  ${m}`, x ?? ''), { rotateNow: network });
+  const { busy } = await reservesPass(repo, decimals, (m, x) => console.log(`  ${m}`, x ?? ''), { rotateNow: network });
+  check('no other reserves pass held the rail', !busy.includes(network));
   const started = await report();
   check('each old vault is being replaced by a fresh one',
     old.every((o) => started.vaults.some((v) => v.id === o.id && v.status === 'ROTATING')

@@ -1,4 +1,4 @@
-import { reserveStore, UNCONFIRMED } from '.';
+import { PASS_LOCK_NAMESPACE, reserveStore, UNCONFIRMED, withPassLock, type PassLockConn } from '.';
 
 /** The store over a fake repository: what lands in rail_vault_moves, and how it reads back. */
 function fakeRepo() {
@@ -44,4 +44,53 @@ test('an execution error on a confirmed move is not mistaken for the mark', asyn
   // Failed for good: unmarked, with its reason.
   await s.setMove('m', { unconfirmed: false, status: 'FAILED', error: 'never reached the chain' });
   expect(f.rows[0]).toEqual(expect.objectContaining({ status: 'FAILED', error: 'never reached the chain' }));
+});
+
+describe('withPassLock: the Postgres session advisory lock of a rail\'s reserves pass', () => {
+  /** One reserved connection that records its queries; `locked` is what pg_try_advisory_lock answers. */
+  function conn(locked: boolean, unlockFails = false) {
+    const calls: string[] = [];
+    const c = Object.assign(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const q = strings.join('$').replace(/\s+/g, ' ').trim();
+      calls.push(`${q} [${values.join(',')}]`);
+      if (q.includes('pg_try_advisory_lock')) return [{ locked }];
+      if (unlockFails) throw new Error('connection terminated');
+      return [{ unlocked: true }];
+    }, { release: () => { calls.push('release'); } }) as PassLockConn;
+    let reserved = 0;
+    return { calls, sql: { reserve: async () => { reserved++; return c; } }, reserved: () => reserved };
+  }
+
+  it('takes the lock, runs the pass, and unlocks on the same reserved connection before releasing it', async () => {
+    const k = conn(true);
+    const r = await withPassLock(k.sql, 'ethereum-sepolia', async () => { k.calls.push('pass'); return 7; });
+    expect(r).toEqual({ ran: true, value: 7 });
+    expect(k.reserved()).toBe(1);
+    expect(k.calls).toEqual([
+      `SELECT pg_try_advisory_lock(hashtext($::text)) AS locked [${PASS_LOCK_NAMESPACE}ethereum-sepolia]`,
+      'pass',
+      `SELECT pg_advisory_unlock(hashtext($::text)) AS unlocked [${PASS_LOCK_NAMESPACE}ethereum-sepolia]`,
+      'release',
+    ]);
+  });
+
+  it('held by another pass: the pass does not run, nothing is unlocked, and the connection goes back', async () => {
+    const k = conn(false);
+    let ran = false;
+    expect(await withPassLock(k.sql, 'stellar-testnet', async () => { ran = true; })).toEqual({ ran: false });
+    expect(ran).toBe(false);
+    expect(k.calls).toEqual([`SELECT pg_try_advisory_lock(hashtext($::text)) AS locked [${PASS_LOCK_NAMESPACE}stellar-testnet]`, 'release']);
+  });
+
+  it('a pass that throws still unlocks and releases, and its error is the one thrown', async () => {
+    const k = conn(true);
+    await expect(withPassLock(k.sql, 'n', async () => { throw new Error('rpc down'); })).rejects.toThrow('rpc down');
+    expect(k.calls.slice(-2)).toEqual([`SELECT pg_advisory_unlock(hashtext($::text)) AS unlocked [${PASS_LOCK_NAMESPACE}n]`, 'release']);
+  });
+
+  it('an unlock that fails still releases the connection', async () => {
+    const k = conn(true, true);
+    await expect(withPassLock(k.sql, 'n', async () => 1)).rejects.toThrow('connection terminated');
+    expect(k.calls[k.calls.length - 1]).toBe('release');
+  });
 });

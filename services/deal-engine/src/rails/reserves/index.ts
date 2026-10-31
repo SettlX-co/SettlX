@@ -1,4 +1,5 @@
 import type { DealRepository } from '../../deal.repository';
+import { pg } from '../../db/client';
 import { stellarRail } from '../stellar';
 import { sepoliaRail } from '../sepolia';
 import { DEFAULT_POLICY, hotTarget, type Policy } from './plan';
@@ -72,21 +73,80 @@ export function reserveStore(repo: DealRepository): ReserveStore {
   };
 }
 
-/** One pass over every rail's reserves. `rotateNow` replaces every active vault at once (operators, tests). */
-export async function reservesPass(repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void, opts: { rotateNow?: string } = {}) {
-  const store = reserveStore(repo);
-  for (const d of reserveDrivers(decimals)) {
+/** One connection reserved from the pool (postgres-js `sql.reserve()`): every query on it runs in one Postgres session. */
+export interface PassLockConn {
+  (strings: TemplateStringsArray, ...values: any[]): PromiseLike<readonly any[]>;
+  release(): void;
+}
+export interface PassLockSql { reserve(): Promise<PassLockConn> }
+
+/** The advisory lock key of a rail's reserves pass: this namespace and the network, through hashtext. */
+export const PASS_LOCK_NAMESPACE = 'rails-reserves:';
+
+/**
+ * Run `fn` holding the Postgres session advisory lock of `network`'s reserve
+ * pass, or not at all: `{ ran: false }` when another pass holds it. Two
+ * passes at once (the background tick and the rotate endpoint, or two
+ * processes) would each read the same moves before either records its own,
+ * and plan every drain, refill and new vault twice (audit DE:M-3).
+ *
+ * The lock is a session lock, so it is taken and released on one connection
+ * reserved for the whole pass: on a pooled query, the unlock could run on
+ * another session and leave the lock held. If the unlock fails, the
+ * connection still goes back to the pool: a broken connection took its locks
+ * with it, and a live one is closed by postgres-js within its max_lifetime
+ * (30 to 60 minutes), which releases them.
+ */
+export async function withPassLock<T>(sql: PassLockSql, network: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+  const key = `${PASS_LOCK_NAMESPACE}${network}`;
+  const conn = await sql.reserve();
+  let held = false;
+  try {
+    const [row] = await conn`SELECT pg_try_advisory_lock(hashtext(${key}::text)) AS locked`;
+    held = row?.locked === true;
+    if (!held) return { ran: false };
+    return { ran: true, value: await fn() };
+  } finally {
+    try {
+      if (held) await conn`SELECT pg_advisory_unlock(hashtext(${key}::text)) AS unlocked`;
+    } finally {
+      conn.release();
+    }
+  }
+}
+
+/**
+ * One pass over every rail's reserves, one rail at a time and each under its
+ * own advisory lock (withPassLock). A rail whose lock another pass holds is
+ * skipped and named in `busy`: the background tick simply tries again next
+ * time; the rotate endpoint answers 409. `rotateNow` replaces every active
+ * vault at once (operators, tests). `deps` is for tests.
+ */
+export async function reservesPass(
+  repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void, opts: { rotateNow?: string } = {},
+  deps: { sql?: PassLockSql; drivers?: ReserveDriver[]; store?: ReserveStore } = {},
+): Promise<{ busy: string[] }> {
+  const store = deps.store ?? reserveStore(repo);
+  const sql: PassLockSql = deps.sql ?? pg;
+  const busy: string[] = [];
+  for (const d of deps.drivers ?? reserveDrivers(decimals)) {
     const policy = reservePolicy(decimals);
     if (opts.rotateNow && opts.rotateNow !== d.network) continue;
     try {
-      const r = await reservesTick(d, store, opts.rotateNow ? { ...policy, rotateAfterMs: 0 } : policy, log);
-      if (r.done.some((a) => a.kind !== 'activate') || r.executed) {
-        log(`reserves: ${d.network}`, { actions: r.done.map((a) => a.kind), executed: r.executed });
+      const r = await withPassLock(sql, d.network, () => reservesTick(d, store, opts.rotateNow ? { ...policy, rotateAfterMs: 0 } : policy, log));
+      if (!r.ran) {
+        busy.push(d.network);
+        log(`reserves: ${d.network}: skipped, another reserves pass is running`);
+        continue;
+      }
+      if (r.value.done.some((a) => a.kind !== 'activate') || r.value.executed) {
+        log(`reserves: ${d.network}`, { actions: r.value.done.map((a) => a.kind), executed: r.value.executed });
       }
     } catch (e) {
       log(`reserves pass failed: ${d.network}`, String(e));
     }
   }
+  return { busy };
 }
 
 /** Every wallet a rail's reserves sit in, what it holds, and whether the whole covers what is owed. */
