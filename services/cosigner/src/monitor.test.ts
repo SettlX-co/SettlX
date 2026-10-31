@@ -7,7 +7,7 @@ import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  alert, CANCELLED_ADVICE, UNKNOWN_SENDER_PAGES, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, EXECUTED_ADVICE, RECEIVED_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
+  alert, CANCELLED_ADVICE, UNKNOWN_SENDER_PAGES, unknownSenders, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, EXECUTED_ADVICE, RECEIVED_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
   payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
 } from './monitor';
 
@@ -771,6 +771,51 @@ test('a flood of unknown-sender receipts pages the first few, then one urgent su
   expect(st.pages).toHaveLength(UNKNOWN_SENDER_PAGES + 1);
   expect(st.pages.every((p) => p.urgent)).toBe(true);
   expect(st.pages[st.pages.length - 1].text).toBe(`Stellar: 3 more transfers from unknown senders to vaults this pass, totalling ${sum}; see the chain`);
+});
+
+test('the unknown-sender cap is per pass on EVM: one step reading several windows pages 5 receipts and one summary, not 5 per window', async () => {
+  const at = (n: number, from: string, value: bigint) => ({ ...transferTo(from, vault, value), blockNumber: n }) as ethers.Log;
+  const logs = [at(100, a(), 1n), at(101, a(), 2n), at(102, a(), 3n), at(2500, a(), 4n), at(2501, a(), 5n), at(2502, a(), 6n), at(4500, a(), 7n), at(4501, a(), 8n)];
+  const inner = evmSource(logs);
+  const src = {
+    filters: inner.filters,
+    getBlock: async () => ({ number: 4600 + 12, timestamp: fresh() }),
+    getLogs: async (f: ethers.Filter) => (await inner.getLogs(f)).filter((l) => l.blockNumber >= Number(f.fromBlock) && l.blockNumber <= Number(f.toBlock)),
+  };
+  const { pages, page } = pager();
+  const cur = { lastDone: 0 };
+  expect(await evmStep(src, W(), audit(), page, cur, () => undefined)).toBe(true);
+  expect(src.filters.filter((f) => f.fromBlock !== undefined && f.address === token && (f.topics ?? [])[2] !== undefined).length).toBeGreaterThanOrEqual(3); // several windows were read
+  expect(pages).toHaveLength(UNKNOWN_SENDER_PAGES + 1);
+  expect(pages.slice(0, UNKNOWN_SENDER_PAGES).every((p) => p.urgent && p.text.includes('received'))).toBe(true);
+  expect(pages[UNKNOWN_SENDER_PAGES]).toEqual({ urgent: true, text: 'Sepolia: 3 more transfers from unknown senders to vaults this pass, totalling 21; see the chain' });
+});
+
+test('an unknown-sender summary that cannot be delivered stays owed and goes out with the next pass; the next pass has a fresh cap', async () => {
+  const sent: Page[] = [];
+  let down = true;
+  const page = async (text: string, urgent: boolean) => {
+    if (down && text.includes('more transfer')) throw new Error('webhook down');
+    sent.push({ text, urgent });
+  };
+  const u = unknownSenders(page, 'Sepolia');
+  for (let i = 0; i < UNKNOWN_SENDER_PAGES + 1; i++) await u.page(`r${i}`, 1n);
+  await expect(u.flush()).rejects.toThrow('webhook down');
+  down = false;
+  await u.flush();
+  expect(sent.map((x) => x.text)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'Sepolia: 1 more transfer from unknown senders to vaults this pass, totalling 1; see the chain']);
+  await u.page('fresh', 1n);
+  expect(sent[sent.length - 1].text).toBe('fresh'); // the cap started again
+});
+
+test('a Stellar transfer whose amount cannot be read is counted in the summary, which says its total excludes it', async () => {
+  const odd = ev(sasset, [sym('transfer'), addr(Keypair.random().publicKey()), addr(svault)], nativeToScVal({ to_muxed_id: nativeToScVal(5n, { type: 'u64' }) }));
+  const events = [...Array.from({ length: UNKNOWN_SENDER_PAGES }, (_, i) => sxfer(Keypair.random().publicKey(), svault, BigInt(i + 1))),
+    odd, sxfer(Keypair.random().publicKey(), svault, 10n)];
+  const { pages, page } = pager();
+  await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
+  expect(pages[pages.length - 1]).toEqual({ urgent: true,
+    text: 'Stellar: 2 more transfers from unknown senders to vaults this pass, totalling 10 (excluding 1 transfer whose amount could not be read); see the chain' });
 });
 
 // ---------------- delivery and stalls ----------------

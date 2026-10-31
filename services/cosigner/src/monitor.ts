@@ -257,18 +257,28 @@ export const UNKNOWN_SENDER_PAGES = 5;
 /**
  * Anyone can send dust to a vault, so unknown-sender receipts are capped per
  * pass and chain: the first UNKNOWN_SENDER_PAGES page one by one, the rest are
- * counted and summed and paged once by `flush`, urgently.
+ * counted and summed and paged once by `flush`, urgently (the summary says how
+ * many transfers' amounts could not be read, when any). One counter serves a
+ * whole pass (EVM: every read window of a step); `flush` ends the pass and
+ * starts the next with a fresh cap. A summary that cannot be delivered stays
+ * owed: it is kept and sent by the next flush.
  */
-function unknownSenders(page: Page, chain: string) {
-  let paged = 0; let more = 0; let total = 0n;
+export type UnknownSenders = ReturnType<typeof unknownSenders>;
+export function unknownSenders(page: Page, chain: string) {
+  let paged = 0; let more = 0; let total = 0n; let unread = 0;
+  const plural = (n: number) => (n === 1 ? 'transfer' : 'transfers');
   return {
     async page(text: string, amount: unknown): Promise<void> {
       if (paged < UNKNOWN_SENDER_PAGES) { paged++; await page(text, true); return; }
       more++;
-      if (typeof amount === 'bigint') total += amount;
+      if (typeof amount === 'bigint') total += amount; else unread++;
     },
     async flush(): Promise<void> {
-      if (more > 0) await page(`${chain}: ${more} more transfers from unknown senders to vaults this pass, totalling ${total}; see the chain`, true);
+      if (more > 0) {
+        await page(`${chain}: ${more} more ${plural(more)} from unknown senders to vaults this pass, totalling ${total}`
+          + `${unread > 0 ? ` (excluding ${unread} ${plural(unread)} whose amount could not be read)` : ''}; see the chain`, true);
+      }
+      paged = 0; more = 0; total = 0n; unread = 0;
     },
   };
 }
@@ -510,11 +520,12 @@ function learnVault(w: EvmWatch, l: ethers.Log): void {
 }
 
 /**
- * Page on everything in blocks [fromBlock, toBlock]. Throws (cursor must not
+ * Page on everything in blocks [fromBlock, toBlock] (`shared`: the pass's unknown-sender counter, flushed by the caller). Throws (cursor must not
  * move) if any read or page fails. Every log of the range is read before the
  * first page, so a range that fails to read has paged nothing.
  */
-export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, page: Page, fromBlock: number, toBlock: number): Promise<void> {
+export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, page: Page, fromBlock: number, toBlock: number,
+  shared?: UnknownSenders): Promise<void> {
   const contracts = new Map<string, [string, ethers.Interface]>([
     [w.registry.toLowerCase(), ['registry', REGISTRY]],
     [w.factory.toLowerCase(), ['factory', FACTORY]],
@@ -566,7 +577,8 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     await page(`Sepolia payout float sent ${value} to ${ev.args.to} (above PAYOUT_ALERT_ABOVE, ${w.payoutAlertAbove}) (tx ${l.transactionHash})`, true);
   }
 
-  const strangers = unknownSenders(page, 'Sepolia');
+  // One counter per pass: evmStep passes its own across every window it reads; a direct call is one pass.
+  const strangers = shared ?? unknownSenders(page, 'Sepolia');
   for (const l of vaultLogs) {
     const addr = l.address.toLowerCase();
     if (addr === w.token.toLowerCase()) {
@@ -599,7 +611,7 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
       await page(`Sepolia vault ${l.address} ${describe(ev)} (tx ${l.transactionHash})`, true);
     }
   }
-  await strangers.flush();
+  if (!shared) await strangers.flush();
 }
 
 /** Blocks behind the head before a block is read, so a short reorg cannot hide an event behind the cursor. */
@@ -621,7 +633,7 @@ const EVM_CHUNKS_PER_STEP = 20;
  */
 export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
   cur: { lastDone: number }, onCursor: (block: number) => void, pending: string[] = [],
-  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS)): Promise<boolean> {
+  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS), strangers: UnknownSenders = unknownSenders(page, 'Sepolia')): Promise<boolean> {
   while (pending.length > 0) {
     await page(pending[0], true);
     pending.shift();
@@ -651,31 +663,38 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
     cur.lastDone = to;
     onCursor(to);
   };
-  for (; budget > 0 && w.vaults.syncedTo >= cur.lastDone && confirmed > cur.lastDone; budget--) {
-    const from = cur.lastDone + 1;
-    const to = Math.min(confirmed, cur.lastDone + EVM_SPAN);
-    try {
-      await pollEvm(src, w, audit, page, from, to);
-    } catch (e) {
-      if (!(e instanceof OverfullBlock) || e.block <= from) throw e;
-      // Everything before the EARLIEST unreadable block is read and paged (another query of the chunk
-      // may fail earlier than the first one did); the watch then stalls on that block.
-      let first = e;
-      for (;;) {
-        try {
-          await pollEvm(src, w, audit, page, from, first.block - 1);
-          done(first.block - 1);
-          break;
-        } catch (e2) {
-          if (!(e2 instanceof OverfullBlock)) throw e2;
-          first = e2; // strictly earlier than before: the range read was [from, first.block - 1]
-          if (first.block <= from) break;
+  // The unknown-sender summary of everything this step read goes out once, before the step ends or stalls.
+  try {
+    for (; budget > 0 && w.vaults.syncedTo >= cur.lastDone && confirmed > cur.lastDone; budget--) {
+      const from = cur.lastDone + 1;
+      const to = Math.min(confirmed, cur.lastDone + EVM_SPAN);
+      try {
+        await pollEvm(src, w, audit, page, from, to, strangers);
+      } catch (e) {
+        if (!(e instanceof OverfullBlock) || e.block <= from) throw e;
+        // Everything before the EARLIEST unreadable block is read and paged (another query of the chunk
+        // may fail earlier than the first one did); the watch then stalls on that block.
+        let first = e;
+        for (;;) {
+          try {
+            await pollEvm(src, w, audit, page, from, first.block - 1, strangers);
+            done(first.block - 1);
+            break;
+          } catch (e2) {
+            if (!(e2 instanceof OverfullBlock)) throw e2;
+            first = e2; // strictly earlier than before: the range read was [from, first.block - 1]
+            if (first.block <= from) break;
+          }
         }
+        throw first;
       }
-      throw first;
+      done(to);
     }
-    done(to);
+  } catch (e) {
+    await strangers.flush().catch((e2) => console.error('Sepolia unknown-sender summary not delivered:', e2 instanceof Error ? e2.message : e2));
+    throw e;
   }
+  await strangers.flush();
   if (stale) throw new Stalled(stale);
   return cur.lastDone >= confirmed;
 }
@@ -686,7 +705,8 @@ export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, p
   maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS): () => Promise<boolean> {
   const cur = { lastDone };
   const head = headWatch(maxHeadAgeSecs);
-  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending, head), page, stallMs);
+  const strangers = unknownSenders(page, 'Sepolia'); // kept across passes: a summary owed stays owed
+  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending, head, strangers), page, stallMs);
 }
 
 // ---------------- Stellar ----------------
@@ -800,7 +820,7 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
     const source = from === w.hot ? 'the hot wallet' : from.startsWith('C') && await isBuilt(from) ? 'another registry-built vault' : null;
     const text = `Stellar vault ${to} received ${amount === undefined ? fmt(data) : amount} from ${from} (${source ?? 'unknown sender'})`
       + ` (tx ${e.txHash})${source ? '' : ` -- ${RECEIVED_ADVICE}`}`;
-    if (source === null) await strangers.page(text, amount);
+    if (source === null) await strangers.page(text, amount); // an unreadable amount is counted, not summed
     else await page(text, false);
   }
   await strangers.flush();
