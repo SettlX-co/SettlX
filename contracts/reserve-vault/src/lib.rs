@@ -12,6 +12,7 @@ pub trait Registry {
     fn is_vault(env: Env, who: Address) -> bool;
     fn admin(env: Env) -> Address;
     fn is_senior_guardian(env: Env, who: Address) -> bool;
+    fn is_rescue_vetoed(env: Env, who: Address) -> bool;
 }
 
 /// The one thing asked of another vault: how many of its owners are healthy.
@@ -46,6 +47,25 @@ pub enum Key {
 /// owners start a transfer; it waits `delay` -- enforced here, not by the
 /// caller -- and any one owner not declared compromised can cancel it. It can
 /// only ever pay an address the registry lists, checked again at execution.
+///
+/// Declaring a leaked owner key compromised (two guardians, or the registry
+/// admin; only the admin for a stamped key) stops that key from proposing,
+/// cancelling or rescuing. So a stolen owner 0 -- the vault's own server key --
+/// can neither move nor freeze the vault. A stolen stamped key (the co-signer
+/// or the cold key, owners of every vault) can cancel every pending transfer on
+/// every vault until the admin declares it: a freeze bounded by the multisig's
+/// reaction time.
+///
+/// Stranded. With fewer than two healthy owners, one healthy owner may queue a
+/// rescue (`rescue`), and with none the admin may, co-signed by a senior
+/// guardian (`admin_rescue`): only into another vault the registry built and
+/// lists, with two healthy owners, and that no guardian has vetoed as a rescue
+/// target (registry `veto_rescue_target`). The target is checked again when it
+/// runs, so one guardian can stop a rescue by vetoing its target, before it is
+/// queued or during its delay. While one honest guardian holds the role and
+/// watches, a compromised admin multisig cannot rescue a vault into a target of
+/// its choosing for at least the registry's guardian-removal delay (see
+/// vault-registry, "What this guarantees").
 #[contract]
 pub struct ReserveVault;
 
@@ -91,10 +111,18 @@ fn queue(env: &Env, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
     id
 }
 
+/// A guardian (or the admin) vetoed this vault as a rescue target: the
+/// guardians' answer to a compromised admin rescuing into a vault of its own.
+fn target_not_vetoed(env: &Env, to: &Address) {
+    if registry(env).is_rescue_vetoed(to) { panic!("rescue target vetoed"); }
+}
+
 /// A rescue's target rules and queueing, shared by `rescue` and `admin_rescue`:
-/// another registry vault, never this one, with two healthy owners of its own.
+/// another registry vault, never this one, not vetoed as a rescue target, with
+/// two healthy owners of its own.
 fn queue_rescue(env: &Env, to: Address, amount: i128, salt: BytesN<32>, by: Address) -> BytesN<32> {
     if to == env.current_contract_address() || !registry(env).is_vault(&to) { panic!("not a vault"); }
+    target_not_vetoed(env, &to);
     target_is_healthy(env, &to);
     let id = queue(env, to, amount, salt);
     let rk = Key::Rescue(id.clone());
@@ -139,9 +167,10 @@ impl ReserveVault {
 
     /// The way out for a vault that has fewer than two healthy owners: one
     /// healthy owner queues the whole balance, or part of it, to another
-    /// vault the registry lists. It waits the same delay as any transfer, and
-    /// any healthy owner can cancel it. While two owners are healthy it is
-    /// refused, so no single key can use it.
+    /// vault the registry lists and no guardian has vetoed as a rescue target.
+    /// It waits the same delay as any transfer, and any healthy owner can
+    /// cancel it. While two owners are healthy it is refused, so no single key
+    /// can use it.
     pub fn rescue(env: Env, owner: Address, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
         owner.require_auth();
         if !is_owner(&env, &owner) { panic!("not an owner"); }
@@ -156,7 +185,8 @@ impl ReserveVault {
     /// is refused, so the admin does not stand in for the owners. The admin
     /// does not act alone: a guardian who has held the role for a full registry
     /// delay and is not declared must authorise this same call, so the admin
-    /// cannot first dismiss or outwait every guardian who could object.
+    /// cannot first dismiss or outwait every guardian who could object; and
+    /// any one guardian can still stop it by vetoing the target.
     pub fn admin_rescue(env: Env, guardian: Address, to: Address, amount: i128, salt: BytesN<32>) -> BytesN<32> {
         let r = registry(&env);
         let admin = r.admin();
@@ -178,6 +208,8 @@ impl ReserveVault {
         if !registry(&env).is_destination(&p.to) { panic!("not a destination"); }
         let rk = Key::Rescue(id.clone());
         if env.storage().persistent().has(&rk) {
+            // A veto cast during the delay stops the rescue; an ordinary transfer ignores it.
+            target_not_vetoed(&env, &p.to);
             target_is_healthy(&env, &p.to);
             env.storage().persistent().remove(&rk);
         }

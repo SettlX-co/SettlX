@@ -20,6 +20,9 @@ impl FakeRegistry {
     pub fn is_vault(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&2u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_destination(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&0u32).map(|m| m.contains_key(who)).unwrap_or(false) }
     pub fn is_compromised(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&1u32).map(|m| m.contains_key(who)).unwrap_or(false) }
+    /// Vetoes `who` as a rescue target, as one guardian (or the admin) does on the real registry.
+    pub fn veto(env: Env, who: Address) { let mut m: Map<Address, bool> = env.storage().instance().get(&5u32).unwrap_or(Map::new(&env)); m.set(who, true); env.storage().instance().set(&5u32, &m); }
+    pub fn is_rescue_vetoed(env: Env, who: Address) -> bool { env.storage().instance().get::<u32, Map<Address, bool>>(&5u32).map(|m| m.contains_key(who)).unwrap_or(false) }
 }
 
 const DAY: u64 = 86_400;
@@ -729,4 +732,94 @@ fn an_admin_rescue_id_cannot_be_reused() {
     let s = salt(&t.env, 72);
     t.v.admin_rescue(&t.g, &other, &5, &s);
     assert!(t.v.try_admin_rescue(&t.g, &other, &5, &s).is_err());
+}
+
+// ---- a vetoed rescue target: one guardian (or the admin) stops every rescue into it, and nothing else ----
+
+#[test]
+#[should_panic(expected = "rescue target vetoed")]
+fn an_owners_rescue_into_a_vetoed_vault_is_refused() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.reg.veto(&other);
+    t.v.rescue(&t.o[2], &other, &1_000, &salt(&t.env, 80));
+}
+
+#[test]
+#[should_panic(expected = "rescue target vetoed")]
+fn an_admin_rescue_into_a_vetoed_vault_is_refused() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    t.reg.veto(&other);
+    t.v.admin_rescue(&t.g, &other, &1_000, &salt(&t.env, 81));
+}
+
+#[test]
+#[should_panic(expected = "rescue target vetoed")]
+fn a_rescue_queued_before_the_veto_is_refused_at_execute() {
+    let t = setup();
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    let id = t.v.rescue(&t.o[2], &other, &1_000, &salt(&t.env, 82));
+    t.reg.veto(&other);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.v.execute(&id);
+}
+
+#[test]
+#[should_panic(expected = "rescue target vetoed")]
+fn an_admin_rescue_queued_before_the_veto_is_refused_at_execute() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    let id = t.v.admin_rescue(&t.g, &other, &1_000, &salt(&t.env, 83));
+    t.reg.veto(&other);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.v.execute(&id);
+}
+
+#[test]
+fn a_refused_vetoed_rescue_leaves_the_balance_where_it_was() {
+    let t = setup();
+    let other = sibling(&t);
+    strand(&t);
+    let id = t.v.admin_rescue(&t.g, &other, &1_000, &salt(&t.env, 84));
+    t.reg.veto(&other);
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    assert!(t.v.try_execute(&id).is_err());
+    assert!(t.v.pending(&id).is_some());
+    assert!(!t.v.spent(&id));
+    assert_eq!(t.tok.balance(&other), 0);
+    assert_eq!(t.tok.balance(&t.v.address), 1_000);
+}
+
+#[test]
+fn an_ordinary_transfer_into_a_vetoed_vault_still_runs_even_if_proposed_before_the_veto() {
+    let t = setup();
+    let other = sibling(&t);
+    let before = t.v.propose(&t.o[0], &t.o[1], &other, &300, &salt(&t.env, 85));
+    t.reg.veto(&other);
+    let after = t.v.propose(&t.o[1], &t.o[2], &other, &200, &salt(&t.env, 86));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.v.execute(&before);
+    t.v.execute(&after);
+    assert_eq!(t.tok.balance(&other), 500);
+}
+
+#[test]
+fn a_veto_on_one_vault_leaves_rescues_into_another_open() {
+    let t = setup();
+    let vetoed = sibling(&t);
+    let other = sibling(&t);
+    t.reg.declare(&t.o[0]);
+    t.reg.declare(&t.o[1]);
+    t.reg.veto(&vetoed);
+    let id = t.v.rescue(&t.o[2], &other, &1_000, &salt(&t.env, 87));
+    t.env.ledger().with_mut(|l| l.timestamp += DAY);
+    t.v.execute(&id);
+    assert_eq!(t.tok.balance(&other), 1_000);
 }
