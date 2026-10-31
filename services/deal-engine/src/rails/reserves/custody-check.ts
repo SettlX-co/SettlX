@@ -59,13 +59,21 @@
  *       medium; no signer (a signed payload's embedded key included) is a
  *       platform key;
  *   - the co-signer and the cold key are distinct and protected (stamped);
+ *   - the pair the factory (Sepolia) or the registry (Stellar) stamps now is
+ *     SettlX's own: RAILS_<NET>_COSIGNER and RAILS_<NET>_COLD, or during a
+ *     replacement the RAILS_<NET>_NEXT_ pair, as the deal-engine is configured
+ *     (stamped-keys.ts). The chain's pair is what the multisig last set, so
+ *     it is never what the check compares with (final review I-1);
  *   - guardians: every configured guardian holds the role; at least two, and
  *     two senior; none is the co-signer, the cold key, the admin or an
  *     operator key; and the operator keys, co-signer, cold key and admin are
  *     each asked whether they hold the guardian role (any hit is a finding);
  *   - every live vault: built by the registry, owners [the key kept here,
  *     the co-signer, the cold key], all three healthy, listed once ACTIVE,
- *     and the database holds exactly one key row for it, owner 0's;
+ *     and the database holds exactly one key row for it, owner 0's; and its
+ *     owner 1 and owner 2 a pair SettlX stamps (as above), so a vault built
+ *     after the multisig changed the keys is a finding whatever the factory
+ *     says now;
  *   - every retired vault: no key row in the database and no balance.
  * Sepolia only:
  *   - the operator holds no FACTORY_ROLE; the escrow and the payout point at
@@ -110,6 +118,7 @@ import { sepoliaRail } from '../sepolia';
 import { assetBalance, stellarRail } from '../stellar';
 import { readContract } from '../soroban';
 import { vaultDelaySecs } from './delay';
+import { describeExpected, expectedKeysFromEnv, isSettlxPair, keyVars, type ExpectedKeys } from './stamped-keys';
 
 const DAY = 86400;
 /** The guardian-removal delay an acceptance run requires (the deploy scripts' default). */
@@ -176,8 +185,11 @@ export interface CustodyFacts {
   guardians: GuardianFact[];
   /** Forbidden addresses holding any role, and known keys holding the guardian role. */
   roleHits: RoleHit[];
+  /** The pair the factory (Sepolia) or the registry (Stellar) stamps into a vault built now. */
   cosigner: string; cold: string;
   cosignerProtected: boolean; coldProtected: boolean;
+  /** The pairs SettlX stamps, from the deal-engine's own configuration (RAILS_<NET>_COSIGNER, _COLD, _NEXT_*). */
+  expected: ExpectedKeys;
   vaults: VaultFact[];
   retired: { address: string; balance: bigint; keyOwners: string[] }[];
   legacyTreasuryBalance: bigint;
@@ -364,6 +376,11 @@ export function evaluate(f: CustodyFacts): string[] {
   if (same(f.cosigner, f.cold)) out.push(`${n}: the co-signer and the cold key are the same key`);
   if (!f.cosignerProtected) out.push(`${n}: co-signer ${f.cosigner} is not protected on the registry`);
   if (!f.coldProtected) out.push(`${n}: cold key ${f.cold} is not protected on the registry`);
+  // I-1: the pair the chain stamps is whatever the multisig last set; SettlX's own pair is the configuration's.
+  if (!isSettlxPair(f.expected, f.cosigner, f.cold)) {
+    const vars = keyVars(n);
+    out.push(`${n}: the ${n === 'stellar-testnet' ? 'registry' : 'factory'} stamps (${f.cosigner}, ${f.cold}), not SettlX's pair ${describeExpected(f.expected)} (${vars.cosigner}, ${vars.cold}): the multisig changed the keys; every vault built since carries them (runbook §8, KeysChanged / keys)`);
+  }
 
   // R-05: guardians, off this host and distinct from every other role.
   const adminKeys = [f.expectedAdmin, ...f.admins.flatMap((a) => a.holders)];
@@ -392,6 +409,9 @@ export function evaluate(f: CustodyFacts): string[] {
     if (!same(owner0, v.dbOwner0)) out.push(`${n}: vault ${v.address} owner 0 is not the key the database holds`);
     if (!same(v.owners[1] ?? '', f.cosigner)) out.push(`${n}: vault ${v.address} owner 1 is not the co-signer`);
     if (!same(v.owners[2] ?? '', f.cold)) out.push(`${n}: vault ${v.address} owner 2 is not the cold key`);
+    if (!isSettlxPair(f.expected, v.owners[1] ?? '', v.owners[2] ?? '')) {
+      out.push(`${n}: vault ${v.address} (${v.status}) carries stamped keys that are not SettlX's (${v.owners[1] ?? '?'}, ${v.owners[2] ?? '?'}): the multisig changed the keys`);
+    }
     if (v.owners.length !== 3) out.push(`${n}: vault ${v.address} has ${v.owners.length} owners (exactly 3)`);
     if (!v.registryBuilt) out.push(`${n}: vault ${v.address} was not built by the registry`);
     if (v.healthyOwners < 3) out.push(`${n}: vault ${v.address} has ${v.healthyOwners} healthy owner(s); an owner key is declared compromised`);
@@ -654,6 +674,8 @@ export interface SepoliaCheckDeps {
     minSafeThreshold: number;
     /** CUSTODY_SAFE_PROXY_FACTORIES, CUSTODY_SAFE_SINGLETONS and CUSTODY_SAFE_FALLBACK_HANDLERS (defaults: DEFAULT_SAFE_*). */
     safeProxyFactories: string[]; safeSingletons: string[]; safeFallbackHandlers: string[];
+    /** RAILS_SEPOLIA_COSIGNER, RAILS_SEPOLIA_COLD (and the _NEXT_ pair): what every vault must carry. */
+    expected: ExpectedKeys;
   };
   registry: Access & {
     GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; guardianRemovalDelay: Read<[]>;
@@ -823,6 +845,7 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
     guardians, roleHits, cosigner, cold,
     cosignerProtected: bool(await d.registry.protectedKey(cosigner), 'registry.protectedKey(cosigner)'),
     coldProtected: bool(await d.registry.protectedKey(cold), 'registry.protectedKey(cold)'),
+    expected: c.expected,
     vaults, retired: rows.retired,
     legacyTreasuryBalance: c.legacyTreasury ? big(await d.balanceOf(c.legacyTreasury), 'legacy Treasury balance') : 0n,
     legacyPaused,
@@ -853,7 +876,8 @@ export interface StellarCheckDeps {
   operatorKeys: string[];
   /** The rail's passphrase is the Stellar testnet's. */
   testnet: boolean;
-  config: { admin: string; guardians: string[]; requiredDelay: number; minDelay?: number };
+  /** `expected`: RAILS_STELLAR_COSIGNER, RAILS_STELLAR_COLD (and the _NEXT_ pair): what every vault must carry. */
+  config: { admin: string; guardians: string[]; requiredDelay: number; minDelay?: number; expected: ExpectedKeys };
   /** A retired vault's balance: a contract's token balance, or a classic account's (0 once merged). */
   balanceOf(address: string): Promise<bigint>;
   /** Horizon's account record (loadAccount): thresholds and signers. NotFoundError when there is none. */
@@ -916,6 +940,7 @@ export async function stellarFacts(d: StellarCheckDeps): Promise<CustodyFacts> {
     guardians, roleHits, cosigner, cold,
     cosignerProtected: bool(await reg('is_protected', [a(cosigner)]), 'registry.is_protected(cosigner)'),
     coldProtected: bool(await reg('is_protected', [a(cold)]), 'registry.is_protected(cold)'),
+    expected: d.config.expected,
     vaults, retired: rows.retired, legacyTreasuryBalance: 0n, legacyPaused: [], governanceKeyInEnv: false, wiring: [],
     notChecked: [],
     adminMultisig: await stellarAdminFact(d, admin),
@@ -1046,7 +1071,7 @@ async function main() {
       const rail = sepoliaRail();
       const missing = [
         ...(rail ? [] : ['the Sepolia rail (RAILS_SEPOLIA_*)']),
-        ...['RAILS_SEPOLIA_REGISTRY', 'RAILS_SEPOLIA_FACTORY', 'CUSTODY_ADMIN'].filter((k) => !env[k]),
+        ...['RAILS_SEPOLIA_REGISTRY', 'RAILS_SEPOLIA_FACTORY', 'CUSTODY_ADMIN', 'RAILS_SEPOLIA_COSIGNER', 'RAILS_SEPOLIA_COLD'].filter((k) => !env[k]),
       ];
       if (!rail || missing.length) return { missing };
       const p = rail.provider;
@@ -1069,6 +1094,7 @@ async function main() {
           hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
           minDelay, minSafeThreshold, safeProxyFactories, safeSingletons, safeFallbackHandlers,
+          expected: expectedKeysFromEnv('ethereum-sepolia', env),
         },
         registry: new ethers.Contract(registry, abi('VaultRegistry'), p) as any,
         factory: new ethers.Contract(env.RAILS_SEPOLIA_FACTORY!, abi('VaultFactory'), p) as any,
@@ -1096,7 +1122,7 @@ async function main() {
       const rail = stellarRail();
       const missing = [
         ...(rail ? [] : ['the Stellar rail (RAILS_STELLAR_*)']),
-        ...['RAILS_STELLAR_REGISTRY', 'CUSTODY_STELLAR_ADMIN'].filter((k) => !env[k]),
+        ...['RAILS_STELLAR_REGISTRY', 'CUSTODY_STELLAR_ADMIN', 'RAILS_STELLAR_COSIGNER', 'RAILS_STELLAR_COLD'].filter((k) => !env[k]),
       ];
       if (!rail || missing.length) return { missing };
       const d = { server: rail.soroban, passphrase: rail.passphrase, source: rail.sponsor };
@@ -1106,7 +1132,10 @@ async function main() {
         read, registry: env.RAILS_STELLAR_REGISTRY!,
         operatorKeys: [rail.sponsor.publicKey(), rail.treasury.publicKey(), rail.feeAccount],
         testnet: rail.passphrase === Networks.TESTNET,
-        config: { admin: env.CUSTODY_STELLAR_ADMIN!, guardians: list(env, 'CUSTODY_STELLAR_GUARDIANS'), requiredDelay: vaultDelaySecs('stellar-testnet', env), minDelay },
+        config: {
+          admin: env.CUSTODY_STELLAR_ADMIN!, guardians: list(env, 'CUSTODY_STELLAR_GUARDIANS'), requiredDelay: vaultDelaySecs('stellar-testnet', env), minDelay,
+          expected: expectedKeysFromEnv('stellar-testnet', env),
+        },
         balanceOf: (x) => retiredStellarBalance(x, () => read(sac, 'balance', [new Address(x).toScVal()]), () => assetBalance(rail, x, 7)),
         account: (x) => rail.horizon.loadAccount(x),
         repo,

@@ -199,9 +199,9 @@ function fakeRepo() {
         const row = rows.find((x) => x.id === id)!;
         return row.owners.map((o) => keyRows.get(id)?.find((k) => k.owner === o)?.secret).filter((s): s is string => !!s);
       },
-      addRailVault: async (v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }) => {
+      addRailVault: async (v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null; status?: 'ANNOUNCED' | 'QUARANTINED' }) => {
         const id = `v2-${++n}`;
-        rows.push({ id, network: v.network, address: v.address, status: 'ANNOUNCED', owners: v.owners, replaces: v.replaces });
+        rows.push({ id, network: v.network, address: v.address, status: v.status ?? 'ANNOUNCED', owners: v.owners, replaces: v.replaces });
         keyRows.set(id, [{ owner: v.owners[0], secret: v.serverSecret }]);
         r.afterAdd();
         return id;
@@ -221,11 +221,14 @@ function fakeStellar() {
   const built = new Set<string>();
   const paid: { from: string; signers: string[]; to: string; amount: bigint }[] = [];
   const owners = new Map<string, string[]>();
+  /** v2 vaults whose stamped pair is not SettlX's (final review I-1), by address. */
+  const foreign = new Map<string, [string, string]>();
   let created = 0;
   return {
-    stroops, built, paid, owners, created: () => created,
+    stroops, built, paid, owners, foreign, created: () => created,
     deps: {
       decimals: 6,
+      foreignKeys: async (a: string) => foreign.get(a) ?? null,
       createVault: async () => {
         created++;
         const address = StrKey.encodeContract(Buffer.from(ethers.randomBytes(32)));
@@ -254,6 +257,9 @@ function setup() {
   const x = fakeStellar();
   const cosigner = rnd(); const cold = rnd();
   let sepoliaCreated = 0;
+  /** v2 Sepolia vaults whose stamped pair is not SettlX's (final review I-1), by lower-case address; `nextForeign` stamps the next one built. */
+  const foreign = new Map<string, [string, string]>();
+  const stamp = { nextForeign: undefined as [string, string] | undefined };
 
   // Three legacy Sepolia vaults: two live, one already retired and empty.
   const evm = [0, 1, 2].map(() => {
@@ -309,10 +315,12 @@ function setup() {
       balanceOf: async (a) => w.bal(a),
       now: async () => w.t,
       factoryBuilt: async (a) => w.v2.has(lc(a)),
+      foreignKeys: async (a) => foreign.get(lc(a)) ?? null,
       createVault: async () => {
         sepoliaCreated++;
         const address = rnd();
         w.v2.add(lc(address));
+        if (stamp.nextForeign) { foreign.set(lc(address), stamp.nextForeign); stamp.nextForeign = undefined; }
         return { address, owners: [rnd(), cosigner, cold], serverSecret: ethers.Wallet.createRandom().privateKey, activeAt: new Date() };
       },
     },
@@ -337,7 +345,7 @@ function setup() {
     throw new Error('never finished');
   };
   return {
-    w, r, x, deps, evm, evmIds, stellarVault, stellarId, sks, log, run, drive, load,
+    w, r, x, deps, evm, evmIds, stellarVault, stellarId, sks, log, run, drive, load, foreign, stamp,
     persisted: () => persisted, failSave: (nth: number) => saveFaults.push(saves + nth),
     sepoliaCreated: () => sepoliaCreated,
     v2Of: (oldId: string) => { const id = load().newVaults[oldId]; return r.rows.find((x2) => x2.id === id)!; },
@@ -518,6 +526,52 @@ describe('phase 3: draining', () => {
     f.deps.sepolia.createVault = async () => { const v = await create(); f.w.v2.delete(lc(v.address)); return v; };
     await expect(f.run()).rejects.toThrow(/phase 2 .*not a vault the custody v2 registry built/);
     expect(f.writesOf('announce')).toHaveLength(0);
+  });
+});
+
+describe('final review I-1: money moves only into v2 vaults stamped with SettlX\'s own pair', () => {
+  test('a v2 vault that comes back with another pair is recorded QUARANTINED and the run stops; once the keys are SettlX\'s again it goes on', async () => {
+    const f = setup();
+    f.stamp.nextForeign = ['0x00000000000000000000000000000000000000aa', '0x00000000000000000000000000000000000000bb'];
+    await expect(f.run()).rejects.toThrow(/phase 1 .*carries stamped keys that are not SettlX's \(0x0+aa, 0x0+bb\): the multisig changed the keys .*recorded QUARANTINED and not used/);
+    const q = f.r.rows.filter((v) => v.status === 'QUARANTINED');
+    expect(q).toHaveLength(1);
+    expect(q[0].replaces).toBeNull();
+    expect(Object.values(f.load().newVaults)).not.toContain(q[0].id);
+    // The rerun builds a vault with SettlX's pair in its place, and the quarantined one is never a target.
+    await f.drive();
+    expect(f.load().phase).toBe(DONE_PHASE);
+    expect(f.w.bal(q[0].address)).toBe(0n);
+    expect(f.writesOf('announce').filter((x) => lc(String(x.args[0])) === lc(q[0].address))).toHaveLength(0);
+  });
+
+  test('a target whose pair is found not SettlX\'s before phase 3 receives nothing: no sweep, drain or proposal', async () => {
+    const f = setup();
+    await f.run(); // phase 1 done, phase 2 waits the old registry's delay
+    const sink = f.r.rows.find((v) => v.id === f.load().sink)!;
+    f.foreign.set(lc(sink.address), ['0x00000000000000000000000000000000000000aa', '0x00000000000000000000000000000000000000bb']);
+    f.w.t += REGISTRY_DELAY + 1;
+    await expect(f.run()).rejects.toThrow(/carries stamped keys that are not SettlX's .*refusing to send to it/);
+    expect(f.w.bal(sink.address)).toBe(0n);
+    expect(f.writesOf('sweepTo')).toHaveLength(0);
+    expect(f.writesOf('drain')).toHaveLength(0);
+    expect(f.writesOf('propose')).toHaveLength(0);
+  });
+
+  test('a Stellar v2 target with another pair is refused too', async () => {
+    const f = setup();
+    await f.run();
+    const target = f.v2Of(f.stellarId);
+    f.x.foreign.set(target.address, ['GA', 'GB']);
+    let refused: Error | undefined;
+    for (let i = 0; i < 6 && !refused; i++) {
+      f.w.t += TREASURY_DELAY + 1;
+      const r = await f.run().catch((e) => e);
+      if (r instanceof Error) refused = r;
+    }
+    expect(refused?.message).toMatch(/phase 3 .*carries stamped keys that are not SettlX's \(GA, GB\)/);
+    expect(f.x.paid).toEqual([]);
+    expect(f.x.stroops.get(target.address) ?? 0n).toBe(0n);
   });
 });
 

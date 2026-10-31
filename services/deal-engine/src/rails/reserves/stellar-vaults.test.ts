@@ -2,12 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { Keypair, StrKey, scValToNative } from '@stellar/stellar-sdk';
 import { NotSent } from '../outcome';
 import { stellarReserveDriver } from './stellar-vaults';
+import { ForeignStampedKeys } from './stamped-keys';
 
 // Real-format addresses: the driver encodes every one of them as an ScAddress.
 const G = () => Keypair.random().publicKey();
 const C = () => StrKey.encodeContract(randomBytes(32));
 const CREG = C(); const CASSET = C(); const CVAULT = C(); const CLISTED = C(); const CGONE = C();
 const GCO = G(); const GCOLD = G(); const GHOT = G(); const GOWNER0 = G();
+/** SettlX's own stamped pair, as RAILS_STELLAR_COSIGNER / RAILS_STELLAR_COLD configure it. */
+const EXPECTED = { cosigner: GCO, cold: GCOLD };
 
 const rail = () => ({
   passphrase: 'Test SDF Network ; September 2015', sponsor: Keypair.random(), treasury: Keypair.random(),
@@ -21,10 +24,11 @@ test('createVault asks the registry for a vault owned by a fresh owner 0, and ke
   const calls: any[] = [];
   const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[]) => { calls.push({ contract, fn, args, signers }); return { hash: 'h', value: CVAULT }; }) as any;
   // The vault's own owners, as the registry stamped them: [owner0 asked for, cosigner, cold].
-  const readFn = (async (_d: any, c: string, fn: string) => (c === CVAULT && fn === 'owners' ? [scValToNative(calls[0].args[1]), GCO, GCOLD] : fn === 'delay' ? 86400n : null)) as any;
+  const readFn = (async (_d: any, c: string, fn: string) => (c === CVAULT && fn === 'owners' ? [scValToNative(calls[0].args[1]), GCO, GCOLD]
+    : c === CREG && fn === 'keys' ? [GCO, GCOLD] : fn === 'delay' ? 86400n : null)) as any;
   const r = rail();
   const before = Date.now();
-  const v = await stellarReserveDriver(r, CREG, 6, invokeFn, readFn).createVault();
+  const v = await stellarReserveDriver(r, CREG, 6, EXPECTED, invokeFn, readFn).createVault();
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({ contract: CREG, fn: 'create_vault' });
   const [creator, owner0, salt] = native(calls[0].args);
@@ -40,8 +44,8 @@ test('createVault asks the registry for a vault owned by a fresh owner 0, and ke
 
 test('createVault refuses a vault whose owner 0 is not the key it keeps', async () => {
   const invokeFn = (async () => ({ hash: 'h', value: CVAULT })) as any;
-  const readFn = (async (_d: any, _c: string, fn: string) => (fn === 'owners' ? [Keypair.random().publicKey(), GCO, GCOLD] : 86400n)) as any;
-  await expect(stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn).createVault()).rejects.toThrow(/owner 0/);
+  const readFn = (async (_d: any, _c: string, fn: string) => (fn === 'owners' ? [Keypair.random().publicKey(), GCO, GCOLD] : fn === 'keys' ? [GCO, GCOLD] : 86400n)) as any;
+  await expect(stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn).createVault()).rejects.toThrow(/owner 0/);
 });
 
 test('proposeMove signs as owner 0 and passes the co-signer callback', async () => {
@@ -53,7 +57,7 @@ test('proposeMove signs as owner 0 and passes the co-signer callback', async () 
   const authorized: any[] = [];
   const authorize = async (b: any) => { authorized.push(b); return { entry: 'SIGNED' }; };
   const ref = '0x' + '01'.repeat(32);
-  const r = await stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn, authorize)
+  const r = await stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn, authorize)
     .proposeMove(vaultRow(CVAULT), owner0.secret(), GHOT, 5n, ref, 'REFILL', new Date(1_900_000_000_500));
   expect(seen.contract).toBe(CVAULT);
   // The runner's deadline bounds the envelope: nothing lands after it (unix seconds, rounded down).
@@ -74,7 +78,7 @@ test('proposeMove signs as owner 0 and passes the co-signer callback', async () 
 test('proposeMove: a failure before the vault is invoked certainly sent nothing', async () => {
   const invokeFn = (async () => { throw new Error('must not invoke'); }) as any;
   const readFn = (async () => { throw new Error('rpc down'); }) as any;
-  const r = stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn).proposeMove(vaultRow(CVAULT), Keypair.random().secret(), GHOT, 5n, '0x' + '01'.repeat(32), 'REFILL');
+  const r = stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn).proposeMove(vaultRow(CVAULT), Keypair.random().secret(), GHOT, 5n, '0x' + '01'.repeat(32), 'REFILL');
   await expect(r).rejects.toThrow(/rpc down/);
   await expect(r).rejects.toBeInstanceOf(NotSent);
 });
@@ -97,7 +101,7 @@ const recorded = (over: object = {}) => ({ id: 'm', fromVault: 'v', toAddress: G
 test('findProposal derives the id from the vault\'s own transfer_id, with the amount in stroops', async () => {
   const state: { pending?: object | null; spent?: boolean } = {};
   const v = vaultView(state);
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, v.readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, v.readFn);
   await expect(d.findProposal(vaultRow(CVAULT), recorded())).resolves.toEqual({ state: 'absent' });
   const derive = v.reads.find((r) => r.fn === 'transfer_id');
   expect(derive.c).toBe(CVAULT);
@@ -113,7 +117,7 @@ test('executeMove of a move whose id was never recorded uses the id the vault de
   const v = vaultView({ spent: false });
   const invoked: any[] = [];
   const invokeFn = (async (_d: any, contract: string, fn: string, args: any[]) => { invoked.push({ contract, fn, args: native(args) }); return { hash: 'hx', value: null }; }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, invokeFn, v.readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, v.readFn);
   await expect(d.executeMove(vaultRow(CVAULT), recorded({ signed: null, unconfirmed: false }))).resolves.toBe('hx');
   expect(invoked).toHaveLength(1);
   expect(invoked[0].fn).toBe('execute');
@@ -128,7 +132,7 @@ test('vault balances come back in the rail units, amounts go out in stroops', as
   const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[]) => { sent = { contract, fn, args, signers }; return { hash: 'h', value: null }; }) as any;
   const readFn = (async () => 12_349n) as any;
   const r = rail();
-  const d = stellarReserveDriver(r, CREG, 6, invokeFn, readFn);
+  const d = stellarReserveDriver(r, CREG, 6, EXPECTED, invokeFn, readFn);
   // 12_349 stroops is 1_234.9 units: rounded down, never up.
   expect(await d.vaultBalance(CVAULT)).toBe(1_234n);
   await expect(d.park(CVAULT, 5n)).resolves.toBe('h');
@@ -141,11 +145,11 @@ test('vault balances come back in the rail units, amounts go out in stroops', as
 test('a rail with 7 decimals moves stroops one for one; more than 7 is refused', async () => {
   let sent: any;
   const invokeFn = (async (_d: any, _c: string, _fn: string, args: any[]) => { sent = args; return { hash: 'h', value: null }; }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 7, invokeFn, (async () => 123n) as any);
+  const d = stellarReserveDriver(rail(), CREG, 7, EXPECTED, invokeFn, (async () => 123n) as any);
   expect(await d.vaultBalance(CVAULT)).toBe(123n);
   await d.park(CVAULT, 5n);
   expect(scValToNative(sent[2])).toBe(5n);
-  expect(() => stellarReserveDriver(rail(), CREG, 8, invokeFn, (async () => 0n) as any)).toThrow(/decimals/);
+  expect(() => stellarReserveDriver(rail(), CREG, 8, EXPECTED, invokeFn, (async () => 0n) as any)).toThrow(/decimals/);
 });
 
 test('executeMove runs the vault transfer by its id, once', async () => {
@@ -153,7 +157,7 @@ test('executeMove runs the vault transfer by its id, once', async () => {
   const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[]) => { invoked.push({ contract, fn, args, signers }); return { hash: 'hx', value: null }; }) as any;
   let spent = false;
   const readFn = (async (_d: any, _c: string, fn: string) => (fn === 'spent' ? spent : null)) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn);
   const move = { id: 'm', fromVault: 'v', toAddress: GHOT, toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: '03'.repeat(32), unconfirmed: false };
   await expect(d.executeMove(vaultRow(CVAULT), move)).resolves.toBe('hx');
   expect(invoked[0]).toMatchObject({ contract: CVAULT, fn: 'execute', signers: [] });
@@ -168,7 +172,7 @@ test('retire asks the registry, as the creator, and only for a vault it still li
   const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[]) => { invoked.push({ contract, fn, args, signers }); return { hash: 'h', value: null }; }) as any;
   const readFn = (async (_d: any, _c: string, fn: string, args: any[]) => (fn === 'kind_of' ? (scValToNative(args[0]) === CLISTED ? 1 : 0) : null)) as any;
   const r = rail();
-  const d = stellarReserveDriver(r, CREG, 6, invokeFn, readFn);
+  const d = stellarReserveDriver(r, CREG, 6, EXPECTED, invokeFn, readFn);
   await d.retire(vaultRow(CLISTED));
   await d.retire(vaultRow(CGONE));
   expect(invoked).toHaveLength(1);
@@ -178,7 +182,7 @@ test('retire asks the registry, as the creator, and only for a vault it still li
 });
 
 test('deposits land in the hot wallet: there is nothing to sweep', async () => {
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, (async () => null) as any);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, (async () => null) as any);
   await expect(d.sweep(CVAULT, 1n)).rejects.toThrow(/nothing to sweep/);
   await expect(d.inflowBalance()).resolves.toBe(0n);
   expect(d.oneOutflowPerVault).toBe(false);
@@ -194,7 +198,7 @@ test('whether a vault\'s owner 0 is declared: owners()[0], read once, checked wi
     if (c === CREG && fn === 'is_compromised') return declared.has(arg);
     throw new Error(`unexpected ${fn}`);
   }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, readFn);
   await expect(d.serverKeyDeclared(vaultRow(CVAULT))).resolves.toBe(false);
   // Only owner index 0: the co-signer declared is not the server key.
   declared.add(GCO);
@@ -214,7 +218,7 @@ test('whether a vault\'s owner 1 (the co-signer key) is declared: owners()[1], c
     if (c === CREG && fn === 'is_compromised') return declared.has(arg);
     throw new Error(`unexpected ${fn}`);
   }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, readFn);
   await expect(d.cosignerKeyDeclared(vaultRow(CVAULT))).resolves.toBe(false);
   declared.add(GCO);
   await expect(d.cosignerKeyDeclared(vaultRow(CVAULT))).resolves.toBe(true);
@@ -231,7 +235,7 @@ test('a destination is listed, declared, or no longer a destination; Stellar aut
     if (c === CREG && fn === 'is_destination') return reg.listed.has(arg);
     throw new Error(`unexpected ${fn}`);
   }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, readFn);
   expect(d.keepsCosignature).toBe(false);
   await expect(d.destinationState(GHOT)).resolves.toBe('listed');
   await expect(d.destinationState(G())).resolves.toBe('unlisted');
@@ -245,7 +249,7 @@ test('a vault is listed while the registry\'s kind_of says vault (1)', async () 
     if (c === CREG && fn === 'kind_of') return kinds.get(String(scValToNative(args[0]))) ?? 0;
     throw new Error(`unexpected ${fn}`);
   }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, readFn);
   await expect(d.vaultListed(vaultRow(CVAULT))).resolves.toBe(true);
   kinds.set(CVAULT, 2);
   await expect(d.vaultListed(vaultRow(CVAULT))).resolves.toBe(false);
@@ -258,7 +262,7 @@ test('DE:L-3: an owner-0 secret that does not parse is refused as NotSent with o
   let invoked = 0;
   const invokeFn = (async () => { invoked++; return { hash: 'h', value: Buffer.alloc(32) }; }) as any;
   const readFn = (async () => { invoked++; return [GOWNER0, GCO, GCOLD]; }) as any;
-  const e = await stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn)
+  const e = await stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn)
     .proposeMove(vaultRow(CVAULT), bad, GHOT, 5n, '0x' + '01'.repeat(32), 'REFILL').catch((x) => x);
   expect(e).toBeInstanceOf(NotSent);
   expect(e.message).toBe('owner-0 key for vault v does not parse');
@@ -270,7 +274,7 @@ test('DE:L-3: an owner-0 secret that does not parse is refused as NotSent with o
 test('cancelMove (DE:M-1): cancel(owner 0, id), authorised by owner 0 alone', async () => {
   const invoked: any[] = [];
   const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[]) => { invoked.push({ contract, fn, args, signers }); return { hash: 'hc', value: null }; }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, invokeFn, (async () => null) as any);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, (async () => null) as any);
   const owner0 = Keypair.random();
   const move = { id: 'm', fromVault: 'v', toAddress: GHOT, toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: '04'.repeat(32), unconfirmed: false };
   await expect(d.cancelMove(vaultRow(CVAULT), owner0.secret(), move)).resolves.toBe('hc');
@@ -290,9 +294,42 @@ test('whether a vault\'s owner 2 (the cold key) is declared: owners()[2], checke
     if (c === CREG && fn === 'is_compromised') return declared.has(arg);
     throw new Error(`unexpected ${fn}`);
   }) as any;
-  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, readFn);
   declared.add(GCO);
   await expect(d.coldKeyDeclared(vaultRow(CVAULT))).resolves.toBe(false);
   declared.add(GCOLD);
   await expect(d.coldKeyDeclared(vaultRow(CVAULT))).resolves.toBe(true);
+});
+
+describe('the stamped pair (final review I-1)', () => {
+  test('no vault is opened while the registry stamps a pair that is not SettlX\'s: nothing is invoked', async () => {
+    const A = G(); const B = G();
+    for (const keys of [[A, B], [GCO, B], [A, GCOLD], [GCOLD, GCO]]) {
+      const invoked: string[] = [];
+      const invokeFn = (async (_d: any, _c: string, fn: string) => { invoked.push(fn); return { hash: 'h', value: CVAULT }; }) as any;
+      const readFn = (async (_d: any, c: string, fn: string) => (c === CREG && fn === 'keys' ? keys : null)) as any;
+      const e = await stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn).createVault().catch((x) => x);
+      expect(e).toBeInstanceOf(ForeignStampedKeys);
+      expect(e.message.startsWith(`stellar-testnet: the registry stamps keys that are not SettlX's (${keys[0]}, ${keys[1]}): the multisig changed the keys; `)).toBe(true);
+      expect(invoked).toEqual([]);
+    }
+  });
+
+  test('a registry keys() answer that is not a pair opens nothing', async () => {
+    const invoked: string[] = [];
+    const invokeFn = (async (_d: any, _c: string, fn: string) => { invoked.push(fn); return { hash: 'h', value: CVAULT }; }) as any;
+    const readFn = (async () => null) as any;
+    await expect(stellarReserveDriver(rail(), CREG, 6, EXPECTED, invokeFn, readFn).createVault()).rejects.toThrow(/registry.keys/);
+    expect(invoked).toEqual([]);
+  });
+
+  test('stampedKeys is owners()[1] and owners()[2], read once, as owner 0 is', async () => {
+    const reads: string[] = [];
+    const readFn = (async (_d: any, c: string, fn: string) => { reads.push(`${fn} ${c === CVAULT ? 'vault' : c}`); return [GOWNER0, GCO, GCOLD]; }) as any;
+    const d = stellarReserveDriver(rail(), CREG, 6, EXPECTED, (async () => ({})) as any, readFn);
+    expect(d.expectedKeys).toBe(EXPECTED);
+    await expect(d.stampedKeys(vaultRow(CVAULT))).resolves.toEqual([GCO, GCOLD]);
+    await expect(d.stampedKeys(vaultRow(CVAULT))).resolves.toEqual([GCO, GCOLD]);
+    expect(reads).toEqual(['owners vault']);
+  });
 });

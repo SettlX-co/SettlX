@@ -5,6 +5,7 @@ import { assetBalance, type StellarRail } from '../stellar';
 import { invoke, readContract, type InvokeDeps } from '../soroban';
 import { cosignerPost } from './cosigner';
 import type { DestinationState, Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
+import { ForeignStampedKeys, isSettlxPair, type ExpectedKeys } from './stamped-keys';
 
 /**
  * Reserve vaults on Stellar, custody v2: Soroban vault contracts built by the
@@ -12,7 +13,12 @@ import type { DestinationState, Finding, MoveRow, ReserveDriver, VaultRow } from
  * the delay, the destination list and one-owner cancel; this service holds
  * owner0 only. Deposits land in the hot wallet (the treasury account) and
  * spare float is parked into vaults with a token transfer. Guardians act
- * from their own wallets, never through this service.
+ * from their own wallets, never through this service. The registry stamps
+ * whatever pair the admin last set (set_keys), so a vault is opened only
+ * while that pair is SettlX's own (`expected`, stamped-keys.ts), and each
+ * vault's owner 1 and owner 2 are read from its owners(), with owner 0 (final
+ * review I-1). A park is a plain token transfer, which nothing on chain
+ * checks, so this is the only check before one.
  *
  * `move.signed` carries the vault's transfer id (hex) for Stellar moves. When
  * it was never recorded (a pass died after proposing), the id is derived
@@ -53,7 +59,7 @@ export function ownerZeroKeypair(vault: VaultRow, serverSecret: string): Keypair
 }
 
 export function stellarReserveDriver(
-  rail: StellarRail, registry: string, decimals: number,
+  rail: StellarRail, registry: string, decimals: number, expected: ExpectedKeys,
   invokeFn = invoke, readFn = readContract,
   authorize: StellarAuthorize = (b) => cosignerPost('/v1/stellar/authorize', b),
 ): ReserveDriver {
@@ -76,7 +82,7 @@ export function stellarReserveDriver(
   };
   /** Each vault's owners in their fixed order [server, cosigner, cold], read once: the registry builds the vault with them and nothing changes them. */
   const ownersOf = new Map<string, string[]>();
-  const ownerDeclared = async (vault: VaultRow, i: 0 | 1 | 2): Promise<boolean> => {
+  const ownersAt = async (vault: VaultRow): Promise<string[]> => {
     let owners = ownersOf.get(vault.address);
     if (!owners) {
       const read = (await readFn(d, vault.address, 'owners', [])) as string[];
@@ -84,8 +90,10 @@ export function stellarReserveDriver(
       owners = read.map(String);
       ownersOf.set(vault.address, owners);
     }
-    return (await readFn(d, registry, 'is_compromised', [addr(owners[i])])) === true;
+    return owners;
   };
+  const ownerDeclared = async (vault: VaultRow, i: 0 | 1 | 2): Promise<boolean> =>
+    (await readFn(d, registry, 'is_compromised', [addr((await ownersAt(vault))[i])])) === true;
   /** A move's transfer id: as recorded, or as the vault itself computes it from (to, amount, salt). */
   const idOf = async (vault: VaultRow, move: MoveRow): Promise<string> => {
     if (move.signed && TRANSFER_ID.test(move.signed)) return move.signed;
@@ -103,6 +111,8 @@ export function stellarReserveDriver(
     serverKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 0),
     cosignerKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 1),
     coldKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 2),
+    expectedKeys: expected,
+    stampedKeys: async (vault: VaultRow) => { const o = await ownersAt(vault); return [o[1], o[2]]; },
     // As the co-signer reads it: kind_of is 1 while the registry lists the vault, 0 once declared or removed.
     vaultListed: async (vault: VaultRow) => Number(await readFn(d, registry, 'kind_of', [addr(vault.address)])) === KIND_VAULT,
 
@@ -117,6 +127,12 @@ export function stellarReserveDriver(
     vaultBalance: async (address) => fromStroops(await readFn(d, sac, 'balance', [addr(address)])),
 
     async createVault() {
+      // The pair the registry would stamp now (keys(): cosigner, cold): never one SettlX does not hold, or the
+      // vault's other two owners could be the multisig's (`keys` event). Read before anything is sent.
+      const keys = await readFn(d, registry, 'keys', []);
+      if (!Array.isArray(keys) || keys.length !== 2) throw new Error('registry.keys: expected (cosigner, cold)');
+      const [cosigner, cold] = keys.map(String);
+      if (!isSettlxPair(expected, cosigner, cold)) throw new ForeignStampedKeys('stellar-testnet', cosigner, cold, expected, 'registry');
       const owner0 = Keypair.random();
       const salt = randomBytes(32).toString('hex');
       const { value } = await invokeFn(d, registry, 'create_vault',

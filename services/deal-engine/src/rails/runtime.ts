@@ -5,7 +5,7 @@ import { securex } from '../securex.service';
 import { creditStellarDeposits } from './deposits';
 import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
-import { reservesPass } from './reserves';
+import { reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
 import { forgetDeal } from '../accounts/ledger';
 import { chainDealId } from '../securex/actions';
@@ -233,6 +233,9 @@ export function startRails(repo: DealRepository, log: Log): Network[] {
   // Runs with or without a rail: erasing closed deals needs only SecureX.
   const rails = availableRails();
   if (!securex()) return [];
+  // A rail with vaults and no stamped pair to check them against would sweep and park into whatever vault the
+  // factory builds, keys the multisig chose included (final review I-1): refuse to start, naming the variables.
+  reserveNetworks();
   let running = false;
   const tick = async () => {
     if (running) return;

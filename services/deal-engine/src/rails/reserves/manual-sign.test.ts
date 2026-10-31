@@ -227,7 +227,7 @@ describe('Stellar: the invocation and its authorisation entries', () => {
     const invokeFn = (async (_d: any, _c: string, _fn: string, args: xdr.ScVal[]) => { seen = args; return { hash: 'h', value: Buffer.alloc(32) }; }) as any;
     const readFn = (async (_d: any, _c: string, fn: string) => (fn === 'owners' ? [server0.publicKey(), cosigner.publicKey(), cold.publicKey()] : { ready_at: 1n })) as any;
     const rail = { passphrase: PASS, sponsor: Keypair.random(), treasury: Keypair.random(), asset: { contractId: () => VAULT }, soroban: {}, network: 'stellar-testnet' } as any;
-    await stellarReserveDriver(rail, VAULT, 7, invokeFn, readFn, async () => ({ entry: '' }))
+    await stellarReserveDriver(rail, VAULT, 7, { cosigner: cosigner.publicKey(), cold: cold.publicKey() }, invokeFn, readFn, async () => ({ entry: '' }))
       .proposeMove({ id: 'v', address: VAULT, status: 'ACTIVE', activeAt: new Date(0), replaces: null }, server0.secret(), DEST, 50_000_000n, `0x${'ab'.repeat(32)}`, 'ROTATION');
     const p = buildStellarPayload({ kind: 'transfer', passphrase: PASS, vault: VAULT, validUntilLedger: 5000, args: { a: server0.publicKey(), b: cosigner.publicKey(), ...stellarMove } });
     const entry = xdr.SorobanAuthorizationEntry.fromXDR(p.signers[0].entry, 'base64');

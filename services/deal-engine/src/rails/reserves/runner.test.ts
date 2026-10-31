@@ -54,6 +54,9 @@ function world(opts: {
     },
     cosignerKeyDeclared: async (v) => chain.cosignerDeclared.has(v.id),
     coldKeyDeclared: async () => false,
+    // Every vault here carries SettlX's pair; runner-chain.test.ts covers the ones that do not (final review I-1).
+    expectedKeys: { cosigner: 'b', cold: 'c' },
+    stampedKeys: async () => ['b', 'c'],
     vaultListed: async (v) => {
       if (opts.listingReadFails?.includes(v.id)) throw new Error('rpc blip');
       return !chain.delisted.has(v.id);

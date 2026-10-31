@@ -6,6 +6,7 @@ import { DEFAULT_POLICY, hotTarget, type Policy } from './plan';
 import { reservesTick, type MoveRow, type ReserveDriver, type ReserveStore, type VaultRow } from './runner';
 import { stellarReserveDriver } from './stellar-vaults';
 import { sepoliaReserveDriver, sepoliaVaultDeps } from './sepolia-vaults';
+import { expectedKeysFromEnv, SEPOLIA_NETWORK, STELLAR_NETWORK } from './stamped-keys';
 
 /**
  * The rails' reserves, spread and rotated (see plan.ts for the rules).
@@ -14,6 +15,11 @@ import { sepoliaReserveDriver, sepoliaVaultDeps } from './sepolia-vaults';
  *   RAILS_SEPOLIA_REGISTRY   the Sepolia VaultRegistry } both, or Sepolia has no vaults
  *   RAILS_SEPOLIA_FACTORY    the Sepolia VaultFactory  }
  *   RAILS_STELLAR_REGISTRY   the Stellar vault registry contract; without it Stellar has no vaults
+ *   RAILS_SEPOLIA_COSIGNER, RAILS_SEPOLIA_COLD, RAILS_STELLAR_COSIGNER,
+ *   RAILS_STELLAR_COLD (and the _NEXT_ pair during a replacement)
+ *                            the stamped pair SettlX's vaults must carry
+ *                            (stamped-keys.ts); a rail with vaults refuses to
+ *                            run without it
  *   RAILS_COSIGNER_URL, RAILS_COSIGNER_HMAC_KEY   the co-signer (cosigner.ts)
  *
  * The vault delay is the contracts' own (set at deployment, see delay.ts):
@@ -26,15 +32,29 @@ export function reservePolicy(decimals: number): Policy {
   return { ...DEFAULT_POLICY(10n ** BigInt(decimals)), rotateAfterMs: ROTATE_DAYS * 24 * 3600 * 1000 };
 }
 
+/**
+ * The networks whose reserves run in vaults, from `env`, each with the
+ * stamped pair its vaults must carry. Throws, naming the variables, when a
+ * network with vaults has no valid pair: the rails then refuse to start
+ * (startRails), and nothing builds a driver without one.
+ */
+export function reserveNetworks(env: Record<string, string | undefined> = process.env) {
+  return {
+    stellar: env.RAILS_STELLAR_REGISTRY ? expectedKeysFromEnv(STELLAR_NETWORK, env) : undefined,
+    sepolia: env.RAILS_SEPOLIA_FACTORY && env.RAILS_SEPOLIA_REGISTRY ? expectedKeysFromEnv(SEPOLIA_NETWORK, env) : undefined,
+  };
+}
+
 export function reserveDrivers(decimals: number): ReserveDriver[] {
   const out: ReserveDriver[] = [];
+  const keys = reserveNetworks();
   const stellar = stellarRail();
   const stellarRegistry = process.env.RAILS_STELLAR_REGISTRY;
-  if (stellar && stellarRegistry) out.push(stellarReserveDriver(stellar, stellarRegistry, decimals));
+  if (stellar && stellarRegistry && keys.stellar) out.push(stellarReserveDriver(stellar, stellarRegistry, decimals, keys.stellar));
   const sepolia = sepoliaRail();
   const factory = process.env.RAILS_SEPOLIA_FACTORY;
   const registry = process.env.RAILS_SEPOLIA_REGISTRY;
-  if (sepolia && factory && registry) out.push(sepoliaReserveDriver(sepolia, sepoliaVaultDeps(sepolia, factory, registry)));
+  if (sepolia && factory && registry && keys.sepolia) out.push(sepoliaReserveDriver(sepolia, sepoliaVaultDeps(sepolia, factory, registry), keys.sepolia));
   return out;
 }
 

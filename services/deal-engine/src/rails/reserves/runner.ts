@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NotSent } from '../outcome';
 import { planReserves, type Action, type Policy, type RailState, type VaultState } from './plan';
+import { ForeignStampedKeys, foreignVaultLine, isSettlxCosigner, isSettlxPair, quarantinedVaultLine, type ExpectedKeys } from './stamped-keys';
 
 /**
  * Carries out the reserve plan on one rail, and runs moves that are due.
@@ -48,6 +49,19 @@ import { planReserves, type Action, type Policy, type RailState, type VaultState
  * never taken for executed. With owner 0 declared the engine cannot cancel:
  * the move stays PROPOSED and `reserve move stuck: <id> <cause>` is logged at
  * most once an hour; the cold key cancels it (runbook).
+ *
+ * Money goes only into vaults stamped with SettlX's own pair (final review
+ * I-1). The admin multisig sets the pair the factory or registry stamps, at
+ * once, so a compromised one could have vaults built with two keys it holds,
+ * which then need nothing of SettlX to empty. The engine reads every vault's
+ * owner 1 and owner 2 from the chain each pass (never from its own records)
+ * and compares them with the pair it is configured with (stamped-keys.ts):
+ * a vault that does not carry it is never swept, parked or drained into and
+ * is never a refill source, whatever its status, and is logged at most once
+ * an hour. The driver refuses to open a vault while the factory or registry
+ * would stamp another pair, sending nothing; a vault that still comes back
+ * with another pair (the keys changed during the build) is recorded
+ * QUARANTINED, which no plan ever touches.
  */
 
 export interface VaultRow {
@@ -120,6 +134,10 @@ export interface ReserveDriver {
   cosignerKeyDeclared(vault: VaultRow): Promise<boolean>;
   /** Whether the vault's owner 2 (the cold key) is declared compromised in the registry. */
   coldKeyDeclared(vault: VaultRow): Promise<boolean>;
+  /** The pairs SettlX stamps on this rail, from the engine's own configuration (stamped-keys.ts). */
+  expectedKeys: ExpectedKeys;
+  /** The vault's owner 1 and owner 2 as the chain has them, read where owner 0 is (once: they never change). */
+  stampedKeys(vault: VaultRow): Promise<[string, string]>;
   /**
    * Whether the registry still lists the vault as a vault (kind 1), even while
    * its delay runs -- the co-signer's own test for signing a REFILL out of it.
@@ -138,6 +156,8 @@ export interface ReserveDriver {
    * Open a fresh vault: owner 0 is a new key held here; owners 1 and 2 are the
    * co-signer's and the cold key, stamped by the registry. `serverSecret` is
    * owner 0's key, the only one this service ever holds. Returns when it may be used.
+   * Throws ForeignStampedKeys, sending nothing, while the factory or registry
+   * would stamp a pair that is not one of `expectedKeys`.
    */
   createVault(): Promise<{ address: string; owners: string[]; serverSecret: string; activeAt: Date }>;
   sweep(vault: string, amount: bigint): Promise<string>;
@@ -170,11 +190,11 @@ export interface ReserveStore {
   /** The vault's owner-0 key: the one owner key kept here. */
   serverSecret(vaultId: string): Promise<string>;
   /**
-   * Store a new vault (ANNOUNCED) with its owner-0 key, and mark the vault it
-   * `replaces`, if any and still ACTIVE or ANNOUNCED, ROTATING in the same
-   * transaction: all of it or none.
+   * Store a new vault (ANNOUNCED, or QUARANTINED: out of every plan) with its
+   * owner-0 key, and mark the vault it `replaces`, if any and still ACTIVE or
+   * ANNOUNCED, ROTATING in the same transaction: all of it or none.
    */
-  addVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }): Promise<string>;
+  addVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null; status?: 'ANNOUNCED' | 'QUARANTINED' }): Promise<string>;
   setVaultStatus(id: string, status: VaultState['status']): Promise<void>;
   /** Delete a retired vault's owner-key rows: nothing is kept for a vault that holds nothing. */
   deleteVaultKeys(vaultId: string): Promise<void>;
@@ -191,10 +211,11 @@ const delistedLogged = new Set<string>();
 /** Vaults (network|id) already logged as having a stamped key (owner 1 or 2) declared: likewise once per process. */
 const stampedLogged = new Set<string>();
 /**
- * Lines about one move that would otherwise repeat every pass (stuck, its
- * cancel refused, not run yet, draining into a vault with a stamped key
- * declared), by network|kind|id, and when each was last logged: at most once
- * an hour per move and kind.
+ * Lines that would otherwise repeat every pass -- about a move (stuck, its
+ * cancel refused or not looked up, not run yet, draining into a vault with a
+ * stamped key declared), a vault whose stamped pair is not SettlX's, or a
+ * factory that would stamp one -- by network|kind|id, and when each was last
+ * logged: at most once an hour per id and kind.
  */
 const moveLogged = new Map<string, number>();
 const MOVE_LOG_EVERY_MS = 3600_000;
@@ -220,9 +241,10 @@ export const NOT_COUNTED = 'the co-signer counts toward no refill limit for a ro
 export async function reservesTick(
   d: ReserveDriver, s: ReserveStore, policy: Policy, log: (m: string, x?: unknown) => void, now = new Date(),
 ): Promise<{ done: Action[]; executed: number }> {
-  const rows = (await s.vaults(d.network)).filter((v) => v.status !== 'RETIRED');
+  // A QUARANTINED vault carries a stamped pair that is not SettlX's: it is in no plan at all.
+  const rows = (await s.vaults(d.network)).filter((v) => v.status !== 'RETIRED' && v.status !== 'QUARANTINED');
   const errorText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 500);
-  /** Log a line about move `id` at most once an hour per `kind`. */
+  /** Log a line about move or vault `id` at most once an hour per `kind`. */
   const hourly = (kind: string, id: string, line: string, x?: unknown) => {
     const key = `${d.network}|${kind}|${id}`;
     const last = moveLogged.get(key);
@@ -371,7 +393,7 @@ export async function reservesTick(
     if (!from) continue;
     if (m.cancelling) {
       // Never executed: the id our cancel spends must never read as an execution.
-      await settleCancel(from, m).catch((e) => log(`${d.network}: move ${m.id}: its cancel could not be looked up`, errorText(e)));
+      await settleCancel(from, m).catch((e) => hourly('lookup', m.id, `${d.network}: move ${m.id}: its cancel could not be looked up`, errorText(e)));
       continue;
     }
     try {
@@ -433,10 +455,21 @@ export async function reservesTick(
       log(`${d.network}: vault ${v.address}: could not read whether its co-signer key or cold key is declared; nothing out of it or into it this pass`, errorText(e));
       return { owner1Declared: 'unknown' as const, owner2Declared: 'unknown' as const };
     });
+    // And whether those two keys are SettlX's at all, read from the chain every pass, whatever the records say
+    // or the vault's status: two keys the multisig chose would be two of its three owners (final review I-1).
+    const stampedPair = await d.stampedKeys(v).then(([o1, o2]): VaultState['stampedPair'] => {
+      if (isSettlxPair(d.expectedKeys, o1, o2)) return 'ours';
+      const drains = isSettlxCosigner(d.expectedKeys, o1);
+      hourly('foreign', v.id, foreignVaultLine(d.network, v.id, v.address, o1, o2, drains));
+      return drains ? 'foreign' : 'foreign-cosigner';
+    }, (e): VaultState['stampedPair'] => {
+      log(`${d.network}: vault ${v.address}: could not read its stamped keys (owner 1, owner 2); nothing out of it or into it this pass`, errorText(e));
+      return 'unknown';
+    });
     return {
       id: v.id, status: v.status, balance: await d.vaultBalance(v.address), activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: out.reduce((t, m) => t + m.amount, 0n), pendingIn: into.reduce((t, m) => t + m.amount, 0n),
-      hasPendingOut: out.length > 0, serverKey, listed, ...stamped,
+      hasPendingOut: out.length > 0, serverKey, listed, ...stamped, stampedPair,
     };
   }));
   const state: RailState = {
@@ -485,6 +518,13 @@ export async function reservesTick(
         }
         case 'newVault': {
           const nv = await d.createVault();
+          if (!isSettlxPair(d.expectedKeys, nv.owners[1] ?? '', nv.owners[2] ?? '')) {
+            // The keys changed between the driver's check and the build. Kept, with its owner-0 key (which can
+            // cancel a transfer out of it), but QUARANTINED: in no plan, and replacing nothing.
+            const id = await s.addVault({ network: d.network, ...nv, replaces: null, status: 'QUARANTINED' });
+            log(quarantinedVaultLine(d.network, id, nv.address, nv.owners[1] ?? '', nv.owners[2] ?? ''));
+            continue;
+          }
           // One write: the replacement stored and the vault it replaces ROTATING together, so a failure between
           // the two can never leave an old vault ACTIVE beside a replacement that stops it being replaced (DE:L-1).
           await s.addVault({ network: d.network, ...nv, replaces: a.replaces });
@@ -501,7 +541,8 @@ export async function reservesTick(
       done.push(a);
     } catch (e) {
       // One action failing does not stop the others; the next pass plans again.
-      log(`${d.network}: ${a.kind} failed`, String((e as Error)?.message ?? e).slice(0, 300));
+      if (e instanceof ForeignStampedKeys) hourly('keys', 'factory', e.message);
+      else log(`${d.network}: ${a.kind} failed`, String((e as Error)?.message ?? e).slice(0, 300));
     }
   }
   return { done, executed };

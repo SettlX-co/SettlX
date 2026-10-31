@@ -21,6 +21,7 @@ const good = (): CustodyFacts => ({
   guardians: [{ address: '0xG1', guardian: true, senior: true }, { address: '0xG2', guardian: true, senior: true }],
   roleHits: [],
   cosigner: '0xCO', cold: '0xCOLD', cosignerProtected: true, coldProtected: true,
+  expected: { cosigner: '0xCO', cold: '0xCOLD' },
   vaults: [{ address: '0xV', status: 'ACTIVE', owners: ['0xS', '0xCO', '0xCOLD'], dbOwner0: '0xS', keyOwners: ['0xS'], delay: DAY, listed: true, registryBuilt: true, healthyOwners: 3 }],
   retired: [], legacyTreasuryBalance: 0n, legacyPaused: [], governanceKeyInEnv: false,
   wiring: [{ what: 'payout guard', actual: '0xREG', expected: '0xREG' }],
@@ -195,6 +196,64 @@ test('addresses compare without regard to case', () => {
   expect(evaluate(f)).toEqual([]);
 });
 
+describe("final review I-1: the stamped pair is checked against SettlX's own, not the chain's", () => {
+  it('the factory stamping a pair that is not the configured one is a finding', () => {
+    const f = good();
+    f.cosigner = '0xA'; f.cold = '0xB';
+    expect(evaluate(f)).toContainEqual("ethereum-sepolia: the factory stamps (0xA, 0xB), not SettlX's pair (0xCO, 0xCOLD) (RAILS_SEPOLIA_COSIGNER, RAILS_SEPOLIA_COLD): the multisig changed the keys; every vault built since carries them (runbook §8, KeysChanged / keys)");
+    const s = goodStellar();
+    s.cold = 'GB';
+    expect(evaluate(s).filter((x) => x.includes('registry stamps'))).toEqual([
+      "stellar-testnet: the registry stamps (0xCO, GB), not SettlX's pair (0xCO, 0xCOLD) (RAILS_STELLAR_COSIGNER, RAILS_STELLAR_COLD): the multisig changed the keys; every vault built since carries them (runbook §8, KeysChanged / keys)",
+    ]);
+  });
+
+  it("a live vault, of any status, carrying a pair that is not SettlX's is a finding, even when the factory stamps that same pair", () => {
+    const f = good();
+    f.cosigner = '0xA'; f.cold = '0xB';
+    f.vaults[0].owners = ['0xS', '0xA', '0xB'];
+    f.vaults.push({ ...f.vaults[0], address: '0xQ', status: 'QUARANTINED', owners: ['0xS2', '0xA', '0xB'], dbOwner0: '0xS2', keyOwners: ['0xS2'] });
+    const out = evaluate(f);
+    expect(out.filter((x) => x.includes('carries stamped keys'))).toEqual([
+      "ethereum-sepolia: vault 0xV (ACTIVE) carries stamped keys that are not SettlX's (0xA, 0xB): the multisig changed the keys",
+      "ethereum-sepolia: vault 0xQ (QUARANTINED) carries stamped keys that are not SettlX's (0xA, 0xB): the multisig changed the keys",
+    ]);
+    // Compared with the chain's own pair alone, that vault had looked right.
+    expect(out.some((x) => x.includes('0xV owner 1 is not the co-signer'))).toBe(false);
+  });
+
+  it("during a co-signer replacement the next pair is SettlX's: the factory stamping it, and vaults of either pair, are no I-1 finding", () => {
+    const f = good();
+    f.expected = { cosigner: '0xCO', cold: '0xCOLD', nextCosigner: '0xN' };
+    f.cosigner = '0xN';
+    f.vaults.push({ ...f.vaults[0], address: '0xV2', owners: ['0xS2', '0xN', '0xCOLD'], dbOwner0: '0xS2', keyOwners: ['0xS2'] });
+    const out = evaluate(f);
+    expect(out.filter((x) => x.includes('carries stamped keys') || x.includes('stamps ('))).toEqual([]);
+    // The old vault still differs from what the factory stamps now (runbook §4.9: expected in that window).
+    expect(out).toContainEqual('ethereum-sepolia: vault 0xV owner 1 is not the co-signer');
+  });
+
+  it("sepoliaFacts and stellarFacts carry the configured pair, and read the chain's", async () => {
+    const w = sepoliaWorld();
+    w.deps.factory.cosigner = async () => a(77);
+    const f = await sepoliaFacts(w.deps);
+    expect(f.expected).toEqual({ cosigner: CO, cold: COLD });
+    expect(evaluate(f).some((x) => x.startsWith(`ethereum-sepolia: the factory stamps (${a(77)}, ${COLD}), not SettlX's pair`))).toBe(true);
+    // Its vault was built with SettlX's pair, before the change: no finding of its own.
+    expect(evaluate(f).filter((x) => x.includes('carries stamped keys'))).toEqual([]);
+    const x = stellarWorld();
+    const A = G();
+    x.state.keys = [A, SCOLD];
+    x.state.vaultOwners = [SOWNER0, A, SCOLD];
+    const s = await stellarFacts(x.deps);
+    expect(s.expected).toEqual({ cosigner: SCO, cold: SCOLD });
+    expect(evaluate(s).filter((y) => y.includes('stamps (') || y.includes('carries stamped keys'))).toEqual([
+      `stellar-testnet: the registry stamps (${A}, ${SCOLD}), not SettlX's pair (${SCO}, ${SCOLD}) (RAILS_STELLAR_COSIGNER, RAILS_STELLAR_COLD): the multisig changed the keys; every vault built since carries them (runbook §8, KeysChanged / keys)`,
+      `stellar-testnet: vault ${SV} (ACTIVE) carries stamped keys that are not SettlX's (${A}, ${SCOLD}): the multisig changed the keys`,
+    ]);
+  });
+});
+
 test('a retired vault is not held to the live vault rules', () => {
   const f = good();
   f.vaults.push({ address: '0xR', status: 'RETIRED', owners: [], dbOwner0: '', keyOwners: [], delay: 0, listed: false, registryBuilt: false, healthyOwners: 0 });
@@ -296,6 +355,7 @@ function sepoliaWorld() {
     config: {
       admin: SAFE, guardians: [G1, G2], forbidden: [DEPLOYER, GOV], legacyTreasury: TREAS, hotCeiling: '500000', governanceKeyInEnv: false, requiredDelay: DAY,
       minSafeThreshold: 2, safeProxyFactories: DEFAULT_SAFE_PROXY_FACTORIES, safeSingletons: DEFAULT_SAFE_SINGLETONS, safeFallbackHandlers: DEFAULT_SAFE_FALLBACK_HANDLERS,
+      expected: { cosigner: CO, cold: COLD },
       legacyPausable: [{ what: 'legacy escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW', kind: 'escrow', address: LESC }, { what: 'legacy payout', env: 'RAILS_SEPOLIA_LEGACY_PAYOUT', kind: 'payout', address: LPAY }, { what: 'previous escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', kind: 'escrow', address: LPREV }, { what: 'previous payout', env: 'RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS', kind: 'payout', address: LPPREV }],
     },
     registry: {
@@ -640,7 +700,7 @@ function stellarWorld() {
   const state = {
     admin: SADMIN, guardians: new Set([SG1, SG2]), seniors: new Set([SG1, SG2]), protectedKeys: new Set([SCO, SCOLD]),
     listed: new Set([SV]), built: new Set([SV]), healthy: 3, regDelay: BigInt(DAY), vaultDelay: BigInt(DAY), removalDelay: BigInt(REMOVAL),
-    nullFor: '' as string, vaultOwners: [SOWNER0, SCO, SCOLD],
+    nullFor: '' as string, vaultOwners: [SOWNER0, SCO, SCOLD], keys: [SCO, SCOLD],
   };
   const read = async (contract: string, fn: string, args: any[]): Promise<unknown> => {
     if (fn === state.nullFor) return null;
@@ -648,7 +708,7 @@ function stellarWorld() {
     if (contract === SREG) {
       switch (fn) {
         case 'admin': return state.admin;
-        case 'keys': return [SCO, SCOLD];
+        case 'keys': return state.keys;
         case 'delay': return state.regDelay;
         case 'guardian_removal_delay': return state.removalDelay;
         case 'is_protected': return state.protectedKeys.has(x[0]);
@@ -683,7 +743,7 @@ function stellarWorld() {
       if (!(x in horizon.accounts)) throw new NotFoundError('Resource Missing', {});
       return horizon.accounts[x];
     },
-    config: { admin: SADMIN, guardians: [SG1, SG2], requiredDelay: DAY },
+    config: { admin: SADMIN, guardians: [SG1, SG2], requiredDelay: DAY, expected: { cosigner: SCO, cold: SCOLD } },
     balanceOf: async (x) => balances[x] ?? 0n,
     repo: repoOf([
       { id: 'live', address: SV, status: 'ACTIVE', owners: [SOWNER0, SCO, SCOLD] },

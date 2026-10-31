@@ -54,13 +54,29 @@
  * is retired like any rotating vault. Either key unread this pass: like an
  * unread listing, plus no drain out of it.
  *
+ * A vault whose stamped pair (owner 1, owner 2) is not one SettlX stamps
+ * (stamped-keys.ts: the multisig changed the keys, final review I-1) is
+ * treated the same way, whatever the registry says of it: never a refill
+ * source, never a sweep, park or drain target, and replaced if ACTIVE. Two
+ * keys SettlX does not hold may be two of its three owners, so money put into
+ * it could leave by an ordinary 2-of-3 transfer. It is drained only when its
+ * owner 1 is still SettlX's co-signer (the co-signer can sign, and checks the
+ * destination itself); otherwise nothing is planned out of it, and its money,
+ * if any, is a human's to move. A pair that could not be read this pass is
+ * like an unread stamped key.
+ *
  * This file only decides. It reads balances and returns actions; the rail's
  * driver carries them out and records them. Running it twice on the same
  * state returns the same actions, so a pass that dies half-way is simply
  * repeated.
  */
 
-export type VaultStatus = 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED';
+/**
+ * QUARANTINED: a vault the engine created whose stamped pair came back not
+ * SettlX's (runner.ts). It is never planned at all -- not filled, drained,
+ * replaced or retired -- and is left for a human (runbook §8, KeysChanged).
+ */
+export type VaultStatus = 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED' | 'QUARANTINED';
 
 export interface VaultState {
   id: string;
@@ -94,6 +110,13 @@ export interface VaultState {
   owner1Declared?: boolean | 'unknown';
   /** The same for owner 2 (the cold key). */
   owner2Declared?: boolean | 'unknown';
+  /**
+   * Whether its (owner 1, owner 2) is a pair SettlX stamps ('ours'); is not,
+   * though owner 1 is still a SettlX co-signer key, so the vault can still be
+   * drained ('foreign'); is not, and owner 1 is no co-signer of SettlX's
+   * either ('foreign-cosigner'); or could not be read. Absent means ours.
+   */
+  stampedPair?: 'ours' | 'foreign' | 'foreign-cosigner' | 'unknown';
 }
 
 export interface RailState {
@@ -160,9 +183,11 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // Owner 0 (the key held here) can still sign for the vault.
   const usable = (v: VaultState) => v.serverKey === undefined || v.serverKey === 'healthy';
   const listing = (v: VaultState) => v.listed ?? 'listed';
-  // Its co-signer key or cold key declared (the admin, runbook §4.4), or either unread this pass.
-  const stampedDeclared = (v: VaultState) => v.owner1Declared === true || v.owner2Declared === true;
-  const stampedUnknown = (v: VaultState) => v.owner1Declared === 'unknown' || v.owner2Declared === 'unknown';
+  // Its co-signer key or cold key declared (the admin, runbook §4.4), or its stamped pair not SettlX's at all
+  // (the multisig changed the keys, final review I-1); or either unread this pass.
+  const foreign = (v: VaultState) => v.stampedPair === 'foreign' || v.stampedPair === 'foreign-cosigner';
+  const stampedDeclared = (v: VaultState) => v.owner1Declared === true || v.owner2Declared === true || foreign(v);
+  const stampedUnknown = (v: VaultState) => v.owner1Declared === 'unknown' || v.owner2Declared === 'unknown' || v.stampedPair === 'unknown';
   // May take money in, and send a refill out: a listed vault with a usable owner 0 and both stamped keys healthy.
   const open = (v: VaultState) => usable(v) && listing(v) === 'listed' && !stampedDeclared(v) && !stampedUnknown(v);
   const room = new Map<string, bigint>();
@@ -174,11 +199,13 @@ export function planReserves(input: RailState, p: Policy): Action[] {
     if (open(v)) room.set(v.id, free);
     else if (v.serverKey !== 'declared' && listing(v) !== 'delisted' && !stampedDeclared(v) && free > 0n) unknownRoom += free;
   }
-  // A drain (ROTATION) may leave a listed or a delisted vault, one with its cold key declared too, but
-  // none whose owner 1 is declared or unread: that co-signer can no longer sign. A refill only an open one.
-  const canSend = (v: VaultState) => usable(v) && v.owner1Declared !== true && v.owner1Declared !== 'unknown' && !(p.oneOutflowPerVault && v.hasPendingOut);
+  // A drain (ROTATION) may leave a listed or a delisted vault, one with its cold key declared too, or one whose
+  // stamped pair is not SettlX's while its owner 1 still is; but none whose owner 1 is declared, unread or not a
+  // SettlX co-signer at all: that co-signer can no longer sign, or never could. A refill only an open one.
+  const canSend = (v: VaultState) => usable(v) && v.owner1Declared !== true && v.owner1Declared !== 'unknown'
+    && v.stampedPair !== 'foreign-cosigner' && v.stampedPair !== 'unknown' && !(p.oneOutflowPerVault && v.hasPendingOut);
   const canRefill = (v: VaultState) => canSend(v) && listing(v) === 'listed' && !stampedDeclared(v) && !stampedUnknown(v);
-  const replacementOf = (v: VaultState) => vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
+  const replacementOf = (v: VaultState) => vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED' && r.status !== 'QUARANTINED');
   /**
    * Where a rotating vault drains to. Each of its replacements is looked at:
    * an ACTIVE one that may take money is the target; one itself on its way
@@ -194,7 +221,7 @@ export function planReserves(input: RailState, p: Policy): Action[] {
     let waiting = false;
     const walk = (from: VaultState): VaultState | undefined => {
       for (const r of vaults) {
-        if (r.replaces !== from.id || r.status === 'RETIRED' || seen.has(r.id)) continue;
+        if (r.replaces !== from.id || r.status === 'RETIRED' || r.status === 'QUARANTINED' || seen.has(r.id)) continue;
         seen.add(r.id);
         if (r.status === 'ROTATING') {
           const t = walk(r);
@@ -225,7 +252,7 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // ---- rotation ---------------------------------------------------------
   for (const v of vaults) {
     const replacement = replacementOf(v);
-    // A delisted vault, or one whose co-signer key or cold key is declared, is replaced however young.
+    // A delisted vault, or one whose co-signer key or cold key is declared or whose stamped pair is not SettlX's, is replaced however young.
     const due = now - v.activeAt.getTime() >= p.rotateAfterMs || listing(v) === 'delisted' || stampedDeclared(v);
     if (v.status === 'ACTIVE' && usable(v) && !replacement && due) {
       actions.push({ kind: 'newVault', replaces: v.id });
@@ -296,7 +323,7 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // ---- open as many vaults as the money without a home needs, counting those already on their way ----
   // Never open a vault for money a vault of unknown state could have taken: one failed read must not open one.
   homeless = homeless > unknownRoom ? homeless - unknownRoom : 0n;
-  // A delisted one, or one with a stamped key declared, will never take anything.
+  // A delisted one, or one with a stamped key declared or a stamped pair not SettlX's, will never take anything.
   const opening = vaults.filter((v) => v.status === 'ANNOUNCED' && v.replaces === null && listing(v) !== 'delisted' && !stampedDeclared(v)).length;
   const needed = Number((homeless + p.vaultCap - 1n) / p.vaultCap) - opening;
   for (let i = 0; i < needed; i++) actions.push({ kind: 'newVault', replaces: null });

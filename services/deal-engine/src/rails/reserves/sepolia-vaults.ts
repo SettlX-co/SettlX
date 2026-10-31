@@ -5,6 +5,7 @@ import { notSent, NotSent } from '../outcome';
 import { payoutFloat, type SepoliaRail } from '../sepolia';
 import { cosignerPost } from './cosigner';
 import type { Cosignature, DestinationState, Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
+import { ForeignStampedKeys, isSettlxPair, type ExpectedKeys } from './stamped-keys';
 
 /**
  * Reserve vaults on Sepolia, custody v2.
@@ -17,7 +18,10 @@ import type { Cosignature, DestinationState, Finding, MoveRow, ReserveDriver, Va
  * co-signer is lost. The operator key creates vaults, sweeps deposits into
  * them and parks spare float -- none of which can send money outside the
  * registry's own wallets. Guardians act from their own wallets, never
- * through this service.
+ * through this service. The factory stamps whatever pair the admin last set,
+ * so a vault is opened only while that pair is SettlX's own (`expected`,
+ * stamped-keys.ts), and each vault's owner 1 and owner 2 are read from the
+ * vault itself, with owner 0 (final review I-1).
  *
  *   RAILS_TX_WAIT_MS  how long any send here waits for its receipt (default
  *                     TX_WAIT_MS, ten minutes). Past it the outcome is
@@ -93,7 +97,7 @@ export function ownerZeroWallet(vault: VaultRow, serverSecret: string): ethers.W
   }
 }
 
-export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps): ReserveDriver {
+export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps, expected: ExpectedKeys): ReserveDriver {
   const waitMs = deps.txWaitMs ?? TX_WAIT_MS;
   /** The receipt, or a plain Error (never NotSent: the transaction may still be mined) once `waitMs` has passed. */
   const receiptOf = async (tx: ethers.ContractTransactionResponse) => {
@@ -163,6 +167,8 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     serverKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 0))) === true,
     cosignerKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 1))) === true,
     coldKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 2))) === true,
+    expectedKeys: expected,
+    stampedKeys: async (vault: VaultRow) => [await ownerAt(vault, 1), await ownerAt(vault, 2)],
     // The raw entry, as the co-signer reads it: listed as a vault even while its delay runs.
     vaultListed: async (vault: VaultRow) => Number((await deps.registry.entries(vault.address)).kind) === KIND_VAULT,
 
@@ -177,6 +183,10 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     vaultBalance: async (address) => (await rail.token.balanceOf(address)) as bigint,
 
     async createVault() {
+      // The pair the factory would stamp now: never one SettlX does not hold, or the vault's other two owners
+      // could be the multisig's (KeysChanged). Read before anything is sent.
+      const [cosigner, cold] = [String(await deps.factory.cosigner()), String(await deps.factory.cold())];
+      if (!isSettlxPair(expected, cosigner, cold)) throw new ForeignStampedKeys('ethereum-sepolia', cosigner, cold, expected, 'factory');
       const server = deps.newServerKey();
       const { receipt } = await send(deps.factory.create(server.address));
       const ev = receipt.logs.map((l: any) => { try { return deps.factory.interface.parseLog(l); } catch { return null; } })

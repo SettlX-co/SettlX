@@ -2537,9 +2537,12 @@ export class DealRepository {
    * failure between the two left the old vault ACTIVE beside a replacement,
    * so the planner neither drained it nor replaced it again (audit DE:L-1).
    * A RETIRED or already ROTATING one is left as it is (migrate-custody-v2.ts
-   * replaces retired legacy vaults that still hold money).
+   * replaces retired legacy vaults that still hold money). `status`
+   * QUARANTINED records a vault whose stamped pair came back not SettlX's:
+   * kept with its key, in no plan, and replacing nothing.
    */
-  async addRailVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }) {
+  async addRailVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null; status?: 'ANNOUNCED' | 'QUARANTINED' }) {
+    if (v.status === 'QUARANTINED' && v.replaces) throw new Error('a quarantined vault replaces nothing');
     if (typeof v.serverSecret !== 'string' || !v.serverSecret) throw new Error('a vault is stored with exactly one server key');
     const owner0 = v.owners[0];
     if (!owner0) throw new Error('a vault needs its owners');
@@ -2547,7 +2550,7 @@ export class DealRepository {
     const secret = await encryptField(keys(), { scope: { kind: 'global' }, table: 'rail_vault_keys', column: 'secret', rowId: `${id}:${owner0}` }, v.serverSecret);
     await db.transaction(async (tx) => {
       await tx.insert(schema.railVaults).values({
-        id, network: v.network, address: v.address, owners: v.owners, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces,
+        id, network: v.network, address: v.address, owners: v.owners, status: v.status ?? 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces,
       });
       await tx.insert(schema.railVaultKeys).values({ vaultId: id, owner: owner0, secret: secret! });
       if (v.replaces) {

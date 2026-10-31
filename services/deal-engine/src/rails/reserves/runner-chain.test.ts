@@ -4,13 +4,16 @@
  * and declarations. Execution moves balances and refuses what the contract
  * refuses (not pending, not a destination, balance too low). These are the
  * rr2 review's runner PoCs (audit DE:M-1 to M-4, L-1), turned around: each
- * now shows the defect gone.
+ * now shows the defect gone. The factory stamps the pair in `factoryKeys`
+ * (the admin multisig's setKeys), and each vault's owner 1 and owner 2 are
+ * what it was built with (final review I-1).
  */
 import { NotSent } from '../outcome';
 import { CosignerRefused } from './cosigner';
 import { reservesPass, type PassLockSql } from './index';
 import { DEFAULT_POLICY, planReserves, type VaultState } from './plan';
 import { reservesTick, type Finding, type MoveRow, type ReserveDriver, type ReserveStore, type VaultRow } from './runner';
+import { ForeignStampedKeys, isSettlxPair, type ExpectedKeys } from './stamped-keys';
 
 const U = 1_000_000n;
 const K = 1_000n * U;
@@ -19,9 +22,16 @@ const DELAY = 3600_000;
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const old = (ms: number) => new Date(T0.getTime() - ms);
 
-type Row = VaultRow & { owner1Declared?: boolean; owner2Declared?: boolean };
+/** `stamped`: the vault's owner 1 and owner 2 on the chain ([o1, o2], SettlX's pair, unless set). */
+type Row = VaultRow & { owner1Declared?: boolean; owner2Declared?: boolean; stamped?: [string, string] };
 
-function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Array<Row & { balance: bigint }>; slow?: boolean }) {
+function world(init: {
+  hot: bigint; owed?: bigint; inflow?: bigint; vaults: Array<Row & { balance: bigint }>; slow?: boolean;
+  /** The driver's network: the runner's hourly log gate is per network, so a test that counts those lines uses its own. */
+  network?: string;
+  /** The pairs the engine is configured with (RAILS_<NET>_COSIGNER / _COLD / _NEXT_*); default (o1, o2). */
+  expected?: ExpectedKeys;
+}) {
   const bal = new Map<string, bigint>([['HOT', init.hot]]);
   for (const v of init.vaults) bal.set(v.address, v.balance);
   const vaults: Row[] = init.vaults.map(({ balance: _b, ...v }) => ({ ...v }));
@@ -38,11 +48,19 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
   const cancels: Array<'ok' | 'notSent' | 'lostLanded' | 'lostNotLanded'> = [];
   const cancelled: string[] = [];
   const failAddVault = { next: false };
+  const expected: ExpectedKeys = init.expected ?? { cosigner: 'o1', cold: 'o2' };
+  /** What the factory stamps now (`now`), and a pair set while a vault is being built (`duringBuild`, used once). */
+  const factoryKeys: { now: [string, string]; duringBuild?: [string, string] } = { now: ['o1', 'o2'] };
+  /** Each vault's owner 1 and owner 2, by address, as the chain has them. */
+  const stampedOf = new Map<string, [string, string]>(init.vaults.map((v) => [v.address, v.stamped ?? ['o1', 'o2']]));
+  const network = init.network ?? 'sepolia-fake';
   const yieldNow = () => new Promise<void>((r) => setImmediate(r));
   const maybeSlow = async () => { if (init.slow) { await yieldNow(); await yieldNow(); } };
   const idOf = (from: string, to: string, amount: bigint, ref: string) => `${from}|${to}|${amount}|${ref}`;
   const driver: ReserveDriver = {
-    network: 'sepolia-fake', oneOutflowPerVault: false, proposalWindowMs: 3600_000, keepsCosignature: true,
+    network, oneOutflowPerVault: false, proposalWindowMs: 3600_000, keepsCosignature: true,
+    expectedKeys: expected,
+    stampedKeys: async (v) => { const s = stampedOf.get(v.address); if (!s) throw new Error(`no vault at ${v.address}`); return s; },
     serverKeyDeclared: async (v) => { await maybeSlow(); return declared.has(v.id); },
     cosignerKeyDeclared: async (v) => !!vaults.find((x) => x.id === v.id)?.owner1Declared,
     coldKeyDeclared: async (v) => !!vaults.find((x) => x.id === v.id)?.owner2Declared,
@@ -52,7 +70,15 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
     hotBalance: async () => bal.get('HOT') ?? 0n,
     inflowBalance: async () => inflow,
     vaultBalance: async (a) => { await maybeSlow(); return bal.get(a) ?? 0n; },
-    createVault: async () => { const a = `N${++n}`; listed.add(a); bal.set(a, 0n); return { address: a, owners: ['o0', 'o1', 'o2'], serverSecret: 's', activeAt: clock }; },
+    // As the drivers: nothing is sent while the factory stamps a pair that is not SettlX's.
+    createVault: async () => {
+      if (!isSettlxPair(expected, ...factoryKeys.now)) throw new ForeignStampedKeys(network, ...factoryKeys.now, expected, 'factory');
+      const keys = factoryKeys.duringBuild ?? factoryKeys.now;
+      factoryKeys.duringBuild = undefined;
+      const a = `N${++n}`; listed.add(a); bal.set(a, 0n); stampedOf.set(a, keys);
+      log.push(`create ${a} [${keys.join(', ')}]`);
+      return { address: a, owners: ['o0', ...keys], serverSecret: 's', activeAt: clock };
+    },
     sweep: async (v, amount) => { inflow -= amount; bal.set(v, (bal.get(v) ?? 0n) + amount); log.push(`sweep ${v} ${amount / K}K`); return 'tx'; },
     park: async (v, amount) => { bal.set('HOT', bal.get('HOT')! - amount); bal.set(v, (bal.get(v) ?? 0n) + amount); log.push(`park ${v} ${amount / K}K`); return 'tx'; },
     proposeMove: async (v, _s, to, amount, ref, reason, _na, cosig) => {
@@ -110,7 +136,7 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
     // As addRailVault: one transaction, so a failure writes nothing.
     addVault: async (v) => {
       if (failAddVault.next) { failAddVault.next = false; throw new Error('connection terminated'); }
-      vaults.push({ id: v.address, address: v.address, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces });
+      vaults.push({ id: v.address, address: v.address, status: v.status ?? 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces });
       const old = vaults.find((x) => x.id === v.replaces && (x.status === 'ACTIVE' || x.status === 'ANNOUNCED'));
       if (old) old.status = 'ROTATING';
       return v.address;
@@ -123,7 +149,7 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
   };
   const tick = (policy = DEFAULT_POLICY(U)) => reservesTick(driver, store, policy, (m, x) => log.push(`LOG ${m} ${x ?? ''}`), clock);
   return {
-    driver, store, bal, vaults, moves, pending, spent, listed, log, tick, declared, cancels, cancelled, failAddVault,
+    driver, store, bal, vaults, moves, pending, spent, listed, log, tick, declared, cancels, cancelled, failAddVault, factoryKeys, stampedOf,
     advance: (ms: number) => { clock = new Date(clock.getTime() + ms); },
   };
 }
@@ -534,6 +560,116 @@ describe('review fix round 1: a drain into a vault whose stamped key is declared
     await w.tick();
     expect(w.log.filter((l) => l.includes(`move ${id} drains`))).toEqual([
       `LOG sepolia-fake: move ${id} drains 300000000000 into vault R, which has owner 2 (the cold key) declared compromised; once it lands, the engine drains it into its replacement (owner 0 and the co-signer still sign; runbook §4.4) `,
+    ]);
+  });
+});
+
+describe('final review I-1: money goes only into vaults stamped with SettlX\'s own pair', () => {
+  const foreignLine = (net: string, id: string, o1: string, o2: string, fate: string) =>
+    `LOG ${net}: vault ${id} carries stamped keys that are not SettlX's (${o1}, ${o2}): the multisig changed the keys; ${id} takes no sweep, park or drain and is no refill source; ${fate} (runbook §8 KeysChanged, §9.17) `;
+  const NOT_OURS = 'the co-signer is none of its owners, so whatever it holds is for a human to move';
+  const factoryLine = (net: string, o1: string, o2: string, pairs = '(o1, o2)') =>
+    `LOG ${net}: the factory stamps keys that are not SettlX's (${o1}, ${o2}): the multisig changed the keys; no vault is opened until it stamps ${pairs} again (runbook §8, KeysChanged / keys) `;
+  const fills = (w: ReturnType<typeof world>) => w.log.filter((l) => /^(sweep|park) /.test(l));
+
+  it('the review\'s scenario: after setKeys to the multisig\'s own pair, a sweep and a park go only into the vault with SettlX\'s keys, and no vault is built with theirs', async () => {
+    const net = 'i1-scenario';
+    const w = world({
+      network: net, hot: 600n * K, inflow: 300n * K,
+      vaults: [
+        { id: 'GOOD', address: 'GOOD', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 100n * K },
+        // Built after the multisig set (A, B), before the engine checked stamped keys: two of its three owners are theirs.
+        // Its record says nothing of its owners; the chain is what is read.
+        { id: 'BAD', address: 'BAD', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 0n, stamped: ['A', 'B'] },
+      ],
+    });
+    w.factoryKeys.now = ['A', 'B']; // the Safe's setKeys(A, B): KeysChanged pages
+    await w.tick();
+    // The deposits are swept and the excess float parked, all into GOOD: BAD had the most room, and got nothing.
+    expect(fills(w)).toEqual(['sweep GOOD 300K', 'park GOOD 100K']);
+    expect(w.bal.get('BAD')).toBe(0n);
+    expect(w.bal.get('GOOD')).toBe(500n * K);
+    // No vault was built while the factory stamps their pair: not the replacement BAD is due, not one for the homeless float.
+    expect(w.log.filter((l) => l.startsWith('create '))).toEqual([]);
+    expect(w.vaults.map((v) => `${v.id}:${v.status}`)).toEqual(['GOOD:ACTIVE', 'BAD:ACTIVE']);
+    expect(w.log.filter((l) => l.includes('carries stamped keys'))).toEqual([foreignLine(net, 'BAD', 'A', 'B', NOT_OURS)]);
+    expect(w.log.filter((l) => l.includes('the factory stamps'))).toEqual([factoryLine(net, 'A', 'B')]);
+
+    // Every pass plans the same and sends nothing into BAD; each line comes back once an hour, not every pass.
+    for (let i = 0; i < 3; i++) { w.advance(60_000); await w.tick(); }
+    expect(w.log.filter((l) => /^(sweep|park) BAD/.test(l))).toEqual([]);
+    expect(w.log.filter((l) => l.includes('carries stamped keys'))).toHaveLength(1);
+    expect(w.log.filter((l) => l.includes('the factory stamps'))).toHaveLength(1);
+    w.advance(3600_000);
+    await w.tick();
+    expect(w.log.filter((l) => l.includes('carries stamped keys'))).toHaveLength(2);
+    expect(w.log.filter((l) => l.includes('the factory stamps'))).toHaveLength(2);
+    expect(w.moves.filter((m) => m.toVault === 'BAD' || m.fromVault === 'BAD')).toEqual([]);
+
+    // Once the factory stamps SettlX's pair again, vaults with it are built and take the float; BAD is replaced and, empty, retired.
+    w.factoryKeys.now = ['o1', 'o2'];
+    await w.tick();
+    expect(w.log.filter((l) => l.startsWith('create '))).toEqual(['create N1 [o1, o2]', 'create N2 [o1, o2]']);
+    for (let i = 0; i < 2; i++) { w.advance(60_000); await w.tick(); }
+    expect(w.vaults.find((v) => v.id === 'BAD')!.status).toBe('RETIRED');
+    expect(fills(w).filter((l) => /^park N\d/.test(l)).length).toBeGreaterThan(0);
+    expect(fills(w).filter((l) => / BAD /.test(l))).toEqual([]);
+    expect(w.bal.get('BAD')).toBe(0n);
+  });
+
+  it('a vault whose keys changed while it was being built is recorded QUARANTINED, and no plan ever touches it', async () => {
+    const net = 'i1-race';
+    const w = world({ network: net, hot: 15n * K, inflow: 300n * K, vaults: [] });
+    w.factoryKeys.duringBuild = ['A', 'B']; // setKeys lands between the driver's check and the build
+    await w.tick();
+    expect(w.vaults.map((v) => `${v.id}:${v.status}:${v.replaces}`)).toEqual(['N1:QUARANTINED:null']);
+    expect(w.log).toContain(`LOG ${net}: vault N1 carries stamped keys that are not SettlX's (A, B): the multisig changed the keys; N1 was just built with them and is recorded QUARANTINED: no plan touches it, and it is left for a human (runbook §8 KeysChanged, §9.17) `);
+    // It counts as no vault on its way: a vault with SettlX's pair is opened for the deposits, and only it takes them.
+    for (let i = 0; i < 3; i++) { w.advance(60_000); await w.tick(); }
+    expect(w.vaults.map((v) => `${v.id}:${v.status}`)).toEqual(['N1:QUARANTINED', 'N2:ACTIVE']);
+    expect(fills(w)).toEqual(['sweep N2 300K']);
+    expect(w.bal.get('N1')).toBe(0n);
+    expect(w.moves.filter((m) => m.toVault === 'N1' || m.fromVault === 'N1')).toEqual([]);
+  });
+
+  it('a vault whose owner 1 is still the co-signer (the cold key replaced, runbook §4.4) is no refill source and takes nothing, but is replaced, drained and retired', async () => {
+    const net = 'i1-cold';
+    const w = world({
+      network: net, hot: 15n * K, owed: 100n * K,
+      vaults: [{ id: 'OLD', address: 'OLD', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 300n * K, stamped: ['o1', 'oldCold'] }],
+    });
+    await w.tick();
+    expect(w.vaults.map((v) => `${v.id}:${v.status}:${v.replaces}`)).toEqual(['OLD:ROTATING:null', 'N1:ANNOUNCED:OLD']);
+    expect(w.log).toContain(foreignLine(net, 'OLD', 'o1', 'oldCold', 'its owner 1 is still the co-signer, so the engine replaces it and empties it'));
+    for (let i = 0; i < 4; i++) { w.advance(DELAY + 1); await w.tick(); }
+    expect(w.moves.filter((m) => m.fromVault === 'OLD').map((m) => `${m.reason} ${m.status}`)).toEqual(['ROTATION EXECUTED']);
+    expect(w.moves.filter((m) => m.toVault === 'OLD')).toEqual([]);
+    expect(w.vaults.find((v) => v.id === 'OLD')!.status).toBe('RETIRED');
+    expect(w.bal.get('N1')! + w.bal.get('HOT')!).toBe(315n * K);
+  });
+
+  it('during a planned co-signer replacement (runbook §4.9) the next pair is SettlX\'s; any other pair the multisig sets opens nothing', async () => {
+    const net = 'i1-next';
+    const w = world({
+      network: net, hot: 15n * K, expected: { cosigner: 'o1', cold: 'o2', nextCosigner: 'n1' },
+      vaults: [{ id: 'OLD', address: 'OLD', status: 'ACTIVE', activeAt: old(40 * 86400_000), replaces: null, balance: 300n * K }],
+    });
+    w.factoryKeys.now = ['n1', 'o2']; // step 3: the next pair is stamped
+    await w.tick();
+    expect(w.vaults.map((v) => `${v.id}:${v.status}:${v.replaces}`)).toEqual(['OLD:ROTATING:null', 'N1:ANNOUNCED:OLD']);
+    for (let i = 0; i < 4; i++) { w.advance(DELAY + 1); await w.tick(); }
+    expect(w.vaults.find((v) => v.id === 'OLD')!.status).toBe('RETIRED');
+    expect(w.log.filter((l) => l.includes('carries stamped keys'))).toEqual([]);
+    // Mid-window the multisig stamps a pair of its own: the deposits go into N1 as far as it has room, and no vault is built.
+    w.factoryKeys.now = ['A', 'o2'];
+    (w.driver as any).inflowBalance = async () => 900n * K;
+    w.advance(60_000);
+    await w.tick();
+    expect(fills(w).every((l) => l.startsWith('sweep N1 ') || l.startsWith('park N1 '))).toBe(true);
+    expect(fills(w).some((l) => l.startsWith('sweep N1 '))).toBe(true);
+    expect(w.log.filter((l) => l.startsWith('create '))).toEqual(['create N1 [n1, o2]']);
+    expect(w.log.filter((l) => l.includes('the factory stamps'))).toEqual([
+      factoryLine(net, 'A', 'o2', '(o1, o2), or (n1, o2) while the co-signer is replaced'),
     ]);
   });
 });

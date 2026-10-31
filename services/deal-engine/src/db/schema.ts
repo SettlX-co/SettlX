@@ -813,6 +813,8 @@ export const dealSecrets = pgTable('deal_secrets', {
  * The wallets a rail's reserves are spread over: capped, 2-of-3, delayed, and
  * rotated to fresh ones every month (see rails/reserves/).
  * ANNOUNCED -> ACTIVE -> ROTATING (its replacement exists) -> RETIRED (empty).
+ * QUARANTINED: built with a stamped pair that is not SettlX's (the multisig
+ * changed the keys); in no plan, left for a human (rails/reserves/runner.ts).
  */
 export const railVaults = pgTable('rail_vaults', {
   id: uuid('id').primaryKey().defaultRandom(),

@@ -13,6 +13,8 @@ import { readContract } from '../soroban';
 import { stellarRail } from '../stellar';
 import { legacyRoleId } from './custody-check';
 import { reserveDrivers } from './index';
+import type { ReserveDriver } from './runner';
+import { isSettlxPair } from './stamped-keys';
 
 /**
  * ONE-OFF: move every SettlX reserve onto custody v2, then retire the legacy set.
@@ -65,7 +67,12 @@ import { reserveDrivers } from './index';
  *
  * Money moves only into v2 vaults: every target is one of the vaults phase 1
  * opened, and the v2 registry is asked that it built it before anything is
- * listed for it or sent to it.
+ * listed for it or sent to it. Each target must also carry SettlX's own
+ * stamped pair (RAILS_<NET>_COSIGNER / _COLD, stamped-keys.ts), read from the
+ * vault itself: a vault built after the multisig changed the keys may have
+ * two owners it holds (final review I-1). The drivers open no vault while the
+ * factory or registry would stamp another pair; one that comes back with
+ * another pair anyway is recorded QUARANTINED and the run stops.
  */
 
 export const SEPOLIA = 'ethereum-sepolia';
@@ -141,7 +148,7 @@ export interface MigrationRepo {
   railVaults(network: string): Promise<VaultRecord[]>;
   railVaultKeyOwners(vaultId: string): Promise<string[]>;
   legacyRailVaultSecrets(vaultId: string): Promise<string[]>;
-  addRailVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }): Promise<string>;
+  addRailVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null; status?: 'ANNOUNCED' | 'QUARANTINED' }): Promise<string>;
   setRailVaultStatus(id: string, status: string): Promise<void>;
   deleteRailVaultKeys(vaultId: string): Promise<void>;
   railVaultMoves(network: string, status?: string): Promise<MoveRecord[]>;
@@ -170,6 +177,8 @@ export interface SepoliaMigrationDeps {
   factoryBuilt(at: string): Promise<boolean>;
   /** The v2 driver's createVault (VaultFactory). */
   createVault(): Promise<NewVault>;
+  /** A v2 vault's (owner 1, owner 2), read from the vault, when they are not a pair SettlX stamps; null when they are. */
+  foreignKeys(at: string): Promise<[string, string] | null>;
 }
 
 export interface StellarMigrationDeps {
@@ -177,6 +186,8 @@ export interface StellarMigrationDeps {
   decimals: number;
   /** The v2 driver's createVault (vault registry). */
   createVault(): Promise<NewVault>;
+  /** As SepoliaMigrationDeps.foreignKeys. */
+  foreignKeys(at: string): Promise<[string, string] | null>;
   /** The v2 registry's from_registry(at). */
   fromRegistry(at: string): Promise<boolean>;
   /** The rail asset held by `at` (account or contract), in stroops. */
@@ -262,17 +273,40 @@ async function vaultRow(d: MigrationDeps, network: string, id: string): Promise<
 }
 
 function chainOf(d: MigrationDeps, network: string) {
-  if (network === SEPOLIA) return { createVault: d.sepolia.createVault, isV2: d.sepolia.factoryBuilt, balance: d.sepolia.balanceOf };
-  if (network === STELLAR && d.stellar) return { createVault: d.stellar.createVault, isV2: d.stellar.fromRegistry, balance: d.stellar.stroops };
+  if (network === SEPOLIA) return { createVault: d.sepolia.createVault, isV2: d.sepolia.factoryBuilt, balance: d.sepolia.balanceOf, foreignKeys: d.sepolia.foreignKeys };
+  if (network === STELLAR && d.stellar) return { createVault: d.stellar.createVault, isV2: d.stellar.fromRegistry, balance: d.stellar.stroops, foreignKeys: d.stellar.foreignKeys };
   throw new Error(`${network} holds legacy vaults but has no custody v2 driver here (RAILS_SEPOLIA_FACTORY + RAILS_SEPOLIA_REGISTRY, or RAILS_STELLAR_REGISTRY)`);
 }
 
-/** Refuse any target that is not a v2 vault phase 1 opened and the v2 registry built. */
+const foreignText = (address: string, [o1, o2]: [string, string]) =>
+  `${address} carries stamped keys that are not SettlX's (${o1}, ${o2}): the multisig changed the keys (runbook §8, KeysChanged / keys)`;
+
+/** Refuse any target that is not a v2 vault phase 1 opened, the v2 registry built, and stamped with SettlX's pair. */
 async function assertV2Target(d: MigrationDeps, s: State, network: string, address: string) {
   const ours = [...Object.values(s.newVaults), ...(s.sink ? [s.sink] : [])];
   const rows = (await d.repo.railVaults(network)).filter((v) => ours.includes(v.id));
   if (!rows.some((v) => same(v.address, address))) throw new Error(`${address} is not one of the v2 vaults this migration opened; refusing to send to it`);
-  if (!(await chainOf(d, network).isV2(address))) throw new Error(`${address} is not a vault the custody v2 registry built; refusing to send to it`);
+  const chain = chainOf(d, network);
+  if (!(await chain.isV2(address))) throw new Error(`${address} is not a vault the custody v2 registry built; refusing to send to it`);
+  const foreign = await chain.foreignKeys(address);
+  if (foreign) throw new Error(`${foreignText(address, foreign)}; refusing to send to it`);
+}
+
+/**
+ * A vault just built, kept only if it carries SettlX's pair. Otherwise it is
+ * recorded QUARANTINED (its owner-0 key kept: it can cancel a transfer out of
+ * it; in no plan) and the run stops: the drivers checked the pair before the
+ * build, so it changed during it.
+ */
+async function newV2Vault(d: MigrationDeps, network: string, replaces: string | null): Promise<{ id: string; nv: NewVault }> {
+  const chain = chainOf(d, network);
+  const nv = await chain.createVault();
+  const foreign = await chain.foreignKeys(nv.address);
+  if (foreign) {
+    await d.repo.addRailVault({ network, ...nv, replaces: null, status: 'QUARANTINED' });
+    throw new Error(`${network}: v2 vault ${foreignText(nv.address, foreign)}; recorded QUARANTINED and not used`);
+  }
+  return { id: await d.repo.addRailVault({ network, ...nv, replaces }), nv };
 }
 
 /** The first of our keys holding `roleName` on a legacy contract, or null. */
@@ -336,9 +370,9 @@ async function openVaults(d: MigrationDeps, s: State): Promise<Step> {
       }
       if (id) d.log(`${network}: v2 vault ${id} (stored earlier) replaces ${row.address}`);
       else {
-        const nv = await chain.createVault();
-        id = await d.repo.addRailVault({ network, ...nv, replaces: row.id });
-        d.log(`${network}: v2 vault ${nv.address} replaces ${row.address}`);
+        const made = await newV2Vault(d, network, row.id);
+        id = made.id;
+        d.log(`${network}: v2 vault ${made.nv.address} replaces ${row.address}`);
       }
       if (row.status !== 'RETIRED' && row.status !== 'ROTATING') await d.repo.setRailVaultStatus(row.id, 'ROTATING');
       s.newVaults[row.id] = id;
@@ -349,8 +383,8 @@ async function openVaults(d: MigrationDeps, s: State): Promise<Step> {
     const first = s.legacy.find((l) => l.network === SEPOLIA && s.newVaults[l.id]);
     if (first) s.sink = s.newVaults[first.id];
     else {
-      const nv = await d.sepolia.createVault();
-      s.sink = await d.repo.addRailVault({ network: SEPOLIA, ...nv, replaces: null });
+      const { id, nv } = await newV2Vault(d, SEPOLIA, null);
+      s.sink = id;
       d.log(`${SEPOLIA}: v2 vault ${nv.address} opened for the Treasury, the payout float and the escrows`);
     }
     d.save(s);
@@ -851,6 +885,12 @@ export function previousLegacyWarnings(env: Record<string, string | undefined>):
   return out;
 }
 
+/** A v2 vault's stamped pair through its driver (read from the vault itself), or null when it is SettlX's. */
+async function foreignPair(drv: ReserveDriver, address: string): Promise<[string, string] | null> {
+  const [o1, o2] = await drv.stampedKeys({ id: address, address, status: 'ACTIVE', activeAt: new Date(0), replaces: null });
+  return isSettlxPair(drv.expectedKeys, o1, o2) ? null : [o1, o2];
+}
+
 async function main() {
   const env = process.env;
   const required = [
@@ -900,6 +940,7 @@ async function main() {
     now: async () => (await provider.getBlock('latest'))!.timestamp,
     factoryBuilt: async (at) => (await v2Registry.factoryBuilt(at)) === true,
     createVault: () => sDrv.createVault(),
+    foreignKeys: (at) => foreignPair(sDrv, at),
   };
 
   let stellar: StellarMigrationDeps | undefined;
@@ -909,6 +950,7 @@ async function main() {
     stellar = {
       decimals: DECIMALS,
       createVault: () => xDrv.createVault(),
+      foreignKeys: (at) => foreignPair(xDrv, at),
       fromRegistry: async (at) => (await readContract(rd, env.RAILS_STELLAR_REGISTRY!, 'from_registry', [new Address(at).toScVal()])) === true,
       stroops: async (at) => BigInt((await readContract(rd, sac, 'balance', [new Address(at).toScVal()])) ?? 0),
       pay: (from, owners, to, amount) => legacyStellarTransfer({ server: xRail.soroban, passphrase: xRail.passphrase, sponsor: xRail.sponsor }, sac, from, owners, to, amount),
