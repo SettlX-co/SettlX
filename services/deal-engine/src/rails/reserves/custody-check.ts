@@ -30,11 +30,20 @@
  *     rail_vaults records, on Sepolia also each forbidden address) can sign
  *     for it:
  *       Sepolia, CUSTODY_ADMIN: it has code (not an EOA, not an EIP-7702
- *       delegation); getThreshold() >= CUSTODY_MIN_SAFE_THRESHOLD (default
- *       2); getOwners() has at least threshold + 1 owners; none is a
- *       platform key; getModulesPaginated lists no module (a module acts
- *       without the owners). A contract that reverts on those calls is "not a
- *       Safe", a finding;
+ *       delegation), and that code is a Safe proxy: at most 200 bytes,
+ *       holding the masterCopy() selector a619486e and a DELEGATECALL (f4);
+ *       its storage slot 0 (the singleton it runs) is a known Safe singleton
+ *       (CUSTODY_SAFE_SINGLETONS, comma-separated; by default Safe and SafeL2
+ *       1.4.1 and 1.3.0, the latter also in its eip155 deployment) that has
+ *       code; no guard is set (slot keccak256("guard_manager.guard.address")
+ *       is zero); the fallback handler (slot
+ *       keccak256("fallback_manager.handler.address")) is unset or a known
+ *       one (CUSTODY_SAFE_FALLBACK_HANDLERS, by default the 1.4.1 and both
+ *       1.3.0 compatibility handlers); getThreshold() >=
+ *       CUSTODY_MIN_SAFE_THRESHOLD (default 2); getOwners() has at least
+ *       threshold + 1 owners; none is a platform key; getModulesPaginated
+ *       lists no module (a module acts without the owners). A contract that
+ *       reverts on those calls is "not a Safe", a finding;
  *       Stellar, the registry's own admin() (Horizon): a classic account, not
  *       a contract; only ed25519 key signers (any hash-x, pre-auth or signed
  *       payload signer is a finding); medium threshold > 0; no single signer,
@@ -72,10 +81,12 @@
  *     Each optional check whose variable is unset, and each role a legacy
  *     contract has no getter for, prints "not checked".
  *
- * Not checked: who else holds a role. Neither chain lists role holders or
- * guardians, so keys are asked by name; an unknown holder is the monitor's
- * to report (RoleGranted, grd_add). Also not checked: that each stored
- * secret derives to its recorded owner (the check never decrypts a key).
+ * Not checked: the singleton's code hash (a known singleton address is a
+ * canonical deployment; its code is only checked to exist). Nor who else
+ * holds a role: neither chain lists role holders or guardians, so keys
+ * are asked by name; an unknown holder is the monitor's to report
+ * (RoleGranted, grd_add). Also not checked: that each stored secret
+ * derives to its recorded owner (the check never decrypts a key).
  *
  * Rehearsal opt-ins (never for acceptance; each prints a WARNING line):
  *   CUSTODY_MIN_DELAY_SECS  lowers the delay floor, honoured only on a test
@@ -101,6 +112,28 @@ const EVM_TEST_CHAINS = [11155111n, 31337n, 31338n];
 /** Safe module list: the sentinel that starts and ends it, and how many one page asks for. */
 const SAFE_SENTINEL = '0x0000000000000000000000000000000000000001';
 const SAFE_MODULE_PAGE = 10;
+/**
+ * A Safe proxy's runtime code is short: it loads the singleton from slot 0,
+ * answers masterCopy() (selector a619486e) itself, and DELEGATECALLs (f4)
+ * everything else to the singleton. A contract that only answers the Safe's
+ * views is no Safe (audit DE:M-5).
+ */
+const SAFE_PROXY_MAX_BYTES = 200;
+const MASTER_COPY_SELECTOR = 'a619486e';
+const DELEGATECALL = 'f4';
+/** Safe singletons by default: Safe and SafeL2 1.4.1, 1.3.0, and 1.3.0 eip155 (the canonical deployments, the same on every chain). */
+export const DEFAULT_SAFE_SINGLETONS = [
+  '0x41675C099F32341bf84BFc5382aF534df5C7461a', '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762',
+  '0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552', '0x3E5c63644E683549055b9Be8653de26E0B4CD36E',
+  '0x69f4D1788e39c87893C980c06EdF4b7f686e2938', '0xfb1bffC9d739B8D520DaF37dF666da4C687191EA',
+];
+/** Fallback handlers by default: CompatibilityFallbackHandler 1.4.1, 1.3.0 and 1.3.0 eip155. */
+export const DEFAULT_SAFE_FALLBACK_HANDLERS = [
+  '0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99', '0xf48f2B2d2a534e402487b3ee7C18c33Aec0Fe5e4', '0x017062a1dE2FE6b99BE3d9d37841FeD19F573804',
+];
+/** Where a Safe keeps its guard and its fallback handler (GuardManager, FallbackManager). */
+export const SAFE_GUARD_SLOT = ethers.id('guard_manager.guard.address');
+export const SAFE_FALLBACK_HANDLER_SLOT = ethers.id('fallback_manager.handler.address');
 const HOLDS = '(guardians and admins asked by name; unknown holders are the monitor\'s job)';
 
 export interface GuardianFact { address: string; guardian: boolean; senior: boolean }
@@ -167,6 +200,17 @@ export type AdminMultisigFact =
       safe: { threshold: number; owners: string[]; modules: string[]; moreModules: boolean } | null;
       /** CUSTODY_MIN_SAFE_THRESHOLD. */
       minThreshold: number;
+      /**
+       * What the code and storage say of it as a Safe proxy; absent when there
+       * is no contract. `singleton` is storage slot 0 as an address, or the
+       * raw word when it is none; `guard` and `fallbackHandler` likewise.
+       */
+      proxy?: {
+        bytes: number; masterCopy: boolean; delegatecall: boolean;
+        singleton: string; singletonHasCode: boolean; guard: string; fallbackHandler: string;
+        /** CUSTODY_SAFE_SINGLETONS and CUSTODY_SAFE_FALLBACK_HANDLERS, as checked. */
+        knownSingletons: string[]; knownFallbackHandlers: string[];
+      };
     }
   | {
       kind: 'stellar'; address: string;
@@ -220,7 +264,26 @@ function adminMultisigFindings(f: CustodyFacts): string[] {
     const a = m.address;
     if (m.code === 'none') return [`${n}: admin ${a} has no code: an externally owned key, not a Safe multisig`];
     if (m.code === 'delegated') return [`${n}: admin ${a} is an externally owned key delegating its code (EIP-7702), not a Safe multisig`];
-    if (!m.safe) return [`${n}: admin ${a} is not a Safe multisig (getThreshold/getOwners/getModulesPaginated revert)`];
+    const x = m.proxy;
+    if (x) {
+      if (x.bytes > SAFE_PROXY_MAX_BYTES || !x.masterCopy || !x.delegatecall) {
+        const why = [
+          ...(x.bytes > SAFE_PROXY_MAX_BYTES ? [`${x.bytes} bytes, more than a proxy's ${SAFE_PROXY_MAX_BYTES}`] : []),
+          ...(x.masterCopy ? [] : [`no masterCopy() selector ${MASTER_COPY_SELECTOR}`]),
+          ...(x.delegatecall ? [] : ['no DELEGATECALL']),
+        ];
+        out.push(`${n}: admin ${a} code is not a Safe proxy (${why.join(', ')}): a contract that only answers the Safe's views can be held by one key`);
+      }
+      if (!x.knownSingletons.some((s) => same(s, x.singleton))) {
+        out.push(`${n}: admin ${a} runs singleton ${x.singleton} (storage slot 0), not a known Safe singleton (CUSTODY_SAFE_SINGLETONS): a modified singleton may accept one signature`);
+      }
+      if (ethers.isAddress(x.singleton) && !x.singletonHasCode) out.push(`${n}: admin ${a} singleton ${x.singleton} has no code`);
+      if (!/^0x0*$/.test(x.guard)) out.push(`${n}: admin Safe ${a} has a guard set (${x.guard}): a guard contract sees, and can refuse, every transaction the owners sign`);
+      if (!/^0x0*$/.test(x.fallbackHandler) && !x.knownFallbackHandlers.some((h) => same(h, x.fallbackHandler))) {
+        out.push(`${n}: admin Safe ${a} fallback handler ${x.fallbackHandler} is not a known Safe handler (CUSTODY_SAFE_FALLBACK_HANDLERS): it answers every call the Safe does not`);
+      }
+    }
+    if (!m.safe) return [...out, `${n}: admin ${a} is not a Safe multisig (getThreshold/getOwners/getModulesPaginated revert)`];
     const { threshold, owners, modules, moreModules } = m.safe;
     if (threshold < m.minThreshold) out.push(`${n}: admin Safe ${a} threshold ${threshold} < ${m.minThreshold} (CUSTODY_MIN_SAFE_THRESHOLD)`);
     if (owners.length < threshold + 1) out.push(`${n}: admin Safe ${a} has ${owners.length} owner(s); at least threshold + 1 (${threshold + 1}) required`);
@@ -396,6 +459,19 @@ export function minSafeThresholdFromEnv(env: Record<string, string | undefined>)
   return n;
 }
 
+/** A comma-separated address list from `env[k]`, or `fallback` when unset or empty; any entry that is not an address is an error. */
+function addressesFromEnv(env: Record<string, string | undefined>, k: string, fallback: string[]): string[] {
+  const v = env[k];
+  if (v === undefined || v.trim() === '') return [...fallback];
+  const xs = v.split(',').map((s) => s.trim()).filter(Boolean);
+  for (const x of xs) if (!ethers.isAddress(x)) throw new Error(`${k}: ${x} is not an address`);
+  return xs;
+}
+/** CUSTODY_SAFE_SINGLETONS: the Safe singletons the admin proxy may run; DEFAULT_SAFE_SINGLETONS when unset. */
+export const safeSingletonsFromEnv = (env: Record<string, string | undefined>) => addressesFromEnv(env, 'CUSTODY_SAFE_SINGLETONS', DEFAULT_SAFE_SINGLETONS);
+/** CUSTODY_SAFE_FALLBACK_HANDLERS: the fallback handlers the admin Safe may have set; DEFAULT_SAFE_FALLBACK_HANDLERS when unset. */
+export const safeFallbackHandlersFromEnv = (env: Record<string, string | undefined>) => addressesFromEnv(env, 'CUSTODY_SAFE_FALLBACK_HANDLERS', DEFAULT_SAFE_FALLBACK_HANDLERS);
+
 /**
  * Every live vault's owner 1 and owner 2. Normally the stamped co-signer and
  * cold key (listed before these, so they keep their own label); during a
@@ -425,14 +501,48 @@ function notASafe(e: unknown): boolean {
   return code === 'CALL_EXCEPTION' || code === 'BAD_DATA';
 }
 
-async function evmAdminFact(d: SepoliaCheckDeps, address: string): Promise<AdminMultisigFact> {
+/** eth_getCode, type-checked: 0x-prefixed whole bytes. */
+async function codeOf(d: SepoliaCheckDeps, address: string): Promise<string> {
   const raw = await d.codeAt(address);
   if (typeof raw !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(raw)) throw new Error(`getCode(${address}): expected hex bytes, got ${String(raw)}`);
+  return raw;
+}
+
+/** Whether `hex` (no 0x) holds the bytes `needle` (hex) on a byte boundary. */
+function holdsBytes(hex: string, needle: string): boolean {
+  for (let i = hex.indexOf(needle); i >= 0; i = hex.indexOf(needle, i + 1)) if (i % 2 === 0) return true;
+  return false;
+}
+
+/** A storage slot as an address when its upper 12 bytes are zero, else the raw word (never an address, never a known one). */
+async function slotAddress(d: SepoliaCheckDeps, address: string, slot: string, what: string): Promise<string> {
+  const raw = await d.storageAt(address, slot);
+  if (typeof raw !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(raw)) throw new Error(`${address} ${what} (storage ${slot}): expected a 32-byte word, got ${String(raw)}`);
+  return /^0x0{24}/.test(raw) ? ethers.getAddress(`0x${raw.slice(26)}`) : raw;
+}
+
+/** What the admin's code and storage say of it as a Safe proxy (DE:M-5). */
+async function safeProxyFact(d: SepoliaCheckDeps, address: string, code: string): Promise<NonNullable<Extract<AdminMultisigFact, { kind: 'evm' }>['proxy']>> {
+  const hex = code.slice(2).toLowerCase();
+  const singleton = await slotAddress(d, address, ethers.toBeHex(0, 32), 'singleton');
+  return {
+    bytes: hex.length / 2, masterCopy: holdsBytes(hex, MASTER_COPY_SELECTOR), delegatecall: holdsBytes(hex, DELEGATECALL),
+    singleton,
+    singletonHasCode: ethers.isAddress(singleton) && (await codeOf(d, singleton)) !== '0x',
+    guard: await slotAddress(d, address, SAFE_GUARD_SLOT, 'guard'),
+    fallbackHandler: await slotAddress(d, address, SAFE_FALLBACK_HANDLER_SLOT, 'fallback handler'),
+    knownSingletons: d.config.safeSingletons, knownFallbackHandlers: d.config.safeFallbackHandlers,
+  };
+}
+
+async function evmAdminFact(d: SepoliaCheckDeps, address: string): Promise<AdminMultisigFact> {
+  const raw = await codeOf(d, address);
   const minThreshold = d.config.minSafeThreshold;
   const base = { kind: 'evm' as const, address, minThreshold };
   if (raw === '0x') return { ...base, code: 'none', safe: null };
   // EIP-7702: an EOA's code is 0xef0100 || delegate; its own key still signs anything.
   if (/^0xef0100[0-9a-f]{40}$/i.test(raw)) return { ...base, code: 'delegated', safe: null };
+  const proxy = await safeProxyFact(d, address, raw);
   const s = d.safeAt(address);
   try {
     const threshold = num(await s.getThreshold(), `${address}.getThreshold`);
@@ -443,9 +553,9 @@ async function evmAdminFact(d: SepoliaCheckDeps, address: string): Promise<Admin
     const next = str(page[1], `${address}.getModulesPaginated next`);
     // The page ends at the sentinel (Safe 1.3 and 1.4) or the zero address.
     const moreModules = !same(next, SAFE_SENTINEL) && !same(next, ethers.ZeroAddress);
-    return { ...base, code: 'contract', safe: { threshold, owners, modules, moreModules } };
+    return { ...base, code: 'contract', proxy, safe: { threshold, owners, modules, moreModules } };
   } catch (e) {
-    if (notASafe(e)) return { ...base, code: 'contract', safe: null };
+    if (notASafe(e)) return { ...base, code: 'contract', proxy, safe: null };
     throw e;
   }
 }
@@ -520,6 +630,8 @@ export interface SepoliaCheckDeps {
     minDelay?: number;
     /** CUSTODY_MIN_SAFE_THRESHOLD (default 2). */
     minSafeThreshold: number;
+    /** CUSTODY_SAFE_SINGLETONS and CUSTODY_SAFE_FALLBACK_HANDLERS (defaults: DEFAULT_SAFE_*). */
+    safeSingletons: string[]; safeFallbackHandlers: string[];
   };
   registry: Access & {
     GUARDIAN_ROLE: Read<[]>; FACTORY_ROLE: Read<[]>; delay: Read<[]>; guardianRemovalDelay: Read<[]>;
@@ -538,6 +650,8 @@ export interface SepoliaCheckDeps {
   tokenDecimals(): Promise<unknown>;
   /** eth_getCode. */
   codeAt(address: string): Promise<unknown>;
+  /** eth_getStorageAt: the 32-byte word at `slot` (0x-hex). */
+  storageAt(address: string, slot: string): Promise<unknown>;
   /** The Safe views at `address` (owners, threshold, modules); a call reverting (CALL_EXCEPTION) or undecodable (BAD_DATA) means "not a Safe". */
   safeAt(address: string): { getThreshold: Read<[]>; getOwners: Read<[]>; getModulesPaginated: Read<[string, number]> };
   repo: CustodyRepo;
@@ -895,6 +1009,8 @@ async function main() {
   const repo = new DealRepository();
   const minDelay = minDelayFromEnv(env);
   const minSafeThreshold = minSafeThresholdFromEnv(env);
+  const safeSingletons = safeSingletonsFromEnv(env);
+  const safeFallbackHandlers = safeFallbackHandlersFromEnv(env);
   const skip = list(env, 'CUSTODY_SKIP_NETWORKS');
 
   const sepolia: CheckSource = {
@@ -924,7 +1040,7 @@ async function main() {
           ],
           hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
-          minDelay, minSafeThreshold,
+          minDelay, minSafeThreshold, safeSingletons, safeFallbackHandlers,
         },
         registry: new ethers.Contract(registry, abi('VaultRegistry'), p) as any,
         factory: new ethers.Contract(env.RAILS_SEPOLIA_FACTORY!, abi('VaultFactory'), p) as any,
@@ -937,6 +1053,7 @@ async function main() {
         balanceOf: (x) => token.balanceOf(x),
         tokenDecimals: () => token.decimals(),
         codeAt: (x) => p.getCode(x),
+        storageAt: (x, slot) => p.getStorage(x, slot),
         safeAt: (x) => new ethers.Contract(x, SAFE_VIEWS, p) as any,
         repo,
       });
