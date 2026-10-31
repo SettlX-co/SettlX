@@ -246,7 +246,8 @@ export function PublicFiatPanel({ deal, me, finalise, busy: actionBusy, onApprov
                   ) : (
                     <>
                       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                        <span>{t('fiatDeal.net', { amount: money(o.net), currency })}</span>
+                        {/* Wired once the bank sent it; until then (queued, held, returned) still to wire. */}
+                        <span>{t(o.status === 'SENT' ? 'fiatDeal.netWired' : 'fiatDeal.netToWire', { amount: money(o.net), currency })}</span>
                         <span className="text-cream-dim text-xs">{t('fiatDeal.fee', { fee: units(o.fee), gross: units(o.gross) })}</span>
                       </div>
                       {o.bankRef && o.sentDate && (

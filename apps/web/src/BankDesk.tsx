@@ -235,7 +235,7 @@ export function BankDesk() {
                       <td className={`${td} font-mono text-xs text-gold`}>{o.wireReference}</td>
                       {acts && (
                         <td className={`${td} text-right`}>
-                          <button className="btn-gold !py-1 !px-3 text-xs whitespace-nowrap" disabled={!o.destination.accountNumber}
+                          <button className="btn-gold !py-1 !px-3 text-xs whitespace-nowrap" disabled={!o.destination.accountNumber || o.net === null}
                             onClick={() => setSentFor(o)}>{t('bankDesk.orders.markSent')}</button>
                         </td>
                       )}
