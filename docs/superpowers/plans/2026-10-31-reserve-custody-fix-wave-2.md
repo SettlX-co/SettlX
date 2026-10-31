@@ -19,7 +19,7 @@
 - Commit messages follow the repo style: one plain-English sentence or two saying what now holds, with no `feat:` prefix. Example: "A single guardian can no longer delist anything: declaring an address compromised takes two guardians or the admin, and one guardian alone only vetoes rescue targets".
 - No network calls to Sepolia, Stellar, Horizon or any server. Never read `.env` files or print secrets.
 - Comments explain *why*, in the files' existing voice and density. Update every doc comment a change makes false, including the contract headers that state guarantees.
-- The guarantee wording all tasks must agree with: *no single key, machine or guardian can take vault reserves or freeze routine reserve movement. While one honest guardian holds the role and watches, a compromised admin multisig cannot rescue a vault into a target of its choosing for at least the guardian-removal delay. The payout float (at most the hot ceiling) is not reserves: the host's payer key can spend it, and a compromised admin can take it after one registry delay unless two guardians declare the payout compromised in that window.*
+- The guarantee wording all tasks must agree with: *no single key, machine or guardian can take vault reserves, and no single guardian can freeze routine reserve movement; a stolen stamped key can cancel pending transfers until the admin declares it. While one honest guardian holds the role and watches, a compromised admin multisig cannot rescue a vault into a target of its choosing for at least the guardian-removal delay. The payout float (at most the hot ceiling) is not reserves: the host's payer key can spend it, and a compromised admin can take it after one registry delay unless two guardians declare the payout compromised in that window.*
 - Event names, exact (the monitor in Task 4 pages on them):
   - EVM `VaultRegistry`:
     - `event RescueTargetVetoed(address indexed who, address indexed by)`
@@ -52,7 +52,7 @@
 **Files:** modify `contracts/origin/VaultRegistry.sol`, `contracts/origin/ReserveVault.sol` (the `IVaultRegistry` interface at the top, `_checkRescueTarget` ~231, header comments ~20-45), `contracts/origin/VaultFactory.sol` only if its comments state the old rule; tests in `test/ReserveVault.test.ts`, `test/VaultFactory.test.ts`, and a new `test/VaultRegistry.test.ts` if no registry suite exists. Any other test that relied on one guardian declaring (grep `declareCompromised` under `test/`) must be updated to two guardians or the admin.
 
 **Interfaces — produces:**
-- `VaultRegistry.vetoRescueTarget(address who)`: callable by a guardian or the admin. Sets `rescueVetoed[who] = true` for good (public mapping `rescueVetoed`) and emits `RescueTargetVetoed(who, msg.sender)`. Reverts `ZeroAddress` for 0, and `AlreadyVetoed(who)` if already set. Nothing else changes: a vetoed vault stays listed, a valid destination and a valid source.
+- `VaultRegistry.vetoRescueTarget(address who)`: callable by a guardian or the admin, on a `factoryBuilt` address only (else `NotAVault(who)`; review ruling). Votes in `declareCompromised` expire one `delay` after they are cast (review ruling). Sets `rescueVetoed[who] = true` for good (public mapping `rescueVetoed`) and emits `RescueTargetVetoed(who, msg.sender)`. Reverts `ZeroAddress` for 0, and `AlreadyVetoed(who)` if already set. Nothing else changes: a vetoed vault stays listed, a valid destination and a valid source.
 - `VaultRegistry.declareCompromised(address who)`: same signature, new rule:
   - The admin: takes effect at once, as today, protected keys included.
   - A guardian on a protected key: reverts, as today.
@@ -145,6 +145,7 @@
 **Interfaces — produces (mirror Task 1):**
 - `veto_rescue_target(env, by: Address, who: Address)`:
   - `by.require_auth()`; `by` is a guardian or the admin.
+  - `who` must be registry-built (`Key::FromRegistry(who)`), otherwise panic `"not a vault"`. Only registry-built vaults can be rescue targets, so a rogue guardian cannot pre-veto future addresses. Vetoes on existing vaults outlive the guardian's removal; a rescue then goes to a newly built vault. (Task 1 review ruling, mirrored from EVM `factoryBuilt`.)
   - Sets `Key::Vetoed(who)` (a new persistent flag, bumped like the others).
   - Panics `"already vetoed"` if already set.
   - Publishes `("veto", who) -> by`.
@@ -152,7 +153,7 @@
 - `declare_compromised(env, by, who)`:
   - The admin: effective at once, as today.
   - A guardian on a stamped key: panic, as today.
-  - A guardian otherwise: a vote in `Key::CompromiseVote(who)` holding the first voter's address. Same rules as EVM: a vote from a voter who left the role does not count, and a second distinct current guardian makes it effective.
+  - A guardian otherwise: a vote in `Key::CompromiseVote(who)` holding the first voter's address and the time it was cast. Same rules as EVM: a vote from a voter who left the role does not count, a vote older than one `delay` does not count (it is replaced), and a second distinct current guardian makes a live vote effective.
   - Publishes `("cmp_vote", who) -> by` on a vote and `("compromis", who) -> by` when effective.
   - Panics `"already voted"` and `"already compromised"`.
 - `reserve-vault`: `rescue` and `admin_rescue` refuse a vetoed target (`panic!("rescue target vetoed")`), at queue time and at `execute` for a rescue. `propose` and `execute` of normal transfers ignore the veto.
