@@ -108,7 +108,16 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
   const spentIds = new Set<string>();
   const expiredRecords = new Set<string>();
 
-  /** Refills this co-signer signed on `network` that are not settled on chain. */
+  /**
+   * Refills this co-signer signed on `network` that are not settled on chain.
+   * Read BEFORE the facts that carry the hot wallet's balance: the two reads
+   * are not one snapshot, and anyone may call `execute`, so the deal-engine
+   * host can time a refill to land between them. Read in this order, such a
+   * refill is still pending in the first read and already in the balance in
+   * the second -- counted twice, and the next refill is refused. In the other
+   * order it would be in neither, and the hot wallet could end up holding
+   * the ceiling plus every refill executed in the gap.
+   */
   async function pendingRefills(network: string, settled: (r: AuditRecord) => Promise<Settlement>): Promise<bigint> {
     const open = d.audit.signedRefills(network)
       .filter((r) => !spentIds.has(`${network}|${r.id}`) && !expiredRecords.has(r.hash));
@@ -143,8 +152,9 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
     return serial(network, async () => {
       const id = `${vault.toLowerCase()}:${evmTransferId(to, amount, salt)}`;
       const base = { at: d.now(), network, kind: 'evm' as const, reason, vault, to, amount: amount.toString(), id };
-      const facts = await read(e.facts(vault, to), 'facts read');
+      // Pending refills BEFORE the hot balance (see pendingRefills).
       const pending = await pendingRefills(network, (r) => e.settled(r.vault, transferIdOf(r)));
+      const facts = await read(e.facts(vault, to), 'facts read');
       const decision = decide({ network, vault, to, amount, reason }, { ...facts, pendingRefills: pending },
         limits, d.audit.signedSince(network, d.now() - DAY));
       if (!decision.ok) {
@@ -186,8 +196,9 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
       if (validUntil <= latest || validUntil > latest + MAX_VALID_LEDGERS) refuse('validUntilLedger outside the allowed window');
 
       base.id = `${p.vault}:${await read(s.transferId(p.vault, p.to, p.amount, p.salt), 'transfer id read')}`;
-      const facts = await read(s.facts(p.vault, p.to), 'facts read');
+      // Pending refills BEFORE the hot balance (see pendingRefills).
       const pending = await pendingRefills(network, (r) => s.settled(r.vault, transferIdOf(r), r.validUntil));
+      const facts = await read(s.facts(p.vault, p.to), 'facts read');
       const decision = decide({ network, vault: p.vault, to: p.to, amount: p.amount, reason }, { ...facts, pendingRefills: pending },
         limits, d.audit.signedSince(network, d.now() - DAY));
       if (!decision.ok) refuse(decision.reason!);

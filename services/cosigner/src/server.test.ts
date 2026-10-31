@@ -232,6 +232,56 @@ test('refills signed but not yet executed count against the hot ceiling until th
   expect((await call(port, EVM, evmBody({ amount: '10' }))).status).toBe(200);
 });
 
+/**
+ * Review rr2 M1: the deal-engine host times a pending refill's `execute` to
+ * land between the co-signer's two chain reads (the settlement state of its
+ * pending refills, and the facts with the hot wallet's balance). Whichever
+ * read comes first, the refill must be counted at least once.
+ */
+describe.each(['evm', 'stellar'] as const)('a refill executed between the two chain reads (%s)', (net) => {
+  test('is counted twice, never zero times: the next refill is refused', async () => {
+    const chain = { hot: 0n, spent: new Set<string>(), pending: new Map<string, bigint>() };
+    let landAfterNextRead = false;
+    /** Block N+1 lands right after whichever read of the request came first: every pending refill executes. */
+    const land = () => {
+      if (!landAfterNextRead) return;
+      for (const [id, amount] of chain.pending) { chain.hot += amount; chain.spent.add(id); }
+      chain.pending.clear();
+      landAfterNextRead = false;
+    };
+    const facts = async () => { const f = hotFacts({ hotBalance: chain.hot }); land(); return f; };
+    const settled = async (id: string) => { const s = chain.spent.has(id) ? 'spent' as const : 'open' as const; land(); return s; };
+    const limits = { perMove: 100n, per24h: 1000n, hotCeiling: 100n };
+    const d = deps({
+      limits: { 'ethereum-sepolia': limits, 'stellar-testnet': limits },
+      evm: { chainId: 11155111n, wallet: evmKey, facts, settled: (_v, id) => settled(id) },
+    });
+    d.stellar!.facts = facts;
+    d.stellar!.settled = (_v, id) => settled(id);
+    d.stellar!.transferId = async (_v, _to, _amount, salt) => salt;
+    const port = await start(d);
+
+    let n = 0;
+    const refill = async () => {
+      if (net === 'evm') {
+        const b = evmBody({ amount: '100' });
+        return { r: await call(port, EVM, b), id: evmTransferId(b.to, 100n, b.salt) };
+      }
+      const salt = Buffer.alloc(32, ++n);
+      return { r: await call(port, XLM, xlmBody(proposeEntry({ credential: me, amount: 100n, salt }).xdr)), id: salt.toString('hex') };
+    };
+    // A refill of exactly the ceiling into an empty hot wallet, proposed on chain and pending.
+    const first = await refill();
+    expect(first.r.status).toBe(200);
+    chain.pending.set(first.id, 100n);
+    // It executes between the two reads of the next request: hot 100 + pending 100 + new 100 > 100.
+    landAfterNextRead = true;
+    const second = await refill();
+    expect(landAfterNextRead).toBe(false); // the execute did land inside the request
+    expect(second.r).toEqual({ status: 403, json: { error: 'refill would overfill the hot wallet' } });
+  });
+});
+
 test('a failing chain read answers 500 and signs nothing', async () => {
   const d = deps({ evm: { chainId: 11155111n, wallet: evmKey, settled: async () => 'open' as const, facts: async () => { throw new Error('rpc down'); } } });
   const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
