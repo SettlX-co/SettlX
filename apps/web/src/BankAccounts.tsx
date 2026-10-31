@@ -41,7 +41,8 @@ export function BankAccounts() {
   const load = () => api.myProfile().then(setProfile).catch((e) => setLoadErr(e.message));
   useEffect(() => {
     load();
-    api.fiatCurrencies().then(setCurrencies).catch(() => setCurrencies([]));
+    // Any listed currency, with a mirror token or not: a deal is made only in one that has it.
+    api.listedFiatCurrencies().then(setCurrencies).catch(() => setCurrencies([]));
   }, []);
 
   if (loadErr) return <p className="text-red-600 dark:text-red-400 text-sm">{loadErr}</p>;
@@ -183,7 +184,7 @@ function AccountForm({ account, currencies, onClose, onSaved }: {
       await onSaved();
     } catch (e: any) {
       const code = e?.body?.code;
-      // BANK_ACCOUNT_IN_USE: a running deal pays out or refunds to these details.
+      // BANK_ACCOUNT_IN_USE: a deal that is not over pays to this account, so its currency cannot change.
       setErr(code === 'CURRENCY_NOT_OFFERED'
         ? t('bankAccounts.currencyNotOffered', { currency: form.currency })
         : code === 'BANK_ACCOUNT_IN_USE' ? t('bankAccounts.inUseEdit') : e.message);

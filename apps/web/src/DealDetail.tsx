@@ -2,15 +2,15 @@ import { ensureReturnPermit, signedBody, securexRefusal, signSecurexStep } from 
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, BankTransferRequest, BankDetails, Currency, MyProfile } from './api';
+import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, MyProfile } from './api';
 import { modeRefusal } from './mode-refusal';
 import type { ModeRefusal } from './mode-refusal';
 import { VerifiedAccountPicker, walletFormatOk } from './components/RailDetails';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import {
-  StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone, bankTransferStatusTone,
-  dealStateLabel, milestoneStateLabel, missionStatusLabel, amendmentStatusLabel, bankTransferStatusLabel,
+  StatusPill, dealStateTone, milestoneStateTone, missionStatusTone, amendmentStatusTone,
+  dealStateLabel, milestoneStateLabel, missionStatusLabel, amendmentStatusLabel,
 } from './components/StatusPill';
 import { DealTimeline } from './components/DealTimeline';
 import { Tabs } from './components/Tabs';
@@ -21,7 +21,7 @@ import {
   Coins, Package, ArrowLeftRight, Link2, Clock, Scale, Truck,
   ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, GitCommitHorizontal,
   AlertTriangle, UserCheck, UserX, Users, Camera, ClipboardList, Wallet as WalletIcon,
-  KeyRound, FileText, FileCheck2, FileEdit, History, Landmark, Copy, CopyPlus,
+  KeyRound, FileText, FileCheck2, FileEdit, History, CopyPlus,
 } from 'lucide-react';
 
 // One icon per ledger-row type (see deal.repository.ts::listTransactions for
@@ -42,6 +42,7 @@ import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { RailsPanel } from './RailsPanel';
 import { PublicDealPanel } from './PublicDealPanel';
+import { PublicFiatPanel } from './PublicFiatPanel';
 import { ComplianceRecord } from './ComplianceRecord';
 import { usePolling } from './usePolling';
 
@@ -206,10 +207,6 @@ export function DealDetail({ id, onBack, onProfile }: {
   } | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const [refundStatus, setRefundStatus] = useState<{ deadline: string | null; pastDeadline: boolean } | null>(null);
-  const [dealTransfers, setDealTransfers] = useState<BankTransferRequest[]>([]);
-  const [transferForm, setTransferForm] = useState({ amount: '', note: '' });
-  const [transferBusy, setTransferBusy] = useState(false);
-  const [transferResult, setTransferResult] = useState<(BankTransferRequest & { bankDetails: BankDetails }) | null>(null);
   const [txs, setTxs] = useState<Array<{ type: string; label: string; amount?: string; currency?: string; txHash: string; at: string }>>([]);
   const [release, setRelease] = useState<Proposal | null>(null);
   const [refund, setRefund] = useState<Proposal | null>(null);
@@ -230,9 +227,6 @@ export function DealDetail({ id, onBack, onProfile }: {
     await api.proposal(id, 'REFUND').then(setRefund).catch(() => {});
     await api.proposal(id, 'FINALISE').then(setFinalise).catch(() => {});
     await api.refundDeadlineStatus(id).then(setRefundStatus).catch(() => {});
-    if (isBuyer) {
-      await api.myBankTransfers().then((rows) => setDealTransfers(rows.filter((r) => r.dealId === id))).catch(() => {});
-    }
     await refreshAudit();
     // Signature progress per milestone, for anyone who can cast one of the two
     // approvals — the buyer included, now that it holds the second seat.
@@ -259,12 +253,6 @@ export function DealDetail({ id, onBack, onProfile }: {
     if (deal?.reference) document.title = `${deal.reference} — SettlX`;
     return () => { document.title = 'SettlX'; };
   }, [deal?.reference]);
-  useEffect(() => {
-    if (deal?.buyerTotalDue && !transferForm.amount) {
-      setTransferForm((f) => ({ ...f, amount: deal.buyerTotalDue! }));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deal?.buyerTotalDue]);
 
   const run = async (label: string, fn: () => Promise<any>, pick?: (r: any) => { detail: string; tx?: string }) => {
     setBusy(label);
@@ -433,13 +421,14 @@ export function DealDetail({ id, onBack, onProfile }: {
   // Nothing is in the escrow before activation: the buyer may still call the deal off.
   const buyerCanCancel = isBuyer && (state === 'DRAFT' || state === 'PROPOSED' || state === 'ACCEPTED');
   // A public crypto deal is funded and paid out on its own chain, from its
-  // own deposit (PublicDealPanel). A public FIAT deal is not funded yet, nor
-  // is a public deal this deployment cannot settle on SecureX.
+  // own deposit (PublicDealPanel); a public fiat deal by bank wire, through
+  // the bank holding its currency (PublicFiatPanel). A public deal this
+  // deployment cannot settle on SecureX is not funded yet.
   const publicCrypto = deal.privacy === 'PUBLIC' && deal.rail === 'CRYPTO' && deal.settlementChain === 'securex';
-  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !publicCrypto;
+  const publicFiat = deal.privacy === 'PUBLIC' && deal.rail === 'FIAT' && deal.settlementChain === 'securex';
+  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !publicCrypto && !publicFiat;
   const buyerFundsOnChain = isBuyer && publicCrypto && state === 'ACCEPTED';
-  const buyerAwaitingFiatFunding = isBuyer && state === 'ACCEPTED' && !publicFundingComing
-    && deal.rail === 'FIAT' && !!deal.escrowContractId;
+  const buyerPaysByWire = isBuyer && publicFiat && state === 'ACCEPTED';
   const chainName = t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' });
 
   // --- "what's next" banner: one line, always present, telling whoever is
@@ -453,7 +442,7 @@ export function DealDetail({ id, onBack, onProfile }: {
     if (sellerCanRespond) return { tone: 'action', text: t('dealDetail.banner.sellerCanRespond') };
     if (buyerCanClaimTimelock) return { tone: 'warn', text: t('dealDetail.banner.buyerCanClaimTimelock') };
     if (publicFundingComing) return { tone: 'info', text: t('modes.refusal.PUBLIC_FUNDING_NOT_READY') };
-    if (buyerAwaitingFiatFunding) return { tone: 'action', text: t('dealDetail.banner.buyerAwaitingFiatFunding') };
+    if (buyerPaysByWire) return { tone: 'action', text: t('dealDetail.banner.buyerPaysByWire') };
     if (buyerFundsOnChain) return { tone: 'action', text: t('dealDetail.banner.buyerFundsOnChain', { chain: chainName }) };
     if (operatorCanFinalise) return { tone: 'action', text: t('dealDetail.banner.operatorCanFinalise') };
     if (state === 'DRAFT') return { tone: 'info', text: t('dealDetail.banner.draft') };
@@ -500,21 +489,6 @@ export function DealDetail({ id, onBack, onProfile }: {
     { key: 'history', label: t('dealDetail.tabHistory') },
     ...(isOperator && !isCustodian ? [{ key: 'compliance', label: t('compliance.tab') }] : []),
   ];
-
-  const requestDealTransfer = async () => {
-    if (!transferForm.amount || Number(transferForm.amount) <= 0) return;
-    setTransferBusy(true);
-    try {
-      const r = await api.requestBankTransfer({
-        amount: transferForm.amount, currency: deal.fundingCurrency as Currency,
-        note: transferForm.note || undefined, dealId: id,
-      });
-      setTransferResult(r);
-      toast.success(t('dealDetail.transferRequested'));
-      await reload();
-    } catch (e: any) { toast.error(modeRefusal(e, t, 'accept')?.text ?? e.message); }
-    finally { setTransferBusy(false); }
-  };
 
   // --- per-milestone action handlers (internal labels stay English) ---
   const claim = (m: Milestone) =>
@@ -765,7 +739,8 @@ export function DealDetail({ id, onBack, onProfile }: {
             {deal.settlementChain === 'securex' && (
               <span className="text-xs text-cream-dim border border-ink-600 rounded-full px-2.5 py-0.5"
                 title={t('dealDetail.securexHint')}>
-                {publicCrypto ? t('dealDetail.fundedPaidOn', { chain: chainName }) : t('dealDetail.securexBadge')}
+                {publicCrypto ? t('dealDetail.fundedPaidOn', { chain: chainName })
+                  : publicFiat ? t('dealDetail.fundedPaidByWire') : t('dealDetail.securexBadge')}
               </span>
             )}
             {deal.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
@@ -836,7 +811,11 @@ export function DealDetail({ id, onBack, onProfile }: {
         </div>
       </section>
 
-      {deal.settlementChain === 'securex' && (me === 'BUYER' || me === 'SELLER') && (publicCrypto
+      {publicFiat && (me === 'BUYER' || me === 'SELLER' || isOperator) && (
+        <PublicFiatPanel deal={deal} me={me === 'BUYER' || me === 'SELLER' ? me : null} finalise={finalise} busy={busy}
+          onApprove={approveFunding} onProfile={onProfile} />
+      )}
+      {deal.settlementChain === 'securex' && !publicFiat && (me === 'BUYER' || me === 'SELLER') && (publicCrypto
         ? <PublicDealPanel deal={deal} me={me} finalise={finalise} busy={busy} onApprove={approveFunding} />
         : <RailsPanel deal={deal} me={me} />)}
 
@@ -853,7 +832,8 @@ export function DealDetail({ id, onBack, onProfile }: {
         >
           {deal.settlementChain === 'securex' && state === 'ACCEPTED' && (
             <p className="text-cream-dim text-sm">
-              {publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName }) : t('dealDetail.cancel.secureRefund')}
+              {publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName })
+                : publicFiat ? t('dealDetail.cancel.fiatRefund') : t('dealDetail.cancel.secureRefund')}
             </p>
           )}
           {cancelErr && <p className="text-red-600 dark:text-red-400 text-sm">{cancelErr}</p>}
@@ -877,6 +857,8 @@ export function DealDetail({ id, onBack, onProfile }: {
               ) : acceptProfileFailed
                 ? <p className="text-red-600 dark:text-red-400 text-sm">{t('deals.profileLoadFailed')}</p>
                 : <Spinner size={16} />}
+              {/* The payout permit is signed with the key vault when accepting (signedBody applies it first). */}
+              <p className="text-cream-dim text-xs">{t('dealDetail.acceptFiatPermitHint')}</p>
             </>
           ) : (
             <>
@@ -927,68 +909,6 @@ export function DealDetail({ id, onBack, onProfile }: {
               </li>
             ))}
           </ul>
-        </section>
-      )}
-
-      {buyerAwaitingFiatFunding && (
-        <section className="panel p-6 lc-noprint">
-          <h3 className="text-lg mb-1 inline-flex items-center gap-1.5"><Landmark size={16} className="text-gold" />{t('dealDetail.fundByWireHeading')}</h3>
-          <p className="text-cream-dim text-sm">{t('dealDetail.fundByWireSubtitle')}</p>
-          <div className="hr-gold !mx-0 !my-4" />
-
-          {!transferResult ? (
-            <div className="space-y-3 max-w-sm">
-              <div>
-                <span className="label block mb-1">{t('bankTransfers.amount')}</span>
-                <input className="field w-full" value={transferForm.amount}
-                  onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })} />
-                <span className="text-cream-dim/60 text-xs mt-1 block">
-                  {t(deal.feeSource === 'ADDED_AT_FUNDING' ? 'dealDetail.amountDueHint' : 'dealDetail.amountDueHintFund',
-                    { amount: deal.buyerTotalDue, currency: deal.fundingCurrency })}
-                </span>
-              </div>
-              <div>
-                <span className="label block mb-1">{t('bankTransfers.note')}</span>
-                <input className="field w-full" value={transferForm.note}
-                  onChange={(e) => setTransferForm({ ...transferForm, note: e.target.value })} />
-              </div>
-              <button disabled={transferBusy} onClick={requestDealTransfer} className="btn-gold inline-flex items-center gap-1.5">
-                {transferBusy ? <Spinner size={13} /> : <Landmark size={14} />}{t('dealDetail.requestTransfer')}
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2 text-sm max-w-md">
-              <p className="text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
-                <CheckCircle2 size={14} />{t('wallet.bankRequestCreated')}
-              </p>
-              <div><span className="label block mb-0.5">{t('wallet.bankBeneficiary')}</span>{transferResult.bankDetails.beneficiary}</div>
-              <div className="flex items-center gap-2">
-                <div><span className="label block mb-0.5">IBAN</span><span className="font-mono">{transferResult.bankDetails.iban}</span></div>
-                <button onClick={() => { navigator.clipboard.writeText(transferResult.bankDetails.iban); toast.success(t('common.copied')); }}
-                  className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
-              </div>
-              <div className="flex items-center gap-2">
-                <div><span className="label block mb-0.5">{t('wallet.bankReference')}</span><span className="font-mono text-gold">{transferResult.reference}</span></div>
-                <button onClick={() => { navigator.clipboard.writeText(transferResult.reference); toast.success(t('common.copied')); }}
-                  className="btn !p-1.5 mt-4" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={12} /></button>
-              </div>
-            </div>
-          )}
-
-          {dealTransfers.length > 0 && (
-            <div className="mt-5">
-              <h4 className="label mb-2">{t('dealDetail.myTransfersForDeal')}</h4>
-              <div className="space-y-1.5">
-                {dealTransfers.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between text-sm panel !p-3">
-                    <span className="font-mono text-xs text-gold">{r.reference}</span>
-                    <span className="text-cream-dim">{fmtMoney(r.amount)} {r.currency}</span>
-                    <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
       )}
 

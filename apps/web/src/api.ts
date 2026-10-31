@@ -72,7 +72,10 @@ export type StepUpOperation =
   | { op: 'reserves-rotate'; network: string }
   | { op: 'compliance-read'; dealId: string }
   | { op: 'account-withdraw'; userId: string; legs: string }
-  | { op: 'withdrawal-return'; withdrawalId: string };
+  | { op: 'withdrawal-return'; withdrawalId: string }
+  | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
+  | { op: 'wire-sent'; orderId: string; bankRef: string }
+  | { op: 'wire-returned'; orderId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -674,10 +677,109 @@ export interface BankTransferRequest {
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED'; note?: string | null;
   reviewedBy?: string | null; reviewedAt?: string | null; reviewNote?: string | null;
   mintTxHash?: string | null; createdAt: string;
+  /** Set on rows from the old deal path only, which are no longer confirmed: an account top-up has none. */
   dealId?: string | null;
   direction: 'DEPOSIT' | 'PAYOUT';
-  dealReference?: string;
 }
+
+/*
+ * Public fiat deals (platform modes part C). Bank amounts are two-decimal
+ * strings (whole cents); token amounts are at the mirror token's precision.
+ */
+
+/** Why a party's stamped bank account cannot be paid now. */
+export type BankAccountProblem = 'MISSING' | 'NOT_OWNER' | 'UNVERIFIED' | 'WRONG_CURRENCY';
+export type WireOrderStatus = 'QUEUED' | 'SENT' | 'RETURNED' | 'HELD';
+export type WireOrderReason = 'OVERPAYMENT' | 'BUFFER' | 'REFUND';
+/** A wire order out of a deal, as the deal page shows it. */
+export interface DealWireOrder {
+  id: string; party: 'SELLER' | 'BUYER'; purpose: 'PAYOUT' | 'REFUND';
+  /** A refund's: over-payment, unused buffer, or the refund itself. */
+  reason: WireOrderReason | null;
+  milestoneSeq: number | null;
+  /** Token precision. */
+  gross: string; fee: string;
+  /** What the bank sends: whole cents. */
+  net: string;
+  status: WireOrderStatus;
+  /** Why a HELD order waits: the account to be verified again, or the wire came back. */
+  heldReason: 'ACCOUNT' | 'RETURNED' | null;
+  bankRef: string | null; sentDate: string | null;
+  /** Under a cent once 0.2% is taken: never wired, kept as fee. */
+  keptAsFee: boolean;
+  createdAt: string;
+}
+/** GET /v1/deals/:id/wire: where the buyer wires, what arrived, what goes out. */
+export interface DealWire {
+  currency: string;
+  transferFeeBps: number;
+  /** The bank's custody account the buyer wires to. */
+  bank: { name: string; accountHolder: string; accountNumber: string; bic: string | null; bankName: string | null };
+  /** The wire the buyer opened, or null before they have. */
+  expected: { id: string; reference: string; amount: string; buyerSentAt: string | null; createdAt: string } | null;
+  /** Token precision: what the deal needs, what arrived (issued), what is missing. */
+  needed: string; received: string; missing: string;
+  /** What is missing as a wire, in cents rounded up (the 0.2% included). */
+  missingWire: string;
+  arrivals: Array<{ id: string; amount: string; issued: string | null; valueDate: string; bankRef: string; issuedAt: string | null; createdAt: string }>;
+  orders: DealWireOrder[];
+  /** Money that waits for a party's bank account; each party sees only its own. */
+  waitingForBankAccount: Array<{ party: 'SELLER' | 'BUYER'; problem: BankAccountProblem }>;
+}
+/** A wire order as the bank desk shows it. The destination is empty while its account cannot be paid. */
+export interface DeskWireOrder {
+  id: string; dealId: string; dealReference: string; bankCode: string; currency: string;
+  party: 'SELLER' | 'BUYER'; purpose: 'PAYOUT' | 'REFUND'; reason: WireOrderReason | null;
+  milestoneSeq: number | null;
+  /** Whole cents; null when SecureX cannot be read now. */
+  net: string | null;
+  status: WireOrderStatus; heldReason: 'ACCOUNT' | 'RETURNED' | null;
+  bankRef: string | null; sentDate: string | null;
+  /** What the bank writes on the wire. */
+  wireReference: string;
+  destination: { holderName: string; accountNumber: string; bic: string | null; bankName: string | null };
+  createdAt: string;
+}
+/** One bank's and currency's line of the backing check. */
+export interface BackingRow {
+  bankId: string; bankCode: string; currency: string; token: string | null;
+  /** Token precision; null when SecureX cannot be read now. */
+  tokensInCirculation: string | null;
+  /** What the custody account should hold now, to the cent; null when SecureX cannot be read now. */
+  expectedNow: string | null;
+  unavailable?: true;
+  /** The last report, with what the account was expected to hold when it was made. */
+  reported: { balance: string; asOf: string; reportedAt: string; expected: string } | null;
+  /** Reported balance less what was expected when reported; null without a report. */
+  difference: string | null;
+}
+export interface DeskExpectedWire {
+  id: string; dealId: string; dealReference: string; bankCode: string; currency: string;
+  reference: string; amount: string; received: string; missing: string;
+  buyerName: string; buyerSentAt: string | null; dealState: string; createdAt: string;
+}
+export interface DeskArrival {
+  id: string; bankCode: string; dealReference: string | null; currency: string;
+  amount: string; valueDate: string; bankRef: string;
+  status: 'CONFIRMED' | 'UNMATCHED' | 'RETURNED'; issuedAt: string | null; note: string | null; createdAt: string;
+}
+/** GET /v1/bank/desk. `actsFor` is null for SettlX: it sees every bank and acts for none. */
+export interface BankDesk {
+  actsFor: { bankId: string; code: string; name: string } | null;
+  expected: DeskExpectedWire[];
+  arrivals: DeskArrival[];
+  orders: DeskWireOrder[];
+  backing: BackingRow[];
+}
+/** A listed currency as SettlX sees it. */
+export interface AdminCurrency {
+  code: string; bankId: string; bankCode: string | null; bankName: string | null;
+  /** Its mirror token, or null until `npm run fiat:token -- <code>` deploys it. */
+  token: string | null;
+  /** A new deal may be in it: listed, its token deployed and its bank active. */
+  offered: boolean;
+}
+export interface BankPartnerRef { id: string; code: string; name: string; active: boolean }
 
 export interface Contact {
   id: string;
@@ -1033,7 +1135,7 @@ export const api = {
 
   // bank transfers (manual-reconciliation funding rail)
   bankDetails: () => req<BankDetails>('GET', '/v1/transfers/bank/details'),
-  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string; dealId?: string }) =>
+  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string }) =>
     req<BankTransferRequest & { bankDetails: BankDetails }>('POST', '/v1/transfers/bank/request', b),
   myBankTransfers: () => req<BankTransferRequest[]>('GET', '/v1/transfers/bank/mine'),
   listBankTransfers: () => req<Array<BankTransferRequest & { requesterName: string }>>('GET', '/v1/transfers/bank'),
@@ -1137,8 +1239,32 @@ export const api = {
   /** Add a bank account, or change one of mine when `id` is given. A change clears its verification. */
   saveBankAccount: (input: BankAccountInput) => req<BankAccount>('POST', '/v1/me/bank-accounts', input),
   deleteBankAccount: (id: string) => req<void>('DELETE', `/v1/me/bank-accounts/${encodeURIComponent(id)}`),
-  /** The currencies Banque Delubac holds, for fiat deals. */
+  /** The currencies a new fiat deal may be in: listed, with a mirror token, at an active bank. */
   fiatCurrencies: () => req<string[]>('GET', '/v1/fiat-currencies'),
+  /** Every listed currency: what a bank account may be in. */
+  listedFiatCurrencies: () => req<string[]>('GET', '/v1/fiat-currencies?listed=1'),
+
+  // --- Public fiat deals: the deal's wire (its parties and operators) ---
+  dealWire: (dealId: string) => req<DealWire>('GET', `/v1/deals/${dealId}/wire`),
+  /** The buyer opens the deal's expected wire. The refund permit may come with it, or be applied before. */
+  openDealWire: (dealId: string, refundPermit?: { signature: string; deadline: string }) =>
+    req<DealWire>('POST', `/v1/deals/${dealId}/wire`, refundPermit ? { refundPermit } : {}),
+  wireSentByBuyer: (dealId: string) => req<DealWire>('POST', `/v1/deals/${dealId}/wire/sent`, {}),
+
+  // --- The bank desk: a bank's operators act for their bank, SettlX only reads ---
+  bankDesk: () => req<BankDesk>('GET', '/v1/bank/desk'),
+  confirmArrival: (expectedId: string, b: { amount: string; valueDate: string; bankRef: string; note?: string }) =>
+    withStepUp<DeskArrival>('POST', `/v1/bank/expected/${expectedId}/arrivals`, b),
+  recordUnmatched: (b: { currency: string; amount: string; valueDate: string; bankRef: string; note?: string }) =>
+    req<DeskArrival>('POST', '/v1/bank/arrivals/unmatched', b),
+  arrivalReturned: (id: string) => req<DeskArrival>('POST', `/v1/bank/arrivals/${id}/returned`, {}),
+  wireSent: (orderId: string, b: { bankRef: string; sentDate: string }) =>
+    withStepUp<DeskWireOrder>('POST', `/v1/bank/wire-orders/${orderId}/sent`, b),
+  wireReturned: (orderId: string) =>
+    withStepUp<DeskWireOrder>('POST', `/v1/bank/wire-orders/${orderId}/returned`, {}),
+  /** 503 with no code when SecureX cannot be read: nothing is recorded. */
+  reportCustody: (b: { currency: string; balance: string; asOf: string }) =>
+    req<{ backing: BackingRow[] }>('POST', '/v1/bank/custody', b),
 
   // admin — SettlX operator: one person's page, mode, bank-account checks, the bank's currencies
   adminPerson: (userId: string) => req<AdminPerson>('GET', `/v1/admin/people/${encodeURIComponent(userId)}`),
@@ -1154,8 +1280,17 @@ export const api = {
   /** SettlX operators: the deal fees (basis points) and the fixed transfer fee. */
   adminFees: () => req<AdminFees>('GET', '/v1/admin/fees'),
   setAdminFee: (key: FeeKey, bps: number) => req<AdminFees>('PUT', '/v1/admin/fees', { key, bps }),
-  addFiatCurrency: (code: string) => req<string[]>('POST', '/v1/admin/fiat-currencies', { code }),
-  removeFiatCurrency: (code: string) => req<string[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
+  /** Every listed currency with its bank and mirror token. */
+  adminFiatCurrencies: () => req<AdminCurrency[]>('GET', '/v1/admin/fiat-currencies'),
+  adminBanks: () => req<BankPartnerRef[]>('GET', '/v1/admin/banks'),
+  /** The bank may be left out only when exactly one is active. */
+  addFiatCurrency: (code: string, bankId?: string) =>
+    req<AdminCurrency[]>('POST', '/v1/admin/fiat-currencies', bankId ? { code, bankId } : { code }),
+  /** Move a currency to another bank: deals already made keep theirs. */
+  setCurrencyBank: (code: string, bankId: string) =>
+    req<AdminCurrency[]>('PUT', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}/bank`, { bankId }),
+  /** CURRENCY_IN_USE: it has a mirror token, or a live deal is in it. */
+  removeFiatCurrency: (code: string) => req<AdminCurrency[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
 
   // admin — SettlX operator creates buyer/seller/inspector accounts
   listPeople: () => req<Person[]>('GET', '/v1/admin/people'),

@@ -5,7 +5,7 @@
     "approvals": "Approvals",
     "disputes": "Disputes",
     "treasury": "Treasury",
-    "bankTransfers": "Bank Transfers",
+    "bankTransfers": "Account top-ups",
     "wallet": "Wallet",
     "control": "Inspections",
     "templates": "Templates",
@@ -28,7 +28,8 @@
     "securex": "SecureX",
     "vault": "Key vault",
     "howto": "How it works",
-    "profile": "Profile and bank"
+    "profile": "Profile and bank",
+    "bankDesk": "Bank desk"
   },
   "common": {
     "loading": "Loading…",
@@ -229,7 +230,9 @@
       "disputed": "Disputed",
       "claimRefund": "Refund available — claim it",
       "fundOnChain": "Fund this deal on its chain",
-      "awaitingFundingOnChain": "Waiting for the buyer to fund on the deal’s chain"
+      "awaitingFundingOnChain": "Waiting for the buyer to fund on the deal’s chain",
+      "payByWire": "Pay this deal by bank wire",
+      "awaitingWire": "Waiting for the buyer’s wire"
     },
     "lcMode": "Issue as Letter of Credit",
     "lcModeHint": "Generates a formal documentary credit for this deal.",
@@ -428,13 +431,13 @@
       "secureRefund": "Anything you already deposited for it goes back to your SecureX account.",
       "confirm": "Cancel the deal",
       "keep": "Keep the deal",
-      "notCancellable": "This deal can no longer be cancelled: its escrow is funded, or being funded. Once it is funded, a refund ends it."
+      "notCancellable": "This deal can no longer be cancelled: its escrow is funded, or being funded. Once it is funded, a refund ends it.",
+      "fiatRefund": "What arrived goes back to your refund account, less 0.2%. Your key vault may ask you to sign the refund permit first."
     },
     "banner": {
       "buyerCanSubmit": "Ready to send — review the details below, then submit to the seller.",
       "sellerCanRespond": "This deal is waiting for you — accept it to move forward, or decline it.",
       "buyerCanClaimTimelock": "The refund window passed with no release — you can claim your funds back now.",
-      "buyerAwaitingFiatFunding": "Fund this deal by bank wire below to activate the escrow.",
       "operatorCanFinalise": "The seller has accepted — finalise in the Governance tab to provision and fund escrow.",
       "draft": "Draft — not visible to the seller yet.",
       "buyerAwaitingSeller": "Sent to the seller — waiting for them to accept or decline.",
@@ -448,15 +451,9 @@
       "cancelled": "This deal was cancelled.",
       "refunded": "This deal was refunded to the buyer.",
       "default": "No action needed right now.",
-      "buyerFundsOnChain": "Fund this deal on {{chain}} below, then approve funding."
+      "buyerFundsOnChain": "Fund this deal on {{chain}} below, then approve funding.",
+      "buyerPaysByWire": "Pay this deal by bank wire below, then approve funding once it has arrived."
     },
-    "fundByWireHeading": "Fund this deal by bank wire",
-    "fundByWireSubtitle": "This deal is set up for fiat funding — the escrow activates once your wire is confirmed.",
-    "amountDueHint": "Total due: {{amount}} {{currency}} (invoice + fee + 10% buffer)",
-    "amountDueHintFund": "Total due: {{amount}} {{currency}} (invoice + 10% guaranty fund — the platform fee is paid out of the fund, and what the deal does not use comes back)",
-    "requestTransfer": "Request bank transfer",
-    "transferRequested": "Bank transfer request created — see the wire details below.",
-    "myTransfersForDeal": "My transfers for this deal",
     "invoice": "Invoice",
     "fee": "Fee",
     "asset": "Asset",
@@ -547,7 +544,9 @@
     "payoutAccount": "Pay me into",
     "payoutWallet": "Payout wallet",
     "fundedPaidOn": "Funded and paid on {{chain}}",
-    "acceptPermitHint": "Accepting asks your key vault to sign a payout permit, once: it lets SettlX pay what the deal releases to you on to this wallet on {{chain}}, and nowhere else."
+    "acceptPermitHint": "Accepting asks your key vault to sign a payout permit, once: it lets SettlX pay what the deal releases to you on to this wallet on {{chain}}, and nowhere else.",
+    "fundedPaidByWire": "Funded and paid by bank wire",
+    "acceptFiatPermitHint": "Accepting asks your key vault to sign a payout permit, once: it lets SettlX wire what the deal releases to you to this account, and nowhere else."
   },
   "wallet": {
     "title": "Wallet",
@@ -619,22 +618,17 @@
     "escrowTvlUsdc": "Escrow TVL (USDC)",
     "escrowTvlEurc": "Escrow TVL (EURC)",
     "tvlHint": "Sum of current SAC balances across active escrows, not the static funded amount.",
-    "activeDeals": "Active deals with funded escrow",
+    "activeDeals": "Active deals escrowed in USDC",
     "feeAccount": "Platform fee account"
   },
   "bankTransfers": {
-    "heading": "Bank transfers",
+    "heading": "Account top-ups by wire",
     "subtitle": "Manual reconciliation queue — match each request against the real bank statement before confirming.",
     "noPending": "No pending transfer requests.",
     "reference": "Reference",
     "requester": "Requester",
     "deal": "Deal",
-    "payout": "Payout",
-    "deposit": "Deposit",
     "accountTopUp": "Account top-up",
-    "markWired": "Mark wired",
-    "amount": "Amount",
-    "note": "Note",
     "submitted": "Submitted",
     "confirm": "Confirm",
     "reject": "Reject",
@@ -836,7 +830,7 @@
     "byRole": "By role",
     "byCountry": "By country",
     "bankCurrenciesTitle": "Bank currencies",
-    "bankCurrenciesHint": "The currencies Banque Delubac holds. A user can only add a bank account in one of them.",
+    "bankCurrenciesHint": "Each listed currency is held by one partner bank. A user can add a bank account in any of them. A new deal can be in a currency only once its mirror token is deployed.",
     "bankCurrenciesNone": "No currency yet.",
     "removeCurrency": "Remove {{code}}",
     "currencyCode": "Currency code (3 letters)",
@@ -853,6 +847,21 @@
       "save": "Save",
       "saved": "Fee saved.",
       "invalid": "A percentage from {{min}} to {{max}}, with two decimals at most."
+    },
+    "currencies": {
+      "code": "Currency",
+      "bank": "Bank",
+      "token": "Mirror token",
+      "pickBank": "Pick a bank",
+      "bankFor": "Bank holding {{code}}",
+      "bankInactive": "inactive",
+      "moved": "{{code}} moved. Deals already made keep their bank.",
+      "offered": "Offered",
+      "notOffered": "Not offered",
+      "tokenMissing": "Token missing — not offered for new deals",
+      "tokenHint": "Deploy it with",
+      "inUseToken": "{{code}} has a mirror token: it stays listed.",
+      "inUseDeal": "A deal that is not over is in {{code}}: remove it once those deals are over."
     }
   },
   "lc": {
@@ -1819,12 +1828,12 @@
     "removed": "Bank account removed.",
     "saved": "Bank account saved.",
     "inUse": "A deal that is not closed uses this account: you can remove it once that deal is over.",
-    "inUseEdit": "A deal that is not closed uses this account: you can change it once that deal is over.",
+    "inUseEdit": "A deal that is not over pays to this account: its currency cannot change. Its other details can, and SettlX verifies them again.",
     "removeTitle": "Remove this bank account?",
     "removeBody": "The account \"{{name}}\" will be removed from your profile.",
     "addTitle": "Add a bank account",
     "editTitle": "Edit the bank account",
-    "editVerifiedWarning": "This account is verified. Any change removes the verification: SettlX will have to check it again before you can choose it for a deal.",
+    "editVerifiedWarning": "This account is verified. Any change removes the verification: SettlX must check it again. Until then you cannot choose it for a deal, and payouts and refunds to it wait.",
     "holder": "Account holder",
     "holderHint": "As it appears at the bank: your company name.",
     "accountNumber": "IBAN or account number",
@@ -1865,5 +1874,178 @@
     "modeChangeFailed": "The mode could not be changed: {{reason}}",
     "kycCompany": "KYC company:",
     "kycLegal": "legal name:"
+  },
+  "fiatDeal": {
+    "heading": "Money in and out, by bank wire",
+    "fundedBy": "Funded and paid by bank wire ({{bank}}).",
+    "feesLabel": "What it costs",
+    "dealFee": "Deal fee: {{pct}}%",
+    "transferFee": "Transfer fee: {{pct}}% on every wire in and every wire out.",
+    "unavailable": "The deal’s wires cannot be shown right now. Try again shortly.",
+    "waitingMine": "Waiting for your bank account",
+    "waitingOther": {
+      "SELLER": "Waiting for the seller’s bank account",
+      "BUYER": "Waiting for the buyer’s bank account"
+    },
+    "problem": {
+      "MISSING": "No bank account is set for this deal. The money waits until one is.",
+      "NOT_OWNER": "The bank account set for this deal no longer belongs to this party. The money waits.",
+      "UNVERIFIED": "The bank account was changed: SettlX must verify it again. The money waits until then.",
+      "WRONG_CURRENCY": "The bank account set for this deal is not in the deal’s currency. The money waits."
+    },
+    "openAccounts": "Open my bank accounts",
+    "sellerWaiting": "The buyer pays this deal by bank wire. You are paid by wire to your bank account as milestones are released.",
+    "payHeading": "Pay by bank wire",
+    "openHint": "You get the bank’s account, the exact amount and a reference for your wire. Your key vault first asks you to sign the refund permit, once: whatever arrives can then always be wired back to your refund account.",
+    "open": "Pay by bank wire",
+    "sendExactly": "Wire exactly {{amount}} {{currency}} to this account:",
+    "holder": "Account holder",
+    "accountNumber": "IBAN or account number",
+    "bic": "BIC",
+    "bankName": "Bank",
+    "amount": "Amount ({{currency}})",
+    "reference": "Wire reference",
+    "referenceHint": "Write this reference on the wire exactly as shown: it is how the bank matches your wire to this deal.",
+    "feeHint": "The amount includes the {{pct}}% transfer fee taken on arrival.",
+    "sentOn": "You said you sent it on {{date}}.",
+    "iSent": "I’ve sent it",
+    "received": "Arrived for the deal: {{received}} of {{needed}} {{currency}}, after the transfer fee.",
+    "missing": "Still to wire: {{amount}} {{currency}}.",
+    "arrived": "Everything has arrived.",
+    "approvedWaiting": "You have approved. Waiting for SettlX to co-sign.",
+    "approveWhenArrived": "You can approve funding once {{amount}} {{currency}} more has arrived.",
+    "approveHint": "Approving funding asks your key vault to sign, once: the start of the deal and its funding.",
+    "approve": "Approve funding",
+    "arrivalsHeading": "Wires received",
+    "valueDate": "Value date {{date}}",
+    "bankRef": "Bank reference {{ref}}",
+    "credited": "{{amount}} {{currency}} credited to the deal, after the transfer fee.",
+    "crediting": "Being credited to the deal.",
+    "ordersHeading": "Wires out",
+    "noOrders": "Nothing has been wired out yet.",
+    "purpose": {
+      "PAYOUT": "Payout to the seller"
+    },
+    "reason": {
+      "OVERPAYMENT": "Refund of an over-payment",
+      "BUFFER": "Unused buffer returned",
+      "REFUND": "Refund to the buyer"
+    },
+    "milestone": "milestone {{seq}}",
+    "keptAsFee": "Kept as fee",
+    "keptAsFeeHint": "{{amount}} {{currency}} is under a cent once the transfer fee is taken: it is not wired, it is kept as the fee.",
+    "net": "{{amount}} {{currency}} wired",
+    "fee": "fee {{fee}} of {{gross}}",
+    "sentRef": "Sent on {{date}}, bank reference {{ref}}",
+    "held": {
+      "ACCOUNT": "Held: the bank account must be verified again by SettlX. It is sent once it is.",
+      "RETURNED": "Held: the wire came back. It is sent again once SettlX has verified the account again."
+    },
+    "status": {
+      "QUEUED": "Queued",
+      "SENT": "Sent",
+      "RETURNED": "Returned",
+      "HELD": "Held"
+    }
+  },
+  "bankDesk": {
+    "title": "Bank desk",
+    "subtitle": "Wires for {{bank}}: confirm what arrives, send what is ordered, report the custody balance.",
+    "readOnly": "Read-only: the bank’s operators act here.",
+    "pickCurrency": "Pick a currency",
+    "bankRefHint": "The bank’s own reference for this transaction, as on the statement.",
+    "note": "Note (optional)",
+    "col": {
+      "deal": "Deal",
+      "bank": "Bank",
+      "buyer": "Buyer",
+      "wireReference": "Wire reference",
+      "amount": "Amount",
+      "received": "Received",
+      "missing": "Missing",
+      "buyerSent": "Buyer says sent",
+      "valueDate": "Value date",
+      "bankRef": "Bank reference",
+      "status": "Status",
+      "to": "To",
+      "net": "Amount to send",
+      "sentDate": "Date sent",
+      "currency": "Currency"
+    },
+    "expected": {
+      "title": "Wires in",
+      "hint": "Each deal’s buyer wires the amount shown with its wire reference. Confirm each wire that lands, once, with the bank’s reference.",
+      "none": "No wire is expected.",
+      "complete": "Complete",
+      "confirm": "Confirm arrival",
+      "confirmTitle": "Confirm a wire that arrived",
+      "confirmBody": "Deal {{deal}}, reference {{reference}}, {{amount}} {{currency}} expected. Give what the statement shows. Your passkey confirms it.",
+      "confirmedToast": "Arrival confirmed."
+    },
+    "arrivals": {
+      "title": "Arrivals",
+      "none": "No wire has arrived yet.",
+      "noDeal": "No deal: to send back",
+      "issuing": "Being credited",
+      "returned": "Returned at the bank"
+    },
+    "arrivalStatus": {
+      "CONFIRMED": "Confirmed",
+      "UNMATCHED": "Unmatched",
+      "RETURNED": "Returned"
+    },
+    "unmatched": {
+      "record": "Record an unmatched wire",
+      "title": "Record an unmatched wire",
+      "body": "A wire that matches no expected wire. It is recorded so the custody account adds up, nothing is credited, and the bank sends it back.",
+      "recordedToast": "Unmatched wire recorded."
+    },
+    "orders": {
+      "title": "Wires out",
+      "hint": "Payouts and refunds to send, each to the account SettlX verified. Write the wire reference on each wire, then mark it sent with your bank’s reference.",
+      "none": "Nothing to send.",
+      "markSent": "Mark sent",
+      "sentTitle": "Sent",
+      "sentTitleOne": "Mark this wire sent",
+      "sentBody": "{{amount}} {{currency}}, reference {{reference}}, to:",
+      "sentToast": "Wire marked sent.",
+      "heldTitle": "Held: do not send",
+      "markReturned": "Mark returned",
+      "returnTitle": "Did this wire come back?",
+      "returnBody": "{{amount}} {{currency}}, reference {{reference}}. Once marked returned, the order is held until SettlX verifies the account again.",
+      "returnedToast": "{{reference}} marked returned."
+    },
+    "held": {
+      "ACCOUNT": "The account must be verified again by SettlX: do not send.",
+      "RETURNED": "The wire came back: it waits until SettlX has verified the account again."
+    },
+    "custody": {
+      "title": "Custody",
+      "hint": "For each currency: the tokens in circulation, what the custody account should hold, and the balance last reported. A difference other than zero shows in red.",
+      "none": "No currency yet.",
+      "tokens": "Tokens in circulation",
+      "expectedNow": "Should hold now",
+      "reported": "Last reported",
+      "expectedThen": "Should have held then",
+      "difference": "Difference",
+      "unavailable": "SecureX cannot be read now",
+      "asOf": "as of {{date}}",
+      "notReported": "Not reported yet",
+      "reportTitle": "Report the custody balance",
+      "balance": "Balance",
+      "asOfLabel": "As of",
+      "report": "Report",
+      "reportedToast": "{{currency}} balance reported.",
+      "unreachable": "SecureX cannot be read now, so nothing was recorded. Report it again shortly."
+    },
+    "refusal": {
+      "NOT_THIS_BANK": "Only the bank’s own operators act on its wires.",
+      "ARRIVAL_ALREADY_CONFIRMED": "A wire with this bank reference is already recorded. Each wire is recorded once.",
+      "WIRE_NOT_EXPECTED": "No wire is expected for this deal any more. Record it as an unmatched wire and send it back.",
+      "ARRIVAL_NOT_UNMATCHED": "Only an unmatched wire is sent back from here. This one is confirmed, or already returned.",
+      "WIRE_ORDER_NOT_QUEUED": "This wire is not waiting to be sent: it is already sent, or held for its account to be verified again. Do not send it.",
+      "WIRE_ORDER_NOT_SENT": "This wire was not sent, or is already marked returned.",
+      "CURRENCY_NOT_OFFERED": "Your bank does not hold this currency."
+    }
   }
 }

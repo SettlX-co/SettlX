@@ -202,8 +202,9 @@ export function Deals({ onOpen, onVerify, onGo }: {
       case 'PROPOSED':
         return isSeller ? t('deals.hint.awaitingYourResponse') : isBuyer ? t('deals.hint.awaitingSeller') : null;
       case 'ACCEPTED':
-        // A public crypto deal is funded on its own chain; a public fiat one is not funded yet (part C): no wire to wait for.
+        // A public crypto deal is funded on its own chain; a public fiat one by bank wire (its page shows the wire).
         if (d.privacy === 'PUBLIC' && d.rail === 'CRYPTO') return isBuyer ? t('deals.hint.fundOnChain') : t('deals.hint.awaitingFundingOnChain');
+        if (d.privacy === 'PUBLIC' && d.rail === 'FIAT' && d.settlementChain === 'securex') return isBuyer ? t('deals.hint.payByWire') : t('deals.hint.awaitingWire');
         if (d.privacy === 'PUBLIC') return t('modes.refusal.PUBLIC_FUNDING_NOT_READY');
         if (isBuyer && d.rail === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
         return t('deals.hint.awaitingActivation');

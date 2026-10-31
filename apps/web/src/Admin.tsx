@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, COUNTRIES } from './api';
 import { bpsOfPercent } from './fee-percent';
-import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey } from './api';
+import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey, AdminCurrency, BankPartnerRef } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
@@ -117,59 +117,127 @@ const roleTone = (role: string): PillTone =>
   role === 'BUYER' ? 'gold' : role === 'SELLER' ? 'emerald' : role === 'INSPECTOR' ? 'steel' : 'neutral';
 
 /**
- * The currencies Banque Delubac holds. A user can only add a bank account in
- * one of these, and a fiat deal can only be made in one.
+ * The listed currencies (SettlX operators), each held by one partner bank.
+ * A user can add a bank account in any listed currency; a new fiat deal can be
+ * in one only once its mirror token is deployed (and its bank is active). A
+ * currency is moved to another bank here; deals already made keep theirs.
  */
 function BankCurrencies() {
   const { t } = useTranslation();
   const toast = useToast();
-  const [codes, setCodes] = useState<string[] | null>(null);
+  const [rows, setRows] = useState<AdminCurrency[] | null>(null);
+  const [banks, setBanks] = useState<BankPartnerRef[]>([]);
   const [code, setCode] = useState('');
+  const [bankId, setBankId] = useState('');
   const [busy, setBusy] = useState('');
 
-  useEffect(() => { api.fiatCurrencies().then(setCodes).catch((e) => { setCodes([]); toast.error(e.message); }); }, []);
+  useEffect(() => {
+    api.adminFiatCurrencies().then(setRows).catch((e) => { setRows([]); toast.error(e.message); });
+    api.adminBanks().then(setBanks).catch((e) => toast.error(e.message));
+  }, []);
 
-  const valid = /^[A-Za-z]{3}$/.test(code.trim());
+  const bankOptions = banks.map((b) => ({ value: b.id, label: b.active ? b.name : `${b.name} (${t('admin.currencies.bankInactive')})`, hint: b.code }));
+  // The bank may be left out only when exactly one is active: the server picks it.
+  const oneActive = banks.filter((b) => b.active).length === 1;
+  const valid = /^[A-Za-z]{3}$/.test(code.trim()) && (!!bankId || oneActive);
   const add = async () => {
     if (!valid) return;
     setBusy('add');
     try {
-      setCodes(await api.addFiatCurrency(code.trim().toUpperCase()));
+      setRows(await api.addFiatCurrency(code.trim().toUpperCase(), bankId || undefined));
       setCode('');
     } catch (e: any) { toast.error(e.message); }
     finally { setBusy(''); }
   };
-  const remove = async (c: string) => {
-    setBusy(c);
-    try { setCodes(await api.removeFiatCurrency(c)); }
-    catch (e: any) { toast.error(e.message); }
+  const move = async (row: AdminCurrency, to: string) => {
+    if (to === row.bankId) return;
+    setBusy(`bank:${row.code}`);
+    try {
+      setRows(await api.setCurrencyBank(row.code, to));
+      toast.success(t('admin.currencies.moved', { code: row.code }));
+    } catch (e: any) { toast.error(e.message); }
     finally { setBusy(''); }
   };
+  const remove = async (row: AdminCurrency) => {
+    setBusy(row.code);
+    try { setRows(await api.removeFiatCurrency(row.code)); }
+    catch (e: any) {
+      // CURRENCY_IN_USE: its mirror token keeps it listed, or a deal that is not over is in it.
+      toast.error(e?.body?.code === 'CURRENCY_IN_USE'
+        ? t(row.token ? 'admin.currencies.inUseToken' : 'admin.currencies.inUseDeal', { code: row.code })
+        : e.message);
+    }
+    finally { setBusy(''); }
+  };
+  const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
   return (
     <section className="panel p-6 space-y-4">
       <h3 className="text-lg inline-flex items-center gap-2"><Landmark size={18} className="text-gold" />{t('admin.bankCurrenciesTitle')}</h3>
       <p className="text-cream-dim text-sm">{t('admin.bankCurrenciesHint')}</p>
-      {codes === null ? (
+      {rows === null ? (
         <div className="panel-flat h-10 animate-pulse" />
-      ) : codes.length === 0 ? (
+      ) : rows.length === 0 ? (
         <p className="text-cream-dim/60 text-sm">{t('admin.bankCurrenciesNone')}</p>
       ) : (
-        <div className="flex flex-wrap gap-2">
-          {codes.map((c) => (
-            <span key={c} className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full border border-ink-600 bg-ink-900/40 text-sm font-mono text-cream">
-              {c}
-              <button className="icon-btn !p-1 hover:!text-red-400" disabled={busy === c} onClick={() => remove(c)}
-                aria-label={t('admin.removeCurrency', { code: c })} title={t('admin.removeCurrency', { code: c })}>
-                {busy === c ? <Spinner size={11} /> : <X size={12} />}
-              </button>
-            </span>
-          ))}
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-cream-dim text-xs">
+                <th className="py-2 pr-3 font-normal">{t('admin.currencies.code')}</th>
+                <th className="py-2 pr-3 font-normal">{t('admin.currencies.bank')}</th>
+                <th className="py-2 pr-3 font-normal">{t('admin.currencies.token')}</th>
+                <th className="py-2 font-normal" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.code} className="border-t border-ink-600/60 align-top">
+                  <td className="py-2.5 pr-3 font-mono text-cream">{r.code}</td>
+                  <td className="py-2.5 pr-3 min-w-[12rem]">
+                    {busy === `bank:${r.code}` ? <Spinner size={13} /> : (
+                      <SelectModal value={r.bankId} options={bankOptions} placeholder={r.bankName ?? t('admin.currencies.pickBank')}
+                        title={t('admin.currencies.bankFor', { code: r.code })} onChange={(v) => void move(r, v)} />
+                    )}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    {r.token ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs text-cream" title={r.token}>{short(r.token)}</span>
+                        <StatusPill label={r.offered ? t('admin.currencies.offered') : t('admin.currencies.notOffered')}
+                          tone={r.offered ? 'emerald' : 'neutral'} />
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <p className="text-amber-700 dark:text-amber-300 text-xs">{t('admin.currencies.tokenMissing')}</p>
+                        <p className="text-cream-dim text-xs">{t('admin.currencies.tokenHint')} <code className="font-mono">npm run fiat:token -- {r.code}</code></p>
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5 text-right">
+                    {/* A currency with a mirror token stays listed: its token is written once. */}
+                    {!r.token && (
+                      <button className="icon-btn !p-1 hover:!text-red-400" disabled={busy === r.code} onClick={() => void remove(r)}
+                        aria-label={t('admin.removeCurrency', { code: r.code })} title={t('admin.removeCurrency', { code: r.code })}>
+                        {busy === r.code ? <Spinner size={11} /> : <X size={14} />}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
-      <form className="flex items-center gap-3" onSubmit={(e) => { e.preventDefault(); add(); }}>
+      <form className="flex flex-wrap items-center gap-3" onSubmit={(e) => { e.preventDefault(); void add(); }}>
         <input className="field w-28 font-mono uppercase" maxLength={3} placeholder="EUR" value={code}
           aria-label={t('admin.currencyCode')} onChange={(e) => setCode(e.target.value)} />
+        {banks.length > 0 && (
+          <div className="min-w-[12rem]">
+            <SelectModal value={bankId} options={bankOptions} placeholder={t('admin.currencies.pickBank')}
+              title={t('admin.currencies.bank')} onChange={setBankId} />
+          </div>
+        )}
         <button type="submit" className="btn text-sm" disabled={!valid || busy === 'add'}>
           {busy === 'add' ? <Spinner size={13} /> : t('admin.addCurrency')}
         </button>
