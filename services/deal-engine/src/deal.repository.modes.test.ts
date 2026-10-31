@@ -11,7 +11,7 @@ const selectQueue: unknown[][] = [];
 jest.mock('./db/client', () => {
   const select = () => {
     const q: any = {
-      from: () => q, where: () => q, limit: () => q,
+      from: () => q, innerJoin: () => q, where: () => q, limit: () => q,
       then: (res: (v: unknown) => unknown) => res(selectQueue.length ? selectQueue.shift() : customerRow ? [customerRow] : []),
     };
     return q;
@@ -152,8 +152,8 @@ describe('saveBankAccount: an account a deal that is not over names', () => {
     expect(updates).toEqual([]);
   });
 
-  it('changes currency freely once no running deal names it', async () => {
-    selectQueue.push([{ id: 'acc1', currency: 'EUR' }], []);
+  it('changes currency freely once no running deal, wire order or open deal address needs it', async () => {
+    selectQueue.push([{ id: 'acc1', currency: 'EUR' }], [], [], []);
     await repo.saveBankAccount('u1', { ...edit, currency: 'CHF' });
     expect(updates[0]).toMatchObject({ currency: 'CHF', verifiedAt: null });
   });

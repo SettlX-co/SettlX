@@ -45,6 +45,13 @@ export async function issueConfirmedArrival(
     const bank = await repo.getBankPartner(arrival.bankId);
     if (!bank) throw new Error('the arrival\'s bank is not a partner bank');
     if (!arrival.issued) throw new Error('the arrival has no amount to issue');
+    // The payout pass closes the buyer's deal address once nothing is left on
+    // it, and walks open addresses only: tokens issued to a closed one would
+    // never be refunded. Opened again first; the pass refunds them and closes it.
+    const reopened = await repo.reopenDealKey(wire.dealId);
+    if (reopened) {
+      await repo.recordAudit(wire.dealId, 'system', 'FIAT_KEY_REOPENED', { arrivalId: arrival.id, keyId: reopened });
+    }
     const { txHash } = await issueArrival(chain, {
       id: arrival.id, token, recipient: wire.recipient, issued: BigInt(arrival.issued), bankCode: bank.code,
     });

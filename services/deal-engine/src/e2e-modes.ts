@@ -21,7 +21,8 @@ import { keys, openRows } from './crypto';
  *   SettlX -> public users have no account -> public deals are not funded ->
  *   a customer sees only contacts in their own mode -> verification needs an
  *   approved KYC and the account as the operator saw it -> an account a
- *   running deal uses cannot be edited -> money on its way in or out keeps a
+ *   running deal uses keeps its currency and cannot be removed, but its
+ *   details can be fixed, which unverifies it -> money on its way in or out keeps a
  *   secure user secure.
  *
  *   tsx src/e2e-modes.ts
@@ -352,11 +353,21 @@ async function main() {
     await refusedWith('the legacy inspection step, which funds', 409, 'PUBLIC_FUNDING_NOT_READY', answer(op, 'POST', `/v1/deals/${fiatDealId}/inspection`, {}));
     check('and nothing moved: still ACCEPTED, no escrow', (await repo.get(fiatDealId))?.state === 'ACCEPTED' && !(await repo.get(fiatDealId))?.escrowContractId);
 
-    // The running deal refunds to the details it was agreed on: they cannot change under it.
-    await refusedWith('an account a running deal uses cannot be edited', 409, 'BANK_ACCOUNT_IN_USE',
-      answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { id: buyerAcct.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}9`, currency: 'EUR' }));
-    const kept = await repo.getBankAccount(buyerAcct.id);
-    check('and it keeps its number and its verification', kept?.accountNumber === BUYER_IBAN && !!kept?.verifiedAt);
+    // The running deal pays in its currency: an account it uses never moves to
+    // another one, nor goes. Its details may be fixed (part C), which clears
+    // its verification: its wire orders are held until SettlX verifies it again.
+    // XTS is ISO 4217's code reserved for testing, listed only for this check.
+    await op.call('POST', '/v1/admin/fiat-currencies', { code: 'XTS' });
+    await refusedWith('an account a running deal uses cannot change currency', 409, 'BANK_ACCOUNT_IN_USE',
+      answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { id: buyerAcct.id, holderName: BUYER_HOLDER, accountNumber: BUYER_IBAN, currency: 'XTS' }));
+    await op.call('DELETE', '/v1/admin/fiat-currencies/XTS');
+    await refusedWith('nor be removed', 409, 'BANK_ACCOUNT_IN_USE', answer(fiatBuyer, 'DELETE', `/v1/me/bank-accounts/${buyerAcct.id}`));
+    const unchanged = await repo.getBankAccount(buyerAcct.id);
+    check('and it keeps its currency, its number and its verification', unchanged?.currency === 'EUR' && unchanged?.accountNumber === BUYER_IBAN && !!unchanged?.verifiedAt);
+    const fixed = await answer(fiatBuyer, 'POST', '/v1/me/bank-accounts', { id: buyerAcct.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}9`, currency: 'EUR', label: 'fixed' });
+    check('its details can be fixed', fixed.status === 200 && fixed.body?.accountNumber === `${BUYER_IBAN}9` && fixed.body?.label === 'fixed', `${fixed.status} ${JSON.stringify(fixed.body)}`);
+    const refixed = await repo.getBankAccount(buyerAcct.id);
+    check('which clears its verification', refixed?.accountNumber === `${BUYER_IBAN}9` && !refixed?.verifiedAt && refixed?.currency === 'EUR');
     const spare = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}7`, currency: 'EUR', label: 'spare' });
     await op.call('POST', `/v1/admin/bank-accounts/${spare.id}/verify`, { updatedAt: spare.updatedAt });
     const edited = await fiatBuyer.call('POST', '/v1/me/bank-accounts', { id: spare.id, holderName: BUYER_HOLDER, accountNumber: `${BUYER_IBAN}8`, currency: 'EUR' });

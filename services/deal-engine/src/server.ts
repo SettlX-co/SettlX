@@ -2423,12 +2423,11 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; cont
 }
 
 /**
- * Funds the escrow (automatic mint) and activates the deal. Escrow must
- * already be provisioned (finalise/cosign does this for every deal regardless
- * of funding method, since a fiat-funded deal still needs a contract to mint
- * into once its bank transfer is confirmed). Called immediately for
- * rail=CRYPTO; the FIAT path funds via a bank transfer confirmation
- * instead (fundEscrowFromWire) and calls finalizeActivation directly.
+ * Funds the escrow and activates the deal. Escrow must already be
+ * provisioned (finalise/cosign does this for every deal). Called once the
+ * finalise quorum is met, for every deal: a public crypto deal is funded
+ * from its deposit, a public fiat one from what its confirmed wires issued
+ * to the buyer's deal address (fiat/runtime.ts), a secure one as before.
  */
 async function activateDeal(dealId: string): Promise<{ state: string; controllerId?: string; fundTxHash?: string }> {
   // The caller holds the deal's funding claim (repo.claimFunding). If the fund
@@ -4139,7 +4138,7 @@ app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply)
     if (String(e?.message) === 'bank account not found') return reply.code(404).send({ error: 'no such bank account of yours' });
     if (String(e?.message) === 'bank account in use') {
       return reply.code(409).send({
-        error: 'a deal that is not over pays to this account: its currency cannot change (its details can, and SettlX verifies them again)',
+        error: 'a deal, or a wire still to be sent, pays to this account: its currency cannot change (its details can, and SettlX verifies them again)',
         code: 'BANK_ACCOUNT_IN_USE',
       });
     }
@@ -4147,7 +4146,7 @@ app.post('/v1/me/bank-accounts', { preHandler: requireAuth }, async (req, reply)
   }
 });
 
-/** Remove one of my bank accounts, unless a deal that is not closed names it. */
+/** Remove one of my bank accounts, unless money may still be wired to it (a running deal, a wire order, an open deal address). */
 app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, reply) => {
   const c = profileCaller(req, reply);
   if (!c) return;
@@ -4156,7 +4155,7 @@ app.delete('/v1/me/bank-accounts/:id', { preHandler: requireAuth }, async (req, 
   const r = await repo.deleteBankAccount(c.userId, String(id));
   if (r === 'not_found') return reply.code(404).send({ error: 'no such bank account of yours' });
   if (r === 'in_use') {
-    return reply.code(409).send({ error: 'a deal that is not closed uses this account: it can be removed once that deal is over', code: 'BANK_ACCOUNT_IN_USE' });
+    return reply.code(409).send({ error: 'a deal, or a wire still to be sent, uses this account: it can be removed once that deal is over and its wires sent', code: 'BANK_ACCOUNT_IN_USE' });
   }
   return reply.code(204).send();
 });
@@ -5646,6 +5645,16 @@ app.post('/v1/bank/expected/:id/arrivals', { preHandler: requireOperator }, asyn
   const parsed = parseArrival(req.body, new Date().toISOString().slice(0, 10));
   if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
   if (!(await requireStepUp(req, reply, { op: 'fiat-arrival', expectedId: wire.id, bankRef: parsed.value.bankRef, amount: parsed.value.amount }))) return;
+  // Read again after the ceremony: the deal, the buyer's deal address (the
+  // payout pass closes it once nothing is left) and the escrow may have moved
+  // while the operator held the passkey, and an arrival issued to a closed
+  // address would never be refunded.
+  const nowDeal = await repo.get(deal.id);
+  if (!nowDeal) return reply.code(404).send({ error: 'no such expected wire' });
+  const nowOnChain = nowDeal.escrowContractId ? (await securexClient(token).readDeal(nowDeal.escrowContractId)).state : null;
+  const nowBuyerKey = nowDeal.buyerId ? await repo.dealSigningKey(nowDeal.buyerId, nowDeal.id) : null;
+  const late = arrivalRefusal({ caller: u, bank, dealState: nowDeal.state, dealErased: !!nowDeal.erasedAt, closed: arrivalClosed(nowBuyerKey, nowOnChain) });
+  if (late) return refuse(reply, late);
   const a = arrivalAmounts(parsed.value.amount, decimals);
   const arrivalId = randomUUID();
   const recorded = await repo.recordArrival({

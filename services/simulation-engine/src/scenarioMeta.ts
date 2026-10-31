@@ -9,7 +9,9 @@ export const SCENARIOS = [
   { key: 'milestone-happy-path', label: 'Milestone Happy Path', description: 'Real production flow: 2 milestones, seller accepts, finalise 2-of-3, CRYPTO auto-funds, one milestone released by direct seller claim, the other through a full inspector mission (assign, accept, photo, checklist) — deal COMPLETED, buffer swept back.' },
   { key: 'milestone-dispute', label: 'Milestone Dispute', description: 'Seller claims a milestone, the buyer disputes it (reason recorded), an operator resolves by releasing anyway — exercises the DISPUTED milestone state.' },
   { key: 'seller-rejects-deal', label: 'Seller Rejects Deal', description: 'Buyer proposes a deal; the seller rejects it outright. A real negative path — the deal falls back to DRAFT, nothing on-chain ever happens.' },
-  { key: 'fiat-funding', label: 'Fiat Funding', description: 'rail=FIAT: finalise leaves the deal AWAITING_FUNDING, the buyer files a bank-transfer request, an operator confirms it, which activates the escrow exactly like the crypto path. Not runnable until platform modes part C: a fiat deal needs public parties with fiat rails and verified bank accounts, and the server refuses to fund a public deal until then (the seeded secure users are refused at creation, RAIL_NOT_ALLOWED_SECURE).' },
+  // fiat-funding was retired with platform modes part C: a fiat deal is now
+  // public, funded by bank wires the partner bank confirms on its desk, and
+  // services/deal-engine/src/e2e-public-fiat.ts runs that path end to end.
   { key: 'bilateral-amendment', label: 'Bilateral Amendment', description: 'Once ACTIVE, the seller proposes a contract amendment and the buyer accepts it — the off-chain paper-trail path, no escrow/state-machine impact.' },
   // --- Legacy single-shot flow: kept for coverage since the routes are still
   // live, but the real UI only exposes them in a collapsed "advanced" panel.

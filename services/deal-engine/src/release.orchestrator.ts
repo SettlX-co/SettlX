@@ -124,8 +124,9 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
-    // Platform modes: a public fiat deal is not funded until part C exists; a
-    // public crypto deal is, through SecureX only (its deposit, its chain).
+    // Platform modes: a public deal is funded on its rail, through SecureX
+    // only: crypto from its deposit on its chain, fiat from what its wires
+    // issued to the buyer's deal address (part C); one with no rail is not.
     if (fundingBlocked(deal)) throw new Error('a public deal with no rail is not funded');
     if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
 
@@ -347,8 +348,9 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
-    // Platform modes: a public fiat deal is not funded until part C exists; a
-    // public crypto deal is, through SecureX only (its deposit, its chain).
+    // Platform modes: a public deal is funded on its rail, through SecureX
+    // only: crypto from its deposit on its chain, fiat from what its wires
+    // issued to the buyer's deal address (part C); one with no rail is not.
     if (fundingBlocked(deal)) throw new Error('a public deal with no rail is not funded');
     if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');

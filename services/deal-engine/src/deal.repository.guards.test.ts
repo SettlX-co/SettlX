@@ -5,11 +5,13 @@
 //
 //   - eraseDeal refuses a public deal before reading or writing anything;
 //   - the eraser's sweep picks secure deals only;
-//   - a bank account a running deal names cannot be edited;
+//   - a bank account money may still be wired to cannot change currency or be
+//     deleted: a running deal names it, a wire order to it is still to be
+//     sent, or the party's deal address it is stamped for is still open;
 //   - verifying a bank account approves the details the operator saw.
 
 type Cond = { op: string; args: unknown[] };
-const selects: Array<{ where?: unknown; table?: unknown }> = [];
+const selects: Array<{ where?: unknown; table?: unknown; join?: { table: unknown; on: unknown } }> = [];
 const selectResults: unknown[][] = [];
 const updates: Array<{ set: Record<string, unknown>; where?: unknown }> = [];
 let updateResult: unknown[] = [];
@@ -27,10 +29,11 @@ jest.mock('drizzle-orm', () => {
 
 jest.mock('./db/client', () => {
   const select = () => {
-    const entry: { where?: unknown; table?: unknown } = {};
+    const entry: { where?: unknown; table?: unknown; join?: { table: unknown; on: unknown } } = {};
     selects.push(entry);
     const q: any = {
       from: (t: unknown) => { entry.table = t; return q; },
+      innerJoin: (t: unknown, on: unknown) => { entry.join = { table: t, on }; return q; },
       where: (w: unknown) => { entry.where = w; return q; },
       limit: () => q, orderBy: () => q,
       then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
@@ -51,10 +54,12 @@ jest.mock('./db/client', () => {
     },
   });
   const transaction = async () => { log.push('transaction'); throw new Error('stopped at the transaction'); };
-  // Each column is its own name, so a condition reads as `deals.privacy`.
-  const schema = new Proxy({}, {
-    get: (_t, table) => new Proxy({}, { get: (_c, col) => `${String(table)}.${String(col)}` }),
+  // Each column is its own name, so a condition reads as `deals.privacy`;
+  // a table says its name as `__table`, so `from` and `innerJoin` can be read.
+  const tableProxy = (table: string) => new Proxy({ __table: table }, {
+    get: (t, col) => (col === '__table' ? t.__table : `${table}.${String(col)}`),
   });
+  const schema = new Proxy({}, { get: (_t, table) => tableProxy(String(table)) });
   return { db: { select, update, transaction, delete: () => { log.push('delete'); return { where: async () => {} }; } }, schema };
 });
 
@@ -139,6 +144,66 @@ describe('saveBankAccount', () => {
     await repo.saveBankAccount('u1', input);
     expect(updates).toHaveLength(1);
     expect(updates[0].set).toMatchObject({ verifiedAt: null, verifiedBy: null });
+  });
+});
+
+describe('a bank account money may still be wired to', () => {
+  const change = { id: 'a1', holderName: 'H', accountNumber: 'FR76', currency: 'USD' };
+  const tableOf = (i: number) => (selects[i].table as any)?.__table;
+  it('cannot change currency while a wire order to it is still to be sent, though every deal naming it is over', async () => {
+    selectResults.push([{ id: 'a1', currency: 'EUR' }], [], [{ id: 'o-1' }]);
+    await expect(repo.saveBankAccount('u1', change)).rejects.toThrow('bank account in use');
+    expect(updates).toEqual([]);
+    expect(tableOf(2)).toBe('fiatWireOrders');
+    const w = selects[2].where;
+    expect(has(w, 'eq', 'fiatWireOrders.bankAccountId', 'a1')).toBe(true);
+    // Queued, held, or returned and to be sent again: a sent order owes nothing more.
+    expect(has(w, 'inArray', 'fiatWireOrders.status', ['QUEUED', 'HELD', 'RETURNED'])).toBe(true);
+  });
+  it('cannot change currency while the deal address of the party it is stamped for is still open', async () => {
+    selectResults.push([{ id: 'a1', currency: 'EUR' }], [], [], [{ id: 'k-buyer' }]);
+    await expect(repo.saveBankAccount('u1', change)).rejects.toThrow('bank account in use');
+    expect(updates).toEqual([]);
+    expect(tableOf(3)).toBe('signingKeys');
+    expect(selects[3].join?.on).toEqual({ op: 'eq', args: ['signingKeys.dealId', 'deals.id'] });
+    const w = selects[3].where as Cond;
+    expect(has(w, 'isNull', 'signingKeys.closedAt')).toBe(true);
+    // Each party's account with that party's own key, never the other's.
+    const branches = w.args[1] as Cond;
+    expect(branches.op).toBe('or');
+    expect(branches.args).toEqual([
+      { op: 'and', args: [{ op: 'eq', args: ['deals.sellerBankAccountId', 'a1'] }, { op: 'eq', args: ['signingKeys.subjectId', 'deals.sellerId'] }] },
+      { op: 'and', args: [{ op: 'eq', args: ['deals.buyerBankAccountId', 'a1'] }, { op: 'eq', args: ['signingKeys.subjectId', 'deals.buyerId'] }] },
+    ]);
+  });
+  it('changes currency once no deal, wire order or open deal address needs it', async () => {
+    selectResults.push([{ id: 'a1', currency: 'EUR' }], [], [], []);
+    updateResult = [{ id: 'a1', userId: 'u1', currency: 'USD' }];
+    await repo.saveBankAccount('u1', change);
+    expect(selects).toHaveLength(4);
+    expect(updates).toHaveLength(1);
+  });
+  it('keeps its details editable whatever pays to it: only a currency change asks', async () => {
+    selectResults.push([{ id: 'a1', currency: 'USD' }]);
+    updateResult = [{ id: 'a1', userId: 'u1', currency: 'USD' }];
+    await repo.saveBankAccount('u1', change);
+    expect(selects).toHaveLength(1);
+    expect(updates[0].set).toMatchObject({ verifiedAt: null, verifiedBy: null });
+  });
+  it('cannot be deleted while a wire order to it is still to be sent', async () => {
+    selectResults.push([{ id: 'a1' }], [], [{ id: 'o-1' }]);
+    expect(await repo.deleteBankAccount('u1', 'a1')).toBe('in_use');
+    expect(log).toEqual([]);
+  });
+  it('cannot be deleted while the deal address it is stamped for is still open', async () => {
+    selectResults.push([{ id: 'a1' }], [], [], [{ id: 'k-seller' }]);
+    expect(await repo.deleteBankAccount('u1', 'a1')).toBe('in_use');
+    expect(log).toEqual([]);
+  });
+  it('is deleted once nothing may be wired to it', async () => {
+    selectResults.push([{ id: 'a1' }], [], [], []);
+    expect(await repo.deleteBankAccount('u1', 'a1')).toBe('deleted');
+    expect(log).toEqual(['delete']);
   });
 });
 

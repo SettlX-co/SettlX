@@ -100,6 +100,9 @@ setDealSecrets(dealSecretStore);
  */
 export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED', 'SETTLED'] as const;
 
+/** A wire order still to be sent to its bank account: queued, held, or returned and to be sent again. */
+export const WIRE_ORDERS_TO_SEND = ['QUEUED', 'HELD', 'RETURNED'] as const;
+
 /**
  * How long a deposit is watched for payments after it is opened, whatever its
  * status: a payment after expiry is still that user's money and is credited.
@@ -119,7 +122,6 @@ export function acceptStampColumns(stamp: { sellerBankAccountId?: string; seller
   return set;
 }
 
-/** A user's bank account, decrypted. */
 /** A public fiat deal's expected incoming wire (fiat_expected_wires). */
 export type ExpectedWire = typeof schema.fiatExpectedWires.$inferSelect;
 /** A wire the bank saw land (fiat_arrivals), its note opened. */
@@ -132,6 +134,7 @@ export interface NewArrival {
   status: 'CONFIRMED' | 'UNMATCHED'; issued: string | null; fee: string | null; note: string | null; confirmedBy: string;
 }
 
+/** A user's bank account, decrypted. */
 export interface BankAccount {
   id: string; userId: string; holderName: string; accountNumber: string;
   bic: string | null; bankName: string | null; currency: string; label: string | null;
@@ -1430,22 +1433,47 @@ export class DealRepository {
     return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
   }
 
-  /** Whether a deal that is not over still names this bank account, as the buyer's or the seller's. */
+  /**
+   * Whether money may still be wired to this bank account. A public fiat
+   * deal's wire orders outlive it (a cancel's refund, a payout after it
+   * completed, a returned wire sent again), so the account is in use while:
+   * a deal that is not over names it, as the buyer's or the seller's; a wire
+   * order to it is still to be sent (QUEUED, HELD or RETURNED); or the party
+   * whose account a deal names still has that deal's address open, which the
+   * payout pass (fiat/payouts.ts) may yet wire out of to it.
+   */
   private async bankAccountInUse(id: string): Promise<boolean> {
     const [open] = await db.select({ id: schema.deals.id }).from(schema.deals)
       .where(and(
         or(eq(schema.deals.buyerBankAccountId, id), eq(schema.deals.sellerBankAccountId, id)),
         notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
       )).limit(1);
-    return !!open;
+    if (open) return true;
+    const [owed] = await db.select({ id: schema.fiatWireOrders.id }).from(schema.fiatWireOrders)
+      .where(and(
+        eq(schema.fiatWireOrders.bankAccountId, id),
+        inArray(schema.fiatWireOrders.status, [...WIRE_ORDERS_TO_SEND]),
+      )).limit(1);
+    if (owed) return true;
+    const [key] = await db.select({ id: schema.signingKeys.id }).from(schema.signingKeys)
+      .innerJoin(schema.deals, eq(schema.signingKeys.dealId, schema.deals.id))
+      .where(and(
+        isNull(schema.signingKeys.closedAt),
+        or(
+          and(eq(schema.deals.sellerBankAccountId, id), eq(schema.signingKeys.subjectId, schema.deals.sellerId)),
+          and(eq(schema.deals.buyerBankAccountId, id), eq(schema.signingKeys.subjectId, schema.deals.buyerId)),
+        ),
+      )).limit(1);
+    return !!key;
   }
 
   /**
    * Adds an account, or changes the caller's own. A change clears the
-   * verification: the operator checked the old details. An account a deal
-   * that is not over names may still be fixed (its wire orders wait, held,
-   * until SettlX verifies it again: fiat/payouts.ts), but its currency is
-   * never changed ('bank account in use'): that deal pays in its currency.
+   * verification: the operator checked the old details. An account money
+   * may still be wired to (bankAccountInUse) may still be fixed (its wire
+   * orders wait, held, until SettlX verifies it again: fiat/payouts.ts), but
+   * its currency is never changed ('bank account in use'): that deal pays in
+   * its currency.
    */
   async saveBankAccount(userId: string, input: {
     id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
@@ -1479,7 +1507,7 @@ export class DealRepository {
     return (await openRow(keys(), 'bank_accounts', row)) as BankAccount;
   }
 
-  /** 'in_use' while a deal that is not over still names the account. */
+  /** 'in_use' while money may still be wired to the account (bankAccountInUse). */
   async deleteBankAccount(userId: string, id: string): Promise<'deleted' | 'in_use' | 'not_found'> {
     const [own] = await db.select({ id: schema.bankAccounts.id }).from(schema.bankAccounts)
       .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId))).limit(1);
@@ -3034,6 +3062,25 @@ export class DealRepository {
 
   async closeDealKey(id: string) {
     await db.update(schema.signingKeys).set({ closedAt: new Date() }).where(eq(schema.signingKeys.id, id));
+  }
+
+  /**
+   * Opens the buyer's deal address of this deal again if it was closed, so
+   * the payout pass (fiat/payouts.ts, which walks open addresses only) refunds
+   * what is issued to it and closes it again. The key's id when it was closed,
+   * null when it was open or there is none. Only ever for a public fiat deal,
+   * which is never erased (closedUnerasedSecurexDeals takes SECURE deals only),
+   * so its key is still there to open.
+   */
+  async reopenDealKey(dealId: string): Promise<string | null> {
+    const rows = await db.execute(sql`
+      UPDATE signing_keys sk SET closed_at = NULL
+      FROM deals d
+      WHERE d.id = ${dealId} AND sk.deal_id = d.id AND sk.subject_id = d.buyer_id
+        AND sk.subject_kind = 'CUSTOMER' AND sk.closed_at IS NOT NULL
+      RETURNING sk.id`);
+    const [row] = rows as unknown as Array<{ id: string }>;
+    return row?.id ?? null;
   }
 
   /** Deposits into a company's SecureX account (no deal). */

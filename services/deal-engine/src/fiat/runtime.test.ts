@@ -20,6 +20,8 @@ function world() {
   const audits: Array<{ type: string; payload: any }> = [];
   const arrivals: any[] = [];
   const orders: any[] = [];
+  // Deal key ids the payout pass closed; reopenDealKey opens the buyer's again.
+  const closedKeys: string[] = [];
   const accounts = new Map<string, any>([[BUYER_ACCOUNT, { id: BUYER_ACCOUNT, userId: 'u-buyer', currency: 'EUR', verifiedAt: new Date('2026-10-01') }]]);
   const chain: FiatChain = {
     issue: async (token, to, amount, origin, ref) => {
@@ -34,7 +36,14 @@ function world() {
   };
   const repo: any = {
     arrivalsAwaitingIssue: async () => arrivals.filter((a) => a.status === 'CONFIRMED' && !a.issuedAt),
-    getExpectedWire: async () => ({ id: 'w1', recipient: BUYER_ADDR }),
+    getExpectedWire: async () => ({ id: 'w1', dealId: 'd1', recipient: BUYER_ADDR }),
+    reopenDealKey: async (dealId: string) => {
+      const i = dealId === 'd1' ? closedKeys.indexOf('k-buyer') : -1;
+      if (i < 0) return null;
+      closedKeys.splice(i, 1);
+      calls.push(['reopen', 'k-buyer']);
+      return 'k-buyer';
+    },
     fiatCurrency: async () => ({ code: 'EUR', bankId: BANK.id, token: EUR }),
     getBankPartner: async () => BANK,
     setArrivalIssued: async (id: string, tx: string | null) => { const a = arrivals.find((x) => x.id === id); a.issuedAt = new Date(); a.issueTx = tx; },
@@ -60,7 +69,7 @@ function world() {
     getBankAccount: async (id: string) => accounts.get(id) ?? null,
     recordAudit: async (_d: string | null, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
   };
-  return { balances, calls, audits, arrivals, orders, accounts, chain, repo };
+  return { balances, calls, audits, arrivals, orders, accounts, closedKeys, chain, repo };
 }
 
 const order = (over: Record<string, unknown> = {}) => ({
@@ -122,6 +131,65 @@ describe('fiatTick', () => {
     await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts });
     expect(rows.map((r) => [r.party, r.purpose, r.reason, r.gross, r.bankAccountId])).toEqual([['BUYER', 'REFUND', 'REFUND', '499000000', BUYER_ACCOUNT]]);
     expect(closed.sort()).toEqual(['k-buyer', 'k-seller']);
+  });
+
+  it('opens the buyer\'s closed deal address again before issuing an arrival to it, so the pass refunds it and closes it again', async () => {
+    const w = world();
+    // The pass closed both addresses of the cancelled deal before the arrival came in.
+    w.closedKeys.push('k-seller', 'k-buyer');
+    w.arrivals.push({ id: 'a-1', status: 'CONFIRMED', issuedAt: null, expectedId: 'w1', dealId: 'd1', bankId: BANK.id, currency: 'EUR', issued: '499000000' });
+    const keys: FiatDealKey[] = [
+      { id: 'k-seller', subject_id: 'u-seller', public_key_jwk: '0xSellerAddr' },
+      { id: 'k-buyer', subject_id: 'u-buyer', public_key_jwk: BUYER_ADDR },
+    ].map((k) => ({
+      ...k, deal_id: 'd1', state: 'CANCELLED', buyer_id: 'u-buyer', seller_id: 'u-seller', escrow_contract_id: 'esc1',
+      privacy: 'PUBLIC', rail: 'FIAT', released_seq: null, currency: 'EUR', bank_id: BANK.id,
+      seller_bank_account_id: '00000000-0000-0000-0000-0000000000a1', buyer_bank_account_id: BUYER_ACCOUNT,
+    }));
+    const rows: WireOrderRow[] = [];
+    const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint }> = [];
+    const payouts: FiatPayoutDeps = {
+      repo: {
+        openSecurexDealKeys: async () => keys.filter((k) => !w.closedKeys.includes(k.id)),
+        wireCollectRefs: async () => rows.map((r) => r.collectRef),
+        recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
+        wireCollectRefOwner: async () => null,
+        getBankAccount: w.repo.getBankAccount,
+        unissuedArrivalCount: async () => w.arrivals.filter((a) => !a.issuedAt).length,
+        closeDealKey: async (id) => { w.closedKeys.push(id); },
+        recordAudit: w.repo.recordAudit,
+      },
+      forCurrency: async () => ({
+        decimals: 6,
+        sx: { tokenBalance: async (a) => w.balances.get(a) ?? 0n, readDeal: async () => ({ state: 'Created' }) },
+        hotWallet: {
+          address: HOT,
+          canCollect: async () => true,
+          collect: async (from, amount) => {
+            w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
+            transfers.push({ from, ref: `0xr${transfers.length}:0`, tx: `0xr${transfers.length}`, amount });
+            return 'tx';
+          },
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+        },
+      }),
+      addressOf: (jwk) => String(jwk),
+      log: () => {},
+    };
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts });
+    expect(w.calls.map((c) => c[0])).toEqual(['reopen', 'issue']);
+    expect(w.audits.find((a) => a.type === 'FIAT_KEY_REOPENED')?.payload).toEqual({ arrivalId: 'a-1', keyId: 'k-buyer' });
+    expect(rows.map((r) => [r.party, r.purpose, r.gross])).toEqual([['BUYER', 'REFUND', '499000000']]);
+    expect(w.balances.get(BUYER_ADDR)).toBe(0n);
+    expect(w.closedKeys.sort()).toEqual(['k-buyer', 'k-seller']);
+  });
+
+  it('leaves an open deal address as it is when issuing (nothing reopened, nothing audited)', async () => {
+    const w = world();
+    w.arrivals.push({ id: 'a-1', status: 'CONFIRMED', issuedAt: null, expectedId: 'w1', dealId: 'd1', bankId: BANK.id, currency: 'EUR', issued: '499000000' });
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
+    expect(w.calls.map((c) => c[0])).toEqual(['issue']);
+    expect(w.audits).toEqual([]);
   });
 
   it('burns a sent order\'s gross from the hot wallet under the bank\'s origin, once per attempt', async () => {
