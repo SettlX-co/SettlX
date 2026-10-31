@@ -28,9 +28,10 @@ import { createHash } from 'node:crypto';
  * lost. Signed lines are never aggregated.
  *
  * `open` reads the file line by line, never as one string, and keeps only
- * what the policy and the monitor need: the signed REFILLs of the last two
- * days (the 24 h total), the signed refills not yet settled on chain, and the
- * ids of every signature (proposalsSigned). Refusals are written, not kept.
+ * what the policy and the monitor need: the signed REFILLs (for the 24 h
+ * total, trimmed as signedSince is asked), the signed refills not yet
+ * settled on chain, and the ids of every signature (proposalsSigned).
+ * Refusals are written, not kept.
  */
 export class AuditBroken extends Error {}
 /** A write to the log failed earlier: nothing more is signed until the service restarts and re-reads the file. */
@@ -57,10 +58,10 @@ const hashOf = (r: AuditRecord, prev: string) => createHash('sha256').update(pre
 export const REFUSAL_WINDOW_MS = 60_000;
 const DAY = 24 * 3600 * 1000;
 /**
- * How far back signed refills stay in memory for signedSince: the 24 h
- * window, plus a day's margin so a clock that steps back does not shrink it.
+ * How far before the `sinceMs` it is asked for a signed refill stays in
+ * memory: a clock that steps back by up to this much later still finds it.
  */
-const KEEP_MS = 2 * DAY;
+const KEEP_BEFORE_SINCE_MS = 7 * DAY;
 /** No line is this long; a "line" that is, is not one, and is not buffered whole. */
 const MAX_LINE = 64 * 1024;
 
@@ -93,11 +94,9 @@ export class AuditLog {
   private poisoned = false;
   /** Hash of the last line: the next line's `prev`. */
   private last = GENESIS;
-  /** The newest `at` written: "now" for trimming `recent`. */
-  private newest = -Infinity;
   /** Ids of every transfer signed, per network. */
   private readonly ids = new Map<string, Set<string>>();
-  /** Signed REFILLs of the last KEEP_MS, oldest first. */
+  /** Signed REFILLs, in file order, trimmed by signedSince only. */
   private recent: { network: string; at: number; amount: bigint }[] = [];
   /** Signed REFILLs not yet settled on chain, by line hash, oldest first. */
   private readonly unsettled = new Map<string, AuditRecord & { hash: string }>();
@@ -124,7 +123,6 @@ export class AuditLog {
 
   /** Keeps what a line means for the policy and the monitor; drops the rest. */
   private remember(r: AuditRecord, hash: string): void {
-    this.newest = Math.max(this.newest, r.at);
     if (r.decision === 'signed') {
       let ids = this.ids.get(r.network);
       if (!ids) this.ids.set(r.network, (ids = new Set()));
@@ -136,9 +134,6 @@ export class AuditLog {
     } else {
       this.refusals.set(`${r.network}\n${r.decision}`, { at: r.at, suppressed: 0 });
     }
-    let drop = 0;
-    while (drop < this.recent.length && this.recent[drop].at < this.newest - KEEP_MS) drop++;
-    if (drop > 0) this.recent = this.recent.slice(drop);
   }
 
   /**
@@ -189,8 +184,17 @@ export class AuditLog {
     return this.poisoned;
   }
 
-  /** Sum of REFILL amounts signed on `network` at or after `sinceMs` (at most two days before the newest record). */
+  /**
+   * Sum of REFILL amounts signed on `network` at or after `sinceMs`, the
+   * caller's wall clock less 24 h. Refills more than KEEP_BEFORE_SINCE_MS
+   * before it are dropped from memory here, and only here: trimming against
+   * the records' own times would let one record stamped in the future (a
+   * host clock that jumped ahead once) drop every real refill and switch the
+   * 24 h limit off, in this process and after every restart. A future-stamped
+   * refill instead stays counted, which errs on the safe side.
+   */
   signedSince(network: string, sinceMs: number): bigint {
+    this.recent = this.recent.filter((r) => r.at >= sinceMs - KEEP_BEFORE_SINCE_MS);
     return this.recent.filter((r) => r.network === network && r.at >= sinceMs).reduce((t, r) => t + r.amount, 0n);
   }
 

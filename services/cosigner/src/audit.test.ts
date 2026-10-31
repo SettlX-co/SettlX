@@ -150,6 +150,25 @@ test('10,000 refused requests write a handful of lines, and every refusal is cou
   expect(AuditLog.open(p).signedSince('n', 0)).toBe(5n);
 });
 
+// Review of task 4, I1: the 24 h window must not be trimmed against record times.
+test('one record stamped in the future (a clock that jumped ahead) does not switch the 24 h total off, now or after a restart', () => {
+  const p = path();
+  const now = 1_800_000_000_000;
+  const a = AuditLog.open(p);
+  a.append(rec({ at: now - 1000, id: 'v:0', amount: '10' }));
+  a.refuse(rec({ at: now + 7 * 24 * 3600 * 1000, decision: 'refused: zero amount' })); // the host clock, a week ahead, once
+  a.append(rec({ at: now + 1000, id: 'v:1', amount: '10' }));
+  a.append(rec({ at: now + 2000, id: 'v:2', amount: '10' }));
+  const day = 24 * 3600 * 1000;
+  expect(a.signedSince('n', now - day)).toBe(30n);
+  expect(AuditLog.open(p).signedSince('n', now - day)).toBe(30n);
+  // Refills far older than the window asked for are still dropped from memory, against the caller's clock.
+  a.signedSince('n', now + 30 * day);
+  expect((a as any).recent).toEqual([]);
+  expect(a.signedSince('n', now - day)).toBe(0n); // gone from memory until the next restart
+  expect(AuditLog.open(p).signedSince('n', now - day)).toBe(30n);
+});
+
 test('a refusal of another network or reason is not suppressed by one of this kind, and the window survives a restart', () => {
   const p = path();
   const a = AuditLog.open(p);
