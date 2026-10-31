@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
@@ -7,8 +7,8 @@ import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  alert, checkPayout, evmStep, evmTick, headWatch, heartbeat, monitorPass, payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick,
-  ticker, type EvmWatch,
+  alert, checkPayout, evmStep, evmTick, headWatch, heartbeat, isOverfull, knownVaults, monitorPass, payoutAlertProblem, pollEvm, pollStellar,
+  stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
 } from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
@@ -64,8 +64,11 @@ const ERC20 = new ethers.Interface(['event Transfer(address indexed from, addres
 const a = () => ethers.Wallet.createRandom().address;
 const registry = a(); const factory = a(); const vault = a(); const stranger = a();
 const payout = a(); const escrow = a(); const token = a();
+/** The vaults the watch knows the factory built, as read up to block `syncedTo`. */
+const known = (vaults: string[] = [vault], syncedTo = 1_000_000): KnownVaults =>
+  ({ addresses: new Set(vaults.map((v) => v.toLowerCase())), syncedTo, save: () => undefined });
 const W = (p: Partial<EvmWatch> = {}): EvmWatch => ({
-  registry, factory, payout, escrow, token, payoutAlertAbove: 1000n, payoutFeeBps: 0n, factoryBuilt: async () => true, ...p,
+  registry, factory, payout, escrow, token, payoutAlertAbove: 1000n, payoutFeeBps: 0n, vaults: known(), ...p,
 });
 
 function log(iface: ethers.Interface, address: string, name: string, args: unknown[]): ethers.Log {
@@ -121,7 +124,7 @@ test('a vault proposal is paged; one this co-signer did not sign, and every resc
     log(VAULT, stranger, 'Proposed', [theirs, a(), 9n, 1_700_000_000n]), // not a factory vault: ignored
   ]);
   const { pages, page } = pager();
-  await pollEvm(src, W({ factoryBuilt: async (x) => x.toLowerCase() === vault.toLowerCase() }), log1, page, 1, 10);
+  await pollEvm(src, W(), log1, page, 1, 10);
   expect(pages.map((p) => [p.urgent, /NOT co-signed/.test(p.text), p.text.split(' ')[3].split('(')[0]])).toEqual([
     [false, false, 'proposed'],
     [true, true, 'proposed'],
@@ -136,8 +139,148 @@ test('a proposal signed for one vault does not cover the same id on another vaul
   const log1 = audit();
   log1.append({ at: 1, network: 'ethereum-sepolia', kind: 'evm', reason: 'REFILL', vault, to: a(), amount: '5', id: `${vault.toLowerCase()}:${id}`, decision: 'signed' });
   const { pages, page } = pager();
-  await pollEvm(evmSource([log(VAULT, other, 'Proposed', [id, a(), 5n, 1n])]), W(), log1, page, 1, 10);
+  await pollEvm(evmSource([log(VAULT, other, 'Proposed', [id, a(), 5n, 1n])]), W({ vaults: known([vault, other]) }), log1, page, 1, 10);
   expect(pages).toEqual([{ text: expect.stringContaining('NOT co-signed'), urgent: true }]);
+});
+
+// Review rr2 M3: vault logs are read by address, and an over-full range is split, never retried whole for ever.
+
+test('vault logs are read only from the known vaults, in batches of at most 100: a junk emitter is never fetched', async () => {
+  const vaults = Array.from({ length: 250 }, () => a());
+  const src = evmSource([
+    log(VAULT, stranger, 'Proposed', ['0x' + '66'.repeat(32), a(), 9n, 1n]),
+    log(VAULT, vaults[200], 'RescueProposed', ['0x' + '77'.repeat(32), a()]),
+  ]);
+  const { pages, page } = pager();
+  await pollEvm(src, W({ vaults: known(vaults) }), audit(), page, 1, 10);
+  // Every query names its addresses; none of them names the stranger.
+  expect(src.filters.every((f) => f.address !== undefined)).toBe(true);
+  const vaultQueries = src.filters.filter((f) => f.topics?.length === 1 && Array.isArray(f.topics[0]) && f.topics[0].length === 3);
+  expect(vaultQueries.map((f) => (f.address as string[]).length)).toEqual([100, 100, 50]);
+  expect(src.filters.some((f) => [f.address].flat().some((x) => String(x).toLowerCase() === stranger.toLowerCase()))).toBe(false);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringContaining(`vault ${vaults[200]} RescueProposed`) }]);
+});
+
+test('a vault the factory creates in the range being read is watched from that same range', async () => {
+  const fresh1 = a();
+  const src = evmSource([
+    log(FAC, factory, 'VaultCreated', [fresh1, a(), a(), a(), 100]),
+    log(VAULT, fresh1, 'Proposed', ['0x' + '88'.repeat(32), a(), 9n, 1n]),
+  ]);
+  const w = W({ vaults: known([]) });
+  const { pages, page } = pager();
+  await pollEvm(src, w, audit(), page, 1, 10);
+  expect(w.vaults.addresses.has(fresh1.toLowerCase())).toBe(true);
+  expect(pages.map((p) => [p.urgent, p.text.match(/VaultCreated|proposed/)![0]])).toEqual([[false, 'VaultCreated'], [true, 'proposed']]);
+});
+
+test('a vault the registry lists as built by any factory is watched too; one it announces as a payout wallet is not', async () => {
+  const other = a(); const wallet = a();
+  const src = evmSource([
+    log(REG, registry, 'Announced', [other, 1, 100]), // announceVault: Kind.Vault
+    log(REG, registry, 'Announced', [wallet, 2, 100]), // a payout wallet
+  ]);
+  const w = W({ vaults: known([]) });
+  await pollEvm(src, w, audit(), pager().page, 1, 10);
+  expect([...w.vaults.addresses]).toEqual([other.toLowerCase()]);
+});
+
+test('when the vault list is behind the cursor, the watch first reads the vaults created up to it, then pages their proposals', async () => {
+  const old = a();
+  const created = { ...log(FAC, factory, 'VaultCreated', [old, a(), a(), a(), 100]), blockNumber: 50 } as ethers.Log;
+  const proposed = { ...log(VAULT, old, 'Proposed', ['0x' + '99'.repeat(32), a(), 9n, 1n]), blockNumber: 3_000 } as ethers.Log;
+  const base = evmSource([created, proposed]);
+  const src = {
+    ...base,
+    getLogs: async (f: ethers.Filter) => (await base.getLogs(f)).filter((l) => l.blockNumber >= Number(f.fromBlock) && l.blockNumber <= Number(f.toBlock)),
+    getBlock: async () => ({ number: 3_012, timestamp: fresh() }),
+  };
+  let saves = 0;
+  const vaults: KnownVaults = { addresses: new Set(), syncedTo: 9, save: () => { saves++; } };
+  const cur = { lastDone: 2_500 }; // an upgraded co-signer: its cursor is far ahead of the (new) vault list
+  const { pages, page } = pager();
+  expect(await evmStep(src, W({ vaults }), audit(), page, cur, () => undefined)).toBe(true);
+  expect(vaults.addresses.has(old.toLowerCase())).toBe(true);
+  expect([vaults.syncedTo, cur.lastDone]).toEqual([3_000, 3_000]);
+  expect(saves).toBeGreaterThan(0);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringContaining(`vault ${old} proposed 9`) }]);
+});
+
+test('PoC inverted: an over-full block range is split until it can be read, and the watch goes on past it', async () => {
+  const DENSE = 1_500;
+  const attack = { ...log(REG, registry, 'RoleGranted', [ethers.id('GUARDIAN_ROLE'), a(), a()]), blockNumber: 5_000 } as ethers.Log;
+  const base = evmSource([attack]);
+  const ranges: string[] = [];
+  const src = {
+    getBlock: async () => ({ number: 10_000, timestamp: fresh() }),
+    getLogs: async (f: ethers.Filter) => {
+      const from = Number(f.fromBlock); const to = Number(f.toBlock);
+      ranges.push(`${from}-${to}`);
+      // The provider's cap: the dense block cannot be read with more than 10 blocks around it.
+      if (from <= DENSE && DENSE <= to && to - from >= 10) throw new Error('query returned more than 10000 results');
+      return (await base.getLogs(f)).filter((l) => l.blockNumber >= from && l.blockNumber <= to);
+    },
+  };
+  const pages: string[] = [];
+  const t = evmTick(src, W(), audit(), async (s) => { pages.push(s); }, 0, () => undefined, 30 * 60_000);
+  for (let i = 0; i < 5; i++) await t();
+  expect(pages).toEqual([expect.stringContaining('Sepolia registry RoleGranted(role=GUARDIAN_ROLE')]);
+  expect(ranges).toContain('1-2000');
+  expect(ranges.some((r) => { const [f, to] = r.split('-').map(Number); return f <= DENSE && DENSE <= to && to - f < 10; })).toBe(true);
+  expect(ranges.at(-1)!.endsWith(`-${10_000 - 12}`)).toBe(true);
+});
+
+test('a single block that still cannot be read stops the cursor just before it and stalls the watch: no block is skipped', async () => {
+  const BAD = 1_500;
+  const before = { ...log(REG, registry, 'Removed', [a()]), blockNumber: 1_499 } as ethers.Log;
+  const after = { ...log(REG, registry, 'Removed', [a()]), blockNumber: 1_501 } as ethers.Log;
+  const base = evmSource([before, after]);
+  const src = {
+    getBlock: async () => ({ number: 10_000, timestamp: fresh() }),
+    getLogs: async (f: ethers.Filter) => {
+      const from = Number(f.fromBlock); const to = Number(f.toBlock);
+      if (from <= BAD && BAD <= to) throw Object.assign(new Error('could not coalesce error'), { error: { code: -32005, message: 'limit exceeded' } });
+      return (await base.getLogs(f)).filter((l) => l.blockNumber >= from && l.blockNumber <= to);
+    },
+  };
+  const pages: string[] = [];
+  const saved: number[] = [];
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const t = evmTick(src, W(), audit(), async (s) => { pages.push(s); }, 0, (n) => saved.push(n), 30 * 60_000);
+  expect(await t()).toBe(false);
+  expect(await t()).toBe(false);
+  expect(saved).toEqual([BAD - 1]);
+  expect(pages).toEqual([
+    expect.stringContaining('Sepolia registry Removed'),
+    expect.stringMatching(/^Sepolia monitor stalled: block 1500 holds more logs than the RPC returns for one query/),
+  ]);
+  quiet.mockRestore();
+});
+
+test('a too-many-results or too-large getLogs error is told apart from an RPC that is down', () => {
+  for (const m of ['query returned more than 10000 results', 'Log response size exceeded', 'response too large', 'limit exceeded']) {
+    expect(isOverfull(new Error(m))).toBe(true);
+  }
+  expect(isOverfull(Object.assign(new Error('could not coalesce error'), { error: { code: -32005, message: 'x' } }))).toBe(true);
+  expect(isOverfull(Object.assign(new Error('bad'), { info: { error: { code: -32005 } } }))).toBe(true);
+  expect(isOverfull(new Error('getLogs timed out after 15000 ms'))).toBe(false);
+  expect(isOverfull(new Error('connect ECONNREFUSED'))).toBe(false);
+});
+
+test('the known vaults survive a restart; a missing, broken or other-deployment file is read again from the start block', () => {
+  const p = join(mkdtempSync(join(tmpdir(), 'kv-')), 'audit.log.sepolia-vaults');
+  const v1 = a(); const v2 = a();
+  const k = knownVaults(p, registry, factory, 100);
+  expect([k.addresses.size, k.syncedTo]).toEqual([0, 99]);
+  k.addresses.add(v1.toLowerCase()); k.syncedTo = 500; k.save();
+  const again = knownVaults(p, registry, factory, 100);
+  expect([[...again.addresses], again.syncedTo]).toEqual([[v1.toLowerCase()], 500]);
+  // A new factory: its vaults are read again from the start block; the old ones stay watched.
+  again.addresses.add(v2.toLowerCase()); again.save();
+  const moved = knownVaults(p, registry, a(), 100);
+  expect([moved.addresses.size, moved.syncedTo]).toEqual([2, 99]);
+  writeFileSync(p, '{"torn');
+  expect(knownVaults(p, registry, factory, 100).syncedTo).toBe(99);
 });
 
 test('payout and escrow admin events page urgently; their routine events do not page', async () => {

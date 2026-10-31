@@ -6,7 +6,7 @@ import { AuditLog } from './audit';
 import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer } from './server';
-import { alert, checkPayout, evmTick, heartbeat, runMonitor, stellarTick, type Page } from './monitor';
+import { alert, checkPayout, evmTick, heartbeat, knownVaults, runMonitor, stellarTick, type Page } from './monitor';
 import { checkStamp, startRead } from './start';
 
 const SEPOLIA_CHAIN_ID = 11155111n;
@@ -99,11 +99,12 @@ async function main() {
   const ticks: (() => Promise<boolean>)[] = [];
   const watched: string[] = [];
   if (sepolia && provider) {
-    const reg = new ethers.Contract(sepolia.registry, ['function factoryBuilt(address) view returns (bool)'], provider);
     const k = cursor(`${c.auditPath}.sepolia-cursor`, sepolia.startBlock);
-    watched.push(`Sepolia from block ${k.lastDone + 1}`);
+    // The vaults whose logs are read: kept beside the cursor, caught up from the start block when missing.
+    const vaults = knownVaults(`${c.auditPath}.sepolia-vaults`, sepolia.registry, sepolia.factory, sepolia.startBlock);
+    watched.push(`Sepolia from block ${k.lastDone + 1} (${vaults.addresses.size} known vaults, listed up to block ${vaults.syncedTo})`);
     ticks.push(evmTick(provider, {
-      registry: sepolia.registry, factory: sepolia.factory, factoryBuilt: (a) => reg.factoryBuilt(a) as Promise<boolean>,
+      registry: sepolia.registry, factory: sepolia.factory, vaults,
       payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, payoutFeeBps,
       watchOnly: c.watchOnly,
     }, audit, page, k.lastDone, k.save, c.stallMs, sepoliaNotices, c.maxHeadAgeSecs));

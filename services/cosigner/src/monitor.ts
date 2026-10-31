@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { ethers } from 'ethers';
 import { rpc, scValToNative, nativeToScVal, type xdr } from '@stellar/stellar-sdk';
 import type { AuditLog } from './audit';
@@ -32,7 +33,10 @@ import { RPC_TIMEOUT_MS, timed } from './timeout';
  *   - a threshold that no longer catches a max payout's net leg, urgently:
  *     once at start, and after each MaxPayoutSet that causes it.
  * Only vaults the registry/factory built are watched for proposals, so an
- * unrelated contract emitting a same-shaped event cannot page anyone.
+ * unrelated contract emitting a same-shaped event cannot page anyone. On
+ * Sepolia the vault logs are read by address -- the vaults the factory
+ * created and the registry listed as built (KnownVaults) -- so such a
+ * contract's logs are never even fetched, and cannot fill a log query.
  *
  * A watch-only monitor (a guardian's second watcher) has no audit log of
  * what the co-signer signed, so it cannot tell a co-signed proposal from one
@@ -214,6 +218,8 @@ const ESCROW = new ethers.Interface([
   ...ROLE_EVENTS,
 ]);
 const ERC20 = new ethers.Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+/** VaultRegistry.Kind.Vault: an Announced of this kind comes only from announceVault, i.e. a factory-built vault. */
+const KIND_VAULT = 1n;
 /** Low priority: vault rotation. */
 const ROUTINE = new Set(['VaultCreated', 'VaultRetired']);
 /** Not paged at all: the payout's and the escrow's day-to-day traffic. Large float transfers page through the token watch. */
@@ -239,8 +245,49 @@ export interface EvmLogSource { getLogs(filter: ethers.Filter): Promise<ethers.L
 export interface EvmHeadSource extends EvmLogSource {
   getBlock(tag: 'latest'): Promise<{ number: number; timestamp: number } | null>;
 }
+/**
+ * The vaults whose logs the Sepolia watch reads, lower-case: every vault
+ * SEPOLIA_FACTORY created (VaultCreated) and every vault the registry lists
+ * as factory-built (Announced with kind Vault, which only announceVault
+ * emits: the same set as registry.factoryBuilt, whichever factory holds
+ * FACTORY_ROLE). Learnt from the registry's and the factory's own logs, which
+ * the watch reads anyway, up to block `syncedTo`; `save` persists both
+ * beside the cursor (knownVaults). An address is never dropped: a retired
+ * vault may still hold reserves.
+ */
+export interface KnownVaults { addresses: Set<string>; syncedTo: number; save: () => void }
+
+/**
+ * The known vaults saved at `path` for this registry and factory. A missing
+ * or unreadable file, or one written for another registry or factory, is
+ * read again from `startBlock` (the vaults it holds are kept): slower, never
+ * blind. Written whole to a temporary file and renamed, so a crash leaves
+ * the old file or the new one.
+ */
+export function knownVaults(path: string, registry: string, factory: string, startBlock: number): KnownVaults {
+  const source = `${registry}/${factory}`.toLowerCase();
+  let saved: { source?: unknown; syncedTo?: unknown; vaults?: unknown } = {};
+  try {
+    if (existsSync(path)) saved = JSON.parse(readFileSync(path, 'utf8'));
+  } catch { /* unreadable: read again from the start block */ }
+  const addresses = new Set((Array.isArray(saved.vaults) ? saved.vaults : [])
+    .filter((v): v is string => typeof v === 'string' && ethers.isAddress(v)).map((v) => v.toLowerCase()));
+  const syncedTo = saved.source === source && typeof saved.syncedTo === 'number' && Number.isSafeInteger(saved.syncedTo)
+    && saved.syncedTo >= startBlock - 1 ? saved.syncedTo : startBlock - 1;
+  const k: KnownVaults = {
+    addresses, syncedTo,
+    save: () => {
+      writeFileSync(`${path}.tmp`, JSON.stringify({ source, syncedTo: k.syncedTo, vaults: [...k.addresses] }), { mode: 0o600 });
+      renameSync(`${path}.tmp`, path);
+    },
+  };
+  return k;
+}
+
 export interface EvmWatch {
-  registry: string; factory: string; factoryBuilt: (address: string) => Promise<boolean>;
+  registry: string; factory: string;
+  /** The vaults whose Proposed / RescueProposed / AdminRescueCosigned logs are read; grows as the watch reads. */
+  vaults: KnownVaults;
   /** The RedemptionPayout, the DepositEscrow and the reserve token the payout pays out. */
   payout: string; escrow: string; token: string;
   /** Token base units: a transfer out of the payout above this pages. */
@@ -289,7 +336,74 @@ export async function checkPayout(payout: PayoutView, token: string, payoutAlert
   return { feeBps, problem: payoutAlertProblem(payoutAlertAbove, BigInt(max), feeBps) };
 }
 
-/** Page on everything in blocks [fromBlock, toBlock]. Throws (cursor must not move) if any read or page fails. */
+/**
+ * getLogs failures that mean "this range holds more than the provider returns
+ * for one query" (Infura's 10,000-result cap, response-size caps), not "the
+ * RPC is down". ethers wraps the node's error, so its inner error and info
+ * are searched too.
+ */
+const OVERFULL = ['query returned more than', 'response size', 'too large', 'limit exceeded', '-32005'];
+export function isOverfull(e: unknown): boolean {
+  const text = (x: unknown, depth: number): string => {
+    if (depth > 3 || x === null || x === undefined) return '';
+    if (typeof x !== 'object') return String(x);
+    const o = x as Record<string, unknown>;
+    return ['message', 'shortMessage', 'code'].map((k) => (o[k] === undefined ? '' : String(o[k]))).join(' ')
+      + ` ${text(o.error, depth + 1)} ${text(o.info, depth + 1)}`;
+  };
+  const t = text(e, 0).toLowerCase();
+  return OVERFULL.some((m) => t.includes(m));
+}
+
+/**
+ * One block whose logs for one query are still more than the provider
+ * returns. Never skipped: the cursor stops before it and the watch stalls
+ * (paged) until a human reads that block another way, or the provider does.
+ */
+export class OverfullBlock extends Stalled {
+  constructor(readonly block: number, cause: unknown) {
+    super(`block ${block} holds more logs than the RPC returns for one query; the watch stops before it `
+      + `(${cause instanceof Error ? cause.message : String(cause)})`);
+  }
+}
+
+/**
+ * Every log matching `filter` in blocks [from, to]. A range too full for the
+ * provider is split in two, down to single blocks, instead of being retried
+ * whole on every pass: anyone can emit logs, and one over-full range would
+ * otherwise blind the watch for good. Logs come back in block order.
+ */
+async function logsIn(src: EvmLogSource, filter: Omit<ethers.Filter, 'fromBlock' | 'toBlock'>, from: number, to: number): Promise<ethers.Log[]> {
+  try {
+    return await rpcRead(src.getLogs({ ...filter, fromBlock: from, toBlock: to }), 'getLogs');
+  } catch (e) {
+    if (!isOverfull(e)) throw e;
+    if (from >= to) throw new OverfullBlock(from, e);
+    const mid = Math.floor((from + to) / 2);
+    return [...await logsIn(src, filter, from, mid), ...await logsIn(src, filter, mid + 1, to)];
+  }
+}
+
+/** Addresses per vault-log query: providers cap the address list of one filter. */
+const VAULT_BATCH = 100;
+
+/** Adds the vault a VaultCreated (factory) or a vault Announced (registry) log names to `vaults`. */
+function learnVault(w: EvmWatch, l: ethers.Log): void {
+  const at = l.address.toLowerCase();
+  if (at === w.factory.toLowerCase()) {
+    const ev = FACTORY.parseLog(l);
+    if (ev?.name === 'VaultCreated') w.vaults.addresses.add(String(ev.args.vault).toLowerCase());
+  } else if (at === w.registry.toLowerCase()) {
+    const ev = REGISTRY.parseLog(l);
+    if (ev?.name === 'Announced' && BigInt(ev.args.kind) === KIND_VAULT) w.vaults.addresses.add(String(ev.args.who).toLowerCase());
+  }
+}
+
+/**
+ * Page on everything in blocks [fromBlock, toBlock]. Throws (cursor must not
+ * move) if any read or page fails. Every log of the range is read before the
+ * first page, so a range that fails to read has paged nothing.
+ */
 export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, page: Page, fromBlock: number, toBlock: number): Promise<void> {
   const contracts = new Map<string, [string, ethers.Interface]>([
     [w.registry.toLowerCase(), ['registry', REGISTRY]],
@@ -298,7 +412,20 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     [w.escrow.toLowerCase(), ['escrow', ESCROW]],
   ]);
   const admin = [w.registry, w.factory, w.payout, w.escrow];
-  for (const l of await rpcRead(src.getLogs({ address: admin, fromBlock, toBlock }), 'getLogs')) {
+  const adminLogs = await logsIn(src, { address: admin }, fromBlock, toBlock);
+  // A vault created in this range is read from this range on.
+  for (const l of adminLogs) learnVault(w, l);
+  const transfer = ERC20.getEvent('Transfer')!.topicHash;
+  const floatLogs = await logsIn(src, { address: w.token, topics: [transfer, ethers.zeroPadValue(w.payout, 32)] }, fromBlock, toBlock);
+  const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned'].map((n) => VAULT.getEvent(n)!.topicHash);
+  const vaults = [...w.vaults.addresses];
+  const vaultLogs: ethers.Log[] = [];
+  for (let i = 0; i < vaults.length; i += VAULT_BATCH) {
+    vaultLogs.push(...await logsIn(src, { address: vaults.slice(i, i + VAULT_BATCH), topics: [topics] }, fromBlock, toBlock));
+  }
+  vaultLogs.sort((x, y) => x.blockNumber - y.blockNumber || (x.index ?? 0) - (y.index ?? 0));
+
+  for (const l of adminLogs) {
     const known = contracts.get(l.address.toLowerCase());
     if (!known) continue;
     const [name, iface] = known;
@@ -314,9 +441,7 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
   }
 
   // The float leaving the payout, whichever function moved it.
-  const transfer = ERC20.getEvent('Transfer')!.topicHash;
-  const out = { address: w.token, topics: [transfer, ethers.zeroPadValue(w.payout, 32)], fromBlock, toBlock };
-  for (const l of await rpcRead(src.getLogs(out), 'getLogs')) {
+  for (const l of floatLogs) {
     if (l.address.toLowerCase() !== w.token.toLowerCase()) continue;
     const ev = ERC20.parseLog(l);
     if (!ev || String(ev.args.from).toLowerCase() !== w.payout.toLowerCase()) continue;
@@ -325,12 +450,9 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     await page(`Sepolia payout float sent ${value} to ${ev.args.to} (above PAYOUT_ALERT_ABOVE, ${w.payoutAlertAbove}) (tx ${l.transactionHash})`, true);
   }
 
-  const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned'].map((n) => VAULT.getEvent(n)!.topicHash);
-  const built = new Map<string, boolean>();
-  for (const l of await rpcRead(src.getLogs({ topics: [topics], fromBlock, toBlock }), 'getLogs')) {
+  for (const l of vaultLogs) {
     const addr = l.address.toLowerCase();
-    if (!built.has(addr)) built.set(addr, await rpcRead(w.factoryBuilt(l.address), 'factoryBuilt'));
-    if (!built.get(addr)) continue;
+    if (!w.vaults.addresses.has(addr)) continue; // the RPC answered beyond the filter
     const ev = VAULT.parseLog(l);
     if (!ev) continue;
     if (ev.name === 'Proposed') {
@@ -352,7 +474,11 @@ const EVM_CHUNKS_PER_STEP = 20;
 /**
  * One EVM pass: read up to the confirmed head and advance the cursor only
  * past chunks that were fully read AND paged. Returns true when caught up;
- * throws Stalled, after reading what it can, when the head is stale (`head`).
+ * throws Stalled, after reading what it can, when the head is stale (`head`)
+ * or a single block cannot be read (OverfullBlock: the cursor stops just
+ * before it). A vault list behind the cursor (a first run of this version,
+ * a new factory, a lost file) is first caught up, without paging, from the
+ * registry's and the factory's logs.
  * `pending` holds start-up warnings: each is paged URGENT first and removed
  * only once delivered, so an undelivered one fails the pass and is tried again.
  */
@@ -367,11 +493,34 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
   if (!latest) throw new Error('the RPC has no latest block');
   const stale = head(latest.number, latest.timestamp);
   const confirmed = latest.number - EVM_CONFIRMATIONS;
-  for (let i = 0; i < EVM_CHUNKS_PER_STEP && confirmed > cur.lastDone; i++) {
-    const to = Math.min(confirmed, cur.lastDone + EVM_SPAN);
-    await pollEvm(src, w, audit, page, cur.lastDone + 1, to);
+  let budget = EVM_CHUNKS_PER_STEP;
+  const created = [FACTORY.getEvent('VaultCreated')!.topicHash, REGISTRY.getEvent('Announced')!.topicHash];
+  for (; budget > 0 && w.vaults.syncedTo < cur.lastDone; budget--) {
+    const to = Math.min(cur.lastDone, w.vaults.syncedTo + EVM_SPAN);
+    for (const l of await logsIn(src, { address: [w.registry, w.factory], topics: [created] }, w.vaults.syncedTo + 1, to)) learnVault(w, l);
+    w.vaults.syncedTo = to;
+    w.vaults.save();
+  }
+  /** The vault list first, then the cursor: a crash between the two saves leaves the list ahead, never behind. */
+  const done = (to: number) => {
+    w.vaults.syncedTo = Math.max(w.vaults.syncedTo, to);
+    w.vaults.save();
     cur.lastDone = to;
     onCursor(to);
+  };
+  for (; budget > 0 && w.vaults.syncedTo >= cur.lastDone && confirmed > cur.lastDone; budget--) {
+    const from = cur.lastDone + 1;
+    const to = Math.min(confirmed, cur.lastDone + EVM_SPAN);
+    try {
+      await pollEvm(src, w, audit, page, from, to);
+    } catch (e) {
+      if (!(e instanceof OverfullBlock) || e.block <= from) throw e;
+      // Everything before the unreadable block is read and paged; the watch then stalls on that block.
+      await pollEvm(src, w, audit, page, from, e.block - 1);
+      done(e.block - 1);
+      throw e;
+    }
+    done(to);
   }
   if (stale) throw new Stalled(stale);
   return cur.lastDone >= confirmed;
