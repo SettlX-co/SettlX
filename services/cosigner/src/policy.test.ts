@@ -136,7 +136,7 @@ describe('a destination vault must be co-owned by the co-signer and the cold key
   });
 });
 
-describe('a vault whose owner 0 (the server key) a guardian declared', () => {
+describe('a vault whose owner 0 (the server key) is declared (two guardians or the admin)', () => {
   const declared = { sourceServerHealthy: false } as const;
   test.each(['REFILL', 'SPREAD'] as const)('a %s out of it is refused', (reason) => {
     const f = reason === 'REFILL' ? facts(declared) : facts({ ...toVault, ...declared });
@@ -219,7 +219,7 @@ describe('a destination co-owned by the next co-signer (NEXT_COSIGNER, with the 
   });
 });
 
-describe('a destination vault whose co-signer or cold key (owner 1 or 2) a guardian declared', () => {
+describe('a destination vault whose co-signer or cold key (owner 1 or 2) the admin declared', () => {
   const sick = { ...toVault, destinationOwnersHealthy: false } as const;
   test.each(['ROTATION', 'SPREAD'] as const)('a %s into it is refused', (reason) => {
     expect(decide(req({ reason }), facts(sick), limits, 0n)).toEqual({ ok: false, reason: 'destination vault has a declared co-signer or cold key' });

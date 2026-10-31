@@ -18,10 +18,16 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
  *     role grants and revocations, key changes (Stellar: announced, removed,
  *     compromis, cmp_vote, veto, crt_add, crt_rm, grd_add, grd_rm, grd_lapse,
  *     grd_out, keys). Routine vault creation and retirement page at low
- *     priority;
+ *     priority. A key change (KeysChanged, keys) also says what to do if
+ *     nobody planned it: every vault built from then on carries the new pair,
+ *     which may be two keys the multisig holds (final review I-1);
  *   - every rescue and every guardian co-signature on an admin rescue,
  *     urgently (the co-signer never signs rescues: they are manual incident
  *     procedures, and one appearing unannounced is the attack);
+ *   - every cancel of a vault transfer (Cancelled, cancelled), urgently: the
+ *     deal-engine cancels only moves that can never run, and the cold key only
+ *     by a planned procedure, so one nobody planned is a stolen stamped key
+ *     cancelling routine movement until the admin declares it;
  *   - any vault proposal whose id this co-signer did not sign, urgently
  *     (two other keys moved money: server + cold, which should never happen
  *     unattended);
@@ -209,7 +215,21 @@ const VAULT = new ethers.Interface([
   'event Proposed(bytes32 indexed id, address indexed to, uint256 amount, uint64 readyAt)',
   'event RescueProposed(bytes32 indexed id, address indexed signer)',
   'event AdminRescueCosigned(bytes32 indexed id, address indexed guardian)',
+  'event Cancelled(bytes32 indexed id)',
 ]);
+/**
+ * Said with every key change: the factory or registry now stamps that pair
+ * into every new vault, and the multisig sets it at once. The new pair is
+ * protected, so only the admin -- the party that may be compromised -- can
+ * declare it; what the guardians can declare are the vaults built with it and
+ * the addresses announced since (runbook §8).
+ */
+export const KEYS_CHANGED_ADVICE = 'If this key change was not planned (runbook §4.4, §4.9): stop the deal-engine now, '
+  + 'and two guardians declare every vault built since and every address announced since (the new keys are protected: '
+  + 'only the admin can declare them) (runbook §8)';
+/** Said with every vault cancel (runbook §4.4). */
+export const CANCELLED_ADVICE = 'a cancel nobody planned means a stolen stamped key (the co-signer or the cold key): '
+  + 'the deal-engine cancels only moves that can never run, and logs each one; the admin declares a stolen key (runbook §4.4)';
 const PAUSE_EVENTS = ['event Paused(address account)', 'event Unpaused(address account)'];
 // private blockchain contracts/origin/RedemptionPayout.sol and DepositEscrow.sol.
 const PAYOUT = new ethers.Interface([
@@ -449,7 +469,7 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
   for (const l of adminLogs) learnVault(w, l);
   const transfer = ERC20.getEvent('Transfer')!.topicHash;
   const floatLogs = await logsIn(src, { address: w.token, topics: [transfer, ethers.zeroPadValue(w.payout, 32)] }, fromBlock, toBlock);
-  const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned'].map((n) => VAULT.getEvent(n)!.topicHash);
+  const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned', 'Cancelled'].map((n) => VAULT.getEvent(n)!.topicHash);
   const vaults = [...w.vaults.addresses];
   const vaultLogs: ethers.Log[] = [];
   for (let i = 0; i < vaults.length; i += VAULT_BATCH) {
@@ -465,7 +485,8 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     const where = `Sepolia ${name}`;
     if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
     if (TRAFFIC.has(ev.name)) continue;
-    await page(`${where} ${describe(ev)} (tx ${l.transactionHash})`, !ROUTINE.has(ev.name));
+    const advice = name === 'factory' && ev.name === 'KeysChanged' ? ` -- ${KEYS_CHANGED_ADVICE}` : '';
+    await page(`${where} ${describe(ev)} (tx ${l.transactionHash})${advice}`, !ROUTINE.has(ev.name));
     if (name === 'payout' && (ev.name === 'MaxPayoutSet' || ev.name === 'MaxPayoutScheduled')) {
       const max = (ev.name === 'MaxPayoutSet' ? ev.args.current : ev.args.value) as bigint;
       const problem = payoutAlertProblem(w.payoutAlertAbove, max, w.payoutFeeBps);
@@ -492,6 +513,8 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
       const ours = w.watchOnly ? null : audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
       await page(`Sepolia vault ${l.address} proposed ${ev.args.amount} to ${ev.args.to}, runs at ${when(ev.args.readyAt)}`
         + `${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
+    } else if (ev.name === 'Cancelled') {
+      await page(`Sepolia vault ${l.address} Cancelled(id=${ev.args.id}) (tx ${l.transactionHash}) -- ${CANCELLED_ADVICE}`, true);
     } else {
       await page(`Sepolia vault ${l.address} ${describe(ev)} (tx ${l.transactionHash})`, true);
     }
@@ -643,10 +666,11 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
   for await (const e of eventsIn(src, [{ type: 'contract', contractIds: [w.registry] }], startLedger, head, pageSize, seen)) {
     const name = String(native(e.topic[0]));
     const who = e.topic[1] ? ` ${fmt(native(e.topic[1]))}` : '';
-    await page(`Stellar registry ${name}:${who} ${fmt(native(e.value))} (tx ${e.txHash})`, true);
+    const advice = name === 'keys' ? ` -- ${KEYS_CHANGED_ADVICE}` : '';
+    await page(`Stellar registry ${name}:${who} ${fmt(native(e.value))} (tx ${e.txHash})${advice}`, true);
   }
 
-  const vaultTopics = ['proposed', 'rescue', 'cosigned'].map((n) => [sym(n), '*']);
+  const vaultTopics = ['proposed', 'rescue', 'cosigned', 'cancelled'].map((n) => [sym(n), '*']);
   const built = new Map<string, boolean>();
   for await (const e of eventsIn(src, [{ type: 'contract', topics: vaultTopics }], startLedger, head, pageSize, seen)) {
     const vault = e.contractId?.contractId() ?? '';
@@ -662,7 +686,8 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
       await page(`Stellar vault ${vault} proposed ${amount} to ${to}, runs at ${when(readyAt)}`
         + `${signedBy(ours)} (id ${id}, tx ${e.txHash})`, ours === false);
     } else {
-      await page(`Stellar vault ${vault} ${name} id=${id} by=${fmt(native(e.value))} (tx ${e.txHash})`, true);
+      const advice = name === 'cancelled' ? ` -- ${CANCELLED_ADVICE}` : '';
+      await page(`Stellar vault ${vault} ${name} id=${id} by=${fmt(native(e.value))} (tx ${e.txHash})${advice}`, true);
     }
   }
   return Math.min(head, seen.latest);

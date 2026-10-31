@@ -7,8 +7,8 @@ import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  alert, checkPayout, evmStep, evmTick, headWatch, heartbeat, isOverfull, knownVaults, monitorPass, payoutAlertProblem, pollEvm, pollStellar,
-  stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
+  alert, CANCELLED_ADVICE, checkPayout, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
+  payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
 } from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
@@ -40,6 +40,7 @@ const VAULT = new ethers.Interface([
   'event Proposed(bytes32 indexed id, address indexed to, uint256 amount, uint64 readyAt)',
   'event RescueProposed(bytes32 indexed id, address indexed signer)',
   'event AdminRescueCosigned(bytes32 indexed id, address indexed guardian)',
+  'event Cancelled(bytes32 indexed id)',
 ]);
 const ROLE = [
   'event RoleGranted(bytes32 indexed role, address indexed account, address indexed sender)',
@@ -120,6 +121,26 @@ test('every registry and factory event pages the guardians urgently, except rout
   expect(pages.filter((p) => !p.urgent).map((p) => p.text)).toEqual([expect.stringContaining('VaultCreated')]);
 });
 
+// Final review I-1: a key change says what to do if nobody planned it.
+test('a factory KeysChanged page says to stop the deal-engine and have two guardians declare what was built and announced since', async () => {
+  const co = a(); const cold = a();
+  const { pages, page } = pager();
+  await pollEvm(evmSource([log(FAC, factory, 'KeysChanged', [co, cold])]), W(), audit(), page, 1, 10);
+  expect(pages).toEqual([{ urgent: true, text: `Sepolia factory KeysChanged(cosigner=${co}, cold=${cold}) (tx ${'0x' + 'ee'.repeat(32)}) -- ${KEYS_CHANGED_ADVICE}` }]);
+  expect(KEYS_CHANGED_ADVICE).toBe('If this key change was not planned (runbook §4.4, §4.9): stop the deal-engine now, and two guardians declare '
+    + 'every vault built since and every address announced since (the new keys are protected: only the admin can declare them) (runbook §8)');
+});
+
+// Final review Minor 4: every cancel of a vault transfer pages, saying what an unplanned one means.
+test('a Cancelled from a factory-built vault pages urgently, saying an unplanned cancel means a stolen stamped key; a stranger\'s is never read', async () => {
+  const id = '0x' + '55'.repeat(32);
+  const src = evmSource([log(VAULT, vault, 'Cancelled', [id]), log(VAULT, stranger, 'Cancelled', [id])]);
+  const { pages, page } = pager();
+  await pollEvm(src, W(), audit(), page, 1, 10);
+  expect(pages).toEqual([{ urgent: true, text: `Sepolia vault ${vault} Cancelled(id=${id}) (tx ${'0x' + 'ee'.repeat(32)}) -- ${CANCELLED_ADVICE}` }]);
+  expect(CANCELLED_ADVICE).toMatch(/^a cancel nobody planned means a stolen stamped key/);
+});
+
 // Fix wave 2: the registry's new guardian events, and the payout's delayed admin moves.
 test.each([
   ['CompromiseVoted', [a(), a()], /CompromiseVoted\(who=0x\w+, by=0x\w+\)/],
@@ -195,7 +216,7 @@ test('vault logs are read only from the known vaults, in batches of at most 100:
   await pollEvm(src, W({ vaults: known(vaults) }), audit(), page, 1, 10);
   // Every query names its addresses; none of them names the stranger.
   expect(src.filters.every((f) => f.address !== undefined)).toBe(true);
-  const vaultQueries = src.filters.filter((f) => f.topics?.length === 1 && Array.isArray(f.topics[0]) && f.topics[0].length === 3);
+  const vaultQueries = src.filters.filter((f) => f.topics?.length === 1 && Array.isArray(f.topics[0]) && f.topics[0].length === 4);
   expect(vaultQueries.map((f) => (f.address as string[]).length)).toEqual([100, 100, 50]);
   expect(src.filters.some((f) => [f.address].flat().some((x) => String(x).toLowerCase() === stranger.toLowerCase()))).toBe(false);
   expect(pages).toEqual([{ urgent: true, text: expect.stringContaining(`vault ${vaults[200]} RescueProposed`) }]);
@@ -475,6 +496,24 @@ test('every Stellar registry event pages the guardians urgently', async () => {
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 50);
   expect(pages.map((p) => [p.urgent, p.text.split(' ')[2].replace(':', '')])).toEqual([...names, 'keys'].map((n) => [true, n]));
+});
+
+test('a Stellar registry keys page says what to do if the change was not planned (final review I-1)', async () => {
+  const co = Keypair.random().publicKey(); const cold = Keypair.random().publicKey();
+  const { pages, page } = pager();
+  await pollStellar(stellarSource([ev(sreg, [sym('keys')], nativeToScVal([new Address(co), new Address(cold)]))]),
+    { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 50);
+  expect(pages).toEqual([{ urgent: true, text: `Stellar registry keys: [${co}, ${cold}] (tx ${'ab'.repeat(32)}) -- ${KEYS_CHANGED_ADVICE}` }]);
+});
+
+test('a Stellar cancelled from a registry-built vault pages urgently with the same words; one from another contract is not paged (final review Minor 4)', async () => {
+  const id = Buffer.alloc(32, 0x44); const owner = Keypair.random().publicKey();
+  const { pages, page } = pager();
+  await pollStellar(stellarSource([
+    ev(svault, [sym('cancelled'), nativeToScVal(id)], addr(owner)),
+    ev(sstranger, [sym('cancelled'), nativeToScVal(id)], addr(owner)),
+  ]), { registry: sreg, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
+  expect(pages).toEqual([{ urgent: true, text: `Stellar vault ${svault} cancelled id=${id.toString('hex')} by=${owner} (tx ${'ab'.repeat(32)}) -- ${CANCELLED_ADVICE}` }]);
 });
 
 // Fix wave 2: topic ("veto" | "cmp_vote", who) -> by, and ("grd_lapse", who) -> ().

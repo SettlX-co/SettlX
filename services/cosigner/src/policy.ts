@@ -14,9 +14,10 @@
  *     chain stops a delisted vault from proposing; the destination rules
  *     below still hold in full;
  *   - no refill or spread out of a vault whose owner 0 (the deal-engine's
- *     server key) a guardian declared: paired with that key it would only
- *     revert on chain, while an EVM co-signature never expires and a refill
- *     would hold headroom until spent. Refused before any limit is counted.
+ *     server key) is declared (two guardians or the admin): paired with that
+ *     key it would only revert on chain, while an EVM co-signature never
+ *     expires and a refill would hold headroom until spent. Refused before
+ *     any limit is counted.
  *     A ROTATION out of it stays possible -- the co-signer + cold key rescue
  *     of runbook 4.2 -- under the rotation rules below: into a listed,
  *     undeclared, registry-built vault co-owned by this co-signer and the
@@ -115,7 +116,7 @@ export function decide(req: MoveRequest, facts: ChainFacts, limits: Limits, sign
     if (!facts.destinationFromRegistry) return no('destination vault not built by the registry');
     const nextPair = req.reason === 'ROTATION' && facts.destinationOwnersNext;
     if (!facts.destinationOwnersOk && !nextPair) return no('destination vault not co-owned by the co-signer and cold key');
-    // The right keys, but one of them declared: money moved in would rest on a key a guardian has written off.
+    // The right keys, but one of them declared (stamped keys: by the admin only): money moved in would rest on a written-off key.
     if (!facts.destinationOwnersHealthy) return no('destination vault has a declared co-signer or cold key');
   }
   if (req.amount > limits.perMove) return no('above the per-move limit');

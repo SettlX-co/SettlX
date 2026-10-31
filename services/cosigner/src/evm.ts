@@ -85,7 +85,7 @@ export async function readEvmFacts(runner: ethers.ContractRunner, c: EvmChain, v
     const k = new ethers.Contract(v, VAULT, runner);
     return Promise.all([k.owner1() as Promise<string>, k.owner2() as Promise<string>]);
   };
-  // Owner 0 (the server key) of the source vault, and whether a guardian declared it.
+  // Owner 0 (the server key) of the source vault, and whether it is declared (two guardians or the admin).
   const serverDeclared = async (v: string): Promise<boolean> =>
     r.isCompromised(await (new ethers.Contract(v, VAULT, runner).owner0() as Promise<string>)) as Promise<boolean>;
   const [vaultOwners, toOwners, sourceServerDeclared] = await Promise.all([
