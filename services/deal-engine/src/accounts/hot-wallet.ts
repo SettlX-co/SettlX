@@ -50,6 +50,15 @@ export function hotWallet(): HotWallet | null {
   return cached;
 }
 
+/**
+ * The hot wallet in another token: same address, same signer. The runner is
+ * the hot wallet's one `NonceManager`, reused rather than rebuilt, so every
+ * token it sends in draws from one nonce counter on the one key.
+ */
+export function hotWalletFor(hw: HotWallet, token: string): HotWallet {
+  return { ...hw, token: new ethers.Contract(token, TOKEN_ABI, hw.token.runner) };
+}
+
 async function sent(hw: HotWallet, call: Promise<ethers.ContractTransactionResponse>): Promise<string> {
   const tx = await call;
   await awaitReceipt(hw.provider, tx.hash);

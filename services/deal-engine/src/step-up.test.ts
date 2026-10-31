@@ -71,7 +71,53 @@ describe('reconstructing an operation from request input', () => {
       .toBe(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 2 }));
   });
 
+  it('reads a deal cancel, bound to its deal, and tells it apart from a refund of the same deal', () => {
+    expect(parseStepUpOperation({ op: 'deal-cancel', dealId: 'a', extra: 1 })).toEqual({ op: 'deal-cancel', dealId: 'a' });
+    expect(parseStepUpOperation({ op: 'deal-cancel' })).toBeNull();
+    expect(stepUpAction({ op: 'deal-cancel', dealId: 'a' })).not.toBe(stepUpAction({ op: 'deal-cancel', dealId: 'b' }));
+    expect(stepUpAction({ op: 'deal-cancel', dealId: 'a' })).not.toBe(stepUpAction({ op: 'deal-refund', dealId: 'a' }));
+  });
+
   it('rejects a non-numeric milestone sequence instead of binding to NaN', () => {
     expect(parseStepUpOperation({ op: 'milestone-release', dealId: 'a', milestoneSeq: 'two' })).toBeNull();
+  });
+});
+
+describe('the bank desk operations', () => {
+  it('reads an arrival bound to its expected wire, bank reference and amount, and drops anything else', () => {
+    const op = { op: 'fiat-arrival', expectedId: 'w1', bankRef: 'DLB-1', amount: '500.00' };
+    expect(parseStepUpOperation({ ...op, dealId: 'd', recipient: '0xevil' })).toEqual(op);
+    expect(parseStepUpOperation({ op: 'fiat-arrival', expectedId: 'w1', bankRef: 'DLB-1' })).toBeNull();
+    expect(stepUpAction(parseStepUpOperation(op)!))
+      .not.toBe(stepUpAction(parseStepUpOperation({ ...op, amount: '5000.00' })!));
+    expect(stepUpAction(parseStepUpOperation(op)!))
+      .not.toBe(stepUpAction(parseStepUpOperation({ ...op, bankRef: 'DLB-2' })!));
+  });
+
+  it('binds an arrival to its canonical bank reference, as the desk records it', () => {
+    const op = { op: 'fiat-arrival', expectedId: 'w1', bankRef: 'DLB 1', amount: '500.00' };
+    expect(parseStepUpOperation({ ...op, bankRef: ' dlb  1 ' })).toEqual(op);
+    expect(stepUpAction(parseStepUpOperation({ ...op, bankRef: 'dlb 1' })!)).toBe(stepUpAction(op as any));
+    expect(parseStepUpOperation({ ...op, bankRef: '   ' })).toBeNull();
+  });
+
+  it('reads a wire marked sent, bound to its order and bank reference', () => {
+    const op = { op: 'wire-sent', orderId: 'o1', bankRef: 'DLB-OUT-1' };
+    expect(parseStepUpOperation({ ...op, amount: '1' })).toEqual(op);
+    expect(parseStepUpOperation({ op: 'wire-sent', orderId: 'o1' })).toBeNull();
+  });
+
+  it('binds a wire sent to its canonical bank reference, as the desk records it', () => {
+    const op = { op: 'wire-sent', orderId: 'o1', bankRef: 'DLB OUT-1' };
+    expect(parseStepUpOperation({ ...op, bankRef: ' dlb  out-1 ' })).toEqual(op);
+    expect(stepUpAction(parseStepUpOperation({ ...op, bankRef: 'dlb out-1' })!)).toBe(stepUpAction(op as any));
+    expect(stepUpAction(parseStepUpOperation({ ...op, bankRef: 'DLB-OUT-1' })!)).not.toBe(stepUpAction(op as any));
+    expect(parseStepUpOperation({ ...op, bankRef: '   ' })).toBeNull();
+  });
+
+  it('reads a wire marked returned, bound to its order', () => {
+    expect(parseStepUpOperation({ op: 'wire-returned', orderId: 'o1', bankRef: 'x' })).toEqual({ op: 'wire-returned', orderId: 'o1' });
+    expect(parseStepUpOperation({ op: 'wire-returned' })).toBeNull();
+    expect(stepUpAction({ op: 'wire-returned', orderId: 'o1' })).not.toBe(stepUpAction({ op: 'wire-sent', orderId: 'o1', bankRef: '' }));
   });
 });

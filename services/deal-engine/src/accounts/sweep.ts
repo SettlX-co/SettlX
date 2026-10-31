@@ -4,6 +4,7 @@ import { securex } from '../securex.service';
 import { keyAddress } from '../securex/seats';
 import { canCollect, collect, collectedFrom, hotWallet } from './hot-wallet';
 import { credit } from './ledger';
+import { sweptToAccount } from '../modes-guards';
 
 /**
  * Keeps company accounts true, every pass of the rails loop.
@@ -22,6 +23,11 @@ import { credit } from './ledger';
  * there is the funding the platform just sent. A seller's address only ever
  * receives payouts. A deal address is closed once its deal is over and it is
  * empty.
+ *
+ * Only the deal's own buyer and seller are swept; any other key on a deal is
+ * ignored. A transfer already recorded as a public deal's payout
+ * (rails/public-payouts.ts) is never credited to an account as well: that is
+ * an alarm, logged and audited.
  */
 
 const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
@@ -42,11 +48,31 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
   }
 
   for (const k of await repo.openSecurexDealKeys()) {
+    // A public deal's money is paid on to the party's own wallet, never
+    // credited to an account (platform modes part B): not swept here.
+    if (!sweptToAccount(k)) continue;
+    if (k.subject_id !== k.buyer_id && k.subject_id !== k.seller_id) {
+      if (!warned.has(`stranger:${k.id}`)) {
+        warned.add(`stranger:${k.id}`);
+        log('a key on a deal belongs to neither party of the deal; not swept', { dealId: k.deal_id, keyId: k.id });
+      }
+      continue;
+    }
     const address = keyAddress(k.public_key_jwk as any);
     if (!address) continue;
     try {
       const creditReturns = async () => {
-        for (const t of await collectedFrom(hw, address)) {
+        const transfers = await collectedFrom(hw, address);
+        const paidPublicly = await repo.publicCollectRefsAmong(transfers.map((t) => t.ref));
+        for (const t of transfers) {
+          if (paidPublicly.has(t.ref)) {
+            if (!warned.has(`conflict:${t.ref}`)) {
+              warned.add(`conflict:${t.ref}`);
+              log('ALARM: a collection from a deal address is already a public payout; not credited to an account', { dealId: k.deal_id, ref: t.ref });
+              await repo.recordAudit(k.deal_id, 'system', 'DEAL_RETURN_CONFLICT', { ref: t.ref, amount: t.amount.toString(), heldBy: 'PUBLIC_PAYOUT' });
+            }
+            continue;
+          }
           if (await credit({ userId: k.subject_id, kind: 'DEAL_RETURN', amount: money(t.amount), ref: t.ref, dealId: k.deal_id, tx: t.tx })) credited++;
         }
       };

@@ -121,6 +121,8 @@ export interface Securex {
   readonly escrowAddress: string;
   readonly tokenAddress: string;
   chainId(): Promise<bigint>;
+  /** The same client in another mirror token: same provider, same registrar (one nonce counter), same escrow. */
+  withToken(token: string): Securex;
 
   createDeal(a: CreateArgs): Promise<{ txHash: string }>;
   fundFrom(dealId: string, funder: ethers.Signer): Promise<{ txHash: string }>;
@@ -221,6 +223,15 @@ export function connect(cfg: SecurexConfig): Securex {
    * Observed on this chain: nonce 72 stranded behind an account already at 73.
    */
   const registrar = new ethers.NonceManager(new ethers.Wallet(cfg.registrarKey, provider));
+  return bind(cfg, provider, registrar);
+}
+
+/**
+ * The client over one provider and one registrar, in `cfg.token`. Everything
+ * per token lives here; the provider and the registrar's nonce counter are
+ * the caller's, so every token view shares them.
+ */
+function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: ethers.NonceManager): Securex {
   const RECEIPT_TIMEOUT_MS = cfg.receiptTimeoutMs ?? DEFAULT_RECEIPT_TIMEOUT_MS;
 
   const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI as unknown as string[], registrar);
@@ -361,6 +372,10 @@ export function connect(cfg: SecurexConfig): Securex {
     escrowAddress: cfg.escrow,
     tokenAddress: cfg.token,
     chainId,
+    // A second connect() would put a second nonce counter on the relay key:
+    // two counters on one account is the stranded-nonce failure described on
+    // `registrar`.
+    withToken: (t) => bind({ ...cfg, token: t }, provider, registrar),
 
     createDeal: (a) =>
       send(() =>

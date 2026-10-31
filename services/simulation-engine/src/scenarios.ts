@@ -29,11 +29,11 @@ function fundingLine(env: StepEnv): { fundingCurrency: string; payoutCurrency: s
   };
 }
 
-async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSplitMilestones>, fundingMethod: 'CRYPTO' | 'FIAT') {
+async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSplitMilestones>, rail: 'CRYPTO' | 'FIAT') {
   const { fundingCurrency, payoutCurrency } = fundingLine(env);
   const buyer = await loginBuyer(env.apiUrl);
   const seller = await loginSeller(env.apiUrl);
-  env.log(`Creating deal on deal-engine API for ${env.amount} ${fundingCurrency} (${fundingMethod} funding)...`);
+  env.log(`Creating deal on deal-engine API for ${env.amount} ${fundingCurrency} (${rail} rail)...`);
   const deal = await buyer.call('POST', '/v1/deals', {
     sellerId: seller.userId,
     fundingCurrency, payoutCurrency,
@@ -41,7 +41,11 @@ async function createDealStep(env: StepEnv, milestones: ReturnType<typeof evenSp
     feeBps: env.params.feeBps ?? 200,
     buyerCountry: env.buyerCountry,
     ...complianceFields(env),
-    fundingMethod,
+    // The deal's one rail (platform modes): money in and out on it. The
+    // seeded buyer and seller are secure, so a secure CRYPTO deal needs
+    // nothing more; FIAT is refused for them (RAIL_NOT_ALLOWED_SECURE): a fiat
+    // deal is public, run end to end by deal-engine's e2e-public-fiat.ts.
+    rail,
     ...(env.params.productType ? { productType: env.params.productType } : {}),
     ...(env.params.incoterm ? { incoterm: env.params.incoterm } : {}),
     ...(env.params.destinationPort ? { destinationPort: env.params.destinationPort } : {}),
@@ -71,12 +75,8 @@ async function finaliseStep(env: StepEnv) {
   env.log(`Finalising: SettlX proposes, Delubac co-signs (2-of-3)...`);
   await settlxOp.call('POST', `/v1/deals/${env.ctx.dealId}/finalise/propose`);
   const res = await delubacOp.call('POST', `/v1/deals/${env.ctx.dealId}/finalise/cosign`);
-  if (res.status === 'AWAITING_FUNDING') {
-    env.log(`Escrow provisioned, awaiting fiat funding (amount due: ${res.amountDue}).`);
-  } else {
-    env.log(`Escrow provisioned and funded — deal is ACTIVE.${res.controllerId ? ` Inspector auto-assigned: ${res.controllerId}` : ''}`);
-  }
-  return { controllerId: res.controllerId, amountDue: res.amountDue };
+  env.log(`Escrow provisioned and funded — deal is ACTIVE.${res.controllerId ? ` Inspector auto-assigned: ${res.controllerId}` : ''}`);
+  return { controllerId: res.controllerId };
 }
 
 function claimStep(seq: number): Step['run'] {
@@ -219,51 +219,6 @@ function sellerRejectsDealSteps(): Step[] {
         await seller.call('POST', `/v1/deals/${env.ctx.dealId}/reject`);
         env.log(`Seller rejected the deal. It falls back to DRAFT — no escrow, no on-chain activity, nothing to release or refund.`);
         return { __final: 'COMPLETED (REJECTED)' };
-      },
-    },
-  ];
-}
-
-// ===========================================================================
-// fiat-funding
-// ===========================================================================
-
-function fiatFundingSteps(): Step[] {
-  const milestones = evenSplitMilestones(1);
-  return [
-    { name: 'CREATING_DEAL', run: (env) => createDealStep(env, milestones, 'FIAT') },
-    { name: 'PROPOSED', run: submitStep },
-    { name: 'SELLER_REVIEW', delayBefore: 'sellerReview', run: sellerAcceptStep },
-    { name: 'FINALISING', delayBefore: 'operatorAction', run: finaliseStep },
-    {
-      name: 'BANK_TRANSFER_REQUEST',
-      run: async (env) => {
-        const buyer = await loginBuyer(env.apiUrl);
-        const transfer = await buyer.call('POST', '/v1/transfers/bank/request', {
-          amount: env.ctx.amountDue ?? env.amount,
-          currency: env.params.fundingCurrency ?? 'EURC',
-          dealId: env.ctx.dealId,
-          note: 'Automated simulation: wire for deal funding.',
-        });
-        env.log(`Buyer filed a bank-transfer request for ${transfer.amount} ${transfer.currency}.`);
-        return { transferId: transfer.id };
-      },
-    },
-    {
-      name: 'CONFIRMING_TRANSFER', delayBefore: 'bankWire',
-      run: async (env) => {
-        const settlxOp = await loginSettlxOp(env.apiUrl);
-        const confirmed = await settlxOp.call('POST', `/v1/transfers/bank/${env.ctx.transferId}/confirm`, {});
-        env.log(`Operator confirmed the wire — escrow funded, deal is ACTIVE. Explorer: ${confirmed.explorer ?? 'N/A'}`);
-      },
-    },
-    { name: 'MILESTONE_CLAIM', delayBefore: 'transit', run: claimStep(1) },
-    { name: 'MILESTONE_ACCEPT', delayBefore: 'buyerReview', run: acceptMilestoneStep(1) },
-    {
-      name: 'MILESTONE_RELEASE', delayBefore: 'operatorAction',
-      run: async (env) => {
-        await releaseMilestoneStep(1)(env);
-        env.log(`Deal COMPLETED via the fiat-funding path.`);
       },
     },
   ];
@@ -456,7 +411,6 @@ export function getSteps(scenario: string): Step[] {
     case 'milestone-happy-path': return milestoneHappyPathSteps();
     case 'milestone-dispute': return milestoneDisputeSteps();
     case 'seller-rejects-deal': return sellerRejectsDealSteps();
-    case 'fiat-funding': return fiatFundingSteps();
     case 'bilateral-amendment': return bilateralAmendmentSteps();
     case 'perfect-global-trade': return legacyPerfectGlobalTradeSteps();
     case 'disputed-trade': return legacyDisputedTradeSteps();

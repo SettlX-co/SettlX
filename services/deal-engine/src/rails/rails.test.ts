@@ -1,6 +1,6 @@
 import type { StellarPayment } from '@securex/core';
 import { creditStellarDeposits, type Credit, type DepositDeps, type UnsweptCredit } from './deposits';
-import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow } from './withdrawals';
+import { BURNED_EARLIER, HELD_RETRY_MS, runWithdrawals, type WithdrawalDeps, type WithdrawalRow } from './withdrawals';
 
 const ASSET = { code: 'USDC', issuer: 'GISSUER' };
 const ACCOUNT = 'GDEPOSIT';
@@ -154,5 +154,143 @@ describe('Stellar withdrawals', () => {
     expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 2 });
     expect(w.state.get('old')!.error).toMatch(/expired/);
     expect(w.state.get('refused')!.error).toMatch(/NoBackingOnOrigin/);
+  });
+});
+
+describe('Public payouts in the payer', () => {
+  /**
+   * The payer as the rails run it: HELD rows are picked up (at most every
+   * HELD_RETRY_MS), with the public wallet check. A fake clock; each update
+   * stamps updatedAt as the repository does.
+   */
+  function publicWorld(rows: WithdrawalRow[], receives: boolean | null = true) {
+    const w = withdrawalWorld(rows);
+    const clock = { now: 1_800_000_000_000 };
+    w.deps.now = () => clock.now;
+    w.deps.pending = async () => [...w.state.values()].filter((r) => ['REQUESTED', 'BURNED', 'HELD'].includes(r.status));
+    w.deps.canReceive = async (row) => { w.calls.push(`check ${row.id}`); return receives; };
+    w.deps.update = async (id, patch) => { Object.assign(w.state.get(id)!, patch, { updatedAt: clock.now }); };
+    return { ...w, clock, later: () => { clock.now += HELD_RETRY_MS; } };
+  }
+  const payout = (over: Partial<WithdrawalRow> = {}) => withdrawal({
+    purpose: 'PUBLIC_PAYOUT', holder: '0xHot', permitSignature: '0x',
+    permitDeadline: BigInt(Math.floor(1_800_000_000_000 / 1000) + 3600), ...over,
+  });
+
+  it('checks the wallet first, then burns, then pays', async () => {
+    const w = publicWorld([payout()]);
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 1, paid: 1, failed: 0 });
+    expect(w.calls).toEqual(['check w1', 'burn w1', 'pay w1']);
+  });
+
+  it('holds a payout whose wallet cannot receive without burning it, so it is not owed', async () => {
+    const w = publicWorld([payout()], false);
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 0, held: 1 });
+    expect(w.calls).toEqual(['check w1']);
+    expect(w.state.get('w1')!.status).toBe('HELD');
+    expect(w.state.get('w1')!.burnTx ?? null).toBeNull();
+    expect(w.state.get('w1')!.error).toMatch(/cannot receive/);
+  });
+
+  it('checks a burned payout again before paying it', async () => {
+    const w = publicWorld([payout({ status: 'BURNED', burnTx: '0xburn' })], false);
+    await runWithdrawals(w.deps);
+    expect(w.calls).toEqual(['check w1']);
+    expect(w.state.get('w1')!.status).toBe('HELD');
+  });
+
+  it('retries a held payout at most every five minutes, and pays it once the wallet is fixed', async () => {
+    const w = publicWorld([payout()], false);
+    await runWithdrawals(w.deps);
+    await runWithdrawals(w.deps);
+    expect(w.calls).toEqual(['check w1']);
+    w.later();
+    await runWithdrawals(w.deps);
+    expect(w.calls).toEqual(['check w1', 'check w1']);
+    expect(w.state.get('w1')!.status).toBe('HELD');
+    w.deps.canReceive = async () => true;
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('HELD');
+    w.later();
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('PAID');
+    expect(w.calls.filter((c) => c.startsWith('burn'))).toEqual(['burn w1']);
+  });
+
+  it('skips the pass, holding nothing, when the wallet cannot be checked now', async () => {
+    const w = publicWorld([payout({ status: 'BURNED', burnTx: '0xburn' })], null);
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 0 });
+    expect(w.state.get('w1')!.status).toBe('BURNED');
+    expect(w.calls).toEqual(['check w1']);
+  });
+
+  it('keeps the back-off on a held payout whose wallet cannot be checked now', async () => {
+    const w = publicWorld([payout({ status: 'HELD', burnTx: '0xburn', updatedAt: 0 })], null);
+    await runWithdrawals(w.deps);
+    await runWithdrawals(w.deps);
+    expect(w.calls).toEqual(['check w1']);
+    expect(w.state.get('w1')!.status).toBe('HELD');
+  });
+
+  it('holds, never STUCK, a public payout that keeps failing', async () => {
+    const w = publicWorld([payout({ status: 'BURNED', burnTx: '0xburn', attempts: 19 })]);
+    w.deps.pay = async () => { throw new Error('horizon down'); };
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 0, held: 1 });
+    expect(w.state.get('w1')!.status).toBe('HELD');
+  });
+
+  it('holds at once on an error that cannot clear by itself, and retries it after the back-off', async () => {
+    const w = publicWorld([payout({ status: 'BURNED', burnTx: '0xburn' })]);
+    let fail = true;
+    w.deps.pay = async () => { if (fail) throw new Error('tx_failed: op_no_trust'); return 'paytx'; };
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('HELD');
+    fail = false;
+    w.later();
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('PAID');
+  });
+
+  it('holds a refused burn instead of failing it (nothing goes back to an account), and burns it later', async () => {
+    const w = publicWorld([payout({ purpose: 'PUBLIC_REFUND' })]);
+    const burn = w.deps.burn;
+    w.deps.burn = async () => { throw new Error('NoBackingOnOrigin'); };
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 0, held: 1 });
+    expect(w.state.get('w1')!.status).toBe('HELD');
+    expect(w.state.get('w1')!.burnTx ?? null).toBeNull();
+    w.deps.burn = burn;
+    w.later();
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('PAID');
+  });
+
+  it('never lets a public payout expire into FAILED', async () => {
+    const w = publicWorld([payout({ permitDeadline: 1n })]);
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('PAID');
+  });
+
+  it('marks a burn that was done before as burned, so it is never burned again', async () => {
+    const w = publicWorld([payout()]);
+    w.deps.burn = async () => ({ txHash: null });
+    w.deps.treasuryBalance = async () => 0n;
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.burnTx).toBe(BURNED_EARLIER);
+  });
+
+  it('puts a held, burned payout back in the queue while the hot wallet is refilled', async () => {
+    const w = publicWorld([payout({ status: 'HELD', burnTx: '0xburn', updatedAt: 0 })]);
+    w.deps.treasuryBalance = async () => 0n;
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('BURNED');
+    expect(w.calls).toEqual(['check w1']);
+  });
+
+  it('leaves account withdrawals as they were: no wallet check, STUCK, FAILED', async () => {
+    const w = publicWorld([withdrawal({ id: 'a1', permitDeadline: BigInt(1_800_000_000 + 3600) }), withdrawal({ id: 'a2', status: 'BURNED', attempts: 19 } as any)]);
+    w.deps.pay = async (row) => { w.calls.push(`pay ${row.id}`); throw new Error('horizon down'); };
+    await runWithdrawals(w.deps);
+    expect(w.calls).toEqual(['burn a1', 'pay a1', 'pay a2']);
+    expect(w.state.get('a2')!.status).toBe('STUCK');
   });
 });

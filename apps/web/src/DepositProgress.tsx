@@ -19,8 +19,11 @@ const mmss = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.fl
 
 type StepState = 'done' | 'active' | 'waiting';
 
-export function DepositProgress({ depositId, network, sentAt, onCredited }: {
-  depositId: string; network: RailNetwork;
+export function DepositProgress({ depositId, dealId, network, sentAt, onCredited }: {
+  depositId: string;
+  /** A deposit made for a deal (a public crypto deal's buyer): it ends when minted to the deal address, with no account to credit. */
+  dealId?: string;
+  network: RailNetwork;
   /** When this browser sent the payment (or asked the test wallet to), if it did. */
   sentAt?: number;
   onCredited?: () => void;
@@ -38,7 +41,7 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
     let stop = false;
     const load = async () => {
       try {
-        const x = await api.depositProgress(depositId);
+        const x = dealId ? await api.dealDepositProgress(dealId, depositId) : await api.depositProgress(depositId);
         if (stop) return;
         if (x.confirmations && (!lastBlockSeenAt.current || lastBlockSeenAt.current.have !== x.confirmations.have)) {
           lastBlockSeenAt.current = { have: x.confirmations.have, at: Date.now() };
@@ -51,7 +54,7 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
     const poll = setInterval(() => { if (!creditedOnce.current) void load(); }, 3000);
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => { stop = true; clearInterval(poll); clearInterval(tick); };
-  }, [depositId, onCredited]);
+  }, [depositId, dealId, onCredited]);
 
   if (!p) return null;
   const stellar = network === 'stellar-testnet';
@@ -131,20 +134,23 @@ export function DepositProgress({ depositId, network, sentAt, onCredited }: {
   }
   steps.push({
     key: 'minted', state: p.minted ? 'done' : readyToMint ? 'active' : 'waiting',
-    label: t('depositProgress.minted'),
+    label: t(dealId ? 'depositProgress.mintedDeal' : 'depositProgress.minted'),
     detail: readyToMint && !p.minted ? t('depositProgress.waitingForWatcher', { seconds: p.passSeconds }) : undefined,
   });
-  steps.push({
-    key: 'credited', state: p.credited ? 'done' : p.minted ? 'active' : 'waiting',
-    label: t('depositProgress.credited'),
-  });
+  // On a deal there is no account to credit: minted to the deal address is the end.
+  if (!dealId) {
+    steps.push({
+      key: 'credited', state: p.credited ? 'done' : p.minted ? 'active' : 'waiting',
+      label: t('depositProgress.credited'),
+    });
+  }
   const doneCount = steps.filter((s) => s.state === 'done').length;
 
   return (
     <div className="rounded-xl border border-gold/30 bg-gold/[0.03] p-4 space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-sm text-cream">
-          {p.credited ? t('depositProgress.done') : t('depositProgress.title')}
+          {p.credited ? t(dealId ? 'depositProgress.doneDeal' : 'depositProgress.done') : t('depositProgress.title')}
         </p>
         <div className="flex items-baseline gap-4 font-mono text-sm">
           {start !== null && (

@@ -48,9 +48,26 @@ function webClientSource(): string {
   return walk(WEB_SRC).map((f) => readFileSync(f, 'utf8')).join('\n');
 }
 
+/**
+ * Codes reach the wire two ways: written as `code: 'X'` (server.ts, and any
+ * helper module that writes a reply or a refusal: modes-guards.ts, deal-cancel.ts, fiat/desk.ts), or passed through from the platform
+ * modes rules as `refusal.code`, whose values are the `ModeCode` union in
+ * modes.ts. Both are collected, so a rule's code cannot hide behind a variable.
+ */
+const LITERAL_CODE_SOURCES = [SERVER, join(__dirname, 'modes-guards.ts'), join(__dirname, 'deal-cancel.ts'), join(__dirname, 'fiat', 'desk.ts')];
+const MODES = join(__dirname, 'modes.ts');
+
+function modeCodes(): string[] {
+  const src = readFileSync(MODES, 'utf8');
+  const union = /export type ModeCode =([^;]+);/.exec(src);
+  if (!union) throw new Error('modes.ts no longer declares the ModeCode union');
+  return [...union[1].matchAll(/'([A-Z][A-Z_]+)'/g)].map((m) => m[1]);
+}
+
 function codesSentByServer(): string[] {
-  const src = readFileSync(SERVER, 'utf8');
-  return [...new Set([...src.matchAll(/\bcode: '([A-Z][A-Z_]+)'/g)].map((m) => m[1]))];
+  const literal = LITERAL_CODE_SOURCES.flatMap((f) =>
+    [...readFileSync(f, 'utf8').matchAll(/\bcode: '([A-Z][A-Z_]+)'/g)].map((m) => m[1]));
+  return [...new Set([...literal, ...modeCodes()])];
 }
 
 describe('server refusal codes and the client that receives them', () => {
@@ -61,6 +78,8 @@ describe('server refusal codes and the client that receives them', () => {
     // Without this, a broken scrape makes every case below pass on nothing.
     expect(codes.length).toBeGreaterThanOrEqual(6);
     expect(codes).toContain('STEP_UP_REQUIRED');
+    // And the platform modes rules, which reach the wire as `refusal.code`.
+    expect(codes).toEqual(expect.arrayContaining(['RAIL_NOT_SHARED', 'WALLET_INVALID_FOR_CHAIN']));
   });
 
   it.each(codesSentByServer())('%s is handled by the app, or listed as message-only', (code) => {

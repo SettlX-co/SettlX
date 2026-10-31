@@ -128,7 +128,8 @@ export function Control() {
               </span>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs text-cream-dim">{m.deal?.reference}</span>
+                  <span className="font-mono text-xs text-cream-dim inline-flex items-center gap-2">{m.deal?.reference}
+                    {m.deal?.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}</span>
                   <StatusPill label={missionStatusLabel(t, m.status)} tone={missionStatusTone(m.status)} />
                 </div>
                 <div className="mt-1.5 text-cream text-sm truncate">
@@ -237,7 +238,8 @@ function MissionDetail({ mission, onBack, onChanged }: {
       </div>
 
       <div>
-        <p className="font-mono text-xs text-cream-dim">{mission.deal?.reference}</p>
+        <p className="font-mono text-xs text-cream-dim inline-flex items-center gap-2">{mission.deal?.reference}
+          {mission.deal?.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}</p>
         <h3 className="text-xl mt-1">{mission.deal?.assetDescription || mission.deal?.productType || '—'}</h3>
         <p className="text-cream-dim text-sm mt-1 inline-flex items-center gap-1">
           <Anchor size={12} /> {mission.deal?.destinationPort ?? '—'} · {mission.deal?.totalAmount} {mission.deal?.payoutCurrency}

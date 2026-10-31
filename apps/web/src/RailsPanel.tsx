@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
-import { api } from './api';
+import { api, isSecurexAccount } from './api';
 import type { AccountEntry, Deal, DealFunding, DealWithdrawals, RailNetwork } from './api';
 import { ensureReturnPermit, securexRefusal, signErase } from './securex-sign';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
+import { modeRefusal } from './mode-refusal';
 
 /** Money as the app shows it, keeping every decimal an amount to send has. */
 const m = (v: string) => fmtMoney(v, 6);
@@ -52,8 +53,15 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
     try { setFunding(await api.securexDeposits(deal.id)); } catch { /* shown as absent */ }
     try {
       const a = await api.account();
-      setBalance(a.balance);
-      setMoves(a.entries.filter((e) => e.deal?.id === deal.id));
+      // A public customer's answer is { mode: 'PUBLIC', balances: [] }: no
+      // balance and no entries, so there is nothing to show.
+      if (isSecurexAccount(a)) {
+        setBalance(a.balance);
+        setMoves(a.entries.filter((e) => e.deal?.id === deal.id));
+      } else {
+        setBalance(null);
+        setMoves([]);
+      }
     } catch { setBalance(null); }
     try { setReturnNeeded((await api.returnPermit(deal.id)).needed); } catch { /* key not registered yet: nothing paid to it either */ }
     try { setMine(await api.securexWithdrawals(deal.id)); } catch { /* no key on this deal yet */ }
@@ -68,7 +76,7 @@ export function RailsPanel({ deal, me }: { deal: Deal; me: 'BUYER' | 'SELLER' })
   const run = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
     setBusy(label); setError(''); setNote('');
     try { await fn(); await refresh(); }
-    catch (e: any) { setError(securexRefusal(e) ?? e?.body?.error ?? e?.message ?? String(e)); }
+    catch (e: any) { setError(modeRefusal(e, t, 'accept')?.text ?? securexRefusal(e) ?? e?.body?.error ?? e?.message ?? String(e)); }
     finally { setBusy(''); }
   };
 

@@ -64,6 +64,7 @@ export function ReservesPanel() {
             {t('reserves.hot', { balance: fmtMoney(r.hot.balance), target: fmtMoney(r.hot.target) })}{' '}
             <span className="font-mono text-xs text-cream-dim" title={r.hot.address}>{short(r.hot.address)}</span>
             {Number(r.inflow) > 0 && <> · {t('reserves.inflow', { amount: fmtMoney(r.inflow) })}</>}
+            {Number(r.reserved ?? 0) > 0 && <> · {t('reserves.reservedPublic', { amount: fmtMoney(r.reserved!) })}</>}
           </p>
           <table className="w-full text-xs">
             <thead className="text-cream-dim text-left">

@@ -47,7 +47,17 @@ or 10 of a national tariff), `originCountry` and `destinationCountry` (ISO 3166 
 `^[A-Z]{2}$`: the countries the goods leave and reach). A body without them is a `400`.
 Optional: `reference`, `fundingCurrency` and `payoutCurrency` (`USDC`/`EURC`), `feeBps`,
 `lcMode`, `assetDescription`, `productType`, `destinationPort` (UN/LOCODE),
-`governingLawCountry`, `incoterm`, `fundingMethod` and `payoutMethod` (`CRYPTO`/`FIAT`).
+`governingLawCountry`, `incoterm`, and the deal's one rail with what it needs:
+`rail` (`CRYPTO`/`FIAT`: money comes in and goes out on the same rail), `currency`
+(ISO 4217, fiat only), `buyerBankAccountId` (the buyer's verified refund account in that
+currency, fiat only), `chain` (one of the deployment's rails, e.g. `ethereum-sepolia`,
+public crypto only) and `buyerRefundWallet` (an address on that chain, public crypto only).
+Buyer and seller must be in the same mode (public or secure) and share the rail; a secure
+deal is always `CRYPTO` and needs none of the others. A refusal is a `409` with a `code`:
+`MODE_MISMATCH`, `RAIL_NOT_SHARED`, `RAIL_NOT_ALLOWED_SECURE`, `CURRENCY_NOT_OFFERED`,
+`BANK_ACCOUNT_REQUIRED`, `BANK_ACCOUNT_UNVERIFIED`, `WALLET_INVALID_FOR_CHAIN` or
+`SECURE_PENDING_FOR_SELLER` (see
+`docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md`).
 
 Returns `201` with the created deal (state `DRAFT`).
 
@@ -243,7 +253,7 @@ are deleted and the platform log records it.
 
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| POST | `/v1/compliance/deals/:id` | SettlX operator (not Delubac) | Open a deal's record. Body `{ reason }`, at least 10 characters (`400 REASON_REQUIRED`), and a passkey step-up: the first call answers `401 STEP_UP_REQUIRED` with `operation: { op: "compliance-read", dealId }`, and the call is repeated with `stepUp: { challenge, response }`. The opening is written to the access log **before** the record is decrypted. Returns `{ state: "none" }`, `{ state: "destroyed", destroyedAt }`, or `{ state: "kept", version, updatedAt, retainUntil, record }` with `record` = `{ deal, parties, amounts, goods, transactions, takenAt }`. |
+| POST | `/v1/compliance/deals/:id` | SettlX operator (not Delubac) | Open a deal's record. Body `{ reason }`, at least 10 characters (`400 REASON_REQUIRED`), and a passkey step-up: the first call answers `401 STEP_UP_REQUIRED` with `operation: { op: "compliance-read", dealId }`, and the call is repeated with `stepUp: { challenge, response }`. The opening is written to the access log **before** the record is decrypted. Returns `{ state: "none" }`, `{ state: "destroyed", destroyedAt }`, or `{ state: "kept", version, updatedAt, retainUntil, record }` with `record` = `{ deal, parties, settlementAccounts, amounts, goods, transactions, takenAt }`; `deal` carries `privacy`, `rail`, `currency` and `chain`, and `settlementAccounts` the buyer's and seller's bank account (id and details) and the buyer's refund and seller's payout wallets. |
 | GET | `/v1/compliance/access` | SettlX operator | Who opened which record and why: `[{ id, recordId, dealId, actor, reason, at }]`, newest first, up to 200. `?dealId=` for one deal. |
 
 ## Identity verification (KYC)
@@ -279,6 +289,45 @@ carries `sanctionsCheck`: `status` is `clear`, `review` (a name match not discou
 birth year) or `unavailable` (a list has not loaded), with each match's list reference.
 
 Neither result is ever returned to the applicant: `/v1/kyc/me` omits both.
+
+## Platform modes
+
+Each customer has a `mode`, `PUBLIC` (new registrations) or `SECURE`, which only a SettlX
+operator changes, and the `rails` they deal on, `FIAT`, `CRYPTO` or `BOTH`, which they
+choose themselves; a secure customer deals in `CRYPTO` only. A deal is stamped with its
+`privacy` (`PUBLIC`/`SECURE`) and its one `rail` when created. See
+`docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md`.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | `/v1/me/profile` | customer | `{ mode, rails, bankAccounts, availableChains, pendingSecure }`: `availableChains` are the chains a public crypto deal can settle on here; `pendingSecure` is true while a secure buyer's invitation waits for SettlX to make this account secure. `403` for an operator. |
+| PUT | `/v1/me/rails` | customer | `{ rails }`, `FIAT`, `CRYPTO` or `BOTH` (any case; `400` otherwise). `409 RAIL_NOT_ALLOWED_SECURE` for fiat or both on a secure account. Returns the profile. |
+| POST | `/v1/me/bank-accounts` | customer | `{ holderName, accountNumber, currency, bic?, bankName?, label? }` adds an account (`201`); with `id`, changes one of mine (`200`), which clears its verification. `400 CURRENCY_NOT_OFFERED` for a currency the bank does not hold; `404` for an account that is not mine; `409 BANK_ACCOUNT_IN_USE` when a deal that is not over names it. Holder, number, BIC, bank and label are encrypted at rest. |
+| DELETE | `/v1/me/bank-accounts/:id` | customer | `204`; `409 BANK_ACCOUNT_IN_USE` while a deal that is not over names it. |
+| GET | `/v1/fiat-currencies` | anyone signed in | The ISO 4217 codes Banque Delubac holds, e.g. `["EUR","USD"]`. |
+| GET | `/v1/contacts` | anyone signed in | The contact book, each with `mode`, `rails`, `pendingSecure` and, for an invited seller not registered yet, `registered: false`. A customer sees only the contacts in their own mode, plus the sellers they invited for secure dealing that SettlX has not made secure yet (a counterparty of their own deal in the other mode is listed without mode or rails). Operators see everyone. |
+| GET | `/v1/admin/people/:userId` | SettlX operator | One person's page: `{ person, mode, rails, bankAccounts, kycStatus, kycCompanyName, kycLegalName }`; `mode` is null for a directory entry with no customer account. |
+| PUT | `/v1/admin/people/:userId/mode` | SettlX operator | `{ mode }`. Going secure sets the rails to `CRYPTO`. Going public is refused, `409 MODE_CHANGE_BLOCKED` with a sentence naming each reason, while the user's SecureX account holds a balance, a secure deal of theirs is not over, a deposit of theirs can still be credited (the watcher reads a deposit for 30 days from its opening, whatever its status; the sentence names when the last one stops), or a withdrawal of theirs is not paid out. Audited as `CUSTOMER_MODE_CHANGED`. Returns the person's page. |
+| POST | `/v1/admin/bank-accounts/:id/verify` | SettlX operator | `{ updatedAt }`: the account's `updatedAt` as the operator's page showed it (`400` without it). `409 KYC_NOT_APPROVED` unless the owner's KYC is approved; `409 BANK_ACCOUNT_CHANGED` when the account changed since (reload and check again). Audited as `BANK_ACCOUNT_VERIFIED`, with the holder. |
+| POST | `/v1/admin/fiat-currencies` | SettlX operator | `{ code }`, three letters: adds it to the bank's list (`201`, the list). Audited as `FIAT_CURRENCY_ADDED`. |
+| DELETE | `/v1/admin/fiat-currencies/:code` | SettlX operator | Removes it (`404` when not listed). Audited as `FIAT_CURRENCY_REMOVED`. |
+
+Refusal codes of this part, besides the per-route ones above:
+
+- On create (`POST /v1/deals`) and accept (`POST /v1/deals/:id/accept`), a `409` with one
+  of the rules' codes: `MODE_MISMATCH` (buyer and seller, or a party whose mode changed
+  since the deal was created, are not in the same mode), `RAIL_NOT_SHARED`,
+  `RAIL_NOT_ALLOWED_SECURE`, `CURRENCY_NOT_OFFERED`, `BANK_ACCOUNT_REQUIRED` (none given,
+  or not the party's own), `BANK_ACCOUNT_UNVERIFIED`, `WALLET_INVALID_FOR_CHAIN` (no
+  wallet, a wallet of another chain, or a chain this deployment does not run), and on
+  create `SECURE_PENDING_FOR_SELLER` (the seller was invited for secure dealing and
+  SettlX has not made them secure yet). A public deal's seller accepts with
+  `sellerBankAccountId` (fiat) or `sellerPayoutWallet` (crypto).
+- `ACCOUNT_SECURE_ONLY` (`403`): a public customer has no SecureX account, so every
+  `/v1/account` money route, the legacy wallet's withdraw and demo-mint, and a bank
+  transfer with no deal are refused. `GET /v1/account` answers an empty account.
+- `PUBLIC_FUNDING_NOT_READY` (`409`): a public deal is not funded yet (finalise,
+  deposits, bank transfers for it, the legacy escrow and inspection steps).
 
 ## Known gaps / TODO
 

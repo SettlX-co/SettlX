@@ -121,9 +121,12 @@ One fresh contract instance is deployed per deal (`provisionEscrow`,
 ## 3. Deal funding — what actually moves money
 
 `ReleaseOrchestrator.fundEscrow` (`services/deal-engine/src/release.orchestrator.ts`),
-called from `activateDeal` in `server.ts`, for **both** `fundingMethod=CRYPTO`
-and `fundingMethod=FIAT` (a confirmed bank transfer just triggers the same
-function — see the comment at `server.ts:1021-1024`):
+called from `activateDeal` in `server.ts`, for **both** `rail=CRYPTO`
+and `rail=FIAT` (a confirmed bank transfer just triggers the same
+function — see the comment at `server.ts:1021-1024`). `rail` is the deal's one
+rail, stamped at creation; it replaced the `fundingMethod`/`payoutMethod` pair. A
+public deal, whatever its rail, is not funded until platform modes parts B and C
+exist: the server refuses with `PUBLIC_FUNDING_NOT_READY`.
 
 1. **Invoice** (`deal.totalAmount`) → minted straight into the escrow
    contract (`mintToContract`).

@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
@@ -7,6 +7,17 @@ import { deleteBlob } from './blob-store';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
+import { railsAllowed, type Mode, type Rails } from './modes';
+import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
+import { publicDealFee, publicReserveRow } from './rails/reserve';
+import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
+import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
+import { SYSTEM_SENT, type HeldReason, type WireOrderRow } from './fiat/payouts';
+import type { CustodyArrival, CustodyOrder, CustodyReport } from './fiat/backing';
+import { moneyToBase } from './fiat/amounts';
+
+/** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
+export class FundingClaimRefused extends Error {}
 
 /**
  * Whether new deals get a fresh address per party (§R10).
@@ -81,6 +92,55 @@ const dealSecretStore: DealSecrets = {
 };
 setDealSecrets(dealSecretStore);
 
+/**
+ * Where a deal is over: a bank account it names can then be edited or
+ * deleted. Every other state is open. (There is no CLOSED or REJECTED state:
+ * a rejected proposal goes back to DRAFT, which is still open.) SETTLED is
+ * what a SecureX deal settled on chain is set to (setSecurexDealState).
+ */
+export const TERMINAL_DEAL_STATES = ['COMPLETED', 'RELEASED', 'REFUNDED', 'CANCELLED', 'SETTLED'] as const;
+
+/** A wire order still to be sent to its bank account: queued, held, or returned and to be sent again. */
+export const WIRE_ORDERS_TO_SEND = ['QUEUED', 'HELD', 'RETURNED'] as const;
+
+/**
+ * How long a deposit is watched for payments after it is opened, whatever its
+ * status: a payment after expiry is still that user's money and is credited.
+ */
+export const DEPOSIT_WATCH_DAYS = 30;
+/** A deposit the watcher still reads: it has a recipient and is inside the window. */
+const depositWatched = () => and(
+  sql`${schema.depositIntents.recipient} IS NOT NULL`,
+  sql`${schema.depositIntents.createdAt} > now() - ${sql.raw(`interval '${DEPOSIT_WATCH_DAYS} days'`)}`,
+);
+
+/** What the seller fixes when accepting a public deal, as deal columns. Only what is given is written. */
+export function acceptStampColumns(stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }) {
+  const set: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {};
+  if (stamp.sellerBankAccountId !== undefined) set.sellerBankAccountId = stamp.sellerBankAccountId;
+  if (stamp.sellerPayoutWallet !== undefined) set.sellerPayoutWallet = stamp.sellerPayoutWallet;
+  return set;
+}
+
+/** A public fiat deal's expected incoming wire (fiat_expected_wires). */
+export type ExpectedWire = typeof schema.fiatExpectedWires.$inferSelect;
+/** A wire the bank saw land (fiat_arrivals), its note opened. */
+export type FiatArrival = typeof schema.fiatArrivals.$inferSelect;
+/** A wire a public fiat deal pays out or refunds (fiat_wire_orders). */
+export type WireOrder = typeof schema.fiatWireOrders.$inferSelect;
+export interface NewArrival {
+  id: string; bankId: string; expectedId: string | null; dealId: string | null; currency: string;
+  amount: string; valueDate: string; bankRef: string;
+  status: 'CONFIRMED' | 'UNMATCHED'; issued: string | null; fee: string | null; note: string | null; confirmedBy: string;
+}
+
+/** A user's bank account, decrypted. */
+export interface BankAccount {
+  id: string; userId: string; holderName: string; accountNumber: string;
+  bic: string | null; bankName: string | null; currency: string; label: string | null;
+  verifiedAt: Date | null; verifiedBy: string | null; createdAt: Date; updatedAt: Date;
+}
+
 export class DealRepository {
   async create(input: {
     reference: string;
@@ -106,8 +166,15 @@ export class DealRepository {
     hsCode?: string;
     originCountry?: string;
     destinationCountry?: string;
-    fundingMethod?: string;
-    payoutMethod?: string;
+    /** Platform modes: stamped at creation, never changed (part A). */
+    privacy: 'PUBLIC' | 'SECURE';
+    rail: 'FIAT' | 'CRYPTO';
+    currency?: string;
+    /** Fiat deals: the bank holding the currency now (fiat/banks.ts). */
+    bankId?: string;
+    chain?: string;
+    buyerBankAccountId?: string;
+    buyerRefundWallet?: string;
     bufferAmount?: string;
     settlementChain?: 'stellar' | 'securex';
   }) {
@@ -145,8 +212,13 @@ export class DealRepository {
       feeBps: input.feeBps,
       feeAmount: input.feeAmount,
       feePayer: input.feePayer ?? 'BUYER',
-      fundingMethod: input.fundingMethod ?? 'CRYPTO',
-      payoutMethod: input.payoutMethod ?? 'CRYPTO',
+      privacy: input.privacy,
+      rail: input.rail,
+      currency: input.currency,
+      bankId: input.bankId,
+      chain: input.chain,
+      buyerBankAccountId: input.buyerBankAccountId,
+      buyerRefundWallet: input.buyerRefundWallet,
       bufferAmount: input.bufferAmount,
       fundedAmount: input.fundedAmount,
       state: 'DRAFT',
@@ -181,33 +253,45 @@ export class DealRepository {
     return await db.transaction(async (tx) => {
       const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, id));
       if (!deal) throw new Error(`Deal ${id} not found`);
-
-      const next: DealState = transition(deal.state as DealState, event, deal.context as DealContext);
-
-      await tx.update(schema.deals)
-        .set({ state: next, updatedAt: new Date() })
-        .where(eq(schema.deals.id, id));
-
-      // chained audit, inside the same tx
-      const [last] = await tx.select().from(schema.auditEvents)
-        .where(eq(schema.auditEvents.dealId, id))
-        .orderBy(desc(schema.auditEvents.id)) 
-        .limit(1);
-      const prevHash = last?.thisHash ?? null;
-      const payload = { event, from: deal.state, to: next };
-      const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
-      // Every deal's every state transition goes through here — by far the
-      // highest-frequency audit write in the system — and it inserted
-      // `payload` raw instead of sealing it like writeAudit() does. db:verify
-      // flagged the result: audit_events.payload sitting unencrypted for most
-      // of the table.
-      const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
-      await tx.insert(schema.auditEvents).values({
-        dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
-      });
-
-      return { ...deal, state: next };
+      return this.transitionInTx(tx, deal, event, actor, {});
     });
+  }
+
+  /**
+   * One state transition inside the caller's transaction: validated by the
+   * state machine against the context being written, persisted with `set`
+   * in the same update, and appended to the deal's audit chain.
+   */
+  private async transitionInTx(
+    tx: any, deal: any, event: DealEvent, actor: string, set: Record<string, unknown>,
+  ) {
+    const id: string = deal.id;
+    const context = (set.context ?? deal.context) as DealContext;
+    const next: DealState = transition(deal.state as DealState, event, context);
+
+    await tx.update(schema.deals)
+      .set({ ...set, state: next, updatedAt: new Date() })
+      .where(eq(schema.deals.id, id));
+
+    // chained audit, inside the same tx
+    const [last] = await tx.select().from(schema.auditEvents)
+      .where(eq(schema.auditEvents.dealId, id))
+      .orderBy(desc(schema.auditEvents.id)) 
+      .limit(1);
+    const prevHash = last?.thisHash ?? null;
+    const payload = { event, from: deal.state, to: next };
+    const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
+    // Every deal's every state transition goes through here — by far the
+    // highest-frequency audit write in the system — and it inserted
+    // `payload` raw instead of sealing it like writeAudit() does. db:verify
+    // flagged the result: audit_events.payload sitting unencrypted for most
+    // of the table.
+    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
+    await tx.insert(schema.auditEvents).values({
+      dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
+    });
+
+    return { ...deal, ...set, state: next };
   }
 
   async recordFxSwap(id: string, fx: {
@@ -688,9 +772,13 @@ export class DealRepository {
   }
 
   // --- bank-transfer funding requests (manual reconciliation rail) ---
+  /**
+   * A secure user's account top-up by wire. Never for a deal: a public fiat
+   * deal is funded by its expected wire (fiat_expected_wires); the deal and
+   * PAYOUT rows of the old fiat path stay only as history.
+   */
   async createBankTransferRequest(input: {
     userId: string; amount: string; currency: 'USDC' | 'EURC'; note?: string;
-    dealId?: string; direction?: 'DEPOSIT' | 'PAYOUT';
   }) {
     // Short, human-friendly, collision-checked reference for the wire memo.
     let reference: string;
@@ -707,7 +795,7 @@ export class DealRepository {
         })),
         referenceBidx: await blindIndex(keys(), reference, 'ci'),
         amount: input.amount, currency: input.currency,
-        dealId: input.dealId ?? null, direction: input.direction ?? 'DEPOSIT',
+        dealId: null, direction: 'DEPOSIT',
       } as any)
       .returning();
     return openRow(keys(), 'bank_transfer_requests', row);
@@ -775,9 +863,12 @@ export class DealRepository {
         // otherwise Postgres can't infer which constraint this ON CONFLICT targets.
         targetWhere: isNull(schema.releaseProposals.milestoneId),
         set: { approvals: sealedNew.approvals, status: 'PROPOSED', txHash: null, updatedAt: new Date() },
+        // A finalisation closed by a cancel stays closed: never reopened here.
+        setWhere: sql`${schema.releaseProposals.status} <> 'CANCELLED'`,
       })
       .returning();
-    // The insert/upsert always yields a row, so this is never null.
+    // No row back: the conflicting proposal is CANCELLED, so nothing was written.
+    if (!p) throw new Error('this deal was cancelled: its proposal cannot be reopened');
     return (await openRow(keys(), 'release_proposals', p))!;
   }
 
@@ -787,6 +878,14 @@ export class DealRepository {
   // trigger the on-chain release/refund.
   async addApproval(dealId: string, kind: 'RELEASE' | 'REFUND' | 'FINALISE', approver: string, rationale?: string) {
     return db.transaction(async (tx) => {
+      // A finalisation funds the deal: the deal row is locked first, in the
+      // same order as cancelDeal (deal, then proposal), and must still be
+      // ACCEPTED, so an approval and a cancel cannot cross.
+      if (kind === 'FINALISE') {
+        const [deal] = await tx.select({ state: schema.deals.state }).from(schema.deals)
+          .where(eq(schema.deals.id, dealId)).for('update');
+        if (deal?.state !== 'ACCEPTED') throw new Error('deal not in ACCEPTED state');
+      }
       const [p] = await tx.select().from(schema.releaseProposals)
         .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, kind)))
         .for('update')
@@ -1188,6 +1287,12 @@ export class DealRepository {
     return out;
   }
 
+  /** One contact by its user id, decrypted; null when there is none. */
+  async findContactByUserId(userId: string) {
+    const [c] = await db.select().from(schema.contacts).where(eq(schema.contacts.userId, userId)).limit(1);
+    return openRow(keys(), 'contacts', c);
+  }
+
   async findContactByName(name: string) {
     const [c] = await db.select().from(schema.contacts)
       .where(eq(schema.contacts.nameBidx, await blindIndex(keys(), name, 'ci'))).limit(1);
@@ -1241,6 +1346,7 @@ export class DealRepository {
 
   async createCustomer(input: {
     email: string; passwordHash: string; userId: string; party: string; displayName?: string;
+    mode?: Mode; rails?: Rails;
   }) {
     // Normalise BEFORE sealing, not after. An `email:` key placed after the
     // spread overwrites the sealed ciphertext with plaintext — which is what
@@ -1284,9 +1390,628 @@ export class DealRepository {
       publicKey: c.publicKey, ratingSum: c.ratingSum, ratingCount: c.ratingCount,
       productTypes: c.productTypes ?? [],
       email: byUserId.get(c.userId)?.email ?? null,
+      mode: (byUserId.get(c.userId)?.mode as Mode | undefined) ?? null,
+      rails: (byUserId.get(c.userId)?.rails as Rails | undefined) ?? null,
       createdAt: c.createdAt,
     }));
   }
+
+  // --- Platform modes, part A ---------------------------------------------
+
+  async customerByUserId(userId: string): Promise<{ userId: string; mode: Mode; rails: Rails; party: string } | null> {
+    const [c] = await db.select({
+      userId: schema.customers.userId, mode: schema.customers.mode,
+      rails: schema.customers.rails, party: schema.customers.party,
+    }).from(schema.customers).where(eq(schema.customers.userId, userId)).limit(1);
+    return c ? { userId: c.userId, mode: c.mode as Mode, rails: c.rails as Rails, party: c.party } : null;
+  }
+
+  /** A secure user deals in crypto only, so going secure also sets the rails. */
+  async setCustomerMode(userId: string, mode: Mode): Promise<void> {
+    await db.update(schema.customers)
+      .set(mode === 'SECURE' ? { mode, rails: 'CRYPTO' } : { mode })
+      .where(eq(schema.customers.userId, userId));
+  }
+
+  /** Refuses fiat rails for a secure user, so no path can store that pair. */
+  async setCustomerRails(userId: string, rails: Rails): Promise<void> {
+    const c = await this.customerByUserId(userId);
+    if (!c) throw new Error('customer not found');
+    if (!railsAllowed(c.mode, rails)) throw new Error('RAIL_NOT_ALLOWED_SECURE: a secure account deals in crypto only');
+    await db.update(schema.customers).set({ rails }).where(eq(schema.customers.userId, userId));
+  }
+
+  async listBankAccounts(userId: string): Promise<BankAccount[]> {
+    const rows = await db.select().from(schema.bankAccounts)
+      .where(eq(schema.bankAccounts.userId, userId))
+      .orderBy(asc(schema.bankAccounts.createdAt));
+    return openRows(keys(), 'bank_accounts', rows) as Promise<BankAccount[]>;
+  }
+
+  async getBankAccount(id: string): Promise<BankAccount | null> {
+    const [row] = await db.select().from(schema.bankAccounts).where(eq(schema.bankAccounts.id, id)).limit(1);
+    return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
+  }
+
+  /**
+   * Whether money may still be wired to this bank account. A public fiat
+   * deal's wire orders outlive it (a cancel's refund, a payout after it
+   * completed, a returned wire sent again), so the account is in use while:
+   * a deal that is not over names it, as the buyer's or the seller's; a wire
+   * order to it is still to be sent (QUEUED, HELD or RETURNED); or the party
+   * whose account a deal names still has that deal's address open, which the
+   * payout pass (fiat/payouts.ts) may yet wire out of to it.
+   */
+  private async bankAccountInUse(id: string): Promise<boolean> {
+    const [open] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(and(
+        or(eq(schema.deals.buyerBankAccountId, id), eq(schema.deals.sellerBankAccountId, id)),
+        notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
+      )).limit(1);
+    if (open) return true;
+    const [owed] = await db.select({ id: schema.fiatWireOrders.id }).from(schema.fiatWireOrders)
+      .where(and(
+        eq(schema.fiatWireOrders.bankAccountId, id),
+        inArray(schema.fiatWireOrders.status, [...WIRE_ORDERS_TO_SEND]),
+      )).limit(1);
+    if (owed) return true;
+    const [key] = await db.select({ id: schema.signingKeys.id }).from(schema.signingKeys)
+      .innerJoin(schema.deals, eq(schema.signingKeys.dealId, schema.deals.id))
+      .where(and(
+        isNull(schema.signingKeys.closedAt),
+        or(
+          and(eq(schema.deals.sellerBankAccountId, id), eq(schema.signingKeys.subjectId, schema.deals.sellerId)),
+          and(eq(schema.deals.buyerBankAccountId, id), eq(schema.signingKeys.subjectId, schema.deals.buyerId)),
+        ),
+      )).limit(1);
+    return !!key;
+  }
+
+  /**
+   * Adds an account, or changes the caller's own. A change clears the
+   * verification: the operator checked the old details. An account money
+   * may still be wired to (bankAccountInUse) may still be fixed (its wire
+   * orders wait, held, until SettlX verifies it again: fiat/payouts.ts), but
+   * its currency is never changed ('bank account in use'): that deal pays in
+   * its currency.
+   */
+  async saveBankAccount(userId: string, input: {
+    id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
+    currency: string; label?: string;
+  }): Promise<BankAccount> {
+    const { id, currency } = input;
+    const sealed = await sealRow(keys(), 'bank_accounts', {
+      id, userId,
+      holderName: input.holderName, accountNumber: input.accountNumber,
+      bic: input.bic ?? null, bankName: input.bankName ?? null, label: input.label ?? null,
+    });
+    const values = {
+      userId,
+      holderName: sealed.holderName, accountNumber: sealed.accountNumber,
+      bic: sealed.bic, bankName: sealed.bankName, label: sealed.label,
+      currency: currency.toUpperCase(),
+    };
+    if (id) {
+      const [own] = await db.select({ id: schema.bankAccounts.id, currency: schema.bankAccounts.currency }).from(schema.bankAccounts)
+        .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId))).limit(1);
+      if (!own) throw new Error('bank account not found');
+      if (own.currency !== values.currency && await this.bankAccountInUse(id)) throw new Error('bank account in use');
+      const [row] = await db.update(schema.bankAccounts)
+        .set({ ...values, verifiedAt: null, verifiedBy: null, updatedAt: new Date() } as any)
+        .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId)))
+        .returning();
+      if (!row) throw new Error('bank account not found');
+      return (await openRow(keys(), 'bank_accounts', row)) as BankAccount;
+    }
+    const [row] = await db.insert(schema.bankAccounts).values({ id: sealed.id, ...values } as any).returning();
+    return (await openRow(keys(), 'bank_accounts', row)) as BankAccount;
+  }
+
+  /** 'in_use' while money may still be wired to the account (bankAccountInUse). */
+  async deleteBankAccount(userId: string, id: string): Promise<'deleted' | 'in_use' | 'not_found'> {
+    const [own] = await db.select({ id: schema.bankAccounts.id }).from(schema.bankAccounts)
+      .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId))).limit(1);
+    if (!own) return 'not_found';
+    if (await this.bankAccountInUse(id)) return 'in_use';
+    await db.delete(schema.bankAccounts)
+      .where(and(eq(schema.bankAccounts.id, id), eq(schema.bankAccounts.userId, userId)));
+    return 'deleted';
+  }
+
+  /**
+   * Marks the account verified, only if it is still as the operator saw it:
+   * `seen` is the `updatedAt` their page was given. Null when no row matches
+   * (gone, or changed since). Postgres keeps microseconds and the page has
+   * milliseconds, so both sides are compared to the millisecond.
+   */
+  async verifyBankAccount(id: string, operatorId: string, seen: Date): Promise<BankAccount | null> {
+    const [row] = await db.update(schema.bankAccounts)
+      .set({ verifiedAt: new Date(), verifiedBy: operatorId })
+      .where(and(
+        eq(schema.bankAccounts.id, id),
+        sql`date_trunc('milliseconds', ${schema.bankAccounts.updatedAt}) = ${seen.toISOString()}::timestamptz`,
+      )).returning();
+    return row ? ((await openRow(keys(), 'bank_accounts', row)) as BankAccount) : null;
+  }
+
+  async listFiatCurrencies(): Promise<string[]> {
+    const rows = await db.select({ code: schema.fiatCurrencies.code }).from(schema.fiatCurrencies)
+      .orderBy(asc(schema.fiatCurrencies.code));
+    return rows.map((r) => r.code);
+  }
+
+  /** Every listed currency with its bank and token, offered or not (see fiat/banks.ts offeredCurrencies). */
+  async listFiatCurrencyRows(): Promise<FiatCurrencyRow[]> {
+    return db.select({ code: schema.fiatCurrencies.code, bankId: schema.fiatCurrencies.bankId, token: schema.fiatCurrencies.token })
+      .from(schema.fiatCurrencies).orderBy(asc(schema.fiatCurrencies.code));
+  }
+
+  async fiatCurrency(code: string): Promise<FiatCurrencyRow | null> {
+    const [row] = await db.select({ code: schema.fiatCurrencies.code, bankId: schema.fiatCurrencies.bankId, token: schema.fiatCurrencies.token })
+      .from(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+    return row ?? null;
+  }
+
+  async addFiatCurrency(code: string, operatorId: string, bankId: string): Promise<void> {
+    await db.insert(schema.fiatCurrencies)
+      .values({ code: code.toUpperCase(), addedBy: operatorId, bankId }).onConflictDoNothing();
+  }
+
+  async setCurrencyBank(code: string, bankId: string): Promise<void> {
+    await db.update(schema.fiatCurrencies).set({ bankId }).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+  }
+
+  /** Records the currency's mirror token, once: false when one is already recorded. */
+  async setCurrencyToken(code: string, token: string): Promise<boolean> {
+    const rows = await db.update(schema.fiatCurrencies).set({ token })
+      .where(and(eq(schema.fiatCurrencies.code, code.toUpperCase()), isNull(schema.fiatCurrencies.token)))
+      .returning({ code: schema.fiatCurrencies.code });
+    return rows.length > 0;
+  }
+
+  /** Is a deal that is not over in this currency? */
+  async fiatCurrencyInUse(code: string): Promise<boolean> {
+    const [row] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(and(eq(schema.deals.currency, code.toUpperCase()), notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES])))
+      .limit(1);
+    return !!row;
+  }
+
+  async listBankPartners(): Promise<BankPartner[]> {
+    return db.select().from(schema.bankPartners).orderBy(asc(schema.bankPartners.code));
+  }
+
+  async getBankPartner(id: string): Promise<BankPartner | null> {
+    const [row] = await db.select().from(schema.bankPartners).where(eq(schema.bankPartners.id, id));
+    return row ?? null;
+  }
+
+  async bankPartnerByCode(code: string): Promise<BankPartner | null> {
+    const [row] = await db.select().from(schema.bankPartners).where(eq(schema.bankPartners.code, code));
+    return row ?? null;
+  }
+
+  async removeFiatCurrency(code: string): Promise<void> {
+    await db.delete(schema.fiatCurrencies).where(eq(schema.fiatCurrencies.code, code.toUpperCase()));
+  }
+
+  // --- public fiat deals: the expected wire and its arrivals (platform modes part C) ---
+
+  /**
+   * The deal's expected wire, opened the first time it is asked for: one per
+   * deal (deal_id is unique), so a second call answers the first one as it
+   * was. Its reference is `SXW-` and 8 upper-case hex digits, drawn again on
+   * the rare clash.
+   */
+  async openExpectedWire(i: { dealId: string; bankId: string; currency: string; expectedAmount: string; recipient: string }): Promise<ExpectedWire> {
+    for (;;) {
+      const existing = await this.expectedWireForDeal(i.dealId);
+      if (existing) return existing;
+      const reference = `SXW-${randomBytes(4).toString('hex').toUpperCase()}`;
+      // Nothing on any conflict: the deal's wire opened meanwhile (answered
+      // above on the next turn), or the reference is taken (drawn again).
+      await db.insert(schema.fiatExpectedWires).values({
+        dealId: i.dealId, bankId: i.bankId, currency: i.currency, reference,
+        expectedAmount: i.expectedAmount, recipient: i.recipient,
+      }).onConflictDoNothing();
+    }
+  }
+
+  async expectedWireForDeal(dealId: string): Promise<ExpectedWire | null> {
+    const [row] = await db.select().from(schema.fiatExpectedWires).where(eq(schema.fiatExpectedWires.dealId, dealId)).limit(1);
+    return row ?? null;
+  }
+
+  async getExpectedWire(id: string): Promise<ExpectedWire | null> {
+    const [row] = await db.select().from(schema.fiatExpectedWires).where(eq(schema.fiatExpectedWires.id, id)).limit(1);
+    return row ?? null;
+  }
+
+  /** The buyer says the wire is on its way: shown to the bank, changes nothing else. */
+  async markWireSentByBuyer(dealId: string, at: Date): Promise<void> {
+    await db.update(schema.fiatExpectedWires).set({ buyerSentAt: at }).where(eq(schema.fiatExpectedWires.dealId, dealId));
+  }
+
+  /** Expected wires, newest first: one bank's, or every bank's (null, for SettlX). */
+  async listExpectedWires(bankId: string | null): Promise<ExpectedWire[]> {
+    return db.select().from(schema.fiatExpectedWires)
+      .where(bankId ? eq(schema.fiatExpectedWires.bankId, bankId) : undefined)
+      .orderBy(desc(schema.fiatExpectedWires.createdAt));
+  }
+
+  /**
+   * Records an arrival once: (bank, bank reference) is unique in the
+   * database, so a second confirmation of the same bank transaction, however
+   * it races the first, inserts nothing and answers 'duplicate'.
+   */
+  async recordArrival(i: NewArrival): Promise<'inserted' | 'duplicate'> {
+    const sealed = await sealRow(keys(), 'fiat_arrivals', { id: i.id, dealId: i.dealId, note: i.note });
+    const rows = await db.insert(schema.fiatArrivals).values({
+      id: i.id, bankId: i.bankId, expectedId: i.expectedId, dealId: i.dealId, currency: i.currency,
+      amount: i.amount, valueDate: i.valueDate, bankRef: i.bankRef, status: i.status, source: 'MANUAL',
+      issued: i.issued, fee: i.fee, note: sealed.note, confirmedBy: i.confirmedBy,
+    }).onConflictDoNothing({ target: [schema.fiatArrivals.bankId, schema.fiatArrivals.bankRef] })
+      .returning({ id: schema.fiatArrivals.id });
+    return rows.length > 0 ? 'inserted' : 'duplicate';
+  }
+
+  async arrivalsForDeal(dealId: string): Promise<FiatArrival[]> {
+    const rows = await db.select().from(schema.fiatArrivals)
+      .where(eq(schema.fiatArrivals.dealId, dealId)).orderBy(asc(schema.fiatArrivals.createdAt));
+    return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  /** Arrivals, newest first: one bank's, or every bank's (null, for SettlX). */
+  async listArrivals(bankId: string | null): Promise<FiatArrival[]> {
+    const rows = await db.select().from(schema.fiatArrivals)
+      .where(bankId ? eq(schema.fiatArrivals.bankId, bankId) : undefined)
+      .orderBy(desc(schema.fiatArrivals.createdAt));
+    return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  async getArrival(id: string): Promise<FiatArrival | null> {
+    const [row] = await db.select().from(schema.fiatArrivals).where(eq(schema.fiatArrivals.id, id)).limit(1);
+    return row ? ((await openRow(keys(), 'fiat_arrivals', row)) as FiatArrival) : null;
+  }
+
+  /** The arrival's issue is done (`issueTx` null: the Issuer had it already); recorded once. */
+  async setArrivalIssued(id: string, issueTx: string | null): Promise<void> {
+    await db.update(schema.fiatArrivals).set({ issueTx, issuedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(schema.fiatArrivals.id, id), isNull(schema.fiatArrivals.issuedAt)));
+  }
+
+  /** Confirmed arrivals whose issue is not recorded yet, oldest first. */
+  async arrivalsAwaitingIssue(): Promise<FiatArrival[]> {
+    const rows = await db.select().from(schema.fiatArrivals)
+      .where(and(eq(schema.fiatArrivals.status, 'CONFIRMED'), isNull(schema.fiatArrivals.issuedAt)))
+      .orderBy(asc(schema.fiatArrivals.createdAt));
+    return openRows(keys(), 'fiat_arrivals', rows) as Promise<FiatArrival[]>;
+  }
+
+  /** How many of the deal's confirmed arrivals are not issued yet (the eraser waits for none). */
+  async unissuedArrivalCount(dealId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.fiatArrivals)
+      .where(and(
+        eq(schema.fiatArrivals.dealId, dealId),
+        eq(schema.fiatArrivals.status, 'CONFIRMED'),
+        isNull(schema.fiatArrivals.issuedAt),
+      ));
+    return Number(n);
+  }
+
+  /** An unmatched wire the bank sent back: UNMATCHED -> RETURNED only; false for any other. */
+  async markArrivalReturned(id: string): Promise<boolean> {
+    const rows = await db.update(schema.fiatArrivals).set({ status: 'RETURNED', updatedAt: new Date() })
+      .where(and(eq(schema.fiatArrivals.id, id), eq(schema.fiatArrivals.status, 'UNMATCHED')))
+      .returning({ id: schema.fiatArrivals.id });
+    return rows.length > 0;
+  }
+
+  // --- public fiat deals: wire orders (platform modes part C) ---
+
+  /**
+   * Records a wire order once: `collect_ref` (the collecting transfer) is
+   * unique in the database, so the same collection, however two passes race,
+   * inserts one order. The new order's id, or null when it was there already.
+   */
+  async recordWireOrder(row: WireOrderRow): Promise<string | null> {
+    const rows = await db.insert(schema.fiatWireOrders).values({
+      dealId: row.dealId, bankId: row.bankId, currency: row.currency, party: row.party, userId: row.userId,
+      bankAccountId: row.bankAccountId, purpose: row.purpose, reason: row.reason, milestoneSeq: row.milestoneSeq,
+      gross: row.gross, fee: row.fee, net: row.net, status: row.status, heldReason: row.heldReason,
+      attempt: row.attempt, sentBy: row.sentBy, collectRef: row.collectRef, collectTx: row.collectTx,
+    }).onConflictDoNothing({ target: schema.fiatWireOrders.collectRef })
+      .returning({ id: schema.fiatWireOrders.id });
+    return rows[0]?.id ?? null;
+  }
+
+  /** The collect references this deal's wire orders carry. */
+  async wireCollectRefs(dealId: string): Promise<string[]> {
+    const rows = await db.select({ ref: schema.fiatWireOrders.collectRef }).from(schema.fiatWireOrders)
+      .where(eq(schema.fiatWireOrders.dealId, dealId));
+    return rows.map((r) => r.ref);
+  }
+
+  /** The deal whose wire order holds this collect reference, if any. */
+  async wireCollectRefOwner(ref: string): Promise<string | null> {
+    const [row] = await db.select({ dealId: schema.fiatWireOrders.dealId }).from(schema.fiatWireOrders)
+      .where(eq(schema.fiatWireOrders.collectRef, ref)).limit(1);
+    return row?.dealId ?? null;
+  }
+
+  async wireOrdersForDeal(dealId: string): Promise<WireOrder[]> {
+    return db.select().from(schema.fiatWireOrders)
+      .where(eq(schema.fiatWireOrders.dealId, dealId)).orderBy(asc(schema.fiatWireOrders.createdAt));
+  }
+
+  /** Wire orders, newest first: one bank's, or every bank's (null, for SettlX). */
+  async listWireOrders(bankId: string | null): Promise<WireOrder[]> {
+    return db.select().from(schema.fiatWireOrders)
+      .where(bankId ? eq(schema.fiatWireOrders.bankId, bankId) : undefined)
+      .orderBy(desc(schema.fiatWireOrders.createdAt));
+  }
+
+  async getWireOrder(id: string): Promise<WireOrder | null> {
+    const [row] = await db.select().from(schema.fiatWireOrders).where(eq(schema.fiatWireOrders.id, id)).limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * The bank's operator sent the wire: QUEUED -> SENT only, one attempt more,
+   * its burn not done yet, and only while the stamped account is, in the same
+   * statement, the one the operator was shown: still there, the party's,
+   * verified, in the order's currency, and not changed since `accountSeen`
+   * (its `updatedAt`, compared to the millisecond). Null otherwise (sent
+   * meanwhile, held, or the account changed): never sent twice, never to
+   * details SettlX has not verified.
+   */
+  async markWireOrderSent(
+    id: string, s: { bankRef: string; sentDate: string; sentBy: string; accountSeen: Date },
+  ): Promise<WireOrder | null> {
+    const o = schema.fiatWireOrders;
+    const b = schema.bankAccounts;
+    const [row] = await db.update(o).set({
+      status: 'SENT', heldReason: null, bankRef: s.bankRef, sentDate: s.sentDate, sentBy: s.sentBy,
+      attempt: sql`${o.attempt} + 1`, burnTx: null, burnedAt: null, updatedAt: new Date(),
+    }).where(and(
+      eq(o.id, id), eq(o.status, 'QUEUED'),
+      sql`EXISTS (SELECT 1 FROM ${b} WHERE ${b.id} = ${o.bankAccountId} AND ${b.userId} = ${o.userId}
+        AND ${b.verifiedAt} IS NOT NULL AND upper(${b.currency}) = upper(${o.currency})
+        AND date_trunc('milliseconds', ${b.updatedAt}) = ${s.accountSeen.toISOString()}::timestamptz)`,
+    )).returning();
+    return row ?? null;
+  }
+
+  /**
+   * The burn of attempt `attempt` is done (`burnTx` null: the Issuer had it
+   * already); recorded once, and only while the order is still at that
+   * attempt: a late call for attempt N never marks attempt N+1 burned.
+   */
+  async setWireOrderBurned(id: string, attempt: number, burnTx: string | null): Promise<void> {
+    await db.update(schema.fiatWireOrders).set({ burnTx, burnedAt: new Date(), updatedAt: new Date() })
+      .where(and(
+        eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.attempt, attempt), isNull(schema.fiatWireOrders.burnedAt),
+        inArray(schema.fiatWireOrders.status, ['SENT', 'RETURNED']),
+      ));
+  }
+
+  /**
+   * The wire came back: SENT -> RETURNED only, its re-issue not done yet.
+   * Null when the order is not SENT, or is dust the system settled (never
+   * wired, so nothing comes back).
+   */
+  async markWireOrderReturned(id: string, _by: string): Promise<WireOrder | null> {
+    const [row] = await db.update(schema.fiatWireOrders).set({
+      status: 'RETURNED', returnedAt: new Date(), reissueTx: null, reissuedAt: null, updatedAt: new Date(),
+    }).where(and(
+      eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.status, 'SENT'),
+      sql`${schema.fiatWireOrders.sentBy} IS DISTINCT FROM ${SYSTEM_SENT}`,
+    )).returning();
+    return row ?? null;
+  }
+
+  /**
+   * The returned order's tokens are issued again (`reissueTx` null: the
+   * Issuer had it already): it is HELD until SettlX verifies the account
+   * again. A RETURNED order whose burn is recorded and re-issue is not, only.
+   */
+  async setWireOrderReissued(id: string, reissueTx: string | null): Promise<void> {
+    await db.update(schema.fiatWireOrders).set({
+      reissueTx, reissuedAt: new Date(), status: 'HELD', heldReason: 'RETURNED', updatedAt: new Date(),
+    }).where(and(
+      eq(schema.fiatWireOrders.id, id), eq(schema.fiatWireOrders.status, 'RETURNED'),
+      isNotNull(schema.fiatWireOrders.burnedAt), isNull(schema.fiatWireOrders.reissuedAt),
+    ));
+  }
+
+  /**
+   * Holds or queues an order again. Only between QUEUED and HELD: an order
+   * the bank marked sent meanwhile is never pulled back. True when changed.
+   */
+  async setWireOrderState(id: string, status: 'QUEUED' | 'HELD', heldReason: HeldReason | null): Promise<boolean> {
+    const rows = await db.update(schema.fiatWireOrders).set({ status, heldReason, updatedAt: new Date() })
+      .where(and(eq(schema.fiatWireOrders.id, id), inArray(schema.fiatWireOrders.status, ['QUEUED', 'HELD'])))
+      .returning({ id: schema.fiatWireOrders.id });
+    return rows.length > 0;
+  }
+
+  /**
+   * Orders whose tokens are still to move on chain: sent (or returned) with
+   * the burn not recorded, and returned with the re-issue not recorded. A
+   * returned order is burned first if its burn never happened, so a re-issue
+   * never mints beside tokens still in the hot wallet.
+   */
+  async wireOrdersPendingChain(): Promise<WireOrder[]> {
+    return db.select().from(schema.fiatWireOrders).where(or(
+      and(inArray(schema.fiatWireOrders.status, ['SENT', 'RETURNED']), isNull(schema.fiatWireOrders.burnedAt)),
+      and(eq(schema.fiatWireOrders.status, 'RETURNED'), isNull(schema.fiatWireOrders.reissuedAt)),
+    )).orderBy(asc(schema.fiatWireOrders.createdAt));
+  }
+
+  // --- the backing check (platform modes part C, fiat/backing.ts) ---
+
+  /**
+   * Every bank and currency the backing check covers: each listed currency
+   * with its bank, and each pair an arrival or a wire order was booked under
+   * (a currency since moved to another bank still has its money at the first
+   * one). The currency's mirror token, if it has one.
+   */
+  async backingPairs(): Promise<Array<{ bankId: string; currency: string; token: string | null }>> {
+    const rows = await db.execute(sql`
+      SELECT p.bank_id, p.currency, fc.token FROM (
+        SELECT bank_id, code AS currency FROM fiat_currencies
+        UNION SELECT bank_id, currency FROM fiat_arrivals
+        UNION SELECT bank_id, currency FROM fiat_wire_orders
+      ) p LEFT JOIN fiat_currencies fc ON fc.code = p.currency
+      ORDER BY p.bank_id, p.currency`);
+    return (rows as unknown as Array<{ bank_id: string; currency: string; token: string | null }>)
+      .map((r) => ({ bankId: r.bank_id, currency: r.currency, token: r.token ?? null }));
+  }
+
+  /** The arrivals and wire orders of one bank and currency, as the backing check reads them, in the token's base units. */
+  async custodyInputs(bankId: string, currency: string, decimals: number): Promise<{ arrivals: CustodyArrival[]; orders: CustodyOrder[] }> {
+    const a = schema.fiatArrivals;
+    const o = schema.fiatWireOrders;
+    const [arrivals, orders] = await Promise.all([
+      db.select({ status: a.status, amount: a.amount, issued: a.issued, issuedAt: a.issuedAt }).from(a)
+        .where(and(eq(a.bankId, bankId), eq(a.currency, currency))),
+      db.select({ status: o.status, gross: o.gross, net: o.net, burnedAt: o.burnedAt, reissuedAt: o.reissuedAt }).from(o)
+        .where(and(eq(o.bankId, bankId), eq(o.currency, currency))),
+    ]);
+    return {
+      arrivals: arrivals.map((r) => ({
+        status: r.status as CustodyArrival['status'], amount: moneyToBase(String(r.amount), decimals),
+        issued: r.issued == null ? null : BigInt(r.issued), issuedAt: r.issuedAt,
+      })),
+      orders: orders.map((r) => ({
+        status: r.status as CustodyOrder['status'], gross: BigInt(r.gross), net: BigInt(r.net), burnedAt: r.burnedAt, reissuedAt: r.reissuedAt,
+      })),
+    };
+  }
+
+  /** Records a report with what the account was expected to hold at that moment; the report as stored. */
+  async recordCustodyReport(r: {
+    bankId: string; currency: string; balance: string; asOf: string; expected: string; reportedBy: string;
+  }): Promise<CustodyReport> {
+    const c = schema.fiatCustodyReports;
+    const [row] = await db.insert(c).values({
+      bankId: r.bankId, currency: r.currency, balance: r.balance, asOf: r.asOf, expectedCustody: r.expected, reportedBy: r.reportedBy,
+    }).returning({ balance: c.balance, asOf: c.asOf, createdAt: c.createdAt, expected: c.expectedCustody });
+    return { balance: String(row.balance), asOf: String(row.asOf), createdAt: row.createdAt, expected: String(row.expected) };
+  }
+
+  /** The latest balance the bank reported for the currency, with what was expected then, or null. */
+  async latestCustodyReport(bankId: string, currency: string): Promise<CustodyReport | null> {
+    const c = schema.fiatCustodyReports;
+    const [row] = await db.select({ balance: c.balance, asOf: c.asOf, createdAt: c.createdAt, expected: c.expectedCustody }).from(c)
+      .where(and(eq(c.bankId, bankId), eq(c.currency, currency)))
+      .orderBy(desc(c.createdAt), desc(c.id)).limit(1);
+    return row ? { balance: String(row.balance), asOf: String(row.asOf), createdAt: row.createdAt, expected: String(row.expected) } : null;
+  }
+
+  /** Orders the pass checks against their stamped account again: QUEUED or HELD. */
+  async wireOrdersToRecheck(): Promise<WireOrder[]> {
+    return db.select().from(schema.fiatWireOrders)
+      .where(inArray(schema.fiatWireOrders.status, ['QUEUED', 'HELD']))
+      .orderBy(asc(schema.fiatWireOrders.createdAt));
+  }
+
+  /** The deal fees SettlX has set; the default for any that has no row. */
+  async getFeeSettings(): Promise<Record<FeeKey, number>> {
+    const rows = await db.select().from(schema.platformSettings);
+    const out = { ...FEE_DEFAULTS };
+    for (const r of rows) if ((FEE_KEYS as string[]).includes(r.key)) out[r.key as FeeKey] = r.value;
+    return out;
+  }
+
+  /** Set one deal fee, reading the one it replaces in the same transaction. */
+  async setFeeSetting(key: FeeKey, bps: number, operatorId: string): Promise<{ from: number; to: number }> {
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(schema.platformSettings)
+        .where(eq(schema.platformSettings.key, key)).for('update');
+      await tx.insert(schema.platformSettings)
+        .values({ key, value: bps, updatedBy: operatorId })
+        .onConflictDoUpdate({
+          target: schema.platformSettings.key,
+          set: { value: bps, updatedAt: new Date(), updatedBy: operatorId },
+        });
+      return { from: before?.value ?? FEE_DEFAULTS[key], to: bps };
+    });
+  }
+
+  /** How many secure deals this user is a party to that are not over yet. */
+  async openSecureDealCount(userId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.deals)
+      .where(and(
+        or(eq(schema.deals.buyerId, userId), eq(schema.deals.sellerId, userId)),
+        eq(schema.deals.privacy, 'SECURE'),
+        notInArray(schema.deals.state, [...TERMINAL_DEAL_STATES]),
+      ));
+    return Number(n);
+  }
+
+  /**
+   * Money on its way to or from this user's secure account: deposits the
+   * watcher can still credit (any status: a late or repeat payment is
+   * credited), with when the latest of them leaves the window, and
+   * withdrawals not paid out (or failed) yet.
+   */
+  async pendingMoneyFor(userId: string): Promise<{
+    openDepositIntents: number; depositsCreditableUntil: Date | null; pendingWithdrawals: number;
+  }> {
+    const [[d], [w]] = await Promise.all([
+      db.select({
+        n: sql<number>`count(*)::int`,
+        latest: sql<number | null>`(extract(epoch from max(${schema.depositIntents.createdAt})) * 1000)::float8`,
+      }).from(schema.depositIntents)
+        .where(and(eq(schema.depositIntents.userId, userId), depositWatched())),
+      db.select({ n: sql<number>`count(*)::int` }).from(schema.securexWithdrawals)
+        .where(and(
+          eq(schema.securexWithdrawals.userId, userId),
+          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
+        )),
+    ]);
+    const latest = d?.latest == null ? null : Number(d.latest);
+    return {
+      openDepositIntents: Number(d?.n ?? 0),
+      depositsCreditableUntil: latest == null ? null : new Date(latest + DEPOSIT_WATCH_DAYS * 86_400_000),
+      pendingWithdrawals: Number(w?.n ?? 0),
+    };
+  }
+
+  /** Everyone this user has a deal with, as buyer or seller. */
+  async counterpartiesOf(userId: string): Promise<Set<string>> {
+    const rows = await db.select({ buyerId: schema.deals.buyerId, sellerId: schema.deals.sellerId }).from(schema.deals)
+      .where(or(eq(schema.deals.buyerId, userId), eq(schema.deals.sellerId, userId)));
+    const out = new Set<string>();
+    for (const r of rows) for (const p of [r.buyerId, r.sellerId]) if (p && p !== userId) out.add(p);
+    return out;
+  }
+
+  /** Mode and rails of each customer among these users; a user without a customer row is absent. */
+  async customerModes(userIds: string[]): Promise<Map<string, { mode: Mode; rails: Rails }>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (!ids.length) return new Map();
+    const rows = await db.select({
+      userId: schema.customers.userId, mode: schema.customers.mode, rails: schema.customers.rails,
+    }).from(schema.customers).where(inArray(schema.customers.userId, ids));
+    return new Map(rows.map((r) => [r.userId, { mode: r.mode as Mode, rails: r.rails as Rails }]));
+  }
+
+  /** The latest invitation of each of these users: who sent it, for which mode, and whether it was used. */
+  async invitesFor(userIds: string[]): Promise<Map<string, { invitedBy: string | null; forMode: string | null; status: string }>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (!ids.length) return new Map();
+    const rows = await db.select({
+      userId: schema.sellerInvites.userId, invitedBy: schema.sellerInvites.invitedBy,
+      forMode: schema.sellerInvites.forMode, status: schema.sellerInvites.status,
+    }).from(schema.sellerInvites)
+      .where(inArray(schema.sellerInvites.userId, ids))
+      .orderBy(asc(schema.sellerInvites.createdAt));
+    // Oldest first, so the latest of a user's invitations is the one kept.
+    return new Map(rows.map((r) => [r.userId, { invitedBy: r.invitedBy, forMode: r.forMode, status: r.status }]));
+  }
+
 
   async addMilestone(dealId: string, m: { seq: number; title: string; description?: string; pct: number }) {
     const [row] = await db.insert(schema.milestones)
@@ -1378,6 +2103,7 @@ export class DealRepository {
       sellerId: schema.deals.sellerId,
       totalAmount: schema.deals.totalAmount,
       fundingCurrency: schema.deals.fundingCurrency,
+      privacy: schema.deals.privacy,
     }).from(schema.milestones)
       .innerJoin(schema.deals, eq(schema.milestones.dealId, schema.deals.id))
       .where(eq(schema.milestones.state, 'DISPUTED'))
@@ -1439,11 +2165,91 @@ export class DealRepository {
     await db.update(schema.deals).set({ proposedAt: new Date(), updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
     return this.apply(dealId, 'SUBMIT_PROPOSAL', 'buyer');
   }
-  async sellerAccept(dealId: string) {
-    await this.updateContext(dealId, { sellerAccepted: true });
-    await db.update(schema.deals).set({ sellerAcceptedAt: new Date(), updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
-    return this.apply(dealId, 'SELLER_ACCEPT', 'seller');
+  /**
+   * The seller accepts a proposed deal, with what they are paid to (platform
+   * modes): the stamp, the acceptance and the transition are written together,
+   * on a locked row, and only from PROPOSED. A deal already accepted cannot
+   * have its payout account or wallet rewritten by accepting again.
+   */
+  async sellerAccept(dealId: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string } = {}) {
+    return db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      if (deal.state !== 'PROPOSED') throw new Error('deal not in PROPOSED state');
+      const context = { ...(deal.context as DealContext), sellerAccepted: true };
+      return this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
+        context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp),
+      });
+    });
   }
+  /**
+   * Cancel a deal before it is funded (deal-cancel.ts): on the locked row,
+   * only from a cancellable state with the escrow not funded, and only while
+   * its finalisation has not met its quorum. An open finalisation is
+   * cancelled with it, in the same transaction, so a co-signature arriving
+   * after this cannot fund the escrow of a cancelled deal (addApproval
+   * refuses a proposal that is no longer PROPOSED). Throws
+   * 'DEAL_NOT_CANCELLABLE' otherwise.
+   */
+  async cancelDeal(dealId: string, actor: string) {
+    return db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      const [p] = await tx.select().from(schema.releaseProposals)
+        .where(and(eq(schema.releaseProposals.dealId, dealId), eq(schema.releaseProposals.kind, 'FINALISE'),
+          isNull(schema.releaseProposals.milestoneId)))
+        .for('update')
+        .limit(1);
+      const proposal = p ? await openRow(keys(), 'release_proposals', p as any) : null;
+      // The on-chain escrow was read by the route; here, the row and the finalisation.
+      if (!stillUnfunded({ state: deal.state, context: deal.context as any }, null, finaliseUnderWay(proposal as any))) {
+        throw new Error('DEAL_NOT_CANCELLABLE');
+      }
+      if (p && p.status === 'PROPOSED') {
+        await tx.update(schema.releaseProposals)
+          .set({ status: 'CANCELLED', updatedAt: new Date() })
+          .where(eq(schema.releaseProposals.id, p.id));
+      }
+      return this.transitionInTx(tx, deal, 'CANCEL', actor, {});
+    });
+  }
+  /**
+   * Claim the funding of a deal, under the deal row lock: only an ACCEPTED
+   * deal, not funded, whose funding nobody claimed (deal-cancel.ts
+   * fundingClaimRefusal). Called before provisioning or funding its escrow
+   * (the finalisation that met its quorum, an operator confirming the fiat
+   * wire). While claimed the deal cannot be cancelled (cancelDeal), and a
+   * second claimant is refused. Throws the refusal otherwise.
+   */
+  async claimFunding(dealId: string) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal) throw new Error(`Deal ${dealId} not found`);
+      const refusal = fundingClaimRefusal({ state: deal.state, context: deal.context as any });
+      if (refusal) throw new FundingClaimRefused(refusal);
+      await tx.update(schema.deals)
+        .set({ context: { ...(deal.context as DealContext), fundingClaimed: true } as any, updatedAt: new Date() })
+        .where(eq(schema.deals.id, dealId));
+    });
+  }
+
+  /**
+   * Give a funding claim back when the funding stopped before any money
+   * moved (provisioning failed, the fund call threw, or the fiat path only
+   * provisioned and now waits for its wire): the deal can then be funded
+   * again, or cancelled. Only while it is still ACCEPTED and not funded.
+   */
+  async releaseFundingClaim(dealId: string) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
+      const ctx = (deal?.context ?? {}) as any;
+      if (!deal || deal.state !== 'ACCEPTED' || ctx.escrowFunded || !ctx.fundingClaimed) return;
+      await tx.update(schema.deals)
+        .set({ context: { ...ctx, fundingClaimed: false }, updatedAt: new Date() })
+        .where(eq(schema.deals.id, dealId));
+    });
+  }
+
   async sellerReject(dealId: string) {
     await this.updateContext(dealId, { sellerAccepted: false });
     await db.update(schema.deals).set({ proposedAt: null, updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
@@ -1647,7 +2453,7 @@ export class DealRepository {
       .where(eq(schema.customers.id, id));
   }
 
-  async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[] }) {
+  async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[]; forMode?: Mode }) {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
 
@@ -1676,7 +2482,7 @@ export class DealRepository {
       ...(await sealRow(keys(), 'seller_invites', { userId, email, name })),
       tokenDigest: await tokenDigest(keys(), token),
       emailBidx: await blindIndex(keys(), email, 'ci'),
-      invitedBy: input.invitedBy, expiresAt,
+      invitedBy: input.invitedBy, forMode: input.forMode ?? null, expiresAt,
     } as any);
 
     return { token, userId, name, email, expiresAt };
@@ -2230,21 +3036,82 @@ export class DealRepository {
     return row;
   }
 
-  /** SecureX deal addresses not closed yet: what the account pass collects from. */
+  /**
+   * SecureX deal addresses not closed yet: what the account pass collects
+   * from (secure deals) and the public payout passes pay out of (public ones,
+   * with the deal's chain, stamped wallets and latest released milestone; a
+   * fiat one's currency, bank and stamped bank accounts).
+   */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
-      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.escrow_contract_id
+      SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.seller_id, d.escrow_contract_id, d.privacy,
+        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
+        d.currency, d.bank_id, d.seller_bank_account_id, d.buyer_bank_account_id,
+        (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
       WHERE sk.deal_id IS NOT NULL AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'
         AND d.settlement_chain = 'securex'`);
     return rows as unknown as Array<{
       id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
-      state: string; buyer_id: string | null; escrow_contract_id: string | null;
+      state: string; buyer_id: string | null; seller_id: string | null; escrow_contract_id: string | null; privacy: string;
+      rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
+      currency: string | null; bank_id: string | null; seller_bank_account_id: string | null; buyer_bank_account_id: string | null;
+      released_seq: number | null;
     }>;
   }
 
   async closeDealKey(id: string) {
     await db.update(schema.signingKeys).set({ closedAt: new Date() }).where(eq(schema.signingKeys.id, id));
+  }
+
+  /** A public fiat deal's confirmed arrivals, counted (fiat/payouts.ts ArrivalReading). */
+  async arrivalReading(dealId: string): Promise<{ unissued: number; issued: number }> {
+    const [r] = await db.select({
+      unissued: sql<number>`count(*) FILTER (WHERE ${schema.fiatArrivals.issuedAt} IS NULL)::int`,
+      issued: sql<number>`count(*) FILTER (WHERE ${schema.fiatArrivals.issuedAt} IS NOT NULL)::int`,
+    }).from(schema.fiatArrivals)
+      .where(and(eq(schema.fiatArrivals.dealId, dealId), eq(schema.fiatArrivals.status, 'CONFIRMED')));
+    return { unissued: Number(r?.unissued ?? 0), issued: Number(r?.issued ?? 0) };
+  }
+
+  /**
+   * Closes a public fiat deal's buyer address only if buyerKeyMayClose
+   * (fiat/payouts.ts) still holds as it closes: no confirmed arrival of the
+   * deal is waiting to be issued, and as many are issued as the pass counted
+   * before it read the balance. Decided in this one statement, so an arrival
+   * recorded or issued meanwhile keeps the address open (and one recorded
+   * after it, fiat/runtime.ts opens again before issuing). True if closed.
+   */
+  async closeBuyerDealKey(id: string, dealId: string, issuedSeen: number): Promise<boolean> {
+    const confirmed = sql`a.deal_id = ${dealId} AND a.status = 'CONFIRMED'`;
+    const rows = await db.update(schema.signingKeys).set({ closedAt: new Date() })
+      .where(and(
+        eq(schema.signingKeys.id, id),
+        isNull(schema.signingKeys.closedAt),
+        sql`NOT EXISTS (SELECT 1 FROM fiat_arrivals a WHERE ${confirmed} AND a.issued_at IS NULL)`,
+        sql`(SELECT count(*)::int FROM fiat_arrivals a WHERE ${confirmed} AND a.issued_at IS NOT NULL) = ${issuedSeen}`,
+      ))
+      .returning({ id: schema.signingKeys.id });
+    return rows.length > 0;
+  }
+
+  /**
+   * Opens the buyer's deal address of this deal again if it was closed, so
+   * the payout pass (fiat/payouts.ts, which walks open addresses only) refunds
+   * what is issued to it and closes it again. The key's id when it was closed,
+   * null when it was open or there is none. Only ever for a public fiat deal,
+   * which is never erased (closedUnerasedSecurexDeals takes SECURE deals only),
+   * so its key is still there to open.
+   */
+  async reopenDealKey(dealId: string): Promise<string | null> {
+    const rows = await db.execute(sql`
+      UPDATE signing_keys sk SET closed_at = NULL
+      FROM deals d
+      WHERE d.id = ${dealId} AND sk.deal_id = d.id AND sk.subject_id = d.buyer_id
+        AND sk.subject_kind = 'CUSTOMER' AND sk.closed_at IS NOT NULL
+      RETURNING sk.id`);
+    const [row] = rows as unknown as Array<{ id: string }>;
+    return row?.id ?? null;
   }
 
   /** Deposits into a company's SecureX account (no deal). */
@@ -2302,8 +3169,7 @@ export class DealRepository {
   async watchedDealDeposits(network: string) {
     return db.select().from(schema.depositIntents).where(and(
       eq(schema.depositIntents.network, network),
-      sql`${schema.depositIntents.recipient} IS NOT NULL`,
-      sql`${schema.depositIntents.createdAt} > now() - interval '30 days'`,
+      depositWatched(),
     ));
   }
 
@@ -2373,18 +3239,159 @@ export class DealRepository {
       .orderBy(desc(schema.securexWithdrawals.createdAt));
   }
 
+  /** What the payer runs: requested, burned, and public payouts HELD (retried every pass). */
   async pendingWithdrawals(network: string) {
     return db.select().from(schema.securexWithdrawals)
       .where(and(
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'HELD')`,
         eq(schema.securexWithdrawals.network, network),
       ))
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
+  /** What operators must look at: STUCK payouts, and public payouts HELD (retried every pass). */
   async stuckWithdrawals() {
     return db.select().from(schema.securexWithdrawals)
-      .where(eq(schema.securexWithdrawals.status, 'STUCK')).orderBy(schema.securexWithdrawals.createdAt);
+      .where(sql`${schema.securexWithdrawals.status} IN ('STUCK', 'HELD')`)
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  /**
+   * Record a public deal's payout or refund (rails/public-payouts.ts), once
+   * per collecting transfer: the unique collect reference makes a second
+   * insert of the same collection a no-op. True when this call inserted it.
+   */
+  async recordPublicPayout(input: {
+    dealId: string; userId: string; party: string; holder: string; network: string; destination: string;
+    gross: string; fee: string; net: string; redemptionRef: string; payoutNonce: string | null;
+    permitDeadline: string; permitSignature: string; intentSignature: string;
+    purpose: string; milestoneSeq: number | null; reason: string | null; collectRef: string;
+  }): Promise<boolean> {
+    const rows = await db.insert(schema.securexWithdrawals).values(input)
+      .onConflictDoNothing({ target: schema.securexWithdrawals.collectRef })
+      .returning({ id: schema.securexWithdrawals.id });
+    return rows.length > 0;
+  }
+
+  /** The deal whose public payout row holds this collect reference, if any. */
+  async collectRefOwner(ref: string): Promise<string | null> {
+    const [row] = await db.select({ dealId: schema.securexWithdrawals.dealId }).from(schema.securexWithdrawals)
+      .where(eq(schema.securexWithdrawals.collectRef, ref)).limit(1);
+    return row?.dealId ?? null;
+  }
+
+  /** Which of these transfer refs are already a public payout's collect reference. */
+  async publicCollectRefsAmong(refs: string[]): Promise<Set<string>> {
+    if (!refs.length) return new Set();
+    const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
+      .where(inArray(schema.securexWithdrawals.collectRef, refs));
+    return new Set(rows.map((r) => r.ref!));
+  }
+
+  /** Which of these transfer refs the account ledger already holds as DEAL_RETURN credits. */
+  async dealReturnRefsAmong(refs: string[]): Promise<Set<string>> {
+    if (!refs.length) return new Set();
+    const rows = await db.select({ ref: schema.accountEntries.ref }).from(schema.accountEntries)
+      .where(and(eq(schema.accountEntries.kind, 'DEAL_RETURN'), inArray(schema.accountEntries.ref, refs)));
+    return new Set(rows.map((r) => r.ref));
+  }
+
+  /**
+   * Is `address` already some other deal key (another deal, or another
+   * person on this deal)? A deal address belongs to one party of one deal:
+   * two keys on it would let one release be collected for both.
+   */
+  /** A deposit was credited to this deal address (its intent's recipient), on any rail. */
+  async addressHasCreditedDeposit(address: string): Promise<boolean> {
+    const rows = await db.execute(sql`
+      SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id
+      WHERE lower(i.recipient) = lower(${address})
+      LIMIT 1`);
+    return (rows as unknown as unknown[]).length > 0;
+  }
+
+  async dealKeyAddressTaken(address: string, dealId: string, subjectId: string): Promise<boolean> {
+    const rows = await db.execute(sql`
+      SELECT 1 FROM signing_keys
+      WHERE deal_id IS NOT NULL AND lower(public_key_jwk->>'address') = lower(${address})
+        AND NOT (deal_id = ${dealId} AND subject_id = ${subjectId})
+      LIMIT 1`);
+    return (rows as unknown as unknown[]).length > 0;
+  }
+
+  /** The collect references a deal's public payouts carry. */
+  async publicCollectRefs(dealId: string): Promise<string[]> {
+    const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
+      .where(and(eq(schema.securexWithdrawals.dealId, dealId), sql`${schema.securexWithdrawals.collectRef} IS NOT NULL`));
+    return rows.map((r) => r.ref!);
+  }
+
+  /** A deal's public payouts and refunds, oldest first. */
+  async listPublicPayouts(dealId: string) {
+    return db.select().from(schema.securexWithdrawals)
+      .where(and(
+        eq(schema.securexWithdrawals.dealId, dealId),
+        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+      ))
+      .orderBy(schema.securexWithdrawals.createdAt);
+  }
+
+  /** Public payouts collected into the hot wallet and not burned yet: there, but no account's. */
+  async publicPayoutsInHotWallet(): Promise<bigint> {
+    const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
+      .where(and(
+        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+        sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
+      ));
+    return rows.reduce((t, r) => t + BigInt(r.gross), 0n);
+  }
+
+  /**
+   * What each public crypto deal holds on its chain: one row per deal, which
+   * `reservedByChain` (rails/reserve.ts) adds up. A deal is in one of two
+   * phases (publicReserveRow), never both:
+   *
+   * - `funded` is what its deposits brought (the credited net of its
+   *   deposit intents on its chain), less the deal fee once its escrow is
+   *   funded (the escrow pays the fee to SettlX at activation);
+   * - `paidOut` is every PUBLIC_* withdrawal row of the deal that is not
+   *   FAILED, whatever its reason. A row exists from the moment the money
+   *   is collected into the hot wallet, after which `queued` / `railOwed`
+   *   carry it. So an over-payment still on the buyer's deal address, or a
+   *   deposit that pays after the funding, stays reserved until its refund
+   *   row exists.
+   *
+   * A deal counts while it runs, and once it is over for as long as a party's
+   * deal key is still open: money released or returned to a deal address and
+   * not collected yet (a wallet that cannot receive) is still owed there.
+   * Closing the last key ends it.
+   */
+  async publicReserveRows(decimals: number): Promise<Array<{ chain: string; funded: bigint; paidOut: bigint }>> {
+    const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
+    const rows = await db.execute(sql`
+      SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
+        COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
+          WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
+        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+          WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
+            AND w.status <> 'FAILED'), 0)::text AS public_rows
+      FROM deals d
+      WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
+        AND d.erased_at IS NULL
+        AND (d.context->>'escrowFunded' = 'true'
+          OR EXISTS (SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id WHERE i.deal_id = d.id))
+        AND (d.state NOT IN (${terminal})
+          OR EXISTS (SELECT 1 FROM signing_keys sk WHERE sk.deal_id = d.id AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'))`);
+    const whole = (v: string) => BigInt(v.split('.')[0]);
+    return (rows as unknown as Array<{
+      chain: string; total_amount: string; fee_bps: number; escrow_funded: boolean | null;
+      credited: string; public_rows: string;
+    }>).map((r) => publicReserveRow({
+      chain: r.chain,
+      escrowFunded: r.escrow_funded === true,
+      fee: publicDealFee({ totalAmount: r.total_amount, feeBps: Number(r.fee_bps) }, decimals),
+      credited: whole(r.credited), publicRows: whole(r.public_rows),
+    }));
   }
 
   async withdrawalById(id: string) {
@@ -2424,6 +3431,11 @@ export class DealRepository {
    * runs only on a deal that is closed and owes nobody anything.
    */
   async eraseDeal(dealId: string): Promise<void> {
+    // A public deal keeps everything (platform modes, part A). The sweep only
+    // offers secure deals; this is the second lock, on the door itself.
+    const [stamp] = await db.select({ privacy: schema.deals.privacy }).from(schema.deals)
+      .where(eq(schema.deals.id, dealId)).limit(1);
+    if (stamp?.privacy === 'PUBLIC') throw new Error(`a public deal is never erased: ${dealId} keeps its history`);
     const intents = await db.select({ id: schema.depositIntents.id }).from(schema.depositIntents)
       .where(eq(schema.depositIntents.dealId, dealId));
     const lcDocs = await db.select({ ref: schema.lcPresentedDocuments.storageRef }).from(schema.lcPresentedDocuments)
@@ -2575,10 +3587,11 @@ export class DealRepository {
   }
 
   /** Withdrawals burned on a rail and not yet paid: what its hot wallet owes. */
-  /** Burned and not paid yet, stuck included: what the chain still owes. */
+  /** Burned and not paid yet, stuck and held-after-burn included: what the chain still owes. */
   async railOwed(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), sql`${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')`));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`(${schema.securexWithdrawals.status} IN ('BURNED', 'STUCK')
+        OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NOT NULL))`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2591,10 +3604,11 @@ export class DealRepository {
     return rows.map((r) => r.id);
   }
 
-  /** What is already queued to leave on a rail and not yet burned: it is spoken for. */
+  /** What is already queued to leave on a rail and not yet burned (a held public payout too): it is spoken for. */
   async queuedWithdrawalTotal(network: string): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
-      .where(and(eq(schema.securexWithdrawals.network, network), eq(schema.securexWithdrawals.status, 'REQUESTED')));
+      .where(and(eq(schema.securexWithdrawals.network, network), sql`(${schema.securexWithdrawals.status} = 'REQUESTED'
+        OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`));
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
@@ -2602,16 +3616,20 @@ export class DealRepository {
     const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
       .where(and(
         eq(schema.securexWithdrawals.dealId, dealId),
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK')`,
+        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
       ));
     return rows.length;
   }
 
   /** Closed SecureX deals not yet erased: candidates for the eraser. */
   async closedUnerasedSecurexDeals() {
-    return db.select({ id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt })
+    return db.select({
+      id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt, privacy: schema.deals.privacy,
+    })
       .from(schema.deals)
       .where(and(
+        // a public deal keeps everything: it is never shredded (platform modes, part A)
+        eq(schema.deals.privacy, 'SECURE'),
         eq(schema.deals.settlementChain, 'securex'),
         isNull(schema.deals.erasedAt),
         inArray(schema.deals.state, ['COMPLETED', 'RELEASED', 'REFUNDED']),

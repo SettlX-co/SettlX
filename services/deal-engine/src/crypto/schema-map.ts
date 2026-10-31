@@ -154,6 +154,15 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // column unusable for filtering or display grouping.
     text: ['note', 'reviewNote', 'reference'],
   },
+  fiat_arrivals: {
+    idColumn: 'id',
+    // A confirmed arrival belongs to its deal; an unmatched wire names none.
+    scope: { kind: 'dealOrGlobal', column: 'dealId' },
+    // An unmatched wire's note names who sent it. `bankRef` is NOT here: it
+    // carries the (bank, reference) uniqueness that stops an arrival being
+    // confirmed twice, and randomized ciphertext would never collide.
+    text: ['note'],
+  },
 
   // ---- identity / PII (per-user key) ----
   customers: {
@@ -177,6 +186,11 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },
     text: ['label'],
+  },
+  bank_accounts: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'userId' },
+    text: ['holderName', 'accountNumber', 'bic', 'bankName', 'label'],
   },
   controller_profiles: {
     idColumn: 'id',

@@ -2,6 +2,7 @@ import { ethers } from 'ethers';
 import type { Securex } from '@settlx/securex';
 import { amountsOf, chainDealId, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
+import { accountMayFund } from '../modes-guards';
 
 /**
  * A SettlX deal's settlement on SecureX: the steps `ReleaseOrchestrator`
@@ -20,7 +21,9 @@ export interface SettlementDeal {
   feeBps: number;
   buyerId: string | null;
   sellerId: string | null;
-  fundingMethod?: string | null;
+  rail?: string | null;
+  /** PUBLIC or SECURE (platform modes). A public deal is funded from its own deposit only. */
+  privacy?: string | null;
   timelockWindowSecs?: number | null;
   escrowContractId: string | null;
 }
@@ -36,8 +39,9 @@ export interface SettlementDeps {
    * Fund the buyer's deal address from their SecureX account: debit the
    * account once for this deal, then pay `missing` from the platform's hot
    * wallet. Throws AccountShortError when the account cannot cover it. When
-   * set, it is the only way a deal is funded: no deposit and no test money
-   * ever goes straight to a deal address.
+   * set, it is the only way a secure deal is topped up: no test money ever
+   * goes straight to its deal address. Never called for a public deal, which
+   * waits for its own deposit (DepositPendingError).
    */
   fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
   env: () => Promise<SecurexEnv>;
@@ -99,9 +103,9 @@ export class SecurexSettlement {
   }
 
   async provision(deal: SettlementDeal): Promise<{ contractId: string; timelockWindowSecs: number; txHash: string }> {
-    if (deal.fundingMethod && deal.fundingMethod !== 'CRYPTO') {
-      throw new Error('a SecureX deal is funded in crypto; bank-transfer funding is not available on SecureX');
-    }
+    // A public fiat deal's escrow is in its currency's mirror token (the
+    // caller's client is bound to it); a secure deal is in crypto only.
+    if (deal.rail === 'FIAT' && deal.privacy !== 'PUBLIC') throw new Error('secure deals are in crypto only');
     const { buyer, seller } = await this.parties(deal);
     if (!buyer) throw new Error('the buyer has not registered a key for this deal');
     if (!seller) throw new Error('the seller has not registered a key for this deal');
@@ -147,6 +151,9 @@ export class SecurexSettlement {
     // has not opened a real deposit -- one who has waits for it to arrive.
     const have = await this.d.sx.tokenBalance(buyer);
     if (have < toFund) {
+      // A public deal: its deposit on its own chain is the only money that
+      // funds it. No account (a public user has none) and no test money.
+      if (!accountMayFund(deal)) throw new DepositPendingError(toFund - have, env.decimals);
       if (this.d.fundFromAccount) {
         await this.d.fundFromAccount(deal, buyer, toFund - have);
       } else {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
-import { api } from './api';
+import { api, setAccountSecureOnlyHandler } from './api';
+import type { Mode } from './api';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
 import { Login } from './Login';
@@ -13,21 +14,23 @@ import { Disputes } from './Disputes';
 import { Treasury } from './Treasury';
 import { Dashboard } from './Dashboard';
 import { BankTransfers } from './BankTransfers';
+import { BankDesk } from './BankDesk';
 import { Control } from './Control';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
+import { BankAccounts } from './BankAccounts';
 import { Register } from './Register';
 import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen,
+  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen, Landmark as BankIcon, Banknote,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { AssistantChat } from './components/AssistantChat';
-import { ToastProvider } from './toast';
+import { ToastProvider, useToast } from './toast';
 import { useTranslation } from 'react-i18next';
 
 // The `qrcode` library only ever benefits this one settings page, so it's
@@ -51,12 +54,14 @@ type View =
   | { name: 'disputes' }
   | { name: 'treasury' }
   | { name: 'bankTransfers' }
+  | { name: 'bankDesk' }
   | { name: 'control' }
   | { name: 'templates' }
   | { name: 'admin' }
   | { name: 'verification' }
   | { name: 'kyc' }
   | { name: 'security' }
+  | { name: 'profile' }
   | { name: 'securex' }
   | { name: 'vault' }
   | { name: 'howto' };
@@ -65,6 +70,10 @@ function Shell() {
   const { session, logout, webauthnRequired } = useSession();
 
   const { t } = useTranslation();
+  // useToast() hands back a fresh object each render; the handler below keeps the latest in a ref.
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const isController = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
   const isOperator = session?.role === 'OPERATOR';
   const [view, setView] = useState<View>(
@@ -88,10 +97,10 @@ function Shell() {
     const labelKey: Record<Exclude<View['name'], 'deal'>, string> = {
       dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
-      bankTransfers: 'nav.bankTransfers', control: 'nav.control',
+      bankTransfers: 'nav.bankTransfers', bankDesk: 'nav.bankDesk', control: 'nav.control',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
       verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
-      howto: 'nav.howto',
+      howto: 'nav.howto', profile: 'nav.profile',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -137,6 +146,35 @@ function Shell() {
     return () => { cancelled = true; };
   }, [isOperator, isController, session?.institution, view]);
 
+  /**
+   * A public customer has no account balance (platform modes): Wallet, with
+   * its account, deposit and withdrawal screens, is hidden for them. Unknown
+   * until the profile answers, which is treated as "not secure" so a public
+   * user never sees the screen flash up first. Re-read on every navigation, so
+   * a mode SettlX has just changed shows without signing out.
+   */
+  const [mode, setMode] = useState<Mode | null>(null);
+  // Never carry one user's mode over to the next (a sign-out and sign-in as someone else).
+  useEffect(() => { setMode(null); }, [session?.userId]);
+  useEffect(() => {
+    if (!isCustomer) return;
+    let cancelled = false;
+    api.myProfile().then((p) => { if (!cancelled) setMode(p.mode); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [isCustomer, session?.userId, view.name]);
+  const hasAccount = isCustomer && mode === 'SECURE';
+
+  // ACCOUNT_SECURE_ONLY: an account route refused this customer because they
+  // are public. Whatever screen asked, the answer is the deals, with the reason.
+  useEffect(() => {
+    setAccountSecureOnlyHandler(() => {
+      setMode('PUBLIC');
+      setView({ name: 'deals' });
+      toastRef.current.error(t('modes.accountSecureOnly'));
+    });
+    return () => setAccountSecureOnlyHandler(null);
+  }, [t]);
+
   const { theme, toggle } = useTheme();
   const { i18n } = useTranslation();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -174,10 +212,14 @@ function Shell() {
     { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
+    // A partner bank's operators act on their bank's wires here; SettlX reads every bank's.
+    { name: 'bankDesk', labelKey: 'nav.bankDesk', icon: Banknote, show: isOperator },
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
-    { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: isCustomer },
-    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: true },
+    { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: hasAccount },
+    // The SecureX walkthrough deals between secure users only: a public
+    // customer would only be refused (MODE_MISMATCH), so it is not offered.
+    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: !isCustomer || hasAccount },
     { name: 'vault', labelKey: 'nav.vault', icon: KeyRound, show: isCustomer },
     // Verification comes before trading in the product's own order — create an
     // account, verify, then deal — so it is a primary nav item, not something
@@ -277,6 +319,12 @@ function Shell() {
                   {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
                 </button>
               </div>
+              {isCustomer && !isController && (
+                <button onClick={() => { goTo('profile'); setProfileMenuOpen(false); onNavigate?.(); }}
+                  className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
+                  <BankIcon size={15} />{t('nav.profile')}
+                </button>
+              )}
               <button onClick={() => { goTo('security'); setProfileMenuOpen(false); onNavigate?.(); }}
                 className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
                 <ShieldCheck size={15} />{t('nav.security')}
@@ -393,12 +441,14 @@ function Shell() {
               onGo={(screen) => setView({ name: screen } as View)}
             />
           )}
-          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
+          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} onProfile={() => setView({ name: 'profile' })} />}
           {view.name === 'approvals' && isOperator && !isCustodian && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}
           {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
-          {view.name === 'wallet' && isCustomer && <Wallet />}
+          {view.name === 'bankDesk' && isOperator && <BankDesk />}
+          {view.name === 'wallet' && hasAccount && <Wallet />}
+          {view.name === 'profile' && isCustomer && !isController && <BankAccounts />}
           {view.name === 'verification' && isCustomer && <Verification />}
           {view.name === 'kyc' && isOperator && <KycQueue readOnly={isCustodian} />}
           {view.name === 'control' && isController && <Control />}

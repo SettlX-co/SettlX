@@ -3,7 +3,8 @@
  *
  * A deal is erased once it is closed on the escrow (Settled or Refunded),
  * nothing is left on either party's deal address, no withdrawal is still
- * running, and a short grace period has passed so the parties see the end.
+ * running, no wire the bank confirmed is still to be issued to it, and a
+ * short grace period has passed so the parties see the end.
  *
  * On the chain first: SettlX's seat and one party attest they destroyed
  * their share -- two of three, so the escrow marks the deal Shredded -- and
@@ -28,10 +29,17 @@ export interface OnChainDeal {
 }
 
 export interface EraserDeps {
-  candidates(): Promise<Array<{ id: string; closedAt: Date }>>;
+  /** `privacy` PUBLIC: a public deal keeps everything and is skipped before anything on chain. */
+  candidates(): Promise<Array<{ id: string; closedAt: Date; privacy?: string | null }>>;
   readDeal(dealId: string): Promise<OnChainDeal>;
   balance(address: string): Promise<bigint>;
   pendingWithdrawals(dealId: string): Promise<number>;
+  /**
+   * Wires the bank confirmed for the deal whose tokens are not issued yet
+   * (fiat_arrivals CONFIRMED, issued_at null): money owed to the buyer's
+   * deal address that no balance shows yet.
+   */
+  unissuedArrivals(dealId: string): Promise<number>;
   /** A party's signed attestation, kept from their withdrawal. */
   partyAttestation(dealId: string): Promise<{ nonce: bigint; signature: string } | null>;
   /** SettlX's seat's attestation, signed now. */
@@ -49,11 +57,17 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
   const now = d.now ?? (() => Date.now());
   let erased = 0;
   for (const c of await d.candidates()) {
+    // Platform modes, part A: a public deal is never shredded, on chain or
+    // here. Skipped first; eraseDeal refuses it again as the last line.
+    if (c.privacy === 'PUBLIC') continue;
     if (now() - c.closedAt.getTime() < d.graceMs) continue;
     try {
       let on = await d.readDeal(c.id);
       if (!CLOSED.includes(on.state)) continue;
       if ((await d.pendingWithdrawals(c.id)) > 0) continue;
+      // A confirmed wire not issued yet is money on its way to a deal
+      // address: neither the escrow nor the deal's keys may go before it lands.
+      if ((await d.unissuedArrivals(c.id)) > 0) continue;
       if (on.buyer !== ZERO) {
         // Not purged yet: nothing may be left to withdraw.
         if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) continue;

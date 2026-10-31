@@ -6,6 +6,54 @@ const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export type Currency = 'USDC' | 'EURC';
 
+/** Platform modes: SettlX sets a user's mode; the user chooses their rails. */
+export type Mode = 'PUBLIC' | 'SECURE';
+export type Rails = 'FIAT' | 'CRYPTO' | 'BOTH';
+
+/** A user's bank account, as the server sends it (dates are ISO strings). */
+export interface BankAccount {
+  id: string; userId: string; holderName: string; accountNumber: string;
+  bic: string | null; bankName: string | null; currency: string; label: string | null;
+  verifiedAt: string | null; verifiedBy: string | null; createdAt: string; updatedAt: string;
+}
+/** What a user sends to add a bank account, or to change one of theirs (`id`). */
+export interface BankAccountInput {
+  id?: string; holderName: string; accountNumber: string; bic?: string; bankName?: string;
+  currency: string; label?: string;
+}
+export interface MyProfile {
+  mode: Mode; rails: Rails; bankAccounts: BankAccount[];
+  /** The chains a public crypto deal can settle on here, Ethereum first. Empty: no crypto deal can be made. */
+  availableChains: string[];
+  /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
+  pendingSecure?: boolean;
+  /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
+  dealFeeBps?: number; transferFeeBps?: number;
+}
+/** The platform's fees (SettlX operators): the deal fees are settings, the transfer fee is fixed in the Ethereum contracts. */
+export interface AdminFees {
+  dealFeeSecureBps: number; dealFeePublicBps: number;
+  /** The server's bounds for a deal fee, in basis points. */
+  minBps: number; maxBps: number;
+  transferFeeBps: number; transferFeeFixed: boolean;
+}
+export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
+/** One person as a SettlX operator sees them. */
+export interface AdminPerson {
+  person: {
+    userId: string; name: string | null; email: string | null; role: string | null;
+    country: string | null; productTypes: string[]; createdAt: string | null;
+  };
+  /** Null when the person has no customer account (a directory entry only). */
+  mode: Mode | null;
+  rails: Rails | null;
+  bankAccounts: BankAccount[];
+  kycStatus: string | null;
+  /** From the person's KYC submission: what a bank account's holder is compared with. */
+  kycCompanyName: string | null;
+  kycLegalName: string | null;
+}
+
 /**
  * The actions a step-up assertion can be bound to.
  *
@@ -14,7 +62,7 @@ export type Currency = 'USDC' | 'EURC';
  * release one deal must not release another, or change a password.
  */
 export type StepUpOperation =
-  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise'; dealId: string }
+  | { op: 'deal-release' | 'deal-refund' | 'deal-finalise' | 'deal-cancel'; dealId: string }
   | { op: 'milestone-release'; dealId: string; milestoneSeq: number }
   | { op: 'add-destination'; userId: string; address: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
@@ -24,7 +72,10 @@ export type StepUpOperation =
   | { op: 'reserves-rotate'; network: string }
   | { op: 'compliance-read'; dealId: string }
   | { op: 'account-withdraw'; userId: string; legs: string }
-  | { op: 'withdrawal-return'; withdrawalId: string };
+  | { op: 'withdrawal-return'; withdrawalId: string }
+  | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
+  | { op: 'wire-sent'; orderId: string; bankRef: string }
+  | { op: 'wire-returned'; orderId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -109,6 +160,18 @@ export function setWebauthnRequiredHandler(fn: (() => void) | null) {
   onWebauthnRequired = fn;
 }
 
+/**
+ * Fired when the server refuses an account, deposit or withdrawal call with
+ * `ACCOUNT_SECURE_ONLY`: the signed-in customer is public and has no account
+ * balance (platform modes). Global like the two above, because any screen
+ * that still reaches an account route can get it, and the answer is always
+ * the same: leave the screen, say why, land on the deals.
+ */
+let onAccountSecureOnly: (() => void) | null = null;
+export function setAccountSecureOnlyHandler(fn: (() => void) | null) {
+  onAccountSecureOnly = fn;
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -143,6 +206,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
       onSessionExpired?.();
     }
     if (res.status === 403 && data?.code === 'WEBAUTHN_REQUIRED') onWebauthnRequired?.();
+    if (res.status === 403 && data?.code === 'ACCOUNT_SECURE_ONLY') onAccountSecureOnly?.();
     const msg = data?.error ?? data?.message ?? `HTTP ${res.status}`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     (err as any).status = res.status; // expose status so callers can detect 401
@@ -259,15 +323,14 @@ export interface MfaStatus {
   webAuthnConfigured: boolean;
 }
 
-export type SettlementMethod = 'CRYPTO' | 'FIAT';
+/** A deal's one rail: funding and payout always use the same one. */
+export type Rail = 'FIAT' | 'CRYPTO';
 
 export interface AssistantAutofillResult {
   assetDescription: string;
   totalAmount: string;
   fundingCurrency: Currency;
   payoutCurrency: Currency;
-  fundingMethod: SettlementMethod;
-  payoutMethod: SettlementMethod;
   timelockWindowSecs: number;
   productType: string;
   destinationPort: string;
@@ -336,12 +399,17 @@ export interface AccountEntry {
 }
 export interface AccountWithdrawal {
   id: string; network: RailNetwork; destination: string; amount: string; fee: string; net: string;
-  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD'; burnTx: string | null; payTx: string | null; error: string | null; createdAt: string;
 }
 export interface SecurexAccount {
   balance: string; currency: string; rails: RailInfo[]; devnet: boolean;
   depositFeeBps: number; withdrawFeeBps: number;
   entries: AccountEntry[]; deposits: RailDeposit[]; withdrawals: AccountWithdrawal[];
+}
+/** What a public customer gets instead of an account: they have no balance. */
+export interface PublicAccount { mode: 'PUBLIC'; balances: [] }
+export function isSecurexAccount(a: SecurexAccount | PublicAccount): a is SecurexAccount {
+  return !('mode' in a && a.mode === 'PUBLIC');
 }
 export interface DepositProgress {
   id: string; network: RailNetwork; openedAt: string; amount: string;
@@ -361,7 +429,7 @@ export interface WithdrawalLatest {
   requestedAt: string | null; passSeconds: number;
   legs: Array<{
     id: string; network: RailNetwork; destination: string; amount: string; net: string;
-    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED';
+    status: 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD';
     burnTx: string | null; payTx: string | null; error: string | null; attempts: number; updatedAt: string;
     paid: { block?: number; at: string | null; confirmations: { have: number; need: number } | null } | null;
     waitingForFunds: { refillReadyAt: string | null } | null;
@@ -375,20 +443,50 @@ export interface AccountAvailability {
 }
 export interface BridgeMap {
   chains: Array<{
-    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string;
+    network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string; reserved?: string;
     mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string; movable: boolean; unreadable: boolean }>;
     stuckPayouts: number; stuckAmount: string;
+    /** Public deals' payouts held here until the party's wallet can receive: routine, not a fault. */
+    heldPublicPayouts?: number;
   }>;
   securex: {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
-    inEscrow: string; onDealAddresses: string; testMoney: string;
+    inEscrow: string; onDealAddresses: string; testMoney: string; publicPayoutsInHotWallet?: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
   };
-  checks: { everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string };
+  checks: {
+    everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string;
+    /** Public deals' payouts held until a wallet can receive (counted apart from the stuck ones). */
+    heldPublicPayouts?: number;
+  };
 }
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
   attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
+  /** STUCK (an operator retries or returns it), or HELD: a public deal's payout, retried every pass, never returned. */
+  status: 'STUCK' | 'HELD';
+  purpose: 'ACCOUNT' | 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: string; milestoneSeq: number | null;
+  deal: { id: string; reference: string | null } | null;
+}
+/** A public deal's payout to the seller's stamped wallet, or refund to the buyer's (GET /v1/deals/:id/payouts). */
+export interface PublicPayout {
+  id: string; purpose: 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: 'SELLER' | 'BUYER'; milestoneSeq: number | null;
+  /** Refunds only, best effort: what the buyer sent beyond the funding, the unused buffer, or a refund. */
+  reason: 'OVERPAYMENT' | 'BUFFER' | 'REFUND' | null;
+  network: RailNetwork; destination: string; gross: string; fee: string; net: string;
+  status: 'REQUESTED' | 'BURNED' | 'PAID' | 'HELD'; payTx: string | null; error: string | null;
+  /** HELD only: the wallet cannot receive, or the payment itself keeps failing. */
+  heldReason?: 'WALLET' | 'PAYMENT' | null;
+  createdAt: string; updatedAt: string;
+}
+export interface DealPayouts {
+  network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[];
+  /**
+   * Money released to a party that has no payout yet because their stamped
+   * wallet cannot receive (a Stellar account with no USDC trustline): it
+   * waits on their deal address, still theirs, until the wallet can be paid.
+   */
+  waitingForWallet?: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
 }
 
 export type ComplianceRead =
@@ -405,7 +503,7 @@ export interface RailReserves {
   vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED' | 'QUARANTINED'; balance: string; movable: boolean; unreadable: boolean; activeAt: string; createdAt: string; owners: string[] }>;
   moves: Array<{ id: string; toAddress: string; amount: string; reason: 'REFILL' | 'ROTATION' | 'SPREAD'; status: string; readyAt: string }>;
   /** `held` counts only vaults the engine can move; `atRisk` is what sits in the others, and `shortfall` what held lacks of backing + owed. */
-  backing: string; owed: string; held: string; atRisk: string; shortfall: string; covered: boolean;
+  backing: string; owed: string; held: string; atRisk: string; shortfall: string; covered: boolean; reserved?: string;
 }
 
 export interface WithdrawalBatchTerms {
@@ -432,8 +530,18 @@ export interface Deal {
   totalAmount: string;
   fundingCurrency: Currency;
   payoutCurrency: Currency;
-  fundingMethod: SettlementMethod;
-  payoutMethod: SettlementMethod;
+  /** Stamped at creation from the parties' shared mode; never changes. Secure deals show a "Privé" badge. */
+  privacy: Mode;
+  /** The one rail the deal funds and pays on, stamped at creation. */
+  rail: Rail;
+  /** Fiat deals: the ISO 4217 currency. */
+  currency?: string | null;
+  /** Public crypto deals: the rails network the money comes in and goes out on. */
+  chain?: string | null;
+  buyerBankAccountId?: string | null;
+  sellerBankAccountId?: string | null;
+  buyerRefundWallet?: string | null;
+  sellerPayoutWallet?: string | null;
   bufferAmount?: string;
   bufferUsed?: string;
   feeBps: number;
@@ -525,7 +633,7 @@ export interface Mission {
   deal?: {
     reference: string; state: string; assetDescription?: string;
     productType?: string; destinationPort?: string; lcMode?: boolean;
-    totalAmount?: string; payoutCurrency?: string;
+    totalAmount?: string; payoutCurrency?: string; privacy?: Mode;
   } | null;
   milestone?: { seq: number; title: string; pct: number; state: string } | null;
 }
@@ -570,10 +678,109 @@ export interface BankTransferRequest {
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED'; note?: string | null;
   reviewedBy?: string | null; reviewedAt?: string | null; reviewNote?: string | null;
   mintTxHash?: string | null; createdAt: string;
+  /** Set on rows from the old deal path only, which are no longer confirmed: an account top-up has none. */
   dealId?: string | null;
   direction: 'DEPOSIT' | 'PAYOUT';
-  dealReference?: string;
 }
+
+/*
+ * Public fiat deals (platform modes part C). Bank amounts are two-decimal
+ * strings (whole cents); token amounts are at the mirror token's precision.
+ */
+
+/** Why a party's stamped bank account cannot be paid now. */
+export type BankAccountProblem = 'MISSING' | 'NOT_OWNER' | 'UNVERIFIED' | 'WRONG_CURRENCY';
+export type WireOrderStatus = 'QUEUED' | 'SENT' | 'RETURNED' | 'HELD';
+export type WireOrderReason = 'OVERPAYMENT' | 'BUFFER' | 'REFUND';
+/** A wire order out of a deal, as the deal page shows it. */
+export interface DealWireOrder {
+  id: string; party: 'SELLER' | 'BUYER'; purpose: 'PAYOUT' | 'REFUND';
+  /** A refund's: over-payment, unused buffer, or the refund itself. */
+  reason: WireOrderReason | null;
+  milestoneSeq: number | null;
+  /** Token precision. */
+  gross: string; fee: string;
+  /** What the bank sends: whole cents. */
+  net: string;
+  status: WireOrderStatus;
+  /** Why a HELD order waits: the account to be verified again, or the wire came back. */
+  heldReason: 'ACCOUNT' | 'RETURNED' | null;
+  bankRef: string | null; sentDate: string | null;
+  /** Under a cent once 0.2% is taken: never wired, kept as fee. */
+  keptAsFee: boolean;
+  createdAt: string;
+}
+/** GET /v1/deals/:id/wire: where the buyer wires, what arrived, what goes out. */
+export interface DealWire {
+  currency: string;
+  transferFeeBps: number;
+  /** The bank's custody account the buyer wires to. */
+  bank: { name: string; accountHolder: string; accountNumber: string; bic: string | null; bankName: string | null };
+  /** The wire the buyer opened, or null before they have. */
+  expected: { id: string; reference: string; amount: string; buyerSentAt: string | null; createdAt: string } | null;
+  /** Token precision: what the deal needs, what arrived (issued), what is missing. */
+  needed: string; received: string; missing: string;
+  /** What is missing as a wire, in cents rounded up (the 0.2% included). */
+  missingWire: string;
+  arrivals: Array<{ id: string; amount: string; issued: string | null; valueDate: string; bankRef: string; issuedAt: string | null; createdAt: string }>;
+  orders: DealWireOrder[];
+  /** Money that waits for a party's bank account; each party sees only its own. */
+  waitingForBankAccount: Array<{ party: 'SELLER' | 'BUYER'; problem: BankAccountProblem }>;
+}
+/** A wire order as the bank desk shows it. The destination is empty while its account cannot be paid. */
+export interface DeskWireOrder {
+  id: string; dealId: string; dealReference: string; bankCode: string; currency: string;
+  party: 'SELLER' | 'BUYER'; purpose: 'PAYOUT' | 'REFUND'; reason: WireOrderReason | null;
+  milestoneSeq: number | null;
+  /** Whole cents; null when SecureX cannot be read now. */
+  net: string | null;
+  status: WireOrderStatus; heldReason: 'ACCOUNT' | 'RETURNED' | null;
+  bankRef: string | null; sentDate: string | null;
+  /** What the bank writes on the wire. */
+  wireReference: string;
+  destination: { holderName: string; accountNumber: string; bic: string | null; bankName: string | null };
+  createdAt: string;
+}
+/** One bank's and currency's line of the backing check. */
+export interface BackingRow {
+  bankId: string; bankCode: string; currency: string; token: string | null;
+  /** Token precision; null when SecureX cannot be read now. */
+  tokensInCirculation: string | null;
+  /** What the custody account should hold now, to the cent; null when SecureX cannot be read now. */
+  expectedNow: string | null;
+  unavailable?: true;
+  /** The last report, with what the account was expected to hold when it was made. */
+  reported: { balance: string; asOf: string; reportedAt: string; expected: string } | null;
+  /** Reported balance less what was expected when reported; null without a report. */
+  difference: string | null;
+}
+export interface DeskExpectedWire {
+  id: string; dealId: string; dealReference: string; bankCode: string; currency: string;
+  reference: string; amount: string; received: string; missing: string;
+  buyerName: string; buyerSentAt: string | null; dealState: string; createdAt: string;
+}
+export interface DeskArrival {
+  id: string; bankCode: string; dealReference: string | null; currency: string;
+  amount: string; valueDate: string; bankRef: string;
+  status: 'CONFIRMED' | 'UNMATCHED' | 'RETURNED'; issuedAt: string | null; note: string | null; createdAt: string;
+}
+/** GET /v1/bank/desk. `actsFor` is null for SettlX: it sees every bank and acts for none. */
+export interface BankDesk {
+  actsFor: { bankId: string; code: string; name: string } | null;
+  expected: DeskExpectedWire[];
+  arrivals: DeskArrival[];
+  orders: DeskWireOrder[];
+  backing: BackingRow[];
+}
+/** A listed currency as SettlX sees it. */
+export interface AdminCurrency {
+  code: string; bankId: string; bankCode: string | null; bankName: string | null;
+  /** Its mirror token, or null until `npm run fiat:token -- <code>` deploys it. */
+  token: string | null;
+  /** A new deal may be in it: listed, its token deployed and its bank active. */
+  offered: boolean;
+}
+export interface BankPartnerRef { id: string; code: string; name: string; active: boolean }
 
 export interface Contact {
   id: string;
@@ -588,6 +795,13 @@ export interface Contact {
   // e.g. ["AGRI"]). Empty means unspecified — treat as matching any category,
   // not as matching none.
   productTypes: string[];
+  /** The contact's platform mode, or null for a directory entry with no customer account. */
+  mode?: Mode | null;
+  rails?: Rails | null;
+  /** False for an invited seller who has not registered yet. */
+  registered?: false;
+  /** Invited by me for secure dealing, and SettlX has not made them secure yet. */
+  pendingSecure?: boolean;
 }
 
 export interface Person {
@@ -595,6 +809,7 @@ export interface Person {
   publicKey: string; ratingSum: number; ratingCount: number;
   productTypes: string[];
   email: string | null; createdAt: string;
+  mode: Mode | null;
 }
 export interface CreatedPerson {
   userId: string; email: string; publicKey: string; password: string;
@@ -756,7 +971,7 @@ export const api = {
   }) => req<{ ok: true }>('POST', '/v1/auth/password', input),
   // Returns a Session exactly as `login` does — the account is signed in on
   // creation, so the caller needs no second round trip.
-  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) =>
+  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) =>
     req<Session>('POST', '/v1/auth/register', input),
   logout: () => req<{ ok: boolean }>('POST', '/v1/auth/logout'),
   me: () => req<Session>('GET', '/v1/auth/me'),
@@ -834,9 +1049,12 @@ export const api = {
   /** My own SecureX wallet's balance (the browser never reads the ledger itself). */
   securexMyBalance: () => req<Array<{ code: string; balance: string }>>('GET', '/v1/securex/my-balance'),
   /** My company's SecureX account: balance, movements, deposits and withdrawals. */
-  account: () => req<SecurexAccount>('GET', '/v1/account'),
+  account: () => req<SecurexAccount | PublicAccount>('GET', '/v1/account'),
   /** Bring money in: a deposit address on a chain, for the amount I will send. */
   openAccountDeposit: (network: RailNetwork, amount: string) => req<RailDeposit>('POST', '/v1/account/deposits', { network, amount }),
+  /** The same tracker for a deposit made for a deal (the buyer of a public crypto deal). */
+  dealDepositProgress: (dealId: string, depositId: string) =>
+    req<DepositProgress>('GET', `/v1/deals/${dealId}/securex/deposits/${depositId}/progress`),
   depositProgress: (depositId: string) => req<DepositProgress>('GET', `/v1/account/deposits/${depositId}/progress`),
   accountDevnetTransfer: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-transfer`, {}),
   accountDevnetPay: (depositId: string) => req<{ txHash: string }>('POST', `/v1/account/deposits/${depositId}/devnet-pay`, {}),
@@ -846,13 +1064,15 @@ export const api = {
   /** Take money out, split over up to ten destinations on any chains (passkey). */
   accountWithdraw: (legs: WithdrawalLeg[]) => withStepUp<{ ids: string[]; status: string }>('POST', '/v1/account/withdrawals', { legs }),
   /** The one-time permit that returns what a deal pays me to my account. */
-  returnPermit: (dealId: string) => req<{ needed: boolean; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
+  /** `kind` says what the permit is for: a public crypto deal's PAYOUT (seller) or REFUND (buyer), else RETURN to my account. */
+  returnPermit: (dealId: string) => req<{ needed: boolean; kind?: 'RETURN' | 'PAYOUT' | 'REFUND'; address?: string; deadline?: string; payload?: TypedMessage }>('GET', `/v1/deals/${dealId}/securex/return-permit`),
   sendReturnPermit: (dealId: string, signature: string, deadline: string) =>
     req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/securex/return-permit`, { signature, deadline }),
   /** Operators: where every unit is across the bridges, and whether it reconciles. */
   bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
   /** Operators: payouts that keep failing after their burn. */
   stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
+  dealPayouts: (dealId: string) => req<DealPayouts>('GET', `/v1/deals/${dealId}/payouts`),
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */
   returnPayout: (id: string) => withStepUp<{ ok: boolean; txHash: string | null }>('POST', `/v1/rails/withdrawals/${id}/return`, {}),
@@ -916,7 +1136,7 @@ export const api = {
 
   // bank transfers (manual-reconciliation funding rail)
   bankDetails: () => req<BankDetails>('GET', '/v1/transfers/bank/details'),
-  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string; dealId?: string }) =>
+  requestBankTransfer: (b: { amount: string; currency: Currency; note?: string }) =>
     req<BankTransferRequest & { bankDetails: BankDetails }>('POST', '/v1/transfers/bank/request', b),
   myBankTransfers: () => req<BankTransferRequest[]>('GET', '/v1/transfers/bank/mine'),
   listBankTransfers: () => req<Array<BankTransferRequest & { requesterName: string }>>('GET', '/v1/transfers/bank'),
@@ -943,7 +1163,7 @@ export const api = {
     req<{ deadline: string | null; pastDeadline: boolean }>('GET', `/v1/deals/${id}/refund/deadline`),
   openProposals: () =>
     req<Array<{
-      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string;
+      dealId: string; reference?: string; kind: 'RELEASE' | 'REFUND' | 'FINALISE'; state?: string; privacy?: Mode;
       totalAmount?: string; fundingCurrency?: string; payoutCurrency?: string;
       approvals: Array<{ approver: string; at: string }>; threshold: number; signaturesCollected: number;
     }>>('GET', '/v1/proposals'),
@@ -1014,6 +1234,65 @@ export const api = {
   generatedDocumentUrl: (dealId: string, docId: string) =>
     `${BASE}/v1/deals/${dealId}/documents/generated/${docId}/download`,
 
+  // --- Platform modes: my profile (rails, bank accounts) and the bank's currencies ---
+  myProfile: () => req<MyProfile>('GET', '/v1/me/profile'),
+  setMyRails: (rails: Rails) => req<MyProfile>('PUT', '/v1/me/rails', { rails }),
+  /** Add a bank account, or change one of mine when `id` is given. A change clears its verification. */
+  saveBankAccount: (input: BankAccountInput) => req<BankAccount>('POST', '/v1/me/bank-accounts', input),
+  deleteBankAccount: (id: string) => req<void>('DELETE', `/v1/me/bank-accounts/${encodeURIComponent(id)}`),
+  /** The currencies a new fiat deal may be in: listed, with a mirror token, at an active bank. */
+  fiatCurrencies: () => req<string[]>('GET', '/v1/fiat-currencies'),
+  /** Every listed currency: what a bank account may be in. */
+  listedFiatCurrencies: () => req<string[]>('GET', '/v1/fiat-currencies?listed=1'),
+
+  // --- Public fiat deals: the deal's wire (its parties and operators) ---
+  dealWire: (dealId: string) => req<DealWire>('GET', `/v1/deals/${dealId}/wire`),
+  /** The buyer opens the deal's expected wire. The refund permit may come with it, or be applied before. */
+  openDealWire: (dealId: string, refundPermit?: { signature: string; deadline: string }) =>
+    req<DealWire>('POST', `/v1/deals/${dealId}/wire`, refundPermit ? { refundPermit } : {}),
+  wireSentByBuyer: (dealId: string) => req<DealWire>('POST', `/v1/deals/${dealId}/wire/sent`, {}),
+
+  // --- The bank desk: a bank's operators act for their bank, SettlX only reads ---
+  bankDesk: () => req<BankDesk>('GET', '/v1/bank/desk'),
+  confirmArrival: (expectedId: string, b: { amount: string; valueDate: string; bankRef: string; note?: string }) =>
+    withStepUp<DeskArrival>('POST', `/v1/bank/expected/${expectedId}/arrivals`, b),
+  recordUnmatched: (b: { currency: string; amount: string; valueDate: string; bankRef: string; note?: string }) =>
+    req<DeskArrival>('POST', '/v1/bank/arrivals/unmatched', b),
+  arrivalReturned: (id: string) => req<DeskArrival>('POST', `/v1/bank/arrivals/${id}/returned`, {}),
+  wireSent: (orderId: string, b: { bankRef: string; sentDate: string }) =>
+    withStepUp<DeskWireOrder>('POST', `/v1/bank/wire-orders/${orderId}/sent`, b),
+  wireReturned: (orderId: string) =>
+    withStepUp<DeskWireOrder>('POST', `/v1/bank/wire-orders/${orderId}/returned`, {}),
+  /** 503 with no code when SecureX cannot be read: nothing is recorded. */
+  reportCustody: (b: { currency: string; balance: string; asOf: string }) =>
+    req<{ backing: BackingRow[] }>('POST', '/v1/bank/custody', b),
+
+  // admin — SettlX operator: one person's page, mode, bank-account checks, the bank's currencies
+  adminPerson: (userId: string) => req<AdminPerson>('GET', `/v1/admin/people/${encodeURIComponent(userId)}`),
+  setPersonMode: (userId: string, mode: Mode) =>
+    req<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/mode`, { mode }),
+  /**
+   * Verify an account as the page showed it: `updatedAt` is the one the page
+   * was given. Changed since: 409 BANK_ACCOUNT_CHANGED. Owner's KYC not
+   * approved: 409 KYC_NOT_APPROVED.
+   */
+  verifyBankAccount: (id: string, updatedAt: string) =>
+    req<BankAccount>('POST', `/v1/admin/bank-accounts/${encodeURIComponent(id)}/verify`, { updatedAt }),
+  /** SettlX operators: the deal fees (basis points) and the fixed transfer fee. */
+  adminFees: () => req<AdminFees>('GET', '/v1/admin/fees'),
+  setAdminFee: (key: FeeKey, bps: number) => req<AdminFees>('PUT', '/v1/admin/fees', { key, bps }),
+  /** Every listed currency with its bank and mirror token. */
+  adminFiatCurrencies: () => req<AdminCurrency[]>('GET', '/v1/admin/fiat-currencies'),
+  adminBanks: () => req<BankPartnerRef[]>('GET', '/v1/admin/banks'),
+  /** The bank may be left out only when exactly one is active. */
+  addFiatCurrency: (code: string, bankId?: string) =>
+    req<AdminCurrency[]>('POST', '/v1/admin/fiat-currencies', bankId ? { code, bankId } : { code }),
+  /** Move a currency to another bank: deals already made keep theirs. */
+  setCurrencyBank: (code: string, bankId: string) =>
+    req<AdminCurrency[]>('PUT', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}/bank`, { bankId }),
+  /** CURRENCY_IN_USE: it has a mirror token, or a live deal is in it. */
+  removeFiatCurrency: (code: string) => req<AdminCurrency[]>('DELETE', `/v1/admin/fiat-currencies/${encodeURIComponent(code)}`),
+
   // admin — SettlX operator creates buyer/seller/inspector accounts
   listPeople: () => req<Person[]>('GET', '/v1/admin/people'),
   createPerson: (b: {
@@ -1044,6 +1323,13 @@ export const api = {
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
   acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
   rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
+  /**
+   * Cancel a deal whose escrow is not funded yet: its buyer, or SettlX (with
+   * a passkey). Refused with DEAL_NOT_CANCELLABLE once it is funded, and on
+   * a public crypto deal with REFUND_PERMIT_REQUIRED until the buyer has
+   * given the refund permit for what they deposited.
+   */
+  cancelDeal: (id: string) => withStepUp<Deal>('POST', `/v1/deals/${id}/cancel`, {}),
 
   // finalise governance (2-of-3)
   proposeFinalise: (id: string, signed: Record<string, unknown> = {}) =>
@@ -1113,12 +1399,15 @@ export const api = {
     milestoneId: string; dealId: string; seq: number; title: string;
     disputeReason: string | null; disputedAt: string | null; trancheAmount: string | null;
     reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
+    privacy: Mode;
   }>>('GET', '/v1/disputes'),
 
   createDeal: (b: {
     sellerId: string; totalAmount: string;
     fundingCurrency: Currency; payoutCurrency: Currency;
-    fundingMethod?: SettlementMethod; payoutMethod?: SettlementMethod;
+    /** Public deals only: the rail (the server presets it when only one is shared) and what that rail needs. */
+    rail?: Rail; currency?: string; buyerBankAccountId?: string;
+    chain?: string; buyerRefundWallet?: string;
     assetDescription?: string;
     productType?: string;
     destinationPort?: string;

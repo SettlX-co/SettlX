@@ -37,6 +37,8 @@ export interface SignedStep {
  * platform applies it at once and so uses the address's first permit nonce.
  */
 const returnPermitDone = new Set<string>();
+/** Signed out: the next person in this tab has given none of these permits. */
+export function forgetPermits(): void { returnPermitDone.clear(); }
 export async function ensureReturnPermit(dealId: string): Promise<void> {
   if (returnPermitDone.has(dealId)) return;
   const r = await withDealKey(dealId, () => api.returnPermit(dealId));
@@ -174,7 +176,8 @@ export function securexRefusal(e: any): string | null {
     case 'ACCOUNT_SHORT':
       return e.body.error ?? 'Your SecureX account does not hold enough for this. Bring money in from your Wallet first.';
     case 'RAIL_UNAVAILABLE':
-      return 'Deposits and withdrawals are not available right now. Try again later.';
+      // The server says which: this deployment has no such rail, or the network did not answer.
+      return e.body.error ?? 'Deposits and withdrawals are not available right now. Try again later.';
     default:
       return null;
   }

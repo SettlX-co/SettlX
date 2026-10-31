@@ -1,4 +1,5 @@
 import { actionId } from './mfa';
+import { canonicalBankRef } from './fiat/amounts';
 
 /**
  * Step-up authentication on money movement — see docs/Authentication-Spec.md
@@ -34,6 +35,9 @@ export type StepUpOperation =
   // Provisions the escrow and, for a crypto-funded deal, immediately mints the
   // invoice and buffer into it. It looks administrative and is not.
   | { op: 'deal-finalise'; dealId: string }
+  // A SettlX operator cancelling a deal before it is funded: it decides
+  // where the buyer's deposit goes (back), so it is bound to the deal.
+  | { op: 'deal-cancel'; dealId: string }
   | { op: 'withdraw'; userId: string; destination: string; currency: string; amount: string }
   // Registering a destination is a money-moving action in disguise:
   // `withdrawal_destinations.verified` defaults to true, so a newly added
@@ -70,7 +74,17 @@ export type StepUpOperation =
   /** Taking money out of a company's SecureX account: bound to every leg (rail, destination, amount). */
   | { op: 'account-withdraw'; userId: string; legs: string }
   /** Giving a stuck payout back to the account it came from (operators). */
-  | { op: 'withdrawal-return'; withdrawalId: string };
+  | { op: 'withdrawal-return'; withdrawalId: string }
+  /**
+   * A bank's operator confirming a wire that landed for a public fiat deal:
+   * it issues mirror tokens, so it is bound to the expected wire, the bank's
+   * reference and the amount the operator typed.
+   */
+  | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
+  /** A bank's operator saying a wire order went out: it burns the tokens behind it. */
+  | { op: 'wire-sent'; orderId: string; bankRef: string }
+  /** A bank's operator saying a wire order came back: it issues the tokens again. */
+  | { op: 'wire-returned'; orderId: string };
 
 /**
  * Canonical binding for an operation.
@@ -100,6 +114,7 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
     case 'deal-release':
     case 'deal-refund':
     case 'deal-finalise':
+    case 'deal-cancel':
       return raw.dealId ? { op: raw.op, dealId: String(raw.dealId) } : null;
     case 'add-destination':
       return raw.userId && raw.address
@@ -133,6 +148,22 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.userId && raw.legs ? { op: 'account-withdraw', userId: String(raw.userId), legs: String(raw.legs) } : null;
     case 'compliance-read':
       return raw.dealId ? { op: 'compliance-read', dealId: String(raw.dealId) } : null;
+    case 'fiat-arrival': {
+      // The bank reference as the desk records it (fiat/desk.ts parseArrival).
+      const bankRef = raw.bankRef ? canonicalBankRef(String(raw.bankRef)) : '';
+      return raw.expectedId && bankRef && raw.amount
+        ? { op: 'fiat-arrival', expectedId: String(raw.expectedId), bankRef, amount: String(raw.amount) }
+        : null;
+    }
+    case 'wire-sent': {
+      // The bank reference as the desk records it (fiat/desk.ts parseSent).
+      const bankRef = raw.bankRef ? canonicalBankRef(String(raw.bankRef)) : '';
+      return raw.orderId && bankRef
+        ? { op: 'wire-sent', orderId: String(raw.orderId), bankRef }
+        : null;
+    }
+    case 'wire-returned':
+      return raw.orderId ? { op: 'wire-returned', orderId: String(raw.orderId) } : null;
     default:
       return null;
   }
