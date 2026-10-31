@@ -7,7 +7,7 @@ import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  alert, CANCELLED_ADVICE, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, EXECUTED_ADVICE, RECEIVED_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
+  alert, CANCELLED_ADVICE, UNKNOWN_SENDER_PAGES, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, EXECUTED_ADVICE, RECEIVED_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
   payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
 } from './monitor';
 
@@ -491,7 +491,7 @@ const signedLog = (kind: 'evm' | 'stellar', id: string) => {
 };
 const transferTo = (from: string, to: string, value: bigint, at = token) => log(ERC20, at, 'Transfer', [from, to, value]);
 
-test('an EVM Executed of a vault pages: routine when the co-signer signed it, urgent when not, always urgent on a watch-only watcher', async () => {
+test('an EVM Executed of a vault pages: routine when the co-signer signed it, urgent when not, low priority and marked unchecked on a watch-only watcher, like a proposal', async () => {
   const mine = '0x' + '11'.repeat(32); const theirs = '0x' + '22'.repeat(32); const to = a();
   const l = signedLog('evm', `${vault.toLowerCase()}:${mine}`);
   const src = evmSource([log(VAULT, vault, 'Executed', [mine, to, 7n]), log(VAULT, vault, 'Executed', [theirs, to, 8n]), log(VAULT, stranger, 'Executed', [theirs, to, 9n])]);
@@ -504,8 +504,9 @@ test('an EVM Executed of a vault pages: routine when the co-signer signed it, ur
   expect(EXECUTED_ADVICE).toContain('runbook §4.4');
   const w = pager();
   await pollEvm(src, W({ watchOnly: true }), l, w.page, 1, 10);
-  expect(w.pages.map((p) => p.urgent)).toEqual([true, true]);
-  expect(w.pages[0].text).toBe(`Sepolia vault ${vault} executed 7 to ${to} -- co-signature not checked (watch-only) (id ${mine}, tx ${TX}) -- ${EXECUTED_ADVICE}`);
+  expect(w.pages.map((p) => p.urgent)).toEqual([false, false]);
+  expect(w.pages[0].text).toBe(`Sepolia vault ${vault} executed 7 to ${to} -- co-signature not checked (watch-only) (id ${mine}, tx ${TX})`);
+  expect(w.pages.every((p) => !p.text.includes(EXECUTED_ADVICE))).toBe(true);
 });
 
 test('an incoming transfer of the rail token to a vault pages: routine from the escrow, the payout or another vault, urgent from anyone else', async () => {
@@ -677,7 +678,7 @@ test('Stellar events are read page by page up to the head, and nothing past it',
 const sxfer = (from: string, to: string, amount: bigint, topics: xdr.ScVal[] = [], contract = sasset, ledger = 10) =>
   ev(contract, [sym('transfer'), addr(from), addr(to), ...topics], nativeToScVal(amount, { type: 'i128' }), ledger);
 
-test('a Stellar executed of a registry-built vault pages: routine when the co-signer signed it, urgent when not, always urgent watch-only', async () => {
+test('a Stellar executed of a registry-built vault pages: routine when the co-signer signed it, urgent when not, low priority and marked unchecked watch-only, like a proposal', async () => {
   const mine = Buffer.alloc(32, 0x11); const theirs = Buffer.alloc(32, 0x22); const to = Keypair.random().publicKey();
   const l = signedLog('stellar', `${svault}:${mine.toString('hex')}`);
   const executed = (id: Buffer, amount: bigint, c = svault) => ev(c, [sym('executed'), nativeToScVal(id)], nativeToScVal([new Address(to), nativeToScVal(amount, { type: 'i128' })]));
@@ -691,8 +692,9 @@ test('a Stellar executed of a registry-built vault pages: routine when the co-si
   ]);
   const o = pager();
   await pollStellar(stellarSource(events), w(true), l, o.page, 1, 50);
-  expect(o.pages.map((p) => p.urgent)).toEqual([true, true]);
+  expect(o.pages.map((p) => p.urgent)).toEqual([false, false]);
   expect(o.pages[0].text).toContain('-- co-signature not checked (watch-only)');
+  expect(o.pages.every((x) => !x.text.includes(EXECUTED_ADVICE))).toBe(true);
 });
 
 test('a SAC transfer of the rail asset to a registry-built vault pages: routine from the hot wallet or another vault, urgent from anyone else', async () => {
@@ -735,6 +737,40 @@ test('a SAC transfer whose data is a map holding the amount (a muxed recipient) 
   const { pages, page } = pager();
   await pollStellar(stellarSource([e]), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
   expect(pages).toEqual([{ urgent: false, text: `Stellar vault ${svault} received 77 from ${shot} (the hot wallet) (tx ${'ab'.repeat(32)})` }]);
+});
+
+test('the Stellar vault event filter stays within the 5-topic cap of stellar-rpc', async () => {
+  const src = stellarSource([]);
+  await pollStellar(src, { registry: sreg, asset: sasset, hot: shot, fromRegistry: async () => true }, audit(), pager().page, 1, 50);
+  for (const r of src.reqs) for (const f of r.filters) expect((f.topics ?? []).length).toBeLessThanOrEqual(5);
+  expect(src.reqs.flatMap((r) => r.filters).some((f) => (f.topics ?? []).length === 5)).toBe(true);
+});
+
+test('a flood of unknown-sender receipts pages the first few, then one urgent summary of the rest, on each chain; routine receipts are never capped', async () => {
+  const n = UNKNOWN_SENDER_PAGES + 3;
+  const evm = evmSource([
+    ...Array.from({ length: n }, (_, i) => transferTo(a(), vault, BigInt(i + 1))),
+    ...Array.from({ length: n }, () => transferTo(escrow, vault, 1n)),
+    log(VAULT, vault, 'Cancelled', ['0x' + '55'.repeat(32)]),
+  ]);
+  const e = pager();
+  await pollEvm(evm, W(), audit(), e.page, 1, 10);
+  const stranger1 = e.pages.filter((p) => p.text.includes('(unknown sender)'));
+  expect(stranger1).toHaveLength(UNKNOWN_SENDER_PAGES);
+  expect(e.pages.filter((p) => !p.urgent)).toHaveLength(n); // every routine receipt still pages
+  expect(e.pages.filter((p) => p.text.includes('Cancelled'))).toHaveLength(1); // other urgent pages are not buried
+  const sum = (UNKNOWN_SENDER_PAGES + 1 + n) * (n - UNKNOWN_SENDER_PAGES) / 2; // amounts 6..8
+  expect(e.pages[e.pages.length - 1]).toEqual({ urgent: true, text: `Sepolia: 3 more transfers from unknown senders to vaults this pass, totalling ${sum}; see the chain` });
+  const few = pager(); // at the cap, no summary
+  await pollEvm(evmSource(Array.from({ length: UNKNOWN_SENDER_PAGES }, () => transferTo(a(), vault, 1n))), W(), audit(), few.page, 1, 10);
+  expect(few.pages).toHaveLength(UNKNOWN_SENDER_PAGES);
+
+  const st = pager();
+  const events = Array.from({ length: n }, (_, i) => sxfer(Keypair.random().publicKey(), svault, BigInt(i + 1)));
+  await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), st.page, 1, 50);
+  expect(st.pages).toHaveLength(UNKNOWN_SENDER_PAGES + 1);
+  expect(st.pages.every((p) => p.urgent)).toBe(true);
+  expect(st.pages[st.pages.length - 1].text).toBe(`Stellar: 3 more transfers from unknown senders to vaults this pass, totalling ${sum}; see the chain`);
 });
 
 // ---------------- delivery and stalls ----------------
