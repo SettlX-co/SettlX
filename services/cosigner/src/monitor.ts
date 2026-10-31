@@ -52,16 +52,32 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
  *   - a threshold that no longer catches a max payout's net leg, urgently:
  *     once at start, after each MaxPayoutScheduled that would cause it (a
  *     delay before it applies), and after each MaxPayoutSet that causes it.
+ *   - every execution of a vault transfer (Executed, executed): urgent when the
+ *     co-signer did not sign it (or, on a watch-only watcher, always, since it
+ *     cannot tell), routine when it did;
+ *   - every receipt of the reserve token by a vault (an ERC20 Transfer to it on
+ *     Sepolia, a SAC transfer to it on Stellar): routine from the escrow, the
+ *     payout (Stellar: the hot wallet) or another vault, urgent from anyone
+ *     else.
+ * So every proposal, rescue, co-signature, cancellation, execution and receipt
+ * on a vault the factory or registry built is paged to the webhook, the routine
+ * ones too (low priority); ALERT_WEBHOOK_URL must point at the admin team's
+ * channel, and each guardian's watch-only watcher at that guardian's (runbook
+ * §2, §8).
  * Only vaults the registry/factory built are watched for proposals, so an
  * unrelated contract emitting a same-shaped event cannot page anyone. On
  * Sepolia the vault logs are read by address -- the vaults the factory
  * created and the registry listed as built (KnownVaults) -- so such a
- * contract's logs are never even fetched, and cannot fill a log query.
+ * contract's logs are never even fetched, and cannot fill a log query; the
+ * token's receipts are read by recipient (the vault) the same way, never every
+ * transfer of the token. On Stellar the SAC's transfers are read by asset and
+ * kept only when the recipient is a registry-built contract (from_registry).
  *
  * A watch-only monitor (a guardian's second watcher) has no audit log of
  * what the co-signer signed, so it cannot tell a co-signed proposal from one
  * the co-signer never saw: it pages every proposal at low priority, marked
- * "co-signature not checked (watch-only)". Everything else pages as above.
+ * "co-signature not checked (watch-only)". Everything else pages as above,
+ * except that an execution, which has already moved money, is then always urgent.
  *
  * Liveness: after every pass in which every watch was healthy, the monitor
  * pings HEARTBEAT_URL, a dead-man check that pages when the pings stop. A
@@ -218,6 +234,7 @@ const VAULT = new ethers.Interface([
   'event Proposed(bytes32 indexed id, address indexed to, uint256 amount, uint64 readyAt)',
   'event RescueProposed(bytes32 indexed id, address indexed signer)',
   'event AdminRescueCosigned(bytes32 indexed id, address indexed guardian)',
+  'event Executed(bytes32 indexed id, address indexed to, uint256 amount)',
   'event Cancelled(bytes32 indexed id)',
 ]);
 /**
@@ -230,6 +247,15 @@ const VAULT = new ethers.Interface([
 export const KEYS_CHANGED_ADVICE = 'If this key change was not planned (runbook §4.4, §4.9): stop the deal-engine now, '
   + 'and two guardians declare every vault built since and every address announced since (the new keys are protected: '
   + 'only the admin can declare them) (runbook §8)';
+/**
+ * Said with every execution the co-signer did not sign, and with every one on
+ * a watch-only watcher: two other owners moved it (the cold key and owner 0, or
+ * a stolen key) (runbook §4.4).
+ */
+export const EXECUTED_ADVICE = 'an execution the co-signer did not sign (or, on a watch-only watcher, cannot check) means two other '
+  + 'owners moved it (the cold key and owner 0), or a stolen key: if nobody planned it, follow runbook §4.4';
+/** Said with every receipt from a sender that is not the escrow, the payout or a vault (runbook §8). */
+export const RECEIVED_ADVICE = 'a stranger funding a vault is not expected: investigate the sender (runbook §8)';
 /** Said with every vault cancel (runbook §4.4). */
 export const CANCELLED_ADVICE = 'a cancel nobody planned means a stolen stamped key (the co-signer or the cold key): '
   + 'the deal-engine cancels only moves that can never run, and logs each one; the admin declares a stolen key (runbook §4.4)';
@@ -483,11 +509,14 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
   for (const l of adminLogs) learnVault(w, l);
   const transfer = ERC20.getEvent('Transfer')!.topicHash;
   const floatLogs = await logsIn(src, { address: w.token, topics: [transfer, ethers.zeroPadValue(w.payout, 32)] }, fromBlock, toBlock);
-  const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned', 'Cancelled'].map((n) => VAULT.getEvent(n)!.topicHash);
+  const topics = ['Proposed', 'RescueProposed', 'AdminRescueCosigned', 'Executed', 'Cancelled'].map((n) => VAULT.getEvent(n)!.topicHash);
   const vaults = [...w.vaults.addresses];
   const vaultLogs: ethers.Log[] = [];
   for (let i = 0; i < vaults.length; i += VAULT_BATCH) {
-    vaultLogs.push(...await logsIn(src, { address: vaults.slice(i, i + VAULT_BATCH), topics: [topics] }, fromBlock, toBlock));
+    const batch = vaults.slice(i, i + VAULT_BATCH);
+    vaultLogs.push(...await logsIn(src, { address: batch, topics: [topics] }, fromBlock, toBlock));
+    // The reserve token arriving in a vault: filtered by recipient (topics[2]), not every transfer of the token.
+    vaultLogs.push(...await logsIn(src, { address: w.token, topics: [transfer, null, batch.map((v) => ethers.zeroPadValue(v, 32))] }, fromBlock, toBlock));
   }
   vaultLogs.sort((x, y) => x.blockNumber - y.blockNumber || (x.index ?? 0) - (y.index ?? 0));
 
@@ -521,6 +550,17 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
 
   for (const l of vaultLogs) {
     const addr = l.address.toLowerCase();
+    if (addr === w.token.toLowerCase()) {
+      const t = ERC20.parseLog(l);
+      const to = t ? String(t.args.to).toLowerCase() : '';
+      if (!t || !w.vaults.addresses.has(to)) continue; // the RPC answered beyond the filter
+      const from = String(t.args.from).toLowerCase();
+      const source = from === w.escrow.toLowerCase() ? 'the escrow' : from === w.payout.toLowerCase() ? 'the payout'
+        : w.vaults.addresses.has(from) ? 'another watched vault' : null;
+      await page(`Sepolia vault ${t.args.to} received ${t.args.value} from ${t.args.from} (${source ?? 'unknown sender'})`
+        + ` (tx ${l.transactionHash})${source ? '' : ` -- ${RECEIVED_ADVICE}`}`, source === null);
+      continue;
+    }
     if (!w.vaults.addresses.has(addr)) continue; // the RPC answered beyond the filter
     const ev = VAULT.parseLog(l);
     if (!ev) continue;
@@ -528,6 +568,10 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
       const ours = w.watchOnly ? null : audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
       await page(`Sepolia vault ${l.address} proposed ${ev.args.amount} to ${ev.args.to}, runs at ${when(ev.args.readyAt)}`
         + `${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
+    } else if (ev.name === 'Executed') {
+      const ours = w.watchOnly ? null : audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
+      await page(`Sepolia vault ${l.address} executed ${ev.args.amount} to ${ev.args.to}${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`
+        + `${ours === true ? '' : ` -- ${EXECUTED_ADVICE}`}`, ours !== true);
     } else if (ev.name === 'Cancelled') {
       await page(`Sepolia vault ${l.address} Cancelled(id=${ev.args.id}) (tx ${l.transactionHash}) -- ${CANCELLED_ADVICE}`, true);
     } else {
@@ -633,6 +677,10 @@ export interface StellarHeadSource extends StellarEventSource {
 }
 export interface StellarWatch {
   registry: string; fromRegistry: (contract: string) => Promise<boolean>;
+  /** The rail's Stellar Asset Contract (STELLAR_ASSET_CONTRACT): its transfers to a registry-built vault page as received. */
+  asset: string;
+  /** The hot wallet (STELLAR_HOT), the Stellar side's payout: a transfer from it into a vault is the routine refill. */
+  hot: string;
   /** A guardian's watcher: no audit log of what the co-signer signed. */
   watchOnly?: boolean;
 }
@@ -685,14 +733,17 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
     await page(`Stellar registry ${name}:${who} ${fmt(native(e.value))} (tx ${e.txHash})${advice}`, true);
   }
 
-  const vaultTopics = ['proposed', 'rescue', 'cosigned', 'cancelled'].map((n) => [sym(n), '*']);
+  const vaultTopics = ['proposed', 'rescue', 'cosigned', 'executed', 'cancelled'].map((n) => [sym(n), '*']);
   const built = new Map<string, boolean>();
+  /** A failed read aborts the pass rather than skipping the contract's events. */
+  const isBuilt = async (contract: string) => {
+    if (!built.has(contract)) built.set(contract, await rpcRead(w.fromRegistry(contract), 'from_registry'));
+    return built.get(contract)!;
+  };
   for await (const e of eventsIn(src, [{ type: 'contract', topics: vaultTopics }], startLedger, head, pageSize, seen)) {
     const vault = e.contractId?.contractId() ?? '';
     if (!vault || vault === w.registry) continue;
-    // A failed read aborts the pass rather than skipping the vault's events.
-    if (!built.has(vault)) built.set(vault, await rpcRead(w.fromRegistry(vault), 'from_registry'));
-    if (!built.get(vault)) continue;
+    if (!await isBuilt(vault)) continue;
     const name = String(native(e.topic[0]));
     const id = Buffer.from(native(e.topic[1]) as Uint8Array).toString('hex');
     if (name === 'proposed') {
@@ -700,10 +751,31 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
       const ours = w.watchOnly ? null : audit.proposalsSigned(STELLAR_NETWORK).has(`${vault}:${id}`);
       await page(`Stellar vault ${vault} proposed ${amount} to ${to}, runs at ${when(readyAt)}`
         + `${signedBy(ours)} (id ${id}, tx ${e.txHash})`, ours === false);
+    } else if (name === 'executed') {
+      const [to, amount] = native(e.value) as [string, bigint];
+      const ours = w.watchOnly ? null : audit.proposalsSigned(STELLAR_NETWORK).has(`${vault}:${id}`);
+      await page(`Stellar vault ${vault} executed ${amount} to ${to}${signedBy(ours)} (id ${id}, tx ${e.txHash})`
+        + `${ours === true ? '' : ` -- ${EXECUTED_ADVICE}`}`, ours !== true);
     } else {
       const advice = name === 'cancelled' ? ` -- ${CANCELLED_ADVICE}` : '';
       await page(`Stellar vault ${vault} ${name} id=${id} by=${fmt(native(e.value))} (tx ${e.txHash})${advice}`, true);
     }
+  }
+
+  // The rail asset arriving in a vault: the SAC's transfer events (topics "transfer", from, to[, asset]; data the
+  // amount, or a map holding it when the recipient is muxed), read by asset and kept when `to` is a registry-built contract.
+  const move = sym('transfer');
+  const arrivals = [{ type: 'contract' as const, contractIds: [w.asset], topics: [[move, '*', '*'], [move, '*', '*', '*']] }];
+  for await (const e of eventsIn(src, arrivals, startLedger, head, pageSize, seen)) {
+    if (e.contractId?.contractId() !== w.asset || e.topic.length < 3 || native(e.topic[0]) !== 'transfer') continue;
+    const [from, to] = [native(e.topic[1]), native(e.topic[2])];
+    if (typeof from !== 'string' || typeof to !== 'string' || !to.startsWith('C')) continue; // only a contract can be a vault
+    if (!await isBuilt(to)) continue;
+    const data = native(e.value);
+    const amount = typeof data === 'bigint' ? data : (data as { amount?: bigint } | undefined)?.amount;
+    const source = from === w.hot ? 'the hot wallet' : from.startsWith('C') && await isBuilt(from) ? 'another registry-built vault' : null;
+    await page(`Stellar vault ${to} received ${amount === undefined ? fmt(data) : amount} from ${from} (${source ?? 'unknown sender'})`
+      + ` (tx ${e.txHash})${source ? '' : ` -- ${RECEIVED_ADVICE}`}`, source === null);
   }
   return Math.min(head, seen.latest);
 }

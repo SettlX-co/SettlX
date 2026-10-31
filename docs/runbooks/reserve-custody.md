@@ -78,6 +78,8 @@ Rules this table must respect. The contracts enforce some, the deploy scripts th
 
 A separate VPS, **not** `usecert-vps`. It holds owner 1 of every vault and runs the monitor that pages the guardians. It must keep running when the deal-engine host is the thing that was compromised.
 
+The monitor pages **every** proposal, rescue, co-signature, cancellation, execution and receipt on a vault the factory or registry built, to the webhook, the routine ones too (at low priority). Nothing a vault does or receives is silent: the admin team sees it all, and the urgent ones are marked URGENT. So `ALERT_WEBHOOK_URL` on this host must point at the admin team's channel (§8).
+
 ### 2.1 Host
 
 - Service user `cosigner`. It has no sudo, is not in the docker group and has no login shell:
@@ -1123,7 +1125,8 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 - A page that cannot be delivered aborts the poll, and is sent again on the next pass (every 30 s). A duplicate page is possible; a lost one is not.
 - Sepolia is read 12 blocks behind the head.
 - The monitor's own death is not a page from the host: the dead-man check (§2.7) alerts when its heartbeat stops.
-- A guardian's own watcher (§4.7) sends the same pages to that guardian, except as noted for proposals.
+- A guardian's own watcher (§4.7) sends the same pages to that guardian, except as noted for proposals and executions.
+- **Where the pages go.** `ALERT_WEBHOOK_URL` on the co-signer host must point at **the admin team's channel**, and on each guardian's watch-only watcher at **that guardian's own**. Every proposal, rescue, co-signature, cancellation, execution and receipt on a vault the factory or registry built is paged there, the routine ones at low priority: a channel nobody reads is a silent vault.
 
 **Treat every URGENT page you cannot tie to a planned, announced change as an attack until shown otherwise.**
 
@@ -1156,6 +1159,10 @@ The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHO
 | `… AdminRescueCosigned(id=…, guardian=…)` | A senior guardian co-signed an admin rescue. | Ask that guardian at once. If they did not sign it, their key leaked: veto the target at once, then two guardians (or the Safe) declare the guardian, which strips its seniority, and the Safe schedules its removal. |
 | `… -- co-signature not checked (watch-only)` (low priority, a guardian's watcher only) | The watcher cannot tell who signed (§4.7). | Compare with the co-signer's pages. If the co-signer's heartbeat check is down, look up the `propose` transaction and treat an unannounced move as `NOT co-signed by us`. |
 | `Sepolia vault … Cancelled(id=…) -- a cancel nobody planned means a stolen stamped key …` | One owner cancelled a pending transfer. | Tie it to the deal-engine's log (`move <id> cancelled on the chain: <cause>`, §9.14) or to a cold-key cancel someone announced (§4.2). If neither: a stamped key (the co-signer or the cold key) is stolen and can cancel every pending transfer on every vault. The multisig declares it (§4.4); the engine records such a cancel as EXECUTED `already-done:<id>` (§9.14), so the page is where it shows. |
+| `Sepolia vault … executed <amount> to <to> (id …, tx …)` (low priority) | A transfer out of the vault completed, and the co-signer signed that proposal. | Routine. Match it to the proposal page of the same `id`. |
+| `Sepolia vault … executed <amount> to <to> -- NOT co-signed by us (id …, tx …) -- an execution the co-signer did not sign …` (URGENT) | A transfer ran that the co-signer never signed: two other owners moved it (the cold key and owner 0), or a stolen key. A guardian's watcher marks every execution this way (`-- co-signature not checked (watch-only)`, URGENT), because it cannot tell. | Tie it to an announced manual move (§4.2, §4.8). If nobody planned it, follow §4.4 at once: the funds already left, so declare `<to>` if it is not a platform wallet and find which of owner 0 and the cold key leaked. On a guardian's watcher, first compare with the co-signer's own page for the same `id`: if that one is routine, this is routine. |
+| `Sepolia vault … received <amount> from <from> (the escrow | the payout | another watched vault) (tx …)` (low priority) | The reserve token arrived from the deposit escrow's sweep, the payout's park, or a vault-to-vault transfer. | Routine. |
+| `Sepolia vault … received <amount> from <from> (unknown sender) (tx …) -- a stranger funding a vault is not expected …` (URGENT) | Anyone else sent the reserve token straight to the vault. | Investigate the sender: is it a platform wallet, a partner or a mistake? Funds sent to a vault are not lost but are not on the books either. If the sender is unknown, look at what it did elsewhere (dusting, a test by an insider) and tell the guardians. |
 
 ### Sepolia payout and escrow (all URGENT)
 
@@ -1229,6 +1236,10 @@ So nothing pages for payments out of the treasury account or for changes to its 
 | `… rescue id=… by=<owner or admin>` | As for `RescueProposed`: veto its target if nobody announced it. |
 | `… cosigned id=… by=<guardian>` | As for `AdminRescueCosigned`. |
 | `… cancelled id=… by=<owner> -- a cancel nobody planned means a stolen stamped key …` | As for Sepolia `Cancelled`. `by` names the owner that cancelled: owner 0 is the deal-engine's, owners 1 and 2 the co-signer and the cold key. |
+| `Stellar vault … executed <stroops> to <to> (id …, tx …)` (low priority) | A transfer out of the vault completed, and the co-signer signed that proposal. | Routine. |
+| `… executed … -- NOT co-signed by us (id …, tx …) -- an execution the co-signer did not sign …` (URGENT) | As for Sepolia: two other owners moved it (the cold key and owner 0), or a stolen key. A guardian's watcher marks every execution `-- co-signature not checked (watch-only)` (URGENT). | As for Sepolia: §4.4. |
+| `Stellar vault … received <stroops> from <from> (the hot wallet | another registry-built vault) (tx …)` (low priority) | The rail asset arrived from the treasury account (`STELLAR_HOT`) or from another vault. Read from the Stellar Asset Contract's `transfer` events (`STELLAR_ASSET_CONTRACT`) whose recipient is a vault the registry built. | Routine. |
+| `Stellar vault … received <stroops> from <from> (unknown sender) (tx …) -- a stranger funding a vault is not expected …` (URGENT) | Anyone else, the cold key included, sent the rail asset straight to the vault. | As for Sepolia: investigate the sender. |
 
 ### The monitor itself
 

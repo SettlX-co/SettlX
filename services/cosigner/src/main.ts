@@ -117,7 +117,7 @@ async function main() {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
     watched.push(`Stellar from ledger ${k.lastDone + 1}`);
     ticks.push(stellarTick(soroban, {
-      registry: stellar.registry, watchOnly: c.watchOnly,
+      registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, watchOnly: c.watchOnly,
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
     }, audit, page, k.lastDone, k.save, c.stallMs, c.maxHeadAgeSecs));
   }
