@@ -35,8 +35,9 @@ import { reserveDrivers } from './index';
  *            wait its delay: from then on an old vault can send to a v2 vault
  *            and to nothing else
  *   phase 3  drain, until every legacy source holds nothing:
- *            - pause the legacy escrows and payout (no more money in or out);
- *            - sweep the legacy escrows and drain the payout float to the sink;
+ *            - pause the legacy escrows and payouts (no more money in or out);
+ *            - sweep the legacy escrows and drain the payouts' float to the
+ *              sink;
  *            - each old Sepolia vault proposes its whole balance to its v2
  *              vault (two of its legacy keys: their last use), and executes
  *              it after the vault delay;
@@ -48,8 +49,13 @@ import { reserveDrivers } from './index';
  *            PROPOSED from them
  *   phase 5  pause the Treasury; renounce every role the old governance key,
  *            the old deployer key and the operator key hold on the Treasury,
- *            the legacy escrows, the legacy payout and the old registry
+ *            the legacy escrows, the legacy payouts and the old registry
  *            (admin last), each one checked on the chain afterwards
+ *
+ * The legacy escrows and payouts are RAILS_SEPOLIA_LEGACY_ESCROW and _PAYOUT,
+ * and the generation before each, RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS and
+ * _PAYOUT_PREVIOUS (audit R-08). Both _PREVIOUS are optional: unset, that
+ * generation is left as it is, and the run says so (previousLegacyWarnings).
  *   phase 6  delete every legacy vault's key rows (deleteRailVaultKeys), each
  *            only once its vault is confirmed empty on the chain
  *
@@ -151,7 +157,7 @@ export interface SepoliaMigrationDeps {
   chainId: bigint;
   token: string;
   keys: Record<KeyName, string>;
-  legacy: { registry: string; treasury: string; payout: string; escrow?: string; escrowPrevious?: string };
+  legacy: { registry: string; treasury: string; payout: string; escrow?: string; escrowPrevious?: string; payoutPrevious?: string };
   /** The custody v2 contracts, by env name: no legacy address may be one of them. */
   v2: { name: string; address: string }[];
   read(kind: LegacyKind, at: string, fn: string, args?: unknown[]): Promise<any>;
@@ -233,7 +239,7 @@ function preflight(d: MigrationDeps) {
   const named: [string, string | undefined][] = [
     ['RAILS_SEPOLIA_LEGACY_REGISTRY', l.registry], ['RAILS_SEPOLIA_LEGACY_TREASURY', l.treasury],
     ['RAILS_SEPOLIA_LEGACY_PAYOUT', l.payout], ['RAILS_SEPOLIA_LEGACY_ESCROW', l.escrow],
-    ['RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', l.escrowPrevious],
+    ['RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', l.escrowPrevious], ['RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS', l.payoutPrevious],
   ];
   const set = named.filter((x): x is [string, string] => !!x[1]);
   for (const [k, a] of set) {
@@ -298,6 +304,7 @@ function pausables(d: MigrationDeps): [string, LegacyKind, string][] {
     ...(l.escrow ? [['legacy escrow', 'escrow', l.escrow] as [string, LegacyKind, string]] : []),
     ...(l.escrowPrevious ? [['previous escrow', 'escrow', l.escrowPrevious] as [string, LegacyKind, string]] : []),
     ['legacy payout', 'payout', l.payout],
+    ...(l.payoutPrevious ? [['previous payout', 'payout', l.payoutPrevious] as [string, LegacyKind, string]] : []),
   ];
 }
 
@@ -424,12 +431,13 @@ async function drain(d: MigrationDeps, s: State): Promise<Step> {
     d.log(`${what} ${at}: ${bal} swept into v2 vault ${sink.address}`);
   }
 
-  const float = await d.sepolia.balanceOf(l.payout);
-  if (float > 0n) {
+  for (const [what, , at] of pausables(d).filter((p) => p[1] === 'payout')) {
+    const float = await d.sepolia.balanceOf(at);
+    if (float === 0n) continue;
     await assertV2Target(d, s, SEPOLIA, sink.address);
-    const k = await needHolder(d, 'legacy payout', 'payout', l.payout, 'DEFAULT_ADMIN_ROLE', 'draining it');
-    await d.sepolia.write(k, 'payout', l.payout, 'drain', [sink.address, float]);
-    d.log(`legacy payout ${l.payout}: ${float} drained into v2 vault ${sink.address}`);
+    const k = await needHolder(d, what, 'payout', at, 'DEFAULT_ADMIN_ROLE', 'draining it');
+    await d.sepolia.write(k, 'payout', at, 'drain', [sink.address, float]);
+    d.log(`${what} ${at}: ${float} drained into v2 vault ${sink.address}`);
   }
 
   const waits: string[] = [];
@@ -810,6 +818,27 @@ async function sendTx(signer: ethers.NonceManager, call: () => Promise<ethers.Co
   return tx.hash;
 }
 
+/**
+ * What an unset _PREVIOUS variable leaves behind, in words: an earlier escrow
+ * or payout generation, if one exists, stays unpaused and in its deployer's
+ * hands (audit R-08). Printed before the run; neither is required, since a
+ * deployment may have had no earlier generation.
+ */
+export function previousLegacyWarnings(env: Record<string, string | undefined>): string[] {
+  const out: string[] = [];
+  if (!env.RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS) {
+    out.push('WARNING: RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS is unset: no previous escrow is paused, swept or renounced. '
+      + 'If an earlier DepositEscrow generation exists, it stays unpaused and administered by the key that deployed it, '
+      + 'which can still unpause it, sweep what lands in it and grant any role; set it to that escrow, or confirm there is none.');
+  }
+  if (!env.RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS) {
+    out.push('WARNING: RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS is unset: no previous payout is paused, drained or renounced. '
+      + 'If an earlier RedemptionPayout generation exists, it stays unpaused and administered by the key that deployed it, '
+      + 'which can still drain its float or pay it out to any address; set it to that payout, or confirm there is none.');
+  }
+  return out;
+}
+
 async function main() {
   const env = process.env;
   const required = [
@@ -820,7 +849,7 @@ async function main() {
   const rail = sepoliaRail();
   if (!rail) missing.push('the Sepolia rail (RAILS_SEPOLIA_*)');
   if (missing.length || !rail) { console.error(`custody:migrate: missing ${missing.join(', ')}`); process.exit(1); }
-  if (!env.RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS) console.log('WARNING: RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS is unset: no previous escrow is paused, swept or renounced');
+  for (const w of previousLegacyWarnings(env)) console.log(w);
 
   const drivers = reserveDrivers(DECIMALS);
   const sDrv = drivers.find((x) => x.network === SEPOLIA)!;
@@ -847,6 +876,7 @@ async function main() {
     legacy: {
       registry: env.RAILS_SEPOLIA_LEGACY_REGISTRY!, treasury: env.RAILS_SEPOLIA_LEGACY_TREASURY!, payout: env.RAILS_SEPOLIA_LEGACY_PAYOUT!,
       escrow: env.RAILS_SEPOLIA_LEGACY_ESCROW!, escrowPrevious: env.RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS || undefined,
+      payoutPrevious: env.RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS || undefined,
     },
     v2: [
       { name: 'RAILS_SEPOLIA_REGISTRY', address: env.RAILS_SEPOLIA_REGISTRY! }, { name: 'RAILS_SEPOLIA_FACTORY', address: env.RAILS_SEPOLIA_FACTORY! },

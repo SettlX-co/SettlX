@@ -233,7 +233,7 @@ const ROLE = (name: string) => ethers.id(name);
 const a = (n: number) => ethers.getAddress('0x' + n.toString(16).padStart(40, '0'));
 const SAFE = a(1); const OP = a(2); const CO = a(3); const COLD = a(4); const G1 = a(5); const G2 = a(6);
 const REG = a(7); const V1 = a(8); const S1 = a(9); const VOLD = a(10); const TREAS = a(11); const DEPLOYER = a(12);
-const GOV = a(13); const LESC = a(14); const LPAY = a(15); const LPREV = a(16);
+const GOV = a(13); const LESC = a(14); const LPAY = a(15); const LPREV = a(16); const LPPREV = a(17);
 const SENTINEL = '0x0000000000000000000000000000000000000001';
 
 const repoOf = (rows: { id: string; address: string; status: string; owners: string[] }[], keys: Record<string, string[]>): CustodyRepo => ({
@@ -262,12 +262,13 @@ function sepoliaWorld() {
   const has = (c: string) => async (role: string, who: string) => roles[c].some(([r, h]) => r === role && h.toLowerCase() === who.toLowerCase());
   const named = (...names: string[]) => Object.fromEntries(names.map((n) => [n, async () => ROLE(n)]));
   const balances: Record<string, bigint> = { [VOLD]: 0n, [TREAS]: 0n };
-  const paused: Record<string, boolean> = { [LESC]: true, [LPAY]: true, [LPREV]: true };
+  const paused: Record<string, boolean> = { [LESC]: true, [LPAY]: true, [LPREV]: true, [LPPREV]: true };
   // The legacy contracts' own role getters (null: no such getter), and who holds what there.
   const escrowRoles = () => ({ DEFAULT_ADMIN_ROLE: ADMIN_ROLE, SWEEPER_ROLE: ROLE('SWEEPER_ROLE'), PAUSER_ROLE: ROLE('PAUSER_ROLE') }) as Record<string, string | null>;
+  const payoutRoles = () => ({ DEFAULT_ADMIN_ROLE: ADMIN_ROLE, PAYER_ROLE: ROLE('PAYER_ROLE'), FUNDER_ROLE: ROLE('FUNDER_ROLE'), PAUSER_ROLE: ROLE('PAUSER_ROLE') }) as Record<string, string | null>;
   const legacyRoles: Record<string, Record<string, string | null>> = {
     [LESC]: escrowRoles(), [LPREV]: escrowRoles(),
-    [LPAY]: { DEFAULT_ADMIN_ROLE: ADMIN_ROLE, PAYER_ROLE: ROLE('PAYER_ROLE'), FUNDER_ROLE: ROLE('FUNDER_ROLE'), PAUSER_ROLE: ROLE('PAUSER_ROLE') },
+    [LPAY]: payoutRoles(), [LPPREV]: payoutRoles(),
     [TREAS]: { DEFAULT_ADMIN_ROLE: ADMIN_ROLE, EXECUTOR_ROLE: ROLE('EXECUTOR_ROLE'), PAUSER_ROLE: ROLE('PAUSER_ROLE') },
   };
   // After the migration: the old deployer and governance renounced everything; a guardian still pauses.
@@ -284,7 +285,7 @@ function sepoliaWorld() {
     config: {
       admin: SAFE, guardians: [G1, G2], forbidden: [DEPLOYER, GOV], legacyTreasury: TREAS, hotCeiling: '500000', governanceKeyInEnv: false, requiredDelay: DAY,
       minSafeThreshold: 2, safeSingletons: DEFAULT_SAFE_SINGLETONS, safeFallbackHandlers: DEFAULT_SAFE_FALLBACK_HANDLERS,
-      legacyPausable: [{ what: 'legacy escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW', kind: 'escrow', address: LESC }, { what: 'legacy payout', env: 'RAILS_SEPOLIA_LEGACY_PAYOUT', kind: 'payout', address: LPAY }, { what: 'previous escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', kind: 'escrow', address: LPREV }],
+      legacyPausable: [{ what: 'legacy escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW', kind: 'escrow', address: LESC }, { what: 'legacy payout', env: 'RAILS_SEPOLIA_LEGACY_PAYOUT', kind: 'payout', address: LPAY }, { what: 'previous escrow', env: 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', kind: 'escrow', address: LPREV }, { what: 'previous payout', env: 'RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS', kind: 'payout', address: LPPREV }],
     },
     registry: {
       hasRole: has('registry'), ...named('GUARDIAN_ROLE', 'FACTORY_ROLE') as any,
@@ -390,22 +391,23 @@ test('sepoliaFacts: the one key row must be owner 0\'s; retired vaults must hold
   expect(out).toMatch(/legacy Treasury still holds 9/);
 });
 
-test('sepoliaFacts: R-08, a legacy contract that is not paused is found', async () => {
+test.each<[string, () => string]>([['previous escrow', () => LPREV], ['previous payout', () => LPPREV]])('sepoliaFacts: R-08, a legacy contract that is not paused is found (%s)', async (what, at) => {
   const { deps, paused } = sepoliaWorld();
-  paused[LPREV] = false;
-  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`previous escrow ${LPREV} is not paused`));
+  paused[at()] = false;
+  expect(evaluate(await sepoliaFacts(deps)).join('\n')).toMatch(new RegExp(`${what} ${at()} is not paused`));
 });
 
 test('sepoliaFacts: optional checks whose env is unset are listed as not checked', async () => {
   const { deps } = sepoliaWorld();
   deps.config.forbidden = [];
   deps.config.legacyTreasury = undefined;
-  deps.config.legacyPausable = deps.config.legacyPausable.map((p) => (p.what === 'legacy payout' ? { ...p, address: undefined } : p));
+  deps.config.legacyPausable = deps.config.legacyPausable.map((p) => (p.what === 'legacy payout' || p.what === 'previous payout' ? { ...p, address: undefined } : p));
   const f = await sepoliaFacts(deps);
   expect(f.notChecked).toEqual([
     'forbidden addresses hold no role (CUSTODY_FORBIDDEN_ADDRESSES unset)',
     'legacy Treasury is empty and holds no forbidden role (RAILS_SEPOLIA_LEGACY_TREASURY unset)',
     'legacy payout is paused and holds no forbidden role (RAILS_SEPOLIA_LEGACY_PAYOUT unset)',
+    'previous payout is paused and holds no forbidden role (RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS unset)',
   ]);
   expect(evaluate(f)).toEqual([]);
 });
@@ -426,6 +428,7 @@ test('sepoliaFacts: R-08, a forbidden address still holding PAUSER on the legacy
 test.each<[string, () => string, string]>([
   ['legacy escrow', () => LESC, 'SWEEPER_ROLE'], ['previous escrow', () => LPREV, 'DEFAULT_ADMIN_ROLE'],
   ['legacy payout', () => LPAY, 'FUNDER_ROLE'], ['legacy payout', () => LPAY, 'PAYER_ROLE'],
+  ['previous payout', () => LPPREV, 'DEFAULT_ADMIN_ROLE'], ['previous payout', () => LPPREV, 'PAYER_ROLE'],
   ['legacy Treasury', () => TREAS, 'EXECUTOR_ROLE'], ['legacy Treasury', () => TREAS, 'PAUSER_ROLE'],
 ])('sepoliaFacts: R-08, a forbidden address holding a role on the %s is found (%#)', async (what, at, role) => {
   const { deps, legacyHeld, legacyRoles } = sepoliaWorld();

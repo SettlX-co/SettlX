@@ -71,13 +71,15 @@
  *     FACTORY/GUARDIAN, factory CREATOR, escrow SWEEPER/PAUSER, payout
  *     PAYER/FUNDER/PAUSER;
  *   - migration window only: the legacy Treasury is empty
- *     (RAILS_SEPOLIA_LEGACY_TREASURY) and the legacy escrow, payout and
- *     previous escrow are paused (R-08: RAILS_SEPOLIA_LEGACY_ESCROW,
- *     RAILS_SEPOLIA_LEGACY_PAYOUT, RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS);
- *     and on each of those four, no forbidden address holds any role the
- *     contract defines: DEFAULT_ADMIN, PAUSER (which could unpause), SWEEPER
- *     on an escrow, PAYER and FUNDER on a payout, EXECUTOR on the Treasury,
- *     each role id read from the contract's own getter.
+ *     (RAILS_SEPOLIA_LEGACY_TREASURY) and the legacy escrow and payout and
+ *     the previous escrow and payout are paused (R-08:
+ *     RAILS_SEPOLIA_LEGACY_ESCROW, RAILS_SEPOLIA_LEGACY_PAYOUT,
+ *     RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS,
+ *     RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS); and on each of those five, no
+ *     forbidden address holds any role the contract defines: DEFAULT_ADMIN,
+ *     PAUSER (which could unpause), SWEEPER on an escrow, PAYER and FUNDER
+ *     on a payout, EXECUTOR on the Treasury, each role id read from the
+ *     contract's own getter.
  *     Each optional check whose variable is unset, and each role a legacy
  *     contract has no getter for, prints "not checked".
  *
@@ -1037,6 +1039,7 @@ async function main() {
             pausable('legacy escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW', 'escrow'),
             pausable('legacy payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT', 'payout'),
             pausable('previous escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', 'escrow'),
+            pausable('previous payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS', 'payout'),
           ],
           hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
           governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),

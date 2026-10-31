@@ -5,7 +5,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { NotSent } from '../outcome';
 import {
-  DONE_PHASE, legacyStellarTransfer, migrate, newState,
+  DONE_PHASE, legacyStellarTransfer, migrate, newState, previousLegacyWarnings,
   type KeyName, type LegacyKind, type MigrationDeps, type MigrationRepo, type State,
 } from './migrate-custody-v2';
 
@@ -35,7 +35,7 @@ interface Write { as: KeyName; kind: LegacyKind; at: string; fn: string; args: u
 function fakeEvm() {
   const chainId = 11155111n;
   const keys: Record<KeyName, string> = { gov: rnd(), deployer: rnd(), operator: rnd() };
-  const legacy = { registry: rnd(), treasury: rnd(), payout: rnd(), escrow: rnd(), escrowPrevious: rnd() };
+  const legacy = { registry: rnd(), treasury: rnd(), payout: rnd(), escrow: rnd(), escrowPrevious: rnd(), payoutPrevious: rnd() as string | undefined };
   const token = rnd();
   const balances = new Map<string, bigint>();
   const roles = new Set<string>();
@@ -262,6 +262,7 @@ function setup() {
   w.entries.set(lc(w.legacy.payout), { kind: 2, activeAt: 0 });
   w.setBal(w.legacy.payout, 300n);
   w.setBal(w.legacy.escrow, 40n);
+  w.setBal(w.legacy.payoutPrevious!, 7n);
   w.setBal(w.legacy.treasury, 5_000_000n);
   w.escrowRegistry.set(lc(w.legacy.escrow), w.legacy.registry);
   w.escrowRegistry.set(lc(w.legacy.escrowPrevious), w.legacy.registry);
@@ -274,6 +275,8 @@ function setup() {
   for (const rl of ['DEFAULT_ADMIN_ROLE', 'PAUSER_ROLE']) w.grant(w.legacy.escrow, rl, gov);
   w.grant(w.legacy.escrow, 'SWEEPER_ROLE', operator);
   for (const rl of ['DEFAULT_ADMIN_ROLE', 'PAUSER_ROLE', 'SWEEPER_ROLE']) w.grant(w.legacy.escrowPrevious, rl, deployer);
+  // The payout generation before (R-08: 0xd016), administered by the old deployer.
+  for (const rl of ['DEFAULT_ADMIN_ROLE', 'PAUSER_ROLE', 'FUNDER_ROLE']) w.grant(w.legacy.payoutPrevious!, rl, deployer);
   for (const rl of ['DEFAULT_ADMIN_ROLE', 'PAUSER_ROLE', 'EXECUTOR_ROLE']) w.grant(w.legacy.treasury, rl, deployer);
   // A refill the old runner left pending.
   r.moves.push({ id: 'old-refill', network: SEP, fromVault: evmIds[0], toAddress: w.legacy.payout, toVault: null, amount: '10', reason: 'REFILL', status: 'PROPOSED', readyAt: new Date(), ref: '0x01', signed: null });
@@ -368,6 +371,13 @@ describe('phase 1: the v2 vaults', () => {
     expect(f.r.rows.filter((x) => x.replaces === f.evmIds[0])).toHaveLength(1);
   });
 
+  test('a previous payout that is the legacy payout itself is refused before anything is sent', async () => {
+    const f = setup();
+    f.deps.sepolia.legacy = { ...f.deps.sepolia.legacy, payoutPrevious: f.deps.sepolia.legacy.payout };
+    await expect(f.run()).rejects.toThrow(/RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS and RAILS_SEPOLIA_LEGACY_PAYOUT are the same address|RAILS_SEPOLIA_LEGACY_PAYOUT and RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS are the same address/);
+    expect(f.w.writes).toHaveLength(0);
+  });
+
   test('a legacy address that is a custody v2 contract is refused before anything is sent', async () => {
     const f = setup();
     f.deps.sepolia.legacy = { ...f.deps.sepolia.legacy, payout: f.deps.sepolia.v2[1].address };
@@ -426,7 +436,7 @@ describe('phase 3: draining', () => {
     expect(ours.map((m) => m.reason)).toEqual(['ROTATION', 'ROTATION']);
   });
 
-  test('the escrows and the payout are paused first, then the escrow and the payout float are swept into the v2 vault', async () => {
+  test('the escrows and the payouts are paused first, then the escrow and both payouts\' float are swept into the v2 vault', async () => {
     const f = setup();
     await f.run();
     f.w.t += REGISTRY_DELAY + 1;
@@ -434,13 +444,16 @@ describe('phase 3: draining', () => {
     const sink = f.v2Of(f.evmIds[0]).address;
     expect(f.w.bal(f.w.legacy.escrow)).toBe(0n);
     expect(f.w.bal(f.w.legacy.payout)).toBe(0n);
-    expect(f.w.bal(sink)).toBe(340n);
-    for (const c of [f.w.legacy.escrow, f.w.legacy.escrowPrevious, f.w.legacy.payout]) expect(f.w.paused.has(lc(c))).toBe(true);
+    expect(f.w.bal(f.w.legacy.payoutPrevious!)).toBe(0n);
+    expect(f.w.bal(sink)).toBe(347n);
+    for (const c of [f.w.legacy.escrow, f.w.legacy.escrowPrevious, f.w.legacy.payout, f.w.legacy.payoutPrevious!]) expect(f.w.paused.has(lc(c))).toBe(true);
     const idx = (fn: string, at: string) => f.w.writes.findIndex((x) => x.fn === fn && lc(x.at) === lc(at));
     expect(idx('pause', f.w.legacy.escrow)).toBeLessThan(idx('sweepTo', f.w.legacy.escrow));
     expect(idx('pause', f.w.legacy.payout)).toBeLessThan(idx('drain', f.w.legacy.payout));
+    expect(idx('pause', f.w.legacy.payoutPrevious!)).toBeLessThan(idx('drain', f.w.legacy.payoutPrevious!));
     expect(f.writesOf('sweepTo')[0].as).toBe('operator'); // the key holding SWEEPER
-    expect(f.writesOf('drain')[0].as).toBe('gov');
+    expect(f.writesOf('drain', f.w.legacy.payout)[0].as).toBe('gov');
+    expect(f.writesOf('drain', f.w.legacy.payoutPrevious!)[0].as).toBe('deployer'); // its admin
     expect(f.w.paused.has(lc(f.w.legacy.treasury))).toBe(false); // its execute needs it unpaused
   });
 
@@ -513,16 +526,16 @@ describe('the end', () => {
 
     // Funds: every legacy source empty, everything in v2 vaults.
     for (const v of f.evm) expect(f.w.bal(v.address)).toBe(0n);
-    for (const c of [f.w.legacy.treasury, f.w.legacy.payout, f.w.legacy.escrow]) expect(f.w.bal(c)).toBe(0n);
-    expect(f.w.bal(f.v2Of(f.evmIds[0]).address)).toBe(1_000_000n + 340n + 5_000_000n);
+    for (const c of [f.w.legacy.treasury, f.w.legacy.payout, f.w.legacy.escrow, f.w.legacy.payoutPrevious!]) expect(f.w.bal(c)).toBe(0n);
+    expect(f.w.bal(f.v2Of(f.evmIds[0]).address)).toBe(1_000_000n + 347n + 5_000_000n);
 
     // Roles: none of the three keys holds any role on any legacy contract; all four pausables paused.
-    for (const c of Object.values(f.w.legacy)) {
+    for (const c of Object.values(f.w.legacy) as string[]) {
       for (const k of Object.values(f.w.keys)) expect(f.w.rolesOf(c, k)).toEqual([]);
     }
-    for (const c of [f.w.legacy.treasury, f.w.legacy.payout, f.w.legacy.escrow, f.w.legacy.escrowPrevious]) expect(f.w.paused.has(lc(c))).toBe(true);
+    for (const c of [f.w.legacy.treasury, f.w.legacy.payout, f.w.legacy.escrow, f.w.legacy.escrowPrevious, f.w.legacy.payoutPrevious!]) expect(f.w.paused.has(lc(c))).toBe(true);
     // Admin is renounced last on each contract.
-    for (const c of Object.values(f.w.legacy)) {
+    for (const c of Object.values(f.w.legacy) as string[]) {
       const mine = f.writesOf('renounceRole', c);
       expect(mine.length).toBeGreaterThan(0);
       const adminAt = mine.findIndex((x) => x.args[0] === ADMIN);
@@ -560,9 +573,13 @@ describe('the end', () => {
     const f = setup();
     f.w.paused.add(lc(f.w.legacy.escrow));
     f.w.revoke(f.w.legacy.escrowPrevious, 'SWEEPER_ROLE', f.w.keys.deployer);
+    f.w.paused.add(lc(f.w.legacy.payoutPrevious!));
+    f.w.revoke(f.w.legacy.payoutPrevious!, 'FUNDER_ROLE', f.w.keys.deployer);
     await f.drive();
     expect(f.writesOf('pause', f.w.legacy.escrow)).toHaveLength(0);
+    expect(f.writesOf('pause', f.w.legacy.payoutPrevious!)).toHaveLength(0);
     expect(f.writesOf('renounceRole', f.w.legacy.escrowPrevious).map((x) => x.args[0])).toEqual([role('PAUSER_ROLE'), ADMIN]);
+    expect(f.writesOf('renounceRole', f.w.legacy.payoutPrevious!).map((x) => x.args[0])).toEqual([role('PAUSER_ROLE'), ADMIN]);
     // Each pausable paused exactly once over the whole migration, however many runs it took.
     for (const c of [f.w.legacy.treasury, f.w.legacy.payout, f.w.legacy.escrowPrevious]) expect(f.writesOf('pause', c)).toHaveLength(1);
   });
@@ -578,7 +595,7 @@ describe('failures stop the run, and the rerun resumes', () => {
     expect(f.load().phase).toBe(3);
     await f.drive();
     for (const v of f.evm.slice(0, 2)) expect(f.writesOf('propose', v.address)).toHaveLength(1);
-    expect(f.writesOf('drain')).toHaveLength(1);
+    expect(f.writesOf('drain')).toHaveLength(2); // the payout and the previous payout, once each
     expect(f.writesOf('sweepTo')).toHaveLength(1);
     expect(f.x.paid).toHaveLength(1);
     expect(f.w.bal(f.w.legacy.treasury)).toBe(0n);
@@ -594,7 +611,7 @@ describe('failures stop the run, and the rerun resumes', () => {
     await f.drive();
     expect(f.writesOf('propose', f.evm[0].address)).toHaveLength(1);
     expect(f.writesOf('execute', f.evm[0].address)).toHaveLength(1);
-    expect(f.w.bal(f.v2Of(f.evmIds[0]).address)).toBe(1_000_000n + 340n + 5_000_000n);
+    expect(f.w.bal(f.v2Of(f.evmIds[0]).address)).toBe(1_000_000n + 347n + 5_000_000n);
   });
 
   test('a vault proposal that never reached the chain is sent again with the same salt, so it can land only once', async () => {
@@ -742,5 +759,27 @@ describe('legacyStellarTransfer', () => {
     await expect(legacyStellarTransfer({ server: f.server, passphrase: Networks.TESTNET, sponsor: Keypair.random() },
       StrKey.encodeContract(Buffer.alloc(32, 1)), Keypair.random().publicKey(), [Keypair.random(), Keypair.random()],
       StrKey.encodeContract(Buffer.alloc(32, 2)), 1n)).rejects.toThrow(NotSent);
+  });
+});
+
+describe('R-08: the previous payout generation (RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS)', () => {
+  test('unset, nothing is sent to it, and the rest of the migration still runs to done', async () => {
+    const f = setup();
+    const prev = f.w.legacy.payoutPrevious!;
+    f.deps.sepolia.legacy = { ...f.deps.sepolia.legacy, payoutPrevious: undefined };
+    await f.drive();
+    expect(f.load().phase).toBe(DONE_PHASE);
+    expect(f.w.writes.filter((x) => lc(x.at) === lc(prev))).toEqual([]);
+    expect(f.w.bal(prev)).toBe(7n); // left as it was: what the warning says
+  });
+
+  test('either _PREVIOUS unset is a warning that names what stays live, and who can still move it', () => {
+    const both = previousLegacyWarnings({});
+    expect(both).toHaveLength(2);
+    expect(both[0]).toMatch(/^WARNING: RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS is unset: no previous escrow is paused, swept or renounced\. If an earlier DepositEscrow generation exists, it stays unpaused and administered by the key that deployed it/);
+    expect(both[1]).toMatch(/^WARNING: RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS is unset: no previous payout is paused, drained or renounced\. If an earlier RedemptionPayout generation exists, it stays unpaused and administered by the key that deployed it, which can still drain its float or pay it out to any address/);
+    expect(previousLegacyWarnings({ RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS: '0x1' })).toEqual([both[1]]);
+    expect(previousLegacyWarnings({ RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS: '0x2' })).toEqual([both[0]]);
+    expect(previousLegacyWarnings({ RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS: '0x1', RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS: '0x2' })).toEqual([]);
   });
 });
