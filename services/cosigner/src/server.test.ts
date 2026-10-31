@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -22,6 +22,9 @@ const hotFacts = (p: Partial<BaseFacts> = {}): BaseFacts => ({
   destinationFromRegistry: false, destinationOwnersOk: false, destinationOwnersNext: false, destinationOwnersHealthy: false, destinationCompromised: false, hotBalance: 0n,
   sourceServerHealthy: true, ...p,
 });
+
+/** Every line of the audit log file of `d`, parsed. */
+const logLines = (d: Deps) => readFileSync((d.audit as any).path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
 function deps(overrides: Partial<Deps> = {}): Deps {
   return {
@@ -115,7 +118,7 @@ test('a move out of a vault whose server key is declared is refused, logged, and
   const r = await call(port, EVM, evmBody());
   expect(r).toEqual({ status: 403, json: { error: 'source server key declared' } });
   expect(d.audit.signedSince('ethereum-sepolia', 0)).toBe(0n);
-  expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
+  expect(d.audit.openRefills('ethereum-sepolia')).toEqual([]);
 });
 
 test('a rotation out of such a vault into a co-owned registry vault is signed, and counts toward no refill limit', async () => {
@@ -124,7 +127,7 @@ test('a rotation out of such a vault into a co-owned registry vault is signed, a
   const port = await start(d);
   expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
   expect(d.audit.signedSince('ethereum-sepolia', 0)).toBe(0n);
-  expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
+  expect(d.audit.openRefills('ethereum-sepolia')).toEqual([]);
   expect((await call(port, EVM, evmBody({ reason: 'SPREAD' }))).json).toEqual({ error: 'source server key declared' });
 });
 
@@ -134,7 +137,7 @@ test('a rotation out of a delisted registry vault is signed; a spread or refill 
   const port = await start(d);
   expect((await call(port, EVM, evmBody({ reason: 'ROTATION' }))).status).toBe(200);
   expect((await call(port, EVM, evmBody({ reason: 'SPREAD' }))).json).toEqual({ error: 'vault not listed' });
-  expect(d.audit.signedRefills('ethereum-sepolia')).toEqual([]);
+  expect(d.audit.openRefills('ethereum-sepolia')).toEqual([]);
 });
 
 test('a rotation into a vault of the next co-signer is signed; a spread into it is refused', async () => {
@@ -332,7 +335,7 @@ test('signs a propose authorisation that the policy allows, exactly as asked', a
 
   expect(d.audit.signedSince('stellar-testnet', 0)).toBe(5n);
   expect([...d.audit.proposalsSigned('stellar-testnet')]).toEqual([`${e.vault}:${'cd'.repeat(32)}`]);
-  expect(d.audit.signedRefills('stellar-testnet')[0].validUntil).toBe(1050);
+  expect(d.audit.openRefills('stellar-testnet')[0].validUntil).toBe(1050);
 });
 
 test('refuses anything but a plain propose with this key as the second signer', async () => {
@@ -372,8 +375,31 @@ test('a Stellar policy violation is refused and logged under the vault transfer 
   expect(r.status).toBe(403);
   expect(r.json.error).toBe('destination not listed');
   expect(d.audit.proposalsSigned('stellar-testnet').size).toBe(0);
-  expect(d.audit.records('stellar-testnet').map((x) => [x.id, x.decision]))
-    .toEqual([[`${e.vault}:${'cd'.repeat(32)}`, 'refused: destination not listed']]);
+  expect(logLines(d).map((x) => [x.network, x.id, x.decision, x.count]))
+    .toEqual([['stellar-testnet', `${e.vault}:${'cd'.repeat(32)}`, 'refused: destination not listed', 1]]);
+});
+
+// Review rr2 M4, the PoC inverted: refusals that cost no chain read cannot grow the log without bound.
+test('a stream of refused requests writes one line a minute per refusal, with its count', async () => {
+  let now = Date.now();
+  let rpcReads = 0;
+  const d = deps({ now: () => now });
+  d.stellar!.latestLedger = async () => { rpcReads++; return 1000; };
+  d.stellar!.facts = async () => { rpcReads++; return hotFacts(); };
+  const port = await start(d);
+  // fn is not `propose`: refused on its shape, before any chain read. Signed at the co-signer's own clock.
+  const junk = () => {
+    const s = JSON.stringify(xlmBody(proposeEntry({ credential: me, fn: 'x'.repeat(32) }).xdr));
+    return send(port, XLM, s, { ...signRequest(key, 'POST', XLM, s, now) });
+  };
+  for (let i = 0; i < 200; i++) expect((await junk()).status).toBe(403);
+  now += 61_000;
+  expect((await junk()).status).toBe(403);
+  expect(rpcReads).toBe(0);
+  expect(logLines(d).map((x) => [x.decision, x.count])).toEqual([
+    ['refused: only propose is co-signed', 1],
+    ['refused: only propose is co-signed', 200],
+  ]);
 });
 
 test('an expired authorisation frees only itself: the same transfer signed again counts as pending', async () => {

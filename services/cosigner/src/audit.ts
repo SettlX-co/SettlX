@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, readSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 /**
@@ -18,6 +18,19 @@ import { createHash } from 'node:crypto';
  * hands a signature out after that, so a signature never exists that the log
  * does not know about. A crash mid-write leaves a torn last line; `open` then
  * refuses the file (fail closed) and a human decides.
+ *
+ * Refusals are bounded: whoever holds the HMAC key can have requests refused
+ * as fast as it likes, at no chain cost. `refuse` writes at most one line per
+ * (network, refusal) per REFUSAL_WINDOW_MS; that line's `count` is the
+ * refusals it stands for -- itself and those suppressed since the previous
+ * line of its kind. A suppressed refusal is first written in that next
+ * line's count; the count of those suppressed when the process stops is
+ * lost. Signed lines are never aggregated.
+ *
+ * `open` reads the file line by line, never as one string, and keeps only
+ * what the policy and the monitor need: the signed REFILLs of the last two
+ * days (the 24 h total), the signed refills not yet settled on chain, and the
+ * ids of every signature (proposalsSigned). Refusals are written, not kept.
  */
 export class AuditBroken extends Error {}
 /** A write to the log failed earlier: nothing more is signed until the service restarts and re-reads the file. */
@@ -32,50 +45,121 @@ export interface AuditRecord {
   decision: string;
   /** Stellar only: the last ledger at which the signed authorisation can be used. */
   validUntil?: number;
+  /** Refusals only (absent from lines older than aggregation): how many refusals this line stands for. */
+  count?: number;
 }
 type Line = AuditRecord & { prev: string; hash: string };
 
 const GENESIS = '0'.repeat(64);
 const hashOf = (r: AuditRecord, prev: string) => createHash('sha256').update(prev + JSON.stringify(r)).digest('hex');
 
+/** At most one refusal line per (network, refusal) per this long. */
+export const REFUSAL_WINDOW_MS = 60_000;
+const DAY = 24 * 3600 * 1000;
+/**
+ * How far back signed refills stay in memory for signedSince: the 24 h
+ * window, plus a day's margin so a clock that steps back does not shrink it.
+ */
+const KEEP_MS = 2 * DAY;
+/** No line is this long; a "line" that is, is not one, and is not buffered whole. */
+const MAX_LINE = 64 * 1024;
+
+/** Calls `each` with every line of the file (no newline) and its 1-based number, 64 KiB at a time. */
+function eachLine(path: string, each: (text: string, n: number) => void): void {
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(64 * 1024);
+    let rest = Buffer.alloc(0);
+    let n = 0;
+    for (;;) {
+      const got = readSync(fd, buf, 0, buf.length, null);
+      if (got === 0) break;
+      const chunk = Buffer.concat([rest, buf.subarray(0, got)]);
+      let start = 0;
+      for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, start)) {
+        each(chunk.toString('utf8', start, nl), ++n);
+        start = nl + 1;
+      }
+      rest = chunk.subarray(start);
+      if (rest.length > MAX_LINE) throw new AuditBroken(`audit log broken at line ${n + 1}: longer than ${MAX_LINE} bytes`);
+    }
+    if (rest.length > 0) each(rest.toString('utf8'), ++n); // a torn last line: refused by the caller
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export class AuditLog {
   private poisoned = false;
+  /** Hash of the last line: the next line's `prev`. */
+  private last = GENESIS;
+  /** The newest `at` written: "now" for trimming `recent`. */
+  private newest = -Infinity;
+  /** Ids of every transfer signed, per network. */
+  private readonly ids = new Map<string, Set<string>>();
+  /** Signed REFILLs of the last KEEP_MS, oldest first. */
+  private recent: { network: string; at: number; amount: bigint }[] = [];
+  /** Signed REFILLs not yet settled on chain, by line hash, oldest first. */
+  private readonly unsettled = new Map<string, AuditRecord & { hash: string }>();
+  /** Per `network\nrefusal`: when its last line was written, and the refusals suppressed since. */
+  private readonly refusals = new Map<string, { at: number; suppressed: number }>();
 
-  private constructor(private readonly path: string, private readonly lines: Line[]) {}
+  private constructor(private readonly path: string) {}
 
   static open(path: string): AuditLog {
     closeSync(openSync(path, 'a', 0o600)); // create if missing, owner-only
-    const lines: Line[] = [];
-    let prev = GENESIS;
-    for (const [i, text] of readFileSync(path, 'utf8').split('\n').entries()) {
-      if (text === '') continue;
+    const log = new AuditLog(path);
+    eachLine(path, (text, i) => {
+      if (text === '') return;
       let l: Line;
-      try { l = JSON.parse(text); } catch { throw new AuditBroken(`audit log broken at line ${i + 1}: not JSON`); }
-      if (typeof l !== 'object' || l === null || Array.isArray(l)) throw new AuditBroken(`audit log broken at line ${i + 1}`);
+      try { l = JSON.parse(text); } catch { throw new AuditBroken(`audit log broken at line ${i}: not JSON`); }
+      if (typeof l !== 'object' || l === null || Array.isArray(l)) throw new AuditBroken(`audit log broken at line ${i}`);
       const { prev: p, hash, ...rec } = l;
-      if (p !== prev || hash !== hashOf(rec, prev)) throw new AuditBroken(`audit log broken at line ${i + 1}`);
-      lines.push(l);
-      prev = hash;
+      if (p !== log.last || hash !== hashOf(rec, log.last)) throw new AuditBroken(`audit log broken at line ${i}`);
+      log.last = hash;
+      log.remember(rec, hash);
+    });
+    return log;
+  }
+
+  /** Keeps what a line means for the policy and the monitor; drops the rest. */
+  private remember(r: AuditRecord, hash: string): void {
+    this.newest = Math.max(this.newest, r.at);
+    if (r.decision === 'signed') {
+      let ids = this.ids.get(r.network);
+      if (!ids) this.ids.set(r.network, (ids = new Set()));
+      ids.add(r.id);
+      if (r.reason === 'REFILL') {
+        this.recent.push({ network: r.network, at: r.at, amount: BigInt(r.amount) });
+        this.unsettled.set(hash, { ...r, hash });
+      }
+    } else {
+      this.refusals.set(`${r.network}\n${r.decision}`, { at: r.at, suppressed: 0 });
     }
-    return new AuditLog(path, lines);
+    let drop = 0;
+    while (drop < this.recent.length && this.recent[drop].at < this.newest - KEEP_MS) drop++;
+    if (drop > 0) this.recent = this.recent.slice(drop);
   }
 
   /**
-   * Writes and fsyncs the record; returns its hash. Any failure poisons the
-   * log for this process: the file may now hold a partial line, or a line
-   * this object does not know about, so every later append -- and with it
-   * every signature -- is refused until a restart re-reads and re-checks it.
+   * Writes and fsyncs the record; returns its hash. Any failure -- a short
+   * write included, which would leave a torn line -- poisons the log for this
+   * process: the file may now hold a partial line, or a line this object does
+   * not know about, so every later append -- and with it every signature --
+   * is refused until a restart re-reads and re-checks it.
    */
   append(rec: AuditRecord): string {
     if (this.poisoned) throw new AuditPoisoned('an audit log write failed earlier; restart required');
-    const prev = this.lines.at(-1)?.hash ?? GENESIS;
     const clean: AuditRecord = { ...rec };
     if (clean.validUntil === undefined) delete clean.validUntil;
-    const line: Line = { ...clean, prev, hash: hashOf(clean, prev) };
+    if (clean.count === undefined) delete clean.count;
+    const line: Line = { ...clean, prev: this.last, hash: hashOf(clean, this.last) };
+    const bytes = Buffer.from(JSON.stringify(line) + '\n', 'utf8');
     try {
       const fd = openSync(this.path, 'a', 0o600);
       try {
-        writeSync(fd, JSON.stringify(line) + '\n');
+        const written = writeSync(fd, bytes);
+        if (written !== bytes.length) throw new Error(`audit log short write: ${written} of ${bytes.length} bytes`);
         fsyncSync(fd);
       } finally {
         closeSync(fd);
@@ -84,37 +168,48 @@ export class AuditLog {
       this.poisoned = true;
       throw e;
     }
-    this.lines.push(line);
+    this.last = line.hash;
+    this.remember(clean, line.hash);
     return line.hash;
+  }
+
+  /**
+   * Logs a refused request, aggregated (see the header): writes a line with
+   * its `count` and returns its hash, or returns null when a line of the same
+   * network and refusal was written less than REFUSAL_WINDOW_MS before (by
+   * the records' own `at`) and this refusal is only counted.
+   */
+  refuse(rec: AuditRecord): string | null {
+    const s = this.refusals.get(`${rec.network}\n${rec.decision}`);
+    if (s && Math.abs(rec.at - s.at) < REFUSAL_WINDOW_MS) { s.suppressed++; return null; }
+    return this.append({ ...rec, count: 1 + (s?.suppressed ?? 0) });
   }
 
   isPoisoned(): boolean {
     return this.poisoned;
   }
 
-  private signed(network: string): Line[] {
-    return this.lines.filter((l) => l.network === network && l.decision === 'signed');
-  }
-
-  /** Sum of REFILL amounts signed on `network` at or after `sinceMs`. */
+  /** Sum of REFILL amounts signed on `network` at or after `sinceMs` (at most two days before the newest record). */
   signedSince(network: string, sinceMs: number): bigint {
-    return this.signed(network)
-      .filter((l) => l.reason === 'REFILL' && l.at >= sinceMs)
-      .reduce((t, l) => t + BigInt(l.amount), 0n);
+    return this.recent.filter((r) => r.network === network && r.at >= sinceMs).reduce((t, r) => t + r.amount, 0n);
   }
 
-  /** Every REFILL ever signed on `network`, oldest first, each with its own line hash (unique per signature). */
-  signedRefills(network: string): (AuditRecord & { hash: string })[] {
-    return this.signed(network).filter((l) => l.reason === 'REFILL').map(({ prev: _p, ...rec }) => rec);
+  /**
+   * Every REFILL signed on `network` and not yet `settle`d, oldest first, each
+   * with its own line hash (unique per signature). After a restart that is
+   * every refill in the file, until the server has checked each on chain once.
+   */
+  openRefills(network: string): (AuditRecord & { hash: string })[] {
+    return [...this.unsettled.values()].filter((r) => r.network === network);
   }
 
-  /** Every record of `network`, signed or refused, oldest first. */
-  records(network: string): AuditRecord[] {
-    return this.lines.filter((l) => l.network === network).map(({ prev: _p, hash: _h, ...rec }) => rec);
+  /** The refill of line `hash` is final on chain (spent, or expired unused): it no longer counts as pending. */
+  settle(hash: string): void {
+    this.unsettled.delete(hash);
   }
 
   /** Ids of every transfer signed on `network`, whatever the reason. */
-  proposalsSigned(network: string): Set<string> {
-    return new Set(this.signed(network).map((l) => l.id));
+  proposalsSigned(network: string): ReadonlySet<string> {
+    return this.ids.get(network) ?? new Set();
   }
 }

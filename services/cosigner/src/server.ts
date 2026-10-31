@@ -102,11 +102,11 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
     return task();
   });
 
-  // What is final is never asked again. A spent id is final for every record
-  // of it (that id can never run again); an expired authorisation is final
-  // only for its own record (line hash): the same id may be signed again later.
+  // What is final is never asked again: its record is settled in the audit
+  // log. A spent id is final for every record of it, later ones included (that
+  // id can never run again); an expired authorisation is final only for its
+  // own record (line hash): the same id may be signed again later.
   const spentIds = new Set<string>();
-  const expiredRecords = new Set<string>();
 
   /**
    * Refills this co-signer signed on `network` that are not settled on chain.
@@ -119,14 +119,14 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
    * the ceiling plus every refill executed in the gap.
    */
   async function pendingRefills(network: string, settled: (r: AuditRecord) => Promise<Settlement>): Promise<bigint> {
-    const open = d.audit.signedRefills(network)
-      .filter((r) => !spentIds.has(`${network}|${r.id}`) && !expiredRecords.has(r.hash));
-    const states = await Promise.all(open.map((r) => read(settled(r), 'settlement read')));
+    const open = d.audit.openRefills(network);
+    const states = await Promise.all(open.map((r) => (spentIds.has(`${network}|${r.id}`)
+      ? Promise.resolve<Settlement>('spent') : read(settled(r), 'settlement read'))));
     let sum = 0n;
     open.forEach((r, i) => {
       if (states[i] === 'spent') spentIds.add(`${network}|${r.id}`);
-      else if (states[i] === 'expired') expiredRecords.add(r.hash);
-      else sum += BigInt(r.amount);
+      if (states[i] === 'open') sum += BigInt(r.amount);
+      else d.audit.settle(r.hash);
     });
     return sum;
   }
@@ -158,7 +158,7 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
       const decision = decide({ network, vault, to, amount, reason }, { ...facts, pendingRefills: pending },
         limits, d.audit.signedSince(network, d.now() - DAY));
       if (!decision.ok) {
-        d.audit.append({ ...base, decision: `refused: ${decision.reason}` });
+        d.audit.refuse({ ...base, decision: `refused: ${decision.reason}` });
         throw new Refusal(403, decision.reason!);
       }
       // Exactly the values the policy approved, and only ever the Transfer type.
@@ -185,7 +185,7 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
     return serial(network, async () => {
       const base = { at: d.now(), network, kind: 'stellar' as const, reason, vault: p.vault, to: p.to, amount: p.amount.toString(), id: `${p.vault}:${p.salt}` };
       const refuse = (why: string): never => {
-        d.audit.append({ ...base, decision: `refused: ${why}` });
+        d.audit.refuse({ ...base, decision: `refused: ${why}` });
         throw new Refusal(403, why);
       };
       const shape = p.fn !== 'propose' ? 'only propose is co-signed'
