@@ -508,6 +508,12 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
     await page(pending[0], true);
     pending.shift();
   }
+  // The head and the logs must come from the same node: behind a load
+  // balancer, a backend that lags can answer getLogs for blocks it does not
+  // have yet with nothing, and the cursor would pass them. Unlike Stellar's
+  // getEvents, an EVM getLogs answer does not say how far its node had got,
+  // so this cannot be checked here: the runbook requires SEPOLIA_RPC to be a
+  // single node, not a balanced endpoint.
   const latest = await rpcRead(src.getBlock('latest'), 'getBlock');
   if (!latest) throw new Error('the RPC has no latest block');
   const stale = head(latest.number, latest.timestamp);
@@ -571,9 +577,19 @@ export interface StellarWatch {
 const sym = (s: string) => nativeToScVal(s, { type: 'symbol' }).toXDR('base64');
 const native = (v: xdr.ScVal | undefined) => (v === undefined ? undefined : scValToNative(v));
 
-/** Every event matching `filters` in ledgers [start, head], following the cursor across pages. */
-async function* eventsIn(src: StellarEventSource, filters: rpc.Api.EventFilter[], start: number, head: number, limit: number) {
+/**
+ * Every event matching `filters` in ledgers [start, head], following the
+ * cursor across pages. `seen.latest` is lowered to the lowest latestLedger
+ * any response reports: the ledgers the answering backend actually had.
+ */
+async function* eventsIn(src: StellarEventSource, filters: rpc.Api.EventFilter[], start: number, head: number, limit: number,
+  seen: { latest: number }) {
+  const note = (r: rpc.Api.GetEventsResponse) => {
+    const l = Number(r.latestLedger);
+    seen.latest = Number.isFinite(l) ? Math.min(seen.latest, l) : -Infinity; // no latestLedger: trust no ledger
+  };
   let r = await rpcRead(src.getEvents({ startLedger: start, filters, limit }), 'getEvents');
+  note(r);
   for (;;) {
     let pastHead = false;
     for (const e of r.events) {
@@ -582,13 +598,24 @@ async function* eventsIn(src: StellarEventSource, filters: rpc.Api.EventFilter[]
     }
     if (pastHead || r.events.length < limit) return;
     r = await rpcRead(src.getEvents({ cursor: r.cursor, filters, limit }), 'getEvents');
+    note(r);
   }
 }
 
-/** Page on everything in ledgers [startLedger, head]. Throws (cursor must not move) if any read or page fails. */
+/**
+ * Page on everything in ledgers [startLedger, head]. Throws (cursor must not
+ * move) if any read or page fails. Returns the last ledger the reads really
+ * covered: `head`, or less when a getEvents answer says its backend only had
+ * ledgers up to an earlier one. Behind a load balancer, getLatestLedger and
+ * getEvents can reach different backends; one that lags returns fewer events
+ * than exist and looks complete, so the cursor must stop where it said it
+ * stopped. (An event past that ledger, from a backend that had it, may then
+ * be paged twice: a duplicate, never a loss.)
+ */
 export async function pollStellar(src: StellarEventSource, w: StellarWatch, audit: AuditLog, page: Page,
-  startLedger: number, head: number, pageSize = 200): Promise<void> {
-  for await (const e of eventsIn(src, [{ type: 'contract', contractIds: [w.registry] }], startLedger, head, pageSize)) {
+  startLedger: number, head: number, pageSize = 200): Promise<number> {
+  const seen = { latest: Infinity };
+  for await (const e of eventsIn(src, [{ type: 'contract', contractIds: [w.registry] }], startLedger, head, pageSize, seen)) {
     const name = String(native(e.topic[0]));
     const who = e.topic[1] ? ` ${fmt(native(e.topic[1]))}` : '';
     await page(`Stellar registry ${name}:${who} ${fmt(native(e.value))} (tx ${e.txHash})`, true);
@@ -596,7 +623,7 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
 
   const vaultTopics = ['proposed', 'rescue', 'cosigned'].map((n) => [sym(n), '*']);
   const built = new Map<string, boolean>();
-  for await (const e of eventsIn(src, [{ type: 'contract', topics: vaultTopics }], startLedger, head, pageSize)) {
+  for await (const e of eventsIn(src, [{ type: 'contract', topics: vaultTopics }], startLedger, head, pageSize, seen)) {
     const vault = e.contractId?.contractId() ?? '';
     if (!vault || vault === w.registry) continue;
     // A failed read aborts the pass rather than skipping the vault's events.
@@ -613,6 +640,7 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
       await page(`Stellar vault ${vault} ${name} id=${id} by=${fmt(native(e.value))} (tx ${e.txHash})`, true);
     }
   }
+  return Math.min(head, seen.latest);
 }
 
 /**
@@ -636,12 +664,15 @@ export async function stellarStep(src: StellarHeadSource, w: StellarWatch, audit
     onCursor(cur.lastDone);
   }
   if (head > cur.lastDone) {
-    await pollStellar(src, w, audit, page, cur.lastDone + 1, head, pageSize);
-    cur.lastDone = head;
-    onCursor(head);
+    // Never past the ledger the events backend itself reported (pollStellar).
+    const reached = await pollStellar(src, w, audit, page, cur.lastDone + 1, head, pageSize);
+    if (reached > cur.lastDone) {
+      cur.lastDone = reached;
+      onCursor(reached);
+    }
   }
   if (stale) throw new Stalled(stale);
-  return true;
+  return cur.lastDone >= head;
 }
 
 /** The Stellar watch, one pass per call (see runMonitor). */

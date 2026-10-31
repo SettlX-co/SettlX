@@ -400,7 +400,8 @@ function ev(contract: string, topic: xdr.ScVal[], value: xdr.ScVal, ledger = 10)
   } as rpc.Api.EventResponse;
 }
 
-function stellarSource(events: rpc.Api.EventResponse[]) {
+/** `backendLatest`: the latestLedger every getEvents answer reports (the ledgers its backend has). */
+function stellarSource(events: rpc.Api.EventResponse[], backendLatest = 10_000) {
   const reqs: rpc.Api.GetEventsRequest[] = [];
   const match = (e: rpc.Api.EventResponse, f: rpc.Api.EventFilter) =>
     (!f.contractIds || f.contractIds.includes(e.contractId!.contractId()))
@@ -413,7 +414,7 @@ function stellarSource(events: rpc.Api.EventResponse[]) {
       const from = r.cursor ? Number(r.cursor) : all.findIndex((e) => e.ledger >= r.startLedger!);
       const start = from < 0 ? all.length : from;
       const out = all.slice(start, start + (r.limit ?? 100));
-      return { events: out, cursor: String(start + out.length), latestLedger: 99, oldestLedger: 1, latestLedgerCloseTime: '', oldestLedgerCloseTime: '' };
+      return { events: out, cursor: String(start + out.length), latestLedger: backendLatest, oldestLedger: 1, latestLedgerCloseTime: '', oldestLedgerCloseTime: '' };
     },
   };
 }
@@ -520,6 +521,27 @@ test('a page that cannot be delivered leaves the Stellar cursor where it was', a
   const saved: number[] = [];
   await expect(stellarStep(src, { registry: sreg, fromRegistry: async () => true }, audit(), async () => { throw new Error('down'); }, cur, (n) => saved.push(n))).rejects.toThrow();
   expect([cur.lastDone, saved]).toEqual([10, []]);
+});
+
+// Review of task 4, m1: getLatestLedger and getEvents can reach different backends.
+test('the Stellar cursor never passes the latestLedger the getEvents answer reports, and a lagging backend reads as behind', async () => {
+  const k = Keypair.random().publicKey();
+  const late = ev(sreg, [sym('grd_add'), addr(k)], xdr.ScVal.scvVoid(), 680); // exists, but the events backend has not got there
+  let backend = 650;
+  const events = [late];
+  const src = {
+    getEvents: async (r: rpc.Api.GetEventsRequest) => stellarSource(events.filter((e) => e.ledger <= backend), backend).getEvents(r),
+    getLatestLedger: async () => ({ sequence: 700, closeTime: String(fresh()) }), getHealth: async () => ({ oldestLedger: 1 }),
+  };
+  const cur = { lastDone: 600 };
+  const saved: number[] = [];
+  const { pages, page } = pager();
+  expect(await stellarStep(src, { registry: sreg, fromRegistry: async () => true }, audit(), page, cur, (n) => saved.push(n))).toBe(false);
+  expect([cur.lastDone, saved, pages]).toEqual([650, [650], []]);
+  backend = 700; // it catches up: the event at 680 is read, not skipped
+  expect(await stellarStep(src, { registry: sreg, fromRegistry: async () => true }, audit(), page, cur, (n) => saved.push(n))).toBe(true);
+  expect(pages.map((p) => p.text)).toEqual([expect.stringContaining('grd_add')]);
+  expect(cur.lastDone).toBe(700);
 });
 
 test('a Stellar cursor older than the RPC keeps is paged as a gap, then the watch resumes at the oldest ledger', async () => {
