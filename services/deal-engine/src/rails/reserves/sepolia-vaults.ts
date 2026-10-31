@@ -63,6 +63,7 @@ export function sepoliaVaultDeps(rail: SepoliaRail, factory: string, registry: s
 }
 
 const TRANSFER_TYPES = { Transfer: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }, { name: 'salt', type: 'bytes32' }] };
+const CANCEL_TYPES = { Cancel: [{ name: 'id', type: 'bytes32' }] };
 
 /**
  * A broadcast EVM transaction has no expiry: one whose receipt never came
@@ -149,6 +150,9 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
     return { hash: tx.hash, receipt: r };
   };
 
+  /** The vault's EIP-712 domain: OpenZeppelin EIP712("SettlX reserve vault", "1"). */
+  const domainOf = (vault: VaultRow) => ({ name: 'SettlX reserve vault', version: '1', chainId: rail.chainId, verifyingContract: vault.address });
+
   return {
     network: 'ethereum-sepolia',
     oneOutflowPerVault: false,
@@ -202,8 +206,7 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
         const existing = await v.pending(id);
         if (existing.readyAt > 0n) return { readyAt: new Date(Number(existing.readyAt) * 1000) };
         if (notAfter && deps.now().getTime() > notAfter.getTime() - SEND_MARGIN_MS) throw new Error('too close to its deadline to send');
-        const domain = { name: 'SettlX reserve vault', version: '1', chainId: rail.chainId, verifyingContract: vault.address };
-        mine = await owner0.signTypedData(domain, TRANSFER_TYPES, { to, amount, salt: ref });
+        mine = await owner0.signTypedData(domainOf(vault), TRANSFER_TYPES, { to, amount, salt: ref });
         if (cosignature?.stored) {
           // Given before, and still counted by the co-signer: the same signature, never a second request.
           signature = cosignature.stored;
@@ -235,6 +238,20 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
       const id = await v.transferId(move.toAddress, move.amount, move.ref);
       if (await v.spent(id)) return `already-done:${id}`;
       return (await send(v.execute(id))).hash;
+    },
+
+    async cancelMove(vault: VaultRow, serverSecret: string, move: MoveRow) {
+      const owner0 = ownerZeroWallet(vault, serverSecret);
+      const v = deps.vaultAt(vault.address);
+      let id: string; let signature: string;
+      try {
+        id = await v.transferId(move.toAddress, move.amount, move.ref);
+        // One healthy owner cancels (ReserveVault.cancel): owner 0's signature over Cancel(id), sent by the operator.
+        signature = await owner0.signTypedData(domainOf(vault), CANCEL_TYPES, { id });
+      } catch (e) {
+        throw notSent(e); // nothing broadcast yet
+      }
+      return (await send(v.cancel(id, signature))).hash;
     },
 
     async retire(vault: VaultRow) {

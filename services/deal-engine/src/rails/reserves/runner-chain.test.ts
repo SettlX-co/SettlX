@@ -33,12 +33,16 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
   let clock = T0;
   let inflow = init.inflow ?? 0n;
   let n = 0;
+  /** Vaults (by id) whose owner 0 is declared; how the next cancels end (default: they land). */
+  const declared = new Set<string>();
+  const cancels: Array<'ok' | 'notSent' | 'lostLanded' | 'lostNotLanded'> = [];
+  const cancelled: string[] = [];
   const yieldNow = () => new Promise<void>((r) => setImmediate(r));
   const maybeSlow = async () => { if (init.slow) { await yieldNow(); await yieldNow(); } };
   const idOf = (from: string, to: string, amount: bigint, ref: string) => `${from}|${to}|${amount}|${ref}`;
   const driver: ReserveDriver = {
     network: 'sepolia-fake', oneOutflowPerVault: false, proposalWindowMs: 3600_000, keepsCosignature: true,
-    serverKeyDeclared: async () => { await maybeSlow(); return false; },
+    serverKeyDeclared: async (v) => { await maybeSlow(); return declared.has(v.id); },
     cosignerKeyDeclared: async (v) => !!vaults.find((x) => x.id === v.id)?.owner1Declared,
     vaultListed: async (v) => { await maybeSlow(); return listed.has(v.address); },
     destinationState: async (to) => (listed.has(to) ? 'listed' : 'unlisted'),
@@ -82,6 +86,16 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
       log.push(`execute ${p.from}->${p.to} ${p.amount / K}K`);
       return '0xexec';
     },
+    cancelMove: async (v, _s, m) => {
+      const id = idOf(v.address, m.toAddress, m.amount, m.ref);
+      const how = cancels.shift() ?? 'ok';
+      if (how === 'notSent') throw new NotSent('estimateGas: execution reverted');
+      if (!pending.has(id)) throw new NotSent('NotProposed');
+      if (declared.has(v.id)) throw new NotSent('SignerCompromised');
+      if (how !== 'lostNotLanded') { pending.delete(id); spent.add(id); cancelled.push(m.id); log.push(`cancel ${m.id}`); }
+      if (how.startsWith('lost')) throw new Error('transaction 0xc: no receipt after 600000 ms; outcome unknown');
+      return '0xcancel';
+    },
     retire: async (v) => {
       if ((bal.get(v.address) ?? 0n) !== 0n) throw new Error('not empty');
       listed.delete(v.address); log.push(`retire ${v.address}`);
@@ -100,7 +114,7 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
   };
   const tick = (policy = DEFAULT_POLICY(U)) => reservesTick(driver, store, policy, (m, x) => log.push(`LOG ${m} ${x ?? ''}`), clock);
   return {
-    driver, store, bal, vaults, moves, pending, spent, listed, log, tick,
+    driver, store, bal, vaults, moves, pending, spent, listed, log, tick, declared, cancels, cancelled,
     advance: (ms: number) => { clock = new Date(clock.getTime() + ms); },
   };
 }
@@ -183,5 +197,193 @@ describe('DE:M-3: one reserves pass at a time per rail (PoC A)', () => {
     const pg = fakePg();
     expect((await pass(w, pg)).busy).toEqual([]);
     expect((await pass(w, pg)).busy).toEqual([]);
+  });
+});
+
+describe('DE:M-1: a confirmed move that can never execute is cancelled on the chain and stops counting', () => {
+  it('PoC C: a refill to a hot wallet replaced after the proposal is cancelled, and the new hot wallet is refilled', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick(); // refill A -> HOT proposed and confirmed
+    const first = w.moves[0];
+    expect(first).toEqual(expect.objectContaining({ reason: 'REFILL', status: 'PROPOSED', unconfirmed: false }));
+    // The hot wallet is declared (runbook 4.2); the multisig lists a new payout; RAILS_SEPOLIA_PAYOUT changes.
+    w.listed.delete('HOT');
+    w.listed.add('HOT2');
+    (w.driver as any).hotAddress = () => 'HOT2';
+    w.bal.set('HOT2', 0n);
+    (w.driver as any).hotBalance = async () => w.bal.get('HOT2')!;
+    for (let i = 0; i < 3; i++) { w.advance(DELAY + 1); await w.tick(); }
+    // Cancelled on the chain by owner 0, CANCELLED with its cause, and never taken for executed.
+    expect(w.cancelled).toEqual([first.id]);
+    expect(w.moves.find((m) => m.id === first.id)).toEqual(expect.objectContaining({
+      status: 'CANCELLED', cancelling: false, error: 'cancelled by the engine (0xcancel): its destination is no longer a destination',
+    }));
+    // It no longer counts as a refill on its way: HOT2 is refilled, and gets what is owed.
+    expect(w.moves.filter((m) => m.reason === 'REFILL' && m.toAddress === 'HOT2').length).toBeGreaterThan(0);
+    expect(w.bal.get('HOT2')!).toBeGreaterThanOrEqual(100n * K);
+    expect(w.bal.get('A')! + w.bal.get('HOT2')!).toBe(400n * K);
+  });
+
+  it('PoC A without the lock: of two drains of one balance, the one that can never run is cancelled, and the vault is retired', async () => {
+    const w = world({
+      hot: 0n, slow: true,
+      vaults: [
+        { id: 'X', address: 'X', status: 'ROTATING', activeAt: old(40 * 86400_000), replaces: null, balance: 300n * K },
+        { id: 'R', address: 'R', status: 'ACTIVE', activeAt: old(86400_000), replaces: 'X', balance: 0n },
+      ],
+    });
+    // Two passes with no lock (as before DE:M-3): twice the balance is proposed.
+    await Promise.all([w.tick(), w.tick()]);
+    expect(w.moves.filter((m) => m.reason === 'ROTATION')).toHaveLength(2);
+    for (let i = 0; i < 3; i++) { w.advance(DELAY + 1); await w.tick(); }
+    const drains = w.moves.filter((m) => m.reason === 'ROTATION');
+    expect(drains.map((m) => m.status).sort()).toEqual(['CANCELLED', 'EXECUTED']);
+    expect(drains.find((m) => m.status === 'CANCELLED')!.error).toMatch(/its source holds 0, less than its 300000000000, and nothing is on its way into it/);
+    expect(w.bal.get('X')).toBe(0n);
+    expect(w.vaults.find((v) => v.id === 'X')!.status).toBe('RETIRED');
+  });
+
+  it('a source short of the amount is not cancelled while a transfer is on its way into it', async () => {
+    const w = world({
+      hot: 0n,
+      vaults: [
+        { id: 'X', address: 'X', status: 'ROTATING', activeAt: old(40 * 86400_000), replaces: null, balance: 300n * K },
+        { id: 'R', address: 'R', status: 'ROTATING', activeAt: old(86400_000), replaces: 'X', balance: 0n },
+        { id: 'S', address: 'S', status: 'ACTIVE', activeAt: old(86400_000), replaces: 'R', balance: 0n },
+      ],
+    });
+    // R's own drain is due while X -> R is not yet.
+    w.moves.push({ id: 'r-out', network: 'sepolia-fake', fromVault: 'R', toAddress: 'S', toVault: 'S', amount: 50n * K, reason: 'ROTATION', status: 'PROPOSED', readyAt: T0, ref: '0xr', signed: '0xs', unconfirmed: false });
+    w.pending.set('R|S|50000000000|0xr', { from: 'R', to: 'S', amount: 50n * K, readyAt: T0 });
+    w.moves.push({ id: 'x-in', network: 'sepolia-fake', fromVault: 'X', toAddress: 'R', toVault: 'R', amount: 300n * K, reason: 'ROTATION', status: 'PROPOSED', readyAt: at(DELAY), ref: '0xx', signed: '0xs', unconfirmed: false });
+    w.pending.set('X|R|300000000000|0xx', { from: 'X', to: 'R', amount: 300n * K, readyAt: at(DELAY) });
+    await w.tick();
+    expect(w.cancelled).toEqual([]);
+    expect(w.moves.find((m) => m.id === 'r-out')).toEqual(expect.objectContaining({ status: 'PROPOSED', error: 'ERC20InsufficientBalance' }));
+    w.advance(DELAY + 1);
+    await w.tick();
+    expect(w.moves.find((m) => m.id === 'x-in')!.status).toBe('EXECUTED');
+    await w.tick(); // R now holds it
+    expect(w.moves.find((m) => m.id === 'r-out')!.status).toBe('EXECUTED');
+    expect(w.cancelled).toEqual([]);
+  });
+
+  it('with owner 0 declared the move cannot be cancelled: it stays PROPOSED, and "reserve move stuck" is logged at most once an hour', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    const first = w.moves[0];
+    w.listed.delete('HOT');
+    w.declared.add('A');
+    const stuck = () => w.log.filter((l) => l === `LOG reserve move stuck: ${first.id} its destination is no longer a destination `).length;
+    w.advance(DELAY + 1);
+    for (let i = 0; i < 4; i++) { await w.tick(); w.advance(DELAY / 4 - 1); }
+    expect(stuck()).toBe(1);
+    w.advance(DELAY);
+    await w.tick();
+    expect(stuck()).toBe(2);
+    expect(w.cancelled).toEqual([]);
+    expect(w.moves.find((m) => m.id === first.id)).toEqual(expect.objectContaining({ status: 'PROPOSED' }));
+    expect(w.moves.find((m) => m.id === first.id)!.cancelling).toBeFalsy();
+  });
+
+  it('a cancel whose receipt was lost keeps the move marked; once the id reads spent it is CANCELLED, never EXECUTED', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    const first = w.moves[0];
+    w.listed.delete('HOT');
+    w.cancels.push('lostLanded');
+    w.advance(DELAY + 1);
+    await w.tick();
+    // The cancel landed but no receipt came back: still counted, and marked as ours.
+    expect(w.moves.find((m) => m.id === first.id)).toEqual(expect.objectContaining({ status: 'PROPOSED', cancelling: true, error: 'its destination is no longer a destination' }));
+    const executes = w.log.filter((l) => l.startsWith('execute')).length;
+    await w.tick();
+    // The id is spent, by our own cancel: CANCELLED, not "already-done" EXECUTED.
+    expect(w.moves.find((m) => m.id === first.id)).toEqual(expect.objectContaining({ status: 'CANCELLED', cancelling: false, error: 'cancelled by the engine: its destination is no longer a destination' }));
+    expect(w.moves.find((m) => m.id === first.id)!.executeTx).toBeUndefined();
+    expect(w.log.filter((l) => l.startsWith('execute')).length).toBe(executes);
+  });
+
+  it('a lost cancel that never landed is sent again, and a refused second one keeps the mark (the first may still land)', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    const first = w.moves[0];
+    w.listed.delete('HOT');
+    w.cancels.push('lostNotLanded', 'notSent');
+    w.advance(DELAY + 1);
+    await w.tick();
+    await w.tick();
+    expect(w.moves.find((m) => m.id === first.id)).toEqual(expect.objectContaining({ status: 'PROPOSED', cancelling: true }));
+    await w.tick();
+    expect(w.cancelled).toEqual([first.id]);
+    expect(w.moves.find((m) => m.id === first.id)!.status).toBe('CANCELLED');
+  });
+
+  it('a first cancel certainly refused leaves an ordinary proposed move, tried again next pass', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    const first = w.moves[0];
+    w.listed.delete('HOT');
+    w.cancels.push('notSent');
+    w.advance(DELAY + 1);
+    await w.tick();
+    expect(w.moves.find((m) => m.id === first.id)).toEqual(expect.objectContaining({
+      status: 'PROPOSED', cancelling: false, error: expect.stringMatching(/^its destination is no longer a destination; its cancel was refused: estimateGas/),
+    }));
+    await w.tick();
+    expect(w.moves.find((m) => m.id === first.id)!.status).toBe('CANCELLED');
+  });
+
+  it('an execution whose outcome is unknown is never cancelled', async () => {
+    const w = world({ hot: 0n, owed: 100n * K, vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 400n * K }] });
+    await w.tick();
+    w.listed.delete('HOT');
+    (w.driver as any).executeMove = async () => { throw new Error('transaction 0xe: no receipt after 600000 ms; outcome unknown'); };
+    w.advance(DELAY + 1);
+    await w.tick();
+    expect(w.cancelled).toEqual([]);
+    expect(w.moves[0]).toEqual(expect.objectContaining({ status: 'PROPOSED', error: expect.stringMatching(/outcome unknown/) }));
+  });
+});
+
+describe('DE:M-2: a ROTATING vault is retired only when empty and quiet (PoC B)', () => {
+  const v = (x: Partial<VaultState> & { id: string }): VaultState => ({
+    status: 'ACTIVE', balance: 0n, activeAt: old(86400_000), replaces: null, pendingOut: 0n, pendingIn: 0n, hasPendingOut: false, ...x,
+  });
+
+  it('planReserves does not retire a ROTATING vault with a drain on its way into it', () => {
+    const actions = planReserves({
+      hot: 50n * K, inflow: 0n, owed: 0n, refillsPending: 0n, now: T0,
+      vaults: [
+        v({ id: 'X', status: 'ROTATING', balance: 300n * K, pendingOut: 300n * K }),
+        v({ id: 'R', status: 'ROTATING', replaces: 'X', balance: 0n, pendingIn: 300n * K }),
+        v({ id: 'R2', status: 'ANNOUNCED', replaces: 'R', activeAt: at(86400_000) }),
+      ],
+    }, DEFAULT_POLICY(U));
+    expect(actions).not.toContainEqual({ kind: 'retire', vaultId: 'R' });
+  });
+
+  it('end to end: "rotate now" during a rotation keeps the target until the drain into it ran; everything ends in the newest vault', async () => {
+    const w = world({
+      hot: 0n,
+      vaults: [
+        { id: 'X', address: 'X', status: 'ROTATING', activeAt: old(40 * 86400_000), replaces: null, balance: 300n * K },
+        { id: 'R', address: 'R', status: 'ACTIVE', activeAt: old(1000), replaces: 'X', balance: 0n },
+      ],
+    });
+    await w.tick(); // X -> R proposed (300K), R ACTIVE
+    expect(w.moves.filter((m) => m.reason === 'ROTATION')).toHaveLength(1);
+    await w.tick({ ...DEFAULT_POLICY(U), rotateAfterMs: 0 }); // the operator presses "rotate now"
+    expect(w.vaults.find((x) => x.id === 'R')!.status).toBe('ROTATING');
+    await w.tick();
+    expect(w.vaults.find((x) => x.id === 'R')!.status).toBe('ROTATING'); // not retired: 300K is on its way in
+    expect(w.log).not.toContain('retire R');
+    for (let i = 0; i < 6; i++) { w.advance(DELAY + 1); await w.tick(); }
+    expect(w.moves.filter((m) => m.status === 'PROPOSED')).toEqual([]);
+    expect(w.moves.filter((m) => m.status === 'CANCELLED')).toEqual([]);
+    expect(w.vaults.filter((x) => x.status === 'RETIRED').map((x) => x.id).sort()).toEqual(['R', 'X']);
+    expect(w.bal.get('X')).toBe(0n);
+    expect(w.bal.get('R')).toBe(0n);
+    expect(w.bal.get('N1')! + w.bal.get('HOT')!).toBe(300n * K);
   });
 });

@@ -12,7 +12,8 @@
  *
  * Every vault is rotated after a month: a fresh vault (new keys) is opened to
  * replace it, the old one is emptied into it through the same delayed 2-of-3
- * transfer, and is retired once empty. A vault on its way out whose
+ * transfer, and is retired once empty, with nothing pending out of it or on
+ * its way into it. A vault on its way out whose
  * replacement is itself on its way out drains into the next live one down
  * the chain; one left with money and no replacement that is live or coming
  * (it was retired, or its owner 0 is declared) gets a fresh replacement.
@@ -207,7 +208,9 @@ export function planReserves(input: RailState, p: Policy): Action[] {
     }
     if (v.status === 'ROTATING') {
       const free = v.balance - v.pendingOut;
-      if (free === 0n && v.pendingOut === 0n) {
+      // Empty and quiet only: a drain still on its way in would revert forever once this vault is
+      // retired (no longer a destination), and its source would stay frozen behind it (audit DE:M-2).
+      if (free === 0n && v.pendingOut === 0n && v.pendingIn === 0n) {
         actions.push({ kind: 'retire', vaultId: v.id });
       } else {
         // Room only exists in an ACTIVE vault that may take money in: never a delisted or declared one.

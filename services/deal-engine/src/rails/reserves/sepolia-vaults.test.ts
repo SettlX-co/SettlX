@@ -233,6 +233,8 @@ test('the committed ABIs carry the v2 interface the driver calls', () => {
   const vault = abi('ReserveVault');
   expect(vault.getFunction('propose')!.format()).toBe('propose(address,uint256,bytes32,bytes,bytes)');
   for (const f of ['transferId', 'pending', 'spent', 'execute']) expect(vault.getFunction(f)).toBeTruthy();
+  expect(vault.getFunction('cancel')!.format()).toBe('cancel(bytes32,bytes)');
+  for (const f of ['isCompromised', 'isDestination', 'entries']) expect(abi('VaultRegistry').getFunction(f)).toBeTruthy();
   expect(abi('VaultRegistry').getFunction('isVault')).toBeTruthy();
   expect(abi('RedemptionPayout').getFunction('park')!.format()).toBe('park(address,uint256)');
 });
@@ -446,5 +448,37 @@ describe('DE:L-3: an owner-0 key that does not parse never reaches an error mess
     expect(moves).toHaveLength(1);
     expect(moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', error: 'owner-0 key for vault v does not parse' }));
     expect(logs.some(leaks)).toBe(false);
+  });
+});
+
+describe('cancelMove (DE:M-1): one healthy owner cancels a transfer that can never execute', () => {
+  const move = (to: string) => ({ id: 'm', fromVault: 'v', toAddress: to, toVault: null, amount: 3n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: ethers.hexlify(ethers.randomBytes(32)), signed: null, unconfirmed: false });
+
+  it('signs Cancel(id) in the vault\'s EIP-712 domain as owner 0, and the operator sends cancel(id, sig)', async () => {
+    const { rail } = fakeRail();
+    const owner0 = ethers.Wallet.createRandom();
+    const vaultAddr = ethers.Wallet.createRandom().address;
+    const m = move(ethers.Wallet.createRandom().address);
+    const id = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['address', 'uint256', 'bytes32'], [m.toAddress, m.amount, m.ref]));
+    let sent: any[] = [];
+    const deps = {
+      factory: {}, registry: {}, cosign: async () => { throw new Error('the co-signer is never asked for a cancel'); }, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+      vaultAt: () => ({ transferId: async () => id, cancel: async (...a: any[]) => { sent = a; return { hash: '0xc', wait: async () => ({ status: 1 }) }; } }),
+    } as any;
+    await expect(sepoliaReserveDriver(rail, deps).cancelMove(vaultRow(vaultAddr), owner0.privateKey, m)).resolves.toBe('0xc');
+    expect(sent[0]).toBe(id);
+    const domain = { name: 'SettlX reserve vault', version: '1', chainId: 11155111n, verifyingContract: vaultAddr };
+    expect(ethers.verifyTypedData(domain, { Cancel: [{ name: 'id', type: 'bytes32' }] }, { id }, sent[1])).toBe(owner0.address);
+  });
+
+  it('a cancel the chain refuses before broadcast is NotSent; one whose receipt never comes is not', async () => {
+    const { rail } = fakeRail();
+    const refused = { factory: {}, registry: {}, cosign: async () => ({ signature: '' }), newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+      vaultAt: () => ({ transferId: async () => ethers.ZeroHash, cancel: async () => { throw Object.assign(new Error('execution reverted: SignerCompromised'), { code: 'CALL_EXCEPTION' }); } }) } as any;
+    await expect(sepoliaReserveDriver(rail, refused).cancelMove(vaultRow(ethers.Wallet.createRandom().address), ethers.Wallet.createRandom().privateKey, move('0xB'))).rejects.toBeInstanceOf(NotSent);
+    const lost = { ...refused, txWaitMs: 5, vaultAt: () => ({ transferId: async () => ethers.ZeroHash, cancel: async () => ({ hash: '0xc', wait: () => new Promise(() => {}) }) }) };
+    const e = await sepoliaReserveDriver(rail, lost).cancelMove(vaultRow(ethers.Wallet.createRandom().address), ethers.Wallet.createRandom().privateKey, move('0xB')).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(NotSent);
   });
 });

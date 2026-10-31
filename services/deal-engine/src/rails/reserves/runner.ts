@@ -36,6 +36,18 @@ import { planReserves, type Action, type Policy, type RailState, type VaultState
  * A vault whose owner 0 is declared compromised (by two guardians or the
  * admin) is not planned from at all: no
  * request for it ever reaches the co-signer. It is logged once per process.
+ *
+ * A confirmed move whose execution reverts for a cause that cannot clear --
+ * its destination declared or no longer a destination, or its source holding
+ * less than its amount with nothing on its way into it -- is cancelled on the
+ * chain with owner 0 and becomes CANCELLED with the cause in its error, so it
+ * stops counting as pending out, pending in or a refill on its way (audit
+ * DE:M-1). The move is marked CANCELLING before the cancel is sent: a cancel
+ * whose outcome is unknown is looked up next pass, and a cancelled id reads
+ * as spent on the chain, so a move carrying the mark is never executed and
+ * never taken for executed. With owner 0 declared the engine cannot cancel:
+ * the move stays PROPOSED and `reserve move stuck: <id> <cause>` is logged at
+ * most once an hour; the cold key cancels it (runbook).
  */
 
 export interface VaultRow {
@@ -62,6 +74,14 @@ export interface MoveRow {
    * While set, `readyAt` is the deadline after which it can no longer land.
    */
   unconfirmed: boolean;
+  /**
+   * The engine sent, or is about to send, an on-chain cancel of this move
+   * (it can never execute): never executed again, and CANCELLED once the
+   * chain shows its id spent. `error` then holds the cause.
+   */
+  cancelling?: boolean;
+  /** Why it failed, was cancelled or did not run yet (the store's marks left out). */
+  error?: string | null;
 }
 
 /** How a proposal gets the co-signer's signature: one already given, and where to keep a new one. */
@@ -132,6 +152,13 @@ export interface ReserveDriver {
   /** Look a move's proposal up on the chain. */
   findProposal(vault: VaultRow, move: MoveRow): Promise<Finding>;
   executeMove(vault: VaultRow, move: MoveRow): Promise<string>;
+  /**
+   * Cancel a pending move on the chain, signed by owner 0 with `serverSecret`
+   * (EVM `cancel(id, sig)`, Soroban `cancel(owner, id)`). Throws NotSent when
+   * the cancel certainly never reached the chain; any other throw leaves its
+   * outcome unknown.
+   */
+  cancelMove(vault: VaultRow, serverSecret: string, move: MoveRow): Promise<string>;
   retire(vault: VaultRow): Promise<void>;
 }
 
@@ -145,7 +172,7 @@ export interface ReserveStore {
   /** Delete a retired vault's owner-key rows: nothing is kept for a vault that holds nothing. */
   deleteVaultKeys(vaultId: string): Promise<void>;
   addMove(m: Omit<MoveRow, 'status'> & { network: string }): Promise<void>;
-  setMove(id: string, patch: Partial<Pick<MoveRow, 'status' | 'readyAt' | 'signed' | 'unconfirmed'>> & { proposeTx?: string; executeTx?: string; error?: string | null }): Promise<void>;
+  setMove(id: string, patch: Partial<Pick<MoveRow, 'status' | 'readyAt' | 'signed' | 'unconfirmed' | 'cancelling'>> & { proposeTx?: string; executeTx?: string; error?: string | null }): Promise<void>;
   /** Burned withdrawals on this rail not yet paid. */
   owed(network: string): Promise<bigint>;
 }
@@ -154,6 +181,9 @@ export interface ReserveStore {
 const declaredLogged = new Set<string>();
 /** Vaults (network|id) already logged as no longer listed: likewise once per process. */
 const delistedLogged = new Set<string>();
+/** Moves (network|id) stuck because owner 0 cannot cancel them, and when each was last logged: at most once an hour. */
+const stuckLogged = new Map<string, number>();
+const STUCK_LOG_EVERY_MS = 3600_000;
 
 /** What a co-signed REFILL that can never be broadcast leaves behind (runbook §9.4). */
 export const STILL_COUNTED = 'the co-signer still counts the signature until it is spent or the cold-key ceremony uses it';
@@ -241,18 +271,91 @@ export async function reservesTick(
   }
   const pending = await s.moves(d.network, 'PROPOSED');
 
+  // ---- moves that can never execute: cancelled on the chain -------------------
+  /**
+   * Why a confirmed move out of `from` can never execute, or null while it
+   * still might: the vault re-checks the destination at execution, and moves
+   * only what it holds. A source short of the amount can recover only through
+   * a transfer on its way into it.
+   */
+  const stuckCause = async (from: VaultRow, m: MoveRow): Promise<string | null> => {
+    const dest = await d.destinationState(m.toAddress);
+    if (dest === 'declared') return 'its destination is declared compromised';
+    if (dest === 'unlisted') return 'its destination is no longer a destination';
+    const held = await d.vaultBalance(from.address);
+    if (held >= m.amount) return null;
+    const incoming = (await s.moves(d.network, 'PROPOSED')).some((x) => x.toVault === from.id);
+    return incoming ? null : `its source holds ${held}, less than its ${m.amount}, and nothing is on its way into it`;
+  };
+  /**
+   * Cancel `m` on the chain with owner 0, recorded CANCELLING first. `again`:
+   * an earlier cancel of it may still land, so a refused one keeps the mark.
+   */
+  const cancelStuck = async (from: VaultRow, m: MoveRow, cause: string, again: boolean) => {
+    let declared: boolean;
+    try {
+      declared = await d.serverKeyDeclared(from);
+    } catch (e) {
+      log(`${d.network}: move ${m.id} can never execute (${cause}), but whether owner 0 is declared could not be read; not cancelled this pass`, errorText(e));
+      return;
+    }
+    if (declared) {
+      // Its owner 0 can no longer cancel: the cold key must (runbook). It keeps counting meanwhile.
+      const key = `${d.network}|${m.id}`;
+      const last = stuckLogged.get(key);
+      if (last === undefined || now.getTime() - last >= STUCK_LOG_EVERY_MS) {
+        stuckLogged.set(key, now.getTime());
+        log(`reserve move stuck: ${m.id} ${cause}`);
+      }
+      return;
+    }
+    await s.setMove(m.id, { cancelling: true, error: cause });
+    try {
+      const tx = await d.cancelMove(from, await s.serverSecret(from.id), m);
+      await s.setMove(m.id, { cancelling: false, status: 'CANCELLED', error: `cancelled by the engine (${tx}): ${cause}`.slice(0, 500) });
+      log(`${d.network}: move ${m.id} cancelled on the chain: ${cause}`);
+    } catch (e) {
+      // Certainly not on the chain, and no earlier cancel can land: an ordinary proposed move again.
+      if (e instanceof NotSent && !again) await s.setMove(m.id, { cancelling: false, error: `${cause}; its cancel was refused: ${errorText(e)}`.slice(0, 500) });
+      log(`${d.network}: move ${m.id} could not be cancelled (${cause})`, errorText(e));
+    }
+  };
+  /** A move carrying the CANCELLING mark: CANCELLED once its id is spent, the cancel sent again while it is pending. */
+  const settleCancel = async (from: VaultRow, m: MoveRow) => {
+    const f = await d.findProposal(from, m);
+    const cause = m.error ?? 'it could never execute';
+    if (f.state === 'spent') {
+      await s.setMove(m.id, { cancelling: false, status: 'CANCELLED', error: `cancelled by the engine: ${cause}`.slice(0, 500) });
+      log(`${d.network}: move ${m.id} cancelled on the chain: ${cause}`);
+    } else if (f.state === 'pending') {
+      await cancelStuck(from, m, cause, true);
+    } else {
+      log(`${d.network}: move ${m.id} is being cancelled, but the chain has no record of it`);
+    }
+  };
+
   // ---- moves whose delay has passed ------------------------------------------
   let executed = 0;
   for (const m of pending.filter((x) => !x.unconfirmed && x.readyAt.getTime() <= now.getTime())) {
     const from = rows.find((v) => v.id === m.fromVault);
     if (!from) continue;
+    if (m.cancelling) {
+      // Never executed: the id our cancel spends must never read as an execution.
+      await settleCancel(from, m).catch((e) => log(`${d.network}: move ${m.id}: its cancel could not be looked up`, errorText(e)));
+      continue;
+    }
     try {
       const tx = await d.executeMove(from, m);
       await s.setMove(m.id, { status: 'EXECUTED', executeTx: tx, error: null });
       executed++;
     } catch (e) {
       await s.setMove(m.id, { error: errorText(e) });
-      log(`${d.network}: move ${m.id} could not run yet`, String(e));
+      // A revert (NotSent) may be for good; any other failure may have executed it, so it is looked at again next pass.
+      const cause = e instanceof NotSent
+        ? await stuckCause(from, m).catch((x) => { log(`${d.network}: move ${m.id}: could not tell whether it can still execute`, errorText(x)); return null; })
+        : null;
+      if (cause) await cancelStuck(from, m, cause, false).catch((x) => log(`${d.network}: move ${m.id}: could not be cancelled`, errorText(x)));
+      else log(`${d.network}: move ${m.id} could not run yet`, String(e));
     }
   }
   const stillPending = (await s.moves(d.network, 'PROPOSED'));

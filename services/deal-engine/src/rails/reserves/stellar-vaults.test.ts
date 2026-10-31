@@ -266,3 +266,18 @@ test('DE:L-3: an owner-0 secret that does not parse is refused as NotSent with o
   expect(String(e.stack)).not.toContain('AAAA');
   expect(invoked).toBe(0);
 });
+
+test('cancelMove (DE:M-1): cancel(owner 0, id), authorised by owner 0 alone', async () => {
+  const invoked: any[] = [];
+  const invokeFn = (async (_d: any, contract: string, fn: string, args: any[], signers: Keypair[]) => { invoked.push({ contract, fn, args, signers }); return { hash: 'hc', value: null }; }) as any;
+  const d = stellarReserveDriver(rail(), CREG, 6, invokeFn, (async () => null) as any);
+  const owner0 = Keypair.random();
+  const move = { id: 'm', fromVault: 'v', toAddress: GHOT, toVault: null, amount: 1n, reason: 'REFILL' as const, status: 'PROPOSED' as const, readyAt: new Date(0), ref: '0x01', signed: '04'.repeat(32), unconfirmed: false };
+  await expect(d.cancelMove(vaultRow(CVAULT), owner0.secret(), move)).resolves.toBe('hc');
+  expect(invoked).toHaveLength(1);
+  expect(invoked[0]).toMatchObject({ contract: CVAULT, fn: 'cancel' });
+  const [owner, id] = native(invoked[0].args);
+  expect(owner).toBe(owner0.publicKey());
+  expect(Buffer.from(id).toString('hex')).toBe('04'.repeat(32));
+  expect(invoked[0].signers.map((k: Keypair) => k.publicKey())).toEqual([owner0.publicKey()]);
+});

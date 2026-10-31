@@ -87,6 +87,7 @@ function world(opts: {
     },
     findProposal: async (_v, m) => { calls.push(`find ${m.id}`); return opts.found ? opts.found(m) : { state: 'absent' }; },
     executeMove: async (_v, m) => { calls.push(`execute ${m.id}`); return 'exec'; },
+    cancelMove: async (_v, _s, m) => { calls.push(`cancel ${m.id}`); return 'cancel'; },
     retire: async (v) => { calls.push(`retire ${v.address}`); if (opts.retireFails) throw new Error('rpc down'); },
   };
   const store: ReserveStore = {

@@ -167,6 +167,18 @@ export function stellarReserveDriver(
       return (await invokeFn(d, vault.address, 'execute', [bytes32(id)], [])).hash;
     },
 
+    async cancelMove(vault: VaultRow, serverSecret: string, move: MoveRow) {
+      const owner0 = ownerZeroKeypair(vault, serverSecret);
+      let id: string;
+      try {
+        id = await idOf(vault, move);
+      } catch (e) {
+        throw notSent(e); // the vault has not been invoked yet
+      }
+      // One healthy owner cancels: cancel(owner, id), authorised by owner 0. invoke throws NotSent itself for what never reached the chain.
+      return (await invokeFn(d, vault.address, 'cancel', [addr(owner0.publicKey()), bytes32(id)], [owner0])).hash;
+    },
+
     async retire(vault: VaultRow) {
       // Already off the registry's list (retired earlier, or removed): nothing to do.
       if (Number(await readFn(d, registry, 'kind_of', [addr(vault.address)])) === KIND_NONE) return;

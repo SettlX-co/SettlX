@@ -44,17 +44,30 @@ export function reserveDrivers(decimals: number): ReserveDriver[] {
  * rest of the error says why. Only the store reads or writes the mark.
  */
 export const UNCONFIRMED = '[unconfirmed] ';
+/**
+ * Likewise for a move the engine is cancelling on the chain (runner.ts): the
+ * rest of the error is the cause. Once its id reads spent the move becomes
+ * CANCELLED, never EXECUTED.
+ */
+export const CANCELLING = '[cancelling] ';
 
 export function reserveStore(repo: DealRepository): ReserveStore {
-  const toMove = (m: any): MoveRow => ({
-    id: m.id, fromVault: m.fromVault, toAddress: m.toAddress, toVault: m.toVault, amount: BigInt(m.amount),
-    reason: m.reason, status: m.status, readyAt: m.readyAt, ref: m.ref, signed: m.signed,
-    unconfirmed: typeof m.error === 'string' && m.error.startsWith(UNCONFIRMED),
-  });
-  const errorOf = (unconfirmed: boolean | undefined, error: string | null | undefined): { error?: string | null } =>
+  const toMove = (m: any): MoveRow => {
+    const error = typeof m.error === 'string' ? m.error : null;
+    const unconfirmed = !!error?.startsWith(UNCONFIRMED);
+    const cancelling = !!error?.startsWith(CANCELLING);
+    return {
+      id: m.id, fromVault: m.fromVault, toAddress: m.toAddress, toVault: m.toVault, amount: BigInt(m.amount),
+      reason: m.reason, status: m.status, readyAt: m.readyAt, ref: m.ref, signed: m.signed,
+      unconfirmed, cancelling,
+      error: unconfirmed ? error!.slice(UNCONFIRMED.length) : cancelling ? error!.slice(CANCELLING.length) : error,
+    };
+  };
+  const errorOf = (unconfirmed: boolean | undefined, cancelling: boolean | undefined, error: string | null | undefined): { error?: string | null } =>
     unconfirmed === true ? { error: `${UNCONFIRMED}${error ?? 'outcome unknown'}` }
+      : cancelling === true ? { error: `${CANCELLING}${error ?? 'cancel sent'}` }
       : error !== undefined ? { error }
-      : unconfirmed === false ? { error: null }
+      : unconfirmed === false || cancelling === false ? { error: null }
       : {};
   return {
     vaults: async (network) => (await repo.railVaults(network)).map((v): VaultRow => ({
@@ -65,10 +78,12 @@ export function reserveStore(repo: DealRepository): ReserveStore {
     addVault: (v) => repo.addRailVault(v),
     setVaultStatus: (id, status) => repo.setRailVaultStatus(id, status),
     deleteVaultKeys: (id) => repo.deleteRailVaultKeys(id),
-    addMove: ({ unconfirmed, ...m }) => repo.addRailVaultMove({
-      ...m, amount: m.amount.toString(), status: 'PROPOSED', error: unconfirmed ? `${UNCONFIRMED}proposing` : null,
+    addMove: (m) => repo.addRailVaultMove({
+      id: m.id, network: m.network, fromVault: m.fromVault, toAddress: m.toAddress, toVault: m.toVault, amount: m.amount.toString(),
+      reason: m.reason, readyAt: m.readyAt, ref: m.ref, signed: m.signed,
+      status: 'PROPOSED', error: m.unconfirmed ? `${UNCONFIRMED}proposing` : null,
     }),
-    setMove: (id, { unconfirmed, error, ...patch }) => repo.setRailVaultMove(id, { ...patch, ...errorOf(unconfirmed, error) }),
+    setMove: (id, { unconfirmed, cancelling, error, ...patch }) => repo.setRailVaultMove(id, { ...patch, ...errorOf(unconfirmed, cancelling, error) }),
     owed: (network) => repo.railOwed(network),
   };
 }

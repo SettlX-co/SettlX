@@ -1,4 +1,4 @@
-import { PASS_LOCK_NAMESPACE, reserveStore, UNCONFIRMED, withPassLock, type PassLockConn } from '.';
+import { CANCELLING, PASS_LOCK_NAMESPACE, reserveStore, UNCONFIRMED, withPassLock, type PassLockConn } from '.';
 
 /** The store over a fake repository: what lands in rail_vault_moves, and how it reads back. */
 function fakeRepo() {
@@ -93,4 +93,19 @@ describe('withPassLock: the Postgres session advisory lock of a rail\'s reserves
     await expect(withPassLock(k.sql, 'n', async () => 1)).rejects.toThrow('connection terminated');
     expect(k.calls[k.calls.length - 1]).toBe('release');
   });
+});
+
+test('a move the engine is cancelling is marked in the error column, reads back with its cause, and the mark goes with the status', async () => {
+  const f = fakeRepo();
+  const s = reserveStore(f.repo);
+  await s.addMove({ ...move, unconfirmed: false });
+  await s.setMove('m', { cancelling: true, error: 'its destination is no longer a destination' });
+  expect(f.rows[0].error).toBe(`${CANCELLING}its destination is no longer a destination`);
+  expect(f.rows[0]).not.toHaveProperty('cancelling');
+  expect((await s.moves('n', 'PROPOSED'))[0]).toEqual(expect.objectContaining({
+    cancelling: true, unconfirmed: false, error: 'its destination is no longer a destination',
+  }));
+  await s.setMove('m', { cancelling: false, status: 'CANCELLED', error: 'cancelled by the engine: its destination is no longer a destination' });
+  expect(f.rows[0]).toEqual(expect.objectContaining({ status: 'CANCELLED', error: 'cancelled by the engine: its destination is no longer a destination' }));
+  expect((await s.moves('n', 'CANCELLED'))[0]).toEqual(expect.objectContaining({ cancelling: false, unconfirmed: false }));
 });
