@@ -79,6 +79,17 @@ test('the stall window defaults to 30 minutes and can be set', () => {
   expect(() => loadConfig(env({ MONITOR_STALL_MINUTES: '0' }))).toThrow(/MONITOR_STALL_MINUTES/);
 });
 
+test('the chain head may be at most 600 s old by default; the limit is a positive whole number of seconds', () => {
+  expect(loadConfig(env()).maxHeadAgeSecs).toBe(600);
+  expect(loadConfig(env({ MONITOR_MAX_HEAD_AGE_SECS: '900' })).maxHeadAgeSecs).toBe(900);
+  for (const bad of ['0', '-5', '1.5', '10m', 'abc', '1e3', ' 600', '0600', '99999999999999999999']) {
+    expect(() => loadConfig(env({ MONITOR_MAX_HEAD_AGE_SECS: bad }))).toThrow(/MONITOR_MAX_HEAD_AGE_SECS/);
+  }
+  // A guardian's watcher gets the same limit.
+  expect(loadConfig(env({ COSIGNER_WATCH_ONLY: '1', COSIGNER_HMAC_KEY_FILE: undefined, SEPOLIA_COSIGNER_KEY_FILE: undefined,
+    STELLAR_COSIGNER_SECRET_FILE: undefined, MONITOR_MAX_HEAD_AGE_SECS: '300' })).maxHeadAgeSecs).toBe(300);
+});
+
 test('the heartbeat URL is required unless the explicit dev flag is set, exactly as the webhook', () => {
   expect(() => loadConfig(env({ HEARTBEAT_URL: undefined }))).toThrow(/HEARTBEAT_URL is required/);
   expect(() => loadConfig(env({ HEARTBEAT_URL: undefined, COSIGNER_DEV_NO_HEARTBEAT: 'yes' }))).toThrow(/HEARTBEAT_URL/);

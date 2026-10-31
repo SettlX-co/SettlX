@@ -6,10 +6,15 @@ import { Address, Contract, Keypair, nativeToScVal, rpc, StrKey, xdr } from '@st
 import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { alert, checkPayout, evmStep, heartbeat, monitorPass, payoutAlertProblem, pollEvm, pollStellar, stellarStep, ticker, type EvmWatch } from './monitor';
+import {
+  alert, checkPayout, evmStep, evmTick, headWatch, heartbeat, monitorPass, payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick,
+  ticker, type EvmWatch,
+} from './monitor';
 
 const audit = () => AuditLog.open(join(mkdtempSync(join(tmpdir(), 'mon-')), 'a.jsonl'));
 type Page = { text: string; urgent: boolean };
+/** A head time that is fresh by the wall clock, in seconds. */
+const fresh = () => Math.floor(Date.now() / 1000);
 const pager = () => { const pages: Page[] = []; return { pages, page: async (text: string, urgent: boolean) => { pages.push({ text, urgent }); } }; };
 
 // ---------------- EVM ----------------
@@ -297,7 +302,7 @@ test('alert throws when the webhook answers non-2xx or cannot be reached', async
 });
 
 test('a page that cannot be delivered leaves the EVM cursor where it was', async () => {
-  const src = { ...evmSource([log(REG, registry, 'Removed', [a()])]), getBlockNumber: async () => 100 };
+  const src = { ...evmSource([log(REG, registry, 'Removed', [a()])]), getBlock: async () => ({ number: 100, timestamp: fresh() }) };
   const saved: number[] = [];
   const cur = { lastDone: 10 };
   const failing = async () => { throw new Error('webhook down'); };
@@ -315,7 +320,7 @@ test('a page that cannot be delivered leaves the Stellar cursor where it was', a
   const k = Keypair.random().publicKey();
   const src = {
     ...stellarSource([ev(sreg, [sym('grd_add'), addr(k)], xdr.ScVal.scvVoid(), 20)]),
-    getLatestLedger: async () => ({ sequence: 30 }), getHealth: async () => ({ oldestLedger: 1 }),
+    getLatestLedger: async () => ({ sequence: 30, closeTime: String(fresh()) }), getHealth: async () => ({ oldestLedger: 1 }),
   };
   const cur = { lastDone: 10 };
   const saved: number[] = [];
@@ -327,7 +332,7 @@ test('a Stellar cursor older than the RPC keeps is paged as a gap, then the watc
   const k = Keypair.random().publicKey();
   const src = {
     ...stellarSource([ev(sreg, [sym('grd_add'), addr(k)], xdr.ScVal.scvVoid(), 600)]),
-    getLatestLedger: async () => ({ sequence: 700 }), getHealth: async () => ({ oldestLedger: 500 }),
+    getLatestLedger: async () => ({ sequence: 700, closeTime: String(fresh()) }), getHealth: async () => ({ oldestLedger: 500 }),
   };
   const cur = { lastDone: 100 };
   const { pages, page } = pager();
@@ -447,6 +452,65 @@ test('a pass with no watch at all never pings the heartbeat', async () => {
   expect(beats).toBe(0);
 });
 
+// Review rr2 M2: a frozen RPC that still answers looks exactly like "caught up".
+test.each([false, true])('an RPC whose head never moves pages a stall once per watch and stops the heartbeat (watch-only: %s)', async (watchOnly) => {
+  const head = { evm: 1_000, ledger: 5_000, time: 0 }; // frozen at clock 0
+  let reads = 0;
+  const evmRpc = { getBlock: async () => ({ number: head.evm, timestamp: head.time }), getLogs: async () => { reads++; return []; } };
+  const stellarRpc = {
+    getLatestLedger: async () => ({ sequence: head.ledger, closeTime: String(head.time) }), getHealth: async () => ({ oldestLedger: 1 }),
+    getEvents: async () => { reads++; return { events: [], cursor: '', latestLedger: head.ledger, oldestLedger: 1, latestLedgerCloseTime: '0', oldestLedgerCloseTime: '0' } as any; },
+  };
+  const pages: string[] = [];
+  const page = async (t: string) => { pages.push(t); };
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let clock = 0;
+  const realNow = Date.now;
+  Date.now = () => clock;
+  try {
+    const ticks = [
+      evmTick(evmRpc, W({ watchOnly }), audit(), page, head.evm - 12, () => undefined, 30 * 60_000, [], 600),
+      stellarTick(stellarRpc, { registry: sreg, fromRegistry: async () => true, watchOnly }, audit(), page, head.ledger, () => undefined, 30 * 60_000, 600),
+    ];
+    let beats = 0;
+    const beat = async () => { beats++; };
+    // 48 hours of passes, 30 s apart, while the real chains move on.
+    for (let i = 0; i < 48 * 120; i++) { clock += 30_000; await monitorPass(ticks, beat); }
+    expect(beats).toBe(20); // only while the head was at most 600 s old
+    expect(pages.sort()).toEqual([
+      'Sepolia monitor stalled: chain head 1000 is 630 s old by its own time (limit 600 s)',
+      'Stellar monitor stalled: chain head 5000 is 630 s old by its own time (limit 600 s)',
+    ]);
+    // The chains come back: each watch pages its recovery and the heartbeat resumes.
+    head.evm += 1; head.ledger += 1; head.time = clock / 1000;
+    await monitorPass(ticks, beat);
+    expect(pages.filter((p) => /recovered/.test(p))).toHaveLength(2);
+    expect(beats).toBe(21);
+    expect(reads).toBeGreaterThan(0);
+  } finally {
+    Date.now = realNow;
+    quiet.mockRestore();
+  }
+});
+
+test('a head is stale when its own time is too old, or when its number has not moved for longer than the limit', () => {
+  let t = 1_000_000_000_000; // ms
+  const check = headWatch(600, () => t);
+  const s = () => t / 1000;
+  expect(check(10, s())).toBeNull();
+  expect(check(10, s() - 601)).toBe('chain head 10 is 601 s old by its own time (limit 600 s)');
+  // A provider that keeps stamping fresh times on a head that never moves.
+  t += 600_000; expect(check(10, s())).toBeNull();
+  t += 1_000; expect(check(10, s())).toBe('chain head has stayed at 10 for 601 s (limit 600 s)');
+  // It moves again: fresh.
+  expect(check(11, s())).toBeNull();
+  // A head that goes back (a stale backend behind a balancer) does not count as moving.
+  t += 300_000; expect(check(9, s())).toBeNull();
+  t += 301_000; expect(check(9, s())).toBe('chain head has stayed at 11 for 601 s (limit 600 s)');
+  // A head without a usable time is never trusted.
+  expect(check(12, Number.NaN)).toBe('the RPC gives no time for its head 12');
+});
+
 test('the threshold must be below the NET leg of a max payout: maxPayout less its fee', () => {
   expect(payoutAlertProblem(999n, 1000n, 0n)).toBeNull();
   expect(payoutAlertProblem(1000n, 1000n, 0n)).toMatch(/PAYOUT_ALERT_ABOVE does not catch a max payout: lower it/);
@@ -499,7 +563,7 @@ test('a MaxPayoutSet that makes the threshold miss a max payout pages a second, 
 });
 
 test('a start-up warning is paged by the first EVM pass, and again on the next if it was not delivered', async () => {
-  const src = { ...evmSource([]), getBlockNumber: async () => 100 };
+  const src = { ...evmSource([]), getBlock: async () => ({ number: 100, timestamp: fresh() }) };
   const pending = ['threshold warning'];
   const cur = { lastDone: 10 };
   await expect(evmStep(src, W(), audit(), async () => { throw new Error('webhook down'); }, cur, () => undefined, pending)).rejects.toThrow('webhook down');

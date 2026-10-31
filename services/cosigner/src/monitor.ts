@@ -48,8 +48,10 @@ import { RPC_TIMEOUT_MS, timed } from './timeout';
  * poll aborts, and the cursor stays before the event, so it is paged again on
  * the next pass (a duplicate page is better than a lost one). A watch that
  * cannot make progress -- a failing poll, a cursor behind the head for longer
- * than the stall window, a Stellar cursor older than the RPC retains -- pages
- * a stall, once per episode, and once more on recovery.
+ * than the stall window, a Stellar cursor older than the RPC retains, a chain
+ * head that is stale (older than MONITOR_MAX_HEAD_AGE_SECS by its own time,
+ * or not advanced for that long) -- pages a stall, once per episode, and once
+ * more on recovery, and sends no heartbeat while it lasts.
  */
 export type Page = (text: string, urgent: boolean) => Promise<void>;
 
@@ -71,9 +73,43 @@ export async function heartbeat(url: string | undefined): Promise<void> {
   if (!r.ok) throw new Error(`heartbeat answered HTTP ${r.status}`);
 }
 
+/** MONITOR_MAX_HEAD_AGE_SECS when unset. */
+export const DEFAULT_MAX_HEAD_AGE_SECS = 600;
+
+/** A watch that cannot trust what it reads: paged as a stall in its own words, not as a failed poll. */
+export class Stalled extends Error {}
+
+/** (head number, head time in unix seconds) -> the problem with that head, or null when it can be trusted. */
+export type HeadCheck = (number: number, timeSecs: number) => string | null;
+
+/**
+ * A frozen RPC -- a node out of sync, a balancer pinned to a stale backend, a
+ * hostile provider -- still answers, and its head looks exactly like "caught
+ * up": nothing is read, nothing pages, and the heartbeat stays green. So a
+ * head is trusted only while its own time (block timestamp, ledger close
+ * time) is within `maxAgeSecs` of the wall clock AND its number has advanced
+ * within the last `maxAgeSecs`, measured across passes. A head that goes back
+ * does not count as advancing. One per watch, kept for its whole life.
+ */
+export function headWatch(maxAgeSecs: number, now: () => number = Date.now): HeadCheck {
+  let highest = -Infinity;
+  let movedAt = now();
+  return (number, timeSecs) => {
+    const t = now();
+    if (number > highest) { highest = number; movedAt = t; }
+    if (!Number.isFinite(timeSecs)) return `the RPC gives no time for its head ${number}`;
+    const age = Math.round(t / 1000 - timeSecs);
+    if (age > maxAgeSecs) return `chain head ${number} is ${age} s old by its own time (limit ${maxAgeSecs} s)`;
+    const still = Math.round((t - movedAt) / 1000);
+    if (still > maxAgeSecs) return `chain head has stayed at ${highest} for ${still} s (limit ${maxAgeSecs} s)`;
+    return null;
+  };
+}
+
 /**
  * One watch pass at a time, with stall paging around it. `step` returns true
- * when the cursor has reached the head. A stall pages once per episode and
+ * when the cursor has reached the head, and throws Stalled when the head
+ * cannot be trusted. A stall pages once per episode and
  * once on recovery; a stall page that cannot be delivered is tried again on
  * the next tick. Resolves true when the pass was healthy: the step finished
  * and the watch is not behind the head for longer than the stall window.
@@ -87,7 +123,7 @@ export function ticker(name: string, step: () => Promise<boolean>, page: Page, m
       if (await step()) lastCaughtUp = now();
       else if (now() - lastCaughtUp > maxLagMs) problem = `behind the head for more than ${Math.round(maxLagMs / 60_000)} min`;
     } catch (e) {
-      problem = `poll failed: ${e instanceof Error ? e.message : String(e)}`;
+      problem = e instanceof Stalled ? e.message : `poll failed: ${e instanceof Error ? e.message : String(e)}`;
       console.error(`${name} watch:`, problem);
     }
     try {
@@ -200,7 +236,9 @@ function describe(ev: ethers.LogDescription): string {
 
 /** The provider surface the EVM monitor needs (an ethers Provider fits). */
 export interface EvmLogSource { getLogs(filter: ethers.Filter): Promise<ethers.Log[]> }
-export interface EvmHeadSource extends EvmLogSource { getBlockNumber(): Promise<number> }
+export interface EvmHeadSource extends EvmLogSource {
+  getBlock(tag: 'latest'): Promise<{ number: number; timestamp: number } | null>;
+}
 export interface EvmWatch {
   registry: string; factory: string; factoryBuilt: (address: string) => Promise<boolean>;
   /** The RedemptionPayout, the DepositEscrow and the reserve token the payout pays out. */
@@ -313,38 +351,47 @@ const EVM_CHUNKS_PER_STEP = 20;
 
 /**
  * One EVM pass: read up to the confirmed head and advance the cursor only
- * past chunks that were fully read AND paged. Returns true when caught up.
+ * past chunks that were fully read AND paged. Returns true when caught up;
+ * throws Stalled, after reading what it can, when the head is stale (`head`).
  * `pending` holds start-up warnings: each is paged URGENT first and removed
  * only once delivered, so an undelivered one fails the pass and is tried again.
  */
 export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
-  cur: { lastDone: number }, onCursor: (block: number) => void, pending: string[] = []): Promise<boolean> {
+  cur: { lastDone: number }, onCursor: (block: number) => void, pending: string[] = [],
+  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS)): Promise<boolean> {
   while (pending.length > 0) {
     await page(pending[0], true);
     pending.shift();
   }
-  const head = (await rpcRead(src.getBlockNumber(), 'getBlockNumber')) - EVM_CONFIRMATIONS;
-  for (let i = 0; i < EVM_CHUNKS_PER_STEP && head > cur.lastDone; i++) {
-    const to = Math.min(head, cur.lastDone + EVM_SPAN);
+  const latest = await rpcRead(src.getBlock('latest'), 'getBlock');
+  if (!latest) throw new Error('the RPC has no latest block');
+  const stale = head(latest.number, latest.timestamp);
+  const confirmed = latest.number - EVM_CONFIRMATIONS;
+  for (let i = 0; i < EVM_CHUNKS_PER_STEP && confirmed > cur.lastDone; i++) {
+    const to = Math.min(confirmed, cur.lastDone + EVM_SPAN);
     await pollEvm(src, w, audit, page, cur.lastDone + 1, to);
     cur.lastDone = to;
     onCursor(to);
   }
-  return cur.lastDone >= head;
+  if (stale) throw new Stalled(stale);
+  return cur.lastDone >= confirmed;
 }
 
 /** The Sepolia watch, one pass per call (see runMonitor). */
 export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
-  lastDone: number, onCursor: (block: number) => void, stallMs: number, pending: string[] = []): () => Promise<boolean> {
+  lastDone: number, onCursor: (block: number) => void, stallMs: number, pending: string[] = [],
+  maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS): () => Promise<boolean> {
   const cur = { lastDone };
-  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending), page, stallMs);
+  const head = headWatch(maxHeadAgeSecs);
+  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending, head), page, stallMs);
 }
 
 // ---------------- Stellar ----------------
 
 export interface StellarEventSource { getEvents(request: rpc.Api.GetEventsRequest): Promise<rpc.Api.GetEventsResponse> }
 export interface StellarHeadSource extends StellarEventSource {
-  getLatestLedger(): Promise<{ sequence: number }>;
+  /** `closeTime`: the ledger's close time, unix seconds as a string (Stellar RPC getLatestLedger). */
+  getLatestLedger(): Promise<{ sequence: number; closeTime: string }>;
   getHealth(): Promise<{ oldestLedger: number }>;
 }
 export interface StellarWatch {
@@ -404,11 +451,15 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
  * One Stellar pass. If the cursor is older than the oldest ledger the RPC
  * still holds, those events are gone for good: page the gap (urgently, and
  * before moving, so an undelivered page leaves the cursor where it was), then
- * resume at the oldest ledger instead of failing forever.
+ * resume at the oldest ledger instead of failing forever. Throws Stalled,
+ * after reading what it can, when the head is stale (`check`).
  */
 export async function stellarStep(src: StellarHeadSource, w: StellarWatch, audit: AuditLog, page: Page,
-  cur: { lastDone: number }, onCursor: (ledger: number) => void, pageSize = 200): Promise<boolean> {
-  const head = (await rpcRead(src.getLatestLedger(), 'getLatestLedger')).sequence;
+  cur: { lastDone: number }, onCursor: (ledger: number) => void, pageSize = 200,
+  check: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS)): Promise<boolean> {
+  const latest = await rpcRead(src.getLatestLedger(), 'getLatestLedger');
+  const head = latest.sequence;
+  const stale = check(head, latest.closeTime === '' ? Number.NaN : Number(latest.closeTime));
   const { oldestLedger } = await rpcRead(src.getHealth(), 'getHealth');
   if (cur.lastDone + 1 < oldestLedger) {
     await page(`Stellar monitor: ledgers ${cur.lastDone + 1}..${oldestLedger - 1} were never watched `
@@ -421,12 +472,15 @@ export async function stellarStep(src: StellarHeadSource, w: StellarWatch, audit
     cur.lastDone = head;
     onCursor(head);
   }
+  if (stale) throw new Stalled(stale);
   return true;
 }
 
 /** The Stellar watch, one pass per call (see runMonitor). */
 export function stellarTick(server: StellarHeadSource, w: StellarWatch, audit: AuditLog, page: Page,
-  lastDone: number, onCursor: (ledger: number) => void, stallMs: number): () => Promise<boolean> {
+  lastDone: number, onCursor: (ledger: number) => void, stallMs: number,
+  maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS): () => Promise<boolean> {
   const cur = { lastDone };
-  return ticker('Stellar', () => stellarStep(server, w, audit, page, cur, onCursor), page, stallMs);
+  const head = headWatch(maxHeadAgeSecs);
+  return ticker('Stellar', () => stellarStep(server, w, audit, page, cur, onCursor, undefined, head), page, stallMs);
 }

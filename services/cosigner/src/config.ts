@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ethers } from 'ethers';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import type { Limits } from './policy';
+import { DEFAULT_MAX_HEAD_AGE_SECS } from './monitor';
 
 /**
  * Everything comes from this host's own environment file
@@ -27,7 +28,10 @@ import type { Limits } from './policy';
  * after every complete monitor pass, is required the same way: only
  * COSIGNER_DEV_NO_HEARTBEAT=1 (exactly "1") lets the service start without
  * it. MONITOR_STALL_MINUTES (default 30) is how long a watch may stay behind
- * the chain head before it pages a stall.
+ * the chain head before it pages a stall. MONITOR_MAX_HEAD_AGE_SECS (default
+ * 600, a positive whole number) is how old the chain head itself may be --
+ * by its own block or ledger time, or since its number last advanced --
+ * before the RPC is taken for frozen and the watch pages a stall.
  *
  * SEPOLIA_NEXT_COSIGNER / STELLAR_NEXT_COSIGNER (optional) name the
  * co-signer taking over, and SEPOLIA_NEXT_COLD / STELLAR_NEXT_COLD (optional,
@@ -167,6 +171,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     // A monitor that has died pages nobody; the dead-man check pages when these pings stop.
     heartbeat: env.COSIGNER_DEV_NO_HEARTBEAT === '1' && !env.HEARTBEAT_URL ? undefined : url('HEARTBEAT_URL'),
     stallMs: (env.MONITOR_STALL_MINUTES ? positive('MONITOR_STALL_MINUTES') : 30) * 60_000,
+    maxHeadAgeSecs: (() => {
+      const v = env.MONITOR_MAX_HEAD_AGE_SECS;
+      if (!v) return DEFAULT_MAX_HEAD_AGE_SECS;
+      // Digits only: "10m", "1e3" or " 600" would otherwise slip through Number() as something else.
+      if (!/^[1-9][0-9]*$/.test(v) || !Number.isSafeInteger(Number(v))) {
+        throw new Error('MONITOR_MAX_HEAD_AGE_SECS must be a whole number of seconds, at least 1');
+      }
+      return Number(v);
+    })(),
     sepolia,
     stellar,
   };
