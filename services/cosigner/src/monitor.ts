@@ -10,10 +10,14 @@ import { RPC_TIMEOUT_MS, timed } from './timeout';
  * when the deal-engine host is the thing that was taken. Pages the guardians
  * (ALERT_WEBHOOK_URL) on:
  *   - every registry and factory event, urgently: announcements, removals,
- *     compromise declarations, protected keys, guardian removals, role
- *     grants and revocations, key changes (Stellar: announced, removed,
- *     compromis, crt_add, crt_rm, grd_add, grd_rm, grd_out, keys). Routine
- *     vault creation and retirement page at low priority;
+ *     compromise declarations (Compromised, now only when one takes effect:
+ *     two guardians or the admin) and each guardian's vote towards one
+ *     (CompromiseVoted), rescue-target vetoes (RescueTargetVetoed), protected
+ *     keys, guardian removals scheduled and lapsed (GuardianRemovalLapsed),
+ *     role grants and revocations, key changes (Stellar: announced, removed,
+ *     compromis, cmp_vote, veto, crt_add, crt_rm, grd_add, grd_rm, grd_lapse,
+ *     grd_out, keys). Routine vault creation and retirement page at low
+ *     priority;
  *   - every rescue and every guardian co-signature on an admin rescue,
  *     urgently (the co-signer never signs rescues: they are manual incident
  *     procedures, and one appearing unannounced is the attack);
@@ -25,13 +29,19 @@ import { RPC_TIMEOUT_MS, timed } from './timeout';
  *   - on Sepolia, the RedemptionPayout and the DepositEscrow, urgently: role
  *     grants, revocations and admin changes, the payout limit
  *     (MaxPayoutSet), pause and unpause, and the one-time GuardSet /
- *     RegistrySet. Their routine events (Paid, Funded, Parked, Deposited,
- *     Swept) do not page; an event they should not emit does;
+ *     RegistrySet. Once its guard is set, the payout's role changes and cap
+ *     raises are scheduled one registry delay ahead (RoleChangeScheduled,
+ *     MaxPayoutScheduled): each pages the day it is scheduled, while two
+ *     guardians can still declare the payout, and so does each cancellation
+ *     (RoleChangeCancelled, MaxPayoutCancelled), so a human sees every move.
+ *     An admin drain pages as Drained. Their routine events (Paid, Funded,
+ *     Parked, Deposited, Swept) do not page; an event they should not emit
+ *     does;
  *   - every transfer of the reserve token out of the payout contract above
- *     PAYOUT_ALERT_ABOVE, urgently: payouts, parks and admin drains alike
- *     (drain() emits nothing of its own, only the token's Transfer);
+ *     PAYOUT_ALERT_ABOVE, urgently: payouts, parks and admin drains alike;
  *   - a threshold that no longer catches a max payout's net leg, urgently:
- *     once at start, and after each MaxPayoutSet that causes it.
+ *     once at start, after each MaxPayoutScheduled that would cause it (a
+ *     delay before it applies), and after each MaxPayoutSet that causes it.
  * Only vaults the registry/factory built are watched for proposals, so an
  * unrelated contract emitting a same-shaped event cannot page anyone. On
  * Sepolia the vault logs are read by address -- the vaults the factory
@@ -186,6 +196,9 @@ const REGISTRY = new ethers.Interface([
   'event Compromised(address indexed who, address indexed by)',
   'event KeyProtected(address indexed who)',
   'event GuardianRemovalScheduled(address indexed who, uint64 at)',
+  'event GuardianRemovalLapsed(address indexed who)',
+  'event CompromiseVoted(address indexed who, address indexed by)',
+  'event RescueTargetVetoed(address indexed who, address indexed by)',
   ...ROLE_EVENTS,
 ]);
 const FACTORY = new ethers.Interface([
@@ -203,6 +216,11 @@ const PAUSE_EVENTS = ['event Paused(address account)', 'event Unpaused(address a
 // private blockchain contracts/origin/RedemptionPayout.sol and DepositEscrow.sol.
 const PAYOUT = new ethers.Interface([
   'event MaxPayoutSet(uint256 previous, uint256 current)',
+  'event MaxPayoutScheduled(uint256 value, uint64 at)',
+  'event MaxPayoutCancelled(uint256 value)',
+  'event RoleChangeScheduled(bytes32 indexed role, address indexed account, bool grant, uint64 at)',
+  'event RoleChangeCancelled(bytes32 indexed role, address indexed account, bool grant)',
+  'event Drained(address indexed to, uint256 amount)',
   'event GuardSet(address guard)',
   'event Paid(bytes32 indexed redemptionRef, address indexed to, uint256 gross, uint256 fee, uint256 net)',
   'event Funded(address indexed from, uint256 amount)',
@@ -434,8 +452,9 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
     if (TRAFFIC.has(ev.name)) continue;
     await page(`${where} ${describe(ev)} (tx ${l.transactionHash})`, !ROUTINE.has(ev.name));
-    if (name === 'payout' && ev.name === 'MaxPayoutSet') {
-      const problem = payoutAlertProblem(w.payoutAlertAbove, ev.args.current as bigint, w.payoutFeeBps);
+    if (name === 'payout' && (ev.name === 'MaxPayoutSet' || ev.name === 'MaxPayoutScheduled')) {
+      const max = (ev.name === 'MaxPayoutSet' ? ev.args.current : ev.args.value) as bigint;
+      const problem = payoutAlertProblem(w.payoutAlertAbove, max, w.payoutFeeBps);
       if (problem) await page(problem, true);
     }
   }

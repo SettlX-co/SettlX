@@ -25,6 +25,9 @@ const REG = new ethers.Interface([
   'event Compromised(address indexed who, address indexed by)',
   'event KeyProtected(address indexed who)',
   'event GuardianRemovalScheduled(address indexed who, uint64 at)',
+  'event GuardianRemovalLapsed(address indexed who)',
+  'event CompromiseVoted(address indexed who, address indexed by)',
+  'event RescueTargetVetoed(address indexed who, address indexed by)',
   'event RoleGranted(bytes32 indexed role, address indexed account, address indexed sender)',
   'event RoleRevoked(bytes32 indexed role, address indexed account, address indexed sender)',
 ]);
@@ -48,6 +51,11 @@ const ROLE = [
 const PAY = new ethers.Interface([
   ...ROLE,
   'event MaxPayoutSet(uint256 previous, uint256 current)',
+  'event MaxPayoutScheduled(uint256 value, uint64 at)',
+  'event MaxPayoutCancelled(uint256 value)',
+  'event RoleChangeScheduled(bytes32 indexed role, address indexed account, bool grant, uint64 at)',
+  'event RoleChangeCancelled(bytes32 indexed role, address indexed account, bool grant)',
+  'event Drained(address indexed to, uint256 amount)',
   'event GuardSet(address guard)',
   'event Paid(bytes32 indexed redemptionRef, address indexed to, uint256 gross, uint256 fee, uint256 net)',
   'event Funded(address indexed from, uint256 amount)',
@@ -110,6 +118,38 @@ test('every registry and factory event pages the guardians urgently, except rout
   expect(pages.filter((p) => p.urgent).map((p) => p.text.match(/ (\w+)\(/)![1])).toEqual(names);
   expect(pages.find((p) => p.text.includes('RoleGranted'))!.text).toContain('GUARDIAN_ROLE');
   expect(pages.filter((p) => !p.urgent).map((p) => p.text)).toEqual([expect.stringContaining('VaultCreated')]);
+});
+
+// Fix wave 2: the registry's new guardian events, and the payout's delayed admin moves.
+test.each([
+  ['CompromiseVoted', [a(), a()], /CompromiseVoted\(who=0x\w+, by=0x\w+\)/],
+  ['RescueTargetVetoed', [a(), a()], /RescueTargetVetoed\(who=0x\w+, by=0x\w+\)/],
+  ['GuardianRemovalLapsed', [a()], /GuardianRemovalLapsed\(who=0x\w+\)/],
+] as const)('registry %s pages urgently', async (name, args, text) => {
+  const { pages, page } = pager();
+  await pollEvm(evmSource([log(REG, registry, name, [...args])]), W(), audit(), page, 1, 10);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(new RegExp(`^Sepolia registry ${text.source}`)) }]);
+});
+
+test.each([
+  ['RoleChangeScheduled', [ethers.id('PAYER_ROLE'), a(), true, 1_700_000_000n], /RoleChangeScheduled\(role=PAYER_ROLE, account=0x\w+, grant=true, at=1700000000\)/],
+  ['RoleChangeCancelled', [ethers.ZeroHash, a(), false], /RoleChangeCancelled\(role=DEFAULT_ADMIN_ROLE, account=0x\w+, grant=false\)/],
+  ['MaxPayoutScheduled', [50_000n, 1_700_000_000n], /MaxPayoutScheduled\(value=50000, at=1700000000\)/],
+  ['MaxPayoutCancelled', [50_000n], /MaxPayoutCancelled\(value=50000\)/],
+  ['Drained', [a(), 123n], /Drained\(to=0x\w+, amount=123\)/],
+] as const)('payout %s pages urgently', async (name, args, text) => {
+  const { pages, page } = pager();
+  await pollEvm(evmSource([log(PAY, payout, name, [...args])]), W(), audit(), page, 1, 10);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(new RegExp(`^Sepolia payout ${text.source}`)) }]);
+});
+
+test('a MaxPayoutScheduled that would make the threshold miss a max payout warns the day it is scheduled', async () => {
+  const { pages, page } = pager();
+  await pollEvm(evmSource([log(PAY, payout, 'MaxPayoutScheduled', [1_100n, 1_700_000_000n])]), W({ payoutFeeBps: 1000n }), audit(), page, 1, 10);
+  expect(pages.map((x) => [x.urgent, x.text.split('(')[0].trim()])).toEqual([
+    [true, 'Sepolia payout MaxPayoutScheduled'],
+    [true, 'Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it.'],
+  ]);
 });
 
 test('a vault proposal is paged; one this co-signer did not sign, and every rescue, urgently', async () => {
@@ -380,12 +420,23 @@ function stellarSource(events: rpc.Api.EventResponse[]) {
 
 test('every Stellar registry event pages the guardians urgently', async () => {
   const k = () => Keypair.random().publicKey();
-  const names = ['announced', 'removed', 'compromis', 'crt_add', 'crt_rm', 'grd_add', 'grd_rm', 'grd_out'];
+  const names = ['announced', 'removed', 'compromis', 'crt_add', 'crt_rm', 'grd_add', 'grd_rm', 'grd_out', 'veto', 'cmp_vote', 'grd_lapse'];
   const events = names.map((n) => ev(sreg, [sym(n), addr(k())], xdr.ScVal.scvVoid()));
   events.push(ev(sreg, [sym('keys')], nativeToScVal([new Address(k()), new Address(k())])));
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 50);
   expect(pages.map((p) => [p.urgent, p.text.split(' ')[2].replace(':', '')])).toEqual([...names, 'keys'].map((n) => [true, n]));
+});
+
+// Fix wave 2: topic ("veto" | "cmp_vote", who) -> by, and ("grd_lapse", who) -> ().
+test.each([
+  ['veto', true], ['cmp_vote', true], ['grd_lapse', false],
+] as const)('Stellar registry %s pages urgently, naming who and by whom', async (name, hasBy) => {
+  const who = Keypair.random().publicKey(); const by = Keypair.random().publicKey();
+  const { pages, page } = pager();
+  await pollStellar(stellarSource([ev(sreg, [sym(name), addr(who)], hasBy ? addr(by) : xdr.ScVal.scvVoid())]),
+    { registry: sreg, fromRegistry: async () => true }, audit(), page, 1, 50);
+  expect(pages).toEqual([{ urgent: true, text: `Stellar registry ${name}: ${who} ${hasBy ? by : 'null'} (tx ${'ab'.repeat(32)})` }]);
 });
 
 test('Stellar vault proposals and rescues from registry vaults are paged', async () => {
