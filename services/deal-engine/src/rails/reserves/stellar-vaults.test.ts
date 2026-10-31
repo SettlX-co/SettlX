@@ -281,3 +281,18 @@ test('cancelMove (DE:M-1): cancel(owner 0, id), authorised by owner 0 alone', as
   expect(Buffer.from(id).toString('hex')).toBe('04'.repeat(32));
   expect(invoked[0].signers.map((k: Keypair) => k.publicKey())).toEqual([owner0.publicKey()]);
 });
+
+test('whether a vault\'s owner 2 (the cold key) is declared: owners()[2], checked with the registry (DE:L-2)', async () => {
+  const declared = new Set<string>();
+  const readFn = (async (_d: any, c: string, fn: string, args: any[]) => {
+    const arg = args[0] ? String(scValToNative(args[0])) : '';
+    if (c === CVAULT && fn === 'owners') return [GOWNER0, GCO, GCOLD];
+    if (c === CREG && fn === 'is_compromised') return declared.has(arg);
+    throw new Error(`unexpected ${fn}`);
+  }) as any;
+  const d = stellarReserveDriver(rail(), CREG, 6, (async () => ({})) as any, readFn);
+  declared.add(GCO);
+  await expect(d.coldKeyDeclared(vaultRow(CVAULT))).resolves.toBe(false);
+  declared.add(GCOLD);
+  await expect(d.coldKeyDeclared(vaultRow(CVAULT))).resolves.toBe(true);
+});

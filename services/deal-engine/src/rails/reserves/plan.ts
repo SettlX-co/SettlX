@@ -42,6 +42,18 @@
  * ROTATING vault drain (a rotation is signed out of a listed or delisted
  * vault alike).
  *
+ * A vault whose owner 1 (the co-signer key) or owner 2 (the cold key) the
+ * admin declared (runbook §4.4) is treated like a delisted one: it is never a
+ * refill source and takes nothing in (no sweep, no park), and an ACTIVE one
+ * gets a replacement at once (audit DE:M-4, DE:L-2). With the cold key
+ * declared it is drained into the replacement as usual (owner 0 and the
+ * co-signer still sign). With owner 1 declared nothing is planned out of it
+ * at all: the co-signer that key belongs to can no longer sign, and the new
+ * co-signer is no owner of the vault, so its money leaves only through the
+ * owner-0 and cold-key ceremony (runbook §4.4); once that has emptied it, it
+ * is retired like any rotating vault. Either key unread this pass: like an
+ * unread listing, plus no drain out of it.
+ *
  * This file only decides. It reads balances and returns actions; the rail's
  * driver carries them out and records them. Running it twice on the same
  * state returns the same actions, so a pass that dies half-way is simply
@@ -75,6 +87,13 @@ export interface VaultState {
    * or this pass could not tell. Absent means listed.
    */
   listed?: 'listed' | 'delisted' | 'unknown';
+  /**
+   * Whether the registry has the vault's owner 1 (the co-signer key) declared
+   * compromised, or 'unknown' when this pass could not tell. Absent means healthy.
+   */
+  owner1Declared?: boolean | 'unknown';
+  /** The same for owner 2 (the cold key). */
+  owner2Declared?: boolean | 'unknown';
 }
 
 export interface RailState {
@@ -141,25 +160,30 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // Owner 0 (the key held here) can still sign for the vault.
   const usable = (v: VaultState) => v.serverKey === undefined || v.serverKey === 'healthy';
   const listing = (v: VaultState) => v.listed ?? 'listed';
-  // May take money in, and send a refill out: a listed vault with a usable owner 0.
-  const open = (v: VaultState) => usable(v) && listing(v) === 'listed';
+  // Its co-signer key or cold key declared (the admin, runbook §4.4), or either unread this pass.
+  const stampedDeclared = (v: VaultState) => v.owner1Declared === true || v.owner2Declared === true;
+  const stampedUnknown = (v: VaultState) => v.owner1Declared === 'unknown' || v.owner2Declared === 'unknown';
+  // May take money in, and send a refill out: a listed vault with a usable owner 0 and both stamped keys healthy.
+  const open = (v: VaultState) => usable(v) && listing(v) === 'listed' && !stampedDeclared(v) && !stampedUnknown(v);
   const room = new Map<string, bigint>();
-  // Room in vaults whose owner 0 or listing is unknown this pass: nothing goes in, but it is not missing either.
+  // Room in vaults whose owner 0, listing or stamped keys are unknown this pass: nothing goes in, but it is not missing either.
   let unknownRoom = 0n;
   for (const v of vaults) {
     if (v.status !== 'ACTIVE') continue;
     const free = p.vaultCap - v.balance - v.pendingIn;
     if (open(v)) room.set(v.id, free);
-    else if (v.serverKey !== 'declared' && listing(v) !== 'delisted' && free > 0n) unknownRoom += free;
+    else if (v.serverKey !== 'declared' && listing(v) !== 'delisted' && !stampedDeclared(v) && free > 0n) unknownRoom += free;
   }
-  // A drain (ROTATION) may leave a listed or a delisted vault; a refill only a listed one.
-  const canSend = (v: VaultState) => usable(v) && !(p.oneOutflowPerVault && v.hasPendingOut);
-  const canRefill = (v: VaultState) => canSend(v) && listing(v) === 'listed';
+  // A drain (ROTATION) may leave a listed or a delisted vault, one with its cold key declared too, but
+  // none whose owner 1 is declared or unread: that co-signer can no longer sign. A refill only an open one.
+  const canSend = (v: VaultState) => usable(v) && v.owner1Declared !== true && v.owner1Declared !== 'unknown' && !(p.oneOutflowPerVault && v.hasPendingOut);
+  const canRefill = (v: VaultState) => canSend(v) && listing(v) === 'listed' && !stampedDeclared(v) && !stampedUnknown(v);
   const replacementOf = (v: VaultState) => vaults.find((r) => r.replaces === v.id && r.status !== 'RETIRED');
   /**
    * Where a rotating vault drains to. Each of its replacements is looked at:
    * an ACTIVE one that may take money is the target; one itself on its way
-   * out (ROTATING, or ACTIVE, delisted and about to be replaced this pass)
+   * out (ROTATING, or ACTIVE, delisted or with a stamped key declared, and
+   * about to be replaced this pass)
    * is looked through to its own replacements; one ANNOUNCED, or whose
    * owner 0 or listing is unread, means a target is coming (`waiting`); one
    * with its owner 0 declared, or delisted with nobody to replace it, is
@@ -176,12 +200,12 @@ export function planReserves(input: RailState, p: Policy): Action[] {
           const t = walk(r);
           if (t) return t;
         } else if (r.status === 'ANNOUNCED') {
-          if (r.serverKey !== 'declared' && listing(r) !== 'delisted') waiting = true;
+          if (r.serverKey !== 'declared' && listing(r) !== 'delisted' && !stampedDeclared(r)) waiting = true;
         } else if (open(r)) {
           return r;
         } else if (r.serverKey === 'declared') {
           // Never drained into, never rotated: dead.
-        } else if (listing(r) === 'delisted') {
+        } else if (listing(r) === 'delisted' || stampedDeclared(r)) {
           // Rotated this pass if its owner 0 is healthy (or later, once read): its replacement is the target.
           const t = walk(r);
           if (t) return t;
@@ -201,7 +225,8 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // ---- rotation ---------------------------------------------------------
   for (const v of vaults) {
     const replacement = replacementOf(v);
-    const due = now - v.activeAt.getTime() >= p.rotateAfterMs || listing(v) === 'delisted';
+    // A delisted vault, or one whose co-signer key or cold key is declared, is replaced however young.
+    const due = now - v.activeAt.getTime() >= p.rotateAfterMs || listing(v) === 'delisted' || stampedDeclared(v);
     if (v.status === 'ACTIVE' && usable(v) && !replacement && due) {
       actions.push({ kind: 'newVault', replaces: v.id });
       room.delete(v.id); // nothing new goes into a vault on its way out
@@ -271,8 +296,8 @@ export function planReserves(input: RailState, p: Policy): Action[] {
   // ---- open as many vaults as the money without a home needs, counting those already on their way ----
   // Never open a vault for money a vault of unknown state could have taken: one failed read must not open one.
   homeless = homeless > unknownRoom ? homeless - unknownRoom : 0n;
-  // A delisted one will never take anything.
-  const opening = vaults.filter((v) => v.status === 'ANNOUNCED' && v.replaces === null && listing(v) !== 'delisted').length;
+  // A delisted one, or one with a stamped key declared, will never take anything.
+  const opening = vaults.filter((v) => v.status === 'ANNOUNCED' && v.replaces === null && listing(v) !== 'delisted' && !stampedDeclared(v)).length;
   const needed = Number((homeless + p.vaultCap - 1n) / p.vaultCap) - opening;
   for (let i = 0; i < needed; i++) actions.push({ kind: 'newVault', replaces: null });
   return actions;

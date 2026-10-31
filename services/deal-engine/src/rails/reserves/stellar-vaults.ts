@@ -76,7 +76,7 @@ export function stellarReserveDriver(
   };
   /** Each vault's owners in their fixed order [server, cosigner, cold], read once: the registry builds the vault with them and nothing changes them. */
   const ownersOf = new Map<string, string[]>();
-  const ownerDeclared = async (vault: VaultRow, i: 0 | 1): Promise<boolean> => {
+  const ownerDeclared = async (vault: VaultRow, i: 0 | 1 | 2): Promise<boolean> => {
     let owners = ownersOf.get(vault.address);
     if (!owners) {
       const read = (await readFn(d, vault.address, 'owners', [])) as string[];
@@ -99,9 +99,10 @@ export function stellarReserveDriver(
     proposalWindowMs: PROPOSAL_WINDOW_MS,
     keepsCosignature: false,
 
-    // Index 0 is the key held here, index 1 the co-signer's.
+    // Index 0 is the key held here, index 1 the co-signer's, index 2 the cold key.
     serverKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 0),
     cosignerKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 1),
+    coldKeyDeclared: (vault: VaultRow) => ownerDeclared(vault, 2),
     // As the co-signer reads it: kind_of is 1 while the registry lists the vault, 0 once declared or removed.
     vaultListed: async (vault: VaultRow) => Number(await readFn(d, registry, 'kind_of', [addr(vault.address)])) === KIND_VAULT,
 

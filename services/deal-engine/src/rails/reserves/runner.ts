@@ -118,6 +118,8 @@ export interface ReserveDriver {
   serverKeyDeclared(vault: VaultRow): Promise<boolean>;
   /** Whether the vault's owner 1 (the co-signer key) is declared compromised in the registry: its signature can never be used. */
   cosignerKeyDeclared(vault: VaultRow): Promise<boolean>;
+  /** Whether the vault's owner 2 (the cold key) is declared compromised in the registry. */
+  coldKeyDeclared(vault: VaultRow): Promise<boolean>;
   /**
    * Whether the registry still lists the vault as a vault (kind 1), even while
    * its delay runs -- the co-signer's own test for signing a REFILL out of it.
@@ -167,6 +169,11 @@ export interface ReserveStore {
   moves(network: string, status: MoveRow['status']): Promise<MoveRow[]>;
   /** The vault's owner-0 key: the one owner key kept here. */
   serverSecret(vaultId: string): Promise<string>;
+  /**
+   * Store a new vault (ANNOUNCED) with its owner-0 key, and mark the vault it
+   * `replaces`, if any and still ACTIVE or ANNOUNCED, ROTATING in the same
+   * transaction: all of it or none.
+   */
   addVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }): Promise<string>;
   setVaultStatus(id: string, status: VaultState['status']): Promise<void>;
   /** Delete a retired vault's owner-key rows: nothing is kept for a vault that holds nothing. */
@@ -181,6 +188,8 @@ export interface ReserveStore {
 const declaredLogged = new Set<string>();
 /** Vaults (network|id) already logged as no longer listed: likewise once per process. */
 const delistedLogged = new Set<string>();
+/** Vaults (network|id) already logged as having a stamped key (owner 1 or 2) declared: likewise once per process. */
+const stampedLogged = new Set<string>();
 /** Moves (network|id) stuck because owner 0 cannot cancel them, and when each was last logged: at most once an hour. */
 const stuckLogged = new Map<string, number>();
 const STUCK_LOG_EVERY_MS = 3600_000;
@@ -390,10 +399,23 @@ export async function reservesTick(
       log(`${d.network}: vault ${v.address}: could not read whether the registry still lists it; no refill out of it and nothing into it this pass`, errorText(e));
       return 'unknown';
     });
+    // And its stamped keys, owner 1 (the co-signer's) and owner 2 (the cold key), which only the admin declares (runbook §4.4):
+    // either declared, the vault is no refill source and no home for money, and is replaced. A failed read is 'unknown' for both.
+    const stamped = await Promise.all([d.cosignerKeyDeclared(v), d.coldKeyDeclared(v)]).then(([o1, o2]) => {
+      const key = `${d.network}|${v.id}`;
+      if ((o1 || o2) && !stampedLogged.has(key)) {
+        stampedLogged.add(key);
+        log(`${d.network}: vault ${v.address} has its ${o1 ? 'owner 1 (the co-signer key)' : 'owner 2 (the cold key)'}${o1 && o2 ? ' and owner 2 (the cold key)' : ''} declared compromised; no refill out of it and nothing into it, and the engine replaces it (runbook §4.4)`);
+      }
+      return { owner1Declared: o1, owner2Declared: o2 };
+    }, (e) => {
+      log(`${d.network}: vault ${v.address}: could not read whether its co-signer key or cold key is declared; nothing out of it or into it this pass`, errorText(e));
+      return { owner1Declared: 'unknown' as const, owner2Declared: 'unknown' as const };
+    });
     return {
       id: v.id, status: v.status, balance: await d.vaultBalance(v.address), activeAt: v.activeAt, replaces: v.replaces,
       pendingOut: out.reduce((t, m) => t + m.amount, 0n), pendingIn: into.reduce((t, m) => t + m.amount, 0n),
-      hasPendingOut: out.length > 0, serverKey, listed,
+      hasPendingOut: out.length > 0, serverKey, listed, ...stamped,
     };
   }));
   const state: RailState = {
@@ -434,8 +456,9 @@ export async function reservesTick(
         }
         case 'newVault': {
           const nv = await d.createVault();
+          // One write: the replacement stored and the vault it replaces ROTATING together, so a failure between
+          // the two can never leave an old vault ACTIVE beside a replacement that stops it being replaced (DE:L-1).
           await s.addVault({ network: d.network, ...nv, replaces: a.replaces });
-          if (a.replaces) await s.setVaultStatus(a.replaces, 'ROTATING');
           break;
         }
         case 'retire':

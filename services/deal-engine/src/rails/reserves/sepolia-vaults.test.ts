@@ -430,7 +430,7 @@ describe('DE:L-3: an owner-0 key that does not parse never reaches an error mess
     const real = sepoliaReserveDriver(rail, deps);
     // The real proposeMove; the registry and balances answered here.
     const d: ReserveDriver = {
-      ...real, serverKeyDeclared: async () => false, cosignerKeyDeclared: async () => false, vaultListed: async () => true,
+      ...real, serverKeyDeclared: async () => false, cosignerKeyDeclared: async () => false, coldKeyDeclared: async () => false, vaultListed: async () => true,
       destinationState: async () => 'listed', hotBalance: async () => 0n, inflowBalance: async () => 0n, vaultBalance: async () => 400_000_000_000n,
     };
     const moves: any[] = [];
@@ -481,4 +481,21 @@ describe('cancelMove (DE:M-1): one healthy owner cancels a transfer that can nev
     expect(e).toBeInstanceOf(Error);
     expect(e).not.toBeInstanceOf(NotSent);
   });
+});
+
+test('whether a vault\'s owner 2 (the cold key) is declared is read from the vault, once, and the registry (DE:L-2)', async () => {
+  const { rail } = fakeRail();
+  const owner2 = ethers.Wallet.createRandom().address;
+  const declared = new Set<string>();
+  const asked: string[] = [];
+  const deps = {
+    ...plainDeps(),
+    registry: { isCompromised: async (a: string) => { asked.push(`isCompromised ${a}`); return declared.has(a); } },
+    vaultAt: (v: string) => ({ owner2: async () => { asked.push(`owner2 ${v}`); return owner2; } }),
+  } as any;
+  const d = sepoliaReserveDriver(rail, deps);
+  await expect(d.coldKeyDeclared(vaultRow('0xA'))).resolves.toBe(false);
+  declared.add(owner2);
+  await expect(d.coldKeyDeclared(vaultRow('0xA'))).resolves.toBe(true);
+  expect(asked).toEqual(['owner2 0xA', `isCompromised ${owner2}`, `isCompromised ${owner2}`]);
 });

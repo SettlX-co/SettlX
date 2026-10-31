@@ -108,14 +108,14 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
       clearTimeout(timer);
     }
   };
-  /** Owners 0 and 1 of each vault, each read once: the factory sets them at construction and nothing changes them. */
+  /** Each vault's owners, each read once: the factory sets them at construction and nothing changes them. */
   const owners = new Map<string, string>();
-  const ownerAt = async (vault: VaultRow, i: 0 | 1): Promise<string> => {
+  const ownerAt = async (vault: VaultRow, i: 0 | 1 | 2): Promise<string> => {
     const k = `${vault.address}|${i}`;
     let o = owners.get(k);
     if (!o) {
       const v = deps.vaultAt(vault.address);
-      o = String(await (i === 0 ? v.owner0() : v.owner1()));
+      o = String(await (i === 0 ? v.owner0() : i === 1 ? v.owner1() : v.owner2()));
       owners.set(k, o);
     }
     return o;
@@ -162,6 +162,7 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
 
     serverKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 0))) === true,
     cosignerKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 1))) === true,
+    coldKeyDeclared: async (vault: VaultRow) => (await deps.registry.isCompromised(await ownerAt(vault, 2))) === true,
     // The raw entry, as the co-signer reads it: listed as a vault even while its delay runs.
     vaultListed: async (vault: VaultRow) => Number((await deps.registry.entries(vault.address)).kind) === KIND_VAULT,
 

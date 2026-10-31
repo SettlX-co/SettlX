@@ -243,6 +243,46 @@ describe('spreading a rail\'s reserves', () => {
     });
   });
 
+  describe('a vault whose co-signer key (owner 1) or cold key (owner 2) is declared (DE:M-4, DE:L-2)', () => {
+    it.each([['owner1Declared'], ['owner2Declared']] as const)('%s: no refill source, no sweep or park target, and replaced at once however young', (k) => {
+      const dead = vault('a', 400n * K, { [k]: true });
+      const refill = planReserves(state({ hot: 0n, owed: 100n * K, vaults: [dead, vault('b', 300n * K)] }), policy);
+      expect(refill.filter((x) => x.kind === 'refill').every((x) => x.vaultId === 'b')).toBe(true);
+      expect(refill).toContainEqual({ kind: 'newVault', replaces: 'a' });
+      const sweep = planReserves(state({ hot: 20n * K, inflow: 100n * K, vaults: [vault('a', 0n, { [k]: true }), vault('b', 450n * K)] }), policy);
+      expect(sweep.filter((x) => (x.kind === 'sweep' || x.kind === 'park') && x.vaultId === 'a')).toEqual([]);
+      const park = planReserves(state({ hot: 600n * K, vaults: [vault('a', 0n, { [k]: true })] }), policy);
+      expect(park.filter((x) => x.kind === 'park' && x.vaultId === 'a')).toEqual([]);
+    });
+
+    it('with the cold key declared a ROTATING vault drains into its replacement; with owner 1 declared nothing leaves it', () => {
+      const drain = (k: 'owner1Declared' | 'owner2Declared') => planReserves(state({
+        hot: 20n * K, vaults: [vault('a', 300n * K, { status: 'ROTATING', [k]: true }), vault('n', 0n, { replaces: 'a' })],
+      }), policy).filter((x) => x.kind === 'drain');
+      expect(drain('owner2Declared')).toEqual([{ kind: 'drain', vaultId: 'a', toVaultId: 'n', amount: 300n * K }]);
+      expect(drain('owner1Declared')).toEqual([]);
+    });
+
+    it('a replacement with a stamped key declared is looked through, never drained into', () => {
+      const a = planReserves(state({
+        hot: 20n * K,
+        vaults: [vault('a', 300n * K, { status: 'ROTATING' }), vault('r', 0n, { replaces: 'a', owner2Declared: true })],
+      }), policy);
+      expect(a).toContainEqual({ kind: 'newVault', replaces: 'r' });
+      expect(a.filter((x) => x.kind === 'drain')).toEqual([]);
+      expect(a.some((x) => x.kind === 'newVault' && x.replaces === 'a')).toBe(false); // r's replacement is coming
+    });
+
+    it('either key unread: no refill, nothing in, no drain, no replacement, and its room never opens a vault', () => {
+      const unread = vault('a', 100n * K, { owner1Declared: 'unknown', owner2Declared: 'unknown' });
+      expect(planReserves(state({ hot: 0n, owed: 50n * K, vaults: [unread] }), policy).filter((x) => x.kind === 'refill')).toEqual([]);
+      const a = planReserves(state({ hot: 600n * K, owed: 200n * K, vaults: [unread] }), policy);
+      expect(a.filter((x) => x.kind === 'park' || x.kind === 'newVault')).toEqual([]);
+      const r = planReserves(state({ hot: 20n * K, vaults: [vault('a', 300n * K, { status: 'ROTATING', owner1Declared: 'unknown', owner2Declared: 'unknown' }), vault('n', 0n, { replaces: 'a' })] }), policy);
+      expect(r.filter((x) => x.kind === 'drain' || x.kind === 'newVault')).toEqual([]);
+    });
+  });
+
   describe('monthly rotation', () => {
     it('a vault a month old gets a fresh replacement, and takes no new money meanwhile', () => {
       const old = vault('a', 300n * K, { activeAt: new Date(now.getTime() - 31 * DAY) });

@@ -2532,7 +2532,12 @@ export class DealRepository {
   /**
    * A new vault and its one server key (owner 0), stored together or not at
    * all: a vault on the chain whose key was never recorded could not be moved
-   * without the cold key.
+   * without the cold key. The vault it `replaces`, if still ACTIVE or
+   * ANNOUNCED, becomes ROTATING in the same transaction: written apart, a
+   * failure between the two left the old vault ACTIVE beside a replacement,
+   * so the planner neither drained it nor replaced it again (audit DE:L-1).
+   * A RETIRED or already ROTATING one is left as it is (migrate-custody-v2.ts
+   * replaces retired legacy vaults that still hold money).
    */
   async addRailVault(v: { network: string; address: string; owners: string[]; serverSecret: string; activeAt: Date; replaces: string | null }) {
     if (typeof v.serverSecret !== 'string' || !v.serverSecret) throw new Error('a vault is stored with exactly one server key');
@@ -2545,6 +2550,10 @@ export class DealRepository {
         id, network: v.network, address: v.address, owners: v.owners, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces,
       });
       await tx.insert(schema.railVaultKeys).values({ vaultId: id, owner: owner0, secret: secret! });
+      if (v.replaces) {
+        await tx.update(schema.railVaults).set({ status: 'ROTATING' })
+          .where(and(eq(schema.railVaults.id, v.replaces), inArray(schema.railVaults.status, ['ACTIVE', 'ANNOUNCED'])));
+      }
     });
     return id;
   }

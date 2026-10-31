@@ -19,7 +19,7 @@ const DELAY = 3600_000;
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const old = (ms: number) => new Date(T0.getTime() - ms);
 
-type Row = VaultRow & { owner1Declared?: boolean };
+type Row = VaultRow & { owner1Declared?: boolean; owner2Declared?: boolean };
 
 function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Array<Row & { balance: bigint }>; slow?: boolean }) {
   const bal = new Map<string, bigint>([['HOT', init.hot]]);
@@ -37,6 +37,7 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
   const declared = new Set<string>();
   const cancels: Array<'ok' | 'notSent' | 'lostLanded' | 'lostNotLanded'> = [];
   const cancelled: string[] = [];
+  const failAddVault = { next: false };
   const yieldNow = () => new Promise<void>((r) => setImmediate(r));
   const maybeSlow = async () => { if (init.slow) { await yieldNow(); await yieldNow(); } };
   const idOf = (from: string, to: string, amount: bigint, ref: string) => `${from}|${to}|${amount}|${ref}`;
@@ -44,6 +45,7 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
     network: 'sepolia-fake', oneOutflowPerVault: false, proposalWindowMs: 3600_000, keepsCosignature: true,
     serverKeyDeclared: async (v) => { await maybeSlow(); return declared.has(v.id); },
     cosignerKeyDeclared: async (v) => !!vaults.find((x) => x.id === v.id)?.owner1Declared,
+    coldKeyDeclared: async (v) => !!vaults.find((x) => x.id === v.id)?.owner2Declared,
     vaultListed: async (v) => { await maybeSlow(); return listed.has(v.address); },
     destinationState: async (to) => (listed.has(to) ? 'listed' : 'unlisted'),
     hotAddress: () => 'HOT',
@@ -105,7 +107,14 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
     vaults: async () => vaults.map((v) => ({ ...v })),
     moves: async (_n, status) => moves.filter((m) => m.status === status).map((m) => ({ ...m })),
     serverSecret: async () => 's',
-    addVault: async (v) => { vaults.push({ id: v.address, address: v.address, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces }); return v.address; },
+    // As addRailVault: one transaction, so a failure writes nothing.
+    addVault: async (v) => {
+      if (failAddVault.next) { failAddVault.next = false; throw new Error('connection terminated'); }
+      vaults.push({ id: v.address, address: v.address, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces });
+      const old = vaults.find((x) => x.id === v.replaces && (x.status === 'ACTIVE' || x.status === 'ANNOUNCED'));
+      if (old) old.status = 'ROTATING';
+      return v.address;
+    },
     setVaultStatus: async (id, status) => { vaults.find((v) => v.id === id)!.status = status; },
     deleteVaultKeys: async () => {},
     addMove: async (m) => { moves.push({ ...m, status: 'PROPOSED' }); },
@@ -114,7 +123,7 @@ function world(init: { hot: bigint; owed?: bigint; inflow?: bigint; vaults: Arra
   };
   const tick = (policy = DEFAULT_POLICY(U)) => reservesTick(driver, store, policy, (m, x) => log.push(`LOG ${m} ${x ?? ''}`), clock);
   return {
-    driver, store, bal, vaults, moves, pending, spent, listed, log, tick, declared, cancels, cancelled,
+    driver, store, bal, vaults, moves, pending, spent, listed, log, tick, declared, cancels, cancelled, failAddVault,
     advance: (ms: number) => { clock = new Date(clock.getTime() + ms); },
   };
 }
@@ -385,5 +394,76 @@ describe('DE:M-2: a ROTATING vault is retired only when empty and quiet (PoC B)'
     expect(w.bal.get('X')).toBe(0n);
     expect(w.bal.get('R')).toBe(0n);
     expect(w.bal.get('N1')! + w.bal.get('HOT')!).toBe(300n * K);
+  });
+});
+
+describe('DE:M-4, DE:L-2: a vault whose co-signer key or cold key is declared is no source, no home, and is replaced', () => {
+  it('PoC D: with owner 1 of OLD declared, refills come from NEW, and OLD is replaced instead of picked again', async () => {
+    const w = world({
+      hot: 0n, owed: 100n * K,
+      vaults: [
+        { id: 'OLD', address: 'OLD', status: 'ACTIVE', activeAt: old(5 * 86400_000), replaces: null, balance: 400n * K, owner1Declared: true },
+        { id: 'NEW', address: 'NEW', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 300n * K },
+      ],
+    });
+    for (let i = 0; i < 5; i++) { w.advance(60_000); await w.tick(); }
+    const refills = w.moves.filter((m) => m.reason === 'REFILL');
+    expect(refills.length).toBeGreaterThan(0);
+    expect(refills.every((m) => m.fromVault === 'NEW')).toBe(true);
+    expect(refills.filter((m) => m.status === 'FAILED')).toEqual([]);
+    // Replaced, but nothing is drained out of it by the engine: its co-signer can no longer sign (runbook 4.4 ceremony).
+    expect(w.vaults.find((v) => v.id === 'OLD')!.status).toBe('ROTATING');
+    expect(w.vaults.filter((v) => v.replaces === 'OLD')).toHaveLength(1);
+    expect(w.moves.filter((m) => m.fromVault === 'OLD')).toEqual([]);
+    expect(w.log.some((l) => l.includes('vault OLD has its owner 1 (the co-signer key) declared compromised'))).toBe(true);
+    w.advance(DELAY + 1);
+    await w.tick();
+    expect(w.bal.get('HOT')!).toBeGreaterThanOrEqual(100n * K);
+  });
+
+  it('PoC D: deposits are never swept into a vault whose owner 1 is declared, even with the most room', async () => {
+    const w = world({
+      hot: 0n, inflow: 200n * K,
+      vaults: [
+        { id: 'OLD', address: 'OLD', status: 'ACTIVE', activeAt: old(5 * 86400_000), replaces: null, balance: 0n, owner1Declared: true },
+        { id: 'NEW', address: 'NEW', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 450n * K },
+      ],
+    });
+    await w.tick();
+    expect(w.log.filter((l) => l.startsWith('sweep OLD'))).toEqual([]);
+    expect(w.log).toContain('sweep NEW 50K');
+  });
+
+  it('with the cold key of A declared, A is replaced however young, drained into its replacement, and retired', async () => {
+    const w = world({
+      hot: 15n * K,
+      vaults: [{ id: 'A', address: 'A', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 300n * K, owner2Declared: true }],
+    });
+    await w.tick();
+    expect(w.vaults.map((v) => `${v.id}:${v.status}:${v.replaces}`)).toEqual(['A:ROTATING:null', 'N1:ANNOUNCED:A']);
+    expect(w.log.filter((l) => l.startsWith('park A'))).toEqual([]);
+    for (let i = 0; i < 4; i++) { w.advance(DELAY + 1); await w.tick(); }
+    expect(w.moves.filter((m) => m.fromVault === 'A').map((m) => `${m.reason} ${m.status}`)).toEqual(['ROTATION EXECUTED']);
+    expect(w.vaults.find((v) => v.id === 'A')!.status).toBe('RETIRED');
+    expect(w.bal.get('N1')! + w.bal.get('HOT')!).toBe(315n * K);
+  });
+});
+
+describe('DE:L-1: the replacement and the old vault\'s ROTATING are one write (PoC E)', () => {
+  it('a failed write leaves neither, and the next pass plans the replacement again; the delisted vault is drained and retired', async () => {
+    const w = world({
+      hot: 0n,
+      vaults: [{ id: 'D', address: 'D', status: 'ACTIVE', activeAt: old(86400_000), replaces: null, balance: 300n * K }],
+    });
+    w.listed.delete('D'); // the vault itself declared (runbook 4.2 "A delisted vault with money in it")
+    w.failAddVault.next = true;
+    await w.tick();
+    expect(w.vaults.map((v) => `${v.id}:${v.status}:${v.replaces}`)).toEqual(['D:ACTIVE:null']);
+    expect(w.log.some((l) => l.startsWith('LOG sepolia-fake: newVault failed'))).toBe(true);
+    await w.tick();
+    expect(w.vaults.map((v) => `${v.id}:${v.status}:${v.replaces}`)).toEqual(['D:ROTATING:null', 'N2:ANNOUNCED:D']);
+    for (let i = 0; i < 4; i++) { w.advance(DELAY + 1); await w.tick(); }
+    expect(w.bal.get('D')).toBe(0n);
+    expect(w.vaults.find((v) => v.id === 'D')!.status).toBe('RETIRED');
   });
 });

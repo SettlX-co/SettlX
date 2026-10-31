@@ -53,6 +53,7 @@ function world(opts: {
       return chain.declared.has(v.id);
     },
     cosignerKeyDeclared: async (v) => chain.cosignerDeclared.has(v.id),
+    coldKeyDeclared: async () => false,
     vaultListed: async (v) => {
       if (opts.listingReadFails?.includes(v.id)) throw new Error('rpc blip');
       return !chain.delisted.has(v.id);
@@ -94,7 +95,14 @@ function world(opts: {
     vaults: async () => vaults,
     moves: async (_n, status) => moves.filter((m) => m.status === status),
     serverSecret: async () => 's0',
-    addVault: async (v) => { added.push({ address: v.address, owners: v.owners, serverSecret: v.serverSecret }); vaults.push({ id: v.address, address: v.address, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces, balance: 0n }); return v.address; },
+    // As addRailVault: the vault it replaces becomes ROTATING in the same write.
+    addVault: async (v) => {
+      added.push({ address: v.address, owners: v.owners, serverSecret: v.serverSecret });
+      vaults.push({ id: v.address, address: v.address, status: 'ANNOUNCED', activeAt: v.activeAt, replaces: v.replaces, balance: 0n });
+      const old = vaults.find((x) => x.id === v.replaces && (x.status === 'ACTIVE' || x.status === 'ANNOUNCED'));
+      if (old) { calls.push(`status ${old.id} ROTATING`); old.status = 'ROTATING'; }
+      return v.address;
+    },
     setVaultStatus: async (id, status) => { calls.push(`status ${id} ${status}`); vaults.find((v) => v.id === id)!.status = status; },
     deleteVaultKeys: async (id) => { calls.push(`deleteKeys ${id}`); },
     addMove: async (m) => { moves.push({ ...m, status: 'PROPOSED' }); },
@@ -346,7 +354,11 @@ describe('a move that failed after the co-signer signed it (EVM: the signature n
   it.each([
     ['the destination is declared', (w: ReturnType<typeof world>) => { w.chain.destination = 'declared'; }, /destination declared/],
     ['the destination is no longer a destination', (w: ReturnType<typeof world>) => { w.chain.destination = 'unlisted'; }, /destination no longer a destination/],
-    ['the source vault\'s owner 1 (the co-signer key) is declared', (w: ReturnType<typeof world>) => { w.chain.cosignerDeclared.add('A'); }, /source co-signer key declared/],
+    // Declared after the plan (which no longer picks such a vault as a source) and before the broadcast.
+    ['the source vault\'s owner 1 (the co-signer key) is declared while proposing', (w: ReturnType<typeof world>) => {
+      const propose = w.driver.proposeMove;
+      w.driver.proposeMove = async (...a) => { w.chain.cosignerDeclared.add('A'); return propose(...a); };
+    }, /source co-signer key declared/],
   ])('a permanent failure (%s) is FAILED at once, saying the co-signer still counts the signature', async (_name, make, why) => {
     // The planner does not read the destination: the refill is planned, co-signed, and fails to broadcast.
     const w = evmWorld(['notSent']);
