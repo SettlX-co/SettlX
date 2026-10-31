@@ -252,3 +252,17 @@ test('a vault is listed while the registry\'s kind_of says vault (1)', async () 
   kinds.delete(CVAULT);
   await expect(d.vaultListed(vaultRow(CVAULT))).resolves.toBe(false);
 });
+
+test('DE:L-3: an owner-0 secret that does not parse is refused as NotSent with only the vault id, and the vault is never invoked', async () => {
+  const bad = `S${'A'.repeat(54)}\n`;
+  let invoked = 0;
+  const invokeFn = (async () => { invoked++; return { hash: 'h', value: Buffer.alloc(32) }; }) as any;
+  const readFn = (async () => { invoked++; return [GOWNER0, GCO, GCOLD]; }) as any;
+  const e = await stellarReserveDriver(rail(), CREG, 6, invokeFn, readFn)
+    .proposeMove(vaultRow(CVAULT), bad, GHOT, 5n, '0x' + '01'.repeat(32), 'REFILL').catch((x) => x);
+  expect(e).toBeInstanceOf(NotSent);
+  expect(e.message).toBe('owner-0 key for vault v does not parse');
+  expect(e.cause).toBeUndefined();
+  expect(String(e.stack)).not.toContain('AAAA');
+  expect(invoked).toBe(0);
+});

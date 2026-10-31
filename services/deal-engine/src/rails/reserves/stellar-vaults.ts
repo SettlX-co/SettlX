@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Address, Keypair, nativeToScVal } from '@stellar/stellar-sdk';
-import { notSent } from '../outcome';
+import { notSent, NotSent } from '../outcome';
 import { assetBalance, type StellarRail } from '../stellar';
 import { invoke, readContract, type InvokeDeps } from '../soroban';
 import { cosignerPost } from './cosigner';
@@ -38,6 +38,19 @@ const KIND_VAULT = 1;
  */
 const PROPOSAL_WINDOW_MS = 10 * 60_000;
 const TRANSFER_ID = /^[0-9a-f]{64}$/;
+
+/**
+ * Owner 0's keypair, from the secret stored for `vault`. A secret that does
+ * not parse is refused as NotSent with a message that holds no key material
+ * and no cause: the runner stores and logs a NotSent's message (audit DE:L-3).
+ */
+export function ownerZeroKeypair(vault: VaultRow, serverSecret: string): Keypair {
+  try {
+    return Keypair.fromSecret(serverSecret);
+  } catch {
+    throw new NotSent(`owner-0 key for vault ${vault.id} does not parse`);
+  }
+}
 
 export function stellarReserveDriver(
   rail: StellarRail, registry: string, decimals: number,
@@ -121,9 +134,10 @@ export function stellarReserveDriver(
       [addr(rail.treasury.publicKey()), addr(vault), i128(amount)], [rail.treasury])).hash,
 
     async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date) {
-      let owner0: Keypair; let args: ReturnType<typeof addr>[];
+      // Parsed outside the try below, whose notSent(e) would keep the parser's message.
+      const owner0 = ownerZeroKeypair(vault, serverSecret);
+      let args: ReturnType<typeof addr>[];
       try {
-        owner0 = Keypair.fromSecret(serverSecret);
         const [, cosigner] = (await readFn(d, vault.address, 'owners', [])) as string[];
         args = [addr(owner0.publicKey()), addr(cosigner), addr(to), i128(amount), bytes32(ref)];
       } catch (e) {

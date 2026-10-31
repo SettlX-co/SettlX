@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { NotSent } from '../outcome';
+import { DEFAULT_POLICY } from './plan';
+import { reservesTick, type ReserveDriver, type ReserveStore } from './runner';
 import { sepoliaReserveDriver, TX_WAIT_MS, txWaitMsOf, type SepoliaVaultDeps } from './sepolia-vaults';
 
 function fakeRail() {
@@ -389,4 +391,60 @@ test('a vault is listed while the registry holds it as a vault (kind 1), even be
   await expect(d.vaultListed(vaultRow('0xA'))).resolves.toBe(false);
   // Listed as something else is not listed as a vault.
   await expect(d.vaultListed(vaultRow('0xH'))).resolves.toBe(false);
+});
+
+describe('DE:L-3: an owner-0 key that does not parse never reaches an error message', () => {
+  // Not hex, and with a trailing newline: ethers 6 echoes such a value in full in its own error.
+  const BAD = `0x${'ab'.repeat(31)}zz\n`;
+  const leaks = (text: string) => text.includes('abab');
+
+  it('ethers itself would have printed it', () => {
+    expect(() => new ethers.Wallet(BAD)).toThrow(/abab/);
+  });
+
+  it('proposeMove refuses it as NotSent with only the vault id, before the co-signer or the chain is asked', async () => {
+    const { rail } = fakeRail();
+    let asked = 0;
+    const deps: SepoliaVaultDeps = {
+      factory: {} as any, registry: {} as any, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+      cosign: async () => { asked++; return { signature: '0x' }; },
+      vaultAt: () => ({ transferId: async () => { asked++; return '0xid'; }, pending: async () => ({ readyAt: 0n }), propose: async () => { asked++; return {}; } }) as any,
+    };
+    const e = await sepoliaReserveDriver(rail, deps).proposeMove(vaultRow(ethers.Wallet.createRandom().address), BAD,
+      ethers.Wallet.createRandom().address, 1n, ethers.hexlify(ethers.randomBytes(32)), 'REFILL').catch((x) => x);
+    expect(e).toBeInstanceOf(NotSent);
+    expect(e.message).toBe('owner-0 key for vault v does not parse');
+    expect(e.cause).toBeUndefined();
+    expect(leaks(String(e.stack))).toBe(false);
+    expect(asked).toBe(0);
+  });
+
+  it('the move the runner records keeps only that message', async () => {
+    const { rail } = fakeRail();
+    const deps: SepoliaVaultDeps = {
+      factory: {} as any, registry: {} as any, newServerKey: () => ethers.Wallet.createRandom(), now: () => new Date(0),
+      cosign: async () => ({ signature: '0x' }), vaultAt: () => ({}) as any,
+    };
+    const real = sepoliaReserveDriver(rail, deps);
+    // The real proposeMove; the registry and balances answered here.
+    const d: ReserveDriver = {
+      ...real, serverKeyDeclared: async () => false, cosignerKeyDeclared: async () => false, vaultListed: async () => true,
+      destinationState: async () => 'listed', hotBalance: async () => 0n, inflowBalance: async () => 0n, vaultBalance: async () => 400_000_000_000n,
+    };
+    const moves: any[] = [];
+    const logs: string[] = [];
+    const store: ReserveStore = {
+      vaults: async () => [{ id: 'v', address: ethers.Wallet.createRandom().address, status: 'ACTIVE', activeAt: new Date(0), replaces: null }],
+      moves: async (_n, status) => moves.filter((m) => m.status === status),
+      serverSecret: async () => BAD,
+      addVault: async () => 'x', setVaultStatus: async () => {}, deleteVaultKeys: async () => {},
+      addMove: async (m) => { moves.push({ ...m, status: 'PROPOSED' }); },
+      setMove: async (id, patch) => { Object.assign(moves.find((m) => m.id === id), patch); },
+      owed: async () => 100_000_000_000n,
+    };
+    await reservesTick(d, store, DEFAULT_POLICY(1_000_000n), (m, x) => { logs.push(`${m} ${String(x ?? '')}`); }, new Date(86_400_000));
+    expect(moves).toHaveLength(1);
+    expect(moves[0]).toEqual(expect.objectContaining({ status: 'FAILED', error: 'owner-0 key for vault v does not parse' }));
+    expect(logs.some(leaks)).toBe(false);
+  });
 });

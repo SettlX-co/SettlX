@@ -78,6 +78,20 @@ const codeOf = (e: unknown) => (e as { code?: string })?.code;
 /** VaultRegistry.Kind.Vault. */
 const KIND_VAULT = 1;
 
+/**
+ * Owner 0's wallet, from the key stored for `vault`. A key that does not
+ * parse (a corrupted or hand-edited row) is refused as NotSent with a message
+ * that holds no key material and no cause: ethers echoes a non-hex key in
+ * full, and the runner stores and logs a NotSent's message (audit DE:L-3).
+ */
+export function ownerZeroWallet(vault: VaultRow, serverSecret: string): ethers.Wallet {
+  try {
+    return new ethers.Wallet(serverSecret);
+  } catch {
+    throw new NotSent(`owner-0 key for vault ${vault.id} does not parse`);
+  }
+}
+
 export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps): ReserveDriver {
   const waitMs = deps.txWaitMs ?? TX_WAIT_MS;
   /** The receipt, or a plain Error (never NotSent: the transaction may still be mined) once `waitMs` has passed. */
@@ -179,6 +193,8 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
 
     async proposeMove(vault: VaultRow, serverSecret: string, to: string, amount: bigint, ref: string, reason: MoveRow['reason'], notAfter?: Date, cosignature?: Cosignature) {
       const v = deps.vaultAt(vault.address);
+      // Parsed outside the try below, whose notSent(e) would keep ethers' message, key and all.
+      const owner0 = ownerZeroWallet(vault, serverSecret);
       let id: string; let mine: string; let signature: string;
       try {
         id = await v.transferId(to, amount, ref);
@@ -187,7 +203,7 @@ export function sepoliaReserveDriver(rail: SepoliaRail, deps: SepoliaVaultDeps):
         if (existing.readyAt > 0n) return { readyAt: new Date(Number(existing.readyAt) * 1000) };
         if (notAfter && deps.now().getTime() > notAfter.getTime() - SEND_MARGIN_MS) throw new Error('too close to its deadline to send');
         const domain = { name: 'SettlX reserve vault', version: '1', chainId: rail.chainId, verifyingContract: vault.address };
-        mine = await new ethers.Wallet(serverSecret).signTypedData(domain, TRANSFER_TYPES, { to, amount, salt: ref });
+        mine = await owner0.signTypedData(domain, TRANSFER_TYPES, { to, amount, salt: ref });
         if (cosignature?.stored) {
           // Given before, and still counted by the co-signer: the same signature, never a second request.
           signature = cosignature.stored;
