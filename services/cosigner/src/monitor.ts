@@ -277,19 +277,29 @@ export interface KnownVaults { addresses: Set<string>; syncedTo: number; save: (
 
 /**
  * The known vaults saved at `path` for this registry and factory. A missing
- * or unreadable file, or one written for another registry or factory, is
- * read again from `startBlock` (the vaults it holds are kept): slower, never
- * blind. Written whole to a temporary file and renamed, so a crash leaves
- * the old file or the new one.
+ * file, an unreadable one, or one without a valid vault list (a list in which
+ * every entry is an address) counts as missing: the list is read again from
+ * `startBlock`. Keeping a `syncedTo` beside a list that lost entries would
+ * leave those vaults unwatched for good. A file written for another registry
+ * or factory is read again from `startBlock` too, keeping the vaults it holds.
+ * Slower, never blind; each case is logged. Written whole to a temporary file
+ * and renamed, so a crash leaves the old file or the new one.
  */
 export function knownVaults(path: string, registry: string, factory: string, startBlock: number): KnownVaults {
   const source = `${registry}/${factory}`.toLowerCase();
+  const again = (why: string) => console.error(`${path}: ${why}; the Sepolia vault list is read again from block ${startBlock}`);
   let saved: { source?: unknown; syncedTo?: unknown; vaults?: unknown } = {};
-  try {
-    if (existsSync(path)) saved = JSON.parse(readFileSync(path, 'utf8'));
-  } catch { /* unreadable: read again from the start block */ }
-  const addresses = new Set((Array.isArray(saved.vaults) ? saved.vaults : [])
-    .filter((v): v is string => typeof v === 'string' && ethers.isAddress(v)).map((v) => v.toLowerCase()));
+  if (existsSync(path)) {
+    try { saved = JSON.parse(readFileSync(path, 'utf8')); } catch { saved = {}; again('not readable JSON'); }
+    const v = (saved ?? {}).vaults;
+    if (typeof saved !== 'object' || saved === null || !Array.isArray(v) || !v.every((x) => typeof x === 'string' && ethers.isAddress(x))) {
+      if (Object.keys(saved ?? {}).length > 0) again('no valid vault list');
+      saved = {};
+    } else if (saved.source !== source) {
+      again('written for another registry or factory');
+    }
+  }
+  const addresses = new Set((Array.isArray(saved.vaults) ? saved.vaults as string[] : []).map((v) => v.toLowerCase()));
   const syncedTo = saved.source === source && typeof saved.syncedTo === 'number' && Number.isSafeInteger(saved.syncedTo)
     && saved.syncedTo >= startBlock - 1 ? saved.syncedTo : startBlock - 1;
   const k: KnownVaults = {
@@ -374,13 +384,15 @@ export function isOverfull(e: unknown): boolean {
 }
 
 /**
- * One block whose logs for one query are still more than the provider
- * returns. Never skipped: the cursor stops before it and the watch stalls
- * (paged) until a human reads that block another way, or the provider does.
+ * A single block for which the RPC still refuses a log query with one of the
+ * OVERFULL errors. Those also match some providers' rate limits, so this
+ * blames the query, not the block. Never skipped: the cursor stops just
+ * before the earliest such block and the watch stalls (paged) until the RPC
+ * answers, or a human reads that block another way.
  */
 export class OverfullBlock extends Stalled {
   constructor(readonly block: number, cause: unknown) {
-    super(`block ${block} holds more logs than the RPC returns for one query; the watch stops before it `
+    super(`the RPC refused the log query (too many results, or rate limited) at block ${block}; the watch stops before it `
       + `(${cause instanceof Error ? cause.message : String(cause)})`);
   }
 }
@@ -540,10 +552,21 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
       await pollEvm(src, w, audit, page, from, to);
     } catch (e) {
       if (!(e instanceof OverfullBlock) || e.block <= from) throw e;
-      // Everything before the unreadable block is read and paged; the watch then stalls on that block.
-      await pollEvm(src, w, audit, page, from, e.block - 1);
-      done(e.block - 1);
-      throw e;
+      // Everything before the EARLIEST unreadable block is read and paged (another query of the chunk
+      // may fail earlier than the first one did); the watch then stalls on that block.
+      let first = e;
+      for (;;) {
+        try {
+          await pollEvm(src, w, audit, page, from, first.block - 1);
+          done(first.block - 1);
+          break;
+        } catch (e2) {
+          if (!(e2 instanceof OverfullBlock)) throw e2;
+          first = e2; // strictly earlier than before: the range read was [from, first.block - 1]
+          if (first.block <= from) break;
+        }
+      }
+      throw first;
     }
     done(to);
   }

@@ -292,7 +292,34 @@ test('a single block that still cannot be read stops the cursor just before it a
   expect(saved).toEqual([BAD - 1]);
   expect(pages).toEqual([
     expect.stringContaining('Sepolia registry Removed'),
-    expect.stringMatching(/^Sepolia monitor stalled: block 1500 holds more logs than the RPC returns for one query/),
+    expect.stringMatching(/^Sepolia monitor stalled: the RPC refused the log query \(too many results, or rate limited\) at block 1500; /),
+  ]);
+  quiet.mockRestore();
+});
+
+test('when two queries of a chunk fail at different blocks, the cursor stops just before the earlier one', async () => {
+  const early = { ...log(REG, registry, 'Removed', [a()]), blockNumber: 1_100 } as ethers.Log;
+  const between = { ...log(REG, registry, 'Removed', [a()]), blockNumber: 1_300 } as ethers.Log;
+  const base = evmSource([early, between]);
+  const src = {
+    getBlock: async () => ({ number: 10_000, timestamp: fresh() }),
+    getLogs: async (f: ethers.Filter) => {
+      const from = Number(f.fromBlock); const to = Number(f.toBlock);
+      const admin = Array.isArray(f.address) && f.address.length === 4;
+      const float = f.address === token;
+      if ((admin && from <= 1_500 && 1_500 <= to) || (float && from <= 1_200 && 1_200 <= to)) throw new Error('query returned more than 10000 results');
+      return (await base.getLogs(f)).filter((l) => l.blockNumber >= from && l.blockNumber <= to);
+    },
+  };
+  const pages: string[] = [];
+  const saved: number[] = [];
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const t = evmTick(src, W(), audit(), async (s) => { pages.push(s); }, 0, (n) => saved.push(n), 30 * 60_000);
+  expect(await t()).toBe(false);
+  expect(saved).toEqual([1_199]);
+  expect(pages).toEqual([
+    expect.stringContaining('Sepolia registry Removed'), // block 1100, once; 1300 waits behind the cursor
+    expect.stringMatching(/stalled: the RPC refused the log query .* at block 1200;/),
   ]);
   quiet.mockRestore();
 });
@@ -310,6 +337,7 @@ test('a too-many-results or too-large getLogs error is told apart from an RPC th
 test('the known vaults survive a restart; a missing, broken or other-deployment file is read again from the start block', () => {
   const p = join(mkdtempSync(join(tmpdir(), 'kv-')), 'audit.log.sepolia-vaults');
   const v1 = a(); const v2 = a();
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   const k = knownVaults(p, registry, factory, 100);
   expect([k.addresses.size, k.syncedTo]).toEqual([0, 99]);
   k.addresses.add(v1.toLowerCase()); k.syncedTo = 500; k.save();
@@ -319,8 +347,18 @@ test('the known vaults survive a restart; a missing, broken or other-deployment 
   again.addresses.add(v2.toLowerCase()); again.save();
   const moved = knownVaults(p, registry, a(), 100);
   expect([moved.addresses.size, moved.syncedTo]).toEqual([2, 99]);
+  expect(quiet).toHaveBeenCalledWith(expect.stringMatching(/written for another registry or factory/));
   writeFileSync(p, '{"torn');
   expect(knownVaults(p, registry, factory, 100).syncedTo).toBe(99);
+  // Review of task 4, m3: a file that parses but has no valid vault list counts as missing.
+  const source = `${registry}/${factory}`.toLowerCase();
+  for (const vaults of ['x', null, [v1, 'junk'], [v1, 7]]) {
+    writeFileSync(p, JSON.stringify({ source, syncedTo: 500, vaults }));
+    const k2 = knownVaults(p, registry, factory, 100);
+    expect([k2.addresses.size, k2.syncedTo]).toEqual([0, 99]);
+  }
+  expect(quiet).toHaveBeenCalledWith(expect.stringMatching(/no valid vault list; the Sepolia vault list is read again from block 100$/));
+  quiet.mockRestore();
 });
 
 test('payout and escrow admin events page urgently; their routine events do not page', async () => {
