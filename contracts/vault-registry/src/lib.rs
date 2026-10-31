@@ -115,15 +115,13 @@ pub enum Key {
 /// the admin declares it (see reserve-vault). While one honest guardian holds
 /// the role and watches, a compromised admin multisig cannot rescue a vault
 /// into a target of its choosing for at least the guardian-removal delay. The
-/// payout float (at most the hot ceiling) is not reserves: the host's payer
-/// key can spend it, and a compromised admin can take it after one registry
-/// delay unless two guardians declare the payout, or the payout address it
-/// announces, compromised in that window. (On Stellar the payout is the hot
-/// wallet, an account the host's key holds, so the admin has no lever on the
-/// float itself; what it can do is announce a hot address of its own, live one
-/// delay later, which two guardians declare within that delay.) Every step
-/// pages (grd_add, grd_rm, grd_lapse, announced, veto, cmp_vote, compromis,
-/// and the vault's rescue events). Past that window a compromised multisig is
+/// hot wallet is a classic account this registry lists: the host's hot key
+/// can spend its float (at most the hot ceiling), which is not reserves. The
+/// admin has no lever on it beyond announcing a destination, which pages
+/// (announced), counts only one delay later, and which two guardians can
+/// declare compromised in that window. Every step pages (grd_add, grd_rm,
+/// grd_lapse, announced, veto, cmp_vote, compromis, and the vault's rescue
+/// events). Past that window a compromised multisig is
 /// not contained: once the honest guardians are
 /// gone, a guardian it added can co-sign its rescues into a target nobody
 /// vetoed. This is time, not a cryptographic guarantee, and nothing here helps
@@ -329,8 +327,8 @@ impl VaultRegistry {
     pub fn set_keys(env: Env, cosigner: Address, cold: Address) {
         let mut c = config(&env);
         c.admin.require_auth();
-        // A rotation is public before it runs; a key a guardian declared in
-        // the meantime must not be stamped into new vaults.
+        // A rotation is public before it runs; a key declared in the meantime
+        // (by two guardians or the admin) must not be stamped into new vaults.
         if flag(&env, Key::Compromised(cosigner.clone())) || flag(&env, Key::Compromised(cold.clone())) { panic!("key is compromised"); }
         // Protecting an address takes it out of the guardians' reach, so a
         // guardian, a vault or a listed address cannot be made a key.
@@ -417,6 +415,11 @@ impl VaultRegistry {
 
     pub fn is_compromised(env: Env, who: Address) -> bool { flag(&env, Key::Compromised(who)) }
     pub fn is_rescue_vetoed(env: Env, who: Address) -> bool { flag(&env, Key::Vetoed(who)) }
+    /// The recorded guardian vote on `who`, if any: (first voter, when it voted). It may have
+    /// expired, or its voter left the role; then the next guardian's vote replaces it.
+    pub fn compromise_vote(env: Env, who: Address) -> Option<(Address, u64)> {
+        env.storage().persistent().get::<Key, Vote>(&Key::CompromiseVote(who)).map(|v| (v.voter, v.at))
+    }
     pub fn is_protected(env: Env, who: Address) -> bool { flag(&env, Key::Protected(who)) }
     pub fn is_guardian(env: Env, who: Address) -> bool { is_guardian(&env, &who) }
     /// A guardian for at least the registry delay, not declared and not a stamped key: the only

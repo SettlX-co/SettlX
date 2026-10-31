@@ -1248,11 +1248,7 @@ fn one_event(t: &T, name: soroban_sdk::Symbol, who: &Address, data: soroban_sdk:
 }
 
 /// The recorded first vote on `who`, if any: (voter, when).
-fn vote_of(t: &T, who: &Address) -> Option<(Address, u64)> {
-    t.env.as_contract(&t.reg.address, || {
-        t.env.storage().persistent().get::<Key, Vote>(&Key::CompromiseVote(who.clone())).map(|v| (v.voter, v.at))
-    })
-}
+fn vote_of(t: &T, who: &Address) -> Option<(Address, u64)> { t.reg.compromise_vote(who) }
 
 /// rr2 CS:H1, inverted. One rogue guardian votes against the hot wallet, every vault, a
 /// replacement hot wallet and a fresh vault during their announcement; each is only a vote, so
@@ -1342,20 +1338,52 @@ fn a_vote_whose_guardian_has_left_the_role_does_not_count_and_the_next_guardian_
     assert!(t.reg.is_compromised(&key));
 }
 
+/// The realistic path: a guardian under removal keeps its vote, and casts it in its last second.
+/// The next vote comes within one delay of it, so only the role check stops it completing.
 #[test]
 fn a_removed_guardians_vote_does_not_count_either() {
+    use soroban_sdk::symbol_short;
     let t = setup(DAY);
     let (g1, g2) = two_guardians(&t);
     let key = Address::generate(&t.env);
-    t.reg.declare_compromised(&g1, &key);
     t.reg.remove_guardian(&g1);
+    at(&t, REMOVAL - 1);
+    t.reg.declare_compromised(&g1, &key);
+    assert_eq!(vote_of(&t, &key), Some((g1.clone(), REMOVAL - 1)));
     at(&t, REMOVAL);
     t.reg.finalize_guardian_removal(&g1);
+    // One second after the vote, well inside its delay: g2 becomes the voter instead of completing it.
+    t.reg.declare_compromised(&g2, &key);
+    assert_eq!(last_events(&t), one_event(&t, symbol_short!("cmp_vote"), &key, g2.clone().into_val(&t.env)));
+    assert!(!t.reg.is_compromised(&key));
+    assert_eq!(vote_of(&t, &key), Some((g2.clone(), REMOVAL)));
     let g3 = Address::generate(&t.env);
     t.reg.add_guardian(&g3);
-    t.reg.declare_compromised(&g2, &key);
-    assert!(!t.reg.is_compromised(&key));
     t.reg.declare_compromised(&g3, &key);
+    assert!(t.reg.is_compromised(&key));
+}
+
+#[test]
+fn a_guardians_vote_needs_that_guardians_own_auth() {
+    let t = setup(DAY);
+    let (env, id) = (&t.env, t.reg.address.clone());
+    let (g1, g2) = two_guardians(&t);
+    let key = Address::generate(env);
+    env.set_auths(&[]);
+    let vote = |signer: &Address, by: &Address| t.reg
+        .mock_auths(&[MockAuth { address: signer, invoke: &MockAuthInvoke { contract: &id, fn_name: "declare_compromised", args: (by.clone(), key.clone()).into_val(env), sub_invokes: &[] } }])
+        .try_declare_compromised(by, &key);
+    // Neither a stranger, the admin nor another guardian can cast g1's vote.
+    for signer in [&Address::generate(env), &t.admin, &g2] {
+        assert!(vote(signer, &g1).is_err());
+        assert_eq!(vote_of(&t, &key), None);
+    }
+    assert!(vote(&g1, &g1).is_ok());
+    assert_eq!(vote_of(&t, &key).unwrap().0, g1);
+    // Nor can g1 complete its own vote by signing as g2.
+    assert!(vote(&g1, &g2).is_err());
+    assert!(!t.reg.is_compromised(&key));
+    assert!(vote(&g2, &g2).is_ok());
     assert!(t.reg.is_compromised(&key));
 }
 
