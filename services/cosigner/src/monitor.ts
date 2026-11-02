@@ -161,18 +161,37 @@ function errorText(e: unknown): string {
  * once on recovery; a stall page that cannot be delivered is tried again on
  * the next tick. Resolves true when the pass was healthy: the step finished
  * and the watch is not behind the head for longer than the stall window.
+ *
+ * A poll that fails (the RPC errors or times out) is logged every time but
+ * pages only once polls have failed without a break for `failGraceMs`
+ * (MONITOR_POLL_FAIL_MINUTES): a public RPC's passing hiccup is not an
+ * outage. Those passes still resolve false, so the heartbeat stops at once.
  */
-export function ticker(name: string, step: () => Promise<boolean>, page: Page, maxLagMs: number, now: () => number = Date.now) {
+export function ticker(name: string, step: () => Promise<boolean>, page: Page, maxLagMs: number,
+  now: () => number = Date.now, failGraceMs = 0) {
   let lastCaughtUp = now();
+  let failingSince: number | null = null;
   let paged = false;
   return async (): Promise<boolean> => {
     let problem: string | null = null;
     try {
       if (await step()) lastCaughtUp = now();
       else if (now() - lastCaughtUp > maxLagMs) problem = `behind the head for more than ${Math.round(maxLagMs / 60_000)} min`;
+      failingSince = null;
     } catch (e) {
-      problem = e instanceof Stalled ? e.message : `poll failed: ${errorText(e)}`;
-      console.error(`${name} watch:`, problem);
+      if (e instanceof Stalled) {
+        failingSince = null;
+        problem = e.message;
+        console.error(`${name} watch:`, problem);
+      } else {
+        const failed = `poll failed: ${errorText(e)}`;
+        console.error(`${name} watch:`, failed);
+        const t = now();
+        failingSince ??= t;
+        // Within the grace period nothing is paged either way: no stall yet, and no recovery from an earlier one.
+        if (t - failingSince < failGraceMs) return false;
+        problem = failGraceMs > 0 ? `${failed} (failing for ${Math.round((t - failingSince) / 60_000)} min)` : failed;
+      }
     }
     try {
       if (problem && !paged) { await page(`${name} monitor stalled: ${problem}`, true); paged = true; }
@@ -711,11 +730,11 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
 /** The Sepolia watch, one pass per call (see runMonitor). */
 export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
   lastDone: number, onCursor: (block: number) => void, stallMs: number, pending: string[] = [],
-  maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS): () => Promise<boolean> {
+  maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS, failGraceMs = 0): () => Promise<boolean> {
   const cur = { lastDone };
   const head = headWatch(maxHeadAgeSecs);
   const strangers = unknownSenders(page, 'Sepolia'); // kept across passes: a summary owed stays owed
-  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending, head, strangers), page, stallMs);
+  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending, head, strangers), page, stallMs, Date.now, failGraceMs);
 }
 
 // ---------------- Stellar ----------------
@@ -871,8 +890,8 @@ export async function stellarStep(src: StellarHeadSource, w: StellarWatch, audit
 /** The Stellar watch, one pass per call (see runMonitor). */
 export function stellarTick(server: StellarHeadSource, w: StellarWatch, audit: AuditLog, page: Page,
   lastDone: number, onCursor: (ledger: number) => void, stallMs: number,
-  maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS): () => Promise<boolean> {
+  maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS, failGraceMs = 0): () => Promise<boolean> {
   const cur = { lastDone };
   const head = headWatch(maxHeadAgeSecs);
-  return ticker('Stellar', () => stellarStep(server, w, audit, page, cur, onCursor, undefined, head), page, stallMs);
+  return ticker('Stellar', () => stellarStep(server, w, audit, page, cur, onCursor, undefined, head), page, stallMs, Date.now, failGraceMs);
 }

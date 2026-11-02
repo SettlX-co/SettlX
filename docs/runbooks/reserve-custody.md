@@ -222,7 +222,7 @@ The monitor runs inside the co-signer process, so it cannot page its own death. 
 
 **What pings and when.** After every monitor pass (every 30 s) in which every watch was healthy, the service sends `GET` to `HEARTBEAT_URL`. No ping goes out when:
 - the process is down, crash-looping (§9.6) or hung;
-- a watch's poll failed in that pass (RPC down, a page that could not be delivered);
+- a watch's poll failed in that pass (RPC down, a page that could not be delivered), even while the failure is too recent to page (`MONITOR_POLL_FAIL_MINUTES`, default 5);
 - a watch has been behind the chain head for longer than `MONITOR_STALL_MINUTES`;
 - a chain head is stale: older than `MONITOR_MAX_HEAD_AGE_SECS` (default 600) by its own block or ledger time, or not advanced for that long. An RPC whose head stops moving would otherwise look exactly like "caught up" while nothing is read.
 
@@ -635,7 +635,7 @@ The co-signer's monitor is one process on one host. A guardian can run the same 
 - `ALERT_WEBHOOK_URL`: **the guardian's own** channel, any endpoint that takes `POST {"text": "…"}` (a Slack or Mattermost incoming webhook, or a small relay to ntfy or Telegram).
 - `HEARTBEAT_URL`: **the guardian's own** dead-man check (§2.7), alerting that guardian, so they know when their own watcher stops.
 - `SEPOLIA_RPC` and `STELLAR_RPC`: **the guardian's own** provider accounts, not the co-signer's and not the deal-engine's. Each a single node, not a load-balanced endpoint, and the Stellar one returning `closeTime` from `getLatestLedger` (§2.1).
-- `MONITOR_MAX_HEAD_AGE_SECS` (default 600) and `MONITOR_STALL_MINUTES` (default 30): as on the co-signer, so a frozen RPC pages and stops the heartbeat.
+- `MONITOR_MAX_HEAD_AGE_SECS` (default 600), `MONITOR_STALL_MINUTES` (default 30) and `MONITOR_POLL_FAIL_MINUTES` (default 5): as on the co-signer, so a frozen or failing RPC pages and stops the heartbeat.
 - The contract addresses, `SEPOLIA_COLD`/`STELLAR_COLD`, `STELLAR_HOT`, `STELLAR_PASSPHRASE` and `PAYOUT_ALERT_ABOVE`: the same values as the co-signer's. Take the addresses from the table in §4 and check them on Etherscan and Stellar Expert, never from a SettlX page.
 - `SEPOLIA_START_BLOCK`: **at or before the registry's deploy block**, always. The watcher learns the vaults to watch from the registry's and the factory's logs from that block on (`<COSIGNER_AUDIT_PATH>.sepolia-vaults`, §2.4); a later block leaves earlier vaults unwatched, silently. It pages the history from there once.
 - `STELLAR_START_LEDGER`: the deploy ledger to page the history once, or a recent ledger. The public Soroban RPC keeps about 7 days of events.
@@ -1246,7 +1246,7 @@ So nothing pages for payments out of the treasury account or for changes to its 
 
 | Page | What to do |
 |---|---|
-| `Sepolia monitor stalled: poll failed: …` / `behind the head for more than N min` (also Stellar) | The co-signer cannot see the chain. Check the RPC (its own endpoints, §2.1) and the host. Until the matching `monitor recovered` page arrives, nobody is watching: have a guardian watch the contracts on Etherscan or Stellar Expert. `MONITOR_STALL_MINUTES` (default 30) sets the window. |
+| `Sepolia monitor stalled: poll failed: …` / `behind the head for more than N min` (also Stellar) | The co-signer cannot see the chain. Check the RPC (its own endpoints, §2.1) and the host. Until the matching `monitor recovered` page arrives, nobody is watching: have a guardian watch the contracts on Etherscan or Stellar Expert. `MONITOR_STALL_MINUTES` (default 30) sets the window for "behind the head". A failing poll pages only once polls have failed without a break for `MONITOR_POLL_FAIL_MINUTES` (default 5; the page says for how long), so a passing RPC hiccup pages nothing; each failure is still in the service log (`poll failed: …`) and stops the heartbeat at once. |
 | `Sepolia monitor stalled: chain head N is S s old by its own time (limit L s)` / `chain head has stayed at N for S s (limit L s)` / `the RPC gives no time for its head N` (also Stellar, for ledgers) | The RPC answers, but its head is frozen or stale: a node out of sync, a balancer pinned to a stale backend, or a hostile provider. Nothing is read meanwhile, and the heartbeat stops. `MONITOR_MAX_HEAD_AGE_SECS` (default 600) sets the limit. Compare the head with a block explorer. Switch the RPC to this host's backup provider account (a single node, independent of the deal-engine's, §2.1). On Stellar, an RPC that returns no `closeTime` from `getLatestLedger` stalls this way at every pass. Have a guardian watch by hand until `monitor recovered`. |
 | `Sepolia monitor stalled: the RPC refused the log query (too many results, or rate limited) at block B; the watch stops before it (…)` | A range too full for the provider is split down to single blocks; this one block still cannot be read, or the provider rate-limits. The cursor rests just before B, and no block is skipped. If it is a rate limit, it recovers by itself. Otherwise read block B's registry, factory, payout, escrow and vault logs by hand (Etherscan or another provider) and act on them, then switch the RPC to a provider that returns that block's logs. |
 | `… monitor recovered` | The episode is over. Read the pages that follow: they cover the gap. |

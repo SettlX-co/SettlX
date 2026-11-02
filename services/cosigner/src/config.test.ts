@@ -82,6 +82,12 @@ test('the stall window defaults to 30 minutes and can be set', () => {
   expect(() => loadConfig(env({ MONITOR_STALL_MINUTES: '0' }))).toThrow(/MONITOR_STALL_MINUTES/);
 });
 
+test('failing polls page after 5 minutes by default, and the grace period can be set', () => {
+  expect(loadConfig(env()).pollFailGraceMs).toBe(5 * 60_000);
+  expect(loadConfig(env({ MONITOR_POLL_FAIL_MINUTES: '2' })).pollFailGraceMs).toBe(2 * 60_000);
+  expect(() => loadConfig(env({ MONITOR_POLL_FAIL_MINUTES: '0' }))).toThrow(/MONITOR_POLL_FAIL_MINUTES/);
+});
+
 test('the chain head may be at most 600 s old by default; the limit is a positive whole number of seconds', () => {
   expect(loadConfig(env()).maxHeadAgeSecs).toBe(600);
   expect(loadConfig(env({ MONITOR_MAX_HEAD_AGE_SECS: '900' })).maxHeadAgeSecs).toBe(900);

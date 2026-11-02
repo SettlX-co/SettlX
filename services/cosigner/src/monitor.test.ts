@@ -921,6 +921,49 @@ test('a poll that throws a plain object pages what the object says, not [object 
   quiet.mockRestore();
 });
 
+test('failing polls page only once they have failed without a break for the grace period', async () => {
+  const { pages, page } = pager();
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let t = 0;
+  let fail = true;
+  const tick = ticker('Stellar', async () => { if (fail) throw new Error('timed out'); return true; }, page, 30 * 60_000, () => t, 5 * 60_000);
+  expect(await tick()).toBe(false); // the heartbeat stops at once
+  t = 4 * 60_000;
+  expect(await tick()).toBe(false);
+  expect(pages).toEqual([]);
+  expect(quiet).toHaveBeenCalledTimes(2); // every failure is still logged
+  fail = false; // a hiccup that clears inside the grace period pages nothing, not even a recovery
+  t = 4.5 * 60_000;
+  expect(await tick()).toBe(true);
+  fail = true;
+  t = 5 * 60_000; await tick();
+  t = 9.5 * 60_000; await tick();
+  expect(pages).toEqual([]); // the grace period restarted with the new run of failures
+  t = 10 * 60_000; await tick();
+  expect(pages).toEqual([{ urgent: true, text: 'Stellar monitor stalled: poll failed: timed out (failing for 5 min)' }]);
+  fail = false;
+  t = 11 * 60_000; await tick();
+  expect(pages.slice(1)).toEqual([{ urgent: true, text: 'Stellar monitor recovered' }]);
+  quiet.mockRestore();
+});
+
+test('a poll failure inside the grace period does not page a recovery from an earlier stall', async () => {
+  const { pages, page } = pager();
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let t = 0;
+  let step: () => Promise<boolean> = async () => false;
+  const tick = ticker('Sepolia', () => step(), page, 60_000, () => t, 5 * 60_000);
+  t = 2 * 60_000; await tick(); // behind the head for too long
+  expect(pages).toEqual([{ urgent: true, text: 'Sepolia monitor stalled: behind the head for more than 1 min' }]);
+  step = async () => { throw new Error('rpc down'); };
+  t = 3 * 60_000; await tick();
+  expect(pages).toHaveLength(1);
+  step = async () => true;
+  t = 4 * 60_000; await tick();
+  expect(pages.slice(1)).toEqual([{ urgent: true, text: 'Sepolia monitor recovered' }]);
+  quiet.mockRestore();
+});
+
 test('a cursor that stays behind the head for longer than the limit pages a stall', async () => {
   const { pages, page } = pager();
   let t = 0;

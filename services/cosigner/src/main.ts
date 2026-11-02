@@ -111,7 +111,7 @@ async function main() {
       registry: sepolia.registry, factory: sepolia.factory, vaults,
       payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, payoutFeeBps,
       watchOnly: c.watchOnly,
-    }, audit, page, k.lastDone, k.save, c.stallMs, sepoliaNotices, c.maxHeadAgeSecs));
+    }, audit, page, k.lastDone, k.save, c.stallMs, sepoliaNotices, c.maxHeadAgeSecs, c.pollFailGraceMs));
   }
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
@@ -119,7 +119,7 @@ async function main() {
     ticks.push(stellarTick(soroban, {
       registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, watchOnly: c.watchOnly,
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
-    }, audit, page, k.lastDone, k.save, c.stallMs, c.maxHeadAgeSecs));
+    }, audit, page, k.lastDone, k.save, c.stallMs, c.maxHeadAgeSecs, c.pollFailGraceMs));
   }
   console.log(`monitor${c.watchOnly ? ' (watch-only)' : ''} watching ${watched.join(', ')}${c.heartbeat ? '' : '; no heartbeat (COSIGNER_DEV_NO_HEARTBEAT=1)'}`);
   void runMonitor(ticks, () => heartbeat(c.heartbeat));

@@ -28,7 +28,9 @@ import type { Limits } from './policy';
  * after every complete monitor pass, is required the same way: only
  * COSIGNER_DEV_NO_HEARTBEAT=1 (exactly "1") lets the service start without
  * it. MONITOR_STALL_MINUTES (default 30) is how long a watch may stay behind
- * the chain head before it pages a stall. MONITOR_MAX_HEAD_AGE_SECS (default
+ * the chain head before it pages a stall. MONITOR_POLL_FAIL_MINUTES (default
+ * 5) is how long polls may keep failing (RPC errors, timeouts) before that
+ * pages a stall; each failure is still logged. MONITOR_MAX_HEAD_AGE_SECS (default
  * 600, a positive whole number) is how old the chain head itself may be --
  * by its own block or ledger time, or since its number last advanced --
  * before the RPC is taken for frozen and the watch pages a stall.
@@ -176,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     // A monitor that has died pages nobody; the dead-man check pages when these pings stop.
     heartbeat: env.COSIGNER_DEV_NO_HEARTBEAT === '1' && !env.HEARTBEAT_URL ? undefined : url('HEARTBEAT_URL'),
     stallMs: (env.MONITOR_STALL_MINUTES ? positive('MONITOR_STALL_MINUTES') : 30) * 60_000,
+    pollFailGraceMs: (env.MONITOR_POLL_FAIL_MINUTES ? positive('MONITOR_POLL_FAIL_MINUTES') : 5) * 60_000,
     maxHeadAgeSecs: (() => {
       const v = env.MONITOR_MAX_HEAD_AGE_SECS;
       if (!v) return DEFAULT_MAX_HEAD_AGE_SECS;
