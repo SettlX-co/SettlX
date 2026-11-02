@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@settlx/shared": "workspace:*",
-    "@stellar/stellar-sdk": "16.0.1",
+    "@stellar/stellar-sdk": "16.4.1",
     "ethers": "^6.17.0"
   },
   "devDependencies": {

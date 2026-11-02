@@ -145,6 +145,15 @@ export function headWatch(maxAgeSecs: number, now: () => number = Date.now): Hea
   };
 }
 
+/** What a thrown value says: an RPC client can throw a plain object, which String() would print as [object Object]. */
+function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === 'object' && e !== null) {
+    try { return JSON.stringify(e); } catch { /* circular: fall through */ }
+  }
+  return String(e);
+}
+
 /**
  * One watch pass at a time, with stall paging around it. `step` returns true
  * when the cursor has reached the head, and throws Stalled when the head
@@ -162,7 +171,7 @@ export function ticker(name: string, step: () => Promise<boolean>, page: Page, m
       if (await step()) lastCaughtUp = now();
       else if (now() - lastCaughtUp > maxLagMs) problem = `behind the head for more than ${Math.round(maxLagMs / 60_000)} min`;
     } catch (e) {
-      problem = e instanceof Stalled ? e.message : `poll failed: ${e instanceof Error ? e.message : String(e)}`;
+      problem = e instanceof Stalled ? e.message : `poll failed: ${errorText(e)}`;
       console.error(`${name} watch:`, problem);
     }
     try {

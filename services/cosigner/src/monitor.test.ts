@@ -912,6 +912,15 @@ test('a failing poll pages a stall once per episode, and once more on recovery',
   quiet.mockRestore();
 });
 
+test('a poll that throws a plain object pages what the object says, not [object Object]', async () => {
+  const { pages, page } = pager();
+  const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const tick = ticker('Stellar', async () => { throw { code: -32603, message: 'internal error' }; }, page, 30 * 60_000);
+  await tick();
+  expect(pages).toEqual([{ urgent: true, text: 'Stellar monitor stalled: poll failed: {"code":-32603,"message":"internal error"}' }]);
+  quiet.mockRestore();
+});
+
 test('a cursor that stays behind the head for longer than the limit pages a stall', async () => {
   const { pages, page } = pager();
   let t = 0;
