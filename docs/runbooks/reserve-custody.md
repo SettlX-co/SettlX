@@ -857,7 +857,12 @@ The rehearsal:
    - The co-signer's `STELLAR_ASSET_CONTRACT`: the Stellar Asset Contract of the rail asset `RAILS_STELLAR_ASSET_CODE` (default `USDC`) : `RAILS_STELLAR_ASSET_ISSUER`. Get its id with `stellar contract id asset --asset USDC:<issuer G> --network testnet`, or `node -e "const s=require('@stellar/stellar-sdk');console.log(new s.Asset('USDC','<issuer G>').contractId(s.Networks.TESTNET))"`. It is the same id `custody:stellar:deploy` passes to the registry as its token.
    - The SAC must exist on the ledger, because the v1 vaults were classic accounts and may never have used it. Check with `getLedgerEntries`, or deploy it with `stellar contract asset deploy --asset USDC:<issuer G> --source <sponsor> --network testnet`. If it already exists, the deploy simply fails and changes nothing.
 7. A **fresh** v2 deployer key in a file (mode 0400), funded with Sepolia ETH. It ends holding nothing. Do not reuse the legacy deployer key: that one is `DEPLOYER_KEY_FILE` for the migration (§5.7).
-8. Check the legacy Treasury's token holdings on Etherscan.
+8. **The operator must not be the old deployer.** The v1 scripts deployed with the operator key, so on a v1 set the address of `RAILS_SEPOLIA_KEY` is usually the old deployer's (on the devnet it was: `0xE02b…1021`). Compare the two addresses before the deploy. If they are equal:
+   - `CUSTODY_FORBIDDEN_ADDRESSES` names the old deployer (§5.6), and §5.3 grants the operator `CREATOR_ROLE`, `SWEEPER_ROLE` and `PAYER_ROLE` on v2. So `custody:check` fails with `forbidden address <operator> holds CREATOR_ROLE on the factory`, and the same for `SWEEPER_ROLE` on the escrow and `PAYER_ROLE` on the payout.
+   - The old deployer key also held admin on every legacy contract, and copies of it may sit in more files than anyone remembers.
+   - **Live: a fresh operator key.** Generate it (mode 0400, funded with Sepolia ETH), pass its address as `OPERATOR` in §5.3, and set `RAILS_SEPOLIA_KEY` to it in §5.6. The old key stays only as `DEPLOYER_KEY_FILE`: the migration renounces what it holds on the legacy contracts (phase 5), and its file is shredded in §6. With a test token (`RAILS_SEPOLIA_TEST_TOKEN=1`) the operator mints, so have the old key grant the new operator `MINTER_ROLE` on the test token before its file is shredded.
+   - **Rehearsal (§5.0) or devnet only: keep the shared key**, and leave its address out of `CUSTODY_FORBIDDEN_ADDRESSES`. `custody:check` still verifies that no operator key is admin of a v2 contract. Note the choice in the rehearsal record.
+9. Check the legacy Treasury's token holdings on Etherscan.
    - The migration moves only the rail token. Move any other token out by hand **before** the first `custody:migrate`, because phase 5 renounces the Treasury's admin.
    - The v1 FeeVault is not touched by the migration. Decide whether v2 reuses it (`FEE_VAULT`) or it is emptied separately.
 
@@ -903,7 +908,7 @@ npx hardhat run scripts/deploy-custody-v2.ts --network sepolia
   - `VaultFactory(token, registry, delay, cosigner, cold, deployer)`
   - `RedemptionPayout(token, feeVault, feeBps, maxPayout, deployer)`
   - `DepositEscrow(token, payout, feeVault, feeBps, deployer)`
-- **Note the registry's deploy block** for `SEPOLIA_START_BLOCK`, on the co-signer and on every guardian's watcher: it must be at or before that block (§2.4).
+- **Note the registry's deploy block** for `SEPOLIA_START_BLOCK`, on the co-signer and on every guardian's watcher: it must be at or before that block (§2.4). The deal-engine's `RAILS_SEPOLIA_START_BLOCK` takes the same block (§5.6).
 
 ### 5.4 Stellar testnet: deploy the registry
 
@@ -958,8 +963,10 @@ On `usecert-vps`, edit `services/deal-engine/.env`. Back it up first, and shred 
   - `RAILS_COSIGNER_HMAC_KEY` (through the secrets provider in use: env, or a `SECRET_DIR` file);
   - `RAILS_SEPOLIA_COSIGNER`, `RAILS_SEPOLIA_COLD`, `RAILS_STELLAR_COSIGNER` and `RAILS_STELLAR_COLD`: the stamped pair, the co-signer's addresses from `GET /v1/keys` (§2.6) and the cold-key holder's (§1). The deal-engine refuses to start a rail with vaults without them, opens no vault while the factory or registry stamps another pair, and puts money only into vaults stamped with this one. `custody:check` needs them too;
   - `RAILS_SEPOLIA_HOT_CEILING` (= the co-signer's `SEPOLIA_HOT_CEILING`);
+  - `RAILS_SEPOLIA_START_BLOCK` to the v2 registry's deploy block (§5.3), which comes before the escrow's. The new build has no cursor yet for the v2 escrow (`rail_cursors` row `ethereum-sepolia:<v2 escrow>`). So it reads the escrow's deposits from this block, and looks a deposit up by its reference from the head back down to it. Left at the legacy value, weeks older, it reads blocks from before v2 existed. A public RPC refuses that old range (`pruned history unavailable`), and every Sepolia pass then fails (`rails pass failed: ethereum-sepolia`). The scanner saves its cursor as it goes, so correcting the value after a start is not enough (§9.20);
   - `CUSTODY_ADMIN` (the Safe), `CUSTODY_GUARDIANS`, `CUSTODY_STELLAR_ADMIN` and `CUSTODY_STELLAR_GUARDIANS`;
-  - `CUSTODY_FORBIDDEN_ADDRESSES`: the old deployer, the old governance address and the v2 deployer.
+  - `CUSTODY_FORBIDDEN_ADDRESSES`: the old deployer, the old governance address and the v2 deployer. If the operator is still the old deployer (rehearsal or devnet only, §5.1 item 8), leave that address out, or `custody:check` reports the operator's three v2 roles as findings;
+  - `RAILS_SEPOLIA_KEY`: the fresh operator key, if §5.1 item 8 gave v2 one;
 - **Move the old values to:**
   - `RAILS_SEPOLIA_LEGACY_REGISTRY`, `RAILS_SEPOLIA_LEGACY_PAYOUT`, `RAILS_SEPOLIA_LEGACY_TREASURY`, `RAILS_SEPOLIA_LEGACY_ESCROW`, `RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS`, and `RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS` (the payout generation before `RAILS_SEPOLIA_LEGACY_PAYOUT`, the audit's `0xd016…`);
   - both `_PREVIOUS` variables are optional, but each unset one leaves that generation live: the run then prints a WARNING that it stays unpaused and administered by the key that deployed it (which can still unpause the escrow, sweep what lands in it and grant any role; or drain the payout's float or pay it out to any address). Set both, or confirm there is no earlier generation;
@@ -1076,7 +1083,7 @@ Then re-run the audit's read-only checks (section 8):
 - [ ] No Safe owner and no Stellar admin signer (nor the key a signed-payload signer embeds) is a platform key: the operator, the Stellar sponsor, hot wallet or fee account, the co-signer, the cold key, a vault's server key (any owner 0 or `rail_vault_keys` row), or on Sepolia a `CUSTODY_FORBIDDEN_ADDRESSES` entry.
 - [ ] At least two `GUARDIAN_ROLE` holders per chain, two of them senior.
 - [ ] The co-signer and the cold key are `protectedKey` / `is_protected` on both registries.
-- [ ] The old Treasury holds 0, and the deployer holds no role on any contract.
+- [ ] The old Treasury holds 0. The v2 deployer holds no role on any contract, and the old deployer none on a legacy contract. The operator is not the old deployer (§5.1 item 8) and holds exactly `CREATOR_ROLE` on the factory, `SWEEPER_ROLE` on the escrow and `PAYER_ROLE` on the payout.
 - [ ] The Stellar vault account `GBXDAD…YCCD` holds 0, and a registry-built vault contract holds the Stellar reserve.
 
 What `custody:check` does not check:
@@ -1535,6 +1542,20 @@ What is at risk in a QUARANTINED vault, or in a vault whose owner 1 is no longer
 ### 9.19 The Stellar asset read has no per-pass cap
 
 The Stellar monitor learns of money arriving in a vault by reading every transfer of the rail asset's contract (`STELLAR_ASSET_CONTRACT`) and keeping those whose recipient the registry built (a vault list cannot be put in the filter: the registry is the only authority, §8). One pass follows the cursor to the head with no cap, and asks the registry once per distinct contract recipient. That is fine on the testnet rail. A busy mainnet asset, or a monitor that was down for days (the RPC keeps about 7 days of events), would read a very large range in one pass, and a failed read restarts it from the saved cursor. Before pointing the monitor at a mainnet asset, add a per-pass cap on the transfer read (read in ledger windows, as the EVM side does), or a persisted vault list.
+
+### 9.20 Every Sepolia pass fails with `pruned history unavailable`
+
+**Symptom.** The deal-engine logs `rails pass failed: ethereum-sepolia` on every pass. The error is `pruned history unavailable` (code 4444), from an `eth_getLogs` on the escrow address, with a `fromBlock` far behind the head. Deposits are not credited.
+
+**Cause.** The deposit scanner reads the escrow's logs from its saved cursor (`rail_cursors` row `ethereum-sepolia:<escrow>`), or from `RAILS_SEPOLIA_START_BLOCK` when there is none. A public RPC answers old ranges from only some of its nodes, or not at all. After a cut-over this is usually a `RAILS_SEPOLIA_START_BLOCK` left at the legacy value (§5.6), so the scan starts weeks before the escrow existed. The scanner resumes from a saved cursor even when it is below the start block, so once the build has run, fixing the variable alone does not help.
+
+**Fix.**
+1. Set `RAILS_SEPOLIA_START_BLOCK` to the v2 registry's deploy block (`custody-11155111.json`, or the registry's creation transaction on Etherscan).
+2. Stop the deal-engine.
+3. Read the cursor: `select name, block from rail_cursors where name = 'ethereum-sepolia:<escrow>';`. Delete that row only if its block is below the start block.
+4. Start the deal-engine. The row comes back at the start block and climbs to the head within a few passes. After that the log shows no `rails pass failed`.
+
+If the cursor is already past the registry's deploy block and the error persists, the RPC itself is at fault: use a node that keeps the history (§2.1).
 
 ---
 
