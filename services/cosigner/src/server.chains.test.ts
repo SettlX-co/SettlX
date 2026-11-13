@@ -72,6 +72,28 @@ describe('one co-signer, several EVM chains', () => {
     expect((await call(port, '/v1/evm/ethereum-sepolia/transfer-signature', body('5'))).status).toBe(200);
   });
 
+  it('counts the 24 h total per network: base-sepolia at its limit, ethereum-sepolia still signs', async () => {
+    const port = await start(deps());
+    // base-sepolia: 3 per move, 20 a day.
+    for (const amount of ['3', '3', '3', '3', '3', '3', '2']) {
+      expect((await call(port, '/v1/evm/base-sepolia/transfer-signature', body(amount))).status).toBe(200);
+    }
+    const r = await call(port, '/v1/evm/base-sepolia/transfer-signature', body('1'));
+    expect([r.status, r.json.error]).toEqual([403, '24 h refill limit reached']);
+    expect((await call(port, '/v1/evm/ethereum-sepolia/transfer-signature', body('2'))).status).toBe(200);
+  });
+
+  it('counts the hot ceiling per network: refills pending on base-sepolia do not fill ethereum-sepolia', async () => {
+    const d = deps();
+    d.limits['base-sepolia'] = { perMove: 10n, per24h: 100n, hotCeiling: 10n };
+    d.limits['ethereum-sepolia'] = { perMove: 10n, per24h: 100n, hotCeiling: 10n };
+    const port = await start(d);
+    expect((await call(port, '/v1/evm/base-sepolia/transfer-signature', body('6'))).status).toBe(200);
+    const r = await call(port, '/v1/evm/base-sepolia/transfer-signature', body('6'));
+    expect([r.status, r.json.error]).toEqual([403, 'refill would overfill the hot wallet']);
+    expect((await call(port, '/v1/evm/ethereum-sepolia/transfer-signature', body('6'))).status).toBe(200);
+  });
+
   it("keeps Sepolia's first path as its alias, and knows no chain it does not sign on", async () => {
     const port = await start(deps());
     const b = body('2');
