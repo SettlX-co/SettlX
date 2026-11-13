@@ -2,9 +2,9 @@ import { ethers } from 'ethers';
 import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { securexEnv } from '../securex/runtime';
-import { findByMemo, stellarRail } from '../rails/stellar';
-import { evmRedemptionRef, sepoliaRail } from '../rails/sepolia';
-import { sepoliaOrigin, stellarOrigin } from '../rails/runtime';
+import { findByMemo } from '../rails/stellar';
+import { evmRedemptionRef } from '../rails/evm';
+import { originOf, railOf } from '../rails/rail-of';
 import { hotWallet } from './hot-wallet';
 import { credit } from './ledger';
 import { isPublicPurpose } from '../rails/public-payouts';
@@ -35,19 +35,18 @@ export async function returnStuckPayout(repo: DealRepository, withdrawalId: stri
   if (!hw || !sx) throw new Error('this deployment has no SecureX accounts');
   const gross = BigInt(w.gross);
   let paidTx: string | null = null;
-  if (w.network === 'stellar-testnet') {
-    const rail = stellarRail()!;
-    paidTx = await findByMemo(rail, rail.treasury.publicKey(), w.redemptionRef);
+  const r = railOf(w.network);
+  if (r.kind === 'stellar') {
+    paidTx = await findByMemo(r.rail, r.rail.treasury.publicKey(), w.redemptionRef);
   } else {
-    const rail = sepoliaRail()!;
-    const ref = await evmRedemptionRef(rail, w.destination, gross, BigInt(w.payoutNonce!));
-    if (await rail.payout.paid(ref)) paidTx = `paid:${ref}`;
+    const ref = await evmRedemptionRef(r.rail, w.destination, gross, BigInt(w.payoutNonce!));
+    if (await r.rail.payout.paid(ref)) paidTx = `paid:${ref}`;
   }
   if (paidTx) {
     await repo.updateWithdrawal(w.id, { status: 'PAID', payTx: paidTx, error: null });
     return { alreadyPaid: true, txHash: null };
   }
-  const origin = w.network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!);
+  const origin = originOf(w.network);
   await repo.updateWithdrawal(w.id, { status: 'RETURNED', error: 'returned to the account by an operator' });
   const env = await securexEnv();
   const minted = await sx.issueDeposit(hw.address, gross, origin, ethers.id(`returned:${w.redemptionRef}`));

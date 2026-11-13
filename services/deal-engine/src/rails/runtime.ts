@@ -23,28 +23,32 @@ import {
   assetBalance, depositKeypair, payWithdrawal, receivesAsset, stellarRail, sweepCredit, type StellarRail,
 } from './stellar';
 import {
-  depositEvent, evmOriginId, evmRedemptionRef, forwardReceived, payEvmWithdrawal, payoutFloat, sepoliaRail, sweepEscrow,
-  type SepoliaRail,
-} from './sepolia';
+  depositEvent, evmOriginId, evmRail, evmRails, evmRedemptionRef, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
+  sweepEscrow, tokenUnitsOf, type EvmRail,
+} from './evm';
+import type { Network } from './rail-of';
+
+export type { Network };
 
 /** How often the rails look for deposits and run withdrawals. */
 export const RAILS_EVERY_MS = 15_000;
-
-export type Network = 'stellar-testnet' | 'ethereum-sepolia';
 
 export function stellarOrigin(rail: StellarRail): string {
   return stellarOriginId(rail.passphrase);
 }
 
-export function sepoliaOrigin(rail: SepoliaRail): string {
+export function evmOrigin(rail: EvmRail): string {
   return evmOriginId(rail.chainId);
 }
 
+/** Sepolia's origin by its old name (the e2e scripts). */
+export const sepoliaOrigin = evmOrigin;
+
 /** The rails this deployment has, by network. */
 export function availableRails(): Network[] {
-  // Ethereum first: it is the default chain wherever one is picked.
+  // The EVM chains in registry order, Ethereum Sepolia first: it is the default chain wherever one is picked.
   return [
-    ...(sepoliaRail() ? ['ethereum-sepolia' as const] : []),
+    ...evmRails().map((r) => r.network),
     ...(stellarRail() ? ['stellar-testnet' as const] : []),
   ];
 }
@@ -124,7 +128,7 @@ async function stellarTick(repo: DealRepository, sx: Sx, rail: StellarRail, deci
   return { deposits, withdrawals };
 }
 
-async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log: Log) {
+async function evmTick(repo: DealRepository, sx: Sx, rail: EvmRail, log: Log) {
   // Plain transfers to a deposit's own receiving address (from an exchange,
   // any wallet): forwarded into the deposit contract once confirmed, so the
   // watcher below credits them like any deposit.
@@ -132,19 +136,21 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
     for (const i of await repo.watchedDealDeposits(rail.network)) {
       try {
         const tx = await forwardReceived(rail, i.id, i.accountRef);
-        if (tx) log('sepolia: forwarded a transfer to a receiving address into the deposit contract', { depositId: i.id, tx });
+        if (tx) log(`${rail.network}: forwarded a transfer to a receiving address into the deposit contract`, { depositId: i.id, tx });
       } catch (e) {
-        log('sepolia: could not forward a received transfer, will retry', { depositId: i.id, error: String(e) });
+        log(`${rail.network}: could not forward a received transfer, will retry`, { depositId: i.id, error: String(e) });
       }
     }
   }
   const cursorName = `${rail.network}:${await rail.escrow.getAddress()}`;
+  const toMirror = async (v: bigint) => (await tokenUnitsOf(rail)).toMirror(v);
   const deposits = await creditEvmDeposits({
     origin: rail.provider,
     escrow: rail.escrow,
     confirmations: rail.confirmations,
     startBlock: rail.startBlock,
-    originId: sepoliaOrigin(rail),
+    maxRange: rail.chain.maxRange,
+    originId: evmOrigin(rail),
     cursor: { read: () => repo.railCursor(cursorName), write: (cp) => repo.saveRailCursor(cursorName, cp) },
     intentFor: async (accountRef) => {
       const i = await repo.findDepositIntentByAccountRef(accountRef.toLowerCase());
@@ -156,11 +162,13 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
       intentId: c.intentId, depositRef: c.depositRef,
       gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
     }),
+    toMirror,
     sweep: async () => {
       // With a vault registry the reserve planner spreads the escrow into
       // vaults; it is not swept whole into one treasury.
-      if (process.env.RAILS_SEPOLIA_REGISTRY) {
-        if (((await rail.token.balanceOf(await rail.escrow.getAddress())) as bigint) === 0n) {
+      if (process.env[railVar(rail.chain, 'REGISTRY')]) {
+        // Less than one mirror unit left (a token with more decimals) counts as empty: nothing would ever sweep it.
+        if ((await toMirror((await rail.token.balanceOf(await rail.escrow.getAddress())) as bigint)) === 0n) {
           await repo.markNetworkCreditsSwept(rail.network, 'swept-to-vaults');
         }
         return null;
@@ -175,7 +183,7 @@ async function sepoliaTick(repo: DealRepository, sx: Sx, rail: SepoliaRail, log:
     log,
   });
   const withdrawals = await runWithdrawals({
-    ...withdrawalDeps(repo, sx, rail.network, sepoliaOrigin(rail), log),
+    ...withdrawalDeps(repo, sx, rail.network, evmOrigin(rail), log),
     pay: (w) => payEvmWithdrawal(rail, w.destination, w.gross, w.payoutNonce!),
     treasuryBalance: () => payoutFloat(rail),
     canReceive: (w) => publicReceives(rail.network, w.destination),
@@ -245,13 +253,10 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
     // (it cannot be: collect_ref is unique) would still burn and pay once.
     redemption: async (network, destination, gross, collectRef) => {
       if (network === 'stellar-testnet') return stellarRail() ? { redemptionRef: publicRedemptionSeed(collectRef), payoutNonce: null } : null;
-      if (network === 'ethereum-sepolia') {
-        const rail = sepoliaRail();
-        if (!rail) return null;
-        const nonce = publicPayoutNonce(collectRef);
-        return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
-      }
-      return null;
+      const rail = evmRail(network);
+      if (!rail) return null;
+      const nonce = publicPayoutNonce(collectRef);
+      return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
     },
     log,
   };
@@ -264,11 +269,11 @@ export async function railsTick(repo: DealRepository, log: Log) {
   try { await eraseTick(repo, sx, log); } catch (e) { log('erase pass failed', String(e)); }
   const decimals = await sx.tokenDecimals();
   const stellar = stellarRail();
-  const sepolia = sepoliaRail();
-  for (const [name, run] of [
-    ['stellar-testnet', stellar && (() => stellarTick(repo, sx, stellar, decimals, log))],
-    ['ethereum-sepolia', sepolia && (() => sepoliaTick(repo, sx, sepolia, log))],
-  ] as const) {
+  const runs = [
+    ['stellar-testnet', stellar ? () => stellarTick(repo, sx, stellar, decimals, log) : null] as const,
+    ...evmRails().map((rail) => [rail.network, () => evmTick(repo, sx, rail, log)] as const),
+  ];
+  for (const [name, run] of runs) {
     if (!run) continue;
     try {
       const { deposits, withdrawals } = await run();

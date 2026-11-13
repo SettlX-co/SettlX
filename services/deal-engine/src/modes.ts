@@ -10,6 +10,7 @@
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { ethers } from 'ethers';
+import { isEvmNetwork } from '@settlx/shared';
 
 export type Mode = 'PUBLIC' | 'SECURE';
 export type Rails = 'FIAT' | 'CRYPTO' | 'BOTH';
@@ -37,7 +38,8 @@ export function sharedRails(a: Party, b: Party): Rail[] {
   return railsOf(a.rails).filter((r) => theirs.includes(r));
 }
 
-const isEvmChain = (chain: string) => chain.startsWith('ethereum-') || chain.startsWith('bnb-');
+/** Every chain of the EVM registry; the ethereum- and bnb- prefixes stay for chains named before it. */
+const isEvmChain = (chain: string) => isEvmNetwork(chain) || chain.startsWith('ethereum-') || chain.startsWith('bnb-');
 
 /**
  * The address format of a rails Network. An unknown chain has no valid address.

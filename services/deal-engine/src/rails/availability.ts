@@ -1,4 +1,5 @@
 import { planLegs } from '@settlx/securex';
+import type { EvmNetwork } from '@settlx/shared';
 
 /**
  * What each rail can pay out right now, and how a withdrawal is split.
@@ -15,7 +16,7 @@ import { planLegs } from '@settlx/securex';
  * customer's deposits on it.
  */
 
-export type Network = 'stellar-testnet' | 'ethereum-sepolia';
+export type Network = 'stellar-testnet' | EvmNetwork;
 
 export interface RailLimits {
   network: Network;
