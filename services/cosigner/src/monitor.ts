@@ -440,9 +440,9 @@ export interface KnownVaults { addresses: Set<string>; syncedTo: number; save: (
  * Slower, never blind; each case is logged. Written whole to a temporary file
  * and renamed, so a crash leaves the old file or the new one.
  */
-export function knownVaults(path: string, registry: string, factory: string, startBlock: number): KnownVaults {
+export function knownVaults(path: string, registry: string, factory: string, startBlock: number, label = 'Sepolia'): KnownVaults {
   const source = `${registry}/${factory}`.toLowerCase();
-  const again = (why: string) => console.error(`${path}: ${why}; the Sepolia vault list is read again from block ${startBlock}`);
+  const again = (why: string) => console.error(`${path}: ${why}; the ${label} vault list is read again from block ${startBlock}`);
   let saved: { source?: unknown; syncedTo?: unknown; vaults?: unknown } = {};
   if (existsSync(path)) {
     let parsed: unknown;
@@ -471,6 +471,11 @@ export function knownVaults(path: string, registry: string, factory: string, sta
   return k;
 }
 
+/** How a chain's pages and start-up errors name it: its label, its env prefix, and its alert threshold's variable. */
+export interface EvmNames { label: string; prefix: string; alertVar: string }
+/** Sepolia's, as every page said before there were other chains. */
+export const SEPOLIA_NAMES: EvmNames = { label: 'Sepolia', prefix: 'SEPOLIA', alertVar: 'PAYOUT_ALERT_ABOVE' };
+
 export interface EvmWatch {
   registry: string; factory: string;
   /** The vaults whose Proposed / RescueProposed / AdminRescueCosigned logs are read; grows as the watch reads. */
@@ -483,6 +488,12 @@ export interface EvmWatch {
   payoutFeeBps: bigint;
   /** A guardian's watcher: no audit log of what the co-signer signed. */
   watchOnly?: boolean;
+  /** The chain's network id, which the audit log files its signatures under; Sepolia when unset. */
+  network?: string;
+  /** How its pages name it; Sepolia's when unset. */
+  names?: EvmNames;
+  /** The widest log window asked of its RPC; EVM_SPAN when unset, never more. */
+  span?: number;
 }
 
 const rpcRead = <T>(p: Promise<T>, what: string) => timed(p, RPC_TIMEOUT_MS, what);
@@ -498,29 +509,32 @@ export interface PayoutView { token(): Promise<string>; maxPayout(): Promise<big
  * time never pages. Returns the page to send, or null when the threshold
  * catches a max payout.
  */
-export function payoutAlertProblem(payoutAlertAbove: bigint, maxPayout: bigint, feeBps: bigint): string | null {
+export function payoutAlertProblem(payoutAlertAbove: bigint, maxPayout: bigint, feeBps: bigint, names: EvmNames = SEPOLIA_NAMES): string | null {
   const net = maxPayout - (maxPayout * feeBps) / 10_000n;
   if (payoutAlertAbove < net) return null;
-  return 'Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout: lower it. '
+  return `${names.label} payout: ${names.alertVar} does not catch a max payout: lower it. `
     + `(threshold ${payoutAlertAbove}, maxPayout ${maxPayout}, fee ${feeBps} bps: a max payout's net leg is ${net}; `
-    + `set PAYOUT_ALERT_ABOVE below ${net} base units and restart the co-signer)`;
+    + `set ${names.alertVar} below ${net} base units and restart the co-signer)`;
 }
 
 /**
- * At start: the float watch reads SEPOLIA_TOKEN's transfers out of the payout,
+ * At start: the float watch reads the chain's token's transfers (<PREFIX>_TOKEN) out of the payout,
  * so the payout must pay out that token, or this throws and the service exits.
  * A threshold that misses a max payout does not stop the service: the problem
  * is returned for the monitor to page URGENT, and signing carries on. A read
  * that fails or times out throws (the service exits and systemd restarts it).
  * Returns the immutable feeBps, which MaxPayoutSet re-checks need.
  */
-export async function checkPayout(payout: PayoutView, token: string, payoutAlertAbove: bigint): Promise<{ feeBps: bigint; problem: string | null }> {
+export async function checkPayout(payout: PayoutView, token: string, payoutAlertAbove: bigint, names: EvmNames = SEPOLIA_NAMES)
+  : Promise<{ feeBps: bigint; problem: string | null }> {
   const [paysOut, max, bps] = await Promise.all([
     rpcRead(payout.token(), 'token'), rpcRead(payout.maxPayout(), 'maxPayout'), rpcRead(payout.feeBps(), 'feeBps'),
   ]);
-  if (ethers.getAddress(paysOut) !== ethers.getAddress(token)) throw new Error(`SEPOLIA_PAYOUT pays out ${paysOut}, not SEPOLIA_TOKEN ${token}`);
+  if (ethers.getAddress(paysOut) !== ethers.getAddress(token)) {
+    throw new Error(`${names.prefix}_PAYOUT pays out ${paysOut}, not ${names.prefix}_TOKEN ${token}`);
+  }
   const feeBps = BigInt(bps);
-  return { feeBps, problem: payoutAlertProblem(payoutAlertAbove, BigInt(max), feeBps) };
+  return { feeBps, problem: payoutAlertProblem(payoutAlertAbove, BigInt(max), feeBps, names) };
 }
 
 /**
@@ -595,6 +609,8 @@ function learnVault(w: EvmWatch, l: ethers.Log): void {
  */
 export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, page: Page, fromBlock: number, toBlock: number,
   shared?: UnknownSenders): Promise<void> {
+  const n = w.names ?? SEPOLIA_NAMES;
+  const network = w.network ?? EVM_NETWORK;
   const contracts = new Map<string, [string, ethers.Interface]>([
     [w.registry.toLowerCase(), ['registry', REGISTRY]],
     [w.factory.toLowerCase(), ['factory', FACTORY]],
@@ -623,7 +639,7 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     if (!known) continue;
     const [name, iface] = known;
     const ev = iface.parseLog(l);
-    const where = `Sepolia ${name}`;
+    const where = `${n.label} ${name}`;
     if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
     if (TRAFFIC.has(ev.name)) continue;
     const advice = name === 'factory' && ev.name === 'KeysChanged' ? ` -- ${KEYS_CHANGED_ADVICE}`
@@ -631,7 +647,7 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     await page(`${where} ${describe(ev)} (tx ${l.transactionHash})${advice}`, !ROUTINE.has(ev.name));
     if (name === 'payout' && (ev.name === 'MaxPayoutSet' || ev.name === 'MaxPayoutScheduled')) {
       const max = (ev.name === 'MaxPayoutSet' ? ev.args.current : ev.args.value) as bigint;
-      const problem = payoutAlertProblem(w.payoutAlertAbove, max, w.payoutFeeBps);
+      const problem = payoutAlertProblem(w.payoutAlertAbove, max, w.payoutFeeBps, n);
       if (problem) await page(problem, true);
     }
   }
@@ -643,11 +659,11 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     if (!ev || String(ev.args.from).toLowerCase() !== w.payout.toLowerCase()) continue;
     const value = ev.args.value as bigint;
     if (value <= w.payoutAlertAbove) continue;
-    await page(`Sepolia payout float sent ${value} to ${ev.args.to} (above PAYOUT_ALERT_ABOVE, ${w.payoutAlertAbove}) (tx ${l.transactionHash})`, true);
+    await page(`${n.label} payout float sent ${value} to ${ev.args.to} (above ${n.alertVar}, ${w.payoutAlertAbove}) (tx ${l.transactionHash})`, true);
   }
 
   // One counter per pass: evmStep passes its own across every window it reads; a direct call is one pass.
-  const strangers = shared ?? unknownSenders(page, 'Sepolia');
+  const strangers = shared ?? unknownSenders(page, n.label);
   for (const l of vaultLogs) {
     const addr = l.address.toLowerCase();
     if (addr === w.token.toLowerCase()) {
@@ -657,7 +673,7 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
       const from = String(t.args.from).toLowerCase();
       const source = from === w.escrow.toLowerCase() ? 'the escrow' : from === w.payout.toLowerCase() ? 'the payout'
         : w.vaults.addresses.has(from) ? 'another watched vault' : null;
-      const text = `Sepolia vault ${t.args.to} received ${t.args.value} from ${t.args.from} (${source ?? 'unknown sender'})`
+      const text = `${n.label} vault ${t.args.to} received ${t.args.value} from ${t.args.from} (${source ?? 'unknown sender'})`
         + ` (tx ${l.transactionHash})${source ? '' : ` -- ${RECEIVED_ADVICE}`}`;
       if (source === null) await strangers.page(text, t.args.value);
       else await page(text, false);
@@ -667,17 +683,17 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     const ev = VAULT.parseLog(l);
     if (!ev) continue;
     if (ev.name === 'Proposed') {
-      const ours = w.watchOnly ? null : audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
-      await page(`Sepolia vault ${l.address} proposed ${ev.args.amount} to ${ev.args.to}, runs at ${when(ev.args.readyAt)}`
+      const ours = w.watchOnly ? null : audit.proposalsSigned(network).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
+      await page(`${n.label} vault ${l.address} proposed ${ev.args.amount} to ${ev.args.to}, runs at ${when(ev.args.readyAt)}`
         + `${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
     } else if (ev.name === 'Executed') {
-      const ours = w.watchOnly ? null : audit.proposalsSigned(EVM_NETWORK).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
-      await page(`Sepolia vault ${l.address} executed ${ev.args.amount} to ${ev.args.to}${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`
+      const ours = w.watchOnly ? null : audit.proposalsSigned(network).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
+      await page(`${n.label} vault ${l.address} executed ${ev.args.amount} to ${ev.args.to}${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`
         + `${ours === false ? ` -- ${EXECUTED_ADVICE}` : ''}`, ours === false);
     } else if (ev.name === 'Cancelled') {
-      await page(`Sepolia vault ${l.address} Cancelled(id=${ev.args.id}) (tx ${l.transactionHash}) -- ${CANCELLED_ADVICE}`, true);
+      await page(`${n.label} vault ${l.address} Cancelled(id=${ev.args.id}) (tx ${l.transactionHash}) -- ${CANCELLED_ADVICE}`, true);
     } else {
-      await page(`Sepolia vault ${l.address} ${describe(ev)} (tx ${l.transactionHash})`, true);
+      await page(`${n.label} vault ${l.address} ${describe(ev)} (tx ${l.transactionHash})`, true);
     }
   }
   if (!shared) await strangers.flush();
@@ -702,7 +718,8 @@ const EVM_CHUNKS_PER_STEP = 20;
  */
 export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
   cur: { lastDone: number }, onCursor: (block: number) => void, pending: string[] = [],
-  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS), strangers: UnknownSenders = unknownSenders(page, 'Sepolia')): Promise<boolean> {
+  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS), strangers: UnknownSenders = unknownSenders(page, (w.names ?? SEPOLIA_NAMES).label)): Promise<boolean> {
+  const span = Math.min(EVM_SPAN, w.span ?? EVM_SPAN);
   while (pending.length > 0) {
     await page(pending[0], true);
     pending.shift();
@@ -720,7 +737,7 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
   let budget = EVM_CHUNKS_PER_STEP;
   const created = [FACTORY.getEvent('VaultCreated')!.topicHash, REGISTRY.getEvent('Announced')!.topicHash];
   for (; budget > 0 && w.vaults.syncedTo < cur.lastDone; budget--) {
-    const to = Math.min(cur.lastDone, w.vaults.syncedTo + EVM_SPAN);
+    const to = Math.min(cur.lastDone, w.vaults.syncedTo + span);
     for (const l of await logsIn(src, { address: [w.registry, w.factory], topics: [created] }, w.vaults.syncedTo + 1, to)) learnVault(w, l);
     w.vaults.syncedTo = to;
     w.vaults.save();
@@ -736,7 +753,7 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
   try {
     for (; budget > 0 && w.vaults.syncedTo >= cur.lastDone && confirmed > cur.lastDone; budget--) {
       const from = cur.lastDone + 1;
-      const to = Math.min(confirmed, cur.lastDone + EVM_SPAN);
+      const to = Math.min(confirmed, cur.lastDone + span);
       try {
         await pollEvm(src, w, audit, page, from, to, strangers);
       } catch (e) {
@@ -760,7 +777,7 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
       done(to);
     }
   } catch (e) {
-    await strangers.flush().catch((e2) => console.error('Sepolia unknown-sender summary not delivered:', e2 instanceof Error ? e2.message : e2));
+    await strangers.flush().catch((e2) => console.error(`${(w.names ?? SEPOLIA_NAMES).label} unknown-sender summary not delivered:`, e2 instanceof Error ? e2.message : e2));
     throw e;
   }
   await strangers.flush();
@@ -768,14 +785,15 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
   return cur.lastDone >= confirmed;
 }
 
-/** The Sepolia watch, one pass per call (see runMonitor). */
+/** One EVM chain's watch, one pass per call (see runMonitor); its pages and stalls carry the chain's name. */
 export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
   lastDone: number, onCursor: (block: number) => void, stallMs: number, pending: string[] = [],
   maxHeadAgeSecs = DEFAULT_MAX_HEAD_AGE_SECS, failGraceMs = 0): () => Promise<boolean> {
   const cur = { lastDone };
   const head = headWatch(maxHeadAgeSecs);
-  const strangers = unknownSenders(page, 'Sepolia'); // kept across passes: a summary owed stays owed
-  return ticker('Sepolia', () => evmStep(provider, w, audit, page, cur, onCursor, pending, head, strangers), page, stallMs, Date.now, failGraceMs);
+  const label = (w.names ?? SEPOLIA_NAMES).label;
+  const strangers = unknownSenders(page, label); // kept across passes: a summary owed stays owed
+  return ticker(label, () => evmStep(provider, w, audit, page, cur, onCursor, pending, head, strangers), page, stallMs, Date.now, failGraceMs);
 }
 
 // ---------------- Stellar ----------------

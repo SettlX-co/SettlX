@@ -6,12 +6,11 @@ import { loadConfig } from './config';
 import { AuditLog } from './audit';
 import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
-import { startServer } from './server';
+import { startServer, type EvmSigner } from './server';
 import { alert, checkPayout, evmTick, heartbeat, knownVaults, runMonitor, stellarTick, type Page } from './monitor';
 import { MailSpool, mailStep, smtpSender } from './mail';
 import { checkDecimals, checkStamp, startRead } from './start';
-
-const SEPOLIA_CHAIN_ID = 11155111n;
+import type { Limits } from './policy';
 
 /** The monitor's last finished block/ledger survives a restart, so nothing is paged twice or skipped. */
 function cursor(path: string, start: number) {
@@ -35,32 +34,32 @@ async function main() {
     ? mailStep(spool, smtpSender(c.mail), (text) => alert(c.webhook, text, true), c.mail.failGraceMs)
     : undefined;
 
-  const sepolia = c.sepolia;
-  let payoutFeeBps = 0n;
-  const sepoliaNotices: string[] = [];
-  const provider = sepolia ? new ethers.JsonRpcProvider(sepolia.rpc, undefined, { staticNetwork: true }) : null;
-  if (sepolia && provider) {
+  // Every configured EVM chain is checked at start as Sepolia always was, each against its own chain id and token.
+  const chains: Array<{ e: (typeof c.evm)[number]; provider: ethers.JsonRpcProvider; payoutFeeBps: bigint; notices: string[] }> = [];
+  for (const e of c.evm) {
+    const provider = new ethers.JsonRpcProvider(e.rpc, undefined, { staticNetwork: true });
     // Every start-up read is bounded (RPC_TIMEOUT_MS): a hung endpoint fails the start rather than hanging it.
-    const { chainId } = await startRead(provider.getNetwork(), 'Sepolia getNetwork');
-    if (chainId !== SEPOLIA_CHAIN_ID) throw new Error(`SEPOLIA_RPC is chain ${chainId}, not Sepolia`);
-    // Every limit and PAYOUT_ALERT_ABOVE were converted with SEPOLIA_DECIMALS: it must be the token's.
-    const erc20 = new ethers.Contract(sepolia.token, ['function decimals() view returns (uint8)'], provider);
-    await checkDecimals('SEPOLIA_TOKEN', 'SEPOLIA_DECIMALS', () => erc20.decimals() as Promise<bigint>, sepolia.decimals);
-    const payoutView = new ethers.Contract(sepolia.hot, ['function token() view returns (address)',
+    const { chainId } = await startRead(provider.getNetwork(), `${e.names.label} getNetwork`);
+    if (chainId !== e.chainId) throw new Error(`${e.names.prefix}_RPC is chain ${chainId}, not ${e.names.label}`);
+    // Every limit and the alert threshold were converted with <PREFIX>_DECIMALS: it must be the token's.
+    const erc20 = new ethers.Contract(e.token, ['function decimals() view returns (uint8)'], provider);
+    await checkDecimals(`${e.names.prefix}_TOKEN`, `${e.names.prefix}_DECIMALS`, () => erc20.decimals() as Promise<bigint>, e.decimals);
+    const payoutView = new ethers.Contract(e.hot, ['function token() view returns (address)',
       'function maxPayout() view returns (uint256)', 'function feeBps() view returns (uint16)'], provider);
     const checked = await checkPayout({
       token: () => payoutView.token() as Promise<string>,
       maxPayout: () => payoutView.maxPayout() as Promise<bigint>,
       feeBps: () => payoutView.feeBps() as Promise<bigint>,
-    }, sepolia.token, sepolia.payoutAlertAbove);
-    payoutFeeBps = checked.feeBps;
-    // Not fatal: the co-signer keeps signing; the first Sepolia pass pages it URGENT.
-    if (checked.problem) { console.error(checked.problem); sepoliaNotices.push(checked.problem); }
-    if (sepolia.signing) {
-      const f = new ethers.Contract(sepolia.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
-      await checkStamp('Sepolia factory', () => Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]),
-        sepolia.signing.wallet.address, sepolia.cold, page);
+    }, e.token, e.payoutAlertAbove, e.names);
+    const notices: string[] = [];
+    // Not fatal: the co-signer keeps signing; the chain's first pass pages it URGENT.
+    if (checked.problem) { console.error(checked.problem); notices.push(checked.problem); }
+    if (e.signing) {
+      const f = new ethers.Contract(e.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
+      await checkStamp(`${e.names.label} factory`, () => Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]),
+        e.signing.wallet.address, e.cold, page);
     }
+    chains.push({ e, provider, payoutFeeBps: checked.feeBps, notices });
   }
 
   const stellar = c.stellar;
@@ -79,18 +78,27 @@ async function main() {
   const latestLedger = async () => (await soroban!.getLatestLedger()).sequence;
 
   if (c.signer) {
-    const sSign = sepolia?.signing;
     const xSign = stellar?.signing;
+    const limits: Record<string, Limits> = {};
+    const evmChains: Record<string, EvmSigner> = {};
+    for (const { e, provider } of chains) {
+      const s = e.signing;
+      if (!s) continue;
+      limits[e.network] = s.limits;
+      evmChains[e.network] = {
+        chainId: e.chainId, wallet: s.wallet,
+        facts: (vault, to) => readEvmFacts(provider,
+          { registry: e.registry, token: e.token, hot: e.hot, cold: e.cold, me: s.wallet.address,
+            nextCosigner: s.nextCosigner, nextCold: s.nextCold }, vault, to),
+        settled: (vault, id) => evmRefillSettled(provider, vault, id),
+      };
+    }
+    if (xSign) limits['stellar-testnet'] = xSign.limits;
     await startServer({
       hmacKey: c.signer.hmacKey, audit, now: () => Date.now(),
-      limits: { ...(sSign ? { 'ethereum-sepolia': sSign.limits } : {}), ...(xSign ? { 'stellar-testnet': xSign.limits } : {}) },
-      evm: sepolia && sSign && provider ? {
-        chainId: SEPOLIA_CHAIN_ID, wallet: sSign.wallet,
-        facts: (vault, to) => readEvmFacts(provider,
-          { registry: sepolia.registry, token: sepolia.token, hot: sepolia.hot, cold: sepolia.cold, me: sSign.wallet.address,
-            nextCosigner: sSign.nextCosigner, nextCold: sSign.nextCold }, vault, to),
-        settled: (vault, id) => evmRefillSettled(provider, vault, id),
-      } : null,
+      limits,
+      evm: null,
+      evmChains,
       stellar: stellar && xSign && view ? {
         keypair: xSign.keypair, passphrase: stellar.passphrase,
         facts: (vault, to) => readStellarFacts(view,
@@ -103,25 +111,27 @@ async function main() {
     }, c.signer.listen.port, c.signer.listen.host);
     console.log(`cosigner listening on ${c.signer.listen.host}:${c.signer.listen.port}`);
     // A rotation to the next co-signer is a custody change: say so at every start.
-    for (const [chain, x] of [['Sepolia', sSign], ['Stellar', xSign]] as const) {
-      if (x?.nextCosigner) console.log(`${chain}: also signs ROTATIONs into vaults of the next co-signer ${x.nextCosigner} / cold ${x.nextCold ?? 'unchanged'}`);
+    for (const { e } of chains) {
+      const x = e.signing;
+      if (x?.nextCosigner) console.log(`${e.names.label}: also signs ROTATIONs into vaults of the next co-signer ${x.nextCosigner} / cold ${x.nextCold ?? 'unchanged'}`);
     }
+    if (xSign?.nextCosigner) console.log(`Stellar: also signs ROTATIONs into vaults of the next co-signer ${xSign.nextCosigner} / cold ${xSign.nextCold ?? 'unchanged'}`);
   } else {
     console.log('watch-only monitor: no keys, no listener');
   }
 
   const ticks: (() => Promise<boolean>)[] = [];
   const watched: string[] = [];
-  if (sepolia && provider) {
-    const k = cursor(`${c.auditPath}.sepolia-cursor`, sepolia.startBlock);
+  for (const { e, provider, payoutFeeBps, notices } of chains) {
+    const k = cursor(`${c.auditPath}.${e.fileTag}-cursor`, e.startBlock);
     // The vaults whose logs are read: kept beside the cursor, caught up from the start block when missing.
-    const vaults = knownVaults(`${c.auditPath}.sepolia-vaults`, sepolia.registry, sepolia.factory, sepolia.startBlock);
-    watched.push(`Sepolia from block ${k.lastDone + 1} (${vaults.addresses.size} known vaults, listed up to block ${vaults.syncedTo})`);
+    const vaults = knownVaults(`${c.auditPath}.${e.fileTag}-vaults`, e.registry, e.factory, e.startBlock, e.names.label);
+    watched.push(`${e.names.label} from block ${k.lastDone + 1} (${vaults.addresses.size} known vaults, listed up to block ${vaults.syncedTo})`);
     ticks.push(evmTick(provider, {
-      registry: sepolia.registry, factory: sepolia.factory, vaults,
-      payout: sepolia.hot, escrow: sepolia.escrow, token: sepolia.token, payoutAlertAbove: sepolia.payoutAlertAbove, payoutFeeBps,
-      watchOnly: c.watchOnly,
-    }, audit, page, k.lastDone, k.save, c.stallMs, sepoliaNotices, c.maxHeadAgeSecs, c.pollFailGraceMs));
+      registry: e.registry, factory: e.factory, vaults,
+      payout: e.hot, escrow: e.escrow, token: e.token, payoutAlertAbove: e.payoutAlertAbove, payoutFeeBps,
+      watchOnly: c.watchOnly, network: e.network, names: e.names, span: e.span,
+    }, audit, page, k.lastDone, k.save, c.stallMs, notices, c.maxHeadAgeSecs, c.pollFailGraceMs));
   }
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);

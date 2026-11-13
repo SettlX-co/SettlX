@@ -10,17 +10,24 @@ import { RPC_TIMEOUT_MS, timed, TimedOut } from './timeout';
 
 export type { BaseFacts, Settlement };
 
+/** What signs, and checks the facts of, transfers on one EVM chain. */
+export interface EvmSigner {
+  chainId: bigint;
+  wallet: ethers.Wallet | ethers.HDNodeWallet;
+  facts: (vault: string, to: string) => Promise<BaseFacts>;
+  /** `spent` once `vault` marks transfer `id` spent (executed or cancelled), else `open`. */
+  settled: (vault: string, id: string) => Promise<Settlement>;
+}
+
 export interface Deps {
   hmacKey: Buffer;
   audit: AuditLog;
+  /** Per network: 'ethereum-sepolia', 'base-sepolia', ..., 'stellar-testnet'. */
   limits: Record<string, Limits>;
-  evm: {
-    chainId: bigint;
-    wallet: ethers.Wallet | ethers.HDNodeWallet;
-    facts: (vault: string, to: string) => Promise<BaseFacts>;
-    /** `spent` once `vault` marks transfer `id` spent (executed or cancelled), else `open`. */
-    settled: (vault: string, id: string) => Promise<Settlement>;
-  } | null;
+  /** Ethereum Sepolia's signer (EVM_NETWORK), as before there were other chains. */
+  evm: EvmSigner | null;
+  /** Every EVM chain's signer, by network; a network listed here wins over `evm`. */
+  evmChains?: Record<string, EvmSigner>;
   stellar: {
     keypair: Keypair;
     passphrase: string;
@@ -39,6 +46,8 @@ export interface Deps {
 export const EVM_NETWORK = 'ethereum-sepolia';
 export const STELLAR_NETWORK = 'stellar-testnet';
 const EVM_PATH = '/v1/sepolia/transfer-signature';
+/** Any EVM chain this co-signer signs on, by its network id. EVM_PATH is Sepolia's alias, kept from before there were others. */
+const EVM_NETWORK_PATH = /^\/v1\/evm\/([a-z0-9]+(?:-[a-z0-9]+)+)\/transfer-signature$/;
 const STELLAR_PATH = '/v1/stellar/authorize';
 const REASONS: readonly Reason[] = ['REFILL', 'ROTATION', 'SPREAD'];
 const DAY = 24 * 3600 * 1000;
@@ -92,6 +101,9 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
   const limitMs = d.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
   /** A chain read inside the queue: a hung RPC refuses the request instead of holding the queue. */
   const read = <T>(p: Promise<T>, what: string) => timed(p, limitMs, what);
+  /** The signer of `network`, if this co-signer signs there. */
+  const signerFor = (network: string): EvmSigner | null =>
+    d.evmChains?.[network] ?? (network === EVM_NETWORK ? d.evm : null) ?? null;
   /**
    * The check-and-record for one network, one request at a time. Refused
    * outright once the audit log is poisoned: a signature must never exist
@@ -133,9 +145,8 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
 
   const transferIdOf = (r: AuditRecord) => r.id.slice(r.id.lastIndexOf(':') + 1);
 
-  async function evmSign(body: Record<string, unknown>): Promise<object> {
-    const e = d.evm!;
-    const network = EVM_NETWORK;
+  async function evmSign(network: string, body: Record<string, unknown>): Promise<object> {
+    const e = signerFor(network)!;
     const reason = reasonOf(body.reason);
     const amountText = str(body.amount, /^[0-9]{1,78}$/, 'amount');
     const amount = BigInt(amountText);
@@ -219,10 +230,13 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
       const target = req.url ?? '/';
       const path = target.split('?')[0];
       if (req.method === 'GET' && path === '/v1/keys') {
-        return reply(200, { evm: d.evm?.wallet.address ?? null, stellar: d.stellar?.keypair.publicKey() ?? null });
+        // One key signs on every EVM chain: the first chain's address is the EVM address.
+        const evmSigner = d.evm ?? Object.values(d.evmChains ?? {})[0] ?? null;
+        return reply(200, { evm: evmSigner?.wallet.address ?? null, stellar: d.stellar?.keypair.publicKey() ?? null });
       }
+      const evmNetwork = path === EVM_PATH ? EVM_NETWORK : EVM_NETWORK_PATH.exec(path)?.[1];
       const handler = req.method !== 'POST' ? null
-        : path === EVM_PATH && d.evm ? evmSign
+        : evmNetwork && signerFor(evmNetwork) ? (b: Record<string, unknown>) => evmSign(evmNetwork, b)
         : path === STELLAR_PATH && d.stellar ? stellarAuthorize
         : null;
       if (!handler) return reply(404, { error: 'not found' });
