@@ -178,6 +178,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       fileTag: sepolia ? 'sepolia' : chain.network,
       /** The widest log window asked of this chain's RPC (its registry entry). */
       span: chain.maxRange,
+      /** How deep the monitor reads (its registry entry; never less than monitor.ts EVM_CONFIRMATIONS). */
+      confirmations: chain.confirmations,
       rpc: need(`${P}_RPC`), registry: evmAddress(`${P}_REGISTRY`), factory: evmAddress(`${P}_FACTORY`),
       token: evmAddress(`${P}_TOKEN`), hot: evmAddress(`${P}_PAYOUT`), escrow: evmAddress(`${P}_ESCROW`),
       cold, startBlock: int(`${P}_START_BLOCK`), decimals,

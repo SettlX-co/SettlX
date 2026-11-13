@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { AuditLog } from './audit';
-import { evmTick, monitorPass, payoutAlertProblem, pollEvm, type EvmWatch, type KnownVaults } from './monitor';
+import { EVM_CONFIRMATIONS, evmTick, monitorPass, payoutAlertProblem, pollEvm, type EvmWatch, type KnownVaults } from './monitor';
 
 const VAULT = new ethers.Interface(['event Proposed(bytes32 indexed id, address indexed to, uint256 amount, uint64 readyAt)']);
 const a = () => ethers.Wallet.createRandom().address;
@@ -50,6 +50,23 @@ describe('the watch of a chain other than Sepolia', () => {
   it("names the chain and its own variable when its threshold misses a max payout", () => {
     expect(payoutAlertProblem(10_000n, 5_000n, 20n, BASE)).toMatch(/^Base Sepolia payout: BASE_SEPOLIA_PAYOUT_ALERT_ABOVE does not catch a max payout/);
     expect(payoutAlertProblem(10_000n, 5_000n, 20n)).toMatch(/^Sepolia payout: PAYOUT_ALERT_ABOVE does not catch a max payout/);
+  });
+
+  it("reads no closer to the head than its own confirmations, and never closer than 12 blocks", async () => {
+    const readTo = async (confirmations?: number) => {
+      const asked: number[] = [];
+      const src = {
+        getBlock: async () => ({ number: 10_000, timestamp: Math.floor(Date.now() / 1000) }),
+        getLogs: async (f: ethers.Filter) => { asked.push(Number(f.toBlock)); return []; },
+      };
+      const t = evmTick(src, { ...watch(), confirmations, vaults: { ...known(), syncedTo: 9_000 } }, signedOn('base-sepolia'),
+        async () => undefined, 9_000, () => undefined, 30 * 60_000);
+      await t();
+      return Math.max(...asked);
+    };
+    expect(await readTo(32)).toBe(10_000 - 32); // Polygon Amoy
+    expect(await readTo(3)).toBe(10_000 - EVM_CONFIRMATIONS); // Sepolia's registry depth is less: 12 as before
+    expect(await readTo(undefined)).toBe(10_000 - EVM_CONFIRMATIONS);
   });
 
   it('a stall on one chain pages that chain, and the heartbeat waits for every chain', async () => {

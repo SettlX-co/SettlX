@@ -3,7 +3,7 @@ import { ethers } from 'ethers';
 import { rpc, scValToNative, nativeToScVal, type xdr } from '@stellar/stellar-sdk';
 import type { AuditLog } from './audit';
 import { EVM_NETWORK, STELLAR_NETWORK } from './server';
-import { RPC_TIMEOUT_MS, timed } from './timeout';
+import { Misconfigured, RPC_TIMEOUT_MS, timed } from './timeout';
 import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
 
 /**
@@ -494,6 +494,8 @@ export interface EvmWatch {
   names?: EvmNames;
   /** The widest log window asked of its RPC; EVM_SPAN when unset, never more. */
   span?: number;
+  /** The chain's own confirmation depth (its registry entry): read that far behind the head, and never less than EVM_CONFIRMATIONS. */
+  confirmations?: number;
 }
 
 const rpcRead = <T>(p: Promise<T>, what: string) => timed(p, RPC_TIMEOUT_MS, what);
@@ -519,10 +521,11 @@ export function payoutAlertProblem(payoutAlertAbove: bigint, maxPayout: bigint, 
 
 /**
  * At start: the float watch reads the chain's token's transfers (<PREFIX>_TOKEN) out of the payout,
- * so the payout must pay out that token, or this throws and the service exits.
+ * so the payout must pay out that token, or this throws Misconfigured and the service exits.
  * A threshold that misses a max payout does not stop the service: the problem
  * is returned for the monitor to page URGENT, and signing carries on. A read
- * that fails or times out throws (the service exits and systemd restarts it).
+ * that fails or times out throws as it came (start.ts chainStart: that chain
+ * is left out and its checks are tried again).
  * Returns the immutable feeBps, which MaxPayoutSet re-checks need.
  */
 export async function checkPayout(payout: PayoutView, token: string, payoutAlertAbove: bigint, names: EvmNames = SEPOLIA_NAMES)
@@ -531,7 +534,7 @@ export async function checkPayout(payout: PayoutView, token: string, payoutAlert
     rpcRead(payout.token(), 'token'), rpcRead(payout.maxPayout(), 'maxPayout'), rpcRead(payout.feeBps(), 'feeBps'),
   ]);
   if (ethers.getAddress(paysOut) !== ethers.getAddress(token)) {
-    throw new Error(`${names.prefix}_PAYOUT pays out ${paysOut}, not ${names.prefix}_TOKEN ${token}`);
+    throw new Misconfigured(`${names.prefix}_PAYOUT pays out ${paysOut}, not ${names.prefix}_TOKEN ${token}`);
   }
   const feeBps = BigInt(bps);
   return { feeBps, problem: payoutAlertProblem(payoutAlertAbove, BigInt(max), feeBps, names) };
@@ -699,7 +702,11 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
   if (!shared) await strangers.flush();
 }
 
-/** Blocks behind the head before a block is read, so a short reorg cannot hide an event behind the cursor. */
+/**
+ * Blocks behind the head before a block is read, so a short reorg cannot hide
+ * an event behind the cursor: at least this many on every chain, more where
+ * the chain's own depth is deeper (EvmWatch.confirmations: Arbitrum, BNB, Amoy).
+ */
 export const EVM_CONFIRMATIONS = 12;
 const EVM_SPAN = 2000;
 /** Chunks per pass, so a watch far behind reports "not caught up" instead of running one endless pass. */
@@ -733,7 +740,7 @@ export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, 
   const latest = await rpcRead(src.getBlock('latest'), 'getBlock');
   if (!latest) throw new Error('the RPC has no latest block');
   const stale = head(latest.number, latest.timestamp);
-  const confirmed = latest.number - EVM_CONFIRMATIONS;
+  const confirmed = latest.number - Math.max(EVM_CONFIRMATIONS, w.confirmations ?? 0);
   let budget = EVM_CHUNKS_PER_STEP;
   const created = [FACTORY.getEvent('VaultCreated')!.topicHash, REGISTRY.getEvent('Announced')!.topicHash];
   for (; budget > 0 && w.vaults.syncedTo < cur.lastDone; budget--) {

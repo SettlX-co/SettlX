@@ -7,9 +7,9 @@ import { AuditLog } from './audit';
 import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer, type EvmSigner } from './server';
-import { alert, checkPayout, evmTick, heartbeat, knownVaults, runMonitor, stellarTick, type Page } from './monitor';
+import { alert, evmTick, heartbeat, knownVaults, runMonitor, stellarTick, type Page } from './monitor';
 import { MailSpool, mailStep, smtpSender } from './mail';
-import { checkDecimals, checkStamp, startRead } from './start';
+import { chainStart, checkDecimals, checkEvmChain, checkStamp, startRead } from './start';
 import type { Limits } from './policy';
 
 /** The monitor's last finished block/ledger survives a restart, so nothing is paged twice or skipped. */
@@ -34,33 +34,58 @@ async function main() {
     ? mailStep(spool, smtpSender(c.mail), (text) => alert(c.webhook, text, true), c.mail.failGraceMs)
     : undefined;
 
-  // Every configured EVM chain is checked at start as Sepolia always was, each against its own chain id and token.
-  const chains: Array<{ e: (typeof c.evm)[number]; provider: ethers.JsonRpcProvider; payoutFeeBps: bigint; notices: string[] }> = [];
-  for (const e of c.evm) {
+  // What the listener signs with, per network: filled as each chain passes its start-up checks (chainStart),
+  // and read by the listener at every request, so a chain that starts late signs from then on.
+  const limits: Record<string, Limits> = {};
+  const evmChains: Record<string, EvmSigner> = {};
+  const watching = new Map<string, string>();
+  // A misconfiguration found after start stops the service, as it would have at start.
+  const fatal = (e: unknown) => { console.error(e instanceof Error ? e.message : e); process.exit(1); };
+
+  // Every configured EVM chain is checked at start as Sepolia always was, each against its own chain id and
+  // token, and started apart from the others: one chain's RPC outage leaves only that chain out (chainStart).
+  const chains = c.evm.map((e) => {
     const provider = new ethers.JsonRpcProvider(e.rpc, undefined, { staticNetwork: true });
-    // Every start-up read is bounded (RPC_TIMEOUT_MS): a hung endpoint fails the start rather than hanging it.
-    const { chainId } = await startRead(provider.getNetwork(), `${e.names.label} getNetwork`);
-    if (chainId !== e.chainId) throw new Error(`${e.names.prefix}_RPC is chain ${chainId}, not ${e.names.label}`);
-    // Every limit and the alert threshold were converted with <PREFIX>_DECIMALS: it must be the token's.
     const erc20 = new ethers.Contract(e.token, ['function decimals() view returns (uint8)'], provider);
-    await checkDecimals(`${e.names.prefix}_TOKEN`, `${e.names.prefix}_DECIMALS`, () => erc20.decimals() as Promise<bigint>, e.decimals);
     const payoutView = new ethers.Contract(e.hot, ['function token() view returns (address)',
       'function maxPayout() view returns (uint256)', 'function feeBps() view returns (uint16)'], provider);
-    const checked = await checkPayout({
-      token: () => payoutView.token() as Promise<string>,
-      maxPayout: () => payoutView.maxPayout() as Promise<bigint>,
-      feeBps: () => payoutView.feeBps() as Promise<bigint>,
-    }, e.token, e.payoutAlertAbove, e.names);
-    const notices: string[] = [];
-    // Not fatal: the co-signer keeps signing; the chain's first pass pages it URGENT.
-    if (checked.problem) { console.error(checked.problem); notices.push(checked.problem); }
-    if (e.signing) {
-      const f = new ethers.Contract(e.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
-      await checkStamp(`${e.names.label} factory`, () => Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]),
-        e.signing.wallet.address, e.cold, page);
-    }
-    chains.push({ e, provider, payoutFeeBps: checked.feeBps, notices });
-  }
+    const f = new ethers.Contract(e.factory, ['function cosigner() view returns (address)', 'function cold() view returns (address)'], provider);
+    // Every start-up read is bounded (RPC_TIMEOUT_MS): a hung endpoint fails the chain's start rather than hanging it.
+    const check = () => checkEvmChain({ ...e, signs: e.signing?.wallet.address }, {
+      chainId: async () => (await provider.getNetwork()).chainId,
+      decimals: () => erc20.decimals() as Promise<bigint>,
+      payout: {
+        token: () => payoutView.token() as Promise<string>,
+        maxPayout: () => payoutView.maxPayout() as Promise<bigint>,
+        feeBps: () => payoutView.feeBps() as Promise<bigint>,
+      },
+      stamped: () => Promise.all([f.cosigner() as Promise<string>, f.cold() as Promise<string>]),
+    }, page);
+    const begin = ({ payoutFeeBps, notices }: { payoutFeeBps: bigint; notices: string[] }) => {
+      const s = e.signing;
+      if (c.signer && s) {
+        limits[e.network] = s.limits;
+        evmChains[e.network] = {
+          chainId: e.chainId, wallet: s.wallet,
+          facts: (vault, to) => readEvmFacts(provider,
+            { registry: e.registry, token: e.token, hot: e.hot, cold: e.cold, me: s.wallet.address,
+              nextCosigner: s.nextCosigner, nextCold: s.nextCold }, vault, to),
+          settled: (vault, id) => evmRefillSettled(provider, vault, id),
+        };
+      }
+      const k = cursor(`${c.auditPath}.${e.fileTag}-cursor`, e.startBlock);
+      // The vaults whose logs are read: kept beside the cursor, caught up from the start block when missing.
+      const vaults = knownVaults(`${c.auditPath}.${e.fileTag}-vaults`, e.registry, e.factory, e.startBlock, e.names.label);
+      watching.set(e.network, `${e.names.label} from block ${k.lastDone + 1} (${vaults.addresses.size} known vaults, listed up to block ${vaults.syncedTo})`);
+      return evmTick(provider, {
+        registry: e.registry, factory: e.factory, vaults,
+        payout: e.hot, escrow: e.escrow, token: e.token, payoutAlertAbove: e.payoutAlertAbove, payoutFeeBps,
+        watchOnly: c.watchOnly, network: e.network, names: e.names, span: e.span, confirmations: e.confirmations,
+      }, audit, page, k.lastDone, k.save, c.stallMs, notices, c.maxHeadAgeSecs, c.pollFailGraceMs);
+    };
+    return { e, start: chainStart(e.names.label, check, page, begin, fatal) };
+  });
+  for (const { start } of chains) await start.attempt();
 
   const stellar = c.stellar;
   const soroban = stellar ? new rpc.Server(stellar.rpc) : null;
@@ -79,20 +104,6 @@ async function main() {
 
   if (c.signer) {
     const xSign = stellar?.signing;
-    const limits: Record<string, Limits> = {};
-    const evmChains: Record<string, EvmSigner> = {};
-    for (const { e, provider } of chains) {
-      const s = e.signing;
-      if (!s) continue;
-      limits[e.network] = s.limits;
-      evmChains[e.network] = {
-        chainId: e.chainId, wallet: s.wallet,
-        facts: (vault, to) => readEvmFacts(provider,
-          { registry: e.registry, token: e.token, hot: e.hot, cold: e.cold, me: s.wallet.address,
-            nextCosigner: s.nextCosigner, nextCold: s.nextCold }, vault, to),
-        settled: (vault, id) => evmRefillSettled(provider, vault, id),
-      };
-    }
     if (xSign) limits['stellar-testnet'] = xSign.limits;
     await startServer({
       hmacKey: c.signer.hmacKey, audit, now: () => Date.now(),
@@ -120,19 +131,10 @@ async function main() {
     console.log('watch-only monitor: no keys, no listener');
   }
 
-  const ticks: (() => Promise<boolean>)[] = [];
-  const watched: string[] = [];
-  for (const { e, provider, payoutFeeBps, notices } of chains) {
-    const k = cursor(`${c.auditPath}.${e.fileTag}-cursor`, e.startBlock);
-    // The vaults whose logs are read: kept beside the cursor, caught up from the start block when missing.
-    const vaults = knownVaults(`${c.auditPath}.${e.fileTag}-vaults`, e.registry, e.factory, e.startBlock, e.names.label);
-    watched.push(`${e.names.label} from block ${k.lastDone + 1} (${vaults.addresses.size} known vaults, listed up to block ${vaults.syncedTo})`);
-    ticks.push(evmTick(provider, {
-      registry: e.registry, factory: e.factory, vaults,
-      payout: e.hot, escrow: e.escrow, token: e.token, payoutAlertAbove: e.payoutAlertAbove, payoutFeeBps,
-      watchOnly: c.watchOnly, network: e.network, names: e.names, span: e.span,
-    }, audit, page, k.lastDone, k.save, c.stallMs, notices, c.maxHeadAgeSecs, c.pollFailGraceMs));
-  }
+  // Each EVM chain's tick is its watch, or, while its start-up checks fail, another try of them.
+  const ticks: (() => Promise<boolean>)[] = chains.map(({ start }) => start.tick);
+  const watched: string[] = chains.map(({ e }) => watching.get(e.network)
+    ?? `${e.names.label} not yet (its start-up checks failed: nothing signed or watched there until they pass)`);
   if (stellar && soroban && view) {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
     watched.push(`Stellar from ledger ${k.lastDone + 1}`);
