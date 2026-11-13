@@ -7,7 +7,10 @@ import type { Credit } from './deposits';
  * The chain repo's watcher reads `Deposited` events past a confirmation depth
  * and rewinds on a reorg; this tells it who each deposit is for (the buyer's
  * deal address, by the deposit's reference) and mints what the escrow
- * recorded as net -- it took its 0.2% on the spot. A reference nobody opened
+ * recorded as net -- it took its 0.2% on the spot -- converted to mirror units
+ * and rounded down (`toMirror`: a token with more than 6 decimals leaves the
+ * remainder in the escrow). A deposit worth less than one mirror unit mints
+ * nothing and is passed over. A reference nobody opened
  * is somebody's mistake or somebody's dust: it is logged and passed over,
  * because a watcher that waits for it waits forever.
  *
@@ -34,11 +37,16 @@ export interface EvmDepositDeps {
   /** Sweep the escrow; mark this network's credits swept. */
   sweep(): Promise<string | null>;
   log?: (msg: string, detail?: unknown) => void;
+  /** Token units to mirror units, rounded down (rails/evm.ts tokenUnitsOf); the identity when unset (a 6-decimal token). */
+  toMirror?: (tokenUnits: bigint) => Promise<bigint> | bigint;
+  /** The widest log window the chain's RPC accepts (its registry entry); 1000 when unset. */
+  maxRange?: number;
 }
 
 export async function creditEvmDeposits(d: EvmDepositDeps): Promise<{ minted: number; swept: boolean }> {
   const log = d.log ?? (() => {});
   let minted = 0;
+  const mirror = d.toMirror ?? ((v: bigint) => v);
   const issuer = {
     issue: async (_token: string, to: string, net: bigint, origin: string, depositRef: string) => {
       if (to === NOBODY) return { hash: '', wait: async () => undefined };
@@ -47,9 +55,17 @@ export async function creditEvmDeposits(d: EvmDepositDeps): Promise<{ minted: nu
       const dep = await d.deposit(depositRef);
       const intent = dep && await d.intentFor(dep.accountRef);
       if (!dep || !intent) throw new Error(`deposit ${depositRef} could not be read back`);
-      const r = await d.issueDeposit(to, net, origin, depositRef);
+      // Mirror units from here on: what the escrow recorded, rounded down. The fee is what the rounding
+      // leaves of the gross, so gross = fee + net still holds in the books.
+      const netMirror = await mirror(net);
+      const grossMirror = await mirror(dep.gross);
+      if (netMirror === 0n) {
+        log('a deposit is worth less than one mirror unit; not credited', { depositRef });
+        return { hash: '', wait: async () => undefined };
+      }
+      const r = await d.issueDeposit(to, netMirror, origin, depositRef);
       await d.recordCredit({
-        intentId: intent.id, depositRef, gross: dep.gross, fee: dep.fee, net, mintTx: r.txHash,
+        intentId: intent.id, depositRef, gross: grossMirror, fee: grossMirror - netMirror, net: netMirror, mintTx: r.txHash,
       });
       if (r.txHash) minted++;
       return { hash: r.txHash ?? '', wait: async () => undefined };
@@ -60,7 +76,7 @@ export async function creditEvmDeposits(d: EvmDepositDeps): Promise<{ minted: nu
     escrow: d.escrow,
     confirmations: d.confirmations,
     startBlock: d.startBlock,
-    maxRange: 1000,
+    maxRange: d.maxRange ?? 1000,
     issuer: issuer as any,
     mirrorToken: 'mirror',
     originId: d.originId,
