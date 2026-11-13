@@ -51,4 +51,17 @@ describe('the EVM chain registry', () => {
     expect(evmTxUrl('ethereum-sepolia', '0xabc')).toBe('https://sepolia.etherscan.io/tx/0xabc');
     expect(evmTxUrl('stellar-testnet', '0xabc')).toBeUndefined();
   });
+  it('lists the six other devnet chains after Sepolia, each a test network with its own prefix', () => {
+    expect(EVM_CHAINS.map((c) => [c.network, c.label, c.chainId, c.envPrefix, c.testnet, c.nativeSymbol])).toEqual([
+      ['ethereum-sepolia', 'Ethereum Sepolia', 11155111, 'SEPOLIA', true, 'ETH'],
+      ['base-sepolia', 'Base Sepolia', 84532, 'BASE_SEPOLIA', true, 'ETH'],
+      ['arbitrum-sepolia', 'Arbitrum Sepolia', 421614, 'ARBITRUM_SEPOLIA', true, 'ETH'],
+      ['optimism-sepolia', 'OP Sepolia', 11155420, 'OPTIMISM_SEPOLIA', true, 'ETH'],
+      ['avalanche-fuji', 'Avalanche Fuji', 43113, 'AVALANCHE_FUJI', true, 'AVAX'],
+      ['polygon-amoy', 'Polygon Amoy', 80002, 'POLYGON_AMOY', true, 'POL'],
+      ['bnb-testnet', 'BNB Smart Chain Testnet', 97, 'BNB_TESTNET', true, 'BNB'],
+    ]);
+    expect(evmChainById(84532)?.network).toBe('base-sepolia');
+    expect(evmTxUrl('bnb-testnet', '0xabc')).toBe('https://testnet.bscscan.com/tx/0xabc');
+  });
 });

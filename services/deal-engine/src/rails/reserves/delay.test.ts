@@ -31,8 +31,11 @@ test('a value that is not a whole positive number of seconds is refused, even wi
   }
 });
 
-test('the test networks are exactly Sepolia and Stellar testnet', () => {
-  expect(TESTNETS).toEqual(['ethereum-sepolia', 'stellar-testnet']);
+test('the test networks are exactly the EVM test chains of the registry and Stellar testnet', () => {
+  expect(TESTNETS).toEqual([
+    'ethereum-sepolia', 'base-sepolia', 'arbitrum-sepolia', 'optimism-sepolia', 'avalanche-fuji', 'polygon-amoy', 'bnb-testnet',
+    'stellar-testnet',
+  ]);
 });
 
 describe('guardianRemovalDelaySecs', () => {

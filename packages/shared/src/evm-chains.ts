@@ -52,6 +52,45 @@ export const EVM_CHAINS = [
     explorerTx: 'https://sepolia.etherscan.io/tx/{tx}', nativeSymbol: 'ETH',
     publicRpc: 'https://ethereum-sepolia-rpc.publicnode.com',
   },
+  {
+    network: 'base-sepolia', label: 'Base Sepolia', chainId: 84532, envPrefix: 'BASE_SEPOLIA', testnet: true,
+    confirmations: 10, maxRange: 1000, blockSeconds: 2, gasTopUp: '0.0004',
+    explorerTx: 'https://sepolia.basescan.org/tx/{tx}', nativeSymbol: 'ETH',
+    publicRpc: 'https://sepolia.base.org',
+  },
+  {
+    network: 'arbitrum-sepolia', label: 'Arbitrum Sepolia', chainId: 421614, envPrefix: 'ARBITRUM_SEPOLIA', testnet: true,
+    confirmations: 20, maxRange: 2000, blockSeconds: 0.25, gasTopUp: '0.0004',
+    explorerTx: 'https://sepolia.arbiscan.io/tx/{tx}', nativeSymbol: 'ETH',
+    publicRpc: 'https://sepolia-rollup.arbitrum.io/rpc',
+  },
+  {
+    network: 'optimism-sepolia', label: 'OP Sepolia', chainId: 11155420, envPrefix: 'OPTIMISM_SEPOLIA', testnet: true,
+    confirmations: 10, maxRange: 1000, blockSeconds: 2, gasTopUp: '0.0004',
+    explorerTx: 'https://sepolia-optimism.etherscan.io/tx/{tx}', nativeSymbol: 'ETH',
+    publicRpc: 'https://sepolia.optimism.io',
+  },
+  {
+    // The public C-Chain RPC caps eth_getLogs at 2048 blocks.
+    network: 'avalanche-fuji', label: 'Avalanche Fuji', chainId: 43113, envPrefix: 'AVALANCHE_FUJI', testnet: true,
+    confirmations: 3, maxRange: 2000, blockSeconds: 2, gasTopUp: '0.05',
+    explorerTx: 'https://testnet.snowtrace.io/tx/{tx}', nativeSymbol: 'AVAX',
+    publicRpc: 'https://api.avax-test.network/ext/bc/C/rpc',
+  },
+  {
+    // Amoy reorganises more often than the others: deeper confirmations.
+    network: 'polygon-amoy', label: 'Polygon Amoy', chainId: 80002, envPrefix: 'POLYGON_AMOY', testnet: true,
+    confirmations: 32, maxRange: 1000, blockSeconds: 2, gasTopUp: '0.05',
+    explorerTx: 'https://amoy.polygonscan.com/tx/{tx}', nativeSymbol: 'POL',
+    publicRpc: 'https://rpc-amoy.polygon.technology',
+  },
+  {
+    // No Circle USDC here: SettlX's own test token, given 18 decimals on purpose, as Binance-Peg USDC has on mainnet.
+    network: 'bnb-testnet', label: 'BNB Smart Chain Testnet', chainId: 97, envPrefix: 'BNB_TESTNET', testnet: true,
+    confirmations: 15, maxRange: 1000, blockSeconds: 1, gasTopUp: '0.002',
+    explorerTx: 'https://testnet.bscscan.com/tx/{tx}', nativeSymbol: 'BNB',
+    publicRpc: 'https://data-seed-prebsc-1-s1.bnbchain.org:8545',
+  },
 ] as const satisfies readonly EvmChainEntry[];
 
 /** The network id of an EVM chain in the registry. */
