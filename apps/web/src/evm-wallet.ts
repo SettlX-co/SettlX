@@ -1,8 +1,9 @@
 import { ethers } from 'ethers';
+import { evmChainById } from '@settlx/shared';
 
 /**
- * The buyer's own Ethereum wallet (MetaMask, Core, Rabby...), used for
- * depositing on Sepolia and for reading an address to withdraw to.
+ * The buyer's own EVM wallet (MetaMask, Core, Rabby...), used for depositing
+ * on any EVM chain of the registry and for reading an address to withdraw to.
  *
  * This wallet has nothing to do with the deal key the vault derives. It
  * holds the buyer's USDC on Ethereum and pays the gas; the deposit carries
@@ -91,14 +92,40 @@ async function provider(): Promise<ethers.Eip1193Provider> {
   throw new ChooseWalletError(wallets);
 }
 
+/** EIP-1193 error 4902: the wallet does not know the chain asked for. Wallets and ethers wrap it differently. */
+function unknownChain(e: unknown): boolean {
+  const x = e as { code?: unknown; error?: { code?: unknown }; info?: { error?: { code?: unknown } }; message?: unknown } | null;
+  return x?.code === 4902 || x?.error?.code === 4902 || x?.info?.error?.code === 4902 || /4902|unrecognized chain/i.test(String(x?.message ?? ''));
+}
+
+/**
+ * Put the wallet on `chainId`: switch to it (EIP-3326) and, when the wallet
+ * does not know it, offer it from the chain registry (EIP-3085: its name,
+ * native token, a public RPC and its explorer), then switch. A chain off the
+ * registry is never offered: the switch's own error stands.
+ */
+async function onChain(p: ethers.BrowserProvider, chainId: number): Promise<void> {
+  const hex = `0x${chainId.toString(16)}`;
+  try {
+    await p.send('wallet_switchEthereumChain', [{ chainId: hex }]);
+  } catch (e) {
+    const c = evmChainById(chainId);
+    if (!c || !unknownChain(e)) throw e;
+    await p.send('wallet_addEthereumChain', [{
+      chainId: hex, chainName: c.label,
+      nativeCurrency: { name: c.nativeSymbol, symbol: c.nativeSymbol, decimals: 18 },
+      rpcUrls: [c.publicRpc], blockExplorerUrls: [c.explorerTx.replace(/\/tx\/\{tx\}$/, '')],
+    }]);
+    await p.send('wallet_switchEthereumChain', [{ chainId: hex }]);
+  }
+}
+
 /** Connect, and be on the right chain. Returns the signer. */
 export async function connectWallet(chainId: number): Promise<ethers.Signer> {
   const eip = await provider();
   const p = new ethers.BrowserProvider(eip);
   await p.send('eth_requestAccounts', []);
-  if ((await p.getNetwork()).chainId !== BigInt(chainId)) {
-    await p.send('wallet_switchEthereumChain', [{ chainId: `0x${chainId.toString(16)}` }]);
-  }
+  if ((await p.getNetwork()).chainId !== BigInt(chainId)) await onChain(p, chainId);
   return new ethers.BrowserProvider(eip).getSigner();
 }
 
@@ -107,12 +134,14 @@ export async function walletAddress(chainId: number): Promise<string> {
 }
 
 /**
- * Deposit `amountUnits` of the token into the escrow with the deposit's
- * reference: an approval if the allowance is short, then the deposit. Two
- * prompts in the wallet at most.
+ * Deposit `amountUnits` of the token, in the token's own base units, into the
+ * escrow with the deposit's reference: an approval if the allowance is short,
+ * then the deposit. Two prompts in the wallet at most.
  */
 export async function depositFromWallet(d: {
   chainId: number; token: string; escrow: string; reference: string; amountUnits: string;
+  /** The token's decimals (6 unless the deposit says otherwise) and the chain's name, for the message below. */
+  decimals?: number; chainName?: string;
 }): Promise<string> {
   const signer = await connectWallet(d.chainId);
   const me = await signer.getAddress();
@@ -123,7 +152,7 @@ export async function depositFromWallet(d: {
     'function approve(address spender, uint256 amount) returns (bool)',
   ], signer);
   if ((await token.balanceOf(me)) < amount) {
-    throw new Error(`This wallet holds less than ${ethers.formatUnits(amount, 6)} USDC on Sepolia.`);
+    throw new Error(`This wallet holds less than ${ethers.formatUnits(amount, d.decimals ?? 6)} USDC on ${d.chainName ?? 'Sepolia'}.`);
   }
   if ((await token.allowance(me, d.escrow)) < amount) {
     await (await token.approve(d.escrow, amount)).wait();

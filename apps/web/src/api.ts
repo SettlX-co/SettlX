@@ -1096,8 +1096,9 @@ export const api = {
     escrowId: string; state: string; purged: boolean; buyer: string; seller: string; platform: string;
     total: string; released: string; guarantyFund: string; fee: string; fundSpent: string;
   }>('GET', `/v1/securex/escrow/${escrowId}`),
-  /** Devnet only: test USDC on Sepolia for my own wallet. */
-  sepoliaTestUsdc: (address: string) => req<{ txHash: string; amount: string }>('POST', '/v1/rails/sepolia/test-usdc', { address }),
+  /** Devnet only: 5,000 test USDC for my own wallet, on a test chain whose token is SettlX's own. */
+  testToken: (network: RailNetwork, address: string) =>
+    req<{ txHash: string; amount: string }>('POST', `/v1/rails/${network}/test-token`, { address }),
   /** Opens a selfie check: the server picks the instructions and their order. */
   startLiveness: () => req<{ sessionId: string; challenges: Array<'straight' | 'turn_left' | 'turn_right'>; expiresAt: string }>(
     'POST', '/v1/kyc/liveness/start'),

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
 import { api, type WithdrawalLatest } from './api';
-import { railLabel, txUrl } from './rail-names';
+import { isEvmNetwork, railLabel, txUrl } from './rail-names';
+import { evmChain } from '@settlx/shared';
 import { fmtMoney } from './format';
 
 /**
@@ -63,7 +64,7 @@ export function WithdrawProgress({ onAllDone }: { onAllDone?: () => void }) {
   const leftFor = (l: Leg): number => {
     if (legFinal(l)) return 0;
     if (l.status === 'STUCK') return NaN;
-    const conf = l.network === 'ethereum-sepolia' ? 3 * l.blockSeconds : 0;
+    const conf = (evmChain(l.network)?.confirmations ?? 0) * l.blockSeconds;
     if (l.status === 'REQUESTED') return pass + 5 + l.blockSeconds + conf;
     if (l.status === 'BURNED') {
       const refill = l.waitingForFunds?.refillReadyAt ? (new Date(l.waitingForFunds.refillReadyAt).getTime() - now) / 1000 : 0;
@@ -114,14 +115,14 @@ export function WithdrawProgress({ onAllDone }: { onAllDone?: () => void }) {
         </>
       ) : !paid && l.attempts > 0 ? t('withdrawProgress.retrying', { count: l.attempts }) : undefined,
     });
-    if (l.network === 'ethereum-sepolia') {
+    if (isEvmNetwork(l.network)) {
       const c = l.paid?.confirmations;
       s.push({
         state: c && c.have >= c.need ? 'done' : paid ? 'active' : 'waiting',
-        label: t('depositProgress.confirmations', { have: c ? Math.min(c.have, c.need) : 0, need: c?.need ?? 3 }),
+        label: t('depositProgress.confirmations', { have: c ? Math.min(c.have, c.need) : 0, need: c?.need ?? evmChain(l.network)?.confirmations ?? 3 }),
         detail: (
           <span className="inline-flex gap-1 align-middle">
-            {Array.from({ length: c?.need ?? 3 }).map((_, i) => (
+            {Array.from({ length: c?.need ?? evmChain(l.network)?.confirmations ?? 3 }).map((_, i) => (
               <span key={i} className={`inline-block w-6 h-1.5 rounded-full transition-colors duration-700 ${
                 c && i < c.have ? 'bg-gold' : paid && c && i === c.have ? 'bg-gold/40 animate-pulse' : 'bg-ink-600'}`} />
             ))}

@@ -6,7 +6,7 @@ import { api } from './api';
 import type { Deal, DealFunding, DealPayouts, PublicPayout, RailNetwork } from './api';
 import { DepositProgress } from './DepositProgress';
 import { PayDepositModal } from './PayDepositModal';
-import { railLabel, txUrl } from './rail-names';
+import { isEvmNetwork, railLabel, txUrl } from './rail-names';
 import { securexRefusal, withDealKey } from './securex-sign';
 import { Spinner } from './components/Loading';
 import { StatusPill } from './components/StatusPill';
@@ -74,7 +74,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
 
   const active = funding?.deposits.find((d) => d.status !== 'CREDITED');
   const rail = funding?.rails.find((r) => r.network === chain);
-  const isEth = chain.startsWith('ethereum');
+  const isEth = isEvmNetwork(chain);
   const sent = !!active && (!!sentAt[active.id] || !!seen[active.id] || Number(active.received) > 0);
   const markSent = (id: string) => setSentAt((s) => { const n = { ...s, [id]: s[id] ?? Date.now() }; save(SENT_KEY, n); return n; });
 
@@ -225,7 +225,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                             </div>
                           </div>
                           <ul className="text-xs text-cream-dim list-disc pl-5 space-y-1">
-                            <li>{t('payModal.networkWarning')}</li>
+                            <li>{t('payModal.networkWarning', { chain: chainName })}</li>
                             <li>{t('rails.public.detected')}</li>
                           </ul>
                           <div className="flex flex-wrap gap-2">

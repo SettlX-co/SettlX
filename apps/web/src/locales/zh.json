@@ -1408,7 +1408,7 @@
     },
     "destinationFor": {
       "stellar-testnet": "钱包地址",
-      "ethereum-sepolia": "钱包地址"
+      "evm": "钱包地址"
     },
     "useMyWallet": "使用我的钱包地址",
     "withdrawNoteFor": {
@@ -1608,7 +1608,7 @@
     "legLater": "{{rail}} 立即支付 {{now}} USDC；其余在金库补充后支付。",
     "badDestination": {
       "stellar-testnet": "Stellar 账户以 G 开头，共 56 个字符。",
-      "ethereum-sepolia": "Ethereum 地址以 0x 开头，共 42 个字符。"
+      "evm": "{{chain}} 地址以 0x 开头，共 42 个字符。"
     },
     "blocked": {
       "noLeg": "请添加一个目的地。",
@@ -1666,7 +1666,7 @@
     "waitingForPayment": "等待您向存款地址付款",
     "onChain": {
       "stellar-testnet": "已在 Stellar 收到",
-      "ethereum-sepolia": "已打包到 Ethereum（Sepolia）"
+      "evm": "已打包到 {{chain}}"
     },
     "inBlock": "区块 {{block}}",
     "final": "在 Stellar 上即时最终确认",
@@ -1687,7 +1687,7 @@
     "doneDeal": "存款已收到，已在您的交易地址上。"
   },
   "payModal": {
-    "title": "在 Ethereum（Sepolia）上支付 {{amount}} USDC",
+    "title": "在 {{chain}} 上支付 {{amount}} USDC",
     "subtitle": "选择发送方式。无论哪种方式，扣除 0.2% 后都会存入您的 SecureX 账户。",
     "tabWallet": "钱包应用",
     "tabExchange": "交易所或任意钱包",
@@ -1699,7 +1699,7 @@
     "exchangeHint": "从交易所、手机钱包或硬件钱包：向此存款专属地址普通转账 USDC。无需连接任何东西。",
     "sendExactly": "请准确发送 {{amount}} USDC 至：",
     "copyAddress": "复制地址",
-    "networkWarning": "仅限 Ethereum Sepolia 网络。在其他网络发送的 USDC 无法入账。",
+    "networkWarning": "仅限 {{chain}} 网络。在其他网络发送的 USDC 无法入账。",
     "tokenIs": "USDC 代币合约：",
     "detected": "我们会自动检测：达到 3 个区块确认后，转入 SettlX 的存款合约并存入您的账户。",
     "iSent": "我已发送",

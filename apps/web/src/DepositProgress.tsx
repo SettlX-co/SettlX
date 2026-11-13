@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Loader2 } from 'lucide-react';
 import { api, type DepositProgress as Progress, type RailNetwork } from './api';
-import { txUrl } from './rail-names';
+import { railKey, railLabel, txUrl } from './rail-names';
 
 /**
  * A deposit, live: each step ticks as it happens on the chains, with a
@@ -98,7 +98,7 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
   });
   steps.push({
     key: 'onchain', state: p.paid ? 'done' : sentAt ? 'active' : 'waiting',
-    label: viaAddress ? t('depositProgress.receivedAtAddress') : t(`depositProgress.onChain.${network}`),
+    label: viaAddress ? t('depositProgress.receivedAtAddress') : t(`depositProgress.onChain.${railKey(network)}`, { chain: railLabel(network) }),
     detail: p.paid ? (
       <>
         {p.paid.block ? t('depositProgress.inBlock', { block: p.paid.block.toLocaleString() }) : t('depositProgress.final')}

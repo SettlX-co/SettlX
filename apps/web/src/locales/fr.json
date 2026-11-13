@@ -1408,7 +1408,7 @@
     },
     "destinationFor": {
       "stellar-testnet": "Adresse du wallet",
-      "ethereum-sepolia": "Adresse du wallet"
+      "evm": "Adresse du wallet"
     },
     "useMyWallet": "Utiliser l’adresse de mon portefeuille",
     "withdrawNoteFor": {
@@ -1608,7 +1608,7 @@
     "legLater": "{{rail}} verse {{now}} USDC tout de suite ; le reste suit après un réapprovisionnement depuis les coffres.",
     "badDestination": {
       "stellar-testnet": "Un compte Stellar commence par G et compte 56 caractères.",
-      "ethereum-sepolia": "Une adresse Ethereum commence par 0x et compte 42 caractères."
+      "evm": "Une adresse sur {{chain}} commence par 0x et compte 42 caractères."
     },
     "blocked": {
       "noLeg": "Ajoutez une destination.",
@@ -1666,7 +1666,7 @@
     "waitingForPayment": "En attente de votre paiement vers l'adresse de dépôt",
     "onChain": {
       "stellar-testnet": "Reçu sur Stellar",
-      "ethereum-sepolia": "Inclus sur Ethereum (Sepolia)"
+      "evm": "Inclus sur {{chain}}"
     },
     "inBlock": "dans le bloc {{block}}",
     "final": "définitif immédiatement sur Stellar",
@@ -1687,7 +1687,7 @@
     "doneDeal": "Dépôt reçu. Il est sur l’adresse de votre deal."
   },
   "payModal": {
-    "title": "Payer {{amount}} USDC sur Ethereum (Sepolia)",
+    "title": "Payer {{amount}} USDC sur {{chain}}",
     "subtitle": "Choisissez comment l'envoyer. Dans les deux cas, il est crédité sur votre compte SecureX moins 0,2 %.",
     "tabWallet": "Application de portefeuille",
     "tabExchange": "Plateforme d'échange ou tout portefeuille",
@@ -1699,7 +1699,7 @@
     "exchangeHint": "Depuis une plateforme d'échange, un portefeuille mobile ou matériel : faites un simple virement d'USDC vers l'adresse propre à ce dépôt. Rien à connecter.",
     "sendExactly": "Envoyez exactement {{amount}} USDC à :",
     "copyAddress": "Copier l'adresse",
-    "networkWarning": "Réseau Ethereum Sepolia uniquement. Des USDC envoyés sur un autre réseau ne peuvent pas être crédités.",
+    "networkWarning": "Réseau {{chain}} uniquement. Des USDC envoyés sur un autre réseau ne peuvent pas être crédités.",
     "tokenIs": "Contrat du jeton USDC :",
     "detected": "Nous le détectons tout seuls : à 3 blocs de profondeur, nous le transférons dans le contrat de dépôt de SettlX et créditons votre compte.",
     "iSent": "Je l'ai envoyé",

@@ -7,7 +7,7 @@ import { DepositProgress } from './DepositProgress';
 import { PayDepositModal } from './PayDepositModal';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
-import { railLabel } from './rail-names';
+import { isEvmNetwork, railLabel } from './rail-names';
 
 /**
  * Bringing money into the SecureX account, one screen at a time:
@@ -31,9 +31,9 @@ const save = (k: string, v: unknown) => { try { sessionStorage.setItem(k, JSON.s
 export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () => Promise<void> | void }) {
   const { t } = useTranslation();
   const [amount, setAmount] = useState('');
-  // Ethereum unless it is not offered.
+  // The first EVM chain (Ethereum Sepolia first) unless none is offered.
   const [chain, setChain] = useState<RailNetwork | null>(
-    (acct.rails.find((r) => r.network.startsWith('ethereum')) ?? acct.rails[0])?.network ?? null);
+    (acct.rails.find((r) => r.kind === 'evm') ?? acct.rails[0])?.network ?? null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [sentAt, setSentAt] = useState<Record<string, number>>(() => load(SENT_KEY, {}));
@@ -132,7 +132,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
 
   // ---- 2. how to pay ----------------------------------------------------------
   if (active) {
-    const isEth = active.network === 'ethereum-sepolia';
+    const isEth = isEvmNetwork(active.network);
     return (
       <div className="space-y-4">
         {stepper(1)}
@@ -169,7 +169,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
                   </div>
                 </div>
                 <ul className="text-xs text-cream-dim list-disc pl-5 space-y-1">
-                  <li>{t('payModal.networkWarning')}</li>
+                  <li>{t('payModal.networkWarning', { chain: railLabel(active.network) })}</li>
                   <li>{t('payModal.detected')}</li>
                 </ul>
                 <div className="flex flex-wrap gap-2">

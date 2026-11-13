@@ -1408,7 +1408,7 @@
     },
     "destinationFor": {
       "stellar-testnet": "Wallet address",
-      "ethereum-sepolia": "Wallet address"
+      "evm": "Wallet address"
     },
     "useMyWallet": "Use my wallet’s address",
     "withdrawNoteFor": {
@@ -1608,7 +1608,7 @@
     "legLater": "{{rail}} pays {{now}} USDC at once; the rest follows after a refill from the vaults.",
     "badDestination": {
       "stellar-testnet": "A Stellar account starts with G and has 56 characters.",
-      "ethereum-sepolia": "An Ethereum address starts with 0x and has 42 characters."
+      "evm": "An address on {{chain}} starts with 0x and has 42 characters."
     },
     "blocked": {
       "noLeg": "Add a destination.",
@@ -1666,7 +1666,7 @@
     "waitingForPayment": "Waiting for your payment to the deposit address",
     "onChain": {
       "stellar-testnet": "Received on Stellar",
-      "ethereum-sepolia": "Included on Ethereum (Sepolia)"
+      "evm": "Included on {{chain}}"
     },
     "inBlock": "in block {{block}}",
     "final": "final at once on Stellar",
@@ -1687,7 +1687,7 @@
     "doneDeal": "Deposit received. It is on your deal address."
   },
   "payModal": {
-    "title": "Pay {{amount}} USDC on Ethereum (Sepolia)",
+    "title": "Pay {{amount}} USDC on {{chain}}",
     "subtitle": "Choose how you send it. Either way, it is credited to your SecureX account less 0.2%.",
     "tabWallet": "Wallet app",
     "tabExchange": "Exchange or any wallet",
@@ -1699,7 +1699,7 @@
     "exchangeHint": "From an exchange, a mobile or hardware wallet: send a normal USDC transfer to this deposit's own address. Nothing to connect.",
     "sendExactly": "Send exactly {{amount}} USDC to:",
     "copyAddress": "Copy the address",
-    "networkWarning": "Ethereum Sepolia network only. USDC sent on another network cannot be credited.",
+    "networkWarning": "{{chain}} network only. USDC sent on another network cannot be credited.",
     "tokenIs": "USDC token contract:",
     "detected": "We detect it on its own: once it is 3 blocks deep we forward it into SettlX's deposit contract and credit your account.",
     "iSent": "I have sent it",

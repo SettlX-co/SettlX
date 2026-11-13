@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { isEvmNetwork } from '../rail-names';
 import type { BankAccount, Rail, Rails } from '../api';
 import { SelectModal } from './SelectModal';
 
@@ -20,7 +21,7 @@ export function railsOf(rails: Rails | null | undefined): Rail[] {
  */
 export function walletFormatOk(chain: string, address: string): boolean {
   const a = address.trim();
-  if (chain.startsWith('ethereum-') || chain.startsWith('bnb-')) return /^0x[0-9a-fA-F]{40}$/.test(a);
+  if (isEvmNetwork(chain) || chain.startsWith('ethereum-') || chain.startsWith('bnb-')) return /^0x[0-9a-fA-F]{40}$/.test(a);
   if (chain.startsWith('stellar-')) return /^G[A-Z2-7]{55}$/.test(a);
   return false;
 }

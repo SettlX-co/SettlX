@@ -8,6 +8,7 @@ import type { RailDeposit } from './api';
 import { chooseWallet, chosenWalletName, depositFromWallet, listWallets, walletAddress, type WalletChoice } from './evm-wallet';
 import { api } from './api';
 import { fmtMoney } from './format';
+import { railLabel } from './rail-names';
 
 /**
  * Paying an Ethereum deposit, two ways, in one window:
@@ -58,7 +59,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
     <Modal onClose={onClose} maxWidth="max-w-lg">
       <div className="space-y-4">
         <div>
-          <h3 className="text-lg text-cream">{only ? t('payModal.chooseTitle') : t('payModal.title', { amount })}</h3>
+          <h3 className="text-lg text-cream">{only ? t('payModal.chooseTitle') : t('payModal.title', { amount, chain: railLabel(deposit.network) })}</h3>
           <p className="text-cream-dim text-sm">{only ? t('payModal.chooseSubtitle', { amount }) : t('payModal.subtitle')}</p>
         </div>
         {!only && (
@@ -84,7 +85,10 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
                         onClick={() => run(`pay-${w.rdns}`, async () => {
                           chooseWallet(w.rdns);
                           const tx = await depositFromWallet({
-                            chainId: deposit.chainId!, token: deposit.token!, escrow: deposit.escrow!, reference: deposit.address, amountUnits: deposit.amountUnits,
+                            chainId: deposit.chainId!, token: deposit.token!, escrow: deposit.escrow!, reference: deposit.address,
+                            // In the token's own units: 18 decimals on some chains, where amountUnits counts 6.
+                            amountUnits: deposit.tokenUnits ?? deposit.amountUnits, decimals: deposit.tokenDecimals ?? 6,
+                            chainName: railLabel(deposit.network),
                           });
                           return t('rails.walletDeposited', { tx });
                         })}>
@@ -108,7 +112,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
                     <button key={w.rdns} disabled={!!busy} className="btn text-xs"
                       onClick={async () => {
                         setBusy(`usdc-${w.rdns}`); setError('');
-                        try { chooseWallet(w.rdns); await api.sepoliaTestUsdc(await walletAddress(deposit.chainId!)); }
+                        try { chooseWallet(w.rdns); await api.testToken(deposit.network, await walletAddress(deposit.chainId!)); }
                         catch (e: any) { setError(e?.body?.error ?? e?.message ?? String(e)); }
                         finally { setBusy(''); }
                       }}>
@@ -136,7 +140,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
                 </div>
               </div>
               <ul className="text-xs text-cream-dim list-disc pl-5 space-y-1">
-                <li>{t('payModal.networkWarning')}</li>
+                <li>{t('payModal.networkWarning', { chain: railLabel(deposit.network) })}</li>
                 <li>{t('payModal.tokenIs')} <span className="font-mono break-all">{deposit.token}</span></li>
                 <li>{t('payModal.detected')}</li>
               </ul>

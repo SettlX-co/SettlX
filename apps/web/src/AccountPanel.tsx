@@ -11,7 +11,7 @@ import { Spinner } from './components/Loading';
 import { BringIn } from './BringIn';
 import { WithdrawProgress } from './WithdrawProgress';
 import { fmtMoney } from './format';
-import { railLabel } from './rail-names';
+import { railKey, railLabel } from './rail-names';
 
 /** How many destinations one withdrawal may be spread across (the server's limit too). */
 const MAX_LEGS = 10;
@@ -165,7 +165,7 @@ export function AccountPanel() {
                         </select>
                       </label>
                       <label className="text-sm">
-                        <span className="text-cream-dim">{t(`rails.destinationFor.${l.network}`)}</span>
+                        <span className="text-cream-dim">{t(`rails.destinationFor.${railKey(l.network)}`)}</span>
                         <input className="field w-full font-mono text-xs" value={l.destination}
                           placeholder={l.network === 'stellar-testnet' ? 'G...' : '0x...'}
                           onChange={(e) => setLeg(i, { destination: e.target.value.trim() })} />
@@ -190,7 +190,7 @@ export function AccountPanel() {
                       </p>
                     )}
                     {l.destination && !validDestination(l) && (
-                      <p className="text-xs text-red-600 dark:text-red-400">{t(`account.badDestination.${l.network}`)}</p>
+                      <p className="text-xs text-red-600 dark:text-red-400">{t(`account.badDestination.${railKey(l.network)}`, { chain: railLabel(l.network) })}</p>
                     )}
                     <div className="flex flex-wrap gap-2">
                       {l.network === 'stellar-testnet' && rail?.devnet && (
@@ -199,7 +199,7 @@ export function AccountPanel() {
                           {busy === `test-account-${i}` ? <Spinner size={13} /> : t('rails.testAccount')}
                         </button>
                       )}
-                      {l.network === 'ethereum-sepolia' && hasWallet() && (
+                      {rail?.kind === 'evm' && hasWallet() && (
                         <button disabled={!!busy} className="btn text-sm"
                           onClick={() => run(`my-wallet-${i}`, async () => setLeg(i, { destination: await walletAddress(rail!.chainId!) }))}>
                           {busy === `my-wallet-${i}` ? <Spinner size={13} /> : t('rails.useMyWallet')}
