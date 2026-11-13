@@ -18,9 +18,9 @@ Sections A to C block mainnet outright. D to F are the work to get there.
 | A2 | Travel Rule on the crypto legs: what data is sent with deposits and withdrawals, above what threshold, to whom | Counsel + platform | Open | Applies whatever the chain. |
 | A3 | Compliance record retention period per jurisdiction | Counsel | Open | Set by `COMPLIANCE_RETENTION_YEARS` (10 today). |
 | A4 | Whether a regulator expects the contract or invoice itself to be kept | Counsel | Open | If yes, those documents move into the compliance record and only the rest is erased. |
-| A5 | Delubac co-signing model: where the bank's key is held, and how it co-signs (hand-off or policy engine) | Bank | Waiting | |
+| A5 | Delubac co-signing model | Bank | Done | No longer applies: since 2026-09-18 Banque Delubac holds no key in any escrow and approves nothing (`Technical Architecture.md`, *Who decides, and who signs*). What stays open with the bank is the custody account's structure (A6) and the API that replaces its operators' manual confirmation of arrivals (A7). |
 | A6 | Fiat escrow structure: account holder, allocation per transaction, interest and fees, insolvency treatment | Bank | Waiting | |
-| A7 | On/off-ramp integration surface and its reconciliation record | Bank | Waiting | Also the API for cash into and out of accounts (F1). |
+| A7 | On/off-ramp integration surface and its reconciliation record | Bank | Waiting | Also the API for cash into and out of accounts (F1), and for confirming arrivals on public fiat deals, which the bank's operators do by hand until then. |
 | A8 | An independent arbitration operator, so the second approval on a refund is not the buyer | SettlX | Open | |
 | A9 | Client terms updated for what was built: company accounts, pooled hot wallet, 0.2% each way, split withdrawals, refund window up to 180 days | Counsel | Open | |
 
