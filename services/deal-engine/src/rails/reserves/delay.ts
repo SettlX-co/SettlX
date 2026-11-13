@@ -1,12 +1,14 @@
+import { EVM_CHAINS } from '@settlx/shared';
 /**
  * How long a vault transfer and a new destination wait, for every SettlX
  * driver and script. A day unless a test network is explicitly allowed to
  * run faster for a demo. The EVM custody set is deployed from the private
  * blockchain repo (deploy-custody-v2.ts), which applies the same rule to
  * VAULT_DELAY_SECS; the contracts enforce the floor on every chain that is
- * not a test network.
+ * not a test network. TESTNETS is every EVM test chain of the registry and
+ * Stellar testnet.
  */
-export const TESTNETS: readonly string[] = ['ethereum-sepolia', 'stellar-testnet'];
+export const TESTNETS: readonly string[] = [...EVM_CHAINS.filter((c) => c.testnet).map((c) => c.network), 'stellar-testnet'];
 const DAY = 86400;
 
 export function vaultDelaySecs(network: string, env: Record<string, string | undefined> = process.env): number {

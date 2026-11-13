@@ -1,9 +1,11 @@
 import { parseArgs } from 'node:util';
 import { ethers } from 'ethers';
+import { evmChainById } from '@settlx/shared';
 import { Keypair, Networks } from '@stellar/stellar-sdk';
 import { DealRepository } from '../../deal.repository';
 import { initSecrets, PLATFORM_SECRETS } from '../../secrets';
 import { cosignerPost } from './cosigner';
+import { cosignPath } from './evm-vaults';
 import type { MoveRow } from './runner';
 import {
   describe, evmSignatureFrom, readPayload, signEvm, signStellar, stellarSignatureFrom, writeNew,
@@ -42,8 +44,8 @@ export interface HostDeps {
 const fail = (why: string): never => { throw new Error(why); };
 
 /** The deal-engine's name for the payload's network: only the two it runs. */
-export function networkOf(p: Payload): 'ethereum-sepolia' | 'stellar-testnet' {
-  if (p.chain === 'evm') return p.chainId === '11155111' ? 'ethereum-sepolia' : fail(`chain id ${p.chainId} is not a network this deal-engine runs`);
+export function networkOf(p: Payload): string {
+  if (p.chain === 'evm') return evmChainById(p.chainId)?.network ?? fail(`chain id ${p.chainId} is not a network this deal-engine runs`);
   return p.passphrase === Networks.TESTNET ? 'stellar-testnet' : fail(`"${p.passphrase}" is not a network this deal-engine runs`);
 }
 
@@ -91,7 +93,7 @@ export async function askCosigner(p: Payload, reason: string, d: HostDeps): Prom
   if (p.kind !== 'transfer') fail('the co-signer signs only transfers (propose)');
   networkOf(p);
   if (p.chain === 'evm') {
-    const r = await d.cosign<{ signature?: unknown; address?: unknown }>('/v1/sepolia/transfer-signature',
+    const r = await d.cosign<{ signature?: unknown; address?: unknown }>(cosignPath(networkOf(p)),
       { vault: p.vault, to: p.to, amount: p.amount, salt: p.salt, reason });
     if (typeof r.signature !== 'string') fail('the co-signer answered without a signature');
     const s = evmSignatureFrom(p, r.signature as string);

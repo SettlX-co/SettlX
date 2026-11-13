@@ -1,21 +1,22 @@
 import type { DealRepository } from '../../deal.repository';
 import { pg } from '../../db/client';
 import { stellarRail } from '../stellar';
-import { sepoliaRail } from '../sepolia';
+import { EVM_CHAINS } from '@settlx/shared';
+import { evmRail, railVar, tokenUnitsOf } from '../evm';
 import { DEFAULT_POLICY, hotTarget, type Policy } from './plan';
 import { reservesTick, type MoveRow, type ReserveDriver, type ReserveStore, type VaultRow } from './runner';
 import { stellarReserveDriver } from './stellar-vaults';
-import { sepoliaReserveDriver, sepoliaVaultDeps } from './sepolia-vaults';
-import { classifyStamped, expectedKeysFromEnv, isMovable, SEPOLIA_NETWORK, STELLAR_NETWORK } from './stamped-keys';
+import { evmReserveDriver, evmVaultDeps } from './evm-vaults';
+import { classifyStamped, expectedKeysFromEnv, isMovable, SEPOLIA_NETWORK, STELLAR_NETWORK, type ExpectedKeys } from './stamped-keys';
 
 /**
  * The rails' reserves, spread and rotated (see plan.ts for the rules).
  *
  *   RAILS_VAULT_ROTATE_DAYS  how old a vault gets before it is replaced (default 30)
- *   RAILS_SEPOLIA_REGISTRY   the Sepolia VaultRegistry } both, or Sepolia has no vaults
- *   RAILS_SEPOLIA_FACTORY    the Sepolia VaultFactory  }
+ *   RAILS_<prefix>_REGISTRY  an EVM chain's VaultRegistry } both, or that chain has no vaults
+ *   RAILS_<prefix>_FACTORY   its VaultFactory              } (Sepolia: RAILS_SEPOLIA_*)
  *   RAILS_STELLAR_REGISTRY   the Stellar vault registry contract; without it Stellar has no vaults
- *   RAILS_SEPOLIA_COSIGNER, RAILS_SEPOLIA_COLD, RAILS_STELLAR_COSIGNER,
+ *   RAILS_<prefix>_COSIGNER, RAILS_<prefix>_COLD, RAILS_STELLAR_COSIGNER,
  *   RAILS_STELLAR_COLD (and the _NEXT_ pair during a replacement)
  *                            the stamped pair SettlX's vaults must carry
  *                            (stamped-keys.ts); a rail with vaults refuses to
@@ -39,10 +40,22 @@ export function reservePolicy(decimals: number): Policy {
  * (startRails), and nothing builds a driver without one.
  */
 export function reserveNetworks(env: Record<string, string | undefined> = process.env) {
-  return {
-    stellar: env.RAILS_STELLAR_REGISTRY ? expectedKeysFromEnv(STELLAR_NETWORK, env) : undefined,
-    sepolia: env.RAILS_SEPOLIA_FACTORY && env.RAILS_SEPOLIA_REGISTRY ? expectedKeysFromEnv(SEPOLIA_NETWORK, env) : undefined,
-  };
+  const stellar = env.RAILS_STELLAR_REGISTRY ? expectedKeysFromEnv(STELLAR_NETWORK, env) : undefined;
+  // Every EVM chain with vaults is checked here; Sepolia's pair keeps its own field for the callers that read it.
+  return { stellar, sepolia: evmReserveKeys(env).get(SEPOLIA_NETWORK) };
+}
+
+/**
+ * Each EVM chain whose reserves run in vaults (RAILS_<prefix>_FACTORY and
+ * RAILS_<prefix>_REGISTRY both set), with the stamped pair its vaults must
+ * carry. Throws, naming the variables, when such a chain has no valid pair.
+ */
+export function evmReserveKeys(env: Record<string, string | undefined> = process.env): Map<string, ExpectedKeys> {
+  const out = new Map<string, ExpectedKeys>();
+  for (const c of EVM_CHAINS) {
+    if (env[railVar(c, 'FACTORY')] && env[railVar(c, 'REGISTRY')]) out.set(c.network, expectedKeysFromEnv(c.network, env));
+  }
+  return out;
 }
 
 export function reserveDrivers(decimals: number): ReserveDriver[] {
@@ -51,10 +64,12 @@ export function reserveDrivers(decimals: number): ReserveDriver[] {
   const stellar = stellarRail();
   const stellarRegistry = process.env.RAILS_STELLAR_REGISTRY;
   if (stellar && stellarRegistry && keys.stellar) out.push(stellarReserveDriver(stellar, stellarRegistry, decimals, keys.stellar));
-  const sepolia = sepoliaRail();
-  const factory = process.env.RAILS_SEPOLIA_FACTORY;
-  const registry = process.env.RAILS_SEPOLIA_REGISTRY;
-  if (sepolia && factory && registry && keys.sepolia) out.push(sepoliaReserveDriver(sepolia, sepoliaVaultDeps(sepolia, factory, registry), keys.sepolia));
+  for (const [network, expected] of evmReserveKeys()) {
+    const rail = evmRail(network);
+    if (!rail) continue;
+    const deps = evmVaultDeps(rail, process.env[railVar(rail.chain, 'FACTORY')]!, process.env[railVar(rail.chain, 'REGISTRY')]!);
+    out.push(evmReserveDriver(rail, deps, expected, { units: () => tokenUnitsOf(rail) }));
+  }
   return out;
 }
 

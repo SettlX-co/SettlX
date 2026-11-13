@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { EVM_CHAINS, isEvmNetwork } from '@settlx/shared';
 import { StrKey } from '@stellar/stellar-sdk';
 
 /**
@@ -14,7 +15,7 @@ import { StrKey } from '@stellar/stellar-sdk';
  * knows the pair itself, from its own configuration, and puts money only
  * into vaults that carry it:
  *
- *   RAILS_SEPOLIA_COSIGNER, RAILS_SEPOLIA_COLD   owner 1 and owner 2 of every Sepolia vault
+ *   RAILS_<prefix>_COSIGNER, RAILS_<prefix>_COLD   owner 1 and owner 2 of every vault on that EVM chain (Sepolia: RAILS_SEPOLIA_*)
  *   RAILS_STELLAR_COSIGNER, RAILS_STELLAR_COLD   the same on Stellar (G... keys)
  *
  * While a planned co-signer replacement runs (runbook §4.9),
@@ -40,7 +41,11 @@ export interface ExpectedKeys {
 export const SEPOLIA_NETWORK = 'ethereum-sepolia';
 export const STELLAR_NETWORK = 'stellar-testnet';
 
-const PREFIX: Record<string, string> = { [SEPOLIA_NETWORK]: 'RAILS_SEPOLIA', [STELLAR_NETWORK]: 'RAILS_STELLAR' };
+/** Each network's variable prefix: every EVM chain of the registry (RAILS_<envPrefix>), and Stellar. */
+const PREFIX: Record<string, string> = {
+  ...Object.fromEntries(EVM_CHAINS.map((c) => [c.network, `RAILS_${c.envPrefix}`])),
+  [STELLAR_NETWORK]: 'RAILS_STELLAR',
+};
 
 /** The variables naming `network`'s pair, for messages. */
 export const keyVars = (network: string) => {
@@ -59,7 +64,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  */
 export function expectedKeysFromEnv(network: string, env: Record<string, string | undefined> = process.env): ExpectedKeys {
   const k = keyVars(network);
-  const evm = network === SEPOLIA_NETWORK;
+  const evm = isEvmNetwork(network);
   const parse = (name: string): string | undefined => {
     const v = env[name]?.trim();
     if (!v) return undefined;

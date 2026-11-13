@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ethers } from 'ethers';
+import { evmChainById } from '@settlx/shared';
 import {
   Account, Address, BASE_FEE, Contract, Keypair, Networks, Operation, StrKey, TimeoutInfinite, TransactionBuilder,
   authorizeEntry, buildAuthorizationEntryPreimage, hash, nativeToScVal, rpc, xdr,
@@ -607,7 +608,8 @@ const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
 export function describe(p: Payload): string[] {
   const out = ['== custody:sign: REVIEW BEFORE SIGNING ==', `kind      ${p.kind}`];
   if (p.chain === 'evm') {
-    out.push(`chain     EVM, chain id ${p.chainId}${p.chainId === '11155111' ? ' (Sepolia)' : ''}`, `vault     ${p.vault}`);
+    const label = p.chainId === '11155111' ? 'Sepolia' : evmChainById(p.chainId)?.label;
+    out.push(`chain     EVM, chain id ${p.chainId}${label ? ` (${label})` : ''}`, `vault     ${p.vault}`);
     if (p.kind === 'cancel') out.push(`id        ${p.id}`);
     else out.push(`to        ${p.to}`, `amount    ${p.amount} (token base units)`, `salt      ${p.salt}`, `id        ${p.id}  (transferId(to, amount, salt))`);
     if (p.owners) out.push(`owners    ${p.owners.join(', ')}  [owner0, owner1, owner2]`);
