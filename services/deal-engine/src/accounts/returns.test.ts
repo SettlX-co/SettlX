@@ -9,8 +9,8 @@ const touch = (what: string) => () => { used.push(what); throw new Error(`${what
 jest.mock('../securex.service', () => ({ securex: () => ({ sx: { issueDeposit: touch('issueDeposit') } }) }));
 jest.mock('../securex/runtime', () => ({ securexEnv: touch('securexEnv') }));
 jest.mock('../rails/stellar', () => ({ findByMemo: touch('findByMemo'), stellarRail: () => ({}) }));
-jest.mock('../rails/sepolia', () => ({ evmRedemptionRef: touch('evmRedemptionRef'), sepoliaRail: () => ({}) }));
-jest.mock('../rails/runtime', () => ({ sepoliaOrigin: touch('sepoliaOrigin'), stellarOrigin: touch('stellarOrigin') }));
+jest.mock('../rails/evm', () => ({ evmRedemptionRef: touch('evmRedemptionRef'), evmRail: touch('evmRail') }));
+jest.mock('../rails/rail-of', () => ({ originOf: touch('originOf'), railOf: touch('railOf') }));
 jest.mock('./hot-wallet', () => ({ hotWallet: () => ({ address: '0xHot' }) }));
 jest.mock('./ledger', () => ({ credit: touch('credit') }));
 
