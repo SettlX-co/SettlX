@@ -19,7 +19,7 @@
  *     delays (open item 2: an honest guardian keeps its veto past a planted
  *     guardian's seniority and its rescue); on a rehearsal with a lowered
  *     delay floor, at least three registry delays;
- *   - admin: on Sepolia the multisig (CUSTODY_ADMIN) holds DEFAULT_ADMIN on
+ *   - admin: on each EVM chain the multisig (CUSTODY_ADMIN on Sepolia, CUSTODY_<prefix>_ADMIN elsewhere) holds DEFAULT_ADMIN on
  *     each of registry, factory, escrow and payout, and no other key the
  *     check knows of holds it on any of them; on Stellar the registry admin
  *     is CUSTODY_STELLAR_ADMIN; no operator key is admin;
@@ -75,9 +75,11 @@
  *     after the multisig changed the keys is a finding whatever the factory
  *     says now;
  *   - every retired vault: no key row in the database and no balance.
- * Sepolia only:
+ * Each EVM chain (the legacy contracts and the governance key exist on
+ * Sepolia alone):
  *   - the operator holds no FACTORY_ROLE; the escrow and the payout point at
- *     the registry; maxPayout does not exceed RAILS_SEPOLIA_HOT_CEILING;
+ *     the registry; maxPayout does not exceed RAILS_SEPOLIA_HOT_CEILING
+ *     (RAILS_<prefix>_HOT_CEILING elsewhere);
  *     RAILS_SEPOLIA_GOVERNANCE_KEY is gone from the environment;
  *   - CUSTODY_FORBIDDEN_ADDRESSES (old deployer, old governance: permanent)
  *     hold no role on the v2 contracts: DEFAULT_ADMIN everywhere, registry
@@ -114,7 +116,8 @@ import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { Address, Networks, NotFoundError, StrKey, type xdr } from '@stellar/stellar-sdk';
 import { DealRepository } from '../../deal.repository';
-import { sepoliaRail } from '../sepolia';
+import { EVM_CHAINS, evmChain, type EvmChainEntry } from '@settlx/shared';
+import { evmRail, railVar } from '../evm';
 import { assetBalance, stellarRail } from '../stellar';
 import { readContract } from '../soroban';
 import { vaultDelaySecs } from './delay';
@@ -123,8 +126,27 @@ import { describeExpected, expectedKeysFromEnv, isSettlxPair, keyVars, type Expe
 const DAY = 86400;
 /** The guardian-removal delay an acceptance run requires (the deploy scripts' default). */
 const GUARDIAN_REMOVAL_FLOOR = 14 * DAY;
-/** Chains where CUSTODY_MIN_DELAY_SECS may lower the floor: Sepolia and the local Hardhat pair. */
-const EVM_TEST_CHAINS = [11155111n, 31337n, 31338n];
+/** Chains where CUSTODY_MIN_DELAY_SECS may lower the floor: every EVM test chain of the registry, and the local Hardhat pair. */
+export const EVM_TEST_CHAINS: bigint[] = [...EVM_CHAINS.filter((c) => c.testnet).map((c) => BigInt(c.chainId)), 31337n, 31338n];
+
+/** The variables custody:check reads for one EVM chain. Sepolia keeps its names from before the registry (CUSTODY_ADMIN). */
+export function custodyVarsFor(chain: EvmChainEntry) {
+  const sepolia = chain.network === 'ethereum-sepolia';
+  return {
+    admin: sepolia ? 'CUSTODY_ADMIN' : `CUSTODY_${chain.envPrefix}_ADMIN`,
+    registry: railVar(chain, 'REGISTRY'), factory: railVar(chain, 'FACTORY'),
+    cosigner: railVar(chain, 'COSIGNER'), cold: railVar(chain, 'COLD'), hotCeiling: railVar(chain, 'HOT_CEILING'),
+  };
+}
+
+/**
+ * The EVM chains custody:check reads: Sepolia always (reported as not
+ * configured when it is not, as before), every other chain once its rail is
+ * configured, so a chain not yet turned on does not fail the check.
+ */
+export function evmCheckNetworks(configured: (network: string) => boolean): string[] {
+  return EVM_CHAINS.filter((c) => c.network === 'ethereum-sepolia' || configured(c.network)).map((c) => c.network);
+}
 /** Safe module list: the sentinel that starts and ends it, and how many one page asks for. */
 const SAFE_SENTINEL = '0x0000000000000000000000000000000000000001';
 const SAFE_MODULE_PAGE = 10;
@@ -655,6 +677,8 @@ type Read<A extends unknown[] = any[]> = (...a: A) => Promise<unknown>;
 interface Access { hasRole: Read<[string, string]> }
 
 export interface SepoliaCheckDeps {
+  /** The chain being checked; Sepolia when unset. */
+  network?: string;
   operator: string;
   registryAddress: string;
   /** eth_chainId (bigint or hex), read only when a rehearsal floor is asked for. */
@@ -664,6 +688,8 @@ export interface SepoliaCheckDeps {
     /** CUSTODY_FORBIDDEN_ADDRESSES: must hold no role on any v2 contract. */
     forbidden: string[];
     legacyTreasury?: string;
+    /** Whether this chain has legacy (pre-custody v2) contracts to report on: Sepolia only. Unset: true. */
+    legacy?: boolean;
     /** R-08: legacy contracts that must be paused and free of forbidden roles; address undefined when its variable is unset. */
     legacyPausable: { what: string; env: string; kind: 'escrow' | 'payout'; address?: string }[];
     /** In whole tokens, as RAILS_SEPOLIA_HOT_CEILING. */
@@ -729,7 +755,7 @@ async function vaultRows(repo: CustodyRepo, network: string, balanceOf: (a: stri
 }
 
 export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
-  const network = 'ethereum-sepolia';
+  const network = d.network ?? 'ethereum-sepolia';
   const c = d.config;
   const cosigner = str(await d.factory.cosigner(), 'factory.cosigner');
   const cold = str(await d.factory.cold(), 'factory.cold');
@@ -801,7 +827,7 @@ export async function sepoliaFacts(d: SepoliaCheckDeps): Promise<CustodyFacts> {
 
   const notChecked: string[] = [];
   if (c.forbidden.length === 0) notChecked.push('forbidden addresses hold no role (CUSTODY_FORBIDDEN_ADDRESSES unset)');
-  if (!c.legacyTreasury) notChecked.push('legacy Treasury is empty and holds no forbidden role (RAILS_SEPOLIA_LEGACY_TREASURY unset)');
+  if (c.legacy !== false && !c.legacyTreasury) notChecked.push('legacy Treasury is empty and holds no forbidden role (RAILS_SEPOLIA_LEGACY_TREASURY unset)');
   const legacyPaused: CustodyFacts['legacyPaused'] = [];
   for (const p of c.legacyPausable) {
     if (!p.address) { notChecked.push(`${p.what} is paused and holds no forbidden role (${p.env} unset)`); continue; }
@@ -1065,42 +1091,47 @@ async function main() {
   const safeFallbackHandlers = safeFallbackHandlersFromEnv(env);
   const skip = list(env, 'CUSTODY_SKIP_NETWORKS');
 
-  const sepolia: CheckSource = {
-    network: 'ethereum-sepolia',
+  const evmSource = (chain: EvmChainEntry): CheckSource => ({
+    network: chain.network,
     async facts() {
-      const rail = sepoliaRail();
+      const sepolia = chain.network === 'ethereum-sepolia';
+      const v = custodyVarsFor(chain);
+      const rail = evmRail(chain.network);
       const missing = [
-        ...(rail ? [] : ['the Sepolia rail (RAILS_SEPOLIA_*)']),
-        ...['RAILS_SEPOLIA_REGISTRY', 'RAILS_SEPOLIA_FACTORY', 'CUSTODY_ADMIN', 'RAILS_SEPOLIA_COSIGNER', 'RAILS_SEPOLIA_COLD'].filter((k) => !env[k]),
+        ...(rail ? [] : [sepolia ? 'the Sepolia rail (RAILS_SEPOLIA_*)' : `the ${chain.label} rail (${railVar(chain, '*')})`]),
+        ...[v.registry, v.factory, v.admin, v.cosigner, v.cold].filter((k) => !env[k]),
       ];
       if (!rail || missing.length) return { missing };
       const p = rail.provider;
-      const registry = env.RAILS_SEPOLIA_REGISTRY!;
+      const registry = env[v.registry]!;
       const token = new ethers.Contract(rail.token.target as string, ['function decimals() view returns (uint8)', 'function balanceOf(address) view returns (uint256)'], p);
       const pausable = (what: string, k: string, kind: 'escrow' | 'payout') => ({ what, env: k, kind, address: env[k] || undefined });
       return sepoliaFacts({
+        network: chain.network,
         operator: await rail.operator.getAddress(),
         registryAddress: registry,
         chainId: () => p.send('eth_chainId', []),
         config: {
-          admin: env.CUSTODY_ADMIN!, guardians: list(env, 'CUSTODY_GUARDIANS'), forbidden: list(env, 'CUSTODY_FORBIDDEN_ADDRESSES'),
-          legacyTreasury: env.RAILS_SEPOLIA_LEGACY_TREASURY || undefined,
-          legacyPausable: [
+          admin: env[v.admin]!, guardians: list(env, 'CUSTODY_GUARDIANS'), forbidden: list(env, 'CUSTODY_FORBIDDEN_ADDRESSES'),
+          // Legacy (pre-custody v2) contracts exist on Sepolia only.
+          legacy: sepolia,
+          legacyTreasury: sepolia ? env.RAILS_SEPOLIA_LEGACY_TREASURY || undefined : undefined,
+          legacyPausable: sepolia ? [
             pausable('legacy escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW', 'escrow'),
             pausable('legacy payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT', 'payout'),
             pausable('previous escrow', 'RAILS_SEPOLIA_LEGACY_ESCROW_PREVIOUS', 'escrow'),
             pausable('previous payout', 'RAILS_SEPOLIA_LEGACY_PAYOUT_PREVIOUS', 'payout'),
-          ],
-          hotCeiling: env.RAILS_SEPOLIA_HOT_CEILING || undefined,
-          governanceKeyInEnv: Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs('ethereum-sepolia', env),
+          ] : [],
+          hotCeiling: env[v.hotCeiling] || undefined,
+          governanceKeyInEnv: sepolia && Boolean(env.RAILS_SEPOLIA_GOVERNANCE_KEY), requiredDelay: vaultDelaySecs(chain.network, env),
           minDelay, minSafeThreshold, safeProxyFactories, safeSingletons, safeFallbackHandlers,
-          expected: expectedKeysFromEnv('ethereum-sepolia', env),
+          expected: expectedKeysFromEnv(chain.network, env),
         },
         registry: new ethers.Contract(registry, abi('VaultRegistry'), p) as any,
-        factory: new ethers.Contract(env.RAILS_SEPOLIA_FACTORY!, abi('VaultFactory'), p) as any,
+        factory: new ethers.Contract(env[v.factory]!, abi('VaultFactory'), p) as any,
         escrow: new ethers.Contract(rail.escrow.target as string, ESCROW_VIEWS, p) as any,
         payout: new ethers.Contract(rail.payout.target as string, abi('RedemptionPayout'), p) as any,
-        vaultAt: (v) => new ethers.Contract(v, abi('ReserveVault'), p) as any,
+        vaultAt: (x) => new ethers.Contract(x, abi('ReserveVault'), p) as any,
         pausedAt: (x) => new ethers.Contract(x, PAUSED, p).paused(),
         legacyRoleId: (x, name) => legacyRoleId(() => new ethers.Contract(x, LEGACY_VIEWS, p).getFunction(name)()),
         legacyHasRole: (x, role, who) => new ethers.Contract(x, LEGACY_VIEWS, p).hasRole(role, who),
@@ -1114,7 +1145,8 @@ async function main() {
         repo,
       });
     },
-  };
+  });
+  const evmSources = evmCheckNetworks((n) => evmRail(n) !== null).map((n) => evmSource(evmChain(n)!));
 
   const stellar: CheckSource = {
     network: 'stellar-testnet',
@@ -1145,7 +1177,7 @@ async function main() {
 
   const rehearsal = ['CUSTODY_MIN_DELAY_SECS', 'CUSTODY_SKIP_NETWORKS'].filter((k) => env[k]);
   for (const k of rehearsal) console.log(`WARNING: REHEARSAL: ${k} is set; this run is not an acceptance result`);
-  const code = await runChecks([sepolia, stellar], (l) => console.log(l), { skip, rehearsal });
+  const code = await runChecks([...evmSources, stellar], (l) => console.log(l), { skip, rehearsal });
   process.exit(code);
 }
 
