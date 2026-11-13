@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
+import { evmChain } from '@settlx/shared';
 import { Building2, Check, Copy, Wallet as WalletIcon } from 'lucide-react';
 import { api, type RailDeposit, type RailNetwork, type SecurexAccount } from './api';
 import { DepositProgress } from './DepositProgress';
@@ -170,11 +171,11 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
                 </div>
                 <ul className="text-xs text-cream-dim list-disc pl-5 space-y-1">
                   <li>{t('payModal.networkWarning', { chain: railLabel(active.network) })}</li>
-                  <li>{t('payModal.detected')}</li>
+                  <li>{t('payModal.detected', { n: active.confirmations ?? evmChain(active.network)?.confirmations ?? 1 })}</li>
                 </ul>
                 <div className="flex flex-wrap gap-2">
                   <button className="btn-gold text-sm" onClick={() => markSent(active.id)}>{t('payModal.iSent')}</button>
-                  {acct.devnet && (
+                  {acct.devnet && rail?.testToken && (
                     <button disabled={!!busy} className="btn text-sm"
                       onClick={() => run('simulate', async () => { await api.accountDevnetTransfer(active.id); markSent(active.id); })}>
                       {busy === 'simulate' ? <Spinner size={13} /> : t('payModal.simulate')}
@@ -202,7 +203,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
             </div>
           </div>
         )}
-        {isEth && acct.devnet && way !== 'exchange' && (
+        {isEth && acct.devnet && rail?.testToken && way !== 'exchange' && (
           <button disabled={!!busy} className="text-xs text-cream-dim hover:text-cream"
             onClick={() => { markSent(active.id); void run('devnet', () => api.accountDevnetPay(active.id)); }}>
             {t('rails.devnetPay')}
@@ -210,7 +211,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
         )}
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
         {walletPopup && (
-          <PayDepositModal deposit={active} devnet={acct.devnet} initial="wallet" only="wallet"
+          <PayDepositModal deposit={active} devnet={acct.devnet} testToken={!!rail?.testToken} initial="wallet" only="wallet"
             onClose={() => setWalletPopup(false)} onSent={() => markSent(active.id)} />
         )}
       </div>

@@ -1398,23 +1398,14 @@
     "noWallet": "No Ethereum wallet found in this browser. Install MetaMask, or use the devnet test wallet below.",
     "getTestUsdc": "Get test USDC in my wallet",
     "testUsdcSent": "{{amount}} test USDC is on its way to your wallet.",
-    "sepoliaDetails": "Deposit contract:",
     "reference": "reference:",
     "token": "USDC token:",
     "withdrawHeadingAny": "Withdraw",
-    "to": {
-      "stellar-testnet": "To Stellar",
-      "ethereum-sepolia": "To Ethereum (Sepolia)"
-    },
     "destinationFor": {
       "stellar-testnet": "Wallet address",
       "evm": "Wallet address"
     },
     "useMyWallet": "Use my wallet’s address",
-    "withdrawNoteFor": {
-      "stellar-testnet": "You sign with your key vault. 0.2% is kept as a fee. The account must accept USDC from this issuer.",
-      "ethereum-sepolia": "You sign with your key vault. 0.2% is kept as a fee. Any Ethereum address can receive it."
-    },
     "devnetSent": "Payment sent. It is credited here once the network confirms it, usually within a minute or two.",
     "chooseWallet": "You have more than one wallet in this browser. Which one should this use?",
     "usingWallet": "Using {{name}}.",
@@ -1486,7 +1477,8 @@
       "waitingOtherBody": "{{amount}} USDC released cannot be paid yet: that wallet cannot receive. It is paid out by itself once it can.",
       "fundingUnavailable": "Could not read where the funding stands. It is tried again in a few seconds.",
       "heldPayment": "Payout held: the payment did not go through. It is tried again every few minutes."
-    }
+    },
+    "wrongChain": "Your wallet is not on {{chain}}. Switch it to {{chain}} and try again."
   },
   "escrowLookup": {
     "title": "Look up an escrow record",
@@ -1601,7 +1593,6 @@
     "chooseWalletApp": "Choose the wallet app to pay from:",
     "payWith": "Pay with {{name}}",
     "lastUsed": "last used",
-    "sepoliaPay": "Send {{amount}} {{asset}} on Ethereum (Sepolia).",
     "payWithWalletApp": "Pay with a wallet app",
     "payFromExchange": "Send from an exchange or any wallet",
     "legTooMuch": "{{rail}} can pay at most {{max}} USDC in all; your parts on it ask for {{asked}}.",
@@ -1657,7 +1648,8 @@
     "heldTitle": "Held public payouts",
     "heldHint": "A public deal’s payout or refund whose wallet cannot receive yet (on Stellar: no account, or no USDC trustline). It is retried every few minutes by itself: there is nothing to retry or return here. The money waits, still the party’s, and the party sees why on the deal.",
     "heldPayout": "Payout",
-    "heldRefund": "Refund"
+    "heldRefund": "Refund",
+    "unavailable": "This chain cannot be read just now: its figures are not shown, and it pays nothing out until it can be read."
   },
   "depositProgress": {
     "title": "Your deposit, live",
@@ -1682,7 +1674,7 @@
     "receivedAtAddress": "Received at your deposit address",
     "forwarded": "Forwarded into SettlX's deposit contract",
     "forwardedIn": "in block {{block}}, {{have}} of {{need}} confirmations",
-    "forwarding": "gas, approval and deposit, about three blocks",
+    "forwarding": "gas, approval and deposit, about three blocks, then {{n}} confirmations",
     "mintedDeal": "Minted on SecureX to your deal address",
     "doneDeal": "Deposit received. It is on your deal address."
   },
@@ -1700,9 +1692,9 @@
     "sendExactly": "Send exactly {{amount}} USDC to:",
     "copyAddress": "Copy the address",
     "networkWarning": "{{chain}} network only. USDC sent on another network cannot be credited.",
-    "tokenUnread": "This chain's token could not be read just now. Try again shortly.",
+    "tokenUnread": "This chain's token could not be read just now. Keep this window open: the pay buttons come back by themselves once it can be read.",
     "tokenIs": "USDC token contract:",
-    "detected": "We detect it on its own: once it is 3 blocks deep we forward it into SettlX's deposit contract and credit your account.",
+    "detected": "We detect it on its own: once it is {{n}} blocks deep we forward it into SettlX's deposit contract and credit your account.",
     "iSent": "I have sent it",
     "watching": "Watching the address: it is credited as soon as it arrives.",
     "simulate": "Devnet: simulate the exchange transfer",

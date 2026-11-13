@@ -8,7 +8,7 @@ import { railKey, railLabel, txUrl } from './rail-names';
  * A deposit, live: each step ticks as it happens on the chains, with a
  * chronometer since the payment left and a countdown to the credit.
  *
- *   Ethereum: payment sent -> in a block -> 1/3, 2/3, 3/3 confirmations -> minted on SecureX -> credited
+ *   EVM:     payment sent -> in a block -> 1/n ... n/n confirmations (the chain's own n) -> minted on SecureX -> credited
  *   Stellar:  payment sent -> final on Stellar (no confirmations to wait for) -> minted -> credited
  *
  * The countdown is an estimate from the chain's block time and the
@@ -129,7 +129,7 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
           {t('depositProgress.forwardedIn', { block: fwd.block.toLocaleString(), have: Math.min(fwd.confirmations.have, fwd.confirmations.need), need: fwd.confirmations.need })}
           {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={txUrl(network, fwd.tx) ?? undefined}>{t('dealDetail.tx')}</a>
         </>
-      ) : confirmedDeep ? t('depositProgress.forwarding') : undefined,
+      ) : confirmedDeep ? t('depositProgress.forwarding', { n: conf?.need ?? 1 }) : undefined,
     });
   }
   steps.push({

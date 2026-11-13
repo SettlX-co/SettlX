@@ -286,7 +286,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                     </div>
                   )}
                   {walletPopup && (
-                    <PayDepositModal deposit={active} devnet={!!rail?.devnet} initial="wallet" only="wallet"
+                    <PayDepositModal deposit={active} devnet={!!rail?.devnet} testToken={!!rail?.testToken} initial="wallet" only="wallet"
                       onClose={() => setWalletPopup(false)} onSent={() => markSent(active.id)} />
                   )}
                 </div>

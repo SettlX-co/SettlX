@@ -5128,6 +5128,8 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
       ...(evm
         ? {
           escrow: await evm.escrow.getAddress(), token: await evm.token.getAddress(), chainId: Number(evm.chainId),
+          // How deep a payment must be before it is forwarded or credited: the texts say it.
+          confirmations: evm.confirmations,
           // An address of its own, for a plain transfer from an exchange or any wallet.
           receiveAddress: depositWallet(evm, r.id)?.address ?? null,
           // What a wallet sends, in the token's own base units: amountUnits is in mirror units. Left out while the token's decimals are unread.

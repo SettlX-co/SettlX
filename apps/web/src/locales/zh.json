@@ -1398,23 +1398,14 @@
     "noWallet": "此浏览器中没有 Ethereum 钱包。请安装 MetaMask，或使用下方的 devnet 测试钱包。",
     "getTestUsdc": "向我的钱包领取测试 USDC",
     "testUsdcSent": "{{amount}} 测试 USDC 正在发送到您的钱包。",
-    "sepoliaDetails": "存款合约：",
     "reference": "参考号：",
     "token": "USDC 代币：",
     "withdrawHeadingAny": "提取",
-    "to": {
-      "stellar-testnet": "提到 Stellar",
-      "ethereum-sepolia": "提到 Ethereum（Sepolia）"
-    },
     "destinationFor": {
       "stellar-testnet": "钱包地址",
       "evm": "钱包地址"
     },
     "useMyWallet": "使用我的钱包地址",
-    "withdrawNoteFor": {
-      "stellar-testnet": "您用密钥保险库签名。收取 0.2% 手续费。该账户必须接受此发行方的 USDC。",
-      "ethereum-sepolia": "您用密钥保险库签名。收取 0.2% 手续费。任何 Ethereum 地址都可以接收。"
-    },
     "devnetSent": "付款已发送。网络确认后即在此入账，通常只需一两分钟。",
     "chooseWallet": "此浏览器中有多个钱包。要使用哪一个？",
     "usingWallet": "正在使用 {{name}}。",
@@ -1486,7 +1477,8 @@
       "waitingOtherBody": "已释放的 {{amount}} USDC 暂时无法支付：该钱包无法接收。一旦可以，款项会自动发出。",
       "fundingUnavailable": "无法读取出资进度，几秒后会重试。",
       "heldPayment": "付款已暂扣：支付未成功。系统每隔几分钟重试一次。"
-    }
+    },
+    "wrongChain": "您的钱包不在 {{chain}} 上。请将其切换到 {{chain}} 后重试。"
   },
   "escrowLookup": {
     "title": "查询托管记录",
@@ -1601,7 +1593,6 @@
     "chooseWalletApp": "选择用于付款的钱包应用：",
     "payWith": "使用 {{name}} 付款",
     "lastUsed": "上次使用",
-    "sepoliaPay": "在 Ethereum（Sepolia）上发送 {{amount}} {{asset}}。",
     "payWithWalletApp": "使用钱包应用付款",
     "payFromExchange": "从交易所或任意钱包发送",
     "legTooMuch": "{{rail}} 最多可支付 {{max}} USDC；您在该链上的各部分共请求 {{asked}}。",
@@ -1657,7 +1648,8 @@
     "heldTitle": "被暂扣的公开付款",
     "heldHint": "公开交易中钱包暂时无法接收的付款或退款（Stellar 上：没有账户，或没有 USDC 信任线）。系统每隔几分钟自行重试：这里无需重试或退回。款项仍在等待，仍属于该方，对方可在交易页面看到原因。",
     "heldPayout": "付款",
-    "heldRefund": "退款"
+    "heldRefund": "退款",
+    "unavailable": "暂时无法读取该链：其数额不予显示，在可以读取之前不会从该链付款。"
   },
   "depositProgress": {
     "title": "您的存款进度（实时）",
@@ -1682,7 +1674,7 @@
     "receivedAtAddress": "已到达您的存款地址",
     "forwarded": "已转入 SettlX 的存款合约",
     "forwardedIn": "区块 {{block}}，确认 {{have}}/{{need}}",
-    "forwarding": "Gas、授权和存款，约三个区块",
+    "forwarding": "Gas、授权和存款，约三个区块，然后 {{n}} 个确认",
     "mintedDeal": "已在 SecureX 上铸造到您的交易地址",
     "doneDeal": "存款已收到，已在您的交易地址上。"
   },
@@ -1700,9 +1692,9 @@
     "sendExactly": "请准确发送 {{amount}} USDC 至：",
     "copyAddress": "复制地址",
     "networkWarning": "仅限 {{chain}} 网络。在其他网络发送的 USDC 无法入账。",
-    "tokenUnread": "暂时无法读取该链的代币信息，请稍后再试。",
+    "tokenUnread": "暂时无法读取该链的代币信息。请保持此窗口打开：一旦可以读取，支付按钮会自动恢复。",
     "tokenIs": "USDC 代币合约：",
-    "detected": "我们会自动检测：达到 3 个区块确认后，转入 SettlX 的存款合约并存入您的账户。",
+    "detected": "我们会自动检测：达到 {{n}} 个区块确认后，转入 SettlX 的存款合约并存入您的账户。",
     "iSent": "我已发送",
     "watching": "正在监控该地址：到账后立即入账。",
     "simulate": "Devnet：模拟交易所转账",

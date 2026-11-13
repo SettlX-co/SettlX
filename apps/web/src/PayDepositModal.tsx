@@ -5,7 +5,8 @@ import { Building2, Copy, Wallet as WalletIcon } from 'lucide-react';
 import { Modal } from './components/Modal';
 import { Spinner } from './components/Loading';
 import type { RailDeposit } from './api';
-import { chooseWallet, chosenWalletName, depositFromWallet, listWallets, walletAddress, type WalletChoice } from './evm-wallet';
+import { evmChain } from '@settlx/shared';
+import { chooseWallet, chosenWalletName, depositFromWallet, listWallets, walletAddress, wrongChainText, type WalletChoice } from './evm-wallet';
 import { api } from './api';
 import { fmtMoney } from './format';
 import { railLabel } from './rail-names';
@@ -20,8 +21,11 @@ import { railLabel } from './rail-names';
  *    forwards into the deposit contract once it is confirmed. Nothing to
  *    connect.
  */
-export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSent }: {
-  deposit: RailDeposit; devnet: boolean; initial: 'wallet' | 'exchange';
+export function PayDepositModal({ deposit, devnet, testToken, initial, only, onClose, onSent }: {
+  deposit: RailDeposit; devnet: boolean;
+  /** The rail's token is SettlX's own (RailInfo.testToken): only then are test tokens handed out. */
+  testToken: boolean;
+  initial: 'wallet' | 'exchange';
   /** Just the wallet apps: no tabs (Bring in shows the exchange way itself). */
   only?: 'wallet';
   onClose: () => void;
@@ -35,6 +39,9 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
   const [error, setError] = useState('');
   const [qr, setQr] = useState('');
   const amount = fmtMoney(deposit.amount, 6);
+  // The test-token helpers need both a devnet and a token the platform can mint.
+  const testTokens = devnet && testToken;
+  const confirmations = deposit.confirmations ?? evmChain(deposit.network)?.confirmations ?? 1;
 
   useEffect(() => { void listWallets().then(setWallets).catch(() => setWallets([])); }, []);
   useEffect(() => {
@@ -46,7 +53,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
   const run = async (label: string, fn: () => Promise<string | void>) => {
     setBusy(label); setError('');
     try { const note = await fn(); onSent(note ?? undefined); onClose(); }
-    catch (e: any) { setError(e?.shortMessage ?? e?.body?.error ?? e?.message ?? String(e)); }
+    catch (e: any) { setError(wrongChainText(e, t) ?? e?.shortMessage ?? e?.body?.error ?? e?.message ?? String(e)); }
     finally { setBusy(''); }
   };
 
@@ -107,7 +114,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
                 })}
               </ul>
             )}
-            {devnet && !!wallets?.length && (
+            {testTokens && !!wallets?.length && (
               <div className="border-t border-ink-600 pt-3 space-y-2">
                 <p className="text-cream-dim text-xs">{t('payModal.testUsdcHint')}</p>
                 <div className="flex flex-wrap gap-2">
@@ -116,7 +123,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
                       onClick={async () => {
                         setBusy(`usdc-${w.rdns}`); setError('');
                         try { chooseWallet(w.rdns); await api.testToken(deposit.network, await walletAddress(deposit.chainId!)); }
-                        catch (e: any) { setError(e?.body?.error ?? e?.message ?? String(e)); }
+                        catch (e: any) { setError(wrongChainText(e, t) ?? e?.body?.error ?? e?.message ?? String(e)); }
                         finally { setBusy(''); }
                       }}>
                       {busy === `usdc-${w.rdns}` ? <Spinner size={11} /> : t('payModal.testUsdcInto', { name: w.name })}
@@ -145,11 +152,11 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
               <ul className="text-xs text-cream-dim list-disc pl-5 space-y-1">
                 <li>{t('payModal.networkWarning', { chain: railLabel(deposit.network) })}</li>
                 <li>{t('payModal.tokenIs')} <span className="font-mono break-all">{deposit.token}</span></li>
-                <li>{t('payModal.detected')}</li>
+                <li>{t('payModal.detected', { n: confirmations })}</li>
               </ul>
               <div className="flex flex-wrap gap-2">
                 <button className="btn-gold text-sm" onClick={() => { onSent(t('payModal.watching')); onClose(); }}>{t('payModal.iSent')}</button>
-                {devnet && (
+                {testTokens && (
                   <button disabled={!!busy} className="btn text-sm"
                     onClick={() => run('simulate', async () => { await api.accountDevnetTransfer(deposit.id); return t('payModal.simulated'); })}>
                     {busy === 'simulate' ? <Spinner size={13} /> : t('payModal.simulate')}

@@ -1398,23 +1398,14 @@
     "noWallet": "Aucun portefeuille Ethereum dans ce navigateur. Installez MetaMask, ou utilisez le portefeuille de test du devnet ci-dessous.",
     "getTestUsdc": "Recevoir des USDC de test dans mon portefeuille",
     "testUsdcSent": "{{amount}} USDC de test arrivent dans votre portefeuille.",
-    "sepoliaDetails": "Contrat de dépôt :",
     "reference": "référence :",
     "token": "jeton USDC :",
     "withdrawHeadingAny": "Retrait",
-    "to": {
-      "stellar-testnet": "Vers Stellar",
-      "ethereum-sepolia": "Vers Ethereum (Sepolia)"
-    },
     "destinationFor": {
       "stellar-testnet": "Adresse du wallet",
       "evm": "Adresse du wallet"
     },
     "useMyWallet": "Utiliser l’adresse de mon portefeuille",
-    "withdrawNoteFor": {
-      "stellar-testnet": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Le compte doit accepter les USDC de cet émetteur.",
-      "ethereum-sepolia": "Vous signez avec votre coffre de clés. 0,2 % est retenu comme frais. Toute adresse Ethereum peut les recevoir."
-    },
     "devnetSent": "Paiement envoyé. Il est crédité ici dès que le réseau le confirme, en général en une ou deux minutes.",
     "chooseWallet": "Vous avez plusieurs portefeuilles dans ce navigateur. Lequel utiliser ?",
     "usingWallet": "Portefeuille utilisé : {{name}}.",
@@ -1486,7 +1477,8 @@
       "waitingOtherBody": "{{amount}} USDC libérés ne peuvent pas encore être payés : ce portefeuille ne peut pas recevoir. Le paiement part tout seul dès qu’il le pourra.",
       "fundingUnavailable": "Impossible de lire l’état du financement. Nouvel essai dans quelques secondes.",
       "heldPayment": "Paiement retenu : le règlement n’a pas abouti. Nouvel essai toutes les quelques minutes."
-    }
+    },
+    "wrongChain": "Votre portefeuille n'est pas sur {{chain}}. Passez-le sur {{chain}} et réessayez."
   },
   "escrowLookup": {
     "title": "Consulter un enregistrement d’escrow",
@@ -1601,7 +1593,6 @@
     "chooseWalletApp": "Choisissez l'application de portefeuille pour payer :",
     "payWith": "Payer avec {{name}}",
     "lastUsed": "dernier utilisé",
-    "sepoliaPay": "Envoyez {{amount}} {{asset}} sur Ethereum (Sepolia).",
     "payWithWalletApp": "Payer avec une application de portefeuille",
     "payFromExchange": "Envoyer depuis une plateforme d'échange ou tout portefeuille",
     "legTooMuch": "{{rail}} peut verser au plus {{max}} USDC au total ; vos parts dessus demandent {{asked}}.",
@@ -1657,7 +1648,8 @@
     "heldTitle": "Paiements publics retenus",
     "heldHint": "Paiement ou remboursement d’un deal public dont le portefeuille ne peut pas encore recevoir (sur Stellar : pas de compte, ou pas de trustline USDC). Il est retenté seul toutes les quelques minutes : il n’y a rien à relancer ni à restituer ici. L’argent attend, toujours à la partie, qui voit pourquoi sur le deal.",
     "heldPayout": "Paiement",
-    "heldRefund": "Remboursement"
+    "heldRefund": "Remboursement",
+    "unavailable": "Cette chaîne ne peut pas être lue pour l'instant : ses montants ne sont pas affichés et elle ne verse rien tant qu'elle ne peut pas être lue."
   },
   "depositProgress": {
     "title": "Votre dépôt, en direct",
@@ -1682,7 +1674,7 @@
     "receivedAtAddress": "Reçu sur votre adresse de dépôt",
     "forwarded": "Transféré dans le contrat de dépôt de SettlX",
     "forwardedIn": "dans le bloc {{block}}, {{have}} confirmations sur {{need}}",
-    "forwarding": "gaz, autorisation et dépôt, environ trois blocs",
+    "forwarding": "gaz, autorisation et dépôt, environ trois blocs, puis {{n}} confirmations",
     "mintedDeal": "Émis sur SecureX vers l’adresse de votre deal",
     "doneDeal": "Dépôt reçu. Il est sur l’adresse de votre deal."
   },
@@ -1700,9 +1692,9 @@
     "sendExactly": "Envoyez exactement {{amount}} USDC à :",
     "copyAddress": "Copier l'adresse",
     "networkWarning": "Réseau {{chain}} uniquement. Des USDC envoyés sur un autre réseau ne peuvent pas être crédités.",
-    "tokenUnread": "Le jeton de cette chaîne n'a pas pu être lu à l'instant. Réessayez dans un moment.",
+    "tokenUnread": "Le jeton de cette chaîne n'a pas pu être lu à l'instant. Gardez cette fenêtre ouverte : les boutons de paiement reviennent d'eux-mêmes dès qu'il peut être lu.",
     "tokenIs": "Contrat du jeton USDC :",
-    "detected": "Nous le détectons tout seuls : à 3 blocs de profondeur, nous le transférons dans le contrat de dépôt de SettlX et créditons votre compte.",
+    "detected": "Nous le détectons tout seuls : à {{n}} blocs de profondeur, nous le transférons dans le contrat de dépôt de SettlX et créditons votre compte.",
     "iSent": "Je l'ai envoyé",
     "watching": "Adresse surveillée : il est crédité dès son arrivée.",
     "simulate": "Devnet : simuler le virement de la plateforme",

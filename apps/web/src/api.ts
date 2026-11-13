@@ -371,6 +371,8 @@ export interface RailDeposit {
   escrow?: string; token?: string; chainId?: number; amountUnits: string;
   /** EVM only: the amount to send in the token's own base units, and the token's decimals. */
   tokenUnits?: string; tokenDecimals?: number;
+  /** EVM only: how deep a payment must be before it is forwarded or credited (the rail's confirmations). */
+  confirmations?: number;
   amount: string; fee: string; net: string; received: string; credited: string;
   status: 'AWAITING' | 'PARTLY_CREDITED' | 'CREDITED';
   payments: Array<{ gross: string; net: string; mintTx: string | null; swept: boolean }>;
@@ -456,6 +458,8 @@ export interface AccountAvailability {
 export interface BridgeMap {
   chains: Array<{
     network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string; reserved?: string;
+    /** The chain could not be read just now: its figures are not shown, and it pays nothing out until it can be. */
+    unavailable?: boolean;
     mintedOnSecurex: string; covered: boolean; vaults: Array<{ address: string; status: string; balance: string; movable: boolean; unreadable: boolean }>;
     stuckPayouts: number; stuckAmount: string;
     /** Public deals' payouts held here until the party's wallet can receive: routine, not a fault. */

@@ -78,6 +78,7 @@ export function BridgeMap() {
         {map.chains.map((c) => (
           <div key={c.network} className="rounded-xl border border-ink-600 p-4">
             <h3 className="text-cream font-medium mb-2">{railLabel(c.network)}</h3>
+            {c.unavailable ? <p className="text-sm text-amber-700 dark:text-amber-300">{t('bridgeMap.unavailable')}</p> : (<>
             {row(t('bridgeMap.inDepositAddresses'), c.inDepositAddresses)}
             {row(t('bridgeMap.hot'), c.hot)}
             {row(t('bridgeMap.vaults', { count: c.vaults.filter((v) => v.movable).length }), c.inVaults)}
@@ -91,6 +92,7 @@ export function BridgeMap() {
             {Number(c.reserved ?? 0) > 0 && row(t('bridgeMap.reserved'), c.reserved!)}
             {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
             <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
+            </>)}
           </div>
         ))}
         <div className="rounded-xl border border-gold/40 p-4">

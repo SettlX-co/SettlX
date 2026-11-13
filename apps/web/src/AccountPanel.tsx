@@ -5,7 +5,7 @@ import { api, isSecurexAccount } from './api';
 import type { AccountAvailability, RailNetwork, SecurexAccount, WithdrawalLeg } from './api';
 import { securexRefusal } from './securex-sign';
 import {
-  ChooseWalletError, chooseWallet, chosenWalletName, hasWallet, walletAddress, type WalletChoice,
+  ChooseWalletError, chooseWallet, chosenWalletName, hasWallet, walletAddress, wrongChainText, type WalletChoice,
 } from './evm-wallet';
 import { Spinner } from './components/Loading';
 import { BringIn } from './BringIn';
@@ -66,7 +66,7 @@ export function AccountPanel() {
       await refresh();
     } catch (e: any) {
       if (e instanceof ChooseWalletError) { setWalletPick({ wallets: e.wallets, retry: () => { void run(label, fn); } }); return; }
-      setError(securexRefusal(e) ?? e?.body?.error ?? e?.shortMessage ?? e?.message ?? String(e));
+      setError(securexRefusal(e) ?? wrongChainText(e, t) ?? e?.body?.error ?? e?.shortMessage ?? e?.message ?? String(e));
     } finally { setBusy(''); }
   };
 

@@ -34,6 +34,21 @@ export class NoWalletError extends Error {
   constructor() { super('No Ethereum wallet found in this browser. Install MetaMask, or use the devnet test wallet.'); }
 }
 
+/** Thrown when the wallet stays on another chain than the one asked for: the screens say it in the user's language (wrongChainText). */
+export class WrongChainError extends Error {
+  readonly chainId: number;
+  constructor(chainId: number) {
+    super(`The wallet is not on chain ${chainId}: switch it to the deposit's network and try again.`);
+    this.chainId = chainId;
+  }
+}
+
+/** A WrongChainError in the user's language, naming the chain from the registry; null for any other error. */
+export function wrongChainText(e: unknown, t: (key: string, options: Record<string, string>) => string): string | null {
+  if (!(e instanceof WrongChainError)) return null;
+  return t('rails.wrongChain', { chain: evmChainById(e.chainId)?.label ?? `chain ${e.chainId}` });
+}
+
 /** Thrown when more than one wallet is installed and none is chosen yet. */
 export class ChooseWalletError extends Error {
   readonly wallets: WalletChoice[];
@@ -92,10 +107,18 @@ async function provider(): Promise<ethers.Eip1193Provider> {
   throw new ChooseWalletError(wallets);
 }
 
-/** EIP-1193 error 4902: the wallet does not know the chain asked for. Wallets and ethers wrap it differently. */
+/**
+ * EIP-1193 error 4902: the wallet does not know the chain asked for. Wallets
+ * and ethers wrap it differently; MetaMask Mobile puts it in
+ * data.originalError.
+ */
 function unknownChain(e: unknown): boolean {
-  const x = e as { code?: unknown; error?: { code?: unknown }; info?: { error?: { code?: unknown } }; message?: unknown } | null;
-  return x?.code === 4902 || x?.error?.code === 4902 || x?.info?.error?.code === 4902 || /4902|unrecognized chain/i.test(String(x?.message ?? ''));
+  const x = e as {
+    code?: unknown; error?: { code?: unknown }; info?: { error?: { code?: unknown } };
+    data?: { originalError?: { code?: unknown } }; message?: unknown;
+  } | null;
+  return x?.code === 4902 || x?.error?.code === 4902 || x?.info?.error?.code === 4902 || x?.data?.originalError?.code === 4902
+    || /4902|unrecognized chain/i.test(String(x?.message ?? ''));
 }
 
 /**
@@ -128,7 +151,7 @@ export async function connectWallet(chainId: number): Promise<ethers.Signer> {
   if ((await p.getNetwork()).chainId !== BigInt(chainId)) await onChain(p, chainId);
   // A wallet may resolve the switch without making it: never sign for the wrong chain.
   const fresh = new ethers.BrowserProvider(eip);
-  if ((await fresh.getNetwork()).chainId !== BigInt(chainId)) throw new Error(`The wallet is not on chain ${chainId}: switch it to the deposit's network and try again.`);
+  if ((await fresh.getNetwork()).chainId !== BigInt(chainId)) throw new WrongChainError(chainId);
   return fresh.getSigner();
 }
 
