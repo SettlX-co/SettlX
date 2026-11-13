@@ -10,7 +10,9 @@ import type { Credit } from './deposits';
  * recorded as net -- it took its 0.2% on the spot -- converted to mirror units
  * and rounded down (`toMirror`: a token with more than 6 decimals leaves the
  * remainder in the escrow). A deposit worth less than one mirror unit mints
- * nothing and is passed over. A reference nobody opened
+ * nothing and is recorded as a credit of nothing (net 0, no mint): every
+ * deposit the chain holds has its record, and no money is made up for it.
+ * A reference nobody opened
  * is somebody's mistake or somebody's dust: it is logged and passed over,
  * because a watcher that waits for it waits forever.
  *
@@ -60,7 +62,8 @@ export async function creditEvmDeposits(d: EvmDepositDeps): Promise<{ minted: nu
       const netMirror = await mirror(net);
       const grossMirror = await mirror(dep.gross);
       if (netMirror === 0n) {
-        log('a deposit is worth less than one mirror unit; not credited', { depositRef });
+        log('a deposit is worth less than one mirror unit; recorded, nothing minted', { depositRef });
+        await d.recordCredit({ intentId: intent.id, depositRef, gross: grossMirror, fee: grossMirror, net: 0n, mintTx: null });
         return { hash: '', wait: async () => undefined };
       }
       const r = await d.issueDeposit(to, netMirror, origin, depositRef);

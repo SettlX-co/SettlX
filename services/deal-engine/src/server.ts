@@ -5991,7 +5991,8 @@ app.get('/v1/account/deposits/:depositId/progress', { preHandler: requireAuth },
   if (!c) return;
   const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on your account' });
-  const [creditRow] = await repo.depositCredits([dep.id]);
+  // Not a deposit under one mirror unit: it is recorded too, as a credit of nothing (rails/evm-deposits.ts).
+  const creditRow = (await repo.depositCredits([dep.id])).find((c) => BigInt(c.net) > 0n);
   const credited = creditRow ? await hasEntry('DEPOSIT', creditRow.depositRef) : null;
   return reply.send(await depositProgressOf(dep, creditRow, credited, req.log));
 });
@@ -6009,7 +6010,8 @@ app.get('/v1/deals/:id/securex/deposits/:depositId/progress', { preHandler: requ
   if (refused) return reply.code(refused.status).send({ error: refused.error });
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
-  const [creditRow] = await repo.depositCredits([dep.id]);
+  // Not a deposit under one mirror unit: it is recorded too, as a credit of nothing (rails/evm-deposits.ts).
+  const creditRow = (await repo.depositCredits([dep.id])).find((c) => BigInt(c.net) > 0n);
   const credited = creditRow?.mintTx ? { at: creditRow.createdAt } : null;
   return reply.send(await depositProgressOf(dep, creditRow, credited, req.log));
 });
