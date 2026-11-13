@@ -12,6 +12,7 @@ import { SelectModal } from './SelectModal';
 import { Spinner } from './Loading';
 import { StepperProgress } from './Stepper';
 import { Sparkles, X, CheckCircle2 } from 'lucide-react';
+import { railLabel } from '../rail-names';
 
 const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days14', secs: 14 * 86400 },
@@ -201,7 +202,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const CURRENCY_OPTIONS = [{ value: 'EURC', label: 'EURC' }, { value: 'USDC', label: 'USDC' }];
   const railOptions = sharedRails.map((r) => ({ value: r, label: t(`modes.rails.${r}`) }));
   const fiatOptions = fiatList.map((c) => ({ value: c, label: c }));
-  const chainOptions = chains.map((c) => ({ value: c, label: t(`rails.railName.${c}`, { defaultValue: c }) }));
+  const chainOptions = chains.map((c) => ({ value: c, label: railLabel(c) }));
   const incotermOptions = [
     { value: '', label: t('deals.incotermNone') },
     ...INCOTERMS.map((i) => ({ value: i, label: `${i} — ${t(`deals.incotermLabel.${i}`)}` })),
@@ -321,7 +322,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     : rail === 'FIAT'
       ? [[t('deals.rail'), t('modes.rails.FIAT')], [t('deals.currency'), form.currency],
         [t('deals.refundAccount'), refundAccount ? bankAccountLabel(refundAccount) : t('deals.reviewNotSet')]]
-      : [[t('deals.rail'), t('modes.rails.CRYPTO')], [t('deals.chain'), t(`rails.railName.${chain}`, { defaultValue: chain })],
+      : [[t('deals.rail'), t('modes.rails.CRYPTO')], [t('deals.chain'), railLabel(chain)],
         [t('deals.refundWallet'), form.refundWallet.trim()]];
   const refundWindowLabel = TIMELOCK_OPTIONS.find((o) => o.secs === form.timelockWindowSecs);
   const incotermLabel = form.incoterm ? incotermOptions.find((o) => o.value === form.incoterm)?.label : t('deals.incotermNone');
@@ -502,7 +503,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                             onChange={(e) => { setRefusal(null); setForm({ ...form, refundWallet: e.target.value }); }} />
                           {form.refundWallet.trim().length > 0 && !walletOk && !refusalAt('wallet') && (
                             <p className="text-red-600 dark:text-red-400 text-xs mt-1">
-                              {t('deals.walletInvalidFor', { chain: t(`rails.railName.${chain}`, { defaultValue: chain }) })}
+                              {t('deals.walletInvalidFor', { chain: railLabel(chain) })}
                             </p>
                           )}
                           {refusalAt('wallet')

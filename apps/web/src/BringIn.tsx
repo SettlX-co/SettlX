@@ -7,6 +7,7 @@ import { DepositProgress } from './DepositProgress';
 import { PayDepositModal } from './PayDepositModal';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
+import { railLabel } from './rail-names';
 
 /**
  * Bringing money into the SecureX account, one screen at a time:
@@ -116,7 +117,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
         </button>
         {showDetails && (
           <div className="text-xs text-cream-dim space-y-1 break-all">
-            <p>{t('bringIn.sendWhat', { amount: m(active.amount), chain: t(`rails.railName.${active.network}`) })}</p>
+            <p>{t('bringIn.sendWhat', { amount: m(active.amount), chain: railLabel(active.network) })}</p>
             {active.network === 'stellar-testnet' ? <p className="font-mono">{active.address}</p> : (
               <>
                 {active.receiveAddress && <p>{t('bringIn.receiveAddress')} <span className="font-mono">{active.receiveAddress}</span></p>}
@@ -136,7 +137,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
       <div className="space-y-4">
         {stepper(1)}
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <p className="text-cream">{t('bringIn.sendWhat', { amount: m(active.amount), chain: t(`rails.railName.${active.network}`) })}</p>
+          <p className="text-cream">{t('bringIn.sendWhat', { amount: m(active.amount), chain: railLabel(active.network) })}</p>
           <button className="text-xs text-cream-dim hover:text-cream" onClick={() => { setAside(active.id); setWay(null); }}>{t('bringIn.cancel')}</button>
         </div>
         <p className="text-cream-dim text-xs">{t('account.feeNote', { fee: m(active.fee), net: m(active.net), asset: 'USDC' })}</p>
@@ -228,7 +229,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
       <label className="block text-sm max-w-xs">
         <span className="text-cream-dim">{t('bringIn.fromWhich')}</span>
         <select className="field w-full" value={chain ?? ''} onChange={(e) => setChain(e.target.value as RailNetwork)}>
-          {acct.rails.map((r) => <option key={r.network} value={r.network}>{t(`rails.railName.${r.network}`)}</option>)}
+          {acct.rails.map((r) => <option key={r.network} value={r.network}>{r.label}</option>)}
         </select>
       </label>
       <p className="text-cream-dim text-xs">{t('account.bringInHint', { fee: (acct.depositFeeBps / 100).toFixed(1) })}</p>

@@ -45,6 +45,7 @@ import { PublicDealPanel } from './PublicDealPanel';
 import { PublicFiatPanel } from './PublicFiatPanel';
 import { ComplianceRecord } from './ComplianceRecord';
 import { usePolling } from './usePolling';
+import { railLabel } from './rail-names';
 
 type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
@@ -429,7 +430,7 @@ export function DealDetail({ id, onBack, onProfile }: {
   const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !publicCrypto && !publicFiat;
   const buyerFundsOnChain = isBuyer && publicCrypto && state === 'ACCEPTED';
   const buyerPaysByWire = isBuyer && publicFiat && state === 'ACCEPTED';
-  const chainName = t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' });
+  const chainName = railLabel(deal.chain ?? '');
 
   // --- "what's next" banner: one line, always present, telling whoever is
   // looking at the deal exactly where things stand and (if it's their turn)
@@ -871,7 +872,7 @@ export function DealDetail({ id, onBack, onProfile }: {
                   onChange={(e) => { setAcceptRefusal(null); setAcceptWallet(e.target.value); }} />
                 {acceptWallet.trim().length > 0 && !walletFormatOk(deal.chain ?? '', acceptWallet) && acceptRefusal?.field !== 'wallet' && (
                   <p className="text-red-600 dark:text-red-400 text-xs mt-1">
-                    {t('deals.walletInvalidFor', { chain: t(`rails.railName.${deal.chain ?? ''}`, { defaultValue: deal.chain ?? '' }) })}
+                    {t('deals.walletInvalidFor', { chain: railLabel(deal.chain ?? '') })}
                   </p>
                 )}
                 {acceptRefusal?.field === 'wallet' && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{acceptRefusal.text}</p>}

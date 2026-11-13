@@ -4,6 +4,7 @@ import { api } from './api';
 import type { RailReserves } from './api';
 import { fmtMoney } from './format';
 import { Spinner } from './components/Loading';
+import { railLabel } from './rail-names';
 
 /**
  * Where each rail's reserves sit, for operators.
@@ -47,7 +48,7 @@ export function ReservesPanel() {
       {data.map((r) => (
         <div key={r.network} className="panel p-5 space-y-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-medium">{t(`rails.railName.${r.network}`)}</h3>
+            <h3 className="font-medium">{railLabel(r.network)}</h3>
             <span className={r.covered ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}>
               {r.covered ? t('reserves.covered', { held: fmtMoney(r.held), owed: fmtMoney(String(Number(r.backing) + Number(r.owed))) })
                 : t('reserves.notCovered', { held: fmtMoney(r.held), owed: fmtMoney(String(Number(r.backing) + Number(r.owed))) })}

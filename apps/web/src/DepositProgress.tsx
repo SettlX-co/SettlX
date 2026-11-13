@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Loader2 } from 'lucide-react';
 import { api, type DepositProgress as Progress, type RailNetwork } from './api';
-import { TX_LINK } from './RailsPanel';
+import { txUrl } from './rail-names';
 
 /**
  * A deposit, live: each step ticks as it happens on the chains, with a
@@ -102,7 +102,7 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
     detail: p.paid ? (
       <>
         {p.paid.block ? t('depositProgress.inBlock', { block: p.paid.block.toLocaleString() }) : t('depositProgress.final')}
-        {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={TX_LINK[network](p.paid.tx)}>{t('dealDetail.tx')}</a>
+        {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={txUrl(network, p.paid.tx) ?? undefined}>{t('dealDetail.tx')}</a>
       </>
     ) : sentAt ? t('depositProgress.waitingForBlock', { seconds: p.blockSeconds }) : undefined,
   });
@@ -127,7 +127,7 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
       detail: fwd ? (
         <>
           {t('depositProgress.forwardedIn', { block: fwd.block.toLocaleString(), have: Math.min(fwd.confirmations.have, fwd.confirmations.need), need: fwd.confirmations.need })}
-          {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={TX_LINK[network](fwd.tx)}>{t('dealDetail.tx')}</a>
+          {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={txUrl(network, fwd.tx) ?? undefined}>{t('dealDetail.tx')}</a>
         </>
       ) : confirmedDeep ? t('depositProgress.forwarding') : undefined,
     });

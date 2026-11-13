@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
 import { api, type WithdrawalLatest } from './api';
-import { TX_LINK } from './RailsPanel';
+import { railLabel, txUrl } from './rail-names';
 import { fmtMoney } from './format';
 
 /**
@@ -77,7 +77,7 @@ export function WithdrawProgress({ onAllDone }: { onAllDone?: () => void }) {
   const stuck = w.legs.some((l) => l.status === 'STUCK');
 
   const stepsFor = (l: Leg) => {
-    const rail = t(`rails.railName.${l.network}`);
+    const rail = railLabel(l.network);
     const s: Array<{ state: StepState; label: string; detail?: React.ReactNode }> = [];
     s.push({ state: 'done', label: t('withdrawProgress.asked') });
     const burned = !!l.burnTx || ['BURNED', 'PAID', 'STUCK'].includes(l.status);
@@ -110,7 +110,7 @@ export function WithdrawProgress({ onAllDone }: { onAllDone?: () => void }) {
       detail: paid && l.payTx && /^(0x)?[0-9a-f]{64}$/i.test(l.payTx) ? (
         <>
           {l.paid?.block ? t('depositProgress.inBlock', { block: l.paid.block.toLocaleString() }) + ' · ' : ''}
-          <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={TX_LINK[l.network](l.payTx)}>{t('dealDetail.tx')}</a>
+          <a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={txUrl(l.network, l.payTx) ?? undefined}>{t('dealDetail.tx')}</a>
         </>
       ) : !paid && l.attempts > 0 ? t('withdrawProgress.retrying', { count: l.attempts }) : undefined,
     });
@@ -154,7 +154,7 @@ export function WithdrawProgress({ onAllDone }: { onAllDone?: () => void }) {
         <div key={l.id} className="space-y-2">
           <p className="text-sm">
             <span className="text-cream">{m(l.amount)} USDC</span>
-            <span className="text-cream-dim"> → {t(`rails.railName.${l.network}`)} </span>
+            <span className="text-cream-dim"> → {railLabel(l.network)} </span>
             <span className="font-mono text-xs">{l.destination.slice(0, 6)}…{l.destination.slice(-4)}</span>
           </p>
           <ol className="space-y-1.5 pl-1">

@@ -1,4 +1,5 @@
 import { isEd25519PublicKey } from '@settlx/shared';
+import type { EvmNetwork } from '@settlx/shared';
 import { getAssertion, describeCeremonyError } from './webauthn';
 import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
 
@@ -343,22 +344,33 @@ export interface AssistantAutofillResult {
 
 type TypedMessage = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
 
-export type RailNetwork = 'stellar-testnet' | 'ethereum-sepolia';
+export type RailNetwork = 'stellar-testnet' | EvmNetwork;
 
 export interface RailInfo {
   network: RailNetwork;
+  /** What the screens branch on: never the network's name. */
+  kind: 'evm' | 'stellar';
+  /** The chain's name, e.g. "Base Sepolia". */
+  label: string;
+  testnet: boolean;
+  /** `{tx}` is replaced by a transaction hash. */
+  explorerTx: string;
   asset: { code: string; issuer?: string; token?: string };
   devnet: boolean;
-  /** Sepolia only. */
-  chainId?: number; escrow?: string;
+  /** EVM only. */
+  chainId?: number; escrow?: string; decimals?: number;
+  /** EVM only: the token is SettlX's own, so the devnet hands test tokens out. */
+  testToken?: boolean;
 }
 
 export interface RailDeposit {
   id: string; network: RailNetwork; createdAt: string;
   /** Stellar: the account to pay. Sepolia: the reference to deposit with. */
   address: string;
-  /** Sepolia only: the deposit contract, the token, the chain, and the amount in base units. */
+  /** EVM only: the deposit contract, the token, the chain. amountUnits is in 6-decimal mirror units. */
   escrow?: string; token?: string; chainId?: number; amountUnits: string;
+  /** EVM only: the amount to send in the token's own base units, and the token's decimals. */
+  tokenUnits?: string; tokenDecimals?: number;
   amount: string; fee: string; net: string; received: string; credited: string;
   status: 'AWAITING' | 'PARTLY_CREDITED' | 'CREDITED';
   payments: Array<{ gross: string; net: string; mintTx: string | null; swept: boolean }>;

@@ -4,6 +4,7 @@ import { CheckCircle2, AlertTriangle } from 'lucide-react';
 import { api, type BridgeMap as Map, type StuckPayout } from './api';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
+import { railLabel } from './rail-names';
 
 const m = (v: string) => fmtMoney(v, 2);
 
@@ -76,7 +77,7 @@ export function BridgeMap() {
       <div className="grid gap-4 md:grid-cols-3">
         {map.chains.map((c) => (
           <div key={c.network} className="rounded-xl border border-ink-600 p-4">
-            <h3 className="text-cream font-medium mb-2">{t(`rails.railName.${c.network}`)}</h3>
+            <h3 className="text-cream font-medium mb-2">{railLabel(c.network)}</h3>
             {row(t('bridgeMap.inDepositAddresses'), c.inDepositAddresses)}
             {row(t('bridgeMap.hot'), c.hot)}
             {row(t('bridgeMap.vaults', { count: c.vaults.filter((v) => v.movable).length }), c.inVaults)}
@@ -112,7 +113,7 @@ export function BridgeMap() {
           {stuckRows.map((w) => (
             <div key={w.id} className="rounded-xl border border-red-500/40 p-3 text-sm space-y-1">
               <p>
-                {m(w.amount)} USDC · {t(`rails.railName.${w.network}`)} → <span className="font-mono text-xs">{w.destination}</span>
+                {m(w.amount)} USDC · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
                 <span className="text-cream-dim"> · {t('bridgeMap.attempts', { count: w.attempts })} · {new Date(w.updatedAt).toLocaleString()}</span>
               </p>
               {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
@@ -135,7 +136,7 @@ export function BridgeMap() {
           {heldRows.map((w) => (
             <div key={w.id} className="rounded-xl border border-ink-600 p-3 text-sm space-y-1">
               <p>
-                {m(w.amount)} USDC · {t(`rails.railName.${w.network}`)} → <span className="font-mono text-xs">{w.destination}</span>
+                {m(w.amount)} USDC · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
                 {w.deal && <span className="text-cream-dim"> · {w.deal.reference ?? w.deal.id.slice(0, 8)}</span>}
                 <span className="text-cream-dim"> · {w.purpose === 'PUBLIC_REFUND' ? t('bridgeMap.heldRefund') : t('bridgeMap.heldPayout')}
                   {w.milestoneSeq != null ? ` #${w.milestoneSeq}` : ''} · {new Date(w.updatedAt).toLocaleString()}</span>

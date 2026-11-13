@@ -1425,10 +1425,6 @@
     "eraseAsked": "Done. The deal will be erased within a few minutes once nothing is left on it for either party.",
     "splitHint": "Still missing once the open deposit arrives: {{missing}} {{asset}}. You can bring it another way.",
     "bringAmount": "Amount to bring this way ({{asset}})",
-    "railName": {
-      "stellar-testnet": "Stellar",
-      "ethereum-sepolia": "Ethereum (Sepolia)"
-    },
     "railLabel": "Choose the blockchain",
     "proposedSplit": "Proposed: your whole balance, through the rails that can pay it.",
     "noProposal": "The rails cannot pay out your whole balance right now. Withdraw what they can and the rest later.",

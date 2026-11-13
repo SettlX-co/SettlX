@@ -6,7 +6,7 @@ import { api } from './api';
 import type { Deal, DealFunding, DealPayouts, PublicPayout, RailNetwork } from './api';
 import { DepositProgress } from './DepositProgress';
 import { PayDepositModal } from './PayDepositModal';
-import { TX_LINK } from './RailsPanel';
+import { railLabel, txUrl } from './rail-names';
 import { securexRefusal, withDealKey } from './securex-sign';
 import { Spinner } from './components/Loading';
 import { StatusPill } from './components/StatusPill';
@@ -43,7 +43,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
 }) {
   const { t } = useTranslation();
   const chain = deal.chain ?? '';
-  const chainName = t(`rails.railName.${chain}`, { defaultValue: chain });
+  const chainName = railLabel(chain);
   const [funding, setFunding] = useState<DealFunding | null>(null);
   const [fundingFailed, setFundingFailed] = useState(false);
   const [payouts, setPayouts] = useState<DealPayouts | null>(null);
@@ -327,8 +327,8 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                   <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                     <span>{t('rails.public.sentNet', { net: m(p.net) })}</span>
                     <span className="text-cream-dim text-xs">{t('rails.public.feeOf', { fee: m(p.fee), gross: m(p.gross) })}</span>
-                    {p.payTx && (TX_LINK[p.network]
-                      ? <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer" href={TX_LINK[p.network](p.payTx)}>{t('dealDetail.tx')}</a>
+                    {p.payTx && (txUrl(p.network, p.payTx)
+                      ? <a className="text-gold hover:text-gold-soft text-xs" target="_blank" rel="noreferrer" href={txUrl(p.network, p.payTx)!}>{t('dealDetail.tx')}</a>
                       : <span className="font-mono text-xs text-cream-dim" title={p.payTx}>{p.payTx.slice(0, 10)}…</span>)}
                     <span className="text-cream-dim/70 text-xs">{new Date(p.updatedAt).toLocaleString()}</span>
                   </div>

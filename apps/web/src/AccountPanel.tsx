@@ -11,6 +11,7 @@ import { Spinner } from './components/Loading';
 import { BringIn } from './BringIn';
 import { WithdrawProgress } from './WithdrawProgress';
 import { fmtMoney } from './format';
+import { railLabel } from './rail-names';
 
 /** How many destinations one withdrawal may be spread across (the server's limit too). */
 const MAX_LEGS = 10;
@@ -154,7 +155,7 @@ export function AccountPanel() {
                         <select className="field w-full" value={l.network}
                           onChange={(e) => setLeg(i, { network: e.target.value as RailNetwork, destination: '' })}>
                           {fed.map((r) => {
-                            const opts = { rail: t(`rails.railName.${r.network}`), amount: m(String(availableOn(r.network))), now: m(nowOn(r.network)) };
+                            const opts = { rail: railLabel(r.network), amount: m(String(availableOn(r.network))), now: m(nowOn(r.network)) };
                             return (
                               <option key={r.network} value={r.network}>
                                 {availableOn(r.network) > Number(nowOn(r.network)) ? t('account.chainOptionNow', opts) : t('account.chainOption', opts)}
@@ -180,12 +181,12 @@ export function AccountPanel() {
                     </div>
                     {tooMuch && (
                       <p className="text-xs text-red-600 dark:text-red-400">
-                        {t('account.legTooMuch', { rail: t(`rails.railName.${l.network}`), max: m(String(availableOn(l.network))), asked: m(String(onChain)) })}
+                        {t('account.legTooMuch', { rail: railLabel(l.network), max: m(String(availableOn(l.network))), asked: m(String(onChain)) })}
                       </p>
                     )}
                     {later && (
                       <p className="text-xs text-amber-700 dark:text-amber-300">
-                        {t('account.legLater', { rail: t(`rails.railName.${l.network}`), now: m(nowOn(l.network)) })}
+                        {t('account.legLater', { rail: railLabel(l.network), now: m(nowOn(l.network)) })}
                       </p>
                     )}
                     {l.destination && !validDestination(l) && (
@@ -248,7 +249,7 @@ export function AccountPanel() {
                 <span className="flex-1">
                   {t(`account.kind.${e.kind}`)}
                   {e.deal?.reference && <span className="text-cream-dim"> · {e.deal.reference}</span>}
-                  {e.network && <span className="text-cream-dim"> · {t(`rails.railName.${e.network}`)}</span>}
+                  {e.network && <span className="text-cream-dim"> · {railLabel(e.network)}</span>}
                 </span>
                 <span className={Number(e.amount) < 0 ? 'text-cream' : 'text-emerald-700 dark:text-emerald-300'}>
                   {Number(e.amount) > 0 ? '+' : ''}{m(e.amount)}

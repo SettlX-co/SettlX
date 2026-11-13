@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, ArrowUpFromLine, Copy } from 'lucide-react';
 import { api, isSecurexAccount } from './api';
-import type { AccountEntry, Deal, DealFunding, DealWithdrawals, RailNetwork } from './api';
+import type { AccountEntry, Deal, DealFunding, DealWithdrawals } from './api';
 import { ensureReturnPermit, securexRefusal, signErase } from './securex-sign';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
@@ -10,11 +10,6 @@ import { modeRefusal } from './mode-refusal';
 
 /** Money as the app shows it, keeping every decimal an amount to send has. */
 const m = (v: string) => fmtMoney(v, 6);
-
-export const TX_LINK: Record<RailNetwork, (tx: string) => string> = {
-  'stellar-testnet': (tx) => `https://stellar.expert/explorer/testnet/tx/${tx}`,
-  'ethereum-sepolia': (tx) => `https://sepolia.etherscan.io/tx/${tx}`,
-};
 
 export function CopyText({ value }: { value: string }) {
   return (
