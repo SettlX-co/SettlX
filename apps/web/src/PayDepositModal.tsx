@@ -55,6 +55,8 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
       onClick={() => setTab(k)}>{icon}{label}</button>
   );
 
+  // The server omits the token's units when it could not read its decimals: never guess an amount to send.
+  const unread = deposit.tokenUnits == null || deposit.tokenDecimals == null;
   return (
     <Modal onClose={onClose} maxWidth="max-w-lg">
       <div className="space-y-4">
@@ -72,6 +74,7 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
         {tab === 'wallet' && (
           <div className="space-y-3">
             <p className="text-cream-dim text-sm">{t('payModal.walletHint')}</p>
+            {unread && <p className="text-sm text-amber-700 dark:text-amber-300">{t('payModal.tokenUnread')}</p>}
             {wallets === null ? <Spinner size={16} /> : wallets.length === 0 ? (
               <p className="text-sm">{t('payModal.noWallet')}</p>
             ) : (
@@ -80,14 +83,14 @@ export function PayDepositModal({ deposit, devnet, initial, only, onClose, onSen
                   const last = chosenWalletName() === w.name;
                   return (
                     <li key={w.rdns}>
-                      <button disabled={!!busy}
+                      <button disabled={!!busy || unread}
                         className={`w-full flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${last ? 'border-gold/60 bg-gold/[0.06]' : 'border-ink-600 hover:border-gold/40'}`}
                         onClick={() => run(`pay-${w.rdns}`, async () => {
                           chooseWallet(w.rdns);
                           const tx = await depositFromWallet({
                             chainId: deposit.chainId!, token: deposit.token!, escrow: deposit.escrow!, reference: deposit.address,
                             // In the token's own units: 18 decimals on some chains, where amountUnits counts 6.
-                            amountUnits: deposit.tokenUnits ?? deposit.amountUnits, decimals: deposit.tokenDecimals ?? 6,
+                            amountUnits: deposit.tokenUnits!, decimals: deposit.tokenDecimals!,
                             chainName: railLabel(deposit.network),
                           });
                           return t('rails.walletDeposited', { tx });

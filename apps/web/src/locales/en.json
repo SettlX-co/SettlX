@@ -1700,6 +1700,7 @@
     "sendExactly": "Send exactly {{amount}} USDC to:",
     "copyAddress": "Copy the address",
     "networkWarning": "{{chain}} network only. USDC sent on another network cannot be credited.",
+    "tokenUnread": "This chain's token could not be read just now. Try again shortly.",
     "tokenIs": "USDC token contract:",
     "detected": "We detect it on its own: once it is 3 blocks deep we forward it into SettlX's deposit contract and credit your account.",
     "iSent": "I have sent it",

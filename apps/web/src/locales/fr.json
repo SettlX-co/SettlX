@@ -1700,6 +1700,7 @@
     "sendExactly": "Envoyez exactement {{amount}} USDC à :",
     "copyAddress": "Copier l'adresse",
     "networkWarning": "Réseau {{chain}} uniquement. Des USDC envoyés sur un autre réseau ne peuvent pas être crédités.",
+    "tokenUnread": "Le jeton de cette chaîne n'a pas pu être lu à l'instant. Réessayez dans un moment.",
     "tokenIs": "Contrat du jeton USDC :",
     "detected": "Nous le détectons tout seuls : à 3 blocs de profondeur, nous le transférons dans le contrat de dépôt de SettlX et créditons votre compte.",
     "iSent": "Je l'ai envoyé",

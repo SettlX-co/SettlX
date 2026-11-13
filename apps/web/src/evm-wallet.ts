@@ -126,7 +126,10 @@ export async function connectWallet(chainId: number): Promise<ethers.Signer> {
   const p = new ethers.BrowserProvider(eip);
   await p.send('eth_requestAccounts', []);
   if ((await p.getNetwork()).chainId !== BigInt(chainId)) await onChain(p, chainId);
-  return new ethers.BrowserProvider(eip).getSigner();
+  // A wallet may resolve the switch without making it: never sign for the wrong chain.
+  const fresh = new ethers.BrowserProvider(eip);
+  if ((await fresh.getNetwork()).chainId !== BigInt(chainId)) throw new Error(`The wallet is not on chain ${chainId}: switch it to the deposit's network and try again.`);
+  return fresh.getSigner();
 }
 
 export async function walletAddress(chainId: number): Promise<string> {
@@ -140,8 +143,8 @@ export async function walletAddress(chainId: number): Promise<string> {
  */
 export async function depositFromWallet(d: {
   chainId: number; token: string; escrow: string; reference: string; amountUnits: string;
-  /** The token's decimals (6 unless the deposit says otherwise) and the chain's name, for the message below. */
-  decimals?: number; chainName?: string;
+  /** The token's decimals, always the deposit's own: no default, a wrong one sends an amount off by a power of ten. */
+  decimals: number; chainName?: string;
 }): Promise<string> {
   const signer = await connectWallet(d.chainId);
   const me = await signer.getAddress();
@@ -152,7 +155,7 @@ export async function depositFromWallet(d: {
     'function approve(address spender, uint256 amount) returns (bool)',
   ], signer);
   if ((await token.balanceOf(me)) < amount) {
-    throw new Error(`This wallet holds less than ${ethers.formatUnits(amount, d.decimals ?? 6)} USDC on ${d.chainName ?? 'Sepolia'}.`);
+    throw new Error(`This wallet holds less than ${ethers.formatUnits(amount, d.decimals)} USDC on ${d.chainName ?? evmChainById(d.chainId)?.label ?? `chain ${d.chainId}`}.`);
   }
   if ((await token.allowance(me, d.escrow)) < amount) {
     await (await token.approve(d.escrow, amount)).wait();

@@ -1700,6 +1700,7 @@
     "sendExactly": "请准确发送 {{amount}} USDC 至：",
     "copyAddress": "复制地址",
     "networkWarning": "仅限 {{chain}} 网络。在其他网络发送的 USDC 无法入账。",
+    "tokenUnread": "暂时无法读取该链的代币信息，请稍后再试。",
     "tokenIs": "USDC 代币合约：",
     "detected": "我们会自动检测：达到 3 个区块确认后，转入 SettlX 的存款合约并存入您的账户。",
     "iSent": "我已发送",
