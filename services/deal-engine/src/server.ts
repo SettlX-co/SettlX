@@ -27,14 +27,15 @@ import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { keyAddress, verifyPartySignature } from './securex/seats';
-import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, assetBalance, findByMemo } from './rails/stellar';
+import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
-import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGross, depositNet, withdrawNet } from './rails/fees';
+import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
-import { startRails, stellarOrigin, sepoliaOrigin, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
+import { startRails, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
+import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
-import { sepoliaRail, devnetDeposit, devnetMintTo, evmRedemptionRef, payoutFloat, depositWallet, transfersInto } from './rails/sepolia';
+import { checkEvmTokens, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
 import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
 import { applyReserve, reservedByChain } from './rails/reserve';
 import { newAccountRef } from './deposit-intent';
@@ -5079,17 +5080,20 @@ function railNetwork(asked: unknown): Network | null {
   return have.includes(asked as Network) ? (asked as Network) : null;
 }
 
-/** What the app shows about one rail. */
+/**
+ * What the app shows about one rail: its name, kind, chain, token decimals,
+ * explorer and testnet flag (rails/rail-of.ts), and its contracts.
+ */
 async function describeRail(network: Network) {
   const devnet = (await securexEnv()).chainId === DEVNET_CHAIN_ID;
-  if (network === 'stellar-testnet') {
-    const r = stellarRail()!;
-    return { network, asset: { code: r.asset.code, issuer: r.asset.issuer! }, devnet: devnet && !!r.issuer };
+  const r = railOf(network);
+  if (r.kind === 'stellar') {
+    return { ...railDescription(network), asset: { code: r.rail.asset.code, issuer: r.rail.asset.issuer! }, devnet: devnet && !!r.rail.issuer };
   }
-  const r = sepoliaRail()!;
+  const units = await tokenUnitsOf(r.rail);
   return {
-    network, chainId: Number(r.chainId), asset: { code: 'USDC', token: await r.token.getAddress() },
-    escrow: await r.escrow.getAddress(), devnet: devnet && r.testToken,
+    ...railDescription(network, units.decimals), asset: { code: 'USDC', token: await r.rail.token.getAddress() },
+    escrow: await r.rail.escrow.getAddress(), devnet: devnet && r.rail.testToken, testToken: r.rail.testToken,
   };
 }
 
@@ -5108,8 +5112,9 @@ async function depositsView(deal: any, decimals: number) {
 
 async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits']>>, decimals: number) {
   const credits = await repo.depositCredits(rows.map((r) => r.id));
-  const sepolia = sepoliaRail();
   return Promise.all(rows.map(async (r) => {
+    const evm = r.network ? evmRail(r.network) : null;
+    const units = evm ? await tokenUnitsOf(evm) : null;
     const mine = credits.filter((c) => c.intentId === r.id);
     const received = mine.reduce((s, c) => s + BigInt(c.gross), 0n);
     const credited = mine.reduce((s, c) => s + BigInt(c.net), 0n);
@@ -5117,13 +5122,16 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
     const fmt = (v: unknown) => ethers.formatUnits(displayToBase(String(v), decimals), decimals);
     return {
       id: r.id, network: r.network, createdAt: r.createdAt,
-      // Stellar: the account to pay. Sepolia: the reference to deposit with, into `escrow`.
+      // Stellar: the account to pay. An EVM chain: the reference to deposit with, into `escrow`.
       address: r.accountRef,
-      ...(r.network === 'ethereum-sepolia' && sepolia
+      ...(evm && units
         ? {
-          escrow: await sepolia.escrow.getAddress(), token: await sepolia.token.getAddress(), chainId: Number(sepolia.chainId),
+          escrow: await evm.escrow.getAddress(), token: await evm.token.getAddress(), chainId: Number(evm.chainId),
           // An address of its own, for a plain transfer from an exchange or any wallet.
-          receiveAddress: depositWallet(sepolia, r.id)?.address ?? null,
+          receiveAddress: depositWallet(evm, r.id)?.address ?? null,
+          // What a wallet sends, in the token's own base units: amountUnits is in mirror units.
+          tokenUnits: units.toToken(displayToBase(String(r.declaredAmount), decimals)).toString(),
+          tokenDecimals: units.decimals,
         }
         : {}),
       amount: fmt(r.declaredAmount), fee: fmt(r.quotedFee), net: fmt(r.quotedNet),
@@ -5224,7 +5232,9 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   }
   if (want === 0n) return reply.code(409).send({ error: 'the deposits already open cover what the deal needs; pay those' });
 
-  const gross = depositGross(want);
+  // The escrow's fee in the token's units and the rounding down to mirror units are counted (fees.ts).
+  const units = await railUnitsOf(network);
+  const gross = depositGrossOn(want, units);
   const depositId = randomUUID();
   let account: string;
   let origin: string;
@@ -5238,16 +5248,16 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
       return reply.code(502).send({ error: 'the Stellar network did not accept the new deposit account; try again', code: 'RAIL_UNAVAILABLE' });
     }
     account = kp.publicKey();
-    origin = stellarOrigin(rail);
+    origin = originOf(network);
   } else {
     account = newAccountRef();
-    origin = sepoliaOrigin(sepoliaRail()!);
+    origin = originOf(network);
   }
   await repo.createDealDeposit({
     id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network, account, origin,
     gross: ethers.formatUnits(gross, pos.env.decimals),
-    fee: ethers.formatUnits(gross - depositNet(gross), pos.env.decimals),
-    net: ethers.formatUnits(depositNet(gross), pos.env.decimals),
+    fee: ethers.formatUnits(gross - depositNetOn(gross, units), pos.env.decimals),
+    net: ethers.formatUnits(depositNetOn(gross, units), pos.env.decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
   });
   await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network, account, amount: ethers.formatUnits(gross, pos.env.decimals) });
@@ -5276,9 +5286,10 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const txHash = dep.network === 'stellar-testnet'
-    ? await devnetPay(stellarRail()!, dep.accountRef, amount)
-    : await devnetDeposit(sepoliaRail()!, amount, dep.accountRef);
+  const r = railOf(dep.network as Network);
+  const txHash = r.kind === 'stellar'
+    ? await devnetPay(r.rail, dep.accountRef, amount)
+    : await devnetDeposit(r.rail, amount, dep.accountRef);
   return reply.send({ txHash });
 });
 
@@ -5851,9 +5862,9 @@ async function openRailDeposit(network: Network, depositId: string): Promise<{ a
     const rail = stellarRail()!;
     const kp = depositKeypair(rail, depositId);
     await openDepositAccount(rail, kp);
-    return { account: kp.publicKey(), origin: stellarOrigin(rail) };
+    return { account: kp.publicKey(), origin: originOf(network) };
   }
-  return { account: newAccountRef(), origin: sepoliaOrigin(sepoliaRail()!) };
+  return { account: newAccountRef(), origin: originOf(network) };
 }
 
 async function accountView(userId: string) {
@@ -5909,12 +5920,13 @@ app.post('/v1/account/deposits', { preHandler: requireAuth }, async (req, reply)
     req.log.error({ err: e?.message }, 'could not open a deposit address');
     return reply.code(502).send({ error: 'the network did not accept the new deposit address; try again', code: 'RAIL_UNAVAILABLE' });
   }
+  const units = await railUnitsOf(network);
   await repo.createDealDeposit({
     id: depositId, userId: c.userId, dealId: null, recipient: hotWallet()!.address, network,
     account: opened.account, origin: opened.origin,
     gross: ethers.formatUnits(gross, decimals),
-    fee: ethers.formatUnits(gross - depositNet(gross), decimals),
-    net: ethers.formatUnits(depositNet(gross), decimals),
+    fee: ethers.formatUnits(gross - depositNetOn(gross, units), decimals),
+    net: ethers.formatUnits(depositNetOn(gross, units), decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
   });
   await repo.recordAudit(null, c.sub, 'ACCOUNT_DEPOSIT_OPENED', { network, amount: ethers.formatUnits(gross, decimals) });
@@ -5932,9 +5944,10 @@ app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const txHash = dep.network === 'stellar-testnet'
-    ? await devnetPay(stellarRail()!, dep.accountRef, amount)
-    : await devnetDeposit(sepoliaRail()!, amount, dep.accountRef);
+  const r = railOf(dep.network as Network);
+  const txHash = r.kind === 'stellar'
+    ? await devnetPay(r.rail, dep.accountRef, amount)
+    : await devnetDeposit(r.rail, amount, dep.accountRef);
   return reply.send({ txHash });
 });
 
@@ -5944,8 +5957,8 @@ app.post('/v1/account/deposits/:depositId/devnet-transfer', { preHandler: requir
   const c = accountCaller(req, reply);
   if (!c) return;
   const dep = (await repo.accountDeposits(c.userId)).find((d) => d.id === (req.params as any).depositId);
-  const rail = sepoliaRail();
-  if (!dep || dep.network !== 'ethereum-sepolia' || !rail) return reply.code(404).send({ error: 'no such Ethereum deposit on your account' });
+  const rail = dep?.network ? evmRail(dep.network) : null;
+  if (!dep || !rail) return reply.code(404).send({ error: 'no such Ethereum deposit on your account' });
   const to = depositWallet(rail, dep.id);
   if (!to || !rail.testToken) return reply.code(409).send({ error: 'test transfers are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const env = await securexEnv();
@@ -6014,15 +6027,20 @@ async function depositProgressOf(
   let forwarded: { tx: string; block: number; confirmations: { have: number; need: number } } | null = null;
   let blockSeconds = 5;
   try {
-    if (dep.network === 'ethereum-sepolia') {
-      const rail = sepoliaRail()!;
-      blockSeconds = 12;
+    const evm = dep.network ? evmRail(dep.network) : null;
+    if (evm) {
+      const rail = evm;
+      blockSeconds = rail.chain.blockSeconds;
       const head = await rail.provider.getBlockNumber();
       const elapsed = Math.max(0, (Date.now() - new Date(dep.createdAt).getTime()) / 1000);
-      const from = Math.max(rail.startBlock, head - Math.ceil(elapsed / 12) - 30);
-      const [ev] = await rail.escrow.queryFilter(rail.escrow.filters.Deposited(null, dep.accountRef), from, head);
+      const from = Math.max(rail.startBlock, head - Math.ceil(elapsed / rail.chain.blockSeconds) - 30);
+      // In the windows the chain's RPC accepts, newest first (evm.ts recentLogs): one query when the range fits, as before.
+      const [ev] = (await recentLogs(rail, rail.escrow, rail.escrow.filters.Deposited(null, dep.accountRef), from, head)) as ethers.EventLog[];
       const receiver = depositWallet(rail, dep.id);
-      const received = receiver ? (await transfersInto(rail, receiver.address, from, head))[0] : undefined;
+      const received = receiver
+        ? (await recentLogs(rail, rail.token, rail.token.filters.Transfer(null, receiver.address), from, head))
+          .map((e) => ({ tx: e.transactionHash, block: e.blockNumber }))[0]
+        : undefined;
       const at = async (block: number) => {
         const b = await rail.provider.getBlock(block);
         return b ? new Date(b.timestamp * 1000).toISOString() : null;
@@ -6101,8 +6119,9 @@ app.get('/v1/account/withdrawals/latest', { preHandler: requireAuth }, async (re
     let waitingForFunds: { refillReadyAt: string | null } | null = null;
     try {
       if (w.status === 'PAID' && w.payTx && /^(0x)?[0-9a-f]{64}$/i.test(w.payTx)) {
-        if (network === 'ethereum-sepolia') {
-          const rail = sepoliaRail()!;
+        const evm = evmRail(network);
+        if (evm) {
+          const rail = evm;
           const rc = await rail.provider.getTransactionReceipt(w.payTx);
           if (rc) {
             const head = await rail.provider.getBlockNumber();
@@ -6118,9 +6137,7 @@ app.get('/v1/account/withdrawals/latest', { preHandler: requireAuth }, async (re
       } else if (w.status === 'BURNED') {
         // Paid as soon as the chain's hot wallet holds this part (the payer's
         // own rule, rails/withdrawals.ts); else after a refill from the vaults.
-        hot[network] ??= network === 'stellar-testnet'
-          ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), env.decimals)
-          : await payoutFloat(sepoliaRail()!);
+        hot[network] ??= await hotBalanceOf(network, env.decimals);
         if (hot[network] < BigInt(w.gross)) {
           const refill = (await repo.railVaultMoves(network)).filter((m) => m.reason === 'REFILL' && m.status === 'PROPOSED')
             .sort((a, b) => +new Date(a.readyAt) - +new Date(b.readyAt))[0];
@@ -6133,7 +6150,7 @@ app.get('/v1/account/withdrawals/latest', { preHandler: requireAuth }, async (re
     return {
       id: w.id, network, destination: w.destination, amount: f(w.gross), net: f(w.net), status: w.status,
       burnTx: w.burnTx, payTx: w.payTx, error: w.error, attempts: w.attempts, updatedAt: w.updatedAt,
-      paid, waitingForFunds, blockSeconds: network === 'ethereum-sepolia' ? 12 : 5,
+      paid, waitingForFunds, blockSeconds: blockSecondsOf(network),
     };
   }));
   return reply.send({ requestedAt: first.createdAt, legs, passSeconds: Math.round(RAILS_EVERY_MS / 1000) });
@@ -6170,7 +6187,7 @@ app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, rep
       refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
     } else {
       const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
-      refs.push({ redemptionRef: await evmRedemptionRef(sepoliaRail()!, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
+      refs.push({ redemptionRef: await evmRedemptionRef(evmRail(l.network)!, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
     }
   }
   const hw = hotWallet()!;
@@ -6306,17 +6323,28 @@ app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asy
   return reply.send({ ok: true, txHash: applied.txHash });
 });
 
-/** DEVNET: test USDC on Sepolia for a buyer's own wallet, to deposit with. */
-app.post('/v1/rails/sepolia/test-usdc', { preHandler: requireAuth }, async (req, reply) => {
-  const rail = sepoliaRail();
-  if (!rail?.testToken || (await securexEnv()).chainId !== DEVNET_CHAIN_ID) {
+/**
+ * DEVNET: 5,000 test USDC for a buyer's own wallet, to deposit with, on a
+ * test chain whose token is SettlX's own (RAILS_<prefix>_TEST_TOKEN=1). The
+ * amount is in mirror units; the rail mints it in the token's own decimals.
+ */
+async function handOutTestToken(network: string, req: any, reply: any) {
+  const rail = evmRail(network);
+  if (!rail?.testToken || !rail.chain.testnet || (await securexEnv()).chainId !== DEVNET_CHAIN_ID) {
     return reply.code(409).send({ error: 'test USDC is handed out on the devnet only', code: 'RAIL_UNAVAILABLE' });
   }
-  const to = String((req.body as any)?.address ?? '');
+  const to = String(req.body?.address ?? '');
   if (!ethers.isAddress(to)) return reply.code(400).send({ error: 'that is not an Ethereum address' });
   const txHash = await devnetMintTo(rail, ethers.getAddress(to), 5_000n * 10n ** 6n);
   return reply.send({ txHash, amount: '5000' });
-});
+}
+
+app.post('/v1/rails/:network/test-token', { preHandler: requireAuth }, async (req, reply) =>
+  handOutTestToken(String((req.params as any).network), req, reply));
+
+/** Sepolia's by its first path, which the app called before there were other chains. */
+app.post('/v1/rails/sepolia/test-usdc', { preHandler: requireAuth }, async (req, reply) =>
+  handOutTestToken('ethereum-sepolia', req, reply));
 
 /** The "share destroyed" message for a party, once the escrow has closed the deal; else null. */
 /**
@@ -6477,9 +6505,7 @@ async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigi
   const drivers = reserveDrivers(decimals);
   return Promise.all(availableRails().map(async (network) => {
     const driver = drivers.find((d) => d.network === network);
-    const hot = network === 'stellar-testnet'
-      ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), decimals)
-      : await payoutFloat(sepoliaRail()!);
+    const hot = await hotBalanceOf(network, decimals);
     const inVaults = driver
       ? sumByMovable(await vaultHoldings(driver, await repo.railVaults(network), (m, x) => app.log.warn({ x }, m))).movable
       : 0n;
@@ -6487,11 +6513,11 @@ async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigi
     const owed = await repo.railOwed(network);
     const queued = await repo.queuedWithdrawalTotal(network);
     const capacity = hot + inVaults + inflow - owed;
-    const backing = await sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!));
+    const backing = await sx.backing(originOf(network));
     const nowPart = hot - owed - queued;
     return {
       network, backing, capacity: capacity > 0n ? capacity : 0n, queued,
-      maxPerWithdrawal: network === 'ethereum-sepolia' ? ((await sepoliaRail()!.payout.maxPayout()) as bigint) : null,
+      maxPerWithdrawal: await maxPerWithdrawalOf(network),
       now: nowPart > 0n ? nowPart : 0n,
     };
   }));
@@ -6650,7 +6676,7 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
       }
       refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
     } else {
-      const rail = sepoliaRail()!;
+      const rail = evmRail(l.network)!;
       const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
       refs.push({ redemptionRef: await evmRedemptionRef(rail, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
     }
@@ -6692,7 +6718,7 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
   const decimals = (await securexEnv()).decimals;
   const sx = securex()!.sx;
   const report = await reserveReport(repo, decimals, (network) =>
-    sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)),
+    sx.backing(originOf(network)),
     { log: (m, x) => app.log.warn({ x }, m) });
   const reserved = await publicReserved(decimals);
   return reply.send(bigintsAsStrings(report.map((r) => ({
@@ -6734,9 +6760,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const reserved = await publicReserved(env.decimals);
   const chains = await Promise.all(availableRails().map(async (network) => {
     const driver = drivers.find((d) => d.network === network);
-    const hot = network === 'stellar-testnet'
-      ? await assetBalance(stellarRail()!, stellarRail()!.treasury.publicKey(), env.decimals)
-      : await payoutFloat(sepoliaRail()!);
+    const hot = await hotBalanceOf(network, env.decimals);
     const stuck = stuckAll.filter((w) => w.network === network);
     const vaults = driver
       ? (await vaultHoldings(driver, (await repo.railVaults(network)).filter((v) => v.status !== 'RETIRED'), (m, x) => app.log.warn({ x }, m)))
@@ -6745,7 +6769,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     const { movable: inVaults, atRisk } = sumByMovable(vaults);
     const inDepositAddresses = driver ? await driver.inflowBalance() : 0n;
     const owed = await repo.railOwed(network);
-    const minted = await sx.backing(network === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!));
+    const minted = await sx.backing(originOf(network));
     const held = hot + inVaults + inDepositAddresses;
     return {
       network, inDepositAddresses: f(inDepositAddresses), hot: f(hot), vaults: vaults.map((v) => ({ ...v, balance: f(v.balance) })),
@@ -6778,7 +6802,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const origins = new Set<string>();
   for (const l of await issuer.queryFilter(issuer.filters.Issued(cfg.token), 0, 'latest')) origins.add((l as ethers.EventLog).args[4] as string);
   const known = new Set([
-    ...availableRails().map((n) => n === 'stellar-testnet' ? stellarOrigin(stellarRail()!) : sepoliaOrigin(sepoliaRail()!)),
+    ...availableRails().map((n) => originOf(n)),
     ethers.id('devnet-test-funds'),
   ].map((o) => o.toLowerCase()));
   let backed = 0n;
@@ -7633,6 +7657,8 @@ async function start() {
     );
 
     warnIfSignerKeysAreNotIndependent();
+    // A rail whose token has fewer than 6 decimals cannot carry mirror amounts: refused here, before anything is served.
+    await checkEvmTokens((msg, detail) => app.log.info({ detail }, msg));
     await app.register(cors, {
       origin: ALLOWED_ORIGINS,
       credentials: true,
