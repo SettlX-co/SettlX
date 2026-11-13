@@ -19,12 +19,13 @@ describe('what each rail can pay, and the split', () => {
     expect(legs.every((l) => l.amount <= M)).toBe(true);
   });
 
-  it('Ethereum is proposed first even when another rail holds more, and the rest goes elsewhere', () => {
-    expect(proposeSplit(rails(3n * M, M), 2n * M)).toEqual([
+  it('the rail with the most available is proposed first, and only what it cannot take goes to the next', () => {
+    expect(proposeSplit(rails(3n * M, M), 2n * M)).toEqual([{ network: 'stellar-testnet', amount: 2n * M }]);
+    expect(proposeSplit(rails(M, 3n * M), 2n * M)).toEqual([{ network: 'ethereum-sepolia', amount: 2n * M }]);
+    expect(proposeSplit(rails(3n * M, M), 4n * M)).toEqual([
+      { network: 'stellar-testnet', amount: 3n * M },
       { network: 'ethereum-sepolia', amount: M },
-      { network: 'stellar-testnet', amount: M },
     ]);
-    expect(proposeSplit(rails(3n * M, M), M / 2n)).toEqual([{ network: 'ethereum-sepolia', amount: M / 2n }]);
     expect(proposeSplit(rails(M, M), 3n * M)).toBeNull();
   });
 

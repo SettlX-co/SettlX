@@ -43,21 +43,13 @@ export function availableOn(r: RailLimits): bigint {
 }
 
 /**
- * The legs to propose for `amount`: Ethereum first (the default chain), then
- * the rail with the most available, then the next, and so on. Null when the
- * rails together cannot cover it.
+ * The legs to propose for `amount`: the rail with the most available first,
+ * then the next, and so on, so a withdrawal takes as few legs as it can
+ * whichever chains hold the money. Null when the rails together cannot cover it.
  */
 export function proposeSplit(rails: RailLimits[], amount: bigint): Array<{ network: Network; amount: bigint }> | null {
-  const eth = rails.filter((r) => r.network.startsWith('ethereum'));
-  let left = amount;
-  const first: Array<{ network: Network; amount: bigint }> = [];
-  for (const r of eth) {
-    const take = availableOn(r) < left ? availableOn(r) : left;
-    if (take > 0n) { first.push({ network: r.network, amount: take }); left -= take; }
-  }
-  if (left === 0n) return first;
-  const rest = planLegs(rails.filter((r) => !eth.includes(r)).map((r) => ({ origin: r.network, name: r.network, available: availableOn(r) })), left);
-  return rest ? [...first, ...rest.map((l) => ({ network: l.origin as Network, amount: l.amount }))] : null;
+  const legs = planLegs(rails.map((r) => ({ origin: r.network, name: r.network, available: availableOn(r) })), amount);
+  return legs ? legs.map((l) => ({ network: l.origin as Network, amount: l.amount })) : null;
 }
 
 /** Why these legs cannot be paid as asked, or null when they can. */
