@@ -56,8 +56,13 @@ function startNode(c: Chain) {
 function stopNode(c: Chain) {
   const pid = c.node?.pid;
   if (!pid) return;
-  if (process.platform === 'win32') execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore' });
-  else process.kill(-pid, 'SIGTERM');
+  // A node already gone is not an error, but the other node must still get its kill: log, never throw.
+  try {
+    if (process.platform === 'win32') execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore' });
+    else process.kill(-pid, 'SIGTERM');
+  } catch (e) {
+    console.warn(`could not stop the Hardhat node on port ${c.port}: ${String(e)}`);
+  }
 }
 
 async function ready(c: Chain) {
