@@ -22,6 +22,13 @@ import type { Limits } from './policy';
  * At least one network (SEPOLIA_RPC or STELLAR_RPC) is required. The webhook
  * and heartbeat URLs must be absolute http(s) URLs.
  *
+ * Every page is also emailed (mail.ts): ALERT_EMAIL_TO (comma-separated
+ * addresses), ALERT_EMAIL_FROM and ALERT_SMTP_URL_FILE (a file holding an
+ * smtp:// or smtps:// URL with its credentials) are required the same way as
+ * the webhook; only COSIGNER_DEV_NO_EMAIL=1 (exactly "1") lets the service
+ * start without them. MAIL_FAIL_MINUTES (default 15) is how long emails may
+ * keep failing before that is paged to the webhook.
+ *
  * ALERT_WEBHOOK_URL is required. Only COSIGNER_DEV_NO_WEBHOOK=1 (exactly "1")
  * lets the service start without it, printing pages to the console instead;
  * never set it on the real host. HEARTBEAT_URL, the dead-man check pinged
@@ -51,10 +58,13 @@ import type { Limits } from './policy';
 export const DEFAULT_MAX_HEAD_AGE_SECS = 600;
 
 const FORBIDDEN = ['COSIGNER_HMAC_KEY', 'SEPOLIA_COSIGNER_KEY', 'STELLAR_COSIGNER_SECRET'];
+/** Not a signing key, but it holds the SMTP password: read from a file, like the keys, on every monitor. */
+const SECRET_FILES = ['ALERT_SMTP_URL'];
+const EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/;
 const NEXT = ['SEPOLIA_NEXT_COSIGNER', 'SEPOLIA_NEXT_COLD', 'STELLAR_NEXT_COSIGNER', 'STELLAR_NEXT_COLD'];
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
-  for (const k of FORBIDDEN) if (env[k]) throw new Error(`${k} must not be set: put the key in a file and set ${k}_FILE`);
+  for (const k of [...FORBIDDEN, ...SECRET_FILES]) if (env[k]) throw new Error(`${k} must not be set: put the key in a file and set ${k}_FILE`);
   const watchOnly = env.COSIGNER_WATCH_ONLY === '1';
   if (watchOnly) {
     for (const k of FORBIDDEN.map((f) => `${f}_FILE`)) if (env[k]) throw new Error(`${k} must not be set on a watch-only monitor: it holds no keys`);
@@ -177,6 +187,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     webhook: env.COSIGNER_DEV_NO_WEBHOOK === '1' && !env.ALERT_WEBHOOK_URL ? undefined : url('ALERT_WEBHOOK_URL'),
     // A monitor that has died pages nobody; the dead-man check pages when these pings stop.
     heartbeat: env.COSIGNER_DEV_NO_HEARTBEAT === '1' && !env.HEARTBEAT_URL ? undefined : url('HEARTBEAT_URL'),
+    // Every page is emailed to SettlX too, so a move in its delay reaches a mailbox and not only a channel.
+    mail: env.COSIGNER_DEV_NO_EMAIL === '1' && !env.ALERT_EMAIL_TO ? undefined : (() => {
+      const to = need('ALERT_EMAIL_TO').split(',').map((a) => a.trim()).filter(Boolean);
+      if (to.length === 0 || !to.every((a) => EMAIL.test(a))) throw new Error('ALERT_EMAIL_TO must be comma-separated email addresses');
+      const from = need('ALERT_EMAIL_FROM');
+      if (!EMAIL.test(from.replace(/^.*<([^>]+)>\s*$/, '$1'))) throw new Error('ALERT_EMAIL_FROM must be an email address');
+      const smtpUrl = file('ALERT_SMTP_URL_FILE');
+      let u: URL | null = null;
+      try { u = new URL(smtpUrl); } catch { /* reported below */ }
+      if (!u || (u.protocol !== 'smtp:' && u.protocol !== 'smtps:') || !u.hostname) {
+        throw new Error('ALERT_SMTP_URL_FILE must hold an smtp:// or smtps:// URL');
+      }
+      return { smtpUrl, from, to, failGraceMs: (env.MAIL_FAIL_MINUTES ? positive('MAIL_FAIL_MINUTES') : 15) * 60_000 };
+    })(),
     stallMs: (env.MONITOR_STALL_MINUTES ? positive('MONITOR_STALL_MINUTES') : 30) * 60_000,
     pollFailGraceMs: (env.MONITOR_POLL_FAIL_MINUTES ? positive('MONITOR_POLL_FAIL_MINUTES') : 5) * 60_000,
     maxHeadAgeSecs: (() => {

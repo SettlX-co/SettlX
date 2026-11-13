@@ -7,6 +7,7 @@ import { readEvmFacts, evmRefillSettled } from './evm';
 import { readStellarFacts, rpcView, stellarRefillSettled, stellarTransferId } from './stellar';
 import { startServer } from './server';
 import { alert, checkPayout, evmTick, heartbeat, knownVaults, runMonitor, stellarTick, type Page } from './monitor';
+import { MailSpool, mailStep, smtpSender } from './mail';
 import { checkDecimals, checkStamp, startRead } from './start';
 
 const SEPOLIA_CHAIN_ID = 11155111n;
@@ -23,7 +24,15 @@ function cursor(path: string, start: number) {
 async function main() {
   const c = loadConfig();
   const audit = AuditLog.open(c.auditPath);
-  const page: Page = (text, urgent) => alert(c.webhook, text, urgent);
+  // Each page is spooled for email first (on disk, so a webhook or SMTP outage loses none), then posted.
+  const spool = c.mail ? MailSpool.open(`${c.auditPath}.mail-spool`) : null;
+  const page: Page = async (text, urgent) => {
+    spool?.add(text, urgent);
+    await alert(c.webhook, text, urgent);
+  };
+  const mailPass = c.mail && spool
+    ? mailStep(spool, smtpSender(c.mail), (text) => alert(c.webhook, text, true), c.mail.failGraceMs)
+    : undefined;
 
   const sepolia = c.sepolia;
   let payoutFeeBps = 0n;
@@ -121,8 +130,9 @@ async function main() {
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
     }, audit, page, k.lastDone, k.save, c.stallMs, c.maxHeadAgeSecs, c.pollFailGraceMs));
   }
-  console.log(`monitor${c.watchOnly ? ' (watch-only)' : ''} watching ${watched.join(', ')}${c.heartbeat ? '' : '; no heartbeat (COSIGNER_DEV_NO_HEARTBEAT=1)'}`);
-  void runMonitor(ticks, () => heartbeat(c.heartbeat));
+  console.log(`monitor${c.watchOnly ? ' (watch-only)' : ''} watching ${watched.join(', ')}${c.heartbeat ? '' : '; no heartbeat (COSIGNER_DEV_NO_HEARTBEAT=1)'}`
+    + (c.mail ? `; emailing every page to ${c.mail.to.join(', ')}${spool!.size ? ` (${spool!.size} left from the last run)` : ''}` : '; no email (COSIGNER_DEV_NO_EMAIL=1)'));
+  void runMonitor(ticks, () => heartbeat(c.heartbeat), undefined, mailPass);
 }
 
 main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

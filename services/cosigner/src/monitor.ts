@@ -63,7 +63,8 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
  *     cannot bury other urgent pages.
  * So every proposal, rescue, co-signature, cancellation, execution and receipt
  * on a vault the factory or registry built is paged to the webhook, the routine
- * ones too (low priority); ALERT_WEBHOOK_URL must point at the admin team's
+ * ones too (low priority), and each page is emailed to ALERT_EMAIL_TO as well
+ * (mail.ts: spooled before the webhook post, sent after the pass); ALERT_WEBHOOK_URL must point at the admin team's
  * channel, and each guardian's watch-only watcher at that guardian's (runbook
  * §2, §8).
  * Only vaults the registry/factory built are watched for proposals, so an
@@ -205,21 +206,29 @@ export function ticker(name: string, step: () => Promise<boolean>, page: Page, m
 
 /**
  * One monitor pass: every watch once, side by side (a tick never throws).
+ * Then `after` (the mail step: it emails what the watches paged), whatever
+ * their health; it must not throw either, and its own trouble is not the
+ * watch's, so it never stops the heartbeat.
  * The heartbeat is pinged only when every watch was healthy, so a dead or
  * stuck watch silences it; a ping that fails is logged and the next pass
  * pings again. With no watch at all it never pings: nothing was watched.
  */
-export async function monitorPass(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>): Promise<void> {
+export async function monitorPass(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>,
+  after?: () => Promise<void>): Promise<void> {
   const healthy = await Promise.all(ticks.map((t) => t()));
+  if (after) {
+    try { await after(); } catch (e) { console.error('after-pass step failed:', e instanceof Error ? e.message : e); }
+  }
   if (healthy.length === 0 || !healthy.every(Boolean)) return;
   try { await beat(); } catch (e) {
     console.error('heartbeat not delivered:', e instanceof Error ? e.message : e);
   }
 }
 
-export async function runMonitor(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>, intervalMs = 30_000): Promise<never> {
+export async function runMonitor(ticks: (() => Promise<boolean>)[], beat: () => Promise<void>, intervalMs = 30_000,
+  after?: () => Promise<void>): Promise<never> {
   for (;;) {
-    await monitorPass(ticks, beat);
+    await monitorPass(ticks, beat, after);
     await new Promise((r) => setTimeout(r, intervalMs));
   }
 }

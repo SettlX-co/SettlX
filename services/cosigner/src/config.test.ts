@@ -16,6 +16,8 @@ const C = (n: number) => StrKey.encodeContract(Buffer.alloc(32, n));
 const env = (p: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => ({
   COSIGNER_HOST: '127.0.0.1', COSIGNER_PORT: '8787', COSIGNER_HMAC_KEY_FILE: hmac, COSIGNER_AUDIT_PATH: join(dir, 'audit.jsonl'),
   ALERT_WEBHOOK_URL: 'https://hooks.invalid/x', HEARTBEAT_URL: 'https://hc.invalid/ping/x',
+  ALERT_EMAIL_TO: 'custody@settlx.invalid, ops@settlx.invalid', ALERT_EMAIL_FROM: 'SettlX co-signer <cosigner@settlx.invalid>',
+  ALERT_SMTP_URL_FILE: file('smtp', 'smtps://user:pass@smtp.invalid:465\n'),
   SEPOLIA_RPC: 'http://sepolia.invalid', SEPOLIA_REGISTRY: addr(), SEPOLIA_FACTORY: addr(), SEPOLIA_TOKEN: addr(),
   SEPOLIA_PAYOUT: addr(), SEPOLIA_ESCROW: addr(), SEPOLIA_COLD: addr(), SEPOLIA_START_BLOCK: '10', PAYOUT_ALERT_ABOVE: '25000',
   SEPOLIA_COSIGNER_KEY_FILE: file('evm', evmKey.privateKey + '\n'),
@@ -224,4 +226,42 @@ describe('the next co-signer and cold key, for a co-signer rotation (runbook 4.9
       SEPOLIA_COSIGNER_KEY_FILE: undefined, STELLAR_COSIGNER_SECRET_FILE: undefined, SEPOLIA_NEXT_COSIGNER: addr(),
     }))).toThrow(/SEPOLIA_NEXT_COSIGNER must not be set on a watch-only monitor/);
   });
+});
+
+test('every page is emailed: the recipients, sender and SMTP file are required unless the explicit dev flag is set', () => {
+  const m = loadConfig(env()).mail!;
+  expect(m.to).toEqual(['custody@settlx.invalid', 'ops@settlx.invalid']);
+  expect(m.from).toBe('SettlX co-signer <cosigner@settlx.invalid>');
+  expect(m.smtpUrl).toBe('smtps://user:pass@smtp.invalid:465');
+  expect(m.failGraceMs).toBe(15 * 60_000);
+  expect(() => loadConfig(env({ ALERT_EMAIL_TO: undefined }))).toThrow('ALERT_EMAIL_TO is required');
+  expect(() => loadConfig(env({ ALERT_EMAIL_FROM: undefined }))).toThrow('ALERT_EMAIL_FROM is required');
+  expect(() => loadConfig(env({ ALERT_SMTP_URL_FILE: undefined }))).toThrow('ALERT_SMTP_URL_FILE is required');
+  expect(loadConfig(env({ ALERT_EMAIL_TO: undefined, COSIGNER_DEV_NO_EMAIL: '1' })).mail).toBeUndefined();
+  // The dev flag does not silence a configured recipient: set, it is used.
+  expect(loadConfig(env({ COSIGNER_DEV_NO_EMAIL: '1' })).mail?.to).toHaveLength(2);
+  expect(() => loadConfig(env({ ALERT_EMAIL_TO: undefined, COSIGNER_DEV_NO_EMAIL: 'yes' }))).toThrow('ALERT_EMAIL_TO is required');
+  expect(loadConfig(env({ MAIL_FAIL_MINUTES: '3' })).mail?.failGraceMs).toBe(3 * 60_000);
+});
+
+test('the SMTP URL holds a password: it is read from a file only, and must be smtp(s)', () => {
+  expect(() => loadConfig(env({ ALERT_SMTP_URL: 'smtps://u:p@h' }))).toThrow('ALERT_SMTP_URL must not be set');
+  expect(() => loadConfig(env({ ALERT_SMTP_URL_FILE: file('smtp-http', 'https://h.invalid') }))).toThrow('smtp:// or smtps://');
+  expect(() => loadConfig(env({ ALERT_SMTP_URL_FILE: join(dir, 'missing') }))).toThrow('ALERT_SMTP_URL_FILE: cannot read');
+  expect(() => loadConfig(env({ ALERT_SMTP_URL_FILE: file('smtp-ok', 'smtps://u:p@h.invalid\n') }))).not.toThrow();
+  try { loadConfig(env({ ALERT_SMTP_URL_FILE: file('smtp-leak', 'ftp://user:secretpw@h') })); } catch (e) {
+    expect((e as Error).message).not.toContain('secretpw');
+  }
+});
+
+test('the email addresses must look like addresses', () => {
+  expect(() => loadConfig(env({ ALERT_EMAIL_TO: 'custody' }))).toThrow('ALERT_EMAIL_TO must be');
+  expect(() => loadConfig(env({ ALERT_EMAIL_TO: ' , ' }))).toThrow('ALERT_EMAIL_TO must be');
+  expect(() => loadConfig(env({ ALERT_EMAIL_FROM: 'SettlX' }))).toThrow('ALERT_EMAIL_FROM must be');
+  expect(loadConfig(env({ ALERT_EMAIL_FROM: 'cosigner@settlx.invalid' })).mail?.from).toBe('cosigner@settlx.invalid');
+});
+
+test('a watch-only watcher emails too', () => {
+  const w = loadConfig(env({ COSIGNER_WATCH_ONLY: '1', COSIGNER_HMAC_KEY_FILE: undefined, SEPOLIA_COSIGNER_KEY_FILE: undefined, STELLAR_COSIGNER_SECRET_FILE: undefined }));
+  expect(w.mail?.to).toHaveLength(2);
 });

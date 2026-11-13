@@ -241,6 +241,30 @@ The service refuses to start without `HEARTBEAT_URL`. Only `COSIGNER_DEV_NO_HEAR
 
 **When the check alerts:** until it is green again, nobody is watching through this host. Look for the `monitor stalled` page that names the cause (§8). If none arrived, the process or the host is down: check `systemctl status settlx-cosigner` and the host. Meanwhile the guardians' own watchers (§4.7) keep paging. Without one, a guardian watches the contracts by hand on Etherscan and Stellar Expert.
 
+### 2.8 Alert emails
+
+Every page also goes by email to SettlX, one email per page, so every vault proposal, cancel, rescue and execution reaches a mailbox during its delay, and not only the webhook channel. The subject is `[SettlX custody] …`, with `URGENT` and high priority on urgent pages.
+
+**How it is delivered.** Each page is written to a spool on this host's disk (`<COSIGNER_AUDIT_PATH>.mail-spool`, mode `0600`) before the webhook is posted. At the end of every monitor pass the spool is sent, oldest first, and a sent page leaves the spool. So:
+- an SMTP outage delays the emails but never the webhook pages or the watch: the spool waits and is sent when the provider answers again, in order, even after a restart;
+- a webhook outage does not stop the emails: the page was spooled before the post failed;
+- a page the watch repeats because its webhook post failed is emailed once (a page already waiting, or sent within the last hour, is not spooled again). After a restart one duplicate email is possible; a lost one is not.
+
+When emails keep failing for longer than `MAIL_FAIL_MINUTES` (default 15), that is paged once to the webhook (`Co-signer alert emails are failing …`), and once more when they flow again. It does not stop the heartbeat: the watch itself is fine.
+
+**Set it up once:**
+1. An SMTP account that only this host uses, at a provider the deal-engine host has no credentials for (a transactional mail service, or the company's mail server). Port 465 (`smtps://`) or 587 (`smtp://`, upgraded with STARTTLS).
+2. Write its URL with the credentials to a file the service reads, mode `0400`, never into the environment (the service refuses `ALERT_SMTP_URL`):
+   ```bash
+   sudo install -o cosigner -g cosigner -m 0400 /dev/null /etc/settlx-cosigner/keys/smtp
+   sudoedit /etc/settlx-cosigner/keys/smtp     # smtps://<user>:<password>@<host>:465
+   ```
+   Percent-encode any `@`, `:` or `/` in the user or password.
+3. In `/etc/settlx-cosigner/env`: `ALERT_SMTP_URL_FILE=/etc/settlx-cosigner/keys/smtp`, `ALERT_EMAIL_FROM` (an address the provider may send from; SPF and DKIM set for it) and `ALERT_EMAIL_TO`: the SettlX custody mailbox, comma-separated if more than one. Use a mailbox that is read, ideally a group address that reaches the admin team and every guardian.
+4. Restart and confirm the start line says `emailing every page to …`. The next routine page (a proposal, a receipt) must arrive by email within one pass of the webhook.
+
+The service refuses to start without these three. Only `COSIGNER_DEV_NO_EMAIL=1` (exactly `1`) lets it start without them, for development. Never set it on the real host.
+
 ---
 
 ## 3. Limits
@@ -634,6 +658,7 @@ The co-signer's monitor is one process on one host. A guardian can run the same 
 - `COSIGNER_AUDIT_PATH`: a path in a directory the watcher owns. It keeps its cursors next to it; the log itself stays empty.
 - `ALERT_WEBHOOK_URL`: **the guardian's own** channel, any endpoint that takes `POST {"text": "…"}` (a Slack or Mattermost incoming webhook, or a small relay to ntfy or Telegram).
 - `HEARTBEAT_URL`: **the guardian's own** dead-man check (§2.7), alerting that guardian, so they know when their own watcher stops.
+- `ALERT_EMAIL_TO`, `ALERT_EMAIL_FROM` and `ALERT_SMTP_URL_FILE` (§2.8): **the guardian's own** mailbox and SMTP account. The watcher emails every page it sends.
 - `SEPOLIA_RPC` and `STELLAR_RPC`: **the guardian's own** provider accounts, not the co-signer's and not the deal-engine's. Each a single node, not a load-balanced endpoint, and the Stellar one returning `closeTime` from `getLatestLedger` (§2.1).
 - `MONITOR_MAX_HEAD_AGE_SECS` (default 600), `MONITOR_STALL_MINUTES` (default 30) and `MONITOR_POLL_FAIL_MINUTES` (default 5): as on the co-signer, so a frozen or failing RPC pages and stops the heartbeat.
 - The contract addresses, `SEPOLIA_COLD`/`STELLAR_COLD`, `STELLAR_HOT`, `STELLAR_PASSPHRASE` and `PAYOUT_ALERT_ABOVE`: the same values as the co-signer's. Take the addresses from the table in §4 and check them on Etherscan and Stellar Expert, never from a SettlX page.
@@ -1129,7 +1154,7 @@ Each quarter:
 
 ## 8. Monitor pages and what to do
 
-The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHOOK_URL`.
+The co-signer host posts each page as `{"text": "<URGENT >…"}` to `ALERT_WEBHOOK_URL`, and emails the same text to `ALERT_EMAIL_TO` (§2.8).
 - A page that cannot be delivered aborts the poll, and is sent again on the next pass (every 30 s). A duplicate page is possible; a lost one is not.
 - Sepolia is read 12 blocks behind the head.
 - The monitor's own death is not a page from the host: the dead-man check (§2.7) alerts when its heartbeat stops.
