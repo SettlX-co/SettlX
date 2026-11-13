@@ -60,6 +60,14 @@ describe('one block per EVM chain', () => {
     expect(() => loadConfig(env({ BASE_SEPOLIA_NEXT_COLD: addr() }))).toThrow('BASE_SEPOLIA_NEXT_COLD needs BASE_SEPOLIA_NEXT_COSIGNER');
   });
 
+  it("refuses a chain whose co-signer key is not the one every other chain signs with", () => {
+    const other = file('evm-other', ethers.Wallet.createRandom().privateKey);
+    expect(() => loadConfig(env({ BASE_SEPOLIA_COSIGNER_KEY_FILE: other })))
+      .toThrow('BASE_SEPOLIA_COSIGNER_KEY_FILE holds another key than SEPOLIA_COSIGNER_KEY_FILE: one co-signer key signs on every EVM chain');
+    // Two files holding the same key are one key.
+    expect(loadConfig(env({ BASE_SEPOLIA_COSIGNER_KEY_FILE: file('evm-copy', evmKey.privateKey) })).evm).toHaveLength(2);
+  });
+
   it("refuses any chain's key in the environment itself, and any chain's key file on a watch-only monitor", () => {
     expect(() => loadConfig(env({ BASE_SEPOLIA_COSIGNER_KEY: evmKey.privateKey }))).toThrow(/BASE_SEPOLIA_COSIGNER_KEY must not be set/);
     expect(() => loadConfig(env({ COSIGNER_WATCH_ONLY: '1', COSIGNER_HMAC_KEY_FILE: undefined, SEPOLIA_COSIGNER_KEY_FILE: undefined })))

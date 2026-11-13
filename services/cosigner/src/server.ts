@@ -230,7 +230,7 @@ export function startServer(d: Deps, port: number, host: string): Promise<Server
       const target = req.url ?? '/';
       const path = target.split('?')[0];
       if (req.method === 'GET' && path === '/v1/keys') {
-        // One key signs on every EVM chain: the first chain's address is the EVM address.
+        // One key signs on every EVM chain (config.ts refuses a chain with another): the first chain's address is the EVM address.
         const evmSigner = d.evm ?? Object.values(d.evmChains ?? {})[0] ?? null;
         return reply(200, { evm: evmSigner?.wallet.address ?? null, stellar: d.stellar?.keypair.publicKey() ?? null });
       }

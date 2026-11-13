@@ -21,8 +21,10 @@ import type { Limits } from './policy';
  * read the same way under its own prefix: BASE_SEPOLIA_RPC, _REGISTRY, ...,
  * _PER_MOVE, _DECIMALS, and <PREFIX>_PAYOUT_ALERT_ABOVE (Sepolia's stays
  * PAYOUT_ALERT_ABOVE). A chain is watched and signed for when its RPC is set.
- * Its <PREFIX>_COSIGNER_KEY_FILE may name the same file as Sepolia's: one key
- * co-signs on every chain.
+ * Its <PREFIX>_COSIGNER_KEY_FILE may name the same file as Sepolia's, and must
+ * hold the same key: one key co-signs on every EVM chain (the one /v1/keys
+ * shows, which the runbook stamps into every chain's factory), and a chain
+ * whose file holds another is refused.
  * PAYOUT_ALERT_ABOVE (required with Sepolia, above 0) is in whole tokens too.
  * At start it is compared with the net leg of a max payout (maxPayout less
  * the fee, monitor.ts checkPayout): a threshold that would miss one is paged
@@ -193,6 +195,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   };
   // Every chain of the registry whose RPC is set, in registry order (Sepolia first).
   const evm = EVM_CHAINS.filter((c) => env[`${c.envPrefix}_RPC`]).map(evmChainConfig);
+  const [first, ...others] = evm.filter((e) => e.signing);
+  for (const e of others) {
+    if (e.signing!.wallet.address !== first.signing!.wallet.address) {
+      throw new Error(`${e.names.prefix}_COSIGNER_KEY_FILE holds another key than ${first.names.prefix}_COSIGNER_KEY_FILE: one co-signer key signs on every EVM chain`);
+    }
+  }
 
   const stellar = env.STELLAR_RPC ? (() => {
     const decimals = decimalsOf('STELLAR', 7);
