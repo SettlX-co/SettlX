@@ -20,7 +20,12 @@ import {
  * Safe, Stellar Lab or the Stellar CLI by a person.
  *
  *   build    the exact proposal the vault expects, printed for review, and a
- *            payload file. EVM: the EIP-712 typed data and digest of
+ *            payload file. EVM: `--amount` is in the token's own base units
+ *            and a move names the token's decimals (`--decimals`, its
+ *            decimals() on the explorer), so the review shows the amount in
+ *            tokens, as /v1/rails/reserves does: on an 18-decimal token a
+ *            figure meant for a 6-decimal one is off by 10^12, and shows it.
+ *            The EIP-712 typed data and digest of
  *            ReserveVault's Transfer / Rescue / AdminRescue / Cancel, plus a
  *            `<out>.eip712.json` any wallet signs with eth_signTypedData_v4
  *            (`cast wallet sign --ledger --data --from-file`). Stellar: the
@@ -116,6 +121,8 @@ export interface EvmPayload {
   chainId: string;
   vault: string;
   to?: string; amount?: string; salt?: string;
+  /** A move's token decimals, as the builder gave them: for the review only (the vault signs base units). */
+  decimals?: number;
   /** The transfer's id: computed for a move, given for a cancel. */
   id: string;
   /** The vault's owners [owner0, owner1, owner2] as read from it, when given: signers are checked against them. */
@@ -140,7 +147,7 @@ const amountOf = (v: unknown): bigint => {
 
 export function buildEvmPayload(i: {
   kind: Kind; chainId: string | bigint; vault: string; to?: string; amount?: string | bigint; salt?: string; id?: string;
-  owners?: string[]; guardian?: string;
+  owners?: string[]; guardian?: string; decimals?: number;
 }): EvmPayload {
   const kind = kindOf(i.kind);
   if (!/^[0-9]{1,15}$/.test(String(i.chainId)) || BigInt(i.chainId) === 0n) fail('chain id must be a positive number');
@@ -151,8 +158,11 @@ export function buildEvmPayload(i: {
   if (i.guardian !== undefined && kind !== 'admin-rescue') fail('a guardian only signs an admin-rescue');
   const guardian = i.guardian === undefined ? undefined : evmAddress('guardian', i.guardian);
   let m: EvmMove;
+  if (i.decimals !== undefined && (!Number.isSafeInteger(i.decimals) || i.decimals < 0 || i.decimals > 77)) {
+    fail("decimals must be the token's decimals, a whole number from 0 to 77");
+  }
   if (kind === 'cancel') {
-    if (i.to !== undefined || i.amount !== undefined || i.salt !== undefined) fail('a cancel takes only the id');
+    if (i.to !== undefined || i.amount !== undefined || i.salt !== undefined || i.decimals !== undefined) fail('a cancel takes only the id');
     if (!isHex32(i.id)) fail('id must be 0x and 32 bytes of hex');
     m = { kind, chainId, vault, id: i.id!.toLowerCase() };
   } else {
@@ -165,6 +175,7 @@ export function buildEvmPayload(i: {
   return {
     format: FORMAT, chain: 'evm', kind, chainId: chainId.toString(), vault,
     ...(m.to ? { to: m.to, amount: m.amount!.toString(), salt: m.salt } : {}),
+    ...(i.decimals !== undefined ? { decimals: i.decimals } : {}),
     id: m.kind === 'cancel' ? m.id! : evmTransferId(m.to!, m.amount!, m.salt!),
     ...(owners ? { owners } : {}), ...(guardian ? { guardian } : {}),
     typedData: evmTypedData(m), digest: evmDigest(m),
@@ -176,7 +187,7 @@ export function checkEvmPayload(p: any): EvmPayload {
   if (p?.format !== FORMAT || p?.chain !== 'evm') fail('not an EVM custody:sign payload');
   const fresh = buildEvmPayload({
     kind: p.kind, chainId: p.chainId, vault: p.vault, to: p.to, amount: p.amount, salt: p.salt,
-    id: p.kind === 'cancel' ? p.id : undefined, owners: p.owners, guardian: p.guardian,
+    id: p.kind === 'cancel' ? p.id : undefined, owners: p.owners, guardian: p.guardian, decimals: p.decimals,
   });
   if (p.id !== fresh.id) fail('the payload\'s id is not the one its fields give');
   if (p.digest !== fresh.digest) fail('the payload\'s digest is not the one its fields give: it was edited');
@@ -611,7 +622,13 @@ export function describe(p: Payload): string[] {
     const label = p.chainId === '11155111' ? 'Sepolia' : evmChainById(p.chainId)?.label;
     out.push(`chain     EVM, chain id ${p.chainId}${label ? ` (${label})` : ''}`, `vault     ${p.vault}`);
     if (p.kind === 'cancel') out.push(`id        ${p.id}`);
-    else out.push(`to        ${p.to}`, `amount    ${p.amount} (token base units)`, `salt      ${p.salt}`, `id        ${p.id}  (transferId(to, amount, salt))`);
+    else {
+      out.push(`to        ${p.to}`, p.decimals !== undefined
+        ? `amount    ${p.amount} token base units = ${ethers.formatUnits(BigInt(p.amount!), p.decimals)} tokens at ${p.decimals} decimals (/v1/rails/reserves shows tokens)`
+        : `amount    ${p.amount} token base units; this payload does not say the token's decimals: `
+          + 'read its decimals() before signing (at 18 decimals an amount is 10^12 times what it is at 6)');
+      out.push(`salt      ${p.salt}`, `id        ${p.id}  (transferId(to, amount, salt))`);
+    }
     if (p.owners) out.push(`owners    ${p.owners.join(', ')}  [owner0, owner1, owner2]`);
     if (p.guardian) out.push(`guardian  ${p.guardian}`);
     out.push(`signs     EIP-712 ${p.typedData.primaryType}, domain {"SettlX reserve vault", "1", ${p.chainId}, ${p.vault}}`);
@@ -645,8 +662,8 @@ function describeSubmission(s: EvmSubmission): string[] {
 
 const USAGE = `custody:sign <build|show|sign|combine> ...  (reads no .env; never sends anything)
 
-build --chain evm --chain-id <id> --vault <0x..> --kind transfer|rescue|admin-rescue --to <0x..> --amount <base units>
-      --salt <0x..32 bytes|new> [--owners <o0,o1,o2>] [--guardian <0x..>] --out <payload.json>
+build --chain evm --chain-id <id> --vault <0x..> --kind transfer|rescue|admin-rescue --to <0x..> --amount <token base units>
+      --decimals <the token's decimals()> --salt <0x..32 bytes|new> [--owners <o0,o1,o2>] [--guardian <0x..>] --out <payload.json>
 build --chain evm --chain-id <id> --vault <0x..> --kind cancel --id <0x..> [--owners <o0,o1,o2>] --out <payload.json>
 build --chain stellar --network testnet|public|"<passphrase>" --vault <C..> --valid-until-ledger <n> --out <payload.json>
       --kind transfer --a <G..> --b <G..> --to <C..|G..> --amount <stroops> --salt <hex|new>
@@ -666,7 +683,7 @@ export async function cli(argv: string[], out: (line: string) => void = (l) => c
     args: rest, strict: true, allowPositionals: false,
     options: {
       chain: { type: 'string' }, 'chain-id': { type: 'string' }, network: { type: 'string' }, vault: { type: 'string' },
-      kind: { type: 'string' }, to: { type: 'string' }, amount: { type: 'string' }, salt: { type: 'string' }, id: { type: 'string' },
+      kind: { type: 'string' }, to: { type: 'string' }, amount: { type: 'string' }, decimals: { type: 'string' }, salt: { type: 'string' }, id: { type: 'string' },
       owners: { type: 'string' }, guardian: { type: 'string' }, admin: { type: 'string' }, a: { type: 'string' }, b: { type: 'string' },
       owner: { type: 'string' }, 'valid-until-ledger': { type: 'string' }, out: { type: 'string' }, payload: { type: 'string' },
       'key-file': { type: 'string' }, sig: { type: 'string', multiple: true }, 'cosigner-sig': { type: 'string' }, source: { type: 'string' }, sequence: { type: 'string' },
@@ -688,7 +705,10 @@ export async function cli(argv: string[], out: (line: string) => void = (l) => c
       const kind = kindOf(need('kind'));
       p = buildEvmPayload({
         kind, chainId: need('chain-id'), vault: need('vault'),
-        ...(kind === 'cancel' ? { id: need('id') } : { to: need('to'), amount: need('amount'), salt: salt('evm') }),
+        ...(kind === 'cancel' ? { id: need('id') } : {
+          to: need('to'), amount: need('amount'), salt: salt('evm'),
+          decimals: /^[0-9]{1,2}$/.test(need('decimals')) ? Number(v.decimals) : fail("--decimals must be the token's decimals, e.g. 6 or 18"),
+        }),
         owners: v.owners?.split(',').map((s) => s.trim()), guardian: v.guardian,
       });
     } else if (v.chain === 'stellar') {

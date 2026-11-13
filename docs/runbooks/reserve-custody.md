@@ -406,7 +406,7 @@ A vote you did not cast, from another guardian, pages `CompromiseVoted` / `cmp_v
      1. Anyone builds the payload, with the owners read from the vault on Etherscan (`owner0()`, `owner1()`, `owner2()`):
         ```bash
         corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer \
-          --to <destination vault> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --out move.json
+          --to <destination vault> --amount <base units> --decimals 6 --salt new --owners <owner0>,<owner1>,<owner2> --out move.json
         ```
         Check the printed digest against the vault's `transferDigest(to, amount, salt)` on Etherscan's Read tab.
      2. The cold key signs `move.eip712.json` on its hardware wallet (`cast wallet sign --ledger --data --from-file move.eip712.json`) and keeps the `0x…` signature.
@@ -500,7 +500,7 @@ The monitor pages every rescue as URGENT, because the co-signer never signs resc
 
 **Owner rescue (1 healthy owner).**
 - **Sepolia:**
-  1. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <stranded vault> --kind rescue --to <target vault> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --out rescue.json`. Check the digest against `rescueDigest(to, amount, salt)` on the Read tab.
+  1. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <stranded vault> --kind rescue --to <target vault> --amount <base units> --decimals 6 --salt new --owners <owner0>,<owner1>,<owner2> --out rescue.json`. Check the digest against `rescueDigest(to, amount, salt)` on the Read tab.
   2. The healthy owner (in practice the cold key) signs `rescue.eip712.json` on its hardware wallet.
   3. `custody:sign combine --payload rescue.json --sig 0x<signature>` prints `proposeRescue(to, amount, salt, sig)`. Anyone submits it on the vault's Write tab.
   4. After the delay, anyone submits `execute(id)` with the printed id.
@@ -520,7 +520,7 @@ The multisig alone cannot do it, and cannot first dismiss the guardians: a guard
 
 - **Sepolia:**
   1. Confirm `healthyOwners() == 0` on the stranded vault. Pick the target vault and the amount.
-  2. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <stranded vault> --kind admin-rescue --to <target vault> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --guardian <senior guardian> --out admin-rescue.json`.
+  2. `corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <stranded vault> --kind admin-rescue --to <target vault> --amount <base units> --decimals 6 --salt new --owners <owner0>,<owner1>,<owner2> --guardian <senior guardian> --out admin-rescue.json`.
      - The domain is `{name: "SettlX reserve vault", version: "1", chainId: 11155111, verifyingContract: <stranded vault>}`.
      - Check the digest against `adminRescueDigest(to, amount, salt)` on the Read tab.
   3. The senior guardian signs `admin-rescue.eip712.json` on their hardware wallet. The tool refuses an owner's signature, and the signature of any guardian but the one named.
@@ -693,8 +693,9 @@ The co-signer's monitor is one process on one host. A guardian can run the same 
 1. Build the payload. Pass `--owners`, read from the vault on Etherscan (`owner0()`, `owner1()`, `owner2()`), and every signature is then checked against the vault's owners:
    ```bash
    corepack pnpm -s custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer \
-     --to <destination> --amount <base units> --salt new --owners <owner0>,<owner1>,<owner2> --out move.json
+     --to <destination> --amount <base units> --decimals 6 --salt new --owners <owner0>,<owner1>,<owner2> --out move.json
    ```
+   `--amount` is in the token's own base units and `--decimals` is the token's `decimals()` on the explorer (Sepolia's test USDC: 6; BNB Smart Chain testnet's token: 18). The review prints the amount in tokens, as `/v1/rails/reserves` shows it: check the two agree before anyone signs.
 2. Check the printed digest against the vault's own view on Etherscan's Read tab: `transferDigest`, `rescueDigest`, `adminRescueDigest` or `cancelDigest`, as printed.
 3. Each signer signs:
    - a hardware wallet: `cast wallet sign --ledger --data --from-file move.eip712.json`, or any wallet with `eth_signTypedData_v4`. Pass the `0x…` signature it prints straight to `combine`;
@@ -1321,8 +1322,8 @@ An EVM signature never expires. The co-signer counts every refill it signed as p
   ```
   The part of `id` after the colon is the transfer id. On Etherscan, the vault's `spent(id)` is false and `pending(id)` is empty for each one still held.
 - **Release one:** propose it, then cancel it.
-  1. The salt is the deal-engine move's `ref`: the `rail_vault_moves` row with the same vault, `to` and amount, for which the vault's `transferId(to, amount, ref)` equals the id.
-  2. Build the payload with that salt: `custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer --to <to> --amount <amount> --salt <ref> --owners <owner0>,<owner1>,<owner2> --out release.json`. Its printed id must equal the audit log's id.
+  1. The salt is the deal-engine move's `ref`: the `rail_vault_moves` row with the same vault, `to` and amount (the row's in mirror units, the log's in token units: the same figure on a 6-decimal token), for which the vault's `transferId(to, amount, ref)` equals the id.
+  2. Build the payload with that salt: `custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer --to <to> --amount <amount> --decimals 6 --salt <ref> --owners <owner0>,<owner1>,<owner2> --out release.json`, with the audit log's amount (token base units). Its printed id must equal the audit log's id.
   3. Owner 0 signs on the deal-engine host: `custody:sign:host owner0 --payload release.json --out owner0.sig.json`. The key is decrypted in memory for that vault only and checked against the vault's recorded owner 0. It is never written or printed.
   4. The cold key signs `release.eip712.json` on its hardware wallet.
   5. `custody:sign combine --payload release.json --sig owner0.sig.json --sig 0x<cold signature>`, and anyone submits `propose`. The page is low priority, because the id is in the co-signer's log.
@@ -1352,7 +1353,7 @@ Its error starts with the cause (`source server key declared`, `source co-signer
 The rest of this section concerns refills.
 - The co-signature is kept in that FAILED row's `signed` column. Do not delete the row.
 - **Only owner 0 declared, destination still listed:** the cold-key ceremony can use it, with `custody:sign` (§4.8):
-  1. `custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer --to <to_address> --amount <amount> --salt <ref> --owners <owner0>,<owner1>,<owner2> --out ceremony.json`, with the row's `to_address`, `amount` and `ref`.
+  1. `custody:sign build --chain evm --chain-id 11155111 --vault <vault> --kind transfer --to <to_address> --amount <amount> --decimals 6 --salt <ref> --owners <owner0>,<owner1>,<owner2> --out ceremony.json`, with the row's `to_address`, `amount` and `ref`. The row's amount is in mirror units (6 decimals): on a chain whose token has more, `--amount` is it times 10^(decimals - 6), and the printed tokens must equal the row's.
   2. The cold key signs `ceremony.eip712.json` on its hardware wallet.
   3. `custody:sign combine --payload ceremony.json --sig 0x<cold signature> --cosigner-sig <the row's signed>`. The tool checks that the stored co-signature is over this very digest and by owner 1, the co-signer (it needs `--owners`), then prints `propose(to, amount, ref, sigCold, <signed>)`. Anyone submits it.
   4. Either let it run and `execute(id)` after the delay, or have the cold key `cancel(id)` (§4.2). Either way the id is spent, and the co-signer stops counting it on its next request.

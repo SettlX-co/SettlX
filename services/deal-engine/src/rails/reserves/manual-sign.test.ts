@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { Account, Address, Keypair, Networks, SorobanDataBuilder, StrKey, TransactionBuilder, hash, xdr } from '@stellar/stellar-sdk';
 import {
-  buildEvmPayload, buildStellarPayload, checkEvmPayload, checkStellarPayload, cli, combineEvm, combineStellarOperation,
+  buildEvmPayload, buildStellarPayload, checkEvmPayload, checkStellarPayload, cli, combineEvm, combineStellarOperation, describe as review,
   evmSignatureFrom, readKeyFile, signEvm, signStellar, stellarEnvelope, stellarPrepared, stellarSignatureFrom,
   stellarSignatureFromRaw, stellarTransferId, type StellarPayload,
 } from './manual-sign';
@@ -172,6 +172,21 @@ describe('EVM: the co-signature (--cosigner-sig) is owner 1\'s', () => {
     const c = buildEvmPayload({ kind: 'cancel', chainId: '31337', vault: HARDHAT.vault, id: HARDHAT.id, owners: HARDHAT.owners });
     const sc = await signEvm(c, o1.privateKey);
     expect(() => combineEvm(c, [], { cosigner: sc })).toThrow(/only a transfer/);
+  });
+});
+
+describe("EVM: the token's decimals in a payload", () => {
+  test('are kept, checked, and only for a move', () => {
+    expect(checkEvmPayload(JSON.parse(JSON.stringify(buildEvmPayload({ kind: 'transfer', ...move, decimals: 18 })))).decimals).toBe(18);
+    for (const decimals of [-1, 78, 6.5]) expect(() => buildEvmPayload({ kind: 'transfer', ...move, decimals })).toThrow(/decimals must be/);
+    expect(() => buildEvmPayload({ kind: 'cancel', chainId: HARDHAT.chainId, vault: HARDHAT.vault, id: HARDHAT.id, decimals: 6 }))
+      .toThrow(/a cancel takes only the id/);
+  });
+
+  test('a payload without them says to read them before signing', () => {
+    const lines = review(buildEvmPayload({ kind: 'transfer', ...move }));
+    expect(lines).toContain(`amount    ${HARDHAT.amount} token base units; this payload does not say the token's decimals: `
+      + 'read its decimals() before signing (at 18 decimals an amount is 10^12 times what it is at 6)');
   });
 });
 
@@ -404,11 +419,11 @@ describe('the command line', () => {
     const out = (l: string) => lines.push(l);
     const payload = join(dir, 'p.json');
     await cli(['build', '--chain', 'evm', '--chain-id', '31337', '--vault', HARDHAT.vault, '--kind', 'transfer', '--to', HARDHAT.to,
-      '--amount', HARDHAT.amount, '--salt', HARDHAT.salt, '--owners', HARDHAT.owners.join(','), '--out', payload], out);
+      '--amount', HARDHAT.amount, '--decimals', '6', '--salt', HARDHAT.salt, '--owners', HARDHAT.owners.join(','), '--out', payload], out);
     expect(lines.join('\n')).toContain(HARDHAT.transferDigest);
     expect(existsSync(join(dir, 'p.eip712.json'))).toBe(true);
     await expect(cli(['build', '--chain', 'evm', '--chain-id', '31337', '--vault', HARDHAT.vault, '--kind', 'transfer', '--to', HARDHAT.to,
-      '--amount', '1', '--salt', 'new', '--out', payload], out)).rejects.toThrow(/exists/);
+      '--amount', '1', '--decimals', '6', '--salt', 'new', '--out', payload], out)).rejects.toThrow(/exists/);
     await cli(['sign', '--payload', payload, '--key-file', keyFile(dir, 'k0', o0.privateKey), '--out', join(dir, 's0.json')], out);
     await cli(['sign', '--payload', payload, '--key-file', keyFile(dir, 'k2', o2.privateKey.slice(2)), '--out', join(dir, 's2.json')], out);
     lines.length = 0;
@@ -420,10 +435,27 @@ describe('the command line', () => {
     for (const k of [o0, o2]) expect(text).not.toContain(k.privateKey.slice(2));
   });
 
+  test("EVM: a move names the token's decimals, and the review shows the amount in tokens as /v1/rails/reserves does", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msign-cli-'));
+    const args = ['build', '--chain', 'evm', '--chain-id', '97', '--vault', HARDHAT.vault, '--kind', 'transfer', '--to', HARDHAT.to,
+      '--amount', '1500000000000000000000', '--salt', 'new'];
+    await expect(cli([...args, '--out', join(dir, 'p.json')], () => {})).rejects.toThrow(/--decimals is required/);
+    const lines: string[] = [];
+    await cli([...args, '--decimals', '18', '--out', join(dir, 'p.json')], (l) => lines.push(l));
+    expect(lines).toContain('amount    1500000000000000000000 token base units = 1500.0 tokens at 18 decimals (/v1/rails/reserves shows tokens)');
+    lines.length = 0;
+    await cli(['show', '--payload', join(dir, 'p.json')], (l) => lines.push(l));
+    expect(lines).toContain('amount    1500000000000000000000 token base units = 1500.0 tokens at 18 decimals (/v1/rails/reserves shows tokens)');
+    // The same figure on a 6-decimal token reads as what it is: a fortune, off by 10^12.
+    lines.length = 0;
+    await cli([...args, '--decimals', '6', '--out', join(dir, 'p6.json')], (l) => lines.push(l));
+    expect(lines).toContain('amount    1500000000000000000000 token base units = 1500000000000000.0 tokens at 6 decimals (/v1/rails/reserves shows tokens)');
+  });
+
   test('a salt of "new" is a fresh 32 bytes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'msign-cli-'));
     await cli(['build', '--chain', 'evm', '--chain-id', '11155111', '--vault', HARDHAT.vault, '--kind', 'rescue', '--to', HARDHAT.to,
-      '--amount', '5', '--salt', 'new', '--out', join(dir, 'p.json')], () => {});
+      '--amount', '5', '--decimals', '6', '--salt', 'new', '--out', join(dir, 'p.json')], () => {});
     expect(JSON.parse(readFileSync(join(dir, 'p.json'), 'utf8')).salt).toMatch(/^0x[0-9a-f]{64}$/);
   });
 
@@ -431,7 +463,7 @@ describe('the command line', () => {
     const dir = mkdtempSync(join(tmpdir(), 'msign-cli-'));
     const payload = join(dir, 'p.json');
     await cli(['build', '--chain', 'evm', '--chain-id', '31337', '--vault', HARDHAT.vault, '--kind', 'transfer', '--to', HARDHAT.to,
-      '--amount', HARDHAT.amount, '--salt', HARDHAT.salt, '--owners', HARDHAT.owners.join(','), '--out', payload], () => {});
+      '--amount', HARDHAT.amount, '--decimals', '6', '--salt', HARDHAT.salt, '--owners', HARDHAT.owners.join(','), '--out', payload], () => {});
     const p = buildEvmPayload({ kind: 'transfer', ...move });
     const [s0, s1, s2] = await Promise.all([o0, o1, o2].map((k) => signEvm(p, k.privateKey)));
     const lines: string[] = [];
