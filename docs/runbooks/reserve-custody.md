@@ -261,7 +261,7 @@ When emails keep failing for longer than `MAIL_FAIL_MINUTES` (default 15), that 
    ```
    Percent-encode any `@`, `:` or `/` in the user or password.
 3. In `/etc/settlx-cosigner/env`: `ALERT_SMTP_URL_FILE=/etc/settlx-cosigner/keys/smtp`, `ALERT_EMAIL_FROM` (an address the provider may send from; SPF and DKIM set for it) and `ALERT_EMAIL_TO`: the SettlX custody mailbox, comma-separated if more than one. Use a mailbox that is read, ideally a group address that reaches the admin team and every guardian.
-4. Restart and confirm the start line says `emailing every page to …`. The next routine page (a proposal, a receipt) must arrive by email within one pass of the webhook.
+4. Restart and confirm the start line says `emailing every page to …`. Every start pages `Co-signer started on <host>: watching …` at low priority: it must arrive on the webhook at once and by email within one pass (30 s). A start nobody planned is worth asking about.
 
 The service refuses to start without these three. Only `COSIGNER_DEV_NO_EMAIL=1` (exactly `1`) lets it start without them, for development. Never set it on the real host.
 

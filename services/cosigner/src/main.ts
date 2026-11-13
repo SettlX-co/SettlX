@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { ethers } from 'ethers';
 import { Address, rpc } from '@stellar/stellar-sdk';
 import { loadConfig } from './config';
@@ -132,6 +133,12 @@ async function main() {
   }
   console.log(`monitor${c.watchOnly ? ' (watch-only)' : ''} watching ${watched.join(', ')}${c.heartbeat ? '' : '; no heartbeat (COSIGNER_DEV_NO_HEARTBEAT=1)'}`
     + (c.mail ? `; emailing every page to ${c.mail.to.join(', ')}${spool!.size ? ` (${spool!.size} left from the last run)` : ''}` : '; no email (COSIGNER_DEV_NO_EMAIL=1)'));
+  // A restart of the custody co-signer is itself worth a look, and the first email proves the mail path works.
+  try {
+    await page(`Co-signer ${c.watchOnly ? 'watch-only monitor ' : ''}started on ${hostname()}: watching ${watched.join(', ')}`, false);
+  } catch (e) {
+    console.error('start page not delivered:', e instanceof Error ? e.message : e);
+  }
   void runMonitor(ticks, () => heartbeat(c.heartbeat), undefined, mailPass);
 }
 
