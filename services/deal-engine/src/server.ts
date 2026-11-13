@@ -10,7 +10,7 @@ import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, 
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { DealContext } from '@settlx/shared';
+import { DealContext, isEvmNetwork } from '@settlx/shared';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
 import cors from '@fastify/cors';
@@ -6025,12 +6025,12 @@ async function depositProgressOf(
   let confirmations: { have: number; need: number } | null = null;
   let via: 'wallet' | 'address' | null = null;
   let forwarded: { tx: string; block: number; confirmations: { have: number; need: number } } | null = null;
-  let blockSeconds = 5;
+  // From the registry, so a row on a chain this deployment no longer runs still has its chain's ETA.
+  const blockSeconds = blockSecondsOf(dep.network ?? 'stellar-testnet');
   try {
     const evm = dep.network ? evmRail(dep.network) : null;
     if (evm) {
       const rail = evm;
-      blockSeconds = rail.chain.blockSeconds;
       const head = await rail.provider.getBlockNumber();
       const elapsed = Math.max(0, (Date.now() - new Date(dep.createdAt).getTime()) / 1000);
       const from = Math.max(rail.startBlock, head - Math.ceil(elapsed / rail.chain.blockSeconds) - 30);
@@ -6058,7 +6058,9 @@ async function depositProgressOf(
       } else {
         confirmations = { have: 0, need: rail.confirmations };
       }
-    } else {
+    } else if (!dep.network || !isEvmNetwork(dep.network)) {
+      // A Stellar deposit (older rows carry no network). An EVM row whose rail is not configured here reads nothing:
+      // its 0x reference is no Stellar account.
       const rail = stellarRail()!;
       const page: any = await rail.horizon.payments().forAccount(dep.accountRef).order('asc').limit(20).call();
       const p = page.records.find((r: any) => r.type === 'payment' && r.to === dep.accountRef && r.asset_code === rail.asset.code);
@@ -6129,7 +6131,8 @@ app.get('/v1/account/withdrawals/latest', { preHandler: requireAuth }, async (re
             paid = { block: rc.blockNumber, at: b ? new Date(b.timestamp * 1000).toISOString() : null,
               confirmations: { have: Math.max(0, head - rc.blockNumber + 1), need: rail.confirmations } };
           }
-        } else {
+        } else if (!isEvmNetwork(network)) {
+          // Only a Stellar payment is looked up on Horizon: an EVM leg whose rail is not configured here reads nothing.
           const tx: any = await stellarRail()!.horizon.transactions().transaction(w.payTx).call();
           // The SDK's `ledger` is a link to follow; the number is `ledger_attr`.
           paid = { block: tx?.ledger_attr, at: tx?.created_at ?? null, confirmations: null };
