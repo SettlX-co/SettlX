@@ -109,11 +109,43 @@ export async function alert(url: string | undefined, text: string, urgent: boole
   if (!r.ok) throw new Error(`alert webhook answered HTTP ${r.status}`);
 }
 
-/** Pings the dead-man check; throws on a network error, a timeout or a non-2xx answer. */
-export async function heartbeat(url: string | undefined): Promise<void> {
+/**
+ * Pings the dead-man check; throws on a network error, a timeout or a non-2xx answer
+ * that outlast the retries. A ping lost on the network or to a 5xx is retried within
+ * the pass (healthchecks.io was unreachable from the co-signer host for single pings,
+ * in bursts, and each missed ping counts against the check's grace); a 4xx means the
+ * URL is wrong and is not retried.
+ */
+export async function heartbeat(url: string | undefined, retryDelaysMs: readonly number[] = [2_000, 5_000]): Promise<void> {
   if (!url) return; // dev only: config requires a URL otherwise
-  const r = await fetch(url, { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) });
-  if (!r.ok) throw new Error(`heartbeat answered HTTP ${r.status}`);
+  let last = '';
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, retryDelaysMs[attempt - 1]));
+    let r: Response;
+    try {
+      r = await fetch(url, { signal: AbortSignal.timeout(RPC_TIMEOUT_MS) });
+    } catch (e) {
+      last = fetchFailure(e);
+      continue;
+    }
+    if (r.ok) return;
+    last = `heartbeat answered HTTP ${r.status}`;
+    if (r.status < 500) break;
+  }
+  throw new Error(last);
+}
+
+/** fetch's own message is a bare "fetch failed"; the reason (ECONNRESET, a TLS or DNS error) is in its cause. */
+function fetchFailure(e: unknown): string {
+  // Read by shape, not instanceof: undici's errors may come from another realm.
+  const message = (x: unknown) => (typeof (x as { message?: unknown })?.message === 'string' ? (x as { message: string }).message : null);
+  const outer = message(e);
+  if (outer === null) return String(e);
+  const cause = (e as { cause?: unknown }).cause;
+  const inner = message(cause);
+  if (inner === null) return outer;
+  const code = (cause as { code?: unknown }).code;
+  return `${outer} (${typeof code === 'string' ? `${code}: ` : ''}${inner})`;
 }
 
 /** A watch that cannot trust what it reads: paged as a stall in its own words, not as a failed poll. */

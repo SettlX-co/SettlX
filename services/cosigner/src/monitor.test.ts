@@ -1039,15 +1039,50 @@ test('heartbeat pings the URL, throws on a non-2xx answer or no answer, and does
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
   const port = (srv.address() as AddressInfo).port;
   try {
-    await heartbeat(`http://127.0.0.1:${port}/ping/abc`);
+    await heartbeat(`http://127.0.0.1:${port}/ping/abc`, [0, 0]);
     expect(hits).toEqual(['GET /ping/abc']);
     status = 503;
-    await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`)).rejects.toThrow(/503/);
+    await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`, [0, 0])).rejects.toThrow(/503/);
   } finally {
     await new Promise((r) => srv.close(r));
   }
-  await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`)).rejects.toThrow();
+  await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`, [0, 0])).rejects.toThrow();
   await expect(heartbeat(undefined)).resolves.toBeUndefined();
+});
+
+test('a heartbeat ping that fails on the network or with a 5xx is retried within the pass, and lands', async () => {
+  const answers = [503, 502, 200];
+  let hits = 0;
+  const srv = createServer((_req, res) => { res.writeHead(answers[hits++] ?? 200); res.end(); });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  try {
+    await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`, [0, 0])).resolves.toBeUndefined();
+    expect(hits).toBe(3);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('a 4xx heartbeat answer is not retried: the URL itself is wrong', async () => {
+  let hits = 0;
+  const srv = createServer((_req, res) => { hits++; res.writeHead(404); res.end(); });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  try {
+    await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`, [0, 0])).rejects.toThrow(/404/);
+    expect(hits).toBe(1);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('a heartbeat that cannot reach the server says why, not just "fetch failed"', async () => {
+  const srv = createServer();
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  await new Promise((r) => srv.close(r));
+  await expect(heartbeat(`http://127.0.0.1:${port}/ping/abc`, [0, 0])).rejects.toThrow(/ECONNREFUSED/);
 });
 
 test('a pass with no watch at all never pings the heartbeat', async () => {
