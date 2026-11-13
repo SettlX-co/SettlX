@@ -5,7 +5,7 @@ import { securex } from '../securex.service';
 import { creditStellarDeposits } from './deposits';
 import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
-import { reserveNetworks, reservesPass } from './reserves';
+import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -164,9 +164,9 @@ async function evmTick(repo: DealRepository, sx: Sx, rail: EvmRail, log: Log) {
     }),
     toMirror,
     sweep: async () => {
-      // With a vault registry the reserve planner spreads the escrow into
-      // vaults; it is not swept whole into one treasury.
-      if (process.env[railVar(rail.chain, 'REGISTRY')]) {
+      // With vaults (factory and registry both set) the reserve planner spreads
+      // the escrow into them; it is not swept whole into one treasury.
+      if (evmVaultsOn(rail.chain)) {
         // Less than one mirror unit left (a token with more decimals) counts as empty: nothing would ever sweep it.
         if ((await toMirror((await rail.token.balanceOf(await rail.escrow.getAddress())) as bigint)) === 0n) {
           await repo.markNetworkCreditsSwept(rail.network, 'swept-to-vaults');

@@ -28,11 +28,12 @@ describe('the six other testnets reach every part of the deal-engine that lists 
     }
   });
 
-  it('run vaults where their factory and registry are set, each with its own pair', () => {
+  it('run vaults where their rail is on and their factory and registry are set, each with its own pair', () => {
     const [co, cold] = [evm(), evm()];
-    const keys = evmReserveKeys({ RAILS_BASE_SEPOLIA_FACTORY: evm(), RAILS_BASE_SEPOLIA_REGISTRY: evm(), RAILS_BASE_SEPOLIA_COSIGNER: co, RAILS_BASE_SEPOLIA_COLD: cold });
+    const on = () => true;
+    const keys = evmReserveKeys({ RAILS_BASE_SEPOLIA_FACTORY: evm(), RAILS_BASE_SEPOLIA_REGISTRY: evm(), RAILS_BASE_SEPOLIA_COSIGNER: co, RAILS_BASE_SEPOLIA_COLD: cold }, on);
     expect([...keys.keys()]).toEqual(['base-sepolia']);
-    expect(() => evmReserveKeys({ RAILS_BNB_TESTNET_FACTORY: evm(), RAILS_BNB_TESTNET_REGISTRY: evm() })).toThrow(/RAILS_BNB_TESTNET_COSIGNER and RAILS_BNB_TESTNET_COLD are required/);
+    expect(() => evmReserveKeys({ RAILS_BNB_TESTNET_FACTORY: evm(), RAILS_BNB_TESTNET_REGISTRY: evm() }, on)).toThrow(/RAILS_BNB_TESTNET_COSIGNER and RAILS_BNB_TESTNET_COLD are required/);
   });
 
   it('are test networks: a short vault delay is allowed on each, with the opt-in', () => {

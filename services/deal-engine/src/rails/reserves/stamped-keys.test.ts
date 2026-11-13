@@ -66,11 +66,13 @@ describe('isSettlxPair', () => {
 
 describe('reserveNetworks: the rails refuse to start a network with vaults whose expected keys are unset', () => {
   it('needs the pair only where vaults run', () => {
-    expect(reserveNetworks({})).toEqual({ stellar: undefined, sepolia: undefined });
-    expect(() => reserveNetworks({ RAILS_SEPOLIA_REGISTRY: evm(), RAILS_SEPOLIA_FACTORY: evm() })).toThrow(/RAILS_SEPOLIA_COSIGNER and RAILS_SEPOLIA_COLD are required/);
-    expect(() => reserveNetworks({ RAILS_STELLAR_REGISTRY: 'C...' })).toThrow(/RAILS_STELLAR_COSIGNER and RAILS_STELLAR_COLD are required/);
+    // Sepolia's rail is on in these: vaults run only on a rail that is (index.ts evmVaultsOn).
+    const on = () => true;
+    expect(reserveNetworks({}, on)).toEqual({ stellar: undefined, sepolia: undefined });
+    expect(() => reserveNetworks({ RAILS_SEPOLIA_REGISTRY: evm(), RAILS_SEPOLIA_FACTORY: evm() }, on)).toThrow(/RAILS_SEPOLIA_COSIGNER and RAILS_SEPOLIA_COLD are required/);
+    expect(() => reserveNetworks({ RAILS_STELLAR_REGISTRY: 'C...' }, on)).toThrow(/RAILS_STELLAR_COSIGNER and RAILS_STELLAR_COLD are required/);
     const [co, cold] = [evm(), evm()];
-    expect(reserveNetworks({ RAILS_SEPOLIA_REGISTRY: evm(), RAILS_SEPOLIA_FACTORY: evm(), RAILS_SEPOLIA_COSIGNER: co, RAILS_SEPOLIA_COLD: cold }))
+    expect(reserveNetworks({ RAILS_SEPOLIA_REGISTRY: evm(), RAILS_SEPOLIA_FACTORY: evm(), RAILS_SEPOLIA_COSIGNER: co, RAILS_SEPOLIA_COLD: cold }, on))
       .toEqual({ stellar: undefined, sepolia: { cosigner: co, cold } });
   });
 });

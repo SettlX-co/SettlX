@@ -19,7 +19,7 @@ function fakeRail() {
       operator: { reset: () => calls.push('reset') },
       escrow: { target: '0xescrow', sweepTo: async (v: string, a: bigint) => { calls.push(`sweepTo ${v} ${a}`); return { hash: '0xs', wait: async () => ({ status: 1 }) }; } },
       payout: { target: '0xpayout', park: async (v: string, a: bigint) => { calls.push(`park ${v} ${a}`); return { hash: '0xp', wait: async () => ({ status: 1 }) }; } },
-      token: { balanceOf: async () => 0n },
+      token: { balanceOf: async () => 0n, decimals: async () => 6n },
     } as any,
   };
 }

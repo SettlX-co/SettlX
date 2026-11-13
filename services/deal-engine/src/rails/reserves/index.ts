@@ -1,7 +1,7 @@
 import type { DealRepository } from '../../deal.repository';
 import { pg } from '../../db/client';
 import { stellarRail } from '../stellar';
-import { EVM_CHAINS } from '@settlx/shared';
+import { EVM_CHAINS, type EvmChainEntry } from '@settlx/shared';
 import { evmRail, railVar, tokenUnitsOf } from '../evm';
 import { DEFAULT_POLICY, hotTarget, type Policy } from './plan';
 import { reservesTick, type MoveRow, type ReserveDriver, type ReserveStore, type VaultRow } from './runner';
@@ -13,8 +13,9 @@ import { classifyStamped, expectedKeysFromEnv, isMovable, SEPOLIA_NETWORK, STELL
  * The rails' reserves, spread and rotated (see plan.ts for the rules).
  *
  *   RAILS_VAULT_ROTATE_DAYS  how old a vault gets before it is replaced (default 30)
- *   RAILS_<prefix>_REGISTRY  an EVM chain's VaultRegistry } both, or that chain has no vaults
- *   RAILS_<prefix>_FACTORY   its VaultFactory              } (Sepolia: RAILS_SEPOLIA_*)
+ *   RAILS_<prefix>_REGISTRY  an EVM chain's VaultRegistry } both, on a rail that is on, or that
+ *   RAILS_<prefix>_FACTORY   its VaultFactory              } chain has no vaults and its escrow
+ *                                                            is swept whole (Sepolia: RAILS_SEPOLIA_*)
  *   RAILS_STELLAR_REGISTRY   the Stellar vault registry contract; without it Stellar has no vaults
  *   RAILS_<prefix>_COSIGNER, RAILS_<prefix>_COLD, RAILS_STELLAR_COSIGNER,
  *   RAILS_STELLAR_COLD (and the _NEXT_ pair during a replacement)
@@ -39,21 +40,37 @@ export function reservePolicy(decimals: number): Policy {
  * network with vaults has no valid pair: the rails then refuse to start
  * (startRails), and nothing builds a driver without one.
  */
-export function reserveNetworks(env: Record<string, string | undefined> = process.env) {
+export function reserveNetworks(env: Record<string, string | undefined> = process.env, railOn?: (network: string) => boolean) {
   const stellar = env.RAILS_STELLAR_REGISTRY ? expectedKeysFromEnv(STELLAR_NETWORK, env) : undefined;
   // Every EVM chain with vaults is checked here; Sepolia's pair keeps its own field for the callers that read it.
-  return { stellar, sepolia: evmReserveKeys(env).get(SEPOLIA_NETWORK) };
+  return { stellar, sepolia: evmReserveKeys(env, railOn).get(SEPOLIA_NETWORK) };
 }
 
 /**
- * Each EVM chain whose reserves run in vaults (RAILS_<prefix>_FACTORY and
- * RAILS_<prefix>_REGISTRY both set), with the stamped pair its vaults must
- * carry. Throws, naming the variables, when such a chain has no valid pair.
+ * Whether `chain`'s reserves run in vaults: its rail is on (`railOn`) and
+ * both RAILS_<prefix>_FACTORY and RAILS_<prefix>_REGISTRY are set. The one
+ * test everywhere: with only one of the two, there is no reserve driver to
+ * spread the escrow into vaults, so it is swept whole like a rail without
+ * vaults (runtime.ts), never left to fill.
  */
-export function evmReserveKeys(env: Record<string, string | undefined> = process.env): Map<string, ExpectedKeys> {
+export function evmVaultsOn(
+  chain: EvmChainEntry, env: Record<string, string | undefined> = process.env,
+  railOn: (network: string) => boolean = (n) => evmRail(n) !== null,
+): boolean {
+  return !!env[railVar(chain, 'FACTORY')] && !!env[railVar(chain, 'REGISTRY')] && railOn(chain.network);
+}
+
+/**
+ * Each EVM chain whose reserves run in vaults (evmVaultsOn), with the
+ * stamped pair its vaults must carry. Throws, naming the variables, when
+ * such a chain has no valid pair; a chain whose rail is off asks nothing.
+ */
+export function evmReserveKeys(
+  env: Record<string, string | undefined> = process.env, railOn?: (network: string) => boolean,
+): Map<string, ExpectedKeys> {
   const out = new Map<string, ExpectedKeys>();
   for (const c of EVM_CHAINS) {
-    if (env[railVar(c, 'FACTORY')] && env[railVar(c, 'REGISTRY')]) out.set(c.network, expectedKeysFromEnv(c.network, env));
+    if (evmVaultsOn(c, env, railOn)) out.set(c.network, expectedKeysFromEnv(c.network, env));
   }
   return out;
 }

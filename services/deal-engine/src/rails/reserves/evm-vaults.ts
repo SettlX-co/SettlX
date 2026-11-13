@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ethers } from 'ethers';
-import { MIRROR_UNITS, type TokenUnits } from '@settlx/shared';
+import type { TokenUnits } from '@settlx/shared';
 import { notSent, NotSent } from '../outcome';
-import type { EvmRail } from '../evm';
+import { tokenUnitsOf, type EvmRail } from '../evm';
 import { cosignerPost } from './cosigner';
 import type { Cosignature, DestinationState, Finding, MoveRow, ReserveDriver, VaultRow } from './runner';
 import { ForeignStampedKeys, isSettlxPair, type ExpectedKeys } from './stamped-keys';
@@ -12,7 +12,8 @@ import { ForeignStampedKeys, isSettlxPair, type ExpectedKeys } from './stamped-k
  * Reserve vaults on an EVM chain, custody v2: one driver per configured chain
  * with vaults (rails/reserves/index.ts). The planner and the runner work in
  * mirror units; this driver reads balances in mirror units (rounded down) and
- * sends exactly the token units they stand for (`units`).
+ * sends exactly the token units they stand for (`units`: the token's own
+ * decimals, read from it, unless a caller gives others).
  *
  * Each vault is built by the VaultFactory and owned by [owner0, cosigner,
  * cold]. owner0 is a fresh key per vault, generated here, and it is the only
@@ -115,7 +116,8 @@ export function evmReserveDriver(
   opts: { network?: string; units?: () => Promise<TokenUnits> } = {},
 ): ReserveDriver {
   const network = opts.network ?? rail.network;
-  const units = opts.units ?? (async () => MIRROR_UNITS);
+  // Never assumed: a token with 18 decimals moved as if it had 6 would move 10^12 times too little.
+  const units = opts.units ?? (() => tokenUnitsOf(rail));
   /** Mirror units to the token units a contract call takes, exactly. */
   const tok = async (v: bigint) => (await units()).toToken(v);
   /** A token balance in mirror units, rounded down. */
