@@ -10,3 +10,5 @@ export * from './prf';
 export * from './strkey';
 export * from './ed25519';
 export * from './cosigner-auth';
+export * from './evm-chains';
+export * from './token-units';
