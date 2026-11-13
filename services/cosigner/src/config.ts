@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { ethers } from 'ethers';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { EVM_CHAINS, type EvmChainEntry } from '@settlx/shared';
 import type { Limits } from './policy';
 
 /**
@@ -15,6 +16,13 @@ import type { Limits } from './policy';
  * units: SEPOLIA_DECIMALS (default 6, test USDC) and STELLAR_DECIMALS
  * (default 7: Stellar Asset Contract amounts are in stroops). At start each is
  * compared with the token's own decimals, and a mismatch stops the service.
+ *
+ * Every other EVM chain of the registry (@settlx/shared evm-chains.ts) is
+ * read the same way under its own prefix: BASE_SEPOLIA_RPC, _REGISTRY, ...,
+ * _PER_MOVE, _DECIMALS, and <PREFIX>_PAYOUT_ALERT_ABOVE (Sepolia's stays
+ * PAYOUT_ALERT_ABOVE). A chain is watched and signed for when its RPC is set.
+ * Its <PREFIX>_COSIGNER_KEY_FILE may name the same file as Sepolia's: one key
+ * co-signs on every chain.
  * PAYOUT_ALERT_ABOVE (required with Sepolia, above 0) is in whole tokens too.
  * At start it is compared with the net leg of a max payout (maxPayout less
  * the fee, monitor.ts checkPayout): a threshold that would miss one is paged
@@ -57,11 +65,13 @@ import type { Limits } from './policy';
 /** MONITOR_MAX_HEAD_AGE_SECS when unset; the monitor's own default too. */
 export const DEFAULT_MAX_HEAD_AGE_SECS = 600;
 
-const FORBIDDEN = ['COSIGNER_HMAC_KEY', 'SEPOLIA_COSIGNER_KEY', 'STELLAR_COSIGNER_SECRET'];
+const SEPOLIA = 'ethereum-sepolia';
+/** Never in the environment itself: the HMAC key, every EVM chain's co-signer key, Stellar's. */
+const FORBIDDEN = ['COSIGNER_HMAC_KEY', ...EVM_CHAINS.map((c) => `${c.envPrefix}_COSIGNER_KEY`), 'STELLAR_COSIGNER_SECRET'];
 /** Not a signing key, but it holds the SMTP password: read from a file, like the keys, on every monitor. */
 const SECRET_FILES = ['ALERT_SMTP_URL'];
 const EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/;
-const NEXT = ['SEPOLIA_NEXT_COSIGNER', 'SEPOLIA_NEXT_COLD', 'STELLAR_NEXT_COSIGNER', 'STELLAR_NEXT_COLD'];
+const NEXT = [...EVM_CHAINS.flatMap((c) => [`${c.envPrefix}_NEXT_COSIGNER`, `${c.envPrefix}_NEXT_COLD`]), 'STELLAR_NEXT_COSIGNER', 'STELLAR_NEXT_COLD'];
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   for (const k of [...FORBIDDEN, ...SECRET_FILES]) if (env[k]) throw new Error(`${k} must not be set: put the key in a file and set ${k}_FILE`);
@@ -125,7 +135,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 
   // What only the signing co-signer has: its listener and the key the deal-engine authenticates with.
   // A monitor with nothing to watch would ping its heartbeat while watching nothing.
-  if (!env.SEPOLIA_RPC && !env.STELLAR_RPC) throw new Error('at least one of SEPOLIA_RPC / STELLAR_RPC is required');
+  const evmRpcs = EVM_CHAINS.map((c) => `${c.envPrefix}_RPC`);
+  if (!evmRpcs.some((k) => env[k]) && !env.STELLAR_RPC) {
+    const others = evmRpcs.filter((k) => k !== 'SEPOLIA_RPC');
+    throw new Error(`at least one of SEPOLIA_RPC / STELLAR_RPC is required${others.length ? ` (or another EVM chain's: ${others.join(', ')})` : ''}`);
+  }
 
   const signer = watchOnly ? null : (() => {
     const hmacHex = file('COSIGNER_HMAC_KEY_FILE');
@@ -134,31 +148,49 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     return { listen: { host: need('COSIGNER_HOST'), port }, hmacKey: Buffer.from(hmacHex, 'hex') };
   })();
 
-  // Checked against the token's own decimals at start (start.ts checkDecimals).
-  const sepolia = env.SEPOLIA_RPC ? (() => {
-    const decimals = decimalsOf('SEPOLIA', 6);
-    const cold = evmAddress('SEPOLIA_COLD');
+  /**
+   * One EVM chain's block, under its registry prefix (Sepolia: SEPOLIA_*, and
+   * PAYOUT_ALERT_ABOVE unprefixed, as before the registry). Its decimals are
+   * checked against the token's own at start (start.ts checkDecimals).
+   */
+  const evmChainConfig = (chain: EvmChainEntry) => {
+    const P = chain.envPrefix;
+    const sepolia = chain.network === SEPOLIA;
+    const alertVar = sepolia ? 'PAYOUT_ALERT_ABOVE' : `${P}_PAYOUT_ALERT_ABOVE`;
+    const decimals = decimalsOf(P, 6);
+    const cold = evmAddress(`${P}_COLD`);
     const signing = watchOnly ? null : (() => {
+      const k = `${P}_COSIGNER_KEY_FILE`;
       let wallet: ethers.Wallet;
-      try { wallet = new ethers.Wallet(file('SEPOLIA_COSIGNER_KEY_FILE')); } catch (e) {
-        if (e instanceof Error && e.message.startsWith('SEPOLIA_COSIGNER_KEY_FILE')) throw e;
-        throw new Error('SEPOLIA_COSIGNER_KEY_FILE does not hold a valid private key');
+      try { wallet = new ethers.Wallet(file(k)); } catch (e) {
+        if (e instanceof Error && e.message.startsWith(k)) throw e;
+        throw new Error(`${k} does not hold a valid private key`);
       }
-      const next = nextPair('SEPOLIA', wallet.address, cold, evmAddress, (a, b) => a.toLowerCase() === b.toLowerCase());
-      return { wallet, limits: limits('SEPOLIA', decimals), ...next };
+      const next = nextPair(P, wallet.address, cold, evmAddress, (a, b) => a.toLowerCase() === b.toLowerCase());
+      return { wallet, limits: limits(P, decimals), ...next };
     })();
     return {
-      rpc: need('SEPOLIA_RPC'), registry: evmAddress('SEPOLIA_REGISTRY'), factory: evmAddress('SEPOLIA_FACTORY'),
-      token: evmAddress('SEPOLIA_TOKEN'), hot: evmAddress('SEPOLIA_PAYOUT'), escrow: evmAddress('SEPOLIA_ESCROW'),
-      cold, startBlock: int('SEPOLIA_START_BLOCK'), decimals,
+      network: chain.network,
+      chainId: BigInt(chain.chainId),
+      /** How pages, logs and start-up errors name the chain: Sepolia keeps the names guardians already know. */
+      names: { label: sepolia ? 'Sepolia' : chain.label, prefix: P, alertVar },
+      /** The monitor's files are <audit>.<fileTag>-cursor and -vaults: Sepolia's keep their names. */
+      fileTag: sepolia ? 'sepolia' : chain.network,
+      /** The widest log window asked of this chain's RPC (its registry entry). */
+      span: chain.maxRange,
+      rpc: need(`${P}_RPC`), registry: evmAddress(`${P}_REGISTRY`), factory: evmAddress(`${P}_FACTORY`),
+      token: evmAddress(`${P}_TOKEN`), hot: evmAddress(`${P}_PAYOUT`), escrow: evmAddress(`${P}_ESCROW`),
+      cold, startBlock: int(`${P}_START_BLOCK`), decimals,
       payoutAlertAbove: (() => {
-        const v = amount('PAYOUT_ALERT_ABOVE', decimals);
-        if (v <= 0n) throw new Error('PAYOUT_ALERT_ABOVE must be above 0');
+        const v = amount(alertVar, decimals);
+        if (v <= 0n) throw new Error(`${alertVar} must be above 0`);
         return v;
       })(),
       signing,
     };
-  })() : null;
+  };
+  // Every chain of the registry whose RPC is set, in registry order (Sepolia first).
+  const evm = EVM_CHAINS.filter((c) => env[`${c.envPrefix}_RPC`]).map(evmChainConfig);
 
   const stellar = env.STELLAR_RPC ? (() => {
     const decimals = decimalsOf('STELLAR', 7);
@@ -212,7 +244,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       }
       return Number(v);
     })(),
-    sepolia,
+    evm,
+    /** Sepolia's block by its own name (the same object as in `evm`), as the tests and older code read it. */
+    sepolia: evm.find((e) => e.network === SEPOLIA) ?? null,
     stellar,
   };
 }
