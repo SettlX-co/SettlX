@@ -9,18 +9,25 @@
 
 ## The short version
 
-Your money sits in an account that needs **two independent signatures** to move — and
-SettlX only holds one of them. Your documents are encrypted, each with its own key.
-The public ledger records that a payment happened and how much, but **never who you
-are, what you are shipping, or where it is going**.
+Your money sits in an escrow that needs **two signatures out of three** to move —
+yours, your counterparty's and SettlX's — and SettlX only holds one of them. Your
+documents are encrypted, each with its own key. The public ledger records that a
+payment happened and how much, but **never who you are, what you are shipping, or
+where it is going**.
 
-**Nobody but the counterparties can read your deal. Records the law requires are kept
-by compliance alone, for the legal retention period only, and then destroyed
-verifiably.** Those records are who traded, when, and how much — never what was agreed
-*(section 2)*.
+Every deal runs in one of two modes, agreed with SettlX before you trade:
+
+- **Private** (shown as *Privé*): **only the counterparties and SettlX can read your
+  deal, and once it closes its content is erased, beyond anyone's reach, ours
+  included.** Records the law requires are kept by compliance alone, for the legal
+  retention period only, and then destroyed verifiably. Those records are who traded,
+  when, and how much — never what was agreed *(section 2)*.
+- **Public**: the deal is kept for good, encrypted on our disks and readable by you,
+  your counterparty, SettlX and compliance. It can be paid in fiat through the bank as
+  well as in crypto, and each payment goes straight to your wallet or bank account.
 
 There is a limit to that confidentiality, and this document is specific about where
-it is. Section 4 is the part most vendors leave out.
+it is. Section 3 is the part most vendors leave out.
 
 ---
 
@@ -28,7 +35,7 @@ it is. Section 4 is the part most vendors leave out.
 
 ### Nobody can move it alone — including us
 
-Every deal gets its own escrow account. Three keys can sign for it:
+Every deal has its own escrow. Three keys can sign for it:
 
 - **The buyer**
 - **The seller**
@@ -39,19 +46,30 @@ your money on its own. Neither can an attacker who steals one key. Buyer and sel
 together can settle a deal without SettlX at all; SettlX's key is the tie-breaker
 when one side stalls or a dispute is resolved.
 
-**Banque Delubac holds no key.** It is the fiat custodian: it holds money in euros
-and executes the payment instructions SettlX sends it, but it is not a signer on the
-escrow. *(Escrows opened before 18 September 2026 were built with a different set —
-SettlX, Banque Delubac and an offline arbitration key. Those keep the set they were
-created with; a deployed escrow's signers cannot be changed.)*
+**Banque Delubac holds no key.** It is the fiat custodian: on a deal paid in euros it
+holds the money and sends the wires SettlX orders, but it is not a signer on the
+escrow and approves nothing. *(Escrows opened on Stellar before 18 September 2026
+were built with a different set — SettlX, Banque Delubac and an offline arbitration
+key. Those keep the set they were created with; a deployed escrow's signers cannot be
+changed.)*
 
-The account's own original master key — the one that would normally have full control
-— is switched off permanently. There is no override, no admin button, no
-"exceptional circumstances" path. The two-signature rule is the only way funds move.
+There is no override, no administrator who can move money, no "exceptional
+circumstances" path. The escrow has one administrative role: it opens deals, and it
+can cancel a deal only while nothing has been paid into it. Replacing a party's
+address after they lose their key needs a signature from that address and one from
+their counterparty, and then waits a fixed period during which the counterparty can
+still cancel it. The two-signature rule is the only way funds move.
 
-This is what *non-custodial* means in practice: your money is never on SettlX's
-balance sheet, and SettlX going bankrupt, being hacked, or simply disappearing does
-not put it at risk.
+This is what *non-custodial* means in practice: while your money is in a deal it is
+never on SettlX's balance sheet, and SettlX going bankrupt, being hacked, or simply
+disappearing does not put it at risk.
+
+**Between deals, the two modes differ.** A public deal keeps no balance at all: each
+payment goes from the escrow straight to the wallet or bank account named on the
+deal. In private mode a company keeps a balance between deals, and that balance is
+held by SettlX on its behalf — in SettlX's own wallet on SecureX, backed by vaults on
+each chain that need two of three keys and a 24-hour wait to move. That is custody,
+and we say so.
 
 ### The rules are enforced by code, not by our word
 
@@ -61,11 +79,14 @@ conditions that are checked on every single payment, by the network, automatical
 
 **Money cannot go where it should not:**
 
+- The price can only ever be paid to the buyer or the seller. No combination of
+  signatures, SettlX's included, can send it anywhere else.
 - A release can never exceed the invoice total.
 - The contingency buffer cannot be spent on the seller's invoice, and the seller's
   invoice cannot be paid out of the buffer. The two pots stay separate.
 - The platform fee is fixed when the deal is created and can never be raised
-  afterwards.
+  afterwards. It is taken out of the guaranty fund at the moment buyer and seller
+  both sign to activate the deal — never out of the price.
 - Combined buffer payouts can never exceed the agreed allowance.
 - Every payout carries a reference that can only ever execute once — the same payment
   cannot be made twice, by accident or otherwise.
@@ -79,23 +100,36 @@ conditions that are checked on every single payment, by the network, automatical
 - Each approver must provide genuine authorisation — a listed signer is not enough,
   they have to actually sign.
 
-**The buyer can always get their money back:**
+**Nobody can hold the money hostage — including us:**
 
 This is the most important cluster, and the one worth reading twice.
 
-- After the refund deadline passes, **the buyer can recover the funds with no
-  signatures from anyone.** Not from SettlX, not from the bank. The escrow simply
-  releases back to the buyer on a timelock.
-- The buyer can always recover the contingency buffer without the platform's
-  involvement.
-- Small payments cannot be used to stall. Each validated milestone extends the
-  deadline, but there is a hard ceiling that cannot be pushed past — so nobody can
-  keep an escrow open indefinitely by drip-feeding tiny releases.
+- Every deal has a **refund window**, chosen when it is created: 14, 30, 60, 90, 120
+  or 180 days. Until it ends, any two of the three keys decide. If the seller stalls,
+  the buyer and SettlX can return what is left to the buyer; if the buyer stalls, the
+  seller and SettlX can release what is due.
+- **Once the window has passed, SettlX's key stops counting.** Buyer and seller decide
+  between them, and nothing SettlX does — or fails to do — can block them.
+- The window is fixed when the deal is created. No payment extends it, so nobody can
+  keep an escrow open by drip-feeding small releases.
+- Either party can raise a dispute on their own. SettlX cannot.
+- Whatever is left of the guaranty fund goes back to the buyer when the deal closes,
+  whether it settles or is refunded.
 - A dispute mid-deal refunds only what is left, correctly, without disturbing what has
   already been legitimately released.
 
-**In plain terms: if SettlX ceased to exist tomorrow, the buyer's funds return to the
-buyer automatically once the deadline passes. No cooperation from us required.**
+What the window does **not** do is give the buyer a refund on their own. Deals settle
+on SecureX, and there every movement needs two signatures. A buyer whose seller has
+disappeared should come to SettlX before the window ends; after it, the seller's
+signature is needed.
+
+**In plain terms: if SettlX ceased to exist tomorrow, nothing in the escrow would
+depend on us once the refund window had passed. Buyer and seller could settle or
+refund the deal between them, with no cooperation from us.**
+
+*Deals settled on Stellar use a different contract with a stronger exit for the
+buyer: after the deadline the buyer can recover the funds with no signatures from
+anyone, and each validated milestone extends that deadline up to a hard ceiling.*
 
 ### Nothing can be quietly rewritten afterwards
 
@@ -150,8 +184,10 @@ transaction for years after it ends. So every deal is split in two.
   chain, with its addresses and transaction reference; the goods only as a category
   and a customs (HS) code, with the countries they leave and reach. Nothing commercial:
   not the description, not the prices, not the terms, not the documents.
-- **The commercial content:** everything else. On SecureX it is erased with the deal's
-  key once the deal is closed and nothing is left on it *(section 3.5)*.
+- **The commercial content:** everything else. In private mode it is erased with the
+  deal's key once the deal is closed and nothing is left on it *(section 3.5)*. In
+  public mode it is kept for good, encrypted, and readable by the parties, SettlX and
+  compliance.
 
 The record is encrypted under a key of its own — not the application's key and not
 the deal's key, so destroying a deal never destroys it. Only SettlX compliance can open
@@ -226,9 +262,10 @@ SettlX and the deal's own participants.** Every access by SettlX is authenticate
 logged with the person, the document, and the reason, and unusual bulk access raises
 an alert.
 
-On SecureX this lasts while the deal does. Once a closed deal is erased, its documents
-and terms can no longer be opened by anyone, SettlX included; what remains is the
-compliance record *(section 2)*, which holds none of them.
+In private mode this lasts while the deal does. Once a closed deal is erased, its
+documents and terms can no longer be opened by anyone, SettlX included; what remains
+is the compliance record *(section 2)*, which holds none of them. A public deal is
+never erased, so this access lasts as long as the deal is kept.
 
 What we will never claim: "end-to-end encrypted" or "zero-knowledge." We hold keys.
 Anyone in this market telling you otherwise while also offering arbitration is
@@ -281,7 +318,8 @@ they were created with.
 
 ### 3.5 The law's record outlives the deal
 
-Erasing a closed deal removes what was agreed — never the fact that it happened.
+Erasing a closed private deal removes what was agreed — never the fact that it
+happened. *(Public deals are not erased at all.)*
 Who traded with whom, when, and how much stays in the compliance register for the
 legal retention period, readable by SettlX compliance alone and handed to a regulator
 who asks with legal standing. Then it is destroyed.
@@ -316,7 +354,7 @@ honest picture.
 The information that identifies a trade is not on the ledger. What remains is a
 number with nothing to connect it to.
 
-And inside SettlX, after a SecureX deal closes and is erased:
+And inside SettlX, after a private deal closes and is erased:
 
 | Could someone find out… | After erasure? |
 |---|---|
@@ -331,13 +369,14 @@ Confidence in the above depends on knowing which parts are running.
 
 | | Status |
 |---|---|
-| Per-deal escrow, 2-of-3 multisig, master key disabled | **Live**, verified on-chain |
+| Escrow needing two of three signatures (buyer, seller, SettlX); no administrator able to move money | **Live**, verified on-chain |
 | All escrow rules in section 1, enforced by contract | **Live**, full test coverage |
-| Timelock refund to buyer without signatures | **Live** |
+| Refund window: once it has passed, SettlX's key no longer counts | **Live** on SecureX. On Stellar the buyer can also refund alone after the deadline |
+| Public and private modes; public deals paid out automatically to the wallet or bank account named on the deal | **Live on the devnet** |
 | Hash-chained audit log with verification | **Live** |
 | Document encryption (individual key per document) | **Live** |
 | Field-level encryption of deal content and PII | **Partly wired** — core tables done, several remaining |
-| Encrypted documents held outside public storage | **In progress** |
+| Encrypted documents held outside public storage | **Live** for new documents. Documents stored before the move are still on public IPFS, encrypted |
 | Document access control (who may open what) | **In progress** — being hardened, not yet complete |
 | Fresh, single-use address per deal *(section 3.4)* | **Live** — enforced by the escrow on SecureX; on for new deals on Stellar |
 | Buyer and seller hold their own escrow keys *(section 1)* | **Live on SecureX** — derived in your browser from your key vault; SettlX never holds them. **On Stellar, not yet by default** — see below |
@@ -345,7 +384,7 @@ Confidence in the above depends on knowing which parts are running.
 | Compliance register: separate key, reason + security key to open, every opening logged, destroyed after retention *(section 2)* | **Live** on the devnet |
 | Sanctions re-screening of both parties before funding | **Live** |
 | HS code and countries of origin and destination required to open a deal | **Live** |
-| Erasure of a closed SecureX deal's commercial content | **Live on the devnet**, only where compliance records are kept |
+| Erasure of a closed private deal's commercial content | **Live on the devnet**, only where compliance records are kept |
 | SecureX ledger readable by the platform alone (no public node access) | **Live** |
 | Key custody moved to HSM/KMS | **Planned** |
 
