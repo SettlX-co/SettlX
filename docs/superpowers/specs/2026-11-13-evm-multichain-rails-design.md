@@ -1,12 +1,11 @@
-# More EVM chains on SecureX: one chain registry — design
+# Six more EVM chains on SecureX: one chain registry — design
 
 **Status:** approved approach (A), 2026-11-13. Branch: `reserve-custody`.
 
 ## Goal
 
-SecureX takes money in and pays it out on seven more EVM chains besides Ethereum:
-Base, BNB Chain, Avalanche C-Chain, Polygon PoS, Arbitrum One, Optimism and
-Robinhood Chain. Each works exactly as Ethereum does today, in both directions:
+SecureX takes money in and pays it out on six more EVM chains besides Ethereum:
+Base, BNB Chain, Avalanche C-Chain, Polygon PoS, Arbitrum One and Optimism. Each works exactly as Ethereum does today, in both directions:
 
 - deposits into a company account (private mode) and into a public crypto deal;
 - withdrawals from a company account and public-deal payouts and refunds;
@@ -29,7 +28,8 @@ On the devnet each chain is its testnet. Mainnet is out of scope here.
 
 ## Not in scope
 
-Solana (its own rail, next spec); inspection providers (waiting for the Outspection
+Robinhood Chain (it has no USDC, only USDG, decided 2026-11-13); Solana (its own rail,
+next spec); inspection providers (waiting for the Outspection
 API); mainnet deploys; moving funds between chains (no bridge).
 
 ## The chain registry
@@ -65,10 +65,6 @@ Devnet entries:
 | `avalanche-fuji` | Avalanche Fuji | 43113 | `AVALANCHE_FUJI` | Circle testnet USDC |
 | `polygon-amoy` | Polygon Amoy | 80002 | `POLYGON_AMOY` | Circle testnet USDC |
 | `bnb-testnet` | BNB Smart Chain testnet | 97 | `BNB_TESTNET` | SettlX test token |
-| `robinhood-testnet` | Robinhood Chain testnet | confirmed at implementation | `ROBINHOOD_TESTNET` | Circle testnet USDC if deployed there, else the test token |
-
-Robinhood Chain's entry is added only once its chain id, RPC, Safe deployment and
-token are confirmed on chain; until then the other six ship without it.
 
 `ethereum-sepolia` keeps its network id and its `RAILS_SEPOLIA_*` / `SEPOLIA_*` env
 names, so the running devnet needs no env change and no data migration. A chain is
@@ -143,7 +139,7 @@ token 18 decimals on purpose.
 ### Contracts and deploy (`private blockchain`)
 
 - `VaultRegistry._isTestChain`, `ReserveVault._isTestChain` and `TEST_CHAINS` in
-  `custody-v2.ts` add the six testnet chain ids (and Robinhood's once confirmed), so the
+  `custody-v2.ts` add the six testnet chain ids, so the
   testnets get the devnet floors (short vault delay, short guardian removal).
 - `deploy-custody-v2.ts`: `MAX_PAYOUT` is parsed with the token's decimals, read from the
   token.
@@ -162,7 +158,7 @@ token 18 decimals on purpose.
 2. **Base Sepolia as the pilot.** User creates the Safe; deploy custody v2; configure
    deal-engine and co-signer; a deposit, a public deal paid out on Base, and a split
    withdrawal Sepolia + Base pass end to end; `custody:check` PASS for both chains.
-3. **The other five testnets, then Robinhood.** Same steps per chain; each chain is
+3. **The other five testnets.** Same steps per chain; each chain is
    turned on only after its own end-to-end pass.
 
 ## Testing
@@ -189,6 +185,6 @@ token 18 decimals on purpose.
   paid endpoint can replace a public one.
 - **Gas.** The deployer, the operator and each deposit address's top-up need that
   chain's gas token; the user funds the deployer and operator from faucets per chain.
-- **Co-signer host.** Seven more watches on the 1 GB host shared with the Yamale node.
+- **Co-signer host.** Six more watches on the 1 GB host shared with the Yamale node.
   Each watch is one poll every 30 s; memory is checked after the pilot, before the
   other five.
