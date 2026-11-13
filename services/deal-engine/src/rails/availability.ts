@@ -30,6 +30,31 @@ export interface RailLimits {
   maxPerWithdrawal: bigint | null;
 }
 
+/** What a rail that cannot be read now offers: nothing (readEachRail). */
+export function unreadableRail(network: Network): RailLimits & { now: bigint } {
+  return { network, backing: 0n, capacity: 0n, queued: 0n, maxPerWithdrawal: 0n, now: 0n };
+}
+
+/**
+ * Each rail's figures, read rail by rail: one whose chain does not answer
+ * (its hot balance, its max payout, its vaults) gets `unreadable(network)`
+ * and a warning, so one chain's outage takes that chain out of what can be
+ * withdrawn, instead of failing every chain's withdrawal terms.
+ */
+export async function readEachRail<T>(
+  networks: Network[], read: (network: Network) => Promise<T>, unreadable: (network: Network) => T,
+  warn: (msg: string, detail: unknown) => void,
+): Promise<T[]> {
+  return Promise.all(networks.map(async (network) => {
+    try {
+      return await read(network);
+    } catch (e) {
+      warn(`${network}: could not read the rail; it pays nothing out until it can be read`, String(e));
+      return unreadable(network);
+    }
+  }));
+}
+
 /** What the rail can pay out now, across all the payments asked of it. */
 export function freeOn(r: RailLimits): bigint {
   const free = (r.backing < r.capacity ? r.backing : r.capacity) - r.queued;

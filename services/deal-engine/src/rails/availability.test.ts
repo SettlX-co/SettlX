@@ -1,4 +1,4 @@
-import { availableOn, checkLegs, proposeSplit, type RailLimits } from './availability';
+import { availableOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './availability';
 
 const M = 1_000_000n * 1_000_000n; // one million, in 6-decimal units
 const fmt = (v: bigint) => (Number(v) / 1e6).toString();
@@ -65,5 +65,20 @@ describe('what each rail can pay, and the split', () => {
     expect(checkLegs(r, [{ network: 'stellar-testnet', amount: M }, { network: 'ethereum-sepolia', amount: M }], M, 6, fmt)).toMatch(/holds/);
     expect(checkLegs(r, [{ network: 'stellar-testnet', amount: M }, { network: 'ethereum-sepolia', amount: M }], 2n * M, 6, fmt)).toBeNull();
     expect(proposeSplit(r, 2n * M + 1n)).toBeNull();
+  });
+});
+
+describe('one rail that cannot be read', () => {
+  it('pays nothing out and is logged, and the other rails keep their figures', async () => {
+    const warned: Array<[string, unknown]> = [];
+    const limits = await readEachRail(['ethereum-sepolia', 'base-sepolia', 'stellar-testnet'], async (network) => {
+      if (network === 'base-sepolia') throw new Error('rpc down');
+      return { network, backing: 3n * M, capacity: 3n * M, queued: 0n, maxPerWithdrawal: null, now: 3n * M };
+    }, unreadableRail, (msg, detail) => { warned.push([msg, detail]); });
+    expect(limits.map((l) => l.network)).toEqual(['ethereum-sepolia', 'base-sepolia', 'stellar-testnet']);
+    expect(limits[1]).toEqual({ network: 'base-sepolia', backing: 0n, capacity: 0n, queued: 0n, maxPerWithdrawal: 0n, now: 0n });
+    expect(warned).toEqual([['base-sepolia: could not read the rail; it pays nothing out until it can be read', 'Error: rpc down']]);
+    expect(availableOn(limits[1])).toBe(0n);
+    expect(proposeSplit(limits, 5n * M)!.map((l) => l.network).sort()).toEqual(['ethereum-sepolia', 'stellar-testnet']);
   });
 });

@@ -36,7 +36,7 @@ import { startRails, availableRails, RAILS_EVERY_MS, type Network } from './rail
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
 import { checkEvmTokens, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
-import { freeOn, checkLegs, proposeSplit, type RailLimits } from './rails/availability';
+import { freeOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
 import { applyReserve, reservedByChain } from './rails/reserve';
 import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
@@ -6498,12 +6498,16 @@ async function publicReserved(decimals: number): Promise<Map<string, bigint>> {
   return reservedByChain(await repo.publicReserveRows(decimals));
 }
 
-/** What each rail holds and owes, before the public reserve is set aside. */
+/**
+ * What each rail holds and owes, before the public reserve is set aside. A
+ * rail that cannot be read now offers nothing (readEachRail): one chain's
+ * outage never fails the other chains' withdrawals.
+ */
 async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigint }>> {
   const sx = securex()!.sx;
   const decimals = (await securexEnv()).decimals;
   const drivers = reserveDrivers(decimals);
-  return Promise.all(availableRails().map(async (network) => {
+  return readEachRail(availableRails(), async (network) => {
     const driver = drivers.find((d) => d.network === network);
     const hot = await hotBalanceOf(network, decimals);
     const inVaults = driver
@@ -6520,7 +6524,7 @@ async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigi
       maxPerWithdrawal: await maxPerWithdrawalOf(network),
       now: nowPart > 0n ? nowPart : 0n,
     };
-  }));
+  }, unreadableRail, (msg, detail) => app.log.warn({ detail }, msg));
 }
 
 /** My balance on this deal, what each rail can take, the split to propose, and my withdrawals. */
@@ -6758,7 +6762,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // counted apart so it does not turn the map red.
   const { stuck: stuckAll, held: heldAll } = splitStuckAndHeld(await repo.stuckWithdrawals());
   const reserved = await publicReserved(env.decimals);
-  const chains = await Promise.all(availableRails().map(async (network) => {
+  // Rail by rail: one that cannot be read is shown as unavailable, with nothing counted, and the others as they are.
+  const chains = await readEachRail(availableRails(), async (network) => {
     const driver = drivers.find((d) => d.network === network);
     const hot = await hotBalanceOf(network, env.decimals);
     const stuck = stuckAll.filter((w) => w.network === network);
@@ -6779,7 +6784,13 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
       heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
     };
-  }));
+  }, (network) => ({
+    network, unavailable: true, inDepositAddresses: f(0n), hot: f(0n), vaults: [], inVaults: f(0n), atRisk: f(0n), held: f(0n),
+    owed: f(0n), mintedOnSecurex: f(0n), covered: false, reserved: f(reserved.get(network) ?? 0n),
+    stuckPayouts: stuckAll.filter((w) => w.network === network).length,
+    stuckAmount: f(stuckAll.filter((w) => w.network === network).reduce((t, w) => t + BigInt(w.gross), 0n)),
+    heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
+  }), (msg, detail) => app.log.warn({ detail }, msg));
   const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
   const supply = (await token.totalSupply()) as bigint;
   const inEscrow = (await token.balanceOf(cfg.escrow)) as bigint;
