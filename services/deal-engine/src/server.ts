@@ -5090,9 +5090,10 @@ async function describeRail(network: Network) {
   if (r.kind === 'stellar') {
     return { ...railDescription(network), asset: { code: r.rail.asset.code, issuer: r.rail.asset.issuer! }, devnet: devnet && !!r.rail.issuer };
   }
-  const units = await tokenUnitsOf(r.rail);
+  // Known once read; a chain whose RPC is down must not fail every deal view, so it is described without.
+  const decimals = await tokenUnitsOf(r.rail).then((u) => u.decimals, () => undefined);
   return {
-    ...railDescription(network, units.decimals), asset: { code: 'USDC', token: await r.rail.token.getAddress() },
+    ...railDescription(network, decimals), asset: { code: 'USDC', token: await r.rail.token.getAddress() },
     escrow: await r.rail.escrow.getAddress(), devnet: devnet && r.rail.testToken, testToken: r.rail.testToken,
   };
 }
@@ -5114,7 +5115,7 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
   const credits = await repo.depositCredits(rows.map((r) => r.id));
   return Promise.all(rows.map(async (r) => {
     const evm = r.network ? evmRail(r.network) : null;
-    const units = evm ? await tokenUnitsOf(evm) : null;
+    const units = evm ? await tokenUnitsOf(evm).catch(() => null) : null;
     const mine = credits.filter((c) => c.intentId === r.id);
     const received = mine.reduce((s, c) => s + BigInt(c.gross), 0n);
     const credited = mine.reduce((s, c) => s + BigInt(c.net), 0n);
@@ -5124,14 +5125,13 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
       id: r.id, network: r.network, createdAt: r.createdAt,
       // Stellar: the account to pay. An EVM chain: the reference to deposit with, into `escrow`.
       address: r.accountRef,
-      ...(evm && units
+      ...(evm
         ? {
           escrow: await evm.escrow.getAddress(), token: await evm.token.getAddress(), chainId: Number(evm.chainId),
           // An address of its own, for a plain transfer from an exchange or any wallet.
           receiveAddress: depositWallet(evm, r.id)?.address ?? null,
-          // What a wallet sends, in the token's own base units: amountUnits is in mirror units.
-          tokenUnits: units.toToken(displayToBase(String(r.declaredAmount), decimals)).toString(),
-          tokenDecimals: units.decimals,
+          // What a wallet sends, in the token's own base units: amountUnits is in mirror units. Left out while the token's decimals are unread.
+          ...(units ? { tokenUnits: units.toToken(displayToBase(String(r.declaredAmount), decimals)).toString(), tokenDecimals: units.decimals } : {}),
         }
         : {}),
       amount: fmt(r.declaredAmount), fee: fmt(r.quotedFee), net: fmt(r.quotedNet),
