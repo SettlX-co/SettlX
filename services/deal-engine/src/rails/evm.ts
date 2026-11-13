@@ -1,7 +1,7 @@
 import { hkdfSync } from 'node:crypto';
 import { ethers } from 'ethers';
 import {
-  EVM_CHAINS, evmChain, TokenDecimalsRefused, tokenUnits, type EvmChainEntry, type EvmNetwork, type TokenUnits,
+  EVM_CHAINS, evmChain, MIRROR_DECIMALS, TokenDecimalsRefused, tokenUnits, type EvmChainEntry, type EvmNetwork, type TokenUnits,
 } from '@settlx/shared';
 import { secretOrUndefined } from '../secrets';
 
@@ -150,26 +150,60 @@ export function tokenUnitsOf(rail: EvmRail): Promise<TokenUnits> {
 /** How long the start-up read of one token's decimals may take. */
 const START_READ_MS = 10_000;
 
+/** The start-up checks' log: what was found at info, what could not be read at warn. */
+export interface StartLog {
+  info(msg: string, detail?: unknown): void;
+  warn(msg: string, detail?: unknown): void;
+}
+
 /**
  * At start-up, before the API listens: each configured chain's token is read,
  * and one with fewer than 6 decimals stops the service, naming the chain. A
- * chain whose RPC does not answer is logged and read again on first use: an
- * outage at start does not keep the other rails down.
+ * chain whose RPC does not answer within START_READ_MS is a warning and is
+ * read again on first use: an outage at start does not keep the other rails
+ * down. Only the wait is cut short: the read itself goes on, and while it
+ * hangs every use of the rail waits on it too (tokenUnitsOf keeps the one
+ * read in `rail.units`), until ethers' own request timeout fails it and the
+ * next use reads again.
  */
-export async function checkEvmTokens(log: (msg: string, detail?: unknown) => void): Promise<void> {
-  for (const rail of evmRails()) {
+export async function checkEvmTokens(log: StartLog, rails: EvmRail[] = evmRails()): Promise<void> {
+  for (const rail of rails) {
+    let timer: NodeJS.Timeout | undefined;
     try {
       const u = await Promise.race([
         tokenUnitsOf(rail),
-        new Promise<never>((_, no) => setTimeout(() => no(new Error(`no answer in ${START_READ_MS} ms`)), START_READ_MS).unref()),
+        new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`no answer in ${START_READ_MS} ms`)), START_READ_MS); }),
       ]);
-      log(`${rail.network}: token has ${u.decimals} decimals`);
+      log.info(`${rail.network}: token has ${u.decimals} decimals`);
     } catch (e) {
       if (e instanceof TokenDecimalsRefused) {
         throw new Error(`${rail.network}: ${railVar(rail.chain, 'TOKEN')} ${String(rail.token.target)}: ${e.message}`);
       }
-      log(`${rail.network}: the token's decimals could not be read at start; read again on first use`, String(e));
+      log.warn(`${rail.network}: the token's decimals could not be read at start; read again on first use`, String(e));
+    } finally {
+      clearTimeout(timer);
     }
+  }
+}
+
+/**
+ * At start-up, with any EVM rail: the SecureX mirror token must have
+ * MIRROR_DECIMALS, the 6 every conversion here assumes (tokenUnits): with
+ * another figure every deposit minted and every payout paid on an EVM chain
+ * would be off by a power of ten, so the service refuses to start. A read
+ * that fails is a warning: the token's decimals cannot change, and the next
+ * start checks again.
+ */
+export async function checkMirrorDecimals(read: () => Promise<number>, log: StartLog): Promise<void> {
+  let decimals: number;
+  try {
+    decimals = await read();
+  } catch (e) {
+    log.warn(`the SecureX mirror token's decimals could not be read at start; the EVM rails assume ${MIRROR_DECIMALS}`, String(e));
+    return;
+  }
+  if (decimals !== MIRROR_DECIMALS) {
+    throw new Error(`the SecureX mirror token has ${decimals} decimals, not the ${MIRROR_DECIMALS} every EVM rail converts to: refused`);
   }
 }
 

@@ -35,7 +35,7 @@ import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled
 import { startRails, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
-import { checkEvmTokens, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
+import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRails, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
 import { freeOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
 import { applyReserve, reservedByChain } from './rails/reserve';
 import { newAccountRef } from './deposit-intent';
@@ -7668,8 +7668,14 @@ async function start() {
     );
 
     warnIfSignerKeysAreNotIndependent();
-    // A rail whose token has fewer than 6 decimals cannot carry mirror amounts: refused here, before anything is served.
-    await checkEvmTokens((msg, detail) => app.log.info({ detail }, msg));
+    // A rail whose token has fewer than 6 decimals cannot carry mirror amounts, and the EVM rails' conversions
+    // assume a 6-decimal mirror token: either refused here, before anything is served.
+    const startLog = {
+      info: (msg: string, detail?: unknown) => app.log.info({ detail }, msg),
+      warn: (msg: string, detail?: unknown) => app.log.warn({ detail }, msg),
+    };
+    await checkEvmTokens(startLog);
+    if (securex() && evmRails().length) await checkMirrorDecimals(async () => (await securexEnv()).decimals, startLog);
     await app.register(cors, {
       origin: ALLOWED_ORIGINS,
       credentials: true,
