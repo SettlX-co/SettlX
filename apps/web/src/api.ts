@@ -407,7 +407,7 @@ export interface WithdrawalLeg { network: RailNetwork; destination: string; amou
 /** A company's SecureX account: a balance on the platform's books, the money in its SecureX hot wallet. */
 export interface AccountEntry {
   id: string;
-  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
   amount: string; network: RailNetwork | null; tx: string | null; at: string;
   deal: { id: string; reference: string | null } | null;
 }
