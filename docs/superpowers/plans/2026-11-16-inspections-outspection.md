@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A buyer makes any milestone of a SecureX deal depend on a physical inspection ordered from Outspection's network; a SettlX operator carries each order to outspection.com by hand (provider `manual`), the accepted offer's price is charged to the guaranty fund on the buyer's signature, and the verdict gates the milestone's release. The in-house inspector flow is retired.
+**Goal:** A buyer makes any milestone of a SecureX deal depend on a physical inspection ordered from Outspection's network, stating the quantity and packing to inspect; a SettlX operator carries each order to outspection.com by hand (provider `manual`), the accepted offer's price is charged to the guaranty fund on the buyer's signature (the buyer can top the fund up mid-deal when it is short), SettlX pays back what a cancellation after acceptance leaves owing, and the verdict gates the milestone's release. The in-house inspector flow is retired.
 
-**Architecture:** Pure rules shared by the engine and the app live in `packages/shared/src/inspections.ts` (terms, site and window parsing, offer ranking, who acts next). The deal-engine gets an `inspections/` module: a state machine (`order-machine.ts`, the only code that changes an order's status, written against an `InspectionStore` port so it is unit-tested in memory), a provider interface (`manual` now), a release gate, the copy-ready Outspection request, an inbox of what waits on each party, a drizzle store, and the Fastify routes registered from `server.ts`. The fee goes through the existing SecureX guaranty-fund charge, extended with a per-order charge slot so a re-inspection gets its own nonce. The web app gets a terms editor in deal creation, a site form during negotiation, an inspection card per milestone, an inbox on the deals screen, and a SettlX-only operator console.
+**Architecture:** Pure rules shared by the engine and the app live in `packages/shared/src/inspections.ts` (terms, site and window parsing, offer ranking, who acts next). The deal-engine gets an `inspections/` module: a state machine (`order-machine.ts`, the only code that changes an order's status, written against an `InspectionStore` port so it is unit-tested in memory), a provider interface (`manual` now), a release gate, the copy-ready Outspection request, an inbox of what waits on each party, a drizzle store, and the Fastify routes registered from `server.ts`. The fee goes through the existing SecureX guaranty-fund charge, extended with a per-order charge slot so a re-inspection gets its own nonce. A guaranty-fund top-up needs a contract change: `DealEscrow` fixes the buffer at `create` and pulls money only in `fund`, so a buyer-signed `topUpBuffer` is added in the chain repo (`D:\Sermium\private blockchain`), relayed by `@settlx/securex` and driven by the deal-engine like funding is. The web app gets a terms editor in deal creation, a site form during negotiation, an inspection card per milestone, an inbox on the deals screen, and a SettlX-only operator console.
 
 **Tech Stack:** TypeScript, pnpm + Turborepo, Fastify 5, Drizzle ORM 0.45 on Postgres (hand-written SQL migrations), ethers 6, Jest + ts-jest, React 19 + Vite + i18next.
 
@@ -13,6 +13,8 @@
 ## Global Constraints
 
 - Branch `reserve-custody`, repo `D:\Sermium\SettlX-rc`. Do not push.
+- Task 2a works in the chain repo `D:\Sermium\private blockchain` (its own git, on its current branch): same commit rules, exact paths only, never stage its untracked `docs/SettlX · Investor Deck.*` files, do not push. `artifacts/`, `typechain-types/` and `packages/core/dist/` are ignored there and are never staged.
+- A contract change on SecureX means a NEW `DealEscrow` deployment (`scripts/upgrade-escrow.ts`): deals live inside the contract, so every deal on the old escrow is orphaned. On the devnet that is accepted (devnet data is disposable); the script refuses to run without `I_UNDERSTAND_THIS_ORPHANS_DEALS=yes` once a deal exists. Task 18 covers it.
 - Commit messages: plain sentences saying what now holds, in the repo's style (see `git log --oneline -10`). No `Co-Authored-By`, no Claude or AI attribution, no conventional-commit prefixes.
 - Stage exact paths only (`git add <path> <path>`), never `git add -A` or `git add .`. Delete tracked files with `git rm <path>`.
 - Never stage `contracts/escrow/test_snapshots/**` (already modified in the working tree, not ours) or `.superpowers/`.
@@ -32,13 +34,21 @@
 | `packages/shared` | `cd packages/shared && npx jest src/inspections.test.ts` | `cd packages/shared && npx tsc -b` (rebuilds `dist`, which the engine and the app import; run after every shared change) |
 | `services/deal-engine` | `cd services/deal-engine && npx jest <path>`; whole suite `npx jest` | `cd services/deal-engine && npx tsc --noEmit` (test files are excluded from it; ts-jest type-checks them when they run) |
 | `apps/web` | none (no test runner in the app) | `cd apps/web && npx tsc -b` (not `tsc -p .`, which checks nothing); build `SETTLX_BASE=app pnpm build` in Git Bash, `$env:SETTLX_BASE='app'; pnpm build` in PowerShell |
+| chain repo `D:\Sermium\private blockchain` | `npx hardhat test test/DealEscrow.buffer.test.ts` (34 passing on 2026-11-16, ~20 s); whole suite `npx hardhat test` | `npx tsc --noEmit -p .`; rebuild `@securex/core` with `cd packages/core && npx tsc -b .` (SettlX links its `dist`) |
+| `services/securex` | `cd services/securex && npx jest src/top-up.test.ts test/escrow.int.test.ts` (the second needs the rebuilt `@securex/core`) | `cd services/securex && npx tsc -b` (rebuilds `dist`, which the deal-engine imports) |
 
 Migrations are hand-written SQL in `services/deal-engine/drizzle/NNNN_name.sql` with `--> statement-breakpoint` between statements, plus an entry in `drizzle/meta/_journal.json` (`when` steps by 86400000). No snapshot is generated. They are applied with `pnpm db:migrate` on the devnet host (Task 18).
 
 ## File Structure
 
+**chain repo `D:\Sermium\private blockchain`**
+- Modify `contracts/DealEscrow.sol` (`topUpBuffer`, `BufferToppedUp`), `src/eip712.ts` (`TOP_UP_BUFFER_TYPES`), `packages/core/src/index.ts` (export it), `test/DealEscrow.buffer.test.ts`.
+
+**services/securex**
+- Modify `src/typed-data.ts`, `src/abi.ts`, `src/escrow.ts`, `src/index.ts`; create `src/top-up.test.ts`.
+
 **packages/shared**
-- Create `src/inspections.ts`: scope, site-type, status, verdict, file-kind constants and types; `parseInspectionTerms`, `parseInspectionSite`, `parseInspectionWindow`, `isIsoDate`, `inspectionSiteMissing`, `rankOffers`, `nextInspectionActor`.
+- Create `src/inspections.ts`: scope, site-type, quantity-unit, packing, status, verdict, file-kind constants and types; `parseInspectionTerms`, `parseInspectionGoods`, `parseInspectionSite`, `parseInspectionWindow`, `isIsoDate`, `inspectionSiteMissing`, `rankOffers`, `nextInspectionActor`.
 - Create `src/inspections.test.ts`. Modify `src/index.ts` (export it).
 
 **services/deal-engine**
@@ -48,11 +58,12 @@ Migrations are hand-written SQL in `services/deal-engine/drizzle/NNNN_name.sql` 
 - Modify `src/deal.repository.ts`: export `pgErrorCode`; `replaceMilestones` carries inspection terms and keeps the seller's site; `setInspectionSite`; `eraseDeal` erases inspections. Create `src/deal.repository.erase-inspections.test.ts`.
 - Modify `src/securex/nonces.ts`, `src/securex/actions.ts`, `src/securex/settlement.ts` (+ their tests): charge slots.
 - Create `src/inspections/types.ts`, `refusals.ts`, `provider.ts`, `milestone-terms.ts`, `release-gate.ts`, `order-machine.ts`, `summary.ts`, `inbox.ts`, `store.ts`, `routes.ts`, and tests `provider.test.ts`, `milestone-terms.test.ts`, `release-gate.test.ts`, `order-machine.test.ts`, `summary.test.ts`, `inbox.test.ts`.
-- Modify `src/server.ts`: inspection-aware milestones, routes registration, fee path, order creation at validation, accept gate, release gate, retirement of the in-house inspector flow.
+- Modify `src/server.ts`: inspection-aware milestones, routes registration, fee path, order creation at validation, accept gate, release gate, retirement of the in-house inspector flow, guaranty-fund top-up routes.
+- Create `drizzle/0038_fund_top_ups.sql`, `src/securex/top-up.ts` (+ test); modify `src/securex/runtime.ts`, `src/accounts/ledger.ts` (`DEAL_TOPUP`): the top-up.
 - Modify `src/error-code-coverage.test.ts`.
 
 **apps/web**
-- Create `src/inspection-refusal.ts`, `src/components/InspectionTermsEditor.tsx`, `src/components/InspectionSiteForm.tsx`, `src/components/InspectionsSection.tsx`, `src/components/InspectionCard.tsx`, `src/components/InspectionInbox.tsx`, `src/Inspections.tsx`.
+- Create `src/inspection-refusal.ts`, `src/fund-refusal.ts`, `src/components/InspectionTermsEditor.tsx`, `src/components/InspectionSiteForm.tsx`, `src/components/InspectionsSection.tsx`, `src/components/InspectionCard.tsx`, `src/components/InspectionInbox.tsx`, `src/components/TopUpPanel.tsx`, `src/Inspections.tsx`.
 - Modify `src/api.ts`, `src/securex-sign.ts`, `src/components/CreateDealModal.tsx`, `src/DealDetail.tsx`, `src/Deals.tsx`, `src/App.tsx`, `src/Admin.tsx`, `src/locales/{en,fr,zh,uk,ru}.json`.
 - Delete `src/Control.tsx`.
 
@@ -68,7 +79,8 @@ Migrations are hand-written SQL in `services/deal-engine/drizzle/NNNN_name.sql` 
 **Interfaces:**
 - Produces (exported from `@settlx/shared`):
   - `INSPECTION_SCOPES`, `InspectionScope`; `INSPECTION_SITE_TYPES`, `InspectionSiteType`; `INSPECTION_ORDER_STATUSES`, `InspectionOrderStatus`; `INSPECTION_ORDER_ENDED: readonly InspectionOrderStatus[]` (`CLOSED`, `CANCELLED`); `INSPECTION_VERDICTS`, `InspectionVerdict`; `InspectionOfferStatus`; `INSPECTION_FILE_KINDS`, `InspectionFileKind`.
-  - `InspectionCriterion { name; target; limit; unit }`, `InspectionTerms { scopes; criteria }`, `InspectionSite { country; city; siteType; address; contactName; contactPhone }`, `InspectionWindow { from; to }`, `InspectionParse<T>`, `InspectionActor = 'OPERATOR' | 'BUYER'`.
+  - `InspectionCriterion { name; target; limit; unit }`, `InspectionTerms { scopes; criteria; goods: InspectionGoods }`, `InspectionSite { country; city; siteType; address; contactName; contactPhone }`, `InspectionWindow { from; to }`, `InspectionParse<T>`, `InspectionActor = 'OPERATOR' | 'BUYER'`.
+  - `INSPECTION_QUANTITY_UNITS` (`t`, `bags`, `containers`, `units`), `InspectionQuantityUnit`; `INSPECTION_PACKING_TYPES` (`bulk`, `bags`, `containers`), `InspectionPackingType`; `InspectionGoods { quantity: string; unit; packing; packingDetail: string }`; `parseInspectionGoods(raw: unknown): InspectionParse<InspectionGoods>`; `nextInspectionActor` also takes `refundDue`/`refundPaidAt` (a cancelled order owing a refund waits on the operator).
   - `isIsoDate(s: unknown): s is string`, `parseInspectionTerms(raw: unknown): InspectionParse<InspectionTerms>`, `parseInspectionSite(raw: unknown): InspectionParse<InspectionSite>`, `parseInspectionWindow(raw: unknown, today: string): InspectionParse<InspectionWindow>`, `inspectionSiteMissing(m): boolean`, `rankOffers<T>(offers: readonly T[]): T[]`, `nextInspectionActor(o): InspectionActor | null`.
 
 - [ ] **Step 1: Write the failing test**
@@ -77,34 +89,62 @@ Create `packages/shared/src/inspections.test.ts`:
 
 ```ts
 import {
-  inspectionSiteMissing, isIsoDate, nextInspectionActor, parseInspectionSite, parseInspectionTerms,
+  inspectionSiteMissing, isIsoDate, nextInspectionActor, parseInspectionGoods, parseInspectionSite, parseInspectionTerms,
   parseInspectionWindow, rankOffers,
 } from './inspections';
 
+const goods = { quantity: '500', unit: 't', packing: 'bags', packingDetail: '50 kg jute bags' };
+
 describe('inspection terms the buyer sets on a milestone', () => {
-  it('keeps the scopes once each and the criteria trimmed', () => {
+  it('keeps the scopes once each, the criteria trimmed, and the quantity and packing to inspect', () => {
     const r = parseInspectionTerms({
       scopes: ['quantity', 'lab', 'quantity'],
       criteria: [{ name: ' Moisture ', target: '', limit: '≤ 10', unit: '%' }, { name: 'KOR', limit: '≥ 47', unit: 'lbs' }],
+      goods,
     });
     expect(r).toEqual({
       ok: true,
       value: {
         scopes: ['quantity', 'lab'],
         criteria: [{ name: 'Moisture', target: '', limit: '≤ 10', unit: '%' }, { name: 'KOR', target: '', limit: '≥ 47', unit: 'lbs' }],
+        goods,
       },
     });
   });
 
   it.each([
-    [{ scopes: [] }, /at least one/],
-    [{ scopes: ['taste'] }, /unknown inspection scope/],
-    [{ scopes: ['lab'], criteria: [{ name: '', limit: '1' }] }, /needs a name/],
-    [{ scopes: ['lab'], criteria: [{ name: 'Ash' }] }, /target or a limit/],
-    [{ scopes: ['lab'], criteria: [{ name: 'Ash', limit: '1' }, { name: 'ash', limit: '2' }] }, /twice/],
+    [{ scopes: [], goods }, /at least one/],
+    [{ scopes: ['taste'], goods }, /unknown inspection scope/],
+    [{ scopes: ['lab'], criteria: [{ name: '', limit: '1' }], goods }, /needs a name/],
+    [{ scopes: ['lab'], criteria: [{ name: 'Ash' }], goods }, /target or a limit/],
+    [{ scopes: ['lab'], criteria: [{ name: 'Ash', limit: '1' }, { name: 'ash', limit: '2' }], goods }, /twice/],
+    [{ scopes: ['lab'] }, /quantity/],
     [null, /object/],
   ])('refuses %j', (raw, why) => {
     const r = parseInspectionTerms(raw);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(why);
+  });
+});
+
+describe('the quantity and packing the buyer states', () => {
+  it('takes a quantity above zero, a known unit and packing, and an optional packing detail', () => {
+    expect(parseInspectionGoods({ quantity: ' 12.5 ', unit: 'containers', packing: 'containers' }))
+      .toEqual({ ok: true, value: { quantity: '12.5', unit: 'containers', packing: 'containers', packingDetail: '' } });
+    expect(parseInspectionGoods({ quantity: 20, unit: 'bags', packing: 'bulk', packingDetail: ' loose ' }))
+      .toEqual({ ok: true, value: { quantity: '20', unit: 'bags', packing: 'bulk', packingDetail: 'loose' } });
+  });
+
+  it.each([
+    [{ ...goods, quantity: '0' }, /quantity/],
+    [{ ...goods, quantity: '-3' }, /quantity/],
+    [{ ...goods, quantity: 'lots' }, /quantity/],
+    [{ ...goods, unit: 'kg' }, /unit/],
+    [{ ...goods, packing: 'crates' }, /packing/],
+    [{ ...goods, packingDetail: 'x'.repeat(201) }, /packing detail/],
+    [undefined, /quantity/],
+  ])('refuses %j', (raw, why) => {
+    const r = parseInspectionGoods(raw);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(why);
   });
@@ -176,6 +216,13 @@ describe('offers and who acts next', () => {
   ] as const)('%s %s (accepted with reserve: %s) waits on %s', (status, verdict, conditionalAcceptedAt, who) => {
     expect(nextInspectionActor({ status, verdict, conditionalAcceptedAt })).toBe(who);
   });
+
+  it('keeps a cancelled order waiting on SettlX until a refund it owes the buyer is paid', () => {
+    const cancelled = { status: 'CANCELLED' as const, verdict: null };
+    expect(nextInspectionActor({ ...cancelled, refundDue: '300.00', refundPaidAt: null })).toBe('OPERATOR');
+    expect(nextInspectionActor({ ...cancelled, refundDue: '300.00', refundPaidAt: '2026-12-01T10:00:00Z' })).toBeNull();
+    expect(nextInspectionActor({ ...cancelled, refundDue: null })).toBeNull();
+  });
 });
 ```
 
@@ -217,8 +264,18 @@ export type InspectionOfferStatus = 'OPEN' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED'
 export const INSPECTION_FILE_KINDS = ['REPORT_PDF', 'PHOTO', 'LAB_CERT', 'OTHER'] as const;
 export type InspectionFileKind = (typeof INSPECTION_FILE_KINDS)[number];
 
+export const INSPECTION_QUANTITY_UNITS = ['t', 'bags', 'containers', 'units'] as const;
+export type InspectionQuantityUnit = (typeof INSPECTION_QUANTITY_UNITS)[number];
+
+export const INSPECTION_PACKING_TYPES = ['bulk', 'bags', 'containers'] as const;
+export type InspectionPackingType = (typeof INSPECTION_PACKING_TYPES)[number];
+
 export interface InspectionCriterion { name: string; target: string; limit: string; unit: string }
-export interface InspectionTerms { scopes: InspectionScope[]; criteria: InspectionCriterion[] }
+/** What is to be inspected: Outspection's request form asks for the total quantity, its unit and the packing. */
+export interface InspectionGoods {
+  quantity: string; unit: InspectionQuantityUnit; packing: InspectionPackingType; packingDetail: string;
+}
+export interface InspectionTerms { scopes: InspectionScope[]; criteria: InspectionCriterion[]; goods: InspectionGoods }
 export interface InspectionSite {
   country: string; city: string; siteType: InspectionSiteType; address: string; contactName: string; contactPhone: string;
 }
@@ -275,7 +332,30 @@ export function parseInspectionTerms(raw: unknown): InspectionParse<InspectionTe
     }
     criteria.push({ name, target, limit, unit });
   }
-  return { ok: true, value: { scopes, criteria } };
+  const goods = parseInspectionGoods((raw as { goods?: unknown }).goods);
+  if (!goods.ok) return goods;
+  return { ok: true, value: { scopes, criteria, goods: goods.value } };
+}
+
+/** The quantity and packing to inspect. Part of the terms the seller accepts, so checked as strictly as they are. */
+export function parseInspectionGoods(raw: unknown): InspectionParse<InspectionGoods> {
+  const g = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const quantity = typeof g.quantity === 'string' ? g.quantity.trim() : typeof g.quantity === 'number' ? String(g.quantity) : '';
+  if (!/^\d{1,12}(\.\d{1,3})?$/.test(quantity) || Number(quantity) <= 0) {
+    return { ok: false, error: 'enter the quantity to inspect, a number above zero' };
+  }
+  if (!(INSPECTION_QUANTITY_UNITS as readonly unknown[]).includes(g.unit)) {
+    return { ok: false, error: 'the quantity unit is t, bags, containers or units' };
+  }
+  if (!(INSPECTION_PACKING_TYPES as readonly unknown[]).includes(g.packing)) {
+    return { ok: false, error: 'the packing is bulk, bags or containers' };
+  }
+  const packingDetail = text(g.packingDetail ?? '');
+  if (packingDetail === null) return { ok: false, error: 'the packing detail is at most 200 characters' };
+  return {
+    ok: true,
+    value: { quantity, unit: g.unit as InspectionQuantityUnit, packing: g.packing as InspectionPackingType, packingDetail },
+  };
 }
 
 export function parseInspectionSite(raw: unknown): InspectionParse<InspectionSite> {
@@ -321,8 +401,12 @@ export function rankOffers<T extends { price: string; proposedDate: string | nul
 
 export function nextInspectionActor(o: {
   status: InspectionOrderStatus; verdict: InspectionVerdict | null; conditionalAcceptedAt?: unknown;
+  /** What a cancellation after acceptance left owing the buyer, and when SettlX paid it back. */
+  refundDue?: string | null; refundPaidAt?: unknown;
 }): InspectionActor | null {
   switch (o.status) {
+    case 'CANCELLED':
+      return o.refundDue && Number(o.refundDue) > 0 && !o.refundPaidAt ? 'OPERATOR' : null;
     case 'REQUESTED': case 'QUOTING': case 'ACCEPTED': case 'SCHEDULED':
       return 'OPERATOR';
     case 'QUOTED':
@@ -355,7 +439,7 @@ Expected: exits 0, `dist/inspections.js` and `dist/inspections.d.ts` exist.
 
 ```bash
 git add packages/shared/src/inspections.ts packages/shared/src/inspections.test.ts packages/shared/src/index.ts
-git commit -m "The shared package reads a milestone's inspection terms, the seller's inspection site and window, ranks inspection offers by price then date, and says whom an inspection order waits on, so the engine and the app apply one rule"
+git commit -m "The shared package reads a milestone's inspection terms, with the quantity, unit and packing to inspect, the seller's inspection site and window, ranks inspection offers by price then date, and says whom an inspection order waits on, a cancelled one included while it owes the buyer a refund, so the engine and the app apply one rule"
 ```
 
 ---
@@ -595,6 +679,580 @@ git commit -m "A guaranty-fund charge is numbered by milestone and by inspection
 
 ---
 
+### Task 2a: The escrow takes a buyer-signed top-up of the guaranty fund (chain repo)
+
+Investigated 2026-11-16: `DealEscrow` fixes `buffer` at `create`, and the only function that pulls money in is `fund` (`Created` → `Funded`, `total + buffer` in one `transferFrom`). Nothing adds to a live deal's buffer, so an inspection offer above what is left could never be paid. This adds the smallest function that can, in `D:\Sermium\private blockchain`.
+
+Invariants it keeps (each has a test below):
+- It only ever adds to `buffer`. `total`, `released`, `fee`, `deadline`, the parties and the content are untouched: the price can neither grow nor be paid out of a top-up, and `bufferSpent <= buffer` still holds.
+- The escrow's balance for the deal stays `(total - released) + (buffer - bufferSpent)`: the top-up adds the same amount to both sides.
+- The money comes from `d.buyer` only, through the buyer's own allowance, AND the buyer signs `TopUpBuffer(dealId, amount, nonce)`: the allowance alone could be spent into another deal of the same address.
+- Live deals only (`Active`, `Disputed`), as `chargeBuffer`. Each nonce once.
+- What is not spent goes back to the buyer at settlement or refund (`_returnBuffer`), unchanged.
+- `chargeBuffer` still needs the buyer among two signers and stays bounded by `buffer - bufferSpent`; `release` still cannot reach the buffer.
+- The new event carries the deal id only, like every other event (the privacy suite's rule).
+
+A deployed `DealEscrow` cannot gain a function: Task 18 redeploys it on the devnet with `scripts/upgrade-escrow.ts`, which orphans every deal on the old escrow (accepted: devnet data is disposable).
+
+**Files (chain repo `D:\Sermium\private blockchain`):**
+- Modify: `contracts/DealEscrow.sol` (struct comment ~31-34; typehash after `CHARGE_BUFFER_TYPEHASH` ~64; event after `BufferCharged` ~202; `topUpBuffer` after `chargeBuffer` ~445)
+- Modify: `src/eip712.ts` (after `CHARGE_BUFFER_TYPES`)
+- Modify: `packages/core/src/index.ts` (export)
+- Test: `test/DealEscrow.buffer.test.ts`
+
+**Interfaces:**
+- Produces: `function topUpBuffer(bytes32 dealId, uint256 amount, uint256 nonce, bytes sig)`, `event BufferToppedUp(bytes32 indexed dealId)`, EIP-712 struct `TopUpBuffer(bytes32 dealId,uint256 amount,uint256 nonce)`; `TOP_UP_BUFFER_TYPES` exported from `src/eip712.ts` and `@securex/core`.
+
+- [ ] **Step 1: Write the failing tests**
+
+In `test/DealEscrow.buffer.test.ts`, before:
+```ts
+import { RELEASE_TYPES, CHARGE_BUFFER_TYPES } from "../src/eip712";
+```
+After:
+```ts
+import { RELEASE_TYPES, CHARGE_BUFFER_TYPES, REFUND_TYPES, DISPUTE_TYPES, TOP_UP_BUFFER_TYPES } from "../src/eip712";
+```
+
+Before:
+```ts
+  describe("what is left over", () => {
+```
+After (insert the block above it):
+```ts
+  describe("topping the fund up", () => {
+    const inspector = ethers.getAddress(ethers.zeroPadValue("0xbeef03", 20));
+
+    /** The buyer's top-up, signed by `signer` for `forDeal`, sent for `dealId`. */
+    const topUp = async (amount: bigint, nonce = 7n, signer = f.buyer, forDeal = dealId) => {
+      const sig = await signer.signTypedData(d, TOP_UP_BUFFER_TYPES, { dealId: forDeal, amount, nonce });
+      return f.escrow.topUpBuffer(dealId, amount, nonce, sig);
+    };
+
+    it("adds to the buffer what it pulls from the buyer, and nothing to the price", async () => {
+      await fund();
+      await activate();
+      const extra = 250_000n;
+      await f.token.connect(f.buyer).approve(escrowAddr, extra);
+      const before = await f.token.balanceOf(f.buyer.address);
+      await expect(topUp(extra)).to.emit(f.escrow, "BufferToppedUp").withArgs(dealId);
+      expect(before - (await f.token.balanceOf(f.buyer.address))).to.equal(extra);
+      const deal = await f.escrow.getDeal(dealId);
+      expect(deal.buffer).to.equal(BUFFER + extra);
+      expect(deal.total).to.equal(TOTAL);
+      expect(deal.released).to.equal(0n);
+      expect(deal.fee).to.equal(FEE);
+      expect(deal.bufferSpent).to.equal(FEE);
+      expect(await f.token.balanceOf(escrowAddr)).to.equal(TOTAL + BUFFER - FEE + extra);
+    });
+
+    it("lets a cost the fund could not cover be paid once it is topped up", async () => {
+      await fund();
+      await activate();
+      const cost = BUFFER - FEE + 1n;
+      const m = { dealId, to: inspector, amount: cost, nonce: 5n };
+      const sigs = [
+        await f.buyer.signTypedData(d, CHARGE_BUFFER_TYPES, m),
+        await f.seller.signTypedData(d, CHARGE_BUFFER_TYPES, m),
+      ];
+      await expect(f.escrow.chargeBuffer(dealId, inspector, cost, 5n, sigs)).to.be.revertedWith("exceeds buffer");
+      await f.token.connect(f.buyer).approve(escrowAddr, 1n);
+      await topUp(1n);
+      await expect(f.escrow.chargeBuffer(dealId, inspector, cost, 5n, sigs)).to.emit(f.escrow, "BufferCharged");
+      expect(await f.token.balanceOf(inspector)).to.equal(cost);
+    });
+
+    it("pays the seller the price exactly and returns an unspent top-up to the buyer at settlement", async () => {
+      await fund();
+      await activate();
+      await f.token.connect(f.buyer).approve(escrowAddr, 300n);
+      await topUp(300n);
+      const buyerBefore = await f.token.balanceOf(f.buyer.address);
+      const sellerBefore = await f.token.balanceOf(f.seller.address);
+      await releaseAll();
+      expect((await f.token.balanceOf(f.seller.address)) - sellerBefore).to.equal(TOTAL);
+      expect((await f.token.balanceOf(f.buyer.address)) - buyerBefore).to.equal(BUFFER - FEE + 300n);
+      expect(await f.token.balanceOf(escrowAddr)).to.equal(0n);
+    });
+
+    it("returns it on a refund too", async () => {
+      await fund();
+      await activate();
+      await f.token.connect(f.buyer).approve(escrowAddr, 300n);
+      await topUp(300n);
+      const before = await f.token.balanceOf(f.buyer.address);
+      const m = { dealId, nonce: 9n };
+      await f.escrow.refund(dealId, 9n, [
+        await f.buyer.signTypedData(d, REFUND_TYPES, m),
+        await f.seller.signTypedData(d, REFUND_TYPES, m),
+      ]);
+      expect((await f.token.balanceOf(f.buyer.address)) - before).to.equal(TOTAL + BUFFER - FEE + 300n);
+      expect(await f.token.balanceOf(escrowAddr)).to.equal(0n);
+    });
+
+    it("is the buyer's alone to sign", async () => {
+      await fund();
+      await activate();
+      await f.token.connect(f.buyer).approve(escrowAddr, 1n);
+      await expect(topUp(1n, 7n, f.seller)).to.be.revertedWith("buyer must authorise");
+      await expect(topUp(1n, 7n, f.platform)).to.be.revertedWith("buyer must authorise");
+    });
+
+    it("binds the signature to its deal and its amount", async () => {
+      await fund();
+      await activate();
+      await f.token.connect(f.buyer).approve(escrowAddr, 10n);
+      const forOne = await f.buyer.signTypedData(d, TOP_UP_BUFFER_TYPES, { dealId, amount: 1n, nonce: 7n });
+      await expect(f.escrow.topUpBuffer(dealId, 10n, 7n, forOne)).to.be.revertedWith("buyer must authorise");
+      await expect(topUp(1n, 7n, f.buyer, ethers.id("another-deal"))).to.be.revertedWith("buyer must authorise");
+    });
+
+    it("takes each nonce once", async () => {
+      await fund();
+      await activate();
+      await f.token.connect(f.buyer).approve(escrowAddr, 2n);
+      await topUp(1n, 7n);
+      await expect(topUp(1n, 7n)).to.be.revertedWith("nonce used");
+    });
+
+    it("pulls nothing the buyer did not approve, and leaves the buffer as it was", async () => {
+      await fund();
+      await activate();
+      await expect(topUp(1n)).to.be.reverted;
+      expect((await f.escrow.getDeal(dealId)).buffer).to.equal(BUFFER);
+    });
+
+    it("takes a top-up on a disputed deal, which still pays its costs", async () => {
+      await fund();
+      await activate();
+      await f.escrow.dispute(dealId, 3n, await f.buyer.signTypedData(d, DISPUTE_TYPES, { dealId, nonce: 3n }));
+      await f.token.connect(f.buyer).approve(escrowAddr, 5n);
+      await expect(topUp(5n)).to.emit(f.escrow, "BufferToppedUp");
+    });
+
+    it("refuses zero, and a deal that is not live", async () => {
+      // One unit of allowance is left after funding, so only the state can refuse.
+      await f.token.connect(f.buyer).approve(escrowAddr, TOTAL + BUFFER + 1n);
+      await expect(topUp(1n)).to.be.revertedWith("bad state");   // Created
+      await f.escrow.fund(dealId);
+      await expect(topUp(1n)).to.be.revertedWith("bad state");   // Funded
+      await activate();
+      await expect(topUp(0n)).to.be.revertedWith("zero amount");
+      await releaseAll();
+      await expect(topUp(1n, 8n)).to.be.revertedWith("bad state"); // Settled
+    });
+  });
+
+  describe("what is left over", () => {
+```
+
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `cd "D:/Sermium/private blockchain" && npx hardhat test test/DealEscrow.buffer.test.ts`
+Expected: FAIL to compile the test: `TOP_UP_BUFFER_TYPES` is not exported by `src/eip712.ts` (and `topUpBuffer` is not on the contract).
+
+- [ ] **Step 3: Implement**
+
+`src/eip712.ts`, after the `CHARGE_BUFFER_TYPES` block (the one ending `{ name: "amount", type: "uint256" }, { name: "nonce", type: "uint256" },\n]};` under the ChargeBuffer comment), insert:
+
+```ts
+/**
+ * The buyer adding to a live deal's guaranty fund. Matches
+ * TOP_UP_BUFFER_TYPEHASH in DealEscrow.sol. The buyer alone signs: it is
+ * their money, moved into their own fund, and the escrow only ever adds it to
+ * the buffer, never to the price.
+ */
+export const TOP_UP_BUFFER_TYPES = { TopUpBuffer: [
+  { name: "dealId", type: "bytes32" }, { name: "amount", type: "uint256" },
+  { name: "nonce", type: "uint256" },
+]};
+```
+
+`packages/core/src/index.ts`, before:
+```ts
+  CHARGE_BUFFER_TYPES,
+} from "../../../src/eip712";
+```
+After:
+```ts
+  CHARGE_BUFFER_TYPES, TOP_UP_BUFFER_TYPES,
+} from "../../../src/eip712";
+```
+
+`contracts/DealEscrow.sol`, the struct comment, before:
+```solidity
+     * `total` is the goods price. `buffer` is the guaranty fund the buyer
+     * posts ON TOP of it — ten per cent, by convention of the application
+     * rather than of this contract, which takes whatever it is given.
+```
+After:
+```solidity
+     * `total` is the goods price. `buffer` is the guaranty fund the buyer
+     * posts ON TOP of it — ten per cent, by convention of the application
+     * rather than of this contract, which takes whatever it is given. The
+     * buyer alone may add to it while the deal is live (`topUpBuffer`); the
+     * price never changes.
+```
+
+Before:
+```solidity
+    bytes32 private constant CHARGE_BUFFER_TYPEHASH =
+        keccak256("ChargeBuffer(bytes32 dealId,address to,uint256 amount,uint256 nonce)");
+```
+After:
+```solidity
+    bytes32 private constant CHARGE_BUFFER_TYPEHASH =
+        keccak256("ChargeBuffer(bytes32 dealId,address to,uint256 amount,uint256 nonce)");
+    bytes32 private constant TOP_UP_BUFFER_TYPEHASH =
+        keccak256("TopUpBuffer(bytes32 dealId,uint256 amount,uint256 nonce)");
+```
+
+Before:
+```solidity
+    event BufferCharged(bytes32 indexed dealId);
+```
+After:
+```solidity
+    event BufferCharged(bytes32 indexed dealId);
+    /// The buyer added to the buffer of a live deal. Carries no amount, like the rest.
+    event BufferToppedUp(bytes32 indexed dealId);
+```
+
+Before:
+```solidity
+    /**
+     * Hand back whatever the buffer did not need. Called once, as a deal
+```
+After (insert the function above it):
+```solidity
+    /**
+     * The buyer adds to the guaranty fund of a live deal.
+     *
+     * A cost can outgrow what the buffer has left -- an inspection quoted
+     * above it is the case that asked for this -- and without a way to bring
+     * more the only exit would be a refund and a new deal. The rules keep
+     * every property the buffer already has:
+     *
+     *   - It only ever ADDS to `buffer`. `total`, `released`, `fee` and the
+     *     parties are untouched, so the price can neither grow nor be paid out
+     *     of the top-up, and `bufferSpent <= buffer` still holds.
+     *   - The money comes from the buyer alone, through the buyer's own
+     *     allowance, AND the buyer signs this deal and this amount. The
+     *     allowance alone would not do: one left over on an address the buyer
+     *     uses for several deals could be pulled into a deal they never meant
+     *     to fund.
+     *   - Live deals only, as for `chargeBuffer`: before activation no cost can
+     *     be charged, and after the deal closes the buffer has gone home.
+     *   - What is not spent goes back to the buyer with the rest of the buffer
+     *     when the deal settles or is refunded (`_returnBuffer`).
+     *
+     * No quorum: the buyer moves their own money into their own fund, which
+     * no one else is asked to consent to and which can only come back to them.
+     */
+    function topUpBuffer(bytes32 dealId, uint256 amount, uint256 nonce, bytes calldata sig) external {
+        Deal storage d = _deals[dealId];
+        require(d.state == State.Active || d.state == State.Disputed, "bad state");
+        require(amount > 0, "zero amount");
+        _consumeNonce(dealId, nonce);
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(abi.encode(TOP_UP_BUFFER_TYPEHASH, dealId, amount, nonce))
+        );
+        require(ECDSA.recover(digest, sig) == d.buyer, "buyer must authorise");
+
+        d.buffer += amount;
+        IERC20(d.token).safeTransferFrom(d.buyer, address(this), amount);
+        emit BufferToppedUp(dealId);
+    }
+
+    /**
+     * Hand back whatever the buffer did not need. Called once, as a deal
+```
+
+- [ ] **Step 4: Run the tests, the whole suite, the typecheck, and rebuild the core package**
+
+Run: `cd "D:/Sermium/private blockchain" && npx hardhat test test/DealEscrow.buffer.test.ts`
+Expected: PASS (34 earlier tests plus the 10 new ones).
+Run: `npx hardhat test`
+Expected: PASS (the privacy suite included: the new event names no party and no amount).
+Run: `npx tsc --noEmit -p .`
+Expected: exits 0.
+Run: `cd packages/core && npx tsc -b .`
+Expected: exits 0; `dist/.../index.d.ts` exports `TOP_UP_BUFFER_TYPES` (SettlX links this `dist`).
+
+- [ ] **Step 5: Commit (chain repo)**
+
+```bash
+cd "D:/Sermium/private blockchain"
+git add contracts/DealEscrow.sol src/eip712.ts packages/core/src/index.ts test/DealEscrow.buffer.test.ts
+git commit -m "The buyer can add to the guaranty fund of a live deal with a TopUpBuffer signature over the deal, the amount and a nonce; the escrow pulls it from the buyer's own allowance, adds it to the buffer only, never to the price, and returns what is not spent with the rest of the buffer"
+```
+
+---
+
+### Task 2b: The SecureX client relays a top-up
+
+**Files:**
+- Modify: `services/securex/src/typed-data.ts` (after `CHARGE_BUFFER_TYPES`; after `chargeBufferPayload`; `assertMatchesCore`)
+- Modify: `services/securex/src/abi.ts` (function and event fragments)
+- Modify: `services/securex/src/escrow.ts` (import; `Securex` interface; implementation)
+- Modify: `services/securex/src/index.ts` (exports)
+- Create: `services/securex/src/top-up.test.ts`
+
+**Interfaces:**
+- Consumes: Task 2a struct and function.
+- Produces: `TOP_UP_BUFFER_TYPES`, `topUpBufferPayload(chainId, escrow, dealId, amount: bigint, nonce: bigint): TypedPayload`; `Securex.permitAndTopUp(dealId, owner, amount, permitDeadline, permitSignature, nonce, topUpSignature): Promise<{ txHash }>`; `Securex.topUpBufferDigest(dealId, amount, nonce)`; `Securex.nonceUsed(dealId, nonce): Promise<boolean>` (reads the escrow's public `nonceUsed` mapping, which already exists).
+
+- [ ] **Step 1: Write the failing test**
+
+Create `services/securex/src/top-up.test.ts`:
+
+```ts
+import { ethers } from 'ethers';
+import {
+  ACTIVATE_TYPES, CHARGE_BUFFER_TYPES, DESTROY_TYPES, ESCROW_DOMAIN_NAME, ESCROW_DOMAIN_VERSION, REFUND_TYPES, RELEASE_TYPES,
+  TOP_UP_BUFFER_TYPES, assertMatchesCore, topUpBufferPayload,
+} from './typed-data';
+
+const escrow = ethers.getAddress('0x' + 'ee'.repeat(20));
+const dealId = ethers.id('deal');
+
+describe('the top-up a buyer signs', () => {
+  it('is the escrow-domain TopUpBuffer struct over the deal, the amount and the nonce', () => {
+    const p = topUpBufferPayload(90210n, escrow, dealId, 250_000n, 2000n);
+    expect(p.domain).toEqual({ name: 'DealEscrow', version: '1', chainId: 90210n, verifyingContract: escrow });
+    expect(p.types).toEqual({ TopUpBuffer: [
+      { name: 'dealId', type: 'bytes32' }, { name: 'amount', type: 'uint256' }, { name: 'nonce', type: 'uint256' },
+    ] });
+    expect(p.value).toEqual({ dealId, amount: 250_000n, nonce: 2000n });
+  });
+
+  it('recovers to the wallet that signed it', async () => {
+    const buyer = ethers.Wallet.createRandom();
+    const p = topUpBufferPayload(90210n, escrow, dealId, 1n, 2000n);
+    const sig = await buyer.signTypedData(p.domain, p.types as any, p.value);
+    expect(ethers.verifyTypedData(p.domain, p.types as any, p.value, sig)).toBe(buyer.address);
+  });
+});
+
+describe('the drift check', () => {
+  const core = {
+    ESCROW_DOMAIN_NAME, ESCROW_DOMAIN_VERSION, ACTIVATE_TYPES, RELEASE_TYPES, REFUND_TYPES, CHARGE_BUFFER_TYPES,
+    DESTROY_TYPES, TOP_UP_BUFFER_TYPES,
+  };
+
+  it('passes literals that match', () => {
+    expect(() => assertMatchesCore(core)).not.toThrow();
+  });
+
+  it('refuses a core without the top-up struct, or with another one', () => {
+    expect(() => assertMatchesCore({ ...core, TOP_UP_BUFFER_TYPES: undefined })).toThrow(/TopUpBuffer/);
+    expect(() => assertMatchesCore({ ...core, TOP_UP_BUFFER_TYPES: { TopUpBuffer: [{ name: 'dealId', type: 'bytes32' }] } }))
+      .toThrow(/TopUpBuffer/);
+  });
+});
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `cd services/securex && npx jest src/top-up.test.ts`
+Expected: FAIL (`topUpBufferPayload` and `TOP_UP_BUFFER_TYPES` are not exported).
+
+- [ ] **Step 3: Implement**
+
+`services/securex/src/typed-data.ts` — after the `CHARGE_BUFFER_TYPES` constant, insert:
+
+```ts
+/** The buyer adding to a live deal's guaranty fund. The buyer alone signs; the escrow adds it to the buffer only. */
+export const TOP_UP_BUFFER_TYPES: TypedTypes = {
+  TopUpBuffer: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+```
+
+After the `chargeBufferPayload` function, insert:
+
+```ts
+export function topUpBufferPayload(
+  chainId: bigint | number, escrow: string, dealId: string, amount: bigint, nonce: bigint,
+): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: TOP_UP_BUFFER_TYPES, value: { dealId, amount, nonce } };
+}
+```
+
+In `assertMatchesCore`, before:
+```ts
+  DESTROY_TYPES?: unknown;
+}): void {
+```
+After:
+```ts
+  DESTROY_TYPES?: unknown;
+  TOP_UP_BUFFER_TYPES?: unknown;
+}): void {
+```
+and before:
+```ts
+  if (!same(core.DESTROY_TYPES, DESTROY_TYPES)) {
+    throw new Error(`DestroyShare struct drifted from @securex/core: ${JSON.stringify(core.DESTROY_TYPES)}`);
+  }
+```
+After:
+```ts
+  if (!same(core.DESTROY_TYPES, DESTROY_TYPES)) {
+    throw new Error(`DestroyShare struct drifted from @securex/core: ${JSON.stringify(core.DESTROY_TYPES)}`);
+  }
+  if (!same(core.TOP_UP_BUFFER_TYPES, TOP_UP_BUFFER_TYPES)) {
+    throw new Error(`TopUpBuffer struct drifted from @securex/core: ${JSON.stringify(core.TOP_UP_BUFFER_TYPES)}`);
+  }
+```
+
+`services/securex/src/abi.ts`, before:
+```ts
+  'function chargeBuffer(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
+```
+After:
+```ts
+  'function chargeBuffer(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
+  'function topUpBuffer(bytes32 dealId, uint256 amount, uint256 nonce, bytes sig)',
+  'function nonceUsed(bytes32 dealId, uint256 nonce) view returns (bool)',
+```
+Before:
+```ts
+  'event BufferCharged(bytes32 indexed dealId)',
+```
+After:
+```ts
+  'event BufferCharged(bytes32 indexed dealId)',
+  'event BufferToppedUp(bytes32 indexed dealId)',
+```
+
+`services/securex/src/escrow.ts`, before:
+```ts
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, type TypedPayload,
+```
+After:
+```ts
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, type TypedPayload,
+```
+
+In the `Securex` interface, before:
+```ts
+  /** Everything not yet released back to the buyer, and the unspent fund. */
+  refundDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
+```
+After:
+```ts
+  /**
+   * Add to a live deal's guaranty fund for a buyer who sends nothing: the
+   * platform relays their EIP-2612 permit for exactly `amount`, then
+   * `topUpBuffer` with their TopUpBuffer signature. Both are registrar
+   * transactions; the buyer only signed.
+   */
+  permitAndTopUp(
+    dealId: string, owner: string, amount: bigint, permitDeadline: bigint, permitSignature: string,
+    nonce: bigint, topUpSignature: string,
+  ): Promise<{ txHash: string }>;
+  /** Everything not yet released back to the buyer, and the unspent fund. */
+  refundDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
+```
+Before:
+```ts
+  chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+```
+After:
+```ts
+  chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  /** Has the escrow taken this nonce on this deal? What tells a landed step from one that never ran. */
+  nonceUsed(dealId: string, nonce: bigint): Promise<boolean>;
+```
+
+In the implementation, before:
+```ts
+    refundDeal: (dealId, nonce, sigs) =>
+      send(() => escrow.refund(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+```
+After:
+```ts
+    permitAndTopUp: async (dealId, owner, amount, permitDeadline, permitSignature, nonce, topUpSignature) => {
+      // As permitAndFund: the permit must come from the deal's own buyer
+      // address, the one the escrow pulls from.
+      const deal = await readDealVia(escrow, dealId);
+      if (ethers.getAddress(owner) !== ethers.getAddress(deal.buyer)) {
+        throw new Error('the permit must come from the deal\'s buyer address');
+      }
+      const sig = ethers.Signature.from(permitSignature);
+      await send(() =>
+        asRegistrar.permit(
+          owner, cfg.escrow, amount, permitDeadline, sig.v, sig.r, sig.s, GAS_CALL,
+        ) as Promise<ethers.ContractTransactionResponse>,
+      );
+      return send(() =>
+        escrow.topUpBuffer(dealId, amount, nonce, topUpSignature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      );
+    },
+
+    refundDeal: (dealId, nonce, sigs) =>
+      send(() => escrow.refund(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+```
+Before:
+```ts
+    chargeBufferDigest: async (dealId, to, amount, nonce) =>
+      chargeBufferPayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+```
+After:
+```ts
+    chargeBufferDigest: async (dealId, to, amount, nonce) =>
+      chargeBufferPayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+
+    topUpBufferDigest: async (dealId, amount, nonce) =>
+      topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
+
+    nonceUsed: async (dealId, nonce) => (await escrow.nonceUsed(dealId, nonce)) as boolean,
+```
+
+`services/securex/src/index.ts`, before:
+```ts
+  chargeBufferPayload,
+  permitPayload,
+```
+After:
+```ts
+  chargeBufferPayload,
+  topUpBufferPayload,
+  permitPayload,
+```
+and before:
+```ts
+  CHARGE_BUFFER_TYPES,
+  PERMIT_TYPES,
+```
+After:
+```ts
+  CHARGE_BUFFER_TYPES,
+  TOP_UP_BUFFER_TYPES,
+  PERMIT_TYPES,
+```
+
+- [ ] **Step 4: Run the tests and rebuild**
+
+Run: `cd services/securex && npx jest src/top-up.test.ts test/escrow.int.test.ts`
+Expected: PASS (the drift check against the rebuilt `@securex/core` from Task 2a included).
+Run: `cd services/securex && npx tsc -b`
+Expected: exits 0 (`dist` now carries `permitAndTopUp`, which the deal-engine imports).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add services/securex/src/typed-data.ts services/securex/src/abi.ts services/securex/src/escrow.ts services/securex/src/index.ts services/securex/src/top-up.test.ts
+git commit -m "The SecureX client builds the TopUpBuffer message a buyer signs, checks it against the chain repo's definition, reads whether the escrow has taken a nonce, and relays a buyer's permit and top-up so the guaranty fund of a live deal grows with the buyer sending nothing"
+```
+
+---
+
 ### Task 3: Inspection tables, encryption and erasure
 
 **Files:**
@@ -607,7 +1265,7 @@ git commit -m "A guaranty-fund charge is numbered by milestone and by inspection
 - Create: `services/deal-engine/src/deal.repository.erase-inspections.test.ts`
 
 **Interfaces:**
-- Produces: drizzle tables `schema.inspectionOrders`, `schema.inspectionOffers`, `schema.inspectionResults` (TS column `limit` maps to SQL `limit_value`; `position` orders results), `schema.inspectionFiles`; milestone columns `inspectionRequired`, `inspectionScopes`, `inspectionCriteria` (encrypted json), `inspectionSite` (encrypted json), `inspectionWindow`, `inspectionWaivedAt`; `export function pgErrorCode(e: unknown): string | undefined` from `deal.repository.ts`.
+- Produces: drizzle tables `schema.inspectionOrders` (with `refundDue`, `refundPaidAt`, `refundRef`), `schema.inspectionOffers`, `schema.inspectionResults` (TS column `limit` maps to SQL `limit_value`; `position` orders results), `schema.inspectionFiles`; milestone columns `inspectionRequired`, `inspectionScopes`, `inspectionCriteria` (encrypted json), `inspectionGoods` (encrypted json), `inspectionSite` (encrypted json), `inspectionWindow`, `inspectionWaivedAt`; `export function pgErrorCode(e: unknown): string | undefined` from `deal.repository.ts`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -616,11 +1274,22 @@ Append to `services/deal-engine/src/crypto/schema-map.test.ts`:
 ```ts
 describe('inspection content', () => {
   it('encrypts what names the goods, a facility, a person or a result', () => {
-    expect(ENCRYPTED_COLUMNS.milestones.json).toEqual(expect.arrayContaining(['inspectionCriteria', 'inspectionSite']));
+    expect(ENCRYPTED_COLUMNS.milestones.json).toEqual(expect.arrayContaining(['inspectionCriteria', 'inspectionGoods', 'inspectionSite']));
     for (const t of ['inspection_offers', 'inspection_results', 'inspection_files']) {
       expect(ENCRYPTED_COLUMNS[t]?.scope).toEqual({ kind: 'deal', column: 'dealId' });
     }
     expect(ENCRYPTED_COLUMNS.inspection_results.text).toEqual(expect.arrayContaining(['criterion', 'measured', 'limit', 'comment']));
+    expect(ENCRYPTED_COLUMNS.inspection_orders.text).toEqual(['refundRef']);
+  });
+
+  it('seals the reference of a refund SettlX paid, and nothing the queue sorts or compares', async () => {
+    const plain = { id: 'o-1', dealId: DEAL_ID, status: 'CANCELLED', refundDue: '300.00', refundRef: 'SEPA-2026-118 FR76 3000' };
+    const sealed = await sealRow(keys, 'inspection_orders', plain);
+    expect(isEncrypted(sealed.refundRef)).toBe(true);
+    expect(JSON.stringify(sealed)).not.toContain('FR76');
+    expect(sealed.status).toBe('CANCELLED');
+    expect(sealed.refundDue).toBe('300.00');
+    expect(await openRow(keys, 'inspection_orders', sealed)).toEqual(plain);
   });
 
   it("seals a milestone's inspection site and leaves its window readable", async () => {
@@ -629,11 +1298,14 @@ describe('inspection content', () => {
       id: 'm-insp', dealId: DEAL_ID, seq: 1, title: 'Delivery', pct: 100,
       inspectionRequired: true, inspectionScopes: ['quantity'],
       inspectionCriteria: [{ name: 'Moisture', target: '', limit: '≤ 10', unit: '%' }],
+      inspectionGoods: { quantity: '500', unit: 't', packing: 'bags', packingDetail: 'jute 50 kg' },
       inspectionSite: site, inspectionWindow: { from: '2026-12-01', to: '2026-12-05' },
     };
     const sealed = await sealRow(keys, 'milestones', plain);
     expect(isEncrypted(sealed.inspectionSite)).toBe(true);
     expect(isEncrypted(sealed.inspectionCriteria)).toBe(true);
+    expect(isEncrypted(sealed.inspectionGoods)).toBe(true);
+    expect(JSON.stringify(sealed)).not.toContain('jute');
     expect(JSON.stringify(sealed)).not.toContain('Dakar');
     expect(JSON.stringify(sealed)).not.toContain('Moisture');
     // Dates both parties see, and that nothing compares in SQL: kept in the clear.
@@ -735,14 +1407,17 @@ Create `services/deal-engine/drizzle/0037_inspection_orders.sql`:
 
 ```sql
 -- Inspections through Outspection (docs/superpowers/specs/2026-11-16-inspections-outspection-design.md).
--- A milestone says whether it is inspected, what is checked and against which contract criteria (the buyer, while
--- DRAFT), and where and when the goods can be inspected (the seller, until they accept). The criteria and the site
--- are sealed under the deal's key by the application (crypto/schema-map.ts); the window stays readable.
+-- A milestone says whether it is inspected, what is checked, against which contract criteria and on what quantity and
+-- packing (the buyer, while DRAFT), and where and when the goods can be inspected (the seller, until they accept). The
+-- criteria, the goods and the site are sealed under the deal's key by the application (crypto/schema-map.ts); the
+-- scopes and the window stay readable.
 ALTER TABLE milestones ADD COLUMN inspection_required boolean NOT NULL DEFAULT false;
 --> statement-breakpoint
 ALTER TABLE milestones ADD COLUMN inspection_scopes jsonb NOT NULL DEFAULT '[]';
 --> statement-breakpoint
 ALTER TABLE milestones ADD COLUMN inspection_criteria jsonb;
+--> statement-breakpoint
+ALTER TABLE milestones ADD COLUMN inspection_goods jsonb;
 --> statement-breakpoint
 ALTER TABLE milestones ADD COLUMN inspection_site jsonb;
 --> statement-breakpoint
@@ -752,7 +1427,8 @@ ALTER TABLE milestones ADD COLUMN inspection_waived_at timestamptz;
 --> statement-breakpoint
 -- One order per inspected milestone at a time, moved by inspections/order-machine.ts. A new order may follow one that
 -- is CLOSED or CANCELLED (a re-inspection), never run beside a live one. charge_slot numbers a milestone's orders so
--- each has its own guaranty-fund charge nonce (securex/nonces.ts).
+-- each has its own guaranty-fund charge nonce (securex/nonces.ts). refund_due is what a cancellation after acceptance
+-- leaves owing the buyer; SettlX pays it outside the escrow and records refund_paid_at and the payment's reference.
 CREATE TABLE inspection_orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   deal_id uuid NOT NULL,
@@ -768,6 +1444,9 @@ CREATE TABLE inspection_orders (
   verdict text,
   conditional_accepted_at timestamptz,
   cancellation_fee numeric(20, 2),
+  refund_due numeric(20, 2),
+  refund_paid_at timestamptz,
+  refund_ref text,
   invite_list jsonb NOT NULL DEFAULT '[]',
   reinspection_of uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -883,6 +1562,7 @@ After:
   inspectionRequired: boolean('inspection_required').notNull().default(false),
   inspectionScopes: jsonb('inspection_scopes').notNull().default([]),
   inspectionCriteria: jsonb('inspection_criteria'),     // sealed: crypto/schema-map.ts
+  inspectionGoods: jsonb('inspection_goods'),           // { quantity, unit, packing, packingDetail }, sealed
   inspectionSite: jsonb('inspection_site'),             // sealed: crypto/schema-map.ts
   inspectionWindow: jsonb('inspection_window'),         // { from, to }, ISO dates
   inspectionWaivedAt: timestamp('inspection_waived_at', { withTimezone: true }),
@@ -913,6 +1593,11 @@ export const inspectionOrders = pgTable('inspection_orders', {
   verdict: text('verdict'),                                  // PASS | CONDITIONAL | FAIL
   conditionalAcceptedAt: timestamp('conditional_accepted_at', { withTimezone: true }),
   cancellationFee: numeric('cancellation_fee', { precision: 20, scale: 2 }),
+  // What a cancellation after acceptance leaves owing the buyer, paid back by
+  // SettlX outside the escrow (it cannot put money back into the fund).
+  refundDue: numeric('refund_due', { precision: 20, scale: 2 }),
+  refundPaidAt: timestamp('refund_paid_at', { withTimezone: true }),
+  refundRef: text('refund_ref'),                            // the payment's bank reference or transaction
   inviteList: jsonb('invite_list').notNull().default([]),   // API phase: inspectors the buyer invites
   reinspectionOf: uuid('reinspection_of'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1004,10 +1689,11 @@ After:
     // `claimedBy` is NOT here: it holds 'BUYER' | 'SELLER' | 'INSPECTOR'. See
     // the note on party/enum columns below.
     text: ['title', 'description', 'disputeReason'],
-    // The inspection criteria are contract terms; the site names a facility,
-    // a person and their phone number. The scopes and the window are not
-    // here: a short enum list and two dates, which nothing reads in SQL.
-    json: ['inspectionCriteria', 'inspectionSite'],
+    // The inspection criteria, quantity and packing are contract terms; the
+    // site names a facility, a person and their phone number. The scopes and
+    // the window are not here: a short enum list and two dates, which
+    // nothing reads in SQL.
+    json: ['inspectionCriteria', 'inspectionGoods', 'inspectionSite'],
   },
 ```
 
@@ -1017,6 +1703,16 @@ Before:
 ```
 After (insert the three entries before it):
 ```ts
+  // The order's own fields are structural (status, slot, amounts, dates)
+  // except the reference of SettlX's refund payment to the buyer: a bank
+  // reference names the buyer's account movements. `externalRef` (the
+  // Outspection request id) and `chargeTx` stay clear: an operator reads the
+  // one off outspection.com and the other is public on chain.
+  inspection_orders: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['refundRef'],
+  },
   // What an inspection company offers is commercially sensitive; `price`,
   // `currency`, dates and `status` stay structural (compared and sorted).
   inspection_offers: {
@@ -1100,7 +1796,7 @@ Expected: exits 0.
 
 ```bash
 git add services/deal-engine/drizzle/0037_inspection_orders.sql services/deal-engine/drizzle/meta/_journal.json services/deal-engine/src/db/schema.ts services/deal-engine/src/crypto/schema-map.ts services/deal-engine/src/crypto/schema-map.test.ts services/deal-engine/src/deal.repository.ts services/deal-engine/src/deal.repository.erase-inspections.test.ts
-git commit -m "A milestone records whether it is inspected, what is checked, the contract criteria and the inspection site and window, sealed under the deal's key except the scopes and the window; inspection orders, offers, results and files have their own tables, at most one live order per milestone; and erasing a deal erases its inspections and their stored files"
+git commit -m "A milestone records whether it is inspected, what is checked, the contract criteria, the quantity and packing to inspect and the inspection site and window, sealed under the deal's key except the scopes and the window; inspection orders, with the refund a cancellation leaves owing and its payment, offers, results and files have their own tables, at most one live order per milestone; and erasing a deal erases its inspections and their stored files; the refund payment's reference is sealed under the deal's key"
 ```
 
 ---
@@ -1119,7 +1815,8 @@ git commit -m "A milestone records whether it is inspected, what is checked, the
 - Consumes: Task 1 `parseInspectionTerms`, types; Task 3 milestone columns.
 - Produces:
   - `inspections/types.ts`: `ProviderName`, `InspectionOrder`, `InspectionOffer`, `InspectionResult`, `InspectionFileRow`, `MilestoneInspection`, `NewOrder`, `OrderPatch`, `NewOffer`, `NewResult`, `NewFile`, `InspectionStore` (exact shapes below; later tasks rely on them).
-  - `inspectionColumns(input: unknown, before?: {...} | null): InspectionParse<MilestoneInspectionColumns>`; `toMilestoneInspection(row: any): MilestoneInspection`.
+  - `inspectionColumns(input: unknown, before?: {...} | null): InspectionParse<MilestoneInspectionColumns>` (columns include `inspectionGoods`); `toMilestoneInspection(row: any): MilestoneInspection` (with `inspectionGoods`).
+  - `InspectionOrder.refundDue`, `refundPaidAt`, `refundRef`; `InspectionStore.markRefundPaid(id, at, ref)`.
   - `DealRepository.replaceMilestones(dealId, items: Array<{ seq; title; description?; pct; inspection?: unknown }>)`; `DealRepository.setInspectionSite(dealId: string, seq: number, site: InspectionSite, window: InspectionWindow): Promise<void>` (throws `Error('INSPECTION_TERMS_FROZEN')` or `Error('MILESTONE_NOT_INSPECTED')`).
   - Web `inspectionRefusal(e: any, t): string | null` naming every inspection refusal code.
 
@@ -1132,38 +1829,44 @@ import { inspectionColumns, toMilestoneInspection } from './milestone-terms';
 
 const site = { country: 'SN', city: 'Dakar', siteType: 'port', address: 'Môle 8', contactName: 'A. Diop', contactPhone: '+221 770000000' };
 const window = { from: '2026-12-01', to: '2026-12-05' };
+const goods = { quantity: '500', unit: 't', packing: 'bags', packingDetail: '' };
 
 describe('the inspection columns the buyer writes on a milestone', () => {
   it('clears every column of a milestone that is not inspected', () => {
     for (const input of [undefined, null, false]) {
       expect(inspectionColumns(input, { inspectionRequired: true, inspectionSite: site, inspectionWindow: window })).toEqual({
         ok: true,
-        value: { inspectionRequired: false, inspectionScopes: [], inspectionCriteria: null, inspectionSite: null, inspectionWindow: null },
+        value: {
+          inspectionRequired: false, inspectionScopes: [], inspectionCriteria: null, inspectionGoods: null,
+          inspectionSite: null, inspectionWindow: null,
+        },
       });
     }
   });
 
   it("keeps the seller's site and window when the buyer rewrites a milestone that stays inspected", () => {
-    const r = inspectionColumns({ scopes: ['lab'], criteria: [{ name: 'Ash', limit: '≤ 2', unit: '%' }] },
+    const r = inspectionColumns({ scopes: ['lab'], criteria: [{ name: 'Ash', limit: '≤ 2', unit: '%' }], goods },
       { inspectionRequired: true, inspectionSite: site, inspectionWindow: window });
     expect(r).toEqual({
       ok: true,
       value: {
         inspectionRequired: true, inspectionScopes: ['lab'],
         inspectionCriteria: [{ name: 'Ash', target: '', limit: '≤ 2', unit: '%' }],
+        inspectionGoods: goods,
         inspectionSite: site, inspectionWindow: window,
       },
     });
   });
 
   it('starts a newly inspected milestone without a site', () => {
-    const r = inspectionColumns({ scopes: ['quantity'] }, { inspectionRequired: false, inspectionSite: null, inspectionWindow: null });
+    const r = inspectionColumns({ scopes: ['quantity'], goods }, { inspectionRequired: false, inspectionSite: null, inspectionWindow: null });
     expect(r.ok && r.value.inspectionSite).toBeNull();
     expect(r.ok && r.value.inspectionWindow).toBeNull();
   });
 
-  it('refuses terms the shared rule refuses', () => {
-    expect(inspectionColumns({ scopes: [] }, null).ok).toBe(false);
+  it('refuses terms the shared rule refuses, a missing quantity included', () => {
+    expect(inspectionColumns({ scopes: [], goods }, null).ok).toBe(false);
+    expect(inspectionColumns({ scopes: ['lab'] }, null).ok).toBe(false);
   });
 });
 
@@ -1172,13 +1875,14 @@ describe('a milestone row as the order machine reads it', () => {
     const at = new Date('2026-12-10T10:00:00Z');
     expect(toMilestoneInspection({
       id: 'm1', seq: 2, title: 'Delivery', inspectionRequired: true, inspectionScopes: ['lab'],
-      inspectionCriteria: [{ name: 'Ash', target: '', limit: '2', unit: '%' }], inspectionWaivedAt: at, pct: 40,
+      inspectionCriteria: [{ name: 'Ash', target: '', limit: '2', unit: '%' }], inspectionGoods: goods, inspectionWaivedAt: at, pct: 40,
     })).toEqual({
       id: 'm1', seq: 2, title: 'Delivery', inspectionRequired: true, inspectionScopes: ['lab'],
-      inspectionCriteria: [{ name: 'Ash', target: '', limit: '2', unit: '%' }], inspectionWaivedAt: at,
+      inspectionCriteria: [{ name: 'Ash', target: '', limit: '2', unit: '%' }], inspectionGoods: goods, inspectionWaivedAt: at,
     });
     expect(toMilestoneInspection({ id: 'm1', seq: 1, title: 'x' })).toEqual({
-      id: 'm1', seq: 1, title: 'x', inspectionRequired: false, inspectionScopes: [], inspectionCriteria: null, inspectionWaivedAt: null,
+      id: 'm1', seq: 1, title: 'x', inspectionRequired: false, inspectionScopes: [], inspectionCriteria: null,
+      inspectionGoods: null, inspectionWaivedAt: null,
     });
   });
 });
@@ -1195,7 +1899,8 @@ Create `services/deal-engine/src/inspections/types.ts`:
 
 ```ts
 import type {
-  InspectionCriterion, InspectionFileKind, InspectionOfferStatus, InspectionOrderStatus, InspectionScope, InspectionVerdict,
+  InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus, InspectionScope,
+  InspectionVerdict,
 } from '@settlx/shared';
 
 /** Who carries an order to the inspection companies (provider.ts). */
@@ -1220,6 +1925,11 @@ export interface InspectionOrder {
   conditionalAcceptedAt: Date | null;
   /** What Outspection kept when an accepted order was cancelled. */
   cancellationFee: string | null;
+  /** What that cancellation leaves owing the buyer: the fee charged less what Outspection kept. */
+  refundDue: string | null;
+  /** When SettlX paid it back, outside the escrow, and the payment's reference. */
+  refundPaidAt: Date | null;
+  refundRef: string | null;
   inviteList: string[];
   reinspectionOf: string | null;
   createdAt: Date;
@@ -1278,13 +1988,14 @@ export interface MilestoneInspection {
   inspectionRequired: boolean;
   inspectionScopes: InspectionScope[];
   inspectionCriteria: InspectionCriterion[] | null;
+  inspectionGoods: InspectionGoods | null;
   inspectionWaivedAt: Date | null;
 }
 
 export type NewOrder = Pick<InspectionOrder, 'dealId' | 'milestoneSeq' | 'provider' | 'chargeSlot' | 'reinspectionOf'>;
 export type OrderPatch = Partial<Pick<InspectionOrder,
   'status' | 'externalRef' | 'acceptedOfferId' | 'feeAmount' | 'chargeTx' | 'scheduledFor' | 'verdict'
-  | 'conditionalAcceptedAt' | 'cancellationFee'>>;
+  | 'conditionalAcceptedAt' | 'cancellationFee' | 'refundDue'>>;
 export type NewOffer = Omit<InspectionOffer, 'id' | 'status' | 'createdAt'>;
 export type NewResult = Omit<InspectionResult, 'id' | 'orderId' | 'dealId'>;
 export type NewFile = Omit<InspectionFileRow, 'id' | 'version' | 'createdAt'>;
@@ -1315,6 +2026,8 @@ export interface InspectionStore {
   insertFile(f: NewFile): Promise<InspectionFileRow>;
   setWaived(dealId: string, seq: number, at: Date): Promise<void>;
   listQueue(statuses: readonly InspectionOrderStatus[]): Promise<InspectionOrder[]>;
+  /** Records a refund paid on a CANCELLED order that owes one and is not yet paid; null otherwise, so it is recorded once. */
+  markRefundPaid(id: string, at: Date, ref: string): Promise<InspectionOrder | null>;
 }
 ```
 
@@ -1323,7 +2036,7 @@ Create `services/deal-engine/src/inspections/milestone-terms.ts`:
 ```ts
 import { parseInspectionTerms } from '@settlx/shared';
 import type {
-  InspectionCriterion, InspectionParse, InspectionScope, InspectionSite, InspectionWindow,
+  InspectionCriterion, InspectionGoods, InspectionParse, InspectionScope, InspectionSite, InspectionWindow,
 } from '@settlx/shared';
 import type { MilestoneInspection } from './types';
 
@@ -1331,12 +2044,14 @@ export interface MilestoneInspectionColumns {
   inspectionRequired: boolean;
   inspectionScopes: InspectionScope[];
   inspectionCriteria: InspectionCriterion[] | null;
+  inspectionGoods: InspectionGoods | null;
   inspectionSite: InspectionSite | null;
   inspectionWindow: InspectionWindow | null;
 }
 
 const NOT_INSPECTED: MilestoneInspectionColumns = {
-  inspectionRequired: false, inspectionScopes: [], inspectionCriteria: null, inspectionSite: null, inspectionWindow: null,
+  inspectionRequired: false, inspectionScopes: [], inspectionCriteria: null, inspectionGoods: null,
+  inspectionSite: null, inspectionWindow: null,
 };
 
 /**
@@ -1360,6 +2075,7 @@ export function inspectionColumns(
       inspectionRequired: true,
       inspectionScopes: terms.value.scopes,
       inspectionCriteria: terms.value.criteria,
+      inspectionGoods: terms.value.goods,
       inspectionSite: keep ? ((before?.inspectionSite as InspectionSite | null | undefined) ?? null) : null,
       inspectionWindow: keep ? ((before?.inspectionWindow as InspectionWindow | null | undefined) ?? null) : null,
     },
@@ -1375,6 +2091,7 @@ export function toMilestoneInspection(row: any): MilestoneInspection {
     inspectionRequired: row.inspectionRequired === true,
     inspectionScopes: Array.isArray(row.inspectionScopes) ? row.inspectionScopes : [],
     inspectionCriteria: Array.isArray(row.inspectionCriteria) ? row.inspectionCriteria : null,
+    inspectionGoods: row.inspectionGoods && typeof row.inspectionGoods === 'object' ? row.inspectionGoods : null,
     inspectionWaivedAt: row.inspectionWaivedAt ?? null,
   };
 }
@@ -1522,7 +2239,7 @@ Expected: both exit 0.
 
 ```bash
 git add services/deal-engine/src/inspections/types.ts services/deal-engine/src/inspections/milestone-terms.ts services/deal-engine/src/inspections/milestone-terms.test.ts services/deal-engine/src/deal.repository.ts services/deal-engine/src/server.ts apps/web/src/inspection-refusal.ts
-git commit -m "The buyer can mark a milestone of a SecureX deal for inspection with its scopes and contract criteria; rewriting the milestones keeps the site and window the seller entered for a milestone still inspected, the site can be set only while the deal is a draft or proposed, and the app knows every inspection refusal code"
+git commit -m "The buyer can mark a milestone of a SecureX deal for inspection with its scopes, contract criteria, and the quantity and packing to inspect; rewriting the milestones keeps the site and window the seller entered for a milestone still inspected, the site can be set only while the deal is a draft or proposed, and the app knows every inspection refusal code"
 ```
 
 ---
@@ -1848,7 +2565,8 @@ function memoryStore() {
       const now = new Date();
       const row: InspectionOrder = {
         ...o, id: id('order'), externalRef: null, status: 'REQUESTED', acceptedOfferId: null, feeAmount: null, chargeTx: null,
-        scheduledFor: null, verdict: null, conditionalAcceptedAt: null, cancellationFee: null, inviteList: [],
+        scheduledFor: null, verdict: null, conditionalAcceptedAt: null, cancellationFee: null,
+        refundDue: null, refundPaidAt: null, refundRef: null, inviteList: [],
         createdAt: now, updatedAt: now,
       };
       orders.push(row);
@@ -1882,6 +2600,12 @@ function memoryStore() {
     },
     async setWaived(dealId, seq, at) { waived.push({ dealId, seq, at }); },
     async listQueue(statuses) { return orders.filter((o) => statuses.includes(o.status)).map((o) => ({ ...o })); },
+    async markRefundPaid(i, at, ref) {
+      const o = orders.find((x) => x.id === i);
+      if (!o || o.status !== 'CANCELLED' || !o.refundDue || o.refundPaidAt) return null;
+      Object.assign(o, { refundPaidAt: at, refundRef: ref, updatedAt: new Date() });
+      return { ...o };
+    },
   };
   return { store, orders, offers, results, files, waived };
 }
@@ -1904,6 +2628,7 @@ type Harness = ReturnType<typeof harness>;
 const milestone = (over: Partial<MilestoneInspection> = {}): MilestoneInspection => ({
   id: 'm-2', seq: 2, title: 'Delivery', inspectionRequired: true, inspectionScopes: ['quantity', 'lab'],
   inspectionCriteria: [{ name: 'Moisture', target: '', limit: '≤ 10', unit: '%' }, { name: 'KOR', target: '', limit: '≥ 47', unit: 'lbs' }],
+  inspectionGoods: { quantity: '500', unit: 't', packing: 'bags', packingDetail: '' },
   inspectionWaivedAt: null, ...over,
 });
 
@@ -2337,10 +3062,11 @@ git commit -m "An inspection order is requested once per inspected milestone at 
   - `interface ReportInput { verdict: string; results: readonly unknown[] }`; `publishReport(ctx, orderId, criteria: readonly InspectionCriterion[], input: ReportInput, actor): Promise<InspectionOrder>`
   - `acceptWithReserve(ctx, orderId, actor, note?: string): Promise<InspectionOrder>`
   - `type CloseReason = 'RELEASED' | 'REINSPECTION' | 'OPERATOR'`; `closeOrder(ctx, orderId, actor, reason): Promise<InspectionOrder>`
-  - `cancelOrder(ctx, orderId, actor, cancellationFee: string | null): Promise<InspectionOrder>`
+  - `cancelOrder(ctx, orderId, actor, cancellationFee: string | null): Promise<InspectionOrder>` (sets `refundDue` when a fee was charged and Outspection kept less)
+  - `recordRefundPaid(ctx, orderId, reference: string, actor): Promise<InspectionOrder>`
   - `reopen(ctx, dealId, m: MilestoneInspection, actor): Promise<InspectionOrder>`
   - `waive(ctx, dealId, m: MilestoneInspection, actor): Promise<void>`
-  - Audit events: `INSPECTION_FILE_ANCHORED`, `INSPECTION_REPORTED`, `INSPECTION_CONDITIONAL_ACCEPTED`, `INSPECTION_CLOSED`, `INSPECTION_CANCELLED`, `INSPECTION_WAIVED`.
+  - Audit events: `INSPECTION_FILE_ANCHORED`, `INSPECTION_REPORTED`, `INSPECTION_CONDITIONAL_ACCEPTED`, `INSPECTION_CLOSED`, `INSPECTION_CANCELLED`, `INSPECTION_REFUND_PAID`, `INSPECTION_WAIVED`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2357,7 +3083,7 @@ After:
 ```ts
 import {
   acceptOffer, acceptWithReserve, addFile, addOffer, cancelOrder, closeOrder, currentOffers, markQuoting, publishReport,
-  reopen, requestOrders, schedule, waive,
+  recordRefundPaid, reopen, requestOrders, schedule, waive,
   type FundPort, type MachineCtx,
 } from './order-machine';
 ```
@@ -2468,7 +3194,7 @@ describe('cancelling', () => {
     expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null))).status).toBe(400);
     expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '500.00'))).status).toBe(400);
     await cancelOrder(h.ctx, order.id, 'op', '150.00');
-    expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', cancellationFee: '150.00' });
+    expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', cancellationFee: '150.00', refundDue: '300.00', refundPaidAt: null });
     expect(h.events.at(-1)).toMatchObject({
       eventType: 'INSPECTION_CANCELLED', payload: { feeCharged: '450.00', cancellationFee: '150.00', refundDue: '300.00' },
     });
@@ -2478,6 +3204,36 @@ describe('cancelling', () => {
     const h = harness();
     const order = await reported(h, 'PASS');
     expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+});
+
+describe('the refund SettlX owes after a cancellation', () => {
+  async function cancelledAfterAcceptance(h: Harness, kept = '150.00') {
+    const { order, offers } = await quoted(h);
+    await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
+    await cancelOrder(h.ctx, order.id, 'op', kept);
+    return order;
+  }
+
+  it('is recorded paid once, with its reference, and audited', async () => {
+    const h = harness();
+    const order = await cancelledAfterAcceptance(h);
+    const paid = await recordRefundPaid(h.ctx, order.id, ' SEPA-2026-118 ', 'op');
+    expect(paid).toMatchObject({ refundPaidAt: NOW, refundRef: 'SEPA-2026-118' });
+    expect(h.events.at(-1)).toMatchObject({
+      eventType: 'INSPECTION_REFUND_PAID', payload: { orderId: order.id, amount: '300.00', reference: 'SEPA-2026-118' },
+    });
+    expect((await refusal(recordRefundPaid(h.ctx, order.id, 'again', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+
+  it('is refused on an order that owes nothing, and without a reference', async () => {
+    const h = harness();
+    const order = await cancelledAfterAcceptance(h, '450.00');
+    expect(h.orders[0].refundDue).toBeNull();
+    expect((await refusal(recordRefundPaid(h.ctx, order.id, 'X', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    const h2 = harness();
+    const o2 = await cancelledAfterAcceptance(h2);
+    expect((await refusal(recordRefundPaid(h2.ctx, o2.id, '  ', 'op'))).status).toBe(400);
   });
 });
 
@@ -2690,8 +3446,9 @@ const centsText = (v: bigint): string => `${v / 100n}.${(v % 100n).toString().pa
  * Any order before its report can be cancelled. Free before the buyer
  * accepts an offer. After, the whole fee was charged at acceptance and
  * Outspection's cancellation terms decide what it keeps: the operator enters
- * that, and the rest is owed back to the buyer -- the escrow cannot put money
- * back into the fund, so the audit event names the amount for SettlX to repay.
+ * that, and the rest is owed back to the buyer. The escrow cannot put money
+ * back into the fund, so the order records it as refundDue and SettlX pays it
+ * by an operator payment (recordRefundPaid).
  */
 export async function cancelOrder(ctx: MachineCtx, orderId: string, actor: string, cancellationFee: string | null): Promise<InspectionOrder> {
   const o = await orderOr404(ctx, orderId);
@@ -2705,7 +3462,9 @@ export async function cancelOrder(ctx: MachineCtx, orderId: string, actor: strin
   } else if (cancellationFee !== null && cancellationFee !== '' && Number(cancellationFee) !== 0) {
     throw bad('cancelling before an offer is accepted is free');
   }
-  const next = await move(ctx, o, CANCELLABLE, { status: 'CANCELLED', cancellationFee: kept }, 'be cancelled');
+  const owed = charged ? cents(o.feeAmount ?? '0') - cents(kept ?? '0') : 0n;
+  const refundDue = owed > 0n ? centsText(owed) : null;
+  const next = await move(ctx, o, CANCELLABLE, { status: 'CANCELLED', cancellationFee: kept, refundDue }, 'be cancelled');
   const open = (await ctx.store.offers(orderId)).filter((x) => x.status === 'OPEN').map((x) => x.id);
   if (open.length) await ctx.store.setOfferStatus(open, 'DECLINED');
   await providerFor(o.provider).cancel(next);
@@ -2713,8 +3472,31 @@ export async function cancelOrder(ctx: MachineCtx, orderId: string, actor: strin
     orderId, from: o.status,
     feeCharged: charged ? o.feeAmount : null,
     cancellationFee: kept,
-    refundDue: charged ? centsText(cents(o.feeAmount ?? '0') - cents(kept ?? '0')) : null,
+    refundDue,
   });
+  return next;
+}
+
+/**
+ * SettlX paid the buyer back what a cancellation after acceptance left owing
+ * (refundDue), by an operator payment outside the escrow, which cannot put
+ * money back into the fund. The operator records the payment's reference
+ * (a bank reference or a transaction hash), once.
+ */
+export async function recordRefundPaid(ctx: MachineCtx, orderId: string, reference: string, actor: string): Promise<InspectionOrder> {
+  const ref = reference.trim();
+  if (!ref || ref.length > 200) throw bad('enter the reference of the payment to the buyer');
+  const o = await orderOr404(ctx, orderId);
+  const owed = o.status === 'CANCELLED' && o.refundDue !== null && cents(o.refundDue) > 0n;
+  if (!owed || o.refundPaidAt) {
+    throw new InspectionRefused({
+      status: 409, code: 'INSPECTION_WRONG_STATUS',
+      message: o.refundPaidAt ? 'this refund is already recorded as paid' : 'this order owes the buyer nothing',
+    });
+  }
+  const next = await ctx.store.markRefundPaid(o.id, ctx.now(), ref);
+  if (!next) throw new InspectionRefused({ status: 409, code: 'INSPECTION_WRONG_STATUS', message: 'this refund is already recorded as paid' });
+  await ctx.audit(o.dealId, actor, 'INSPECTION_REFUND_PAID', { orderId, amount: o.refundDue, reference: ref });
   return next;
 }
 
@@ -2767,7 +3549,7 @@ Expected: exits 0.
 
 ```bash
 git add services/deal-engine/src/inspections/order-machine.ts services/deal-engine/src/inspections/order-machine.test.ts
-git commit -m "An inspection order takes files once an offer is accepted, each a new version with its SHA-256 anchored in the deal's audit log, publishes a report only with its PDF and one result per contract criterion, lets the buyer accept a conditional result with reserve, closes, cancels for free before acceptance or with the fee Outspection kept after it, can be followed by a new order after a fail or a cancellation, and gives way to the buyer's audited waiver"
+git commit -m "An inspection order takes files once an offer is accepted, each a new version with its SHA-256 anchored in the deal's audit log, publishes a report only with its PDF and one result per contract criterion, lets the buyer accept a conditional result with reserve, closes, cancels for free before acceptance or with the fee Outspection kept after it, recording what is owed back to the buyer and, once, SettlX's payment of it, can be followed by a new order after a fail or a cancellation, and gives way to the buyer's audited waiver"
 ```
 
 ---
@@ -2788,7 +3570,7 @@ There is no Postgres-backed test in this package (see `deal.repository.guards.te
 Create `services/deal-engine/src/inspections/store.ts`:
 
 ```ts
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { InspectionFileKind, InspectionOfferStatus, InspectionOrderStatus, InspectionVerdict } from '@settlx/shared';
 import { db, schema } from '../db/client';
 import { keys, sealRow, openRow, openRows } from '../crypto';
@@ -2809,7 +3591,8 @@ function toOrder(r: typeof schema.inspectionOrders.$inferSelect): InspectionOrde
     externalRef: r.externalRef, status: r.status as InspectionOrderStatus, acceptedOfferId: r.acceptedOfferId,
     feeAmount: r.feeAmount, chargeSlot: r.chargeSlot, chargeTx: r.chargeTx, scheduledFor: r.scheduledFor,
     verdict: r.verdict as InspectionVerdict | null, conditionalAcceptedAt: r.conditionalAcceptedAt,
-    cancellationFee: r.cancellationFee, inviteList: (r.inviteList as string[] | null) ?? [], reinspectionOf: r.reinspectionOf,
+    cancellationFee: r.cancellationFee, refundDue: r.refundDue, refundPaidAt: r.refundPaidAt, refundRef: r.refundRef,
+    inviteList: (r.inviteList as string[] | null) ?? [], reinspectionOf: r.reinspectionOf,
     createdAt: r.createdAt, updatedAt: r.updatedAt,
   };
 }
@@ -2833,17 +3616,22 @@ function toFile(r: any): InspectionFileRow {
 
 const T = schema.inspectionOrders;
 
+/** Order rows opened: the refund payment's reference is sealed under the deal's key (crypto/schema-map.ts). */
+async function opened(rows: Array<typeof schema.inspectionOrders.$inferSelect>): Promise<InspectionOrder[]> {
+  return (await openRows(keys(), 'inspection_orders', rows)).map(toOrder);
+}
+
 export const inspectionStore: InspectionStore = {
   async order(id) {
     const [r] = await db.select().from(T).where(eq(T.id, id)).limit(1);
-    return r ? toOrder(r) : null;
+    return r ? (await opened([r]))[0] : null;
   },
 
   async ordersOf(dealId, seq) {
     const rows = await db.select().from(T)
       .where(seq === undefined ? eq(T.dealId, dealId) : and(eq(T.dealId, dealId), eq(T.milestoneSeq, seq)))
       .orderBy(asc(T.milestoneSeq), asc(T.chargeSlot));
-    return rows.map(toOrder);
+    return opened(rows);
   },
 
   async insertOrder(o) {
@@ -2851,7 +3639,7 @@ export const inspectionStore: InspectionStore = {
       const [r] = await db.insert(T).values({
         dealId: o.dealId, milestoneSeq: o.milestoneSeq, provider: o.provider, chargeSlot: o.chargeSlot, reinspectionOf: o.reinspectionOf,
       }).returning();
-      return toOrder(r);
+      return (await opened([r]))[0];
     } catch (e) {
       // A live order on the milestone already, or a racing insert took the slot.
       if (pgErrorCode(e) === '23505') return null;
@@ -2863,7 +3651,7 @@ export const inspectionStore: InspectionStore = {
     const [r] = await db.update(T).set({ ...patch, updatedAt: new Date() })
       .where(and(eq(T.id, id), inArray(T.status, [...from])))
       .returning();
-    return r ? toOrder(r) : null;
+    return r ? (await opened([r]))[0] : null;
   },
 
   async offers(orderId) {
@@ -2952,7 +3740,19 @@ export const inspectionStore: InspectionStore = {
 
   async listQueue(statuses) {
     const rows = await db.select().from(T).where(inArray(T.status, [...statuses])).orderBy(asc(T.createdAt));
-    return rows.map(toOrder);
+    return opened(rows);
+  },
+
+  async markRefundPaid(id, at, ref) {
+    const [cur] = await db.select({ dealId: T.dealId }).from(T).where(eq(T.id, id)).limit(1);
+    if (!cur) return null;
+    // Sealed against the row's own id and deal, as every other confidential column.
+    const sealed = await sealRow(keys(), 'inspection_orders', { id, dealId: cur.dealId, refundRef: ref });
+    // The WHERE is the guard: two operators recording the same payment cannot both succeed.
+    const [r] = await db.update(T).set({ refundPaidAt: at, refundRef: sealed.refundRef, updatedAt: new Date() })
+      .where(and(eq(T.id, id), eq(T.status, 'CANCELLED'), isNotNull(T.refundDue), isNull(T.refundPaidAt)))
+      .returning();
+    return r ? (await opened([r]))[0] : null;
   },
 };
 ```
@@ -2987,7 +3787,7 @@ git commit -m "Inspection orders, offers, results and files are kept in Postgres
 **Interfaces:**
 - Consumes: Task 1 types and `inspectionSiteMissing`; Task 4 `InspectionOrder`.
 - Produces:
-  - `NOT_HELD: string`, `quoteDeadline(today: string, window: InspectionWindow | null): string`, `criterionLine(c): string`, `outspectionRequest(i: SummaryInput): { fields: Array<{ label: string; value: string }>; text: string }` with `SummaryInput { deal: {...}; milestone: { seq; title; description; scopes; criteria; site; window }; today }`.
+  - `NOT_HELD: string`, `quoteDeadline(today: string, window: InspectionWindow | null): string`, `criterionLine(c): string`, `outspectionRequest(i: SummaryInput): { fields: Array<{ label: string; value: string }>; text: string }` with `SummaryInput { deal: {...}; milestone: { seq; title; description; scopes; criteria; goods; site; window }; today }`.
   - `type InboxKind = 'SITE_MISSING' | 'OFFERS_READY' | 'REPORT_PUBLISHED'`, `InboxItem { dealId; reference; seq; kind; orderId; verdict }`, `InboxDeal`, `inboxItems(userId: string, deals: InboxDeal[]): InboxItem[]`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -3007,6 +3807,7 @@ const input = {
     seq: 2, title: 'Loading at Abidjan', description: 'Second shipment',
     scopes: ['quantity', 'lab', 'loading'] as InspectionScope[],
     criteria: [{ name: 'Moisture', target: '', limit: '≤ 10', unit: '%' }, { name: 'KOR', target: '', limit: '≥ 47', unit: 'lbs' }],
+    goods: { quantity: '500', unit: 't' as const, packing: 'bags' as const, packingDetail: '50 kg jute bags' },
     site: { country: 'CI', city: 'Abidjan', siteType: 'warehouse' as const, address: 'Zone portuaire, Mag. 12', contactName: 'K. Kouassi', contactPhone: '+225 07 00 00 00' },
     window: { from: '2026-12-10', to: '2026-12-14' },
   },
@@ -3022,12 +3823,12 @@ describe("the request laid out as Outspection's form", () => {
     ]);
   });
 
-  it('fills each from the deal and the milestone, and says what SettlX does not hold', () => {
+  it('fills each from the deal and the milestone, the quantity and packing the buyer stated included', () => {
     const v = Object.fromEntries(outspectionRequest(input).fields.map((f) => [f.label, f.value]));
     expect(v.Title).toBe('SX-2026-0042 · milestone 2: Loading at Abidjan');
     expect(v['Product category']).toBe('Agricultural products (HS 080131)');
-    expect(v['Total quantity and unit']).toBe(NOT_HELD);
-    expect(v.Packing).toBe(NOT_HELD);
+    expect(v['Total quantity and unit']).toBe('500 t');
+    expect(v.Packing).toBe('Bags (50 kg jute bags)');
     expect(v.Description).toBe('500 t raw cashew nuts, W320. Second shipment. Incoterm FOB. From CI to VN');
     expect(v['What the inspector should look out for']).toBe('Moisture: limit ≤ 10 %; KOR: limit ≥ 47 lbs');
     expect(v['Reporting format']).toBe('PDF report with photos and the laboratory certificate, with a result for each criterion above');
@@ -3036,6 +3837,14 @@ describe("the request laid out as Outspection's form", () => {
     expect(v.Site).toBe('Warehouse, Zone portuaire, Mag. 12, Abidjan, CI');
     expect(v.Window).toBe('2026-12-10 to 2026-12-14');
     expect(v['Site contact']).toBe('K. Kouassi, +225 07 00 00 00');
+  });
+
+  it('names the packing alone without a detail, and says so when a milestone holds no quantity', () => {
+    const plain = outspectionRequest({ ...input, milestone: { ...input.milestone, goods: { ...input.milestone.goods, packing: 'bulk', packingDetail: '' } } });
+    expect(plain.fields.find((f) => f.label === 'Packing')?.value).toBe('Bulk');
+    const none = outspectionRequest({ ...input, milestone: { ...input.milestone, goods: null } });
+    expect(none.fields.find((f) => f.label === 'Total quantity and unit')?.value).toBe(NOT_HELD);
+    expect(none.fields.find((f) => f.label === 'Packing')?.value).toBe(NOT_HELD);
   });
 
   it('copies as one field a line', () => {
@@ -3111,9 +3920,12 @@ Expected: FAIL with "Cannot find module".
 Create `services/deal-engine/src/inspections/summary.ts`:
 
 ```ts
-import type { InspectionCriterion, InspectionScope, InspectionSite, InspectionWindow } from '@settlx/shared';
+import type {
+  InspectionCriterion, InspectionGoods, InspectionPackingType, InspectionQuantityUnit, InspectionScope, InspectionSite,
+  InspectionWindow,
+} from '@settlx/shared';
 
-/** For what SettlX does not record about the goods: the operator takes it from the contract when filling the form. */
+/** For a field a milestone does not hold (one written before it was asked for): the operator takes it from the contract. */
 export const NOT_HELD = 'not held by SettlX: take it from the contract';
 
 // Same codes as deals.product_type.
@@ -3126,6 +3938,8 @@ const JOB: Record<InspectionScope, string> = {
   documents: 'Document check', condition: 'Condition and quality check', arrival: 'Arrival inspection',
 };
 const SITE: Record<string, string> = { port: 'Port', warehouse: 'Warehouse', factory: 'Factory', yard: 'Yard' };
+const UNIT: Record<InspectionQuantityUnit, string> = { t: 't', bags: 'bags', containers: 'containers', units: 'units' };
+const PACKING: Record<InspectionPackingType, string> = { bulk: 'Bulk', bags: 'Bags', containers: 'Containers' };
 
 export interface SummaryInput {
   deal: {
@@ -3134,7 +3948,7 @@ export interface SummaryInput {
   };
   milestone: {
     seq: number; title: string; description: string | null; scopes: InspectionScope[]; criteria: InspectionCriterion[];
-    site: InspectionSite | null; window: InspectionWindow | null;
+    goods: InspectionGoods | null; site: InspectionSite | null; window: InspectionWindow | null;
   };
   today: string;
 }
@@ -3176,8 +3990,8 @@ export function outspectionRequest(i: SummaryInput): { fields: SummaryField[]; t
   const fields: SummaryField[] = [
     { label: 'Title', value: `${deal.reference} · milestone ${m.seq}: ${m.title}` },
     { label: 'Product category', value: `${PRODUCT[deal.productType ?? ''] ?? PRODUCT.OTHER}${deal.hsCode ? ` (HS ${deal.hsCode})` : ''}` },
-    { label: 'Total quantity and unit', value: NOT_HELD },
-    { label: 'Packing', value: NOT_HELD },
+    { label: 'Total quantity and unit', value: m.goods ? `${m.goods.quantity} ${UNIT[m.goods.unit]}` : NOT_HELD },
+    { label: 'Packing', value: m.goods ? `${PACKING[m.goods.packing]}${m.goods.packingDetail ? ` (${m.goods.packingDetail})` : ''}` : NOT_HELD },
     { label: 'Description', value: description || NOT_HELD },
     { label: 'What the inspector should look out for', value: m.criteria.length ? m.criteria.map(criterionLine).join('; ') : 'No contract criteria listed' },
     { label: 'Reporting format', value: `PDF report with photos${m.scopes.includes('lab') ? ' and the laboratory certificate' : ''}, with a result for each criterion above` },
@@ -3258,7 +4072,7 @@ Expected: PASS.
 
 ```bash
 git add services/deal-engine/src/inspections/summary.ts services/deal-engine/src/inspections/summary.test.ts services/deal-engine/src/inspections/inbox.ts services/deal-engine/src/inspections/inbox.test.ts
-git commit -m "An inspection order reads as Outspection's request form, field by field in its order, with quotes due three days before the window opens and what SettlX does not hold said as such; and each buyer and seller has a list of the inspection steps waiting on them"
+git commit -m "An inspection order reads as Outspection's request form, field by field in its order, with the quantity and packing the buyer stated and quotes due three days before the window opens; and each buyer and seller has a list of the inspection steps waiting on them"
 ```
 
 ---
@@ -3278,7 +4092,7 @@ There is no route-level test harness in this package (no test builds a Fastify a
 - Consumes: Tasks 1-9.
 - Produces (HTTP):
   - Parties: `GET /v1/deals/:id/inspections` → `{ currency, milestones: [{ seq, title, state, scopes, criteria, site, window, waivedAt, siteMissing }], orders: [order + { nextActor, offers (ranked), results, files (no storage fields) }] }`; `PUT /v1/deals/:id/milestones/:seq/inspection-site` `{ site, window }`; `GET /v1/deals/:id/inspections/orders/:oid/offers/:offerId/sign` → `{ payload, address }`; `POST .../offers/:offerId/accept` `{ signature }`; `POST /v1/deals/:id/inspections/orders/:oid/accept-with-reserve` `{ note }`; `POST /v1/deals/:id/milestones/:seq/inspection/waive`; `POST /v1/deals/:id/milestones/:seq/inspection/reopen` (buyer or SettlX); `GET /v1/inspections/files/:fileId`; `GET /v1/inspections/inbox`.
-  - SettlX operators: `GET /v1/inspections/queue[?all=1]`; `GET /v1/inspections/orders/:oid` → `{ order, deal: { id, reference, state, currency }, milestone, summary: { fields, text } }`; `POST /v1/inspections/orders/:oid/quoting` `{ externalRef }`; `.../offers` (offer fields); `.../schedule` `{ date }`; `.../files?kind=` (multipart); `.../report` `{ verdict, results }`; `.../cancel` `{ cancellationFee }`; `.../close`.
+  - SettlX operators: `GET /v1/inspections/queue[?all=1]`; `GET /v1/inspections/orders/:oid` → `{ order, deal: { id, reference, state, currency }, milestone, summary: { fields, text } }`; `POST /v1/inspections/orders/:oid/quoting` `{ externalRef }`; `.../offers` (offer fields); `.../schedule` `{ date }`; `.../files?kind=` (multipart); `.../report` `{ verdict, results }`; `.../cancel` `{ cancellationFee }`; `.../close`; `.../refund-paid` `{ reference }`. The queue also lists cancelled orders whose refund is not yet paid. Milestone views carry `goods`.
   - `server.ts`: `inspectionCtx: MachineCtx`, `chargeSignPayload(deal, userId, action, amount)`, `inspectionFund(deal): Promise<FundPort>`, `gateSecurexApproval(..., extra?: { chargeAmount?: bigint })`, `chargeAmountFor(dealId, seq, slot, decimals)`.
 
 - [ ] **Step 1: Write the routes module**
@@ -3357,7 +4171,7 @@ function sendRefusal(reply: any, e: unknown) {
 function milestoneView(m: any) {
   return {
     seq: m.seq, title: m.title, state: m.state,
-    scopes: m.inspectionScopes ?? [], criteria: m.inspectionCriteria ?? [],
+    scopes: m.inspectionScopes ?? [], criteria: m.inspectionCriteria ?? [], goods: m.inspectionGoods ?? null,
     site: m.inspectionSite ?? null, window: m.inspectionWindow ?? null, waivedAt: m.inspectionWaivedAt ?? null,
     siteMissing: inspectionSiteMissing(m),
   };
@@ -3564,7 +4378,9 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     const statuses = all ? INSPECTION_ORDER_STATUSES : INSPECTION_ORDER_STATUSES.filter((s) => !INSPECTION_ORDER_ENDED.includes(s));
     const deals = new Map<string, any>();
     const rows = [];
-    for (const o of await d.store.listQueue(statuses)) {
+    // A cancelled order that still owes the buyer a refund stays in the queue until SettlX records paying it.
+    const openRefunds = all ? [] : (await d.store.listQueue(['CANCELLED'])).filter((o) => nextInspectionActor(o) === 'OPERATOR');
+    for (const o of [...(await d.store.listQueue(statuses)), ...openRefunds]) {
       if (!deals.has(o.dealId)) deals.set(o.dealId, await d.repo.get(o.dealId));
       const m = await d.repo.getMilestone(o.dealId, o.milestoneSeq);
       rows.push({
@@ -3593,7 +4409,10 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
           hsCode: deal.hsCode ?? null, incoterm: deal.incoterm ?? null,
           originCountry: deal.originCountry ?? null, destinationCountry: deal.destinationCountry ?? null,
         },
-        milestone: { seq: m.seq, title: m.title, description: m.description ?? null, scopes: mv.scopes, criteria: mv.criteria, site: mv.site, window: mv.window },
+        milestone: {
+          seq: m.seq, title: m.title, description: m.description ?? null, scopes: mv.scopes, criteria: mv.criteria,
+          goods: mv.goods, site: mv.site, window: mv.window,
+        },
         today: today(),
       }),
     });
@@ -3628,6 +4447,9 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
       ? null : String(b.cancellationFee)));
   operatorStep('/v1/inspections/orders/:oid/close', (o, _b, actor) =>
     machine.closeOrder(d.ctx, o.id, actor, 'OPERATOR'));
+  // SettlX paid the buyer back what a cancellation after acceptance left owing, outside the escrow.
+  operatorStep('/v1/inspections/orders/:oid/refund-paid', (o, b, actor) =>
+    machine.recordRefundPaid(d.ctx, o.id, String(b.reference ?? ''), actor));
 
   // The report, photos and certificates: encrypted and stored like LC documents, each a new version, anchored by the machine.
   app.post('/v1/inspections/orders/:oid/files', { preHandler: d.requireSettlx }, async (req, reply) => {
@@ -3857,7 +4679,7 @@ Expected: PASS (`INSPECTION_TERMS_FROZEN`, `INSPECTION_NEEDS_SECUREX`, `INSPECTI
 
 ```bash
 git add services/deal-engine/src/inspections/routes.ts services/deal-engine/src/server.ts services/deal-engine/src/error-code-coverage.test.ts
-git commit -m "The buyer and seller read their deal's inspections, the seller sets the inspection site while the deal is negotiated, the buyer accepts an offer by signing a guaranty-fund charge of its price that is paid at once, accepts a conditional result with reserve, waives or reorders an inspection, and both download its files; SettlX operators alone work the order queue, with Outspection's request ready to copy, offers, the inspection date, files, results and cancellation"
+git commit -m "The buyer and seller read their deal's inspections, the seller sets the inspection site while the deal is negotiated, the buyer accepts an offer by signing a guaranty-fund charge of its price that is paid at once, accepts a conditional result with reserve, waives or reorders an inspection, and both download its files; SettlX operators alone work the order queue, with Outspection's request ready to copy, offers, the inspection date, files, results, cancellation and the refunds SettlX owes buyers after a cancellation"
 ```
 
 ---
@@ -4222,6 +5044,952 @@ git commit -m "A validated deal opens an inspection order for each inspected mil
 
 ---
 
+### Task 11a: The buyer tops up the guaranty fund (deal-engine)
+
+The engine side of Task 2a. The buyer signs, with the deal's key, the token permit for exactly the amount and `TopUpBuffer`; the server checks both, records the top-up (its number picks the nonce), brings the buyer's deal address up to the amount the way funding does, and relays both.
+
+A top-up lands at most once. A relay whose outcome is unknown (an error after `permitAndTopUp` was called: a lost confirmation, a timeout) leaves the row `UNCONFIRMED`, never `FAILED`; only one `SIGNED` or `UNCONFIRMED` top-up may exist per deal (a partial unique index), so the buyer cannot start another while it is pending. Retrying it reuses the same row, number and escrow nonce, and the stored signatures while the permit is still good: the settlement first asks the escrow whether that nonce was taken (`nonceUsed`) and, if so, records the top-up `DONE` without moving any money; if not, it relays again with the same nonce, so the escrow's nonce-once rule lets at most one of the two land. Only a top-up that failed before anything was relayed (the deal address short on a public deal, the account short) is `FAILED`, and only then may a new top-up take a new number. Where the money comes from, in order: what the deal address already holds; on a secure deal, the buyer's SecureX account (debited once per top-up, kind `DEAL_TOPUP`); on a deployment with no accounts, devnet test money (refused off the devnet by the Issuer, as for funding). A public deal is topped up only from what its deal address holds: a new deposit cannot be opened for it, because the deposit route serves the funding shortfall only and the public payout pass collects a buyer's deal address once the deal is funded (see the notes at the end).
+
+**Files:**
+- Create: `services/deal-engine/drizzle/0038_fund_top_ups.sql`; modify `drizzle/meta/_journal.json`
+- Modify: `services/deal-engine/src/db/schema.ts` (new table after `inspectionFiles`; `accountEntries.kind` comment)
+- Modify: `services/deal-engine/src/securex/nonces.ts`
+- Create: `services/deal-engine/src/securex/top-up.ts`, `services/deal-engine/src/securex/top-up.test.ts`
+- Modify: `services/deal-engine/src/securex/settlement.ts` (+ `settlement.test.ts`)
+- Modify: `services/deal-engine/src/securex/runtime.ts` (`fundFromAccount` takes a reference)
+- Modify: `services/deal-engine/src/accounts/ledger.ts` (`DEAL_TOPUP`)
+- Modify: `services/deal-engine/src/deal.repository.ts` (three methods; `eraseDeal`) and `src/deal.repository.erase-inspections.test.ts`
+- Modify: `services/deal-engine/src/server.ts` (imports; three routes before the `/** 503 with the reason, rather than a crash, when SecureX is not configured. */` comment)
+- Modify: `services/deal-engine/src/accounts/sweep.ts` (+ `sweep.test.ts`): a buyer's deal address is not collected while a top-up of its deal is pending
+- Create: `apps/web/src/fund-refusal.ts`
+
+**Interfaces:**
+- Consumes: Task 2b `permitAndTopUp`, `topUpBufferPayload`; Task 3 `pgErrorCode`.
+- Produces:
+  - `NONCE.topUp(n)` = `2000 + n`, `MAX_TOP_UP_SEQ = 998`.
+  - `parseTopUpAmount(raw, decimals, cap): { ok: true; value: bigint } | { ok: false; error }`, `permitDeadlineOk(deadline, nowSecs)`, `TOP_UP_PERMIT_SECS`, `topUpPayloads(env, dealRowId, buyer, amount, seq, permitDeadline): Promise<{ permit; topUp }>`, `topUpSignedBy(payloads, { permit, topUp }, buyer): boolean`.
+  - `SecurexSettlement.topUp(deal, { seq, amount, permitDeadline, permitSignature, topUpSignature }): Promise<{ txHash: string | null; source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' | 'ALREADY_LANDED' }>`; `SettlementDeps.fundFromAccount(deal, buyerAddress, missing, ref?)`.
+  - `DealRepository.hasPendingTopUp(dealId)`, `fundTopUps(dealId)`, `insertFundTopUp({ dealId, seq, amountBase, permitDeadline, permitSignature, topUpSignature })` (null when the number is taken or one is pending), `claimFundTopUpRetry(id, sigs)`, `setFundTopUpResult(id, { status: DONE | UNCONFIRMED | FAILED, txHash?, source?, error? })`.
+  - `topUpSlot(rows, askedSeq, amount): { kind: 'new'; seq } | { kind: 'retry'; row } | { kind: 'refused'; code; error }`; `TopUpRelayError` (thrown by `SecurexSettlement.topUp` when the relay itself failed: outcome unknown).
+  - HTTP: `GET /v1/deals/:id/securex/top-ups` → `{ left, topUps }`; `GET /v1/deals/:id/securex/top-ups/sign?amount=` (buyer) → `{ seq, amount, permitDeadline, permit, topUp }`; `POST /v1/deals/:id/securex/top-ups` `{ amount, seq, permitDeadline, permitSignature, topUpSignature }` → `{ txHash, seq, left }`. Codes `TOPUP_FUNDS_MISSING`, `TOPUP_STALE`, `TOPUP_PENDING`, `TOPUP_UNCONFIRMED`; audit `FUND_TOPPED_UP`. The list's `amount` is in the token's units (from `amountBase`).
+  - Web `fundRefusal(e, t): string | null`.
+
+- [ ] **Step 1: Write the failing tests**
+
+Create `services/deal-engine/src/securex/top-up.test.ts`:
+
+```ts
+import { ethers } from 'ethers';
+import { MAX_CHARGE_SLOT, MAX_TOP_UP_SEQ, NONCE } from './nonces';
+import { parseTopUpAmount, permitDeadlineOk, topUpPayloads, topUpSignedBy, topUpSlot } from './top-up';
+import { chainDealId, type SecurexEnv } from './actions';
+
+const escrow = ethers.getAddress('0x' + 'ee'.repeat(20));
+const env: SecurexEnv = {
+  chainId: 90210n, escrow, decimals: 6, platform: ethers.getAddress('0x' + 'ab'.repeat(20)),
+  permitPayload: async (owner, value, deadline) => ({
+    domain: { name: 'USDCs', version: '1', chainId: 90210n, verifyingContract: ethers.getAddress('0x' + 'cc'.repeat(20)) },
+    types: { Permit: [
+      { name: 'owner', type: 'address' }, { name: 'spender', type: 'address' }, { name: 'value', type: 'uint256' },
+      { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' },
+    ] },
+    value: { owner, spender: escrow, value, nonce: 0n, deadline },
+  }),
+};
+const dealRowId = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+
+describe('the top-up nonce', () => {
+  it('is clear of every other action of a deal', () => {
+    const others = [NONCE.activate, NONCE.dispute, NONCE.refund, NONCE.destroy.BUYER, NONCE.destroy.SELLER, NONCE.destroy.SETTLX,
+      NONCE.release(1), NONCE.release(99), NONCE.charge(99, MAX_CHARGE_SLOT)];
+    const topUps = [0, 1, MAX_TOP_UP_SEQ].map((n) => NONCE.topUp(n));
+    expect(Math.max(...others.map(Number))).toBeLessThan(Number(NONCE.topUp(0)));
+    expect(new Set([...others, ...topUps].map(String)).size).toBe(others.length + topUps.length);
+    expect(NONCE.topUp(MAX_TOP_UP_SEQ)).toBeLessThan(3000n);
+  });
+});
+
+describe('the amount', () => {
+  const cap = 1_000_000_000n;
+  it("reads a decimal in the token's units", () => {
+    expect(parseTopUpAmount('12.5', 6, cap)).toEqual({ ok: true, value: 12_500_000n });
+    expect(parseTopUpAmount(3, 6, cap)).toEqual({ ok: true, value: 3_000_000n });
+  });
+  it.each(['0', '-1', 'ten', '1.1234567', '1000.000001', ''])('refuses %p', (raw) => {
+    expect(parseTopUpAmount(raw, 6, cap).ok).toBe(false);
+  });
+});
+
+describe('the permit deadline', () => {
+  it('is between two minutes and two hours away', () => {
+    expect(permitDeadlineOk(1000 + 3600, 1000)).toBe(true);
+    expect(permitDeadlineOk(1000 + 60, 1000)).toBe(false);
+    expect(permitDeadlineOk(1000 + 3 * 3600, 1000)).toBe(false);
+    expect(permitDeadlineOk(1000.5 + 3600, 1000)).toBe(false);
+  });
+});
+
+describe('the two messages', () => {
+  const buyer = ethers.Wallet.createRandom();
+
+  it("bind the deal, the amount and the top-up's nonce", async () => {
+    const p = await topUpPayloads(env, dealRowId, buyer.address, 5_000_000n, 3, 9_999n);
+    expect(p.topUp.value).toEqual({ dealId: chainDealId(dealRowId), amount: 5_000_000n, nonce: NONCE.topUp(3) });
+    expect(p.permit.value).toMatchObject({ owner: buyer.address, value: 5_000_000n, deadline: 9_999n });
+  });
+
+  it('are taken only when the buyer signed both, for this amount', async () => {
+    const p = await topUpPayloads(env, dealRowId, buyer.address, 5_000_000n, 0, 9_999n);
+    const permit = await buyer.signTypedData(p.permit.domain, p.permit.types as any, p.permit.value);
+    const topUp = await buyer.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value);
+    expect(topUpSignedBy(p, { permit, topUp }, buyer.address)).toBe(true);
+    const other = await topUpPayloads(env, dealRowId, buyer.address, 6_000_000n, 0, 9_999n);
+    expect(topUpSignedBy(other, { permit, topUp }, buyer.address)).toBe(false);
+    const stranger = ethers.Wallet.createRandom();
+    const strangers = await stranger.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value);
+    expect(topUpSignedBy(p, { permit, topUp: strangers }, buyer.address)).toBe(false);
+    expect(topUpSignedBy(p, { permit, topUp: undefined }, buyer.address)).toBe(false);
+  });
+
+  it('refuse a top-up number past the nonce range', async () => {
+    await expect(topUpPayloads(env, dealRowId, buyer.address, 1n, MAX_TOP_UP_SEQ + 1, 9_999n)).rejects.toThrow(/out of range/);
+  });
+});
+
+describe('which number a top-up takes', () => {
+  const row = (seq: number, status: string, amountBase = '50000000') => ({ id: `t${seq}`, seq, status, amountBase });
+
+  it('takes the next number when nothing is pending, failed and done top-ups included', () => {
+    expect(topUpSlot([row(0, 'DONE'), row(1, 'FAILED')], null, 7n)).toEqual({ kind: 'new', seq: 2 });
+    expect(topUpSlot([], 0, 7n)).toEqual({ kind: 'new', seq: 0 });
+    expect(topUpSlot([row(0, 'DONE')], 0, 7n)).toMatchObject({ kind: 'refused', code: 'TOPUP_STALE' });
+  });
+
+  it('retries an unconfirmed top-up under its own number, for its own amount only', () => {
+    const pending = row(1, 'UNCONFIRMED');
+    expect(topUpSlot([row(0, 'DONE'), pending], null, 50_000_000n)).toEqual({ kind: 'retry', row: pending });
+    expect(topUpSlot([row(0, 'DONE'), pending], 1, 50_000_000n)).toEqual({ kind: 'retry', row: pending });
+    expect(topUpSlot([row(0, 'DONE'), pending], null, 60_000_000n)).toMatchObject({ kind: 'refused', code: 'TOPUP_PENDING' });
+    expect(topUpSlot([row(0, 'DONE'), pending], 2, 50_000_000n)).toMatchObject({ kind: 'refused', code: 'TOPUP_STALE' });
+  });
+
+  it('refuses any top-up while one is being relayed', () => {
+    expect(topUpSlot([row(0, 'SIGNED')], 0, 50_000_000n)).toMatchObject({ kind: 'refused', code: 'TOPUP_PENDING' });
+  });
+});
+```
+
+In `services/deal-engine/src/securex/settlement.test.ts`:
+
+Before:
+```ts
+import { SecurexSettlement, type SettlementDeps, type SettlementDeal } from './settlement';
+```
+After:
+```ts
+import { DepositPendingError, SecurexSettlement, TopUpRelayError, type SettlementDeps, type SettlementDeal } from './settlement';
+```
+
+Before:
+```ts
+    chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
+```
+After:
+```ts
+    chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
+    permitAndTopUp: async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt' }; },
+    nonceUsed: async () => false,
+```
+
+Before:
+```ts
+describe('refunding and closing', () => {
+```
+After (insert above it):
+```ts
+describe('topping the fund up', () => {
+  const t = { seq: 2, amount: 50_000_000n, permitDeadline: 9_999n, permitSignature: '0xp', topUpSignature: '0xs' };
+  const live = { ...deal, escrowContractId: chainDealId(deal.id) };
+
+  it('relays the permit and the top-up, paid from what the deal address holds', async () => {
+    const { s, calls } = harness({}, 'Active', 60_000_000n);
+    expect(await s.topUp(live, t)).toEqual({ txHash: '0xt', source: 'DEAL_ADDRESS' });
+    const [, dealId, owner, amount, deadline, permitSig, nonce, sig] = calls.find((c) => c[0] === 'permitAndTopUp')!;
+    expect([dealId, owner, amount, deadline, permitSig, nonce, sig])
+      .toEqual([live.escrowContractId, buyerKey.address, 50_000_000n, 9_999n, '0xp', NONCE.topUp(2), '0xs']);
+    expect(calls.some((c) => c[0] === 'devnetIssue')).toBe(false);
+  });
+
+  it("brings what is missing from the buyer's account on a secure deal, under the top-up's own reference", async () => {
+    const fromAccount = jest.fn(async () => undefined);
+    const { s } = harness({ fundFromAccount: fromAccount }, 'Active', 10_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
+    expect(fromAccount).toHaveBeenCalledWith(live, buyerKey.address, 40_000_000n, `topup:${deal.id}:2`);
+  });
+
+  it('uses test money on the devnet when there are no accounts', async () => {
+    const { s, calls } = harness({}, 'Active', 0n);
+    expect((await s.topUp(live, t)).source).toBe('TEST_MONEY');
+    const [, to, amount] = calls.find((c) => c[0] === 'devnetIssue')!;
+    expect([to, amount]).toEqual([buyerKey.address, 50_000_000n]);
+  });
+
+  it('tops a public deal up only from what its deal address holds', async () => {
+    const { s, calls } = harness({}, 'Active', 10_000_000n);
+    await expect(s.topUp({ ...live, privacy: 'PUBLIC' }, t)).rejects.toBeInstanceOf(DepositPendingError);
+    expect(calls.some((c) => c[0] === 'permitAndTopUp')).toBe(false);
+  });
+
+  // The confirmation of the first relay is lost: the escrow may or may not have
+  // taken it. The retry asks the escrow, and relays again only under the SAME
+  // nonce, so the nonce-once rule lets at most one of the two land.
+  it('retries a top-up whose confirmation was lost under the same nonce', async () => {
+    const { s, calls } = harness({}, 'Active', 60_000_000n);
+    const sx = (s as any).d.sx;
+    sx.permitAndTopUp = async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); throw new Error('no receipt within 40s'); };
+    await expect(s.topUp(live, t)).rejects.toBeInstanceOf(TopUpRelayError);
+    sx.permitAndTopUp = async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt2' }; };
+    expect(await s.topUp(live, t)).toEqual({ txHash: '0xt2', source: 'DEAL_ADDRESS' });
+    const nonces = calls.filter((c) => c[0] === 'permitAndTopUp').map((c) => c[6]);
+    expect(nonces).toEqual([NONCE.topUp(2), NONCE.topUp(2)]);
+  });
+
+  it('moves nothing and relays nothing when the escrow already took the nonce', async () => {
+    const fromAccount = jest.fn(async () => undefined);
+    const { s, calls } = harness({ fundFromAccount: fromAccount }, 'Active', 0n);
+    (s as any).d.sx.nonceUsed = async (_d: string, nonce: bigint) => nonce === NONCE.topUp(2);
+    expect(await s.topUp(live, t)).toEqual({ txHash: null, source: 'ALREADY_LANDED' });
+    expect(fromAccount).not.toHaveBeenCalled();
+    expect(calls.some((c) => c[0] === 'permitAndTopUp' || c[0] === 'devnetIssue')).toBe(false);
+  });
+
+  it('says a failure before anything was relayed is not a relay error', async () => {
+    const { s } = harness({}, 'Active', 0n);
+    await expect(s.topUp({ ...live, privacy: 'PUBLIC' }, t)).rejects.not.toBeInstanceOf(TopUpRelayError);
+  });
+});
+
+describe('refunding and closing', () => {
+```
+
+In `services/deal-engine/src/accounts/sweep.test.ts`, before:
+```ts
+const audits: Array<{ type: string; payload: any }> = [];
+const publicRefs = new Set<string>();
+```
+After:
+```ts
+const audits: Array<{ type: string; payload: any }> = [];
+const publicRefs = new Set<string>();
+const pendingTopUps = new Set<string>();
+```
+Before:
+```ts
+    recordAudit: async (_d: string, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
+  } as any;
+```
+After:
+```ts
+    recordAudit: async (_d: string, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
+    hasPendingTopUp: async (dealId: string) => pendingTopUps.has(dealId),
+  } as any;
+```
+Before:
+```ts
+beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); });
+```
+After:
+```ts
+beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); pendingTopUps.clear(); });
+```
+Before:
+```ts
+  it('never sweeps a key that belongs to neither party of the deal', async () => {
+```
+After (insert above it):
+```ts
+  // The money on the address is the top-up's: collected now, a retry under the
+  // same debit reference would not debit again and SettlX would pay it.
+  it("leaves a buyer's deal address alone while a top-up of the deal is pending, and sweeps it after", async () => {
+    balances.set('0xSecureBuyer', 500n);
+    pendingTopUps.add('sec');
+    await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
+    expect(collected).toEqual([]);
+    pendingTopUps.clear();
+    await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
+    expect(collected).toEqual([{ from: '0xSecureBuyer', amount: 500n }]);
+  });
+
+  it('never sweeps a key that belongs to neither party of the deal', async () => {
+```
+
+In `services/deal-engine/src/deal.repository.erase-inspections.test.ts`, before:
+```ts
+  expect(blobs).toEqual(['file:lc-1', 'file:insp-1', 'file:insp-2']);
+});
+```
+After:
+```ts
+  expect(blobs).toEqual(['file:lc-1', 'file:insp-1', 'file:insp-2']);
+  // Its guaranty-fund top-ups are its history too.
+  expect(deleted).toContain('fundTopUps');
+});
+```
+
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `cd services/deal-engine && npx jest src/securex/top-up.test.ts src/securex/settlement.test.ts src/deal.repository.erase-inspections.test.ts src/accounts/sweep.test.ts`
+Expected: FAIL (`./top-up` missing, `NONCE.topUp` and `s.topUp` undefined, `fundTopUps` never deleted, the buyer's address collected while a top-up is pending).
+
+- [ ] **Step 3: Nonces, the top-up module and the settlement**
+
+`services/deal-engine/src/securex/nonces.ts`, before:
+```ts
+  // One "share destroyed" attestation per holder once the deal is closed.
+  destroy: { BUYER: 701n, SELLER: 702n, SETTLX: 703n },
+} as const;
+```
+After:
+```ts
+  // One "share destroyed" attestation per holder once the deal is closed.
+  destroy: { BUYER: 701n, SELLER: 702n, SETTLX: 703n },
+  // The buyer's top-ups of the guaranty fund, numbered from 0 per deal
+  // (securex/top-up.ts): above every charge, which stop at 1899.
+  topUp: (n: number): bigint => 2000n + BigInt(n),
+} as const;
+```
+and at the end of the file:
+```ts
+
+/** The last top-up number: top-up nonces stay below 3000. */
+export const MAX_TOP_UP_SEQ = 998;
+```
+
+Create `services/deal-engine/src/securex/top-up.ts`:
+
+```ts
+import { ethers } from 'ethers';
+import { topUpBufferPayload, type TypedPayload } from '@settlx/securex';
+import { chainDealId, type SecurexEnv } from './actions';
+import { MAX_TOP_UP_SEQ, NONCE } from './nonces';
+import { verifyPartySignature } from './seats';
+
+/**
+ * A buyer adding to a live SecureX deal's guaranty fund
+ * (DealEscrow.topUpBuffer), so a cost above what the fund has left -- an
+ * inspection offer, typically -- can still be paid. The buyer signs two
+ * messages with the deal's key: the token permit for exactly the amount,
+ * which lets the escrow pull it, and TopUpBuffer, which binds this deal,
+ * this amount and this top-up's nonce. Both are built here, from the deal as
+ * stored, and checked here before anything is relayed.
+ */
+
+export type TopUpAmount = { ok: true; value: bigint } | { ok: false; error: string };
+
+/** An amount in the fund's token: above zero and at most `cap`, the deal's price -- more is a slip of the finger, not a fund. */
+export function parseTopUpAmount(raw: unknown, decimals: number, cap: bigint): TopUpAmount {
+  const s = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
+  if (!/^\d{1,14}(\.\d{1,6})?$/.test(s)) return { ok: false, error: 'the amount is a number with at most six decimals' };
+  let v: bigint;
+  try { v = ethers.parseUnits(s, decimals); } catch { return { ok: false, error: `the amount has more decimals than the token's ${decimals}` }; }
+  if (v <= 0n) return { ok: false, error: 'the amount must be more than zero' };
+  if (v > cap) return { ok: false, error: `a top-up is at most the deal's price, ${ethers.formatUnits(cap, decimals)}` };
+  return { ok: true, value: v };
+}
+
+/** How long the permit handed out for signing runs: the relay uses it at once. */
+export const TOP_UP_PERMIT_SECS = 3600;
+
+/** A permit good long enough to be relayed, and not for long after (as the funding permit, securex/approvals.ts). */
+export function permitDeadlineOk(deadline: number, nowSecs: number): boolean {
+  return Number.isInteger(deadline) && deadline >= nowSecs + 120 && deadline <= nowSecs + 2 * 3600;
+}
+
+export interface TopUpPayloads { permit: TypedPayload; topUp: TypedPayload }
+
+/** The two messages; the same function builds them to sign and to check, so both sides hash the same bytes. */
+export async function topUpPayloads(
+  env: SecurexEnv, dealRowId: string, buyer: string, amount: bigint, seq: number, permitDeadline: bigint,
+): Promise<TopUpPayloads> {
+  if (!Number.isInteger(seq) || seq < 0 || seq > MAX_TOP_UP_SEQ) throw new Error(`top-up ${seq} is out of range`);
+  return {
+    permit: await env.permitPayload(buyer, amount, permitDeadline),
+    topUp: topUpBufferPayload(env.chainId, env.escrow, chainDealId(dealRowId), amount, NONCE.topUp(seq)),
+  };
+}
+
+export interface TopUpRow { id: string; seq: number; status: string; amountBase: string }
+export type TopUpSlot =
+  | { kind: 'new'; seq: number }
+  | { kind: 'retry'; row: TopUpRow }
+  | { kind: 'refused'; code: 'TOPUP_PENDING' | 'TOPUP_STALE'; error: string };
+
+/**
+ * Which number a top-up takes. A pending top-up (SIGNED: being relayed;
+ * UNCONFIRMED: relayed, outcome unknown) is the only one the buyer may send:
+ * an UNCONFIRMED one is retried under its own number and nonce, for its own
+ * amount, so it lands at most once. With nothing pending the next number is
+ * the count of earlier top-ups: a DONE or proven-FAILED one keeps its number.
+ * `askedSeq` is the number the buyer signed for, null when only asking.
+ */
+export function topUpSlot(rows: readonly TopUpRow[], askedSeq: number | null, amount: bigint): TopUpSlot {
+  const pending = rows.find((r) => r.status === 'SIGNED' || r.status === 'UNCONFIRMED');
+  if (pending) {
+    if (pending.status === 'SIGNED') {
+      return { kind: 'refused', code: 'TOPUP_PENDING', error: 'a top-up of this deal is being sent now: wait for it' };
+    }
+    if (BigInt(pending.amountBase) !== amount) {
+      return { kind: 'refused', code: 'TOPUP_PENDING', error: 'a top-up of this deal is waiting for its confirmation: retry that one, for its amount, first' };
+    }
+    if (askedSeq !== null && askedSeq !== pending.seq) {
+      return { kind: 'refused', code: 'TOPUP_STALE', error: 'this top-up was signed for another number: sign again' };
+    }
+    return { kind: 'retry', row: pending };
+  }
+  const seq = rows.length;
+  if (askedSeq !== null && askedSeq !== seq) return { kind: 'refused', code: 'TOPUP_STALE', error: 'another top-up came first: sign again' };
+  return { kind: 'new', seq };
+}
+
+/** Both messages signed by the buyer's deal key: a wrong one is refused now rather than reverting on chain later. */
+export function topUpSignedBy(p: TopUpPayloads, sigs: { permit: unknown; topUp: unknown }, buyer: string): boolean {
+  return typeof sigs.permit === 'string' && typeof sigs.topUp === 'string'
+    && verifyPartySignature(p.permit, sigs.permit, buyer) && verifyPartySignature(p.topUp, sigs.topUp, buyer);
+}
+```
+
+`services/deal-engine/src/securex/settlement.ts`:
+
+Before:
+```ts
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
+```
+After:
+```ts
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'permitAndTopUp' | 'nonceUsed' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
+```
+
+Before:
+```ts
+  /**
+   * Fund the buyer's deal address from their SecureX account: debit the
+   * account once for this deal, then pay `missing` from the platform's hot
+   * wallet. Throws AccountShortError when the account cannot cover it. When
+   * set, it is the only way a secure deal is topped up: no test money ever
+   * goes straight to its deal address. Never called for a public deal, which
+   * waits for its own deposit (DepositPendingError).
+   */
+  fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
+```
+After:
+```ts
+  /**
+   * Fund the buyer's deal address from their SecureX account: debit the
+   * account once per `ref` (the deal for its funding, a top-up's own
+   * reference for a guaranty-fund top-up), then pay `missing` from the
+   * platform's hot wallet. Throws AccountShortError when the account cannot
+   * cover it. When set, it is the only way a secure deal's address is brought
+   * up: no test money ever goes straight to it. Never called for a public
+   * deal, which waits for its own deposit (DepositPendingError).
+   */
+  fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint, ref?: string) => Promise<void>;
+```
+
+Before:
+```ts
+export class SecurexSettlement {
+  constructor(private readonly d: SettlementDeps) {}
+```
+After:
+```ts
+/** A top-up's relay failed after it was handed to the chain: whether it landed is unknown until the escrow's nonce is read. */
+export class TopUpRelayError extends Error {
+  readonly relayError: unknown;
+  constructor(relayError: unknown) {
+    super(`the top-up was sent but not confirmed: ${(relayError as Error)?.message ?? String(relayError)}`);
+    this.name = 'TopUpRelayError';
+    this.relayError = relayError;
+  }
+}
+
+export class SecurexSettlement {
+  constructor(private readonly d: SettlementDeps) {}
+```
+
+Before:
+```ts
+  async refund(deal: SettlementDeal, approvers: string[]): Promise<{ txHash: string; refunded: string }> {
+```
+After (insert the method above it):
+```ts
+  /**
+   * Add to a live deal's guaranty fund, on the buyer's two signatures for
+   * top-up `seq` (securex/top-up.ts). The buyer's deal address pays, brought
+   * up to the amount as funding brings it: from the buyer's SecureX account on
+   * a secure deal, with test money on a deployment without accounts (the
+   * devnet). A public deal pays only from what its deal address already holds.
+   *
+   * Safe to call again for the same `seq` after a relay whose outcome is
+   * unknown: if the escrow took the nonce the top-up landed and nothing more
+   * moves; if not, it is relayed under the same nonce, so at most one lands.
+   * The account debit and the test money are keyed by `seq` too.
+   */
+  async topUp(deal: SettlementDeal, t: {
+    seq: number; amount: bigint; permitDeadline: bigint; permitSignature: string; topUpSignature: string;
+  }): Promise<{ txHash: string | null; source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' | 'ALREADY_LANDED' }> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const nonce = NONCE.topUp(t.seq);
+    if (await this.d.sx.nonceUsed(deal.escrowContractId, nonce)) return { txHash: null, source: 'ALREADY_LANDED' };
+    const { buyer } = await this.parties(deal);
+    if (!buyer) throw new Error('the buyer has not registered a key for this deal');
+    const env = await this.d.env();
+    const have = await this.d.sx.tokenBalance(buyer);
+    let source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' = 'DEAL_ADDRESS';
+    if (have < t.amount) {
+      const missing = t.amount - have;
+      if (!accountMayFund(deal)) throw new DepositPendingError(missing, env.decimals);
+      if (this.d.fundFromAccount) {
+        await this.d.fundFromAccount(deal, buyer, missing, `topup:${deal.id}:${t.seq}`);
+        source = 'ACCOUNT';
+      } else {
+        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(missing, env.decimals);
+        await this.d.sx.devnetIssue(buyer, missing, ethers.id(`settlx-test-topup:${deal.id}:${t.seq}`));
+        source = 'TEST_MONEY';
+      }
+    }
+    try {
+      const { txHash } = await this.d.sx.permitAndTopUp(
+        deal.escrowContractId, buyer, t.amount, t.permitDeadline, t.permitSignature, nonce, t.topUpSignature,
+      );
+      return { txHash, source };
+    } catch (e) {
+      // Sent, or perhaps sent: the escrow may have taken it. Never "failed" --
+      // the caller keeps the top-up pending and retries it under this nonce.
+      throw new TopUpRelayError(e);
+    }
+  }
+
+  async refund(deal: SettlementDeal, approvers: string[]): Promise<{ txHash: string; refunded: string }> {
+```
+
+`services/deal-engine/src/securex/runtime.ts`, before:
+```ts
+    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
+      const hw = hotWallet()!;
+      const env = await securexEnv();
+      if (!deal.buyerId) throw new Error('the deal has no buyer');
+      // Debited once per deal (the ref is the deal); a retry after a crash
+      // finds the debit done and only completes the transfer.
+      await debit({ userId: deal.buyerId, kind: 'DEAL_FUND', amount: ethers.formatUnits(missing, env.decimals), ref: deal.id, dealId: deal.id });
+```
+After:
+```ts
+    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing, ref = deal.id) => {
+      const hw = hotWallet()!;
+      const env = await securexEnv();
+      if (!deal.buyerId) throw new Error('the deal has no buyer');
+      // Debited once per reference -- the deal for its funding, the top-up's
+      // own for a guaranty-fund top-up -- so a retry after a crash finds the
+      // debit done and only completes the transfer.
+      await debit({
+        userId: deal.buyerId, kind: ref === deal.id ? 'DEAL_FUND' : 'DEAL_TOPUP',
+        amount: ethers.formatUnits(missing, env.decimals), ref, dealId: deal.id,
+      });
+```
+
+`services/deal-engine/src/accounts/ledger.ts`, before:
+```ts
+export type EntryKind = 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+```
+After:
+```ts
+export type EntryKind = 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+```
+
+- [ ] **Step 4: Run the tests to verify they pass (except the erase test, which needs the table)**
+
+Run: `cd services/deal-engine && npx jest src/securex/top-up.test.ts src/securex/settlement.test.ts src/securex/actions.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: The table, the repository and the routes**
+
+Create `services/deal-engine/drizzle/0038_fund_top_ups.sql`:
+
+```sql
+-- A buyer adding to a live SecureX deal's guaranty fund (securex/top-up.ts, DealEscrow.topUpBuffer). One row per
+-- top-up: its seq picks the TopUpBuffer nonce (2000 + seq), kept across retries so the escrow's nonce-once rule lets it
+-- land at most once. SIGNED while relaying; DONE; UNCONFIRMED when the relay's outcome is unknown (retried under the
+-- same seq); FAILED only when nothing was relayed. At most one SIGNED or UNCONFIRMED per deal. The signatures are kept
+-- for a retry while the permit is still good; they are on chain once relayed, so nothing here is sealed.
+CREATE TABLE fund_top_ups (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  deal_id uuid NOT NULL,
+  seq integer NOT NULL,
+  amount_base text NOT NULL,
+  status text NOT NULL DEFAULT 'SIGNED',
+  source text,
+  permit_deadline bigint NOT NULL,
+  permit_signature text NOT NULL,
+  top_up_signature text NOT NULL,
+  tx_hash text,
+  error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT fund_top_ups_deal_seq_unique UNIQUE (deal_id, seq)
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX fund_top_ups_pending_uniq ON fund_top_ups (deal_id) WHERE status IN ('SIGNED', 'UNCONFIRMED');
+```
+
+In `services/deal-engine/drizzle/meta/_journal.json`, before:
+```json
+      "tag": "0037_inspection_orders",
+      "breakpoints": true
+    }
+  ]
+```
+After:
+```json
+      "tag": "0037_inspection_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1793610000000,
+      "tag": "0038_fund_top_ups",
+      "breakpoints": true
+    }
+  ]
+```
+
+In `services/deal-engine/src/db/schema.ts`, add `bigint` to the `drizzle-orm/pg-core` import on line 1, then after the closing `}));` of `inspectionFiles`, insert:
+
+```ts
+
+// A buyer adding to a live SecureX deal's guaranty fund (securex/top-up.ts).
+// `seq` picks the TopUpBuffer nonce (securex/nonces.ts NONCE.topUp) and is
+// kept across retries, so a top-up lands at most once (drizzle/0038).
+export const fundTopUps = pgTable('fund_top_ups', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  amountBase: text('amount_base').notNull(),               // the token's base units
+  status: text('status').notNull().default('SIGNED'),       // SIGNED | DONE | UNCONFIRMED | FAILED
+  source: text('source'),                                    // DEAL_ADDRESS | ACCOUNT | TEST_MONEY | ALREADY_LANDED
+  permitDeadline: bigint('permit_deadline', { mode: 'number' }).notNull(),
+  permitSignature: text('permit_signature').notNull(),
+  topUpSignature: text('top_up_signature').notNull(),
+  txHash: text('tx_hash'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  seqUniq: unique('fund_top_ups_deal_seq_unique').on(t.dealId, t.seq),
+  onePending: uniqueIndex('fund_top_ups_pending_uniq').on(t.dealId).where(sql`status in ('SIGNED', 'UNCONFIRMED')`),
+}));
+```
+
+and before:
+```ts
+  /** DEPOSIT, DEAL_FUND, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+```
+After:
+```ts
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+```
+
+In `services/deal-engine/src/deal.repository.ts`, before:
+```ts
+  /** The signatures given for one step of a deal, by party. */
+```
+After (insert the three methods above it):
+```ts
+  /** A deal's guaranty-fund top-ups, oldest first (securex/top-up.ts): their count is the next top-up's number. */
+  async fundTopUps(dealId: string) {
+    return db.select().from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)).orderBy(asc(schema.fundTopUps.seq));
+  }
+
+  /** Null when another top-up took this number first, or one is already pending: the unique indexes decide. */
+  async insertFundTopUp(i: {
+    dealId: string; seq: number; amountBase: string; permitDeadline: number; permitSignature: string; topUpSignature: string;
+  }) {
+    try {
+      const [row] = await db.insert(schema.fundTopUps).values(i).returning();
+      return row;
+    } catch (e) {
+      if (pgErrorCode(e) === '23505') return null;
+      throw e;
+    }
+  }
+
+  /**
+   * Claim an UNCONFIRMED top-up for a retry, under the same number and nonce,
+   * with the signatures the retry carries. Null when another retry claimed it
+   * first: two retries never relay at once.
+   */
+  async claimFundTopUpRetry(id: string, sigs: { permitDeadline: number; permitSignature: string; topUpSignature: string }) {
+    const [row] = await db.update(schema.fundTopUps).set({ ...sigs, status: 'SIGNED', error: null, updatedAt: new Date() })
+      .where(and(eq(schema.fundTopUps.id, id), eq(schema.fundTopUps.status, 'UNCONFIRMED')))
+      .returning();
+    return row ?? null;
+  }
+
+  /** A top-up of this deal is being sent or awaits its retry: the account sweep leaves the buyer's address alone (accounts/sweep.ts). */
+  async hasPendingTopUp(dealId: string): Promise<boolean> {
+    const [row] = await db.select({ id: schema.fundTopUps.id }).from(schema.fundTopUps)
+      .where(and(eq(schema.fundTopUps.dealId, dealId), inArray(schema.fundTopUps.status, ['SIGNED', 'UNCONFIRMED']))).limit(1);
+    return !!row;
+  }
+
+  async setFundTopUpResult(id: string, r: {
+    status: 'DONE' | 'UNCONFIRMED' | 'FAILED'; txHash?: string | null; source?: string; error?: string;
+  }) {
+    await db.update(schema.fundTopUps).set({
+      status: r.status, txHash: r.txHash ?? null, source: r.source ?? null, error: r.error ?? null, updatedAt: new Date(),
+    }).where(eq(schema.fundTopUps.id, id));
+  }
+
+  /** The signatures given for one step of a deal, by party. */
+```
+
+In `eraseDeal`, before:
+```ts
+      await tx.delete(schema.inspectionOrders).where(eq(schema.inspectionOrders.dealId, dealId));
+```
+After:
+```ts
+      await tx.delete(schema.inspectionOrders).where(eq(schema.inspectionOrders.dealId, dealId));
+      await tx.delete(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId));
+```
+
+In `services/deal-engine/src/accounts/sweep.ts`, before:
+```ts
+      const mayCollect = !isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None');
+```
+After:
+```ts
+      // A top-up being sent, or awaiting its retry, owns what the buyer's address holds (securex/top-up.ts):
+      // collected now, the retry would bring it again under the same debit reference and SettlX would pay it.
+      // Asked right before collecting, so the window is as small as the sweep can make it.
+      const toppingUp = isBuyer && await repo.hasPendingTopUp(k.deal_id);
+      const mayCollect = !toppingUp && (!isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
+```
+and in its header comment, before:
+```ts
+ * A buyer's deal address is only collected from once the escrow has pulled
+ * what it needs (or the deal was cancelled before): before that, what is
+ * there is the funding the platform just sent. A seller's address only ever
+```
+After:
+```ts
+ * A buyer's deal address is only collected from once the escrow has pulled
+ * what it needs (or the deal was cancelled before): before that, what is
+ * there is the funding the platform just sent. The same holds while a
+ * guaranty-fund top-up of the deal is being sent or awaits its retry. A seller's address only ever
+```
+
+Create `apps/web/src/fund-refusal.ts`:
+
+```ts
+/**
+ * Plain words for a refusal of a guaranty-fund top-up, or null when the error
+ * is not one of these and its own message should be shown. The deal-engine's
+ * top-up routes (server.ts, /v1/deals/:id/securex/top-ups) send each code here.
+ */
+const FUND_CODES = ['TOPUP_FUNDS_MISSING', 'TOPUP_STALE', 'TOPUP_PENDING', 'TOPUP_UNCONFIRMED'] as const;
+
+export function fundRefusal(e: any, t: (key: string, options?: any) => string): string | null {
+  const code = e?.body?.code;
+  if (!(FUND_CODES as readonly string[]).includes(code)) return null;
+  return t(`topUp.refusal.${code}`, { detail: e?.body?.error ?? '' });
+}
+```
+
+In `services/deal-engine/src/server.ts`, before:
+```ts
+import { registerInspectionRoutes } from './inspections/routes';
+```
+After:
+```ts
+import { registerInspectionRoutes } from './inspections/routes';
+import { DepositPendingError, TopUpRelayError } from './securex/settlement';
+import { MAX_TOP_UP_SEQ } from './securex/nonces';
+import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
+```
+
+Before:
+```ts
+/** 503 with the reason, rather than a crash, when SecureX is not configured. */
+```
+After (insert the routes above it):
+```ts
+// ===========================================================================
+// GUARANTY-FUND TOP-UP: the buyer adds to a live SecureX deal's fund
+// (securex/top-up.ts, DealEscrow.topUpBuffer)
+// ===========================================================================
+
+/** The deal a top-up names, for its buyer, on SecureX, while its escrow is live; null once it has answered. */
+async function topUpDeal(req: any, reply: any): Promise<any | null> {
+  const u = req.user;
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return null;
+  if (chainOf(deal) !== 'securex' || !deal.escrowContractId) {
+    reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+    return null;
+  }
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) {
+    reply.code(403).send({ error: 'only the buyer adds to their guaranty fund' });
+    return null;
+  }
+  if (deal.state !== 'ACTIVE' && deal.state !== 'DISPUTED') {
+    reply.code(409).send({ error: 'the guaranty fund is topped up while the deal is active' });
+    return null;
+  }
+  return deal;
+}
+
+/** What is left in a deal's fund, as the escrow says, in the token's units; null when it cannot be read. */
+async function fundLeft(deal: any): Promise<string | null> {
+  try {
+    const { sx, env } = await dealChain(deal);
+    const onChain = await sx.readDeal(deal.escrowContractId);
+    return ethers.formatUnits(onChain.buffer - onChain.bufferSpent, env.decimals);
+  } catch (e: any) {
+    app.log.warn({ dealId: deal.id, err: e?.message }, 'could not read the guaranty fund');
+    return null;
+  }
+}
+
+app.get('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (req, reply) => {
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex' || !deal.escrowContractId) return reply.send({ left: null, topUps: [] });
+  const { env } = await dealChain(deal);
+  // The signatures stay on the server: the list says what was added, when, and how it stands.
+  const topUps = (await repo.fundTopUps(deal.id)).map((r) => ({
+    id: r.id, seq: r.seq, amount: ethers.formatUnits(BigInt(r.amountBase), env.decimals), status: r.status,
+    source: r.source, txHash: r.txHash, createdAt: r.createdAt,
+  }));
+  return reply.send({ left: await fundLeft(deal), topUps });
+});
+
+// The two messages the buyer signs for a top-up of `amount`, numbered after the deal's earlier top-ups.
+app.get('/v1/deals/:id/securex/top-ups/sign', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await topUpDeal(req, reply);
+  if (!deal) return;
+  const own = await dealKeyAddress(u.userId, deal.id);
+  if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  const { env } = await dealChain(deal);
+  const amount = parseTopUpAmount((req.query as any)?.amount, env.decimals, displayToBase(String(deal.totalAmount), env.decimals));
+  if (!amount.ok) return reply.code(400).send({ error: amount.error });
+  // A pending, unconfirmed top-up is signed again under its own number: only that one can be sent now.
+  const slot = topUpSlot(await repo.fundTopUps(deal.id), null, amount.value);
+  if (slot.kind === 'refused') return reply.code(409).send({ error: slot.error, code: slot.code });
+  const seq = slot.kind === 'new' ? slot.seq : slot.row.seq;
+  if (seq > MAX_TOP_UP_SEQ) return reply.code(409).send({ error: 'this deal has had as many top-ups as it can take' });
+  const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + TOP_UP_PERMIT_SECS);
+  const p = await topUpPayloads(env, deal.id, own, amount.value, seq, permitDeadline);
+  return reply.send(JSON.parse(JSON.stringify(
+    {
+      seq, retry: slot.kind === 'retry', amount: ethers.formatUnits(amount.value, env.decimals), permitDeadline,
+      permit: p.permit, topUp: p.topUp,
+    },
+    (_k, v) => (typeof v === 'bigint' ? v.toString() : v),
+  )));
+});
+
+app.post('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await topUpDeal(req, reply);
+  if (!deal) return;
+  const b = (req.body as any) ?? {};
+  const own = await dealKeyAddress(u.userId, deal.id);
+  if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  const { env, token } = await dealChain(deal);
+  const amount = parseTopUpAmount(b.amount, env.decimals, displayToBase(String(deal.totalAmount), env.decimals));
+  if (!amount.ok) return reply.code(400).send({ error: amount.error });
+  // A new top-up takes the next number; an unconfirmed one is retried under ITS number and
+  // nonce, never a new one, so the escrow's nonce-once rule lets it land at most once.
+  const askedSeq = Number(b.seq);
+  if (!Number.isInteger(askedSeq)) return reply.code(400).send({ error: 'say which top-up number you signed for' });
+  const slot = topUpSlot(await repo.fundTopUps(deal.id), askedSeq, amount.value);
+  if (slot.kind === 'refused') return reply.code(409).send({ error: slot.error, code: slot.code });
+  const seq = slot.kind === 'new' ? slot.seq : slot.row.seq;
+  if (seq > MAX_TOP_UP_SEQ) return reply.code(409).send({ error: 'this deal has had as many top-ups as it can take' });
+  // A retry may carry no signatures: the stored ones serve while their permit is still good.
+  const stored = slot.kind === 'retry' && !b.permitSignature ? slot.row as any : null;
+  const sigs = stored
+    ? { permitDeadline: Number(stored.permitDeadline), permitSignature: stored.permitSignature, topUpSignature: stored.topUpSignature }
+    : { permitDeadline: Number(b.permitDeadline), permitSignature: b.permitSignature, topUpSignature: b.topUpSignature };
+  if (!permitDeadlineOk(sigs.permitDeadline, Math.floor(Date.now() / 1000))) {
+    return reply.code(400).send({ error: 'the top-up permit has expired or runs too long; sign it again', code: 'SIGNATURE_INVALID' });
+  }
+  const payloads = await topUpPayloads(env, deal.id, own, amount.value, seq, BigInt(sigs.permitDeadline));
+  if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, own)) {
+    return reply.code(400).send({ error: 'those signatures are not from your key for this deal, or not for this top-up', code: 'SIGNATURE_INVALID' });
+  }
+  const row = slot.kind === 'new'
+    ? await repo.insertFundTopUp({ dealId: deal.id, seq, amountBase: amount.value.toString(), ...sigs })
+    : await repo.claimFundTopUpRetry(slot.row.id, sigs);
+  if (!row) return reply.code(409).send({ error: 'another top-up of this deal is being sent now: wait for it', code: 'TOPUP_PENDING' });
+  const shown = ethers.formatUnits(amount.value, env.decimals);
+  try {
+    const r = await securexSettlement(repo, token).topUp(deal, {
+      seq, amount: amount.value, permitDeadline: BigInt(sigs.permitDeadline),
+      permitSignature: sigs.permitSignature, topUpSignature: sigs.topUpSignature,
+    });
+    await repo.setFundTopUpResult(row.id, { status: 'DONE', txHash: r.txHash, source: r.source });
+    await repo.recordAudit(deal.id, u.userId, 'FUND_TOPPED_UP', {
+      seq, amount: shown, source: r.source, txHash: r.txHash, retried: slot.kind === 'retry',
+    });
+    return reply.code(201).send({ txHash: r.txHash, seq, left: await fundLeft(deal) });
+  } catch (e: any) {
+    if (e instanceof TopUpRelayError) {
+      // Not FAILED: it may yet land. It stays the deal's one pending top-up until a retry settles it.
+      await repo.setFundTopUpResult(row.id, { status: 'UNCONFIRMED', error: e.message });
+      return reply.code(502).send({
+        error: 'the top-up was sent but not confirmed; it can land only once: retry it, and it will be settled under the same number',
+        code: 'TOPUP_UNCONFIRMED',
+      });
+    }
+    // Nothing was relayed: proven failed, so the next top-up may take a new number.
+    await repo.setFundTopUpResult(row.id, { status: 'FAILED', error: String(e?.message ?? e) });
+    if (e instanceof DepositPendingError) {
+      return reply.code(409).send({
+        error: `your deal address holds ${ethers.formatUnits(amount.value - e.shortfall, env.decimals)} of the ${ethers.formatUnits(amount.value, env.decimals)} to add`,
+        code: 'TOPUP_FUNDS_MISSING',
+      });
+    }
+    if (e instanceof AccountShortError) return reply.code(409).send({ error: e.message, code: 'ACCOUNT_SHORT' });
+    throw e;
+  }
+});
+
+/** 503 with the reason, rather than a crash, when SecureX is not configured. */
+```
+
+(`DepositPendingError` exposes `readonly shortfall: bigint`, checked 2026-11-16 at `securex/settlement.ts:57-62`.)
+
+- [ ] **Step 6: Run everything the change touches, and the whole engine suite**
+
+Run: `cd services/deal-engine && npx tsc --noEmit`
+Expected: exits 0.
+Run: `cd services/deal-engine && npx jest`
+Expected: PASS, including the erase test (`fundTopUps` deleted) and `error-code-coverage.test.ts` (`TOPUP_FUNDS_MISSING`, `TOPUP_STALE`, `TOPUP_PENDING` and `TOPUP_UNCONFIRMED` are in `apps/web/src/fund-refusal.ts`, the last two written in `top-up.ts` as a type and in `server.ts` as literals; `DEAL_KEY_REQUIRED`, `SIGNATURE_INVALID`, `ACCOUNT_SHORT` were already handled).
+Run: `cd apps/web && npx tsc -b`
+Expected: exits 0.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add services/deal-engine/drizzle/0038_fund_top_ups.sql services/deal-engine/drizzle/meta/_journal.json services/deal-engine/src/db/schema.ts services/deal-engine/src/securex/nonces.ts services/deal-engine/src/securex/top-up.ts services/deal-engine/src/securex/top-up.test.ts services/deal-engine/src/securex/settlement.ts services/deal-engine/src/securex/settlement.test.ts services/deal-engine/src/securex/runtime.ts services/deal-engine/src/accounts/ledger.ts services/deal-engine/src/deal.repository.ts services/deal-engine/src/deal.repository.erase-inspections.test.ts services/deal-engine/src/accounts/sweep.ts services/deal-engine/src/accounts/sweep.test.ts services/deal-engine/src/server.ts apps/web/src/fund-refusal.ts
+git commit -m "The buyer of a live SecureX deal can add to its guaranty fund by signing a permit for the amount and a TopUpBuffer message with the deal's key; the server checks both, gives each top-up a number and nonce it keeps across retries, allows one pending top-up per deal and settles an unconfirmed one by asking the escrow whether its nonce was taken, so a top-up lands at most once, brings the deal address up from the buyer's account on a secure deal or with test money on the devnet, relays both, records the top-up and audits it, and says what is left in the fund"
+```
+
+---
+
 ### Task 12: The app's words for inspections, in all five languages
 
 The app has no test runner: every web task is verified by `npx tsc -b`, the production build, and the devnet run (Task 18). This task puts every string the inspection screens use in place first, so the screens that follow only reference keys that exist.
@@ -4230,7 +5998,7 @@ The app has no test runner: every web task is verified by `npx tsc -b`, the prod
 - Modify: `apps/web/src/locales/en.json`, `fr.json`, `zh.json`, `uk.json`, `ru.json`
 
 **Interfaces:**
-- Produces: the `inspections` namespace (keys used by Tasks 14-17 and by `inspection-refusal.ts`), `nav.inspections` (replacing `nav.control`, which nothing will use after Task 17), and an `admin.csvHint` without inspector columns.
+- Produces: the `inspections` namespace (keys used by Tasks 14-17 and by `inspection-refusal.ts`, the quantity and packing, refund and `topUpFund` keys included; the `topUp` namespace comes with Task 15a), `nav.inspections` (replacing `nav.control`, which nothing will use after Task 17), and an `admin.csvHint` without inspector columns.
 
 - [ ] **Step 1: Rename the nav key and correct the CSV hint**
 
@@ -4272,8 +6040,15 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "criterionLimit": "Limit",
     "criterionUnit": "Unit",
     "addCriterion": "Add a criterion",
-    "termsInvalid": "Pick at least one thing to check, and give each criterion a name and a target or a limit.",
+    "termsInvalid": "Enter the quantity, pick at least one thing to check, and give each criterion a name and a target or a limit.",
     "inspected": "Inspected",
+    "quantity": "Quantity",
+    "unit": "Unit",
+    "units": { "t": "t", "bags": "bags", "containers": "containers", "units": "units" },
+    "packing": "Packing",
+    "packingTypes": { "bulk": "Bulk", "bags": "Bags", "containers": "Containers" },
+    "packingDetail": "Packing detail (optional)",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
     "noCriteria": "No contract criteria listed.",
     "siteHint": "Where and when the goods can be inspected. The seller gives this before accepting the deal.",
     "country": "Country",
@@ -4336,6 +6111,9 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "waiveBody": "This milestone can then be released without an inspection result. This cannot be undone.",
     "waived": "Inspection waived by the buyer on {{date}}.",
     "cancelledNote": "This order was cancelled.",
+    "refundDue": "Refund due to the buyer: {{amount}} {{currency}}, paid back by SettlX.",
+    "refundPaid": "{{amount}} {{currency}} refunded by SettlX on {{date}} (ref. {{reference}}).",
+    "topUpFund": "Top up the guaranty fund",
     "inboxTitle": "Inspections waiting for you",
     "inbox": {
       "SITE_MISSING": "{{reference}}: enter the inspection site for milestone {{seq}}",
@@ -4347,7 +6125,7 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "INSPECTION_SITE_REQUIRED": "Enter the inspection site and window for each inspected milestone before accepting.",
       "INSPECTION_TERMS_FROZEN": "The deal has been accepted: its inspection terms can no longer change.",
       "OFFER_EXPIRED": "This offer has expired. SettlX will ask the company for a new one.",
-      "FUND_SHORT": "The guaranty fund does not hold enough for this offer. {{detail}}",
+      "FUND_SHORT": "The guaranty fund does not hold enough for this offer: top it up, then accept again. {{detail}}",
       "INSPECTION_WRONG_STATUS": "This inspection has moved on meanwhile. Reload the page and try again.",
       "INSPECTION_CHARGE_FAILED": "The fee could not be charged to the guaranty fund; nothing was accepted. {{detail}}",
       "INSPECTION_REOPEN_REFUSED": "A new inspection can be ordered only after a failed or cancelled one.",
@@ -4390,6 +6168,10 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "cancelBody": "Free before the buyer accepts an offer. After, enter what Outspection kept under its cancellation terms.",
       "cancellationFee": "Cancellation fee kept ({{currency}})",
       "refundDue": "Charged {{fee}} {{currency}}, cancellation fee {{kept}}: {{due}} {{currency}} is owed back to the buyer.",
+      "refundTitle": "Refund owed to the buyer",
+      "refundReference": "Payment reference (bank reference or transaction)",
+      "markRefundPaid": "Mark the refund paid",
+      "refundPaidLine": "Paid on {{date}}, ref. {{reference}}",
       "saved": "Saved."
     }
   }
@@ -4411,8 +6193,15 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "criterionLimit": "Limite",
     "criterionUnit": "Unité",
     "addCriterion": "Ajouter un critère",
-    "termsInvalid": "Choisissez au moins un contrôle, et donnez à chaque critère un nom et une cible ou une limite.",
+    "termsInvalid": "Indiquez la quantité, choisissez au moins un contrôle, et donnez à chaque critère un nom et une cible ou une limite.",
     "inspected": "Inspecté",
+    "quantity": "Quantité",
+    "unit": "Unité",
+    "units": { "t": "t", "bags": "sacs", "containers": "conteneurs", "units": "unités" },
+    "packing": "Conditionnement",
+    "packingTypes": { "bulk": "Vrac", "bags": "Sacs", "containers": "Conteneurs" },
+    "packingDetail": "Précision sur le conditionnement (facultatif)",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
     "noCriteria": "Aucun critère contractuel.",
     "siteHint": "Où et quand la marchandise peut être inspectée. Le vendeur l’indique avant d’accepter l’opération.",
     "country": "Pays",
@@ -4475,6 +6264,9 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "waiveBody": "Ce jalon pourra alors être libéré sans résultat d’inspection. C’est définitif.",
     "waived": "Inspection abandonnée par l’acheteur le {{date}}.",
     "cancelledNote": "Cette commande a été annulée.",
+    "refundDue": "Remboursement dû à l’acheteur : {{amount}} {{currency}}, versé par SettlX.",
+    "refundPaid": "{{amount}} {{currency}} remboursés par SettlX le {{date}} (réf. {{reference}}).",
+    "topUpFund": "Compléter le fonds de garantie",
     "inboxTitle": "Inspections en attente de votre part",
     "inbox": {
       "SITE_MISSING": "{{reference}} : indiquez le site d’inspection du jalon {{seq}}",
@@ -4486,7 +6278,7 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "INSPECTION_SITE_REQUIRED": "Indiquez le site et la période d’inspection de chaque jalon inspecté avant d’accepter.",
       "INSPECTION_TERMS_FROZEN": "L’opération est acceptée : ses conditions d’inspection ne peuvent plus changer.",
       "OFFER_EXPIRED": "Cette offre a expiré. SettlX demandera une nouvelle offre à la société.",
-      "FUND_SHORT": "Le fonds de garantie ne suffit pas pour cette offre. {{detail}}",
+      "FUND_SHORT": "Le fonds de garantie ne suffit pas pour cette offre : complétez-le, puis acceptez à nouveau. {{detail}}",
       "INSPECTION_WRONG_STATUS": "Cette inspection a avancé entre-temps. Rechargez la page et réessayez.",
       "INSPECTION_CHARGE_FAILED": "Les frais n’ont pas pu être prélevés sur le fonds de garantie ; rien n’a été accepté. {{detail}}",
       "INSPECTION_REOPEN_REFUSED": "Une nouvelle inspection ne peut être commandée qu’après une inspection non conforme ou annulée.",
@@ -4529,6 +6321,10 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "cancelBody": "Gratuit avant que l’acheteur accepte une offre. Après, indiquez ce qu’Outspection a retenu selon ses conditions d’annulation.",
       "cancellationFee": "Frais d’annulation retenus ({{currency}})",
       "refundDue": "Prélevé {{fee}} {{currency}}, frais d’annulation {{kept}} : {{due}} {{currency}} sont dus à l’acheteur.",
+      "refundTitle": "Remboursement dû à l’acheteur",
+      "refundReference": "Référence du paiement (référence bancaire ou transaction)",
+      "markRefundPaid": "Marquer le remboursement payé",
+      "refundPaidLine": "Payé le {{date}}, réf. {{reference}}",
       "saved": "Enregistré."
     }
   }
@@ -4550,8 +6346,15 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "criterionLimit": "限值",
     "criterionUnit": "单位",
     "addCriterion": "添加指标",
-    "termsInvalid": "请至少选择一项检验内容，并为每个指标填写名称以及目标值或限值。",
+    "termsInvalid": "请填写数量，至少选择一项检验内容，并为每个指标填写名称以及目标值或限值。",
     "inspected": "需检验",
+    "quantity": "数量",
+    "unit": "单位",
+    "units": { "t": "吨", "bags": "袋", "containers": "集装箱", "units": "件" },
+    "packing": "包装",
+    "packingTypes": { "bulk": "散装", "bags": "袋装", "containers": "集装箱" },
+    "packingDetail": "包装说明（可选）",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
     "noCriteria": "未列出合同指标。",
     "siteHint": "货物可被检验的地点和时间。卖方在接受交易前填写。",
     "country": "国家",
@@ -4614,6 +6417,9 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "waiveBody": "之后该里程碑无需检验结果即可释放。此操作不可撤销。",
     "waived": "买方已于 {{date}} 放弃检验。",
     "cancelledNote": "该订单已取消。",
+    "refundDue": "应退还买方：{{amount}} {{currency}}，由 SettlX 支付。",
+    "refundPaid": "SettlX 已于 {{date}} 退还 {{amount}} {{currency}}（编号 {{reference}}）。",
+    "topUpFund": "追加担保金",
     "inboxTitle": "待您处理的检验",
     "inbox": {
       "SITE_MISSING": "{{reference}}：请填写里程碑 {{seq}} 的检验地点",
@@ -4625,7 +6431,7 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "INSPECTION_SITE_REQUIRED": "接受前，请为每个需检验的里程碑填写检验地点和时间段。",
       "INSPECTION_TERMS_FROZEN": "交易已被接受：其检验条款不能再更改。",
       "OFFER_EXPIRED": "该报价已过期。SettlX 将向该公司索取新报价。",
-      "FUND_SHORT": "担保金不足以支付该报价。{{detail}}",
+      "FUND_SHORT": "担保金不足以支付该报价：请先追加担保金，然后再次接受。{{detail}}",
       "INSPECTION_WRONG_STATUS": "该检验已有新进展。请刷新页面后重试。",
       "INSPECTION_CHARGE_FAILED": "无法从担保金中扣费；未接受任何报价。{{detail}}",
       "INSPECTION_REOPEN_REFUSED": "只有在检验不合格或已取消后才能重新下检验订单。",
@@ -4668,6 +6474,10 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "cancelBody": "买方接受报价前取消免费。之后，请填写 Outspection 按其取消条款保留的金额。",
       "cancellationFee": "保留的取消费（{{currency}}）",
       "refundDue": "已扣 {{fee}} {{currency}}，取消费 {{kept}}：应退还买方 {{due}} {{currency}}。",
+      "refundTitle": "应退还买方的款项",
+      "refundReference": "付款编号（银行编号或交易哈希）",
+      "markRefundPaid": "标记为已退款",
+      "refundPaidLine": "已于 {{date}} 支付，编号 {{reference}}",
       "saved": "已保存。"
     }
   }
@@ -4689,8 +6499,15 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "criterionLimit": "Межа",
     "criterionUnit": "Одиниця",
     "addCriterion": "Додати критерій",
-    "termsInvalid": "Оберіть принаймні одну перевірку та вкажіть для кожного критерію назву і ціль або межу.",
+    "termsInvalid": "Вкажіть кількість, оберіть принаймні одну перевірку та вкажіть для кожного критерію назву і ціль або межу.",
     "inspected": "З інспекцією",
+    "quantity": "Кількість",
+    "unit": "Одиниця",
+    "units": { "t": "т", "bags": "мішки", "containers": "контейнери", "units": "одиниці" },
+    "packing": "Пакування",
+    "packingTypes": { "bulk": "Навалом", "bags": "Мішки", "containers": "Контейнери" },
+    "packingDetail": "Деталі пакування (необов’язково)",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
     "noCriteria": "Критеріїв контракту не вказано.",
     "siteHint": "Де і коли товар можна оглянути. Продавець вказує це перед прийняттям угоди.",
     "country": "Країна",
@@ -4753,6 +6570,9 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "waiveBody": "Після цього етап можна буде вивільнити без результату інспекції. Це остаточно.",
     "waived": "Покупець відмовився від інспекції {{date}}.",
     "cancelledNote": "Це замовлення скасовано.",
+    "refundDue": "Покупцеві належить повернення: {{amount}} {{currency}}, яке сплачує SettlX.",
+    "refundPaid": "SettlX повернув {{amount}} {{currency}} {{date}} (реф. {{reference}}).",
+    "topUpFund": "Поповнити гарантійний фонд",
     "inboxTitle": "Інспекції, що чекають на вас",
     "inbox": {
       "SITE_MISSING": "{{reference}}: вкажіть місце інспекції для етапу {{seq}}",
@@ -4764,7 +6584,7 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "INSPECTION_SITE_REQUIRED": "Перед прийняттям вкажіть місце і період інспекції для кожного етапу з інспекцією.",
       "INSPECTION_TERMS_FROZEN": "Угоду прийнято: її умови інспекції більше не змінюються.",
       "OFFER_EXPIRED": "Термін дії пропозиції минув. SettlX попросить компанію про нову.",
-      "FUND_SHORT": "Гарантійного фонду не вистачає для цієї пропозиції. {{detail}}",
+      "FUND_SHORT": "Гарантійного фонду не вистачає для цієї пропозиції: поповніть його, а потім прийміть знову. {{detail}}",
       "INSPECTION_WRONG_STATUS": "Ця інспекція тим часом просунулася. Оновіть сторінку й спробуйте ще раз.",
       "INSPECTION_CHARGE_FAILED": "Не вдалося списати плату з гарантійного фонду; нічого не прийнято. {{detail}}",
       "INSPECTION_REOPEN_REFUSED": "Нову інспекцію можна замовити лише після невдалої або скасованої.",
@@ -4807,6 +6627,10 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "cancelBody": "Безкоштовно, доки покупець не прийняв пропозицію. Після цього вкажіть, що Outspection утримав за своїми умовами скасування.",
       "cancellationFee": "Утримана плата за скасування ({{currency}})",
       "refundDue": "Списано {{fee}} {{currency}}, плата за скасування {{kept}}: покупцеві належить {{due}} {{currency}}.",
+      "refundTitle": "Повернення, що належить покупцеві",
+      "refundReference": "Референс платежу (банківський референс або транзакція)",
+      "markRefundPaid": "Позначити повернення сплаченим",
+      "refundPaidLine": "Сплачено {{date}}, реф. {{reference}}",
       "saved": "Збережено."
     }
   }
@@ -4828,8 +6652,15 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "criterionLimit": "Предел",
     "criterionUnit": "Единица",
     "addCriterion": "Добавить критерий",
-    "termsInvalid": "Выберите хотя бы одну проверку и укажите для каждого критерия название и цель или предел.",
+    "termsInvalid": "Укажите количество, выберите хотя бы одну проверку и укажите для каждого критерия название и цель или предел.",
     "inspected": "С инспекцией",
+    "quantity": "Количество",
+    "unit": "Единица",
+    "units": { "t": "т", "bags": "мешки", "containers": "контейнеры", "units": "единицы" },
+    "packing": "Упаковка",
+    "packingTypes": { "bulk": "Навалом", "bags": "Мешки", "containers": "Контейнеры" },
+    "packingDetail": "Детали упаковки (необязательно)",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
     "noCriteria": "Критерии контракта не указаны.",
     "siteHint": "Где и когда можно осмотреть товар. Продавец указывает это до принятия сделки.",
     "country": "Страна",
@@ -4892,6 +6723,9 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
     "waiveBody": "После этого этап можно будет освободить без результата инспекции. Это необратимо.",
     "waived": "Покупатель отказался от инспекции {{date}}.",
     "cancelledNote": "Этот заказ отменён.",
+    "refundDue": "Покупателю причитается возврат: {{amount}} {{currency}}, его выплачивает SettlX.",
+    "refundPaid": "SettlX вернул {{amount}} {{currency}} {{date}} (реф. {{reference}}).",
+    "topUpFund": "Пополнить гарантийный фонд",
     "inboxTitle": "Инспекции, ожидающие вас",
     "inbox": {
       "SITE_MISSING": "{{reference}}: укажите место инспекции для этапа {{seq}}",
@@ -4903,7 +6737,7 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "INSPECTION_SITE_REQUIRED": "Перед принятием укажите место и период инспекции для каждого этапа с инспекцией.",
       "INSPECTION_TERMS_FROZEN": "Сделка принята: её условия инспекции больше не меняются.",
       "OFFER_EXPIRED": "Срок действия предложения истёк. SettlX запросит у компании новое.",
-      "FUND_SHORT": "Гарантийного фонда недостаточно для этого предложения. {{detail}}",
+      "FUND_SHORT": "Гарантийного фонда недостаточно для этого предложения: пополните его, затем примите снова. {{detail}}",
       "INSPECTION_WRONG_STATUS": "Эта инспекция тем временем продвинулась. Обновите страницу и повторите попытку.",
       "INSPECTION_CHARGE_FAILED": "Не удалось списать плату из гарантийного фонда; ничего не принято. {{detail}}",
       "INSPECTION_REOPEN_REFUSED": "Новую инспекцию можно заказать только после неудачной или отменённой.",
@@ -4946,6 +6780,10 @@ Each file ends with the two lines `  }` (closing `bankDesk`) and `}`. Replace th
       "cancelBody": "Бесплатно, пока покупатель не принял предложение. После этого укажите, что Outspection удержал по своим условиям отмены.",
       "cancellationFee": "Удержанная плата за отмену ({{currency}})",
       "refundDue": "Списано {{fee}} {{currency}}, плата за отмену {{kept}}: покупателю причитается {{due}} {{currency}}.",
+      "refundTitle": "Возврат, причитающийся покупателю",
+      "refundReference": "Референс платежа (банковский референс или транзакция)",
+      "markRefundPaid": "Отметить возврат выплаченным",
+      "refundPaidLine": "Выплачено {{date}}, реф. {{reference}}",
       "saved": "Сохранено."
     }
   }
@@ -4966,7 +6804,7 @@ Expected: exits 0 (the JSON is imported by `i18n.ts`).
 
 ```bash
 git add apps/web/src/locales/en.json apps/web/src/locales/fr.json apps/web/src/locales/zh.json apps/web/src/locales/uk.json apps/web/src/locales/ru.json
-git commit -m "The app has words for inspections in English, French, Chinese, Ukrainian and Russian, names the operator's screen inspection orders, and no longer tells an operator importing people about inspector columns"
+git commit -m "The app has words for inspections in English, French, Chinese, Ukrainian and Russian, the quantity and packing to inspect, the refund owed after a cancellation and the way to top up the fund when an offer costs more than it holds included, names the operator's screen inspection orders, and no longer tells an operator importing people about inspector columns"
 ```
 
 ---
@@ -4979,7 +6817,7 @@ git commit -m "The app has words for inspections in English, French, Chinese, Uk
 
 **Interfaces:**
 - Consumes: Task 10 HTTP routes; Task 1 types.
-- Produces (web): types `InspectionOfferView`, `InspectionResultView`, `InspectionFileView`, `InspectionOrderCore`, `InspectionOrderView`, `InspectionMilestoneView`, `DealInspections`, `InspectionInboxItem`, `InspectionQueueRow`, `InspectionOrderDetail`, `InspectionOfferInput`; `api.dealInspections`, `setInspectionSite`, `inspectionOfferSignPayload`, `acceptInspectionOffer`, `acceptInspectionWithReserve`, `waiveInspection`, `reopenInspection`, `inspectionFile`, `inspectionInbox`, `inspectionQueue`, `inspectionOrder`, `markInspectionQuoting`, `addInspectionOffer`, `scheduleInspection`, `uploadInspectionFile`, `publishInspectionReport`, `cancelInspection`, `closeInspection`; `api.setMilestones` takes `inspection?: InspectionTerms | null`; `signOfferFee(dealId, orderId, offerId): Promise<string>`.
+- Produces (web): `InspectionOrderCore` carries `refundDue`, `refundPaidAt`, `refundRef`; `InspectionMilestoneView` carries `goods`; types `InspectionOfferView`, `InspectionResultView`, `InspectionFileView`, `InspectionOrderCore`, `InspectionOrderView`, `InspectionMilestoneView`, `DealInspections`, `InspectionInboxItem`, `InspectionQueueRow`, `InspectionOrderDetail`, `InspectionOfferInput`; `api.dealInspections`, `setInspectionSite`, `inspectionOfferSignPayload`, `acceptInspectionOffer`, `acceptInspectionWithReserve`, `waiveInspection`, `reopenInspection`, `inspectionFile`, `inspectionInbox`, `inspectionQueue`, `inspectionOrder`, `markInspectionQuoting`, `addInspectionOffer`, `scheduleInspection`, `uploadInspectionFile`, `publishInspectionReport`, `cancelInspection`, `closeInspection`, `markInspectionRefundPaid`; `api.setMilestones` takes `inspection?: InspectionTerms | null`; `signOfferFee(dealId, orderId, offerId): Promise<string>`.
 
 - [ ] **Step 1: Types and methods**
 
@@ -4990,8 +6828,8 @@ import type { EvmNetwork } from '@settlx/shared';
 After:
 ```ts
 import type {
-  EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionOfferStatus, InspectionOrderStatus, InspectionScope,
-  InspectionSite, InspectionTerms, InspectionVerdict, InspectionWindow,
+  EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus,
+  InspectionScope, InspectionSite, InspectionTerms, InspectionVerdict, InspectionWindow,
 } from '@settlx/shared';
 ```
 
@@ -5028,6 +6866,8 @@ export interface InspectionOrderCore {
   status: InspectionOrderStatus; acceptedOfferId: string | null; feeAmount: string | null; chargeSlot: number;
   chargeTx: string | null; scheduledFor: string | null; verdict: InspectionVerdict | null;
   conditionalAcceptedAt: string | null; cancellationFee: string | null; reinspectionOf: string | null;
+  /** What a cancellation after acceptance left owing the buyer, and SettlX's payment of it. */
+  refundDue: string | null; refundPaidAt: string | null; refundRef: string | null;
   createdAt: string; updatedAt: string;
   /** Whom the order waits on: SettlX's operator or the buyer; null when nobody. */
   nextActor: 'OPERATOR' | 'BUYER' | null;
@@ -5037,6 +6877,7 @@ export interface InspectionOrderView extends InspectionOrderCore {
 }
 export interface InspectionMilestoneView {
   seq: number; title: string; state: string; scopes: InspectionScope[]; criteria: InspectionCriterion[];
+  goods: InspectionGoods | null;
   site: InspectionSite | null; window: InspectionWindow | null; waivedAt: string | null; siteMissing: boolean;
 }
 export interface DealInspections { currency: string; milestones: InspectionMilestoneView[]; orders: InspectionOrderView[] }
@@ -5111,6 +6952,8 @@ After:
   cancelInspection: (orderId: string, cancellationFee: string | null) =>
     req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/cancel`, { cancellationFee }),
   closeInspection: (orderId: string) => req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/close`, {}),
+  markInspectionRefundPaid: (orderId: string, reference: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/refund-paid`, { reference }),
 ```
 
 - [ ] **Step 2: The fee signature**
@@ -5172,9 +7015,12 @@ Create `apps/web/src/components/InspectionTermsEditor.tsx`:
 ```tsx
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
-import { INSPECTION_SCOPES, parseInspectionTerms } from '@settlx/shared';
-import type { InspectionCriterion, InspectionScope, InspectionTerms } from '@settlx/shared';
+import { INSPECTION_PACKING_TYPES, INSPECTION_QUANTITY_UNITS, INSPECTION_SCOPES, parseInspectionTerms } from '@settlx/shared';
+import type {
+  InspectionCriterion, InspectionGoods, InspectionPackingType, InspectionQuantityUnit, InspectionScope, InspectionTerms,
+} from '@settlx/shared';
 import { Checkbox } from './Checkbox';
+import { SelectModal } from './SelectModal';
 
 /** A milestone's inspection as the buyer drafts it; null when the milestone is not inspected. */
 export type InspectionDraft = InspectionTerms | null;
@@ -5186,7 +7032,11 @@ export function inspectionDraftValid(d: InspectionDraft): boolean {
 
 const EMPTY_CRITERION: InspectionCriterion = { name: '', target: '', limit: '', unit: '' };
 
-/** The Inspection toggle under a milestone, opening its scopes and its contract criteria. */
+/**
+ * The Inspection toggle under a milestone, opening the quantity and packing
+ * to inspect (Outspection's form asks for both, and they become terms the
+ * seller accepts), the scopes and the contract criteria.
+ */
 export function InspectionTermsEditor({ value, onChange }: { value: InspectionDraft; onChange: (v: InspectionDraft) => void }) {
   const { t } = useTranslation();
   const setScope = (s: InspectionScope, on: boolean) => {
@@ -5197,12 +7047,44 @@ export function InspectionTermsEditor({ value, onChange }: { value: InspectionDr
     if (!value) return;
     onChange({ ...value, criteria: value.criteria.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
   };
+  const setGoods = (patch: Partial<InspectionGoods>) => {
+    if (!value) return;
+    onChange({ ...value, goods: { ...value.goods, ...patch } });
+  };
   return (
     <div className="mt-2 pl-9 space-y-3">
       <Checkbox checked={value !== null} label={t('inspections.toggle')} hint={t('inspections.toggleHint')}
-        onChange={(on) => onChange(on ? { scopes: ['quantity', 'condition'], criteria: [] } : null)} />
+        onChange={(on) => onChange(on ? {
+          scopes: ['quantity', 'condition'], criteria: [], goods: { quantity: '', unit: 't', packing: 'bulk', packingDetail: '' },
+        } : null)} />
       {value && (
         <div className="space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+            <label className="block">
+              <span className="label block mb-1.5">{t('inspections.quantity')}</span>
+              <input className="field w-full" inputMode="decimal" value={value.goods.quantity}
+                onChange={(e) => setGoods({ quantity: e.target.value })} />
+            </label>
+            <label className="block">
+              <span className="label block mb-1.5">{t('inspections.unit')}</span>
+              <SelectModal value={value.goods.unit}
+                options={INSPECTION_QUANTITY_UNITS.map((u) => ({ value: u, label: t(`inspections.units.${u}`) }))}
+                placeholder={t('inspections.unit')} title={t('inspections.unit')}
+                onChange={(v) => setGoods({ unit: v as InspectionQuantityUnit })} />
+            </label>
+            <label className="block">
+              <span className="label block mb-1.5">{t('inspections.packing')}</span>
+              <SelectModal value={value.goods.packing}
+                options={INSPECTION_PACKING_TYPES.map((p) => ({ value: p, label: t(`inspections.packingTypes.${p}`) }))}
+                placeholder={t('inspections.packing')} title={t('inspections.packing')}
+                onChange={(v) => setGoods({ packing: v as InspectionPackingType })} />
+            </label>
+            <label className="block">
+              <span className="label block mb-1.5">{t('inspections.packingDetail')}</span>
+              <input className="field w-full" value={value.goods.packingDetail}
+                onChange={(e) => setGoods({ packingDetail: e.target.value })} />
+            </label>
+          </div>
           <div>
             <span className="label block mb-1.5">{t('inspections.scopesLabel')}</span>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -5398,7 +7280,7 @@ Expected: exits 0.
 
 ```bash
 git add apps/web/src/components/InspectionTermsEditor.tsx apps/web/src/components/CreateDealModal.tsx
-git commit -m "Creating a deal, the buyer can tick Inspection under any milestone, the single default one included, pick what is checked and list the contract criteria, which the form checks by the server's own rule and sends with the milestones; the review step marks the inspected milestones"
+git commit -m "Creating a deal, the buyer can tick Inspection under any milestone, the single default one included, state the quantity, unit and packing to inspect, pick what is checked and list the contract criteria, which the form checks by the server's own rule and sends with the milestones; the review step marks the inspected milestones"
 ```
 
 ---
@@ -5435,11 +7317,19 @@ import { Spinner } from './Loading';
 const EMPTY_SITE: InspectionSite = { country: '', city: '', siteType: 'port', address: '', contactName: '', contactPhone: '' };
 const today = () => new Date().toISOString().slice(0, 10);
 
-/** What the buyer asked to be checked on a milestone: the scopes and the contract criteria. */
+/** What the buyer asked to be checked on a milestone: the quantity and packing, the scopes and the contract criteria. */
 export function InspectionTermsSummary({ milestone }: { milestone: InspectionMilestoneView }) {
   const { t } = useTranslation();
+  const g = milestone.goods;
   return (
     <div className="text-sm space-y-1">
+      {g && (
+        <div className="text-cream-dim">
+          {t('inspections.goodsLine', {
+            quantity: g.quantity, unit: t(`inspections.units.${g.unit}`), packing: t(`inspections.packingTypes.${g.packing}`),
+          })}{g.packingDetail ? ` (${g.packingDetail})` : ''}
+        </div>
+      )}
       <div className="text-cream-dim">
         {t('inspections.scopesLabel')}: {milestone.scopes.map((s) => t(`inspections.scope.${s}`)).join(', ')}
       </div>
@@ -5763,7 +7653,366 @@ Expected: build succeeds.
 
 ```bash
 git add apps/web/src/components/InspectionSiteForm.tsx apps/web/src/components/InspectionsSection.tsx apps/web/src/DealDetail.tsx apps/web/src/api.ts apps/web/src/locales/en.json apps/web/src/locales/fr.json apps/web/src/locales/zh.json apps/web/src/locales/uk.json apps/web/src/locales/ru.json
-git commit -m "While a deal is negotiated, its inspected milestones show what is checked and a form where the seller, or the buyer, enters the inspection site, contact and window; the seller's Accept stays disabled until each is given, with a link to the form, and the retired mission fee approval is gone from the deal page"
+git commit -m "While a deal is negotiated, its inspected milestones show the quantity, packing and what is checked, and a form where the seller, or the buyer, enters the inspection site, contact and window; the seller's Accept stays disabled until each is given, with a link to the form, and the retired mission fee approval is gone from the deal page"
+```
+
+---
+
+### Task 15a: The buyer tops up the guaranty fund from the deal page
+
+**Files:**
+- Create: `apps/web/src/components/TopUpPanel.tsx`
+- Modify: `apps/web/src/api.ts` (types; three methods; `AccountEntry.kind`)
+- Modify: `apps/web/src/securex-sign.ts` (`signTopUp`)
+- Modify: `apps/web/src/DealDetail.tsx` (render the panel)
+- Modify: `apps/web/src/locales/{en,fr,zh,uk,ru}.json` (`topUp` namespace; `DEAL_TOPUP` account entry)
+
+**Interfaces:**
+- Consumes: Task 11a routes and `fundRefusal`; Task 13 client conventions.
+- Produces: `TopUpPanel({ dealId, currency, isBuyer, onChanged })` rendered with `id="guaranty-fund"` (Task 16's FUND_SHORT button scrolls to it); `api.fundTopUps`, `api.topUpSignPayload`, `api.topUpFund`; `signTopUp(dealId, amount)`.
+
+- [ ] **Step 1: Client and signature**
+
+In `apps/web/src/api.ts`, before:
+```ts
+  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+```
+After:
+```ts
+  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+```
+
+After the `InspectionOfferInput` interface (added in Task 13), insert:
+
+```ts
+
+// ---- The guaranty fund of a live SecureX deal, and the buyer's top-ups (server: /v1/deals/:id/securex/top-ups)
+export interface FundTopUp {
+  id: string; seq: number; amount: string; status: 'SIGNED' | 'DONE' | 'UNCONFIRMED' | 'FAILED';
+  source: string | null; txHash: string | null; createdAt: string;
+}
+export interface FundTopUps { left: string | null; topUps: FundTopUp[] }
+type SignablePayload = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
+export interface TopUpSignPayload {
+  seq: number; retry: boolean; amount: string; permitDeadline: string; permit: SignablePayload; topUp: SignablePayload;
+}
+```
+
+Before:
+```ts
+  markInspectionRefundPaid: (orderId: string, reference: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/refund-paid`, { reference }),
+```
+After:
+```ts
+  markInspectionRefundPaid: (orderId: string, reference: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/refund-paid`, { reference }),
+  // ---- The guaranty fund (components/TopUpPanel.tsx)
+  fundTopUps: (dealId: string) => req<FundTopUps>('GET', `/v1/deals/${dealId}/securex/top-ups`),
+  topUpSignPayload: (dealId: string, amount: string) =>
+    req<TopUpSignPayload>('GET', `/v1/deals/${dealId}/securex/top-ups/sign?amount=${encodeURIComponent(amount)}`),
+  topUpFund: (dealId: string, body: { amount: string; seq: number; permitDeadline: number; permitSignature: string; topUpSignature: string }) =>
+    req<{ txHash: string; seq: number; left: string | null }>('POST', `/v1/deals/${dealId}/securex/top-ups`, body),
+```
+
+In `apps/web/src/securex-sign.ts`, after the `signOfferFee` function (Task 13), insert:
+
+```ts
+
+/**
+ * Add to the guaranty fund: sign, with this deal's key, the permit for
+ * exactly the amount and the TopUpBuffer message the escrow checks. The
+ * server relays both (POST /v1/deals/:id/securex/top-ups); the buyer sends
+ * nothing from this browser.
+ */
+export async function signTopUp(dealId: string, amount: string) {
+  if (!isUnlocked()) throw new LockedError();
+  // The return permit takes the address's first permit nonce, as for every other step.
+  await ensureReturnPermit(dealId);
+  const p = await withDealKey(dealId, () => api.topUpSignPayload(dealId, amount));
+  const permitSignature = await signTypedDataForDeal(dealId, p.permit.domain, p.permit.types, p.permit.value);
+  const topUpSignature = await signTypedDataForDeal(dealId, p.topUp.domain, p.topUp.types, p.topUp.value);
+  return { amount: p.amount, seq: p.seq, permitDeadline: Number(p.permitDeadline), permitSignature, topUpSignature };
+}
+```
+
+- [ ] **Step 2: The panel**
+
+Create `apps/web/src/components/TopUpPanel.tsx`:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { api } from '../api';
+import type { FundTopUps } from '../api';
+import { securexRefusal, signTopUp } from '../securex-sign';
+import { fundRefusal } from '../fund-refusal';
+import { fmtMoney } from '../format';
+import { Spinner } from './Loading';
+import { StatusPill } from './StatusPill';
+
+/**
+ * A live SecureX deal's guaranty fund: what is left in it, and for the buyer
+ * a way to add to it (DealEscrow.topUpBuffer), so a cost above what is left
+ * -- an inspection offer, typically -- can still be accepted. What the deal
+ * does not spend goes back to the buyer when it closes.
+ */
+export function TopUpPanel({ dealId, currency, isBuyer, onChanged }: {
+  dealId: string; currency: string; isBuyer: boolean; onChanged: () => Promise<void> | void;
+}) {
+  const { t } = useTranslation();
+  const [data, setData] = useState<FundTopUps | null>(null);
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [done, setDone] = useState('');
+  const load = () => { api.fundTopUps(dealId).then(setData).catch(() => setData(null)); };
+  useEffect(() => { load(); }, [dealId]);
+  const amountOk = /^\d+(\.\d{1,6})?$/.test(amount.trim()) && Number(amount) > 0;
+  // A top-up sent but not confirmed: it is the only one that can be sent, again, for its amount,
+  // under its own number (server: it lands at most once).
+  const pending = data?.topUps.find((u) => u.status === 'UNCONFIRMED') ?? null;
+
+  const submit = async (value: string) => {
+    setBusy(true); setErr(''); setDone('');
+    try {
+      await api.topUpFund(dealId, await signTopUp(dealId, value));
+      setAmount('');
+      setDone(t('topUp.done'));
+      load();
+      await onChanged();
+    } catch (e: any) {
+      setErr(fundRefusal(e, t) ?? securexRefusal(e) ?? e.message);
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section id="guaranty-fund" className="panel p-6 lc-noprint space-y-3">
+      <h3 className="text-lg">{t('topUp.title')}</h3>
+      <p className="text-sm">
+        {data?.left != null ? t('topUp.left', { amount: fmtMoney(data.left), currency }) : t('topUp.leftUnknown')}
+      </p>
+      {isBuyer && pending && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span>{t('topUp.pending', { amount: fmtMoney(pending.amount), currency })}</span>
+          <button className="btn-gold text-sm" disabled={busy} onClick={() => submit(pending.amount)}>
+            {busy ? <Spinner size={13} /> : t('topUp.retry')}
+          </button>
+        </div>
+      )}
+      {isBuyer && !pending && (
+        <>
+          <p className="text-cream-dim text-xs">{t('topUp.hint')}</p>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block w-48">
+              <span className="label block mb-1.5">{t('topUp.amount', { currency })}</span>
+              <input className="field w-full" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            </label>
+            <button className="btn-gold text-sm" disabled={busy || !amountOk} onClick={() => submit(amount.trim())}>
+              {busy ? <Spinner size={13} /> : t('topUp.submit')}
+            </button>
+          </div>
+        </>
+      )}
+      {done && <p className="text-emerald-700 dark:text-emerald-300 text-sm">{done}</p>}
+      {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
+      {data && data.topUps.length > 0 && (
+        <div className="space-y-1">
+          <span className="label block">{t('topUp.history')}</span>
+          <ul className="text-xs text-cream-dim space-y-1">
+            {data.topUps.map((u) => (
+              <li key={u.id} className="flex flex-wrap items-center gap-2">
+                <span>{fmtMoney(u.amount)} {currency}</span>
+                <StatusPill label={t(`topUp.status.${u.status}`)} tone={u.status === 'DONE' ? 'emerald' : u.status === 'FAILED' ? 'red' : 'neutral'} />
+                <span>{new Date(u.createdAt).toLocaleString()}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+```
+
+- [ ] **Step 3: Show it on the deal page**
+
+In `apps/web/src/DealDetail.tsx`, before:
+```ts
+import { InspectionsSection } from './components/InspectionsSection';
+```
+After:
+```ts
+import { InspectionsSection } from './components/InspectionsSection';
+import { TopUpPanel } from './components/TopUpPanel';
+```
+
+Before:
+```tsx
+      {inspections && inspections.milestones.length > 0 && (
+        <InspectionsSection deal={deal} data={inspections} me={me} onChanged={reload} />
+      )}
+```
+After:
+```tsx
+      {deal.settlementChain === 'securex' && (state === 'ACTIVE' || state === 'DISPUTED') && (
+        <TopUpPanel dealId={deal.id} currency={deal.rail === 'FIAT' && deal.currency ? deal.currency : deal.fundingCurrency}
+          isBuyer={isBuyer} onChanged={reload} />
+      )}
+      {inspections && inspections.milestones.length > 0 && (
+        <InspectionsSection deal={deal} data={inspections} me={me} onChanged={reload} />
+      )}
+```
+
+- [ ] **Step 4: The words, in five languages**
+
+In each locale, after the `DEAL_FUND` line of the account history's `kind` object, add the `DEAL_TOPUP` line:
+
+| File | Line after which to insert | Line to insert |
+|---|---|---|
+| `en.json` | `      "DEAL_FUND": "Deal funded",` | `      "DEAL_TOPUP": "Guaranty fund topped up",` |
+| `fr.json` | `      "DEAL_FUND": "Deal financé",` | `      "DEAL_TOPUP": "Fonds de garantie complété",` |
+| `zh.json` | `      "DEAL_FUND": "交易出资",` | `      "DEAL_TOPUP": "追加担保金",` |
+| `uk.json` | `      "DEAL_FUND": "Угоду профінансовано",` | `      "DEAL_TOPUP": "Гарантійний фонд поповнено",` |
+| `ru.json` | `      "DEAL_FUND": "Сделка профинансирована",` | `      "DEAL_TOPUP": "Гарантийный фонд пополнен",` |
+
+Each file now ends with the two lines `  }` (closing `inspections`, Task 12) and `}`. Replace them with `  },`, the block below, and a final `}`.
+
+`en.json`:
+```json
+  "topUp": {
+    "title": "Guaranty fund",
+    "left": "Left in the fund: {{amount}} {{currency}}",
+    "leftUnknown": "What is left in the fund could not be read right now.",
+    "hint": "Add to the fund to pay a cost above what is left, an inspection for example. What the deal does not spend comes back to you when it closes.",
+    "amount": "Amount ({{currency}})",
+    "submit": "Top up",
+    "done": "The fund has been topped up.",
+    "history": "Top-ups",
+    "status": { "SIGNED": "In progress", "DONE": "Added", "UNCONFIRMED": "Not confirmed", "FAILED": "Failed" },
+    "pending": "A top-up of {{amount}} {{currency}} was sent but not confirmed. It can land only once: send it again to settle it.",
+    "retry": "Send it again",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "Your deal address does not hold this amount. A public deal is topped up only from what its deal address already holds. {{detail}}",
+      "TOPUP_STALE": "Another top-up came first: sign again.",
+      "TOPUP_PENDING": "Another top-up of this deal is pending: settle that one first. {{detail}}",
+      "TOPUP_UNCONFIRMED": "The top-up was sent but not confirmed. It can land only once: send it again to settle it."
+    }
+  }
+```
+
+`fr.json`:
+```json
+  "topUp": {
+    "title": "Fonds de garantie",
+    "left": "Reste dans le fonds : {{amount}} {{currency}}",
+    "leftUnknown": "Le solde du fonds n’a pas pu être lu pour l’instant.",
+    "hint": "Complétez le fonds pour payer un coût supérieur à ce qui reste, une inspection par exemple. Ce que l’opération ne dépense pas vous revient à sa clôture.",
+    "amount": "Montant ({{currency}})",
+    "submit": "Compléter",
+    "done": "Le fonds a été complété.",
+    "history": "Compléments",
+    "status": { "SIGNED": "En cours", "DONE": "Ajouté", "UNCONFIRMED": "Non confirmé", "FAILED": "Échoué" },
+    "pending": "Un complément de {{amount}} {{currency}} a été envoyé sans confirmation. Il ne peut aboutir qu’une fois : renvoyez-le pour le régler.",
+    "retry": "Le renvoyer",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "Votre adresse d’opération ne détient pas ce montant. Une opération publique n’est complétée qu’à partir de ce que détient déjà son adresse. {{detail}}",
+      "TOPUP_STALE": "Un autre complément est passé avant : signez à nouveau.",
+      "TOPUP_PENDING": "Un autre complément de cette opération est en attente : réglez-le d’abord. {{detail}}",
+      "TOPUP_UNCONFIRMED": "Le complément a été envoyé sans confirmation. Il ne peut aboutir qu’une fois : renvoyez-le pour le régler."
+    }
+  }
+```
+
+`zh.json`:
+```json
+  "topUp": {
+    "title": "担保金",
+    "left": "担保金余额：{{amount}} {{currency}}",
+    "leftUnknown": "暂时无法读取担保金余额。",
+    "hint": "追加担保金以支付超出余额的费用，例如检验费。交易未用完的部分将在交易结束时退还给您。",
+    "amount": "金额（{{currency}}）",
+    "submit": "追加",
+    "done": "担保金已追加。",
+    "history": "追加记录",
+    "status": { "SIGNED": "处理中", "DONE": "已追加", "UNCONFIRMED": "未确认", "FAILED": "失败" },
+    "pending": "一笔 {{amount}} {{currency}} 的追加已发出但未确认。它只能成功一次：请重新发送以完成它。",
+    "retry": "重新发送",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "您的交易地址没有这笔金额。公开交易只能用其交易地址已持有的资金追加。{{detail}}",
+      "TOPUP_STALE": "另一笔追加已先完成：请重新签名。",
+      "TOPUP_PENDING": "该交易另有一笔追加待处理：请先完成那一笔。{{detail}}",
+      "TOPUP_UNCONFIRMED": "追加已发出但未确认。它只能成功一次：请重新发送以完成它。"
+    }
+  }
+```
+
+`uk.json`:
+```json
+  "topUp": {
+    "title": "Гарантійний фонд",
+    "left": "Залишок у фонді: {{amount}} {{currency}}",
+    "leftUnknown": "Наразі не вдалося прочитати залишок фонду.",
+    "hint": "Поповніть фонд, щоб оплатити витрату понад залишок, наприклад інспекцію. Те, що угода не витратить, повернеться вам після її закриття.",
+    "amount": "Сума ({{currency}})",
+    "submit": "Поповнити",
+    "done": "Фонд поповнено.",
+    "history": "Поповнення",
+    "status": { "SIGNED": "Виконується", "DONE": "Додано", "UNCONFIRMED": "Не підтверджено", "FAILED": "Не вдалося" },
+    "pending": "Поповнення на {{amount}} {{currency}} надіслано, але не підтверджено. Воно може пройти лише раз: надішліть його знову, щоб завершити.",
+    "retry": "Надіслати знову",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "На адресі вашої угоди немає цієї суми. Публічна угода поповнюється лише з того, що вже є на її адресі. {{detail}}",
+      "TOPUP_STALE": "Інше поповнення відбулося раніше: підпишіть ще раз.",
+      "TOPUP_PENDING": "Інше поповнення цієї угоди очікує: спершу завершіть його. {{detail}}",
+      "TOPUP_UNCONFIRMED": "Поповнення надіслано, але не підтверджено. Воно може пройти лише раз: надішліть його знову, щоб завершити."
+    }
+  }
+```
+
+`ru.json`:
+```json
+  "topUp": {
+    "title": "Гарантийный фонд",
+    "left": "Остаток в фонде: {{amount}} {{currency}}",
+    "leftUnknown": "Сейчас не удалось прочитать остаток фонда.",
+    "hint": "Пополните фонд, чтобы оплатить расход сверх остатка, например инспекцию. То, что сделка не потратит, вернётся вам при её закрытии.",
+    "amount": "Сумма ({{currency}})",
+    "submit": "Пополнить",
+    "done": "Фонд пополнен.",
+    "history": "Пополнения",
+    "status": { "SIGNED": "Выполняется", "DONE": "Добавлено", "UNCONFIRMED": "Не подтверждено", "FAILED": "Не удалось" },
+    "pending": "Пополнение на {{amount}} {{currency}} отправлено, но не подтверждено. Оно может пройти только один раз: отправьте его снова, чтобы завершить.",
+    "retry": "Отправить снова",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "На адресе вашей сделки нет этой суммы. Публичная сделка пополняется только из того, что уже есть на её адресе. {{detail}}",
+      "TOPUP_STALE": "Другое пополнение прошло раньше: подпишите снова.",
+      "TOPUP_PENDING": "Другое пополнение этой сделки ожидает: сначала завершите его. {{detail}}",
+      "TOPUP_UNCONFIRMED": "Пополнение отправлено, но не подтверждено. Оно может пройти только один раз: отправьте его снова, чтобы завершить."
+    }
+  }
+```
+
+- [ ] **Step 5: Parity, typecheck, build**
+
+Run from `apps/web`:
+```bash
+node -e "const f=(o,p='')=>Object.entries(o).flatMap(([k,v])=>v&&typeof v==='object'?f(v,p+k+'.'):[p+k]);const en=new Set(f(require('./src/locales/en.json')));for(const l of ['fr','zh','uk','ru']){const s=new Set(f(require('./src/locales/'+l+'.json')));const miss=[...en].filter(k=>(k.startsWith('topUp.')||k.endsWith('.DEAL_TOPUP'))&&!s.has(k));console.log(l,miss.length?miss:'ok')}"
+```
+Expected: `fr ok`, `zh ok`, `uk ok`, `ru ok`.
+Run: `cd apps/web && npx tsc -b`
+Expected: exits 0.
+Run: `cd apps/web && SETTLX_BASE=app pnpm build`
+Expected: build succeeds.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add apps/web/src/components/TopUpPanel.tsx apps/web/src/api.ts apps/web/src/securex-sign.ts apps/web/src/DealDetail.tsx apps/web/src/locales/en.json apps/web/src/locales/fr.json apps/web/src/locales/zh.json apps/web/src/locales/uk.json apps/web/src/locales/ru.json
+git commit -m "The deal page of a live SecureX deal shows what is left in its guaranty fund and lets the buyer add to it by signing with the deal's key, with the top-ups made and why one was refused, and offers a top-up sent but not confirmed to be sent again under its own number rather than a new one; the account history names a top-up"
 ```
 
 ---
@@ -5777,8 +8026,8 @@ git commit -m "While a deal is negotiated, its inspected milestones show what is
 - Modify: `apps/web/src/Deals.tsx`
 
 **Interfaces:**
-- Consumes: Tasks 12, 13, 15; `signOfferFee`.
-- Produces: `InspectionCard({ dealId, currency, milestone, orders, me, dealActive, onChanged })`, `InspectionInbox({ onOpen })`.
+- Consumes: Tasks 12, 13, 15, 15a; `signOfferFee`.
+- Produces: `InspectionCard({ dealId, currency, milestone, orders, me, dealActive, onChanged })` (a FUND_SHORT refusal offers a button to `#guaranty-fund`, Task 15a's panel; a cancelled order shows the refund due or paid), `InspectionInbox({ onOpen })`.
 
 - [ ] **Step 1: The card**
 
@@ -5826,6 +8075,8 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
   const { t } = useTranslation();
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  // The refusal's code: FUND_SHORT offers the way to the guaranty fund's top-up (components/TopUpPanel.tsx).
+  const [errCode, setErrCode] = useState('');
   const [reserve, setReserve] = useState('');
   const [disputing, setDisputing] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
@@ -5835,9 +8086,12 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
   const released = milestone.state === 'RELEASED';
 
   const act = async (label: string, fn: () => Promise<unknown>) => {
-    setBusy(label); setErr('');
+    setBusy(label); setErr(''); setErrCode('');
     try { await fn(); await onChanged(); }
-    catch (e: any) { setErr(inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message); }
+    catch (e: any) {
+      setErr(inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
+      setErrCode(e?.body?.code ?? '');
+    }
     finally { setBusy(''); }
   };
   // Held in memory and handed to the browser to save: the server sends it no-store.
@@ -5889,6 +8143,13 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
         </ol>
       )}
       {order?.status === 'CANCELLED' && <p className="text-xs text-cream-dim">{t('inspections.cancelledNote')}</p>}
+      {order?.status === 'CANCELLED' && order.refundDue && (
+        <p className="text-xs text-cream-dim">
+          {order.refundPaidAt
+            ? t('inspections.refundPaid', { amount: fmtMoney(order.refundDue), currency, date: day(order.refundPaidAt), reference: order.refundRef ?? '' })
+            : t('inspections.refundDue', { amount: fmtMoney(order.refundDue), currency })}
+        </p>
+      )}
 
       {order && (order.status === 'QUOTING' || order.status === 'QUOTED') && (
         <div className="space-y-2">
@@ -6039,6 +8300,12 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
           onConfirm={() => act('waive', async () => { await api.waiveInspection(dealId, milestone.seq); setWaiveOpen(false); })} />
       )}
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
+      {errCode === 'FUND_SHORT' && isBuyer && (
+        <button className="btn !py-1 !px-3 text-xs"
+          onClick={() => document.getElementById('guaranty-fund')?.scrollIntoView({ behavior: 'smooth' })}>
+          {t('inspections.topUpFund')}
+        </button>
+      )}
     </div>
   );
 }
@@ -6170,7 +8437,7 @@ Expected: build succeeds.
 
 ```bash
 git add apps/web/src/components/InspectionCard.tsx apps/web/src/components/InspectionInbox.tsx apps/web/src/components/InspectionsSection.tsx apps/web/src/Deals.tsx
-git commit -m "On an agreed deal each inspected milestone shows its inspection: the order's progress, the offers ranked by price then date, which the buyer accepts by signing the fee, the fee charged and the inspection date, the report's verdict, results and files, the buyer's acceptance with reserve or dispute of a conditional result, a new order after a fail or a cancellation, and the buyer's waiver behind a confirmation; the deals screen lists the inspection steps waiting on the buyer or the seller"
+git commit -m "On an agreed deal each inspected milestone shows its inspection: the order's progress, the offers ranked by price then date, which the buyer accepts by signing the fee or, when the fund is short, after topping it up, the fee charged and the inspection date, the report's verdict, results and files, the buyer's acceptance with reserve or dispute of a conditional result, a new order after a fail or a cancellation, the refund owed after a cancellation and its payment, and the buyer's waiver behind a confirmation; the deals screen lists the inspection steps waiting on the buyer or the seller"
 ```
 
 ---
@@ -6186,7 +8453,7 @@ git commit -m "On an agreed deal each inspected milestone shows its inspection: 
 
 **Interfaces:**
 - Consumes: Tasks 12, 13.
-- Produces: `Inspections({ onOpenDeal })`; App view `{ name: 'inspections' }` for SettlX operators only.
+- Produces: `Inspections({ onOpenDeal })` with the refund owed after a cancellation and the record of its payment; App view `{ name: 'inspections' }` for SettlX operators only.
 
 - [ ] **Step 1: The console**
 
@@ -6222,7 +8489,8 @@ const orNull = (v: string) => (v.trim() ? v.trim() : null);
  * carried to outspection.com by hand -- the request laid out as Outspection's
  * form, ready to copy, then Outspection's reference, the offers, the
  * inspection date once paid, the files, the result per criterion and the
- * verdict. SettlX operators only (server: requireSettlx).
+ * verdict -- and the refunds a cancellation after acceptance leaves owing,
+ * paid by SettlX outside the escrow. SettlX operators only (server: requireSettlx).
  */
 export function Inspections({ onOpenDeal }: { onOpenDeal: (dealId: string) => void }) {
   const { t } = useTranslation();
@@ -6256,7 +8524,7 @@ export function Inspections({ onOpenDeal }: { onOpenDeal: (dealId: string) => vo
                   <td>#{r.milestoneSeq} {r.milestoneTitle}</td>
                   <td>
                     <StatusPill label={t(`inspections.status.${r.status}`)}
-                      tone={ENDED.has(r.status) ? 'neutral' : r.nextActor === 'OPERATOR' ? 'gold' : 'steel'} />
+                      tone={r.nextActor === 'OPERATOR' ? 'gold' : ENDED.has(r.status) ? 'neutral' : 'steel'} />
                   </td>
                   <td>{r.nextActor ? t(`inspections.console.actor.${r.nextActor}`) : '—'}</td>
                   <td className="text-cream-dim text-xs">{new Date(r.updatedAt).toLocaleString()}</td>
@@ -6283,6 +8551,7 @@ function OrderPage({ orderId, onBack, onOpenDeal }: { orderId: string; onBack: (
   const [verdict, setVerdict] = useState<InspectionVerdict | ''>('');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelFee, setCancelFee] = useState('');
+  const [refundRef, setRefundRef] = useState('');
 
   const load = async () => {
     const x = await api.inspectionOrder(orderId);
@@ -6486,11 +8755,31 @@ function OrderPage({ orderId, onBack, onOpenDeal }: { orderId: string; onBack: (
         </section>
       )}
 
-      {s === 'CANCELLED' && order.cancellationFee !== null && order.feeAmount && (
-        <p className="text-sm text-cream-dim">{t('inspections.console.refundDue', {
-          fee: fmtMoney(order.feeAmount), kept: fmtMoney(order.cancellationFee),
-          due: fmtMoney((Number(order.feeAmount) - Number(order.cancellationFee)).toFixed(2)), currency: deal.currency,
-        })}</p>
+      {s === 'CANCELLED' && order.refundDue && (
+        // The escrow cannot put money back into the fund: SettlX pays this outside it, and records the payment here.
+        <section className="panel p-6 space-y-3">
+          <h3 className="text-lg">{t('inspections.console.refundTitle')}</h3>
+          <p className="text-sm text-cream-dim">{t('inspections.console.refundDue', {
+            fee: fmtMoney(order.feeAmount ?? '0'), kept: fmtMoney(order.cancellationFee ?? '0'),
+            due: fmtMoney(order.refundDue), currency: deal.currency,
+          })}</p>
+          {order.refundPaidAt ? (
+            <p className="text-sm text-emerald-700 dark:text-emerald-300">
+              {t('inspections.console.refundPaidLine', { date: new Date(order.refundPaidAt).toLocaleDateString(), reference: order.refundRef ?? '' })}
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="block w-80">
+                <span className="label block mb-1.5">{t('inspections.console.refundReference')}</span>
+                <input className="field w-full" value={refundRef} onChange={(e) => setRefundRef(e.target.value)} />
+              </label>
+              <button className="btn-gold text-sm" disabled={!!busy || !refundRef.trim()}
+                onClick={() => step('refund', () => api.markInspectionRefundPaid(order.id, refundRef.trim()), () => setRefundRef(''))}>
+                {busy === 'refund' ? <Spinner size={13} /> : t('inspections.console.markRefundPaid')}
+              </button>
+            </div>
+          )}
+        </section>
       )}
 
       {cancellable && (
@@ -6770,7 +9059,7 @@ Expected: PASS (the App shell hook-order check included: no hook was added).
 
 ```bash
 git add apps/web/src/Inspections.tsx apps/web/src/App.tsx apps/web/src/Admin.tsx apps/web/src/Dashboard.tsx
-git commit -m "SettlX operators have an inspection console: the order queue with what waits on them counted in the sidebar, and for each order Outspection's request laid out field by field and ready to copy, its reference, the offers, paid and scheduled, the files, a result per criterion, the verdict, closing and cancellation; the inspector screen is gone from the app and no inspector account can be created from the admin screen"
+git commit -m "SettlX operators have an inspection console: the order queue with what waits on them counted in the sidebar, and for each order Outspection's request laid out field by field and ready to copy, its reference, the offers, paid and scheduled, the files, a result per criterion, the verdict, closing, cancellation and the refund owed to the buyer with the record of its payment; the inspector screen is gone from the app and no inspector account can be created from the admin screen"
 ```
 
 (`git rm` already staged the deletion of `apps/web/src/Control.tsx`; it goes in this commit.)
@@ -6783,18 +9072,21 @@ Run on the devnet host by the operator, not by an agent without that access. Not
 
 - [ ] **Step 1: Deploy**
 
-1. Merge nothing; on the devnet host check out `reserve-custody` at the last commit of this plan.
-2. `cd services/deal-engine && pnpm db:migrate` — applies `0037_inspection_orders`. Expected: drizzle-kit reports one migration applied.
-3. `pnpm db:verify` — expected: no plaintext in a registered column (the new tables are empty).
-4. Rebuild shared (`cd packages/shared && npx tsc -b`), restart the deal-engine, build the web app with `SETTLX_BASE=app pnpm build` and publish it as usual. Expected: the engine starts (a route registered twice would stop it here).
+1. Merge nothing; on the devnet host check out `reserve-custody` at the last commit of this plan, and the chain repo at Task 2a's commit.
+2. **Redeploy `DealEscrow` on the SecureX devnet** (Task 2a added a function, and a deployed contract cannot gain one): from the chain repo, through the tunnel to the node, `OLD_ESCROW_ADDRESS=<the current escrow> I_UNDERSTAND_THIS_ORPHANS_DEALS=yes npx hardhat run scripts/upgrade-escrow.ts --network securex`. It prints how many deals the old escrow holds before deploying; every one of them is orphaned: the new escrow knows none of them, so they can no longer be funded, released, refunded or read, and what the old escrow holds for them stays there. On the devnet that is accepted (devnet data is disposable); cancel or ignore those deals in the app. The token, the Issuer, the custody contracts and every balance outside the old escrow are untouched; the script carries over `rotationDelay` and every `REGISTRAR_ROLE` holder.
+3. Point the deal-engine at the new escrow: set `SECUREX_ESCROW` to the address the script printed, by editing the host's environment yourself (never paste the file or any key into a log or a chat).
+4. Rebuild the linked packages: `cd packages/core && npx tsc -b .` in the chain repo, then in SettlX `cd packages/shared && npx tsc -b` and `cd services/securex && npx tsc -b`.
+5. `cd services/deal-engine && pnpm db:migrate` — applies `0037_inspection_orders` and `0038_fund_top_ups`. Expected: drizzle-kit reports two migrations applied.
+6. `pnpm db:verify` — expected: no plaintext in a registered column (the new tables are empty).
+7. Restart the deal-engine, build the web app with `SETTLX_BASE=app pnpm build` and publish it as usual. Expected: the engine starts (a route registered twice would stop it here) and `GET /v1/securex/config` names the new escrow.
 
 - [ ] **Step 2: The pass path**
 
-1. Buyer creates a SecureX deal with two milestones; milestone 2 ticked Inspection, scopes quantity + lab, criteria Moisture limit ≤ 10 %, KOR limit ≥ 47 lbs. Expected: the deal is PROPOSED; the seller's deals screen lists "enter the inspection site for milestone 2".
+1. Buyer creates a SecureX deal with two milestones; milestone 2 ticked Inspection, quantity 500 t, packing Bags "50 kg jute bags", scopes quantity + lab, criteria Moisture limit ≤ 10 %, KOR limit ≥ 47 lbs (try first without a quantity: the form says so and creation waits). Expected: the deal is PROPOSED; the seller sees the quantity and packing with the terms; the seller's deals screen lists "enter the inspection site for milestone 2".
 2. Seller opens the deal: Accept is disabled with the hint. Seller fills the site form (country, city, warehouse, address, contact, phone, a window starting tomorrow) and saves. Expected: Accept is enabled; the audit history shows `INSPECTION_SITE_SET`. Try `POST /v1/deals/:id/accept` before the site in a second deal: expect 409 `INSPECTION_SITE_REQUIRED`.
 3. Seller accepts; validators finalise. Expected: the finalise reply carries `inspectionOrders: 1`; the SettlX console lists the order REQUESTED, sidebar count 1; the audit history shows `INSPECTION_REQUESTED`. A Delubac operator gets 403 on `GET /v1/inspections/queue`.
-4. In the console, open the order: copy the request; check each field against the deal (quantity and packing say "not held by SettlX"). Enter an Outspection reference (QUOTING), then two offers in the deal's currency, one with a `validUntil` in the past. Expected: QUOTED; the buyer's deals screen lists "inspection offers to choose"; the card ranks the offers by price then date; the past one shows Expired.
-5. Buyer clicks Accept and sign fee on the expired offer: expect the OFFER_EXPIRED sentence. On the other: the vault signs; expected: ACCEPTED, "Fee of … charged to the guaranty fund", a `chargeBuffer` transaction on SecureX with nonce 1002, `bufferSpent` up by the price (check with `custody:check` or the explorer).
+4. In the console, open the order: copy the request; check each field against the deal (quantity "500 t", packing "Bags (50 kg jute bags)"). Enter an Outspection reference (QUOTING), then two offers in the deal's currency, one with a `validUntil` in the past. Expected: QUOTED; the buyer's deals screen lists "inspection offers to choose"; the card ranks the offers by price then date; the past one shows Expired.
+5. Buyer clicks Accept and sign fee on the expired offer: expect the OFFER_EXPIRED sentence. Add a third offer priced above what the fund has left (the Guaranty fund panel shows it): Accept and sign fee answers the FUND_SHORT sentence with a "Top up the guaranty fund" button that scrolls to the panel; top up by the difference (the vault signs twice). Expected: a `topUpBuffer` transaction (nonce 2000), `FUND_TOPPED_UP` in the audit history, the panel's "left" up by the amount, a `DEAL_TOPUP` debit in a secure buyer's account history; the expensive offer is now accepted. On a fresh deal, do the same with the cheaper offer: the vault signs; expected: ACCEPTED, "Fee of … charged to the guaranty fund", a `chargeBuffer` transaction on SecureX with nonce 1002, `bufferSpent` up by the price (check with `custody:check` or the explorer).
 6. Release signature for milestone 2 is refused before the report: buyer's Approve on milestone 2 shows the INSPECTION_OUTSTANDING sentence.
 7. Console: date and Paid / scheduled (SCHEDULED); upload a PDF as Report (twice: v1, v2) and a photo. Expected: each upload adds `INSPECTION_FILE_ANCHORED` with its SHA-256 (compare with `sha256sum` of the file); both parties can download them.
 8. Enter a result per criterion, verdict Pass, Publish. Expected: REPORTED; both parties' screens list "inspection report published"; the card shows the results table.
@@ -6805,8 +9097,9 @@ Run on the devnet host by the operator, not by an agent without that access. Not
 1. **Fail and re-inspection:** another deal through Step 2.8 with verdict Fail. Expected: release refused with INSPECTION_FAILED; the buyer's card offers Dispute (enabled once the seller has claimed) and Order a new inspection. Order it: the old order CLOSED (reason REINSPECTION), a new one REQUESTED in charge slot 1; accepting its offer charges with nonce 1102.
 2. **Conditional:** verdict Conditional. Expected: release refused with INSPECTION_CONDITIONAL_OPEN until the buyer clicks Accept with reserve; then the release goes through.
 3. **Waiver:** on an order still QUOTED, the buyer waives. Expected: confirmation dialog; `INSPECTION_WAIVED`; the order CANCELLED; the release goes through without a report.
-4. **Cancellation after acceptance:** on an ACCEPTED order, the console's Cancel requires the fee Outspection kept; enter less than the fee. Expected: CANCELLED; the console says what is owed back to the buyer; the `INSPECTION_CANCELLED` audit event carries `refundDue`. SettlX repays that amount outside the platform (see the open question in the plan's notes).
-5. **Retired flow:** `POST /v1/missions/<any>/submit` and `POST /v1/deals/<id>/securex/charges/1` answer 410 `INSPECTOR_FLOW_RETIRED`; creating a person with party INSPECTOR is refused; an old inspector account signs in to the deals screen and can still open its past missions' deals.
+4. **Cancellation after acceptance:** on an ACCEPTED order, the console's Cancel requires the fee Outspection kept; enter less than the fee. Expected: CANCELLED with `refundDue`; the queue keeps the order (next: SettlX) under "Refund owed to the buyer"; the buyer's card shows "Refund due". Pay the buyer outside the escrow, enter the payment's reference and Mark the refund paid. Expected: `INSPECTION_REFUND_PAID` with the amount and reference; the buyer's card shows the refund paid; the order leaves the queue; a second Mark is refused.
+5. **Top-up refusals and retries:** a public deal whose deal address holds less than the amount answers TOPUP_FUNDS_MISSING (the row is FAILED; the next top-up takes a new number); two top-ups signed from two tabs before either is sent: the second answers TOPUP_STALE or TOPUP_PENDING; a seller or a Delubac operator cannot reach the top-up routes (403). Lost confirmation: stop the SecureX node's RPC (or the tunnel) just after a top-up is sent so the relay times out: expect TOPUP_UNCONFIRMED and the panel's "Send it again"; a new top-up of another amount answers TOPUP_PENDING. Restore the RPC and send it again: the row keeps its number, the escrow shows one `BufferToppedUp` for nonce 2000 + n and `buffer` up by the amount once, and the row is DONE (source ALREADY_LANDED if the first relay had landed).
+6. **Retired flow:** `POST /v1/missions/<any>/submit` and `POST /v1/deals/<id>/securex/charges/1` answer 410 `INSPECTOR_FLOW_RETIRED`; creating a person with party INSPECTOR is refused; an old inspector account signs in to the deals screen and can still open its past missions' deals.
 
 - [ ] **Step 4: Record**
 
@@ -6818,10 +9111,12 @@ Write the results (pass or the step that failed, with the deal references and tr
 
 - **Unique order per milestone.** The spec says unique "among orders not CANCELLED", which would forbid a re-inspection after a CLOSED order; the plan makes it unique among orders neither CLOSED nor CANCELLED (`inspection_orders_live_uniq`).
 - **Re-inspection nonce.** The escrow takes each nonce once per deal and the charge nonce was `1000 + seq`, so a second fee on one milestone could never execute. Each order gets a charge slot (0-8), nonce `1000 + 100*slot + seq`; slot 0 is unchanged. At most nine orders per milestone.
-- **Cancellation after acceptance.** The spec charges the full price at acceptance (step 5) and says the cancellation fee is "taken the same way". The escrow cannot put money back into the fund, so the plan records the fee Outspection kept and the amount owed back to the buyer (`refundDue` in the audit event and on the console); how SettlX repays it is not specified.
-- **Fund top-up.** No top-up of the guaranty fund exists; FUND_SHORT tells the buyer to top it up, but there is nothing for them to do it with yet.
+- **Cancellation after acceptance (decided 2026-11-16).** The full price is charged at acceptance; the escrow cannot put money back into the fund. The order records `refundDue` (the fee charged less what Outspection kept); SettlX pays it back to the buyer by an operator payment outside the escrow and records it on the order (`refundPaidAt`, `refundRef`, audited `INSPECTION_REFUND_PAID`). The console lists open refunds; the buyer's card shows the refund due, then paid.
+- **Fund top-up (decided 2026-11-16).** `DealEscrow` fixed the buffer at `create`, so Task 2a adds `topUpBuffer`, buyer-signed and add-only (invariants listed in Task 2a), which means redeploying `DealEscrow` on the devnet and orphaning its existing deals (Task 18). Money comes from what the deal address holds, then the buyer's SecureX account on a secure deal, then devnet test money. A public deal is topped up only from what its deal address already holds: opening a deposit for a top-up would need the deposit route (built for the funding shortfall) and the public payout pass (which collects a buyer's deal address once the deal is funded) to learn about top-ups; that is left for later and said in the app.
+- **A top-up lands at most once.** Its number, and so its escrow nonce, is kept across retries: a relay whose outcome is unknown leaves the row UNCONFIRMED (never FAILED), only one SIGNED or UNCONFIRMED top-up may exist per deal (a partial unique index), and a retry first reads the escrow's `nonceUsed`: taken means landed (DONE, nothing moves); not taken means it is relayed again under the same nonce, which the escrow accepts once. Only a top-up refused before anything was relayed is FAILED and frees the next number.
+- **Top-up and the account sweep on a secure deal.** The sweep (accounts/sweep.ts) collects a buyer's deal address once the escrow is funded. Collected between the hot wallet's transfer and the relayed `topUpBuffer`, the money would be credited back to the account while the retry, under the same debit reference, would not debit again: SettlX would pay the top-up. So the sweep leaves a buyer's address alone while the deal has a SIGNED or UNCONFIRMED top-up, asked per address right before collecting; what remains is the instant between that check and the collect, which would show as a DEAL_RETURN credit on a deal whose top-up then landed.
 - **A new order after a cancellation** (not only after a fail) is allowed, else a cancelled milestone could never be released without a waiver.
-- **Data Outspection's form asks for that SettlX does not hold:** total quantity and unit, packing. The summary says so; the operator takes them from the contract.
+- **Quantity and packing (decided 2026-11-16).** The buyer enters them with each inspected milestone (quantity, unit t/bags/containers/units, packing bulk/bags/containers with a free-text detail); they are part of the terms the seller accepts, checked by the shared rule and shown in the copy-ready summary. Only a milestone written without them (none after this plan) falls back to "not held by SettlX".
 - **Arbitration of a disputed inspected milestone** is held by the gate too (FAIL blocks release); only the buyer's waiver or a new passing order opens it.
 - **Validation** is read as finalisation (deal becomes ACTIVE), where `assignController` was called.
 - **Notifications** are the inbox, the operator queue and the audit feed, polled: no push or e-mail channel exists.
