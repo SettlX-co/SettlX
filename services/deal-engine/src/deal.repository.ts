@@ -15,6 +15,8 @@ import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
 import { SYSTEM_SENT, type HeldReason, type WireOrderRow } from './fiat/payouts';
 import type { CustodyArrival, CustodyOrder, CustodyReport } from './fiat/backing';
 import { moneyToBase } from './fiat/amounts';
+import type { InspectionSite, InspectionWindow } from '@settlx/shared';
+import { inspectionColumns } from './inspections/milestone-terms';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -2120,7 +2122,7 @@ export class DealRepository {
       reference: (await openRow(keys(), 'deals', { id: r.dealId, reference: r.reference }))!.reference,
     })));
   }
-  async replaceMilestones(dealId: string, items: Array<{ seq: number; title: string; description?: string; pct: number }>) {
+  async replaceMilestones(dealId: string, items: Array<{ seq: number; title: string; description?: string; pct: number; inspection?: unknown }>) {
     if (items.length === 0) throw new Error('at least one milestone is required');
     // Summing to 100 does not imply each share is sane on its own — {-50, 150}
     // sums to 100 and would have released 150% of the deal on one milestone
@@ -2134,12 +2136,45 @@ export class DealRepository {
     const sum = items.reduce((a, b) => a + b.pct, 0);
     if (sum !== 100) throw new Error(`milestones must sum to 100% (got ${sum})`);
     return db.transaction(async (tx) => {
-      await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
-      for (const it of items) {
-        await tx.insert(schema.milestones).values(
-          (await sealRow(keys(), 'milestones', { dealId, ...it })) as any,
-        );
+      // Read before the delete: what the seller entered for an inspected
+      // milestone (its site and window) survives the buyer's rewrite.
+      const before = await openRows(keys(), 'milestones',
+        await tx.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId)));
+      const bySeq = new Map(before.map((m) => [m.seq, m]));
+      const rows: Array<Record<string, unknown>> = [];
+      for (const { inspection, ...it } of items) {
+        const cols = inspectionColumns(inspection, bySeq.get(it.seq));
+        if (!cols.ok) throw new Error(`milestone "${it.title}": ${cols.error}`);
+        rows.push({ dealId, ...it, ...cols.value });
       }
+      await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
+      for (const row of rows) {
+        await tx.insert(schema.milestones).values((await sealRow(keys(), 'milestones', row)) as any);
+      }
+    });
+  }
+
+  /**
+   * Where and when a milestone's goods can be inspected, set by the seller
+   * (or the buyer) while the deal is DRAFT or PROPOSED. Checked on the locked
+   * deal row: sellerAccept locks the same row, so the site cannot change
+   * after the acceptance it is a condition of. Throws 'INSPECTION_TERMS_FROZEN'
+   * or 'MILESTONE_NOT_INSPECTED'.
+   */
+  async setInspectionSite(dealId: string, seq: number, site: InspectionSite, window: InspectionWindow): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select({ state: schema.deals.state }).from(schema.deals)
+        .where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal || (deal.state !== 'DRAFT' && deal.state !== 'PROPOSED')) throw new Error('INSPECTION_TERMS_FROZEN');
+      const [m] = await tx.select({ id: schema.milestones.id, inspectionRequired: schema.milestones.inspectionRequired })
+        .from(schema.milestones)
+        .where(and(eq(schema.milestones.dealId, dealId), eq(schema.milestones.seq, seq))).limit(1);
+      if (!m?.inspectionRequired) throw new Error('MILESTONE_NOT_INSPECTED');
+      // Sealed against the row's own id: the site is bound to this milestone.
+      const sealed = await sealRow(keys(), 'milestones', { id: m.id, dealId, inspectionSite: site });
+      await tx.update(schema.milestones)
+        .set({ inspectionSite: sealed.inspectionSite, inspectionWindow: window, updatedAt: new Date() })
+        .where(eq(schema.milestones.id, m.id));
     });
   }
 

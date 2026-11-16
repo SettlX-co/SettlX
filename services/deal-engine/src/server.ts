@@ -1654,7 +1654,11 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer can edit milestones' });
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'milestones editable only in DRAFT' });
-  const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number }>;
+  const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number; inspection?: unknown }>;
+  // An inspection's fee is a SecureX guaranty-fund charge (inspections/routes.ts): a deal settling elsewhere has none to pay it with.
+  if (items.some((it) => it.inspection) && chainOf(deal) !== 'securex') {
+    return reply.code(409).send({ error: 'inspections are available on deals that settle on SecureX only', code: 'INSPECTION_NEEDS_SECUREX' });
+  }
   try { await repo.replaceMilestones(id, items); }
   catch (e: any) { return reply.code(400).send({ error: e.message }); }
   return reply.send(await repo.listMilestones(id));
