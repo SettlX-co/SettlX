@@ -88,7 +88,7 @@ import { registerInspectionRoutes } from './inspections/routes';
 import { inspectionStore } from './inspections/store';
 import * as inspections from './inspections/order-machine';
 import type { FundPort } from './inspections/order-machine';
-import { feeBaseUnits, securexFund } from './inspections/securex-fund';
+import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -482,10 +482,14 @@ async function gateSecurexApproval(
 
 /**
  * The message a buyer signs to let an inspection fee of `amount` be charged
- * to the guaranty fund (inspections/routes.ts): built from the deal as
- * stored, exactly as gateSecurexApproval rebuilds it to check the signature.
+ * to the guaranty fund: built from the deal as stored, exactly as
+ * gateSecurexApproval rebuilds it to check the signature. The one builder of
+ * a charge message: the offer's sign route (inspections/routes.ts) and the
+ * deal's sign route both use it.
  */
-async function chargeSignPayload(deal: any, userId: string, action: SecurexAction, amount: bigint) {
+async function chargeSignPayload(
+  deal: any, userId: string, action: SecurexAction, amount: bigint,
+): Promise<{ payload: unknown; address: string } | { refusal: { status: number; code: string; error: string } }> {
   const own = await dealKeyAddress(userId, deal.id);
   if (!own) return { refusal: { status: 409, code: 'DEAL_KEY_REQUIRED', error: 'register your key for this deal first' } };
   const { env } = await dealChain(deal);
@@ -511,15 +515,15 @@ async function inspectionFund(deal: any): Promise<FundPort> {
     sx,
     acceptedFee: async (seq, slot) => (await inspectionStore.ordersOf(deal.id, seq)).find((o) => o.chargeSlot === slot)?.feeAmount ?? null,
     buyerSignature: async (seq, slot) => (await repo.partySignatures(deal.id, chargeActionName(seq, slot))).BUYER ?? null,
-    pay: (seq, slot, signature, client) => securexSettlement(repo, token, {
-      sx: { ...sx, chargeBuffer: client.chargeBuffer },
-      // The signature checked against the fee, not whatever a racing acceptance has stored since.
-      signatures: async (dealId, action) => (action === chargeActionName(seq, slot) ? { BUYER: signature } : repo.partySignatures(dealId, action)),
-    }).charge(deal, seq, slot),
+    // The signature checked against the fee, not whatever a racing acceptance has stored since (securex-fund.test.ts pins it).
+    pay: (seq, slot, signature, client) => securexSettlement(
+      repo, token, chargeOverrides(chargeActionName(seq, slot), signature, client, sx, (dealId, action) => repo.partySignatures(dealId, action)),
+    ).charge(deal, seq, slot),
     chain: {
       getTransactionReceipt: (hash: string) => securexReader().getTransactionReceipt(hash),
       getTransaction: (hash: string) => securexReader().getTransaction(hash),
     },
+    logError: (detail, message) => app.log.error(detail, message),
   });
 }
 
@@ -7040,10 +7044,16 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   }
   // The deal's own token: a fiat deal's funding permit is in its currency's mirror.
   const { env } = await dealChain(deal);
-  let chargeAmount: bigint | undefined;
+  // uint256 values as decimal strings: JSON has no bigint, and a Number
+  // would lose precision long before a trade's size.
+  const plain = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x)));
   if (action.kind === 'charge') {
-    chargeAmount = (await chargeAmountFor(id, action.seq, action.slot ?? 0, env.decimals)) ?? undefined;
+    const chargeAmount = await chargeAmountFor(id, action.seq, action.slot ?? 0, env.decimals);
     if (!chargeAmount) return reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
+    // One builder for every charge message, the inspection offer's included (chargeSignPayload).
+    const r = await chargeSignPayload(deal, u.userId, action, chargeAmount);
+    if ('refusal' in r) return reply.code(r.refusal.status).send({ error: r.refusal.error, code: r.refusal.code });
+    return reply.send(plain({ payload: r.payload, address: r.address, party }));
   }
   const d = await approvalDeal(deal);
   const [buyer, seller] = await Promise.all([
@@ -7051,11 +7061,8 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
     deal.sellerId ? dealKeyAddress(deal.sellerId, id) : null,
   ]);
   try {
-    const payload = await payloadFor(env, { ...d, buyer, seller }, action, { chargeAmount });
-    // uint256 values as decimal strings: JSON has no bigint, and a Number
-    // would lose precision long before a trade's size.
-    return reply.send(JSON.parse(JSON.stringify({ payload, address: own, party },
-      (_k, v) => (typeof v === 'bigint' ? v.toString() : v))));
+    const payload = await payloadFor(env, { ...d, buyer, seller }, action);
+    return reply.send(plain({ payload, address: own, party }));
   } catch (e) {
     return reply.code(409).send({ error: (e as Error).message, code: 'DEAL_KEY_REQUIRED' });
   }

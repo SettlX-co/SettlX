@@ -1,5 +1,10 @@
+import { ethers } from 'ethers';
+import { chargeActionName } from '../securex/actions';
+import { SecurexSettlement, type SettlementDeps } from '../securex/settlement';
 import { ChargeFailure } from './order-machine';
-import { CHARGE_TIMEOUT_MS, classifyChargeError, securexFund, type SecurexFundDeps, type StoredSignature } from './securex-fund';
+import {
+  CHARGE_TIMEOUT_MS, chargeOverrides, classifyChargeError, securexFund, type SecurexFundDeps, type StoredSignature,
+} from './securex-fund';
 
 const ESCROW_ID = '0x' + 'ab'.repeat(32);
 const sig = (amount: string): StoredSignature => ({ signature: '0xsig', meta: { amount } });
@@ -97,13 +102,44 @@ describe('the guaranty fund on SecureX', () => {
     expect(f.txHash).toBeUndefined();
   });
 
-  it('gives up waiting well inside the settle horizon, as unknown, even before the hand-off', async () => {
+  it('gives up waiting well inside the settle horizon', () => {
     expect(CHARGE_TIMEOUT_MS).toBeLessThanOrEqual(5 * 60 * 1000);
-    let late: (v: { txHash: string }) => void = () => undefined;
-    const { fund } = harness({ timeoutMs: 20, pay: () => new Promise((r) => { late = r; }) });
+  });
+
+  it('never sends a charge it gave up on before the hand-off, and logs what became of it', async () => {
+    let resume: () => void = () => undefined;
+    const logged: Array<[Record<string, unknown>, string]> = [];
+    const { fund, calls } = harness({
+      timeoutMs: 20,
+      logError: (detail, message) => logged.push([detail, message]),
+      // A step before the send stalls (a pool wait, a slow read), then carries on as the settlement would.
+      pay: async (_seq, _slot, s, client) => {
+        await new Promise<void>((r) => { resume = r; });
+        return client.chargeBuffer(ESCROW_ID, '0xplatform', BigInt(s.meta.amount), 1000n, ['0xa', '0xb']);
+      },
+    });
+    const f = await failure(fund.charge(2, 0));
+    expect(f.kind).toBe('not-sent');
+    resume();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls.chargeBuffer).toEqual([]);
+    expect(logged).toEqual([[expect.objectContaining({ seq: 2, slot: 0, err: expect.stringMatching(/given up on/) }), expect.stringMatching(/failed later/)]]);
+  });
+
+  it('calls a charge it gave up on after the hand-off unknown, and logs its hash when it is mined later', async () => {
+    let land: (v: { txHash: string }) => void = () => undefined;
+    const logged: Array<[Record<string, unknown>, string]> = [];
+    const { fund, calls } = harness({
+      timeoutMs: 20,
+      logError: (detail, message) => logged.push([detail, message]),
+      sx: { chargeBuffer: (...a: unknown[]) => { calls.chargeBuffer.push(a); return new Promise((r) => { land = r; }); } } as any,
+    });
     const f = await failure(fund.charge(2, 0));
     expect(f.kind).toBe('unknown');
-    late({ txHash: '0xlate' });
+    land({ txHash: '0xlate' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls.chargeBuffer).toHaveLength(1);
+    expect(logged).toEqual([[expect.objectContaining({ txHash: '0xlate' }), expect.stringMatching(/mined later/)]]);
   });
 
   it("asks the escrow whether the charge's nonce, by milestone and slot, is used", async () => {
@@ -130,5 +166,39 @@ describe('classifyChargeError', () => {
 
   it('never calls anything before the hand-off other than not sent', () => {
     expect(classifyChargeError({ message: 'x', receipt: { status: 0, hash: '0xr' } }, false).kind).toBe('not-sent');
+  });
+});
+
+describe('the settlement, as the fund port hands it the checked signature', () => {
+  const checked: StoredSignature = { signature: '0xchecked', meta: { amount: '150000000' } };
+  const overwritten: StoredSignature = { signature: '0xoverwritten', meta: { amount: '200000000' } };
+  const address = ethers.Wallet.createRandom().address;
+
+  it('pays with the signature the port checked, not one stored over it since', async () => {
+    const sent: unknown[][] = [];
+    const deps: SettlementDeps = {
+      sx: { chargeBuffer: async (...a: unknown[]) => { sent.push(a); return { txHash: '0xcharged' }; } } as any,
+      env: async () => ({ chainId: 90210n, escrow: address, decimals: 6, platform: address, permitPayload: async () => { throw new Error('unused'); } }),
+      dealKey: async () => address,
+      // What securex_signatures holds by the time the settlement reads it: a racing acceptance's signature.
+      signatures: async () => ({ BUYER: overwritten }),
+      platform: () => ethers.Wallet.createRandom(),
+      milestones: async () => [{ id: 'm2', seq: 2, pct: 100 }],
+    };
+    const deal = { id: '00000000-0000-4000-8000-000000000001', totalAmount: '1000', feeBps: 50, buyerId: 'b', sellerId: 's', escrowContractId: ESCROW_ID };
+    const { fund } = harness({
+      sx: deps.sx as any,
+      buyerSignature: async () => checked,
+      // As server.ts inspectionFund wires it.
+      pay: (seq, slot, s, client) => new SecurexSettlement({
+        ...deps, ...chargeOverrides(chargeActionName(seq, slot), s, client, deps.sx, deps.signatures),
+      }).charge(deal, seq, slot),
+    });
+    expect(await fund.charge(2, 1)).toEqual({ txHash: '0xcharged' });
+    expect(sent).toHaveLength(1);
+    const [escrowId, , amount, nonce, sigs] = sent[0] as [string, string, bigint, bigint, string[]];
+    expect([escrowId, amount, nonce]).toEqual([ESCROW_ID, 150_000_000n, 1102n]);
+    expect((sigs as string[])[0]).toBe('0xchecked');
+    expect(sigs).not.toContain('0xoverwritten');
   });
 });

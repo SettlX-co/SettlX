@@ -83,6 +83,13 @@ const needsSecurex = (reply: any) => reply.code(409).send({
 });
 const notFound = (reply: any, what = 'not_found') => reply.code(404).send({ error: what });
 
+/** A milestone's number from the URL: 1 to 99, as the charge nonces allow (securex/nonces.ts); null for anything else. */
+export function seqParam(raw: unknown): number | null {
+  const s = String(raw);
+  return /^\d{1,2}$/.test(s) && Number(s) >= 1 ? Number(s) : null;
+}
+const badSeq = (reply: any) => reply.code(400).send({ error: 'the milestone number is a whole number from 1 to 99' });
+
 export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRouteDeps): void {
   /** An order as both screens show it: who acts next, its offers ranked, its results, its files without their storage fields. */
   const orderView = async (order: InspectionOrder) => {
@@ -164,7 +171,9 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
   // The seller names where and when the goods can be inspected while the deal is negotiated; the buyer may correct it too.
   app.put('/v1/deals/:id/milestones/:seq/inspection-site', { preHandler: d.requireAuth }, async (req, reply) => {
     const u = (req as any).user;
-    const { id, seq } = req.params as any;
+    const { id } = req.params as any;
+    const seq = seqParam((req.params as any).seq);
+    if (seq === null) return badSeq(reply);
     const deal = await readableDeal(req, reply, id);
     if (!deal) return;
     const party = partyOf(u, deal);
@@ -176,7 +185,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     const window = parseInspectionWindow(body.window, today());
     if (!window.ok) return reply.code(400).send({ error: window.error });
     try {
-      await d.repo.setInspectionSite(deal.id, Number(seq), site.value, window.value);
+      await d.repo.setInspectionSite(deal.id, seq, site.value, window.value);
     } catch (e: any) {
       if (e?.message === 'INSPECTION_TERMS_FROZEN') return frozen(reply);
       if (e?.message === 'MILESTONE_NOT_INSPECTED') return reply.code(409).send({ error: 'this milestone has no inspection' });
@@ -184,9 +193,9 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     }
     // The address and the contact stay out of the log: they are in the sealed milestone row.
     await d.repo.recordAudit(deal.id, actorOf(u), 'INSPECTION_SITE_SET', {
-      seq: Number(seq), by: party, siteType: site.value.siteType, country: site.value.country, window: window.value,
+      seq, by: party, siteType: site.value.siteType, country: site.value.country, window: window.value,
     });
-    return reply.send(milestoneView(await d.repo.getMilestone(deal.id, Number(seq))));
+    return reply.send(milestoneView(await d.repo.getMilestone(deal.id, seq)));
   });
 
   // The exact message the buyer signs to accept an offer: a guaranty-fund charge of its price, in the order's charge slot.
@@ -231,14 +240,16 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
   // Once the deal is agreed. Before that, the buyer simply unticks the inspection on the milestone.
   app.post('/v1/deals/:id/milestones/:seq/inspection/waive', { preHandler: d.requireAuth }, async (req, reply) => {
     const u = (req as any).user;
-    const { id, seq } = req.params as any;
+    const { id } = req.params as any;
+    const seq = seqParam((req.params as any).seq);
+    if (seq === null) return badSeq(reply);
     const deal = await readableDeal(req, reply, id);
     if (!deal) return;
     if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer waives an inspection' });
     if (deal.state !== 'ACCEPTED' && deal.state !== 'ACTIVE') {
       return reply.code(409).send({ error: 'an inspection is waived once the deal is agreed; before that, untick it on the milestone' });
     }
-    const m = await d.repo.getMilestone(deal.id, Number(seq));
+    const m = await d.repo.getMilestone(deal.id, seq);
     if (!m) return notFound(reply, 'milestone not found');
     if (m.state === 'RELEASED') return reply.code(409).send({ error: 'this milestone is already released' });
     try {
@@ -250,12 +261,14 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
   // A new order after a fail or a cancellation; SettlX also uses it to open an order validation could not.
   app.post('/v1/deals/:id/milestones/:seq/inspection/reopen', { preHandler: d.requireAuth }, async (req, reply) => {
     const u = (req as any).user;
-    const { id, seq } = req.params as any;
+    const { id } = req.params as any;
+    const seq = seqParam((req.params as any).seq);
+    if (seq === null) return badSeq(reply);
     const deal = await readableDeal(req, reply, id);
     if (!deal) return;
     if (partyOf(u, deal) !== 'BUYER' && !isSettlx(u)) return reply.code(403).send({ error: 'the buyer or SettlX orders a new inspection' });
     if (deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'inspections are ordered while the deal is active' });
-    const m = await d.repo.getMilestone(deal.id, Number(seq));
+    const m = await d.repo.getMilestone(deal.id, seq);
     if (!m) return notFound(reply, 'milestone not found');
     // A racing order on the milestone (its unique index) comes back as the machine's 409.
     try { return reply.send(await orderView(await machine.reopen(d.ctx, deal.id, toMilestoneInspection(m), actorOf(u)))); }

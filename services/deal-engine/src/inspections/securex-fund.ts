@@ -1,6 +1,7 @@
 import { ethers } from 'ethers';
 import type { Securex } from '@settlx/securex';
 import { NONCE } from '../securex/nonces';
+import type { SettlementDeps } from '../securex/settlement';
 import { ChargeFailure, type FundPort, type TxState } from './order-machine';
 
 /**
@@ -9,7 +10,8 @@ import { ChargeFailure, type FundPort, type TxState } from './order-machine';
  *
  * The machine decides what to do with a failed charge from how it failed, so
  * this port says how, from what it saw rather than from error messages:
- * nothing handed to the chain client yet is 'not-sent'; a mined revert is
+ * nothing handed to the chain client yet is 'not-sent' (a charge the port
+ * gives up on before then is stopped from sending at all); a mined revert is
  * 'reverted'; anything else after the hand-off, a timeout of its own
  * included, is 'unknown' and carries the transaction's hash when the client
  * knew it.
@@ -45,6 +47,25 @@ export interface SecurexFundDeps {
   /** Read access to the chain, for what became of a transaction. */
   chain: Pick<ethers.Provider, 'getTransactionReceipt' | 'getTransaction'>;
   timeoutMs?: number;
+  /** The server logger's error line: what became of a charge given up on. */
+  logError?: (detail: Record<string, unknown>, message: string) => void;
+}
+
+/**
+ * What the settlement's charge is given instead of its live wiring
+ * (securex/runtime.ts securexSettlement overrides): the client that marks the
+ * hand-off, and, for this charge, the one signature the port checked against
+ * the accepted fee, never what is stored by then (a racing acceptance stores
+ * its own). Every other step reads the stored signatures as before.
+ */
+export function chargeOverrides(
+  actionName: string, signature: StoredSignature, client: ChargeClient, sx: SettlementDeps['sx'],
+  stored: SettlementDeps['signatures'],
+): Pick<SettlementDeps, 'sx' | 'signatures'> {
+  return {
+    sx: { ...sx, chargeBuffer: client.chargeBuffer },
+    signatures: async (dealId, action) => (action === actionName ? { BUYER: signature } : stored(dealId, action)),
+  };
 }
 
 function signedAmount(sig: StoredSignature): bigint | null {
@@ -95,22 +116,41 @@ export function securexFund(d: SecurexFundDeps): FundPort {
         throw notSent("the buyer's signature kept for this charge is for another amount than the accepted fee");
       }
 
+      // Given up on before the hand-off, a charge must never be sent after all: the machine
+      // hands such an order back, and a debit landing later would be recorded nowhere.
       let handedOff = false;
+      let abandoned = false;
+      let gaveUp = false;
       const client: ChargeClient = {
         chargeBuffer: (...args) => {
+          if (abandoned) throw new ChargeFailure('not-sent', 'this charge was given up on before it was sent');
           handedOff = true;
           return d.sx.chargeBuffer(...args);
         },
       };
       const paying = d.pay(seq, slot, sig, client);
-      // Settled after a timeout too, and nobody waits on it then: its outcome is for reconcileCharge to find.
-      paying.catch(() => undefined);
+      // A charge given up on still settles, with nobody waiting for it: its outcome is logged, never dropped.
+      paying.then(
+        (r) => { if (gaveUp) d.logError?.({ seq, slot, txHash: r.txHash }, 'a guaranty fund charge given up on was mined later'); },
+        (e) => {
+          if (gaveUp) d.logError?.({ seq, slot, err: (e as Error)?.message, txHash: (e as any)?.txHash }, 'a guaranty fund charge given up on failed later');
+        },
+      );
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs); });
+      const timedOut = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => {
+          // Decided here, in one step with reading handedOff: the wrapper above cannot send in between.
+          gaveUp = true;
+          if (!handedOff) abandoned = true;
+          resolve('timeout');
+        }, timeoutMs);
+      });
       try {
         const r = await Promise.race([paying, timedOut]);
-        // Even before the hand-off: the charge goes on and may still be sent.
-        if (r === 'timeout') throw new ChargeFailure('unknown', `the charge had no outcome within ${timeoutMs} ms`);
+        if (r === 'timeout') {
+          // Before the hand-off it is never sent now; after it, the transaction may still be mined.
+          throw new ChargeFailure(abandoned ? 'not-sent' : 'unknown', `the charge had no outcome within ${timeoutMs} ms`);
+        }
         return r;
       } catch (e) {
         if (e instanceof ChargeFailure) throw e;
