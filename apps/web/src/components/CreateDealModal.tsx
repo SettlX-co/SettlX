@@ -13,6 +13,9 @@ import { Spinner } from './Loading';
 import { StepperProgress } from './Stepper';
 import { Sparkles, X, CheckCircle2 } from 'lucide-react';
 import { railLabel } from '../rail-names';
+import { InspectionTermsEditor, inspectionDraftValid } from './InspectionTermsEditor';
+import type { InspectionDraft } from './InspectionTermsEditor';
+import { inspectionRefusal } from '../inspection-refusal';
 
 const TIMELOCK_OPTIONS = [
   { labelKey: 'deals.days14', secs: 14 * 86400 },
@@ -25,7 +28,7 @@ const TIMELOCK_OPTIONS = [
 
 const PRODUCT_TYPES = ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'];
 
-type MilestoneRow = { title: string; pct: number };
+type MilestoneRow = { title: string; pct: number; inspection: InspectionDraft };
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -120,7 +123,8 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   }));
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [customMilestones, setCustomMilestones] = useState(false);
-  const [milestones, setMilestones] = useState<MilestoneRow[]>([{ title: '', pct: 100 }]);
+  // Row 0's inspection is also the single default milestone's when the deal is not split.
+  const [milestones, setMilestones] = useState<MilestoneRow[]>([{ title: '', pct: 100, inspection: null }]);
 
   const [showAi, setShowAi] = useState(false);
   const [aiDescription, setAiDescription] = useState('');
@@ -214,11 +218,14 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // bound, mirroring the server-side check in replaceMilestones().
   const pctSharesOk = milestones.every((m) => m.pct > 0 && m.pct <= 100);
   const milestonesNamed = milestones.every((m) => m.title.trim().length > 0);
-  const milestonesValid = !customMilestones || (pctOk && pctSharesOk && milestonesNamed);
+  // Inspections are a SecureX charge: only a private deal settles there, so a public deal never offers or sends them.
+  const inspectable = !isPublic;
+  const inspectionsValid = !inspectable || (customMilestones ? milestones : milestones.slice(0, 1)).every((m) => inspectionDraftValid(m.inspection));
+  const milestonesValid = inspectionsValid && (!customMilestones || (pctOk && pctSharesOk && milestonesNamed));
 
   const setMilestone = (i: number, patch: Partial<MilestoneRow>) =>
     setMilestones((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
-  const addMilestone = () => setMilestones((ms) => [...ms, { title: '', pct: 0 }]);
+  const addMilestone = () => setMilestones((ms) => [...ms, { title: '', pct: 0, inspection: null }]);
   const removeMilestone = (i: number) =>
     setMilestones((ms) => (ms.length > 1 ? ms.filter((_, j) => j !== i) : ms));
 
@@ -258,7 +265,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       }));
       if (fields.milestones?.length) {
         setCustomMilestones(true);
-        setMilestones(fields.milestones.map((m) => ({ title: m.title, pct: m.pct })));
+        setMilestones(fields.milestones.map((m) => ({ title: m.title, pct: m.pct, inspection: null })));
       }
       setShowAi(false);
       setAiDescription('');
@@ -293,8 +300,8 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       });
       await api.setTerms(deal.id, { timelockWindowSecs: form.timelockWindowSecs });
       const finalMilestones = customMilestones
-        ? milestones.map((m, i) => ({ seq: i + 1, title: m.title.trim(), pct: Math.round(m.pct) }))
-        : [{ seq: 1, title: t('deals.defaultMilestoneTitle'), pct: 100 }];
+        ? milestones.map((m, i) => ({ seq: i + 1, title: m.title.trim(), pct: Math.round(m.pct), inspection: inspectable ? m.inspection : null }))
+        : [{ seq: 1, title: t('deals.defaultMilestoneTitle'), pct: 100, inspection: inspectable ? milestones[0].inspection : null }];
       await api.setMilestones(deal.id, finalMilestones);
       // Auto-submit — the quick path goes straight to the seller instead of
       // sitting as a DRAFT the buyer has to remember to send.
@@ -308,7 +315,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
         setRefusal(r);
         setStep(1);
       } else {
-        setErr(e.message);
+        setErr(inspectionRefusal(e, t) ?? e.message);
         setErrCode(e?.body?.code ?? null);
       }
     } finally {
@@ -569,7 +576,8 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                   {milestones.map((m, i) => {
                     const shareOk = m.pct > 0 && m.pct <= 100;
                     return (
-                    <div key={i} className="flex gap-3 items-center">
+                    <div key={i}>
+                    <div className="flex gap-3 items-center">
                       <span className="text-cream-dim text-xs w-6">{i + 1}</span>
                       <input className="field flex-1" placeholder={t('deals.milestonePlaceholder')}
                         value={m.title} onChange={(e) => setMilestone(i, { title: e.target.value })} />
@@ -578,10 +586,15 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                       <button onClick={() => removeMilestone(i)} disabled={milestones.length <= 1}
                         className="icon-btn hover:!text-red-400 disabled:opacity-30" aria-label={t('common.remove')}><X size={14} /></button>
                     </div>
+                    {inspectable && <InspectionTermsEditor value={m.inspection} onChange={(inspection) => setMilestone(i, { inspection })} />}
+                    </div>
                     );
                   })}
                   <button onClick={addMilestone} type="button" className="text-gold hover:text-gold-soft text-sm">{t('deals.addMilestone')}</button>
                 </div>
+              )}
+              {!customMilestones && inspectable && (
+                <InspectionTermsEditor value={milestones[0].inspection} onChange={(inspection) => setMilestone(0, { inspection })} />
               )}
             </div>
           </div>
@@ -611,9 +624,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
             <div className="panel-flat p-4">
               <span className="label block mb-2">{t('deals.milestonesHeading')}</span>
               <ul className="text-sm text-cream space-y-1">
-                {(customMilestones ? milestones : [{ title: t('deals.defaultMilestoneTitle'), pct: 100 }]).map((m, i) => (
+                {(customMilestones ? milestones : [{ title: t('deals.defaultMilestoneTitle'), pct: 100, inspection: milestones[0].inspection }]).map((m, i) => (
                   <li key={i} className="flex justify-between">
-                    <span className="text-cream-dim">{i + 1}. {m.title || t('deals.reviewNotSet')}</span>
+                    <span className="text-cream-dim">{i + 1}. {m.title || t('deals.reviewNotSet')}{inspectable && m.inspection ? ` · ${t('inspections.inspected')}` : ''}</span>
                     <span>{m.pct}%</span>
                   </li>
                 ))}
