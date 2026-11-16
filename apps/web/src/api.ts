@@ -1,5 +1,8 @@
 import { isEd25519PublicKey } from '@settlx/shared';
-import type { EvmNetwork } from '@settlx/shared';
+import type {
+  EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus,
+  InspectionScope, InspectionSite, InspectionTerms, InspectionVerdict, InspectionWindow,
+} from '@settlx/shared';
 import { getAssertion, describeCeremonyError } from './webauthn';
 import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
 
@@ -840,6 +843,54 @@ export interface Milestone {
   pct: number; state: string; trancheAmount?: string; txHash?: string;
   disputeReason?: string | null; disputedAt?: string | null; releasedAt?: string | null;
 }
+
+// ---- Inspections ordered through Outspection (services/deal-engine/src/inspections/routes.ts)
+export interface InspectionOfferView {
+  id: string; orderId: string; company: string; providerRef: string | null; price: string; currency: string;
+  includes: string | null; excludes: string | null; proposedDate: string | null; accreditation: string | null;
+  rating: string | null; validUntil: string | null; status: InspectionOfferStatus; createdAt: string;
+}
+export interface InspectionResultView {
+  id: string; criterion: string; measured: string; limit: string | null; ok: boolean; comment: string | null;
+}
+export interface InspectionFileView {
+  id: string; kind: InspectionFileKind; filename: string; sha256: string; version: number; uploadedBy: string; createdAt: string;
+}
+export interface InspectionOrderCore {
+  id: string; dealId: string; milestoneSeq: number; provider: 'manual' | 'outspection'; externalRef: string | null;
+  status: InspectionOrderStatus; acceptedOfferId: string | null; feeAmount: string | null; chargeSlot: number;
+  chargeTx: string | null; scheduledFor: string | null; verdict: InspectionVerdict | null;
+  conditionalAcceptedAt: string | null; cancellationFee: string | null; reinspectionOf: string | null;
+  /** What a cancellation after acceptance left owing the buyer, and SettlX's payment of it. */
+  refundDue: string | null; refundPaidAt: string | null; refundRef: string | null;
+  createdAt: string; updatedAt: string;
+  /** Whom the order waits on: SettlX's operator or the buyer; null when nobody. */
+  nextActor: 'OPERATOR' | 'BUYER' | null;
+}
+export interface InspectionOrderView extends InspectionOrderCore {
+  offers: InspectionOfferView[]; results: InspectionResultView[]; files: InspectionFileView[];
+}
+export interface InspectionMilestoneView {
+  seq: number; title: string; state: string; scopes: InspectionScope[]; criteria: InspectionCriterion[];
+  goods: InspectionGoods | null;
+  site: InspectionSite | null; window: InspectionWindow | null; waivedAt: string | null; siteMissing: boolean;
+}
+export interface DealInspections { currency: string; milestones: InspectionMilestoneView[]; orders: InspectionOrderView[] }
+export interface InspectionInboxItem {
+  dealId: string; reference: string; seq: number; kind: 'SITE_MISSING' | 'OFFERS_READY' | 'REPORT_PUBLISHED';
+  orderId: string | null; verdict: InspectionVerdict | null;
+}
+export interface InspectionQueueRow extends InspectionOrderCore { dealReference: string; milestoneTitle: string }
+export interface InspectionOrderDetail {
+  order: InspectionOrderView;
+  deal: { id: string; reference: string; state: string; currency: string };
+  milestone: InspectionMilestoneView;
+  summary: { fields: Array<{ label: string; value: string }>; text: string };
+}
+export interface InspectionOfferInput {
+  company: string; price: string; currency: string; providerRef: string | null; proposedDate: string | null;
+  validUntil: string | null; accreditation: string | null; rating: string | null; includes: string | null; excludes: string | null;
+}
 export interface DealDocument {
   id: string; filename: string; sha256: string; uploadedBy: string; uploadedAt: string;
 }
@@ -1187,7 +1238,7 @@ export const api = {
   contacts: () => req<Contact[]>('GET', '/v1/contacts'),
   setTerms: (id: string, b: { timelockWindowSecs?: number; inspectorId?: string; governingLawCountry?: string; incoterm?: Incoterm }) =>
     req<Deal>('POST', `/v1/deals/${id}/terms`, b),
-  setMilestones: (id: string, ms: { seq: number; title: string; pct: number }[]) =>
+  setMilestones: (id: string, ms: { seq: number; title: string; pct: number; inspection?: InspectionTerms | null }[]) =>
     req<{ ok: boolean }>('PUT', `/v1/deals/${id}/milestones`, { milestones: ms }),
   addDocument: (id: string, d: { filename: string; sha256: string }) =>
     req<{ ok: boolean }>('POST', `/v1/deals/${id}/documents`, d),
@@ -1368,6 +1419,47 @@ export const api = {
     withStepUp<Proposal>('POST', `/v1/deals/${id}/milestones/${seq}/release/cosign`, { rationale, ...signed }),
   milestoneProposal: (id: string, seq: number) =>
     req<Proposal>('GET', `/v1/deals/${id}/milestones/${seq}/proposal?kind=RELEASE`),
+
+  // ---- Inspections: the parties' cards (DealDetail) and SettlX's console (Inspections.tsx)
+  dealInspections: (dealId: string) => req<DealInspections>('GET', `/v1/deals/${dealId}/inspections`),
+  setInspectionSite: (dealId: string, seq: number, site: InspectionSite, window: InspectionWindow) =>
+    req<InspectionMilestoneView>('PUT', `/v1/deals/${dealId}/milestones/${seq}/inspection-site`, { site, window }),
+  /** The guaranty-fund charge the buyer signs to accept an offer (securex-sign.ts signOfferFee). */
+  inspectionOfferSignPayload: (dealId: string, orderId: string, offerId: string) =>
+    req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string }>(
+      'GET', `/v1/deals/${dealId}/inspections/orders/${orderId}/offers/${offerId}/sign`),
+  acceptInspectionOffer: (dealId: string, orderId: string, offerId: string, signature: string) =>
+    req<InspectionOrderView>('POST', `/v1/deals/${dealId}/inspections/orders/${orderId}/offers/${offerId}/accept`, { signature }),
+  acceptInspectionWithReserve: (dealId: string, orderId: string, note: string) =>
+    req<InspectionOrderView>('POST', `/v1/deals/${dealId}/inspections/orders/${orderId}/accept-with-reserve`, { note }),
+  waiveInspection: (dealId: string, seq: number) =>
+    req<{ ok: boolean }>('POST', `/v1/deals/${dealId}/milestones/${seq}/inspection/waive`, {}),
+  reopenInspection: (dealId: string, seq: number) =>
+    req<InspectionOrderView>('POST', `/v1/deals/${dealId}/milestones/${seq}/inspection/reopen`, {}),
+  /** A report, photo or certificate, held in memory as a Blob (see fetchDocument). */
+  inspectionFile: (fileId: string): Promise<Blob> => fetchDocument(`/v1/inspections/files/${encodeURIComponent(fileId)}`),
+  inspectionInbox: () => req<InspectionInboxItem[]>('GET', '/v1/inspections/inbox'),
+  inspectionQueue: (all = false) => req<InspectionQueueRow[]>('GET', `/v1/inspections/queue${all ? '?all=1' : ''}`),
+  inspectionOrder: (orderId: string) => req<InspectionOrderDetail>('GET', `/v1/inspections/orders/${orderId}`),
+  markInspectionQuoting: (orderId: string, externalRef: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/quoting`, { externalRef }),
+  addInspectionOffer: (orderId: string, offer: InspectionOfferInput) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/offers`, offer),
+  scheduleInspection: (orderId: string, date: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/schedule`, { date }),
+  uploadInspectionFile: (orderId: string, kind: InspectionFileKind, file: File) =>
+    uploadFile<InspectionFileView>(`/v1/inspections/orders/${orderId}/files?kind=${kind}`, file),
+  publishInspectionReport: (orderId: string, verdict: InspectionVerdict,
+    results: Array<{ criterion: string; measured: string; ok: boolean; comment: string | null }>) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/report`, { verdict, results }),
+  cancelInspection: (orderId: string, cancellationFee: string | null) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/cancel`, { cancellationFee }),
+  closeInspection: (orderId: string) => req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/close`, {}),
+  markInspectionRefundPaid: (orderId: string, reference: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/refund-paid`, { reference }),
+  /** An accepted order whose fee charge was left unconfirmed: asks the chain again, never charges. */
+  reconcileInspectionCharge: (orderId: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/reconcile-charge`, {}),
 
   // operator treasury overview: live escrow TVL + platform fee account balances
   treasuryOverview: () => req<{

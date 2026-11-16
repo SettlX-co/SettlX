@@ -67,6 +67,19 @@ export async function signSecurexStep(dealId: string, step: SecurexStep): Promis
 }
 
 /**
+ * Accepting an inspection offer: sign the guaranty-fund charge of exactly
+ * its price, with this deal's key, in this browser. The server builds the
+ * message from the offer as stored and charges the fund on this signature at
+ * once, so the buyer never signs a figure they were not shown.
+ */
+export async function signOfferFee(dealId: string, orderId: string, offerId: string): Promise<string> {
+  if (!isUnlocked()) throw new LockedError();
+  await ensureReturnPermit(dealId);
+  const { payload } = await withDealKey(dealId, () => api.inspectionOfferSignPayload(dealId, orderId, offerId));
+  return signTypedDataForDeal(dealId, payload.domain, payload.types, payload.value);
+}
+
+/**
  * Run `fn`, registering this deal's key first if the server asks for it.
  * For the steps that need the key's address before anything is signed:
  * opening a deposit, reading a balance.
