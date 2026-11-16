@@ -43,6 +43,7 @@ export {
   releasePayload,
   refundPayload,
   chargeBufferPayload,
+  topUpBufferPayload,
   permitPayload,
   destroyPayload,
   DESTROY_TYPES,
@@ -50,6 +51,7 @@ export {
   RELEASE_TYPES,
   REFUND_TYPES,
   CHARGE_BUFFER_TYPES,
+  TOP_UP_BUFFER_TYPES,
   PERMIT_TYPES,
   type TypedPayload,
 } from './typed-data';

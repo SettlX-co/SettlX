@@ -73,6 +73,15 @@ export const CHARGE_BUFFER_TYPES: TypedTypes = {
   ],
 };
 
+/** The buyer adding to a live deal's guaranty fund. The buyer alone signs; the escrow adds it to the buffer only. */
+export const TOP_UP_BUFFER_TYPES: TypedTypes = {
+  TopUpBuffer: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
 /**
  * EIP-2612, as OpenZeppelin's ERC20Permit hashes it. Not in @securex/core:
  * it is the token standard's struct, not the escrow's, and the token's own
@@ -145,6 +154,12 @@ export function chargeBufferPayload(
   return { domain: escrowDomain(chainId, escrow), types: CHARGE_BUFFER_TYPES, value: { dealId, to, amount, nonce } };
 }
 
+export function topUpBufferPayload(
+  chainId: bigint | number, escrow: string, dealId: string, amount: bigint, nonce: bigint,
+): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: TOP_UP_BUFFER_TYPES, value: { dealId, amount, nonce } };
+}
+
 export function permitPayload(
   chainId: bigint | number, token: string, tokenName: string,
   owner: string, spender: string, value: bigint, nonce: bigint, deadline: bigint,
@@ -171,6 +186,7 @@ export function assertMatchesCore(core: {
   REFUND_TYPES?: unknown;
   CHARGE_BUFFER_TYPES?: unknown;
   DESTROY_TYPES?: unknown;
+  TOP_UP_BUFFER_TYPES?: unknown;
 }): void {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   if (core.ESCROW_DOMAIN_NAME !== ESCROW_DOMAIN_NAME) {
@@ -200,5 +216,8 @@ export function assertMatchesCore(core: {
   }
   if (!same(core.DESTROY_TYPES, DESTROY_TYPES)) {
     throw new Error(`DestroyShare struct drifted from @securex/core: ${JSON.stringify(core.DESTROY_TYPES)}`);
+  }
+  if (!same(core.TOP_UP_BUFFER_TYPES, TOP_UP_BUFFER_TYPES)) {
+    throw new Error(`TopUpBuffer struct drifted from @securex/core: ${JSON.stringify(core.TOP_UP_BUFFER_TYPES)}`);
   }
 }

@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
-  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, type TypedPayload,
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, type TypedPayload,
 } from './typed-data';
 
 /**
@@ -141,6 +141,16 @@ export interface Securex {
   chargeBuffer(
     dealId: string, to: string, amount: bigint, nonce: bigint, sigs: string[],
   ): Promise<{ txHash: string }>;
+  /**
+   * Add to a live deal's guaranty fund for a buyer who sends nothing: the
+   * platform relays their EIP-2612 permit for exactly `amount`, then
+   * `topUpBuffer` with their TopUpBuffer signature. Both are registrar
+   * transactions; the buyer only signed.
+   */
+  permitAndTopUp(
+    dealId: string, owner: string, amount: bigint, permitDeadline: bigint, permitSignature: string,
+    nonce: bigint, topUpSignature: string,
+  ): Promise<{ txHash: string }>;
   /** Everything not yet released back to the buyer, and the unspent fund. */
   refundDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
   /** Close a deal that was created and never funded. Registrar only. */
@@ -197,6 +207,9 @@ export interface Securex {
   releaseDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
   refundDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  /** Has the escrow taken this nonce on this deal? What tells a landed step from one that never ran. */
+  nonceUsed(dealId: string, nonce: bigint): Promise<boolean>;
   destroyDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   /**
    * The permit a buyer signs so the escrow may pull `value` from `owner`.
@@ -453,6 +466,24 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
         escrow.chargeBuffer(dealId, to, amount, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
       ),
 
+    permitAndTopUp: async (dealId, owner, amount, permitDeadline, permitSignature, nonce, topUpSignature) => {
+      // As permitAndFund: the permit must come from the deal's own buyer
+      // address, the one the escrow pulls from.
+      const deal = await readDealVia(escrow, dealId);
+      if (ethers.getAddress(owner) !== ethers.getAddress(deal.buyer)) {
+        throw new Error('the permit must come from the deal\'s buyer address');
+      }
+      const sig = ethers.Signature.from(permitSignature);
+      await send(() =>
+        asRegistrar.permit(
+          owner, cfg.escrow, amount, permitDeadline, sig.v, sig.r, sig.s, GAS_CALL,
+        ) as Promise<ethers.ContractTransactionResponse>,
+      );
+      return send(() =>
+        escrow.topUpBuffer(dealId, amount, nonce, topUpSignature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      );
+    },
+
     refundDeal: (dealId, nonce, sigs) =>
       send(() => escrow.refund(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
 
@@ -533,6 +564,11 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
 
     chargeBufferDigest: async (dealId, to, amount, nonce) =>
       chargeBufferPayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+
+    topUpBufferDigest: async (dealId, amount, nonce) =>
+      topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
+
+    nonceUsed: async (dealId, nonce) => (await escrow.nonceUsed(dealId, nonce)) as boolean,
 
     permitDigest: async (owner, value, deadline) =>
       permitPayload(
