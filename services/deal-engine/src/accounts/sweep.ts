@@ -83,8 +83,10 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
       const isBuyer = k.subject_id === k.buyer_id;
       const cancelled = k.state === 'CANCELLED';
       // A top-up being sent, or awaiting its retry, owns what the buyer's address holds (securex/top-up.ts):
-      // collected now, the retry would bring it again under the same debit reference and SettlX would pay it.
-      // Asked right before collecting, so the window is as small as the sweep can make it.
+      // collected, the top-up could not land until it was brought again. Asked here and again just before the
+      // collect is sent; a top-up that starts in between can still see its money collected, and then waits,
+      // pending, rather than being paid twice: no more is ever sent for one top-up than was debited for it
+      // (SecurexSettlement.topUpFromAccount), and it is given back if the deal closes first (resolveTopUp).
       const toppingUp = isBuyer && await repo.hasPendingTopUp(k.deal_id);
       const mayCollect = !toppingUp && (!isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       let balance = await sx.tokenBalance(address);
@@ -95,6 +97,8 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
             warned.add(address);
             log('deal address holds money but its owner has not let the account collect it', { dealId: k.deal_id });
           }
+        } else if (isBuyer && await repo.hasPendingTopUp(k.deal_id)) {
+          // A top-up began since the first look: its money is not ours to collect.
         } else {
           await collect(hw, address, balance);
           collected++;

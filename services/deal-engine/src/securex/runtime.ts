@@ -1,13 +1,14 @@
 import { ethers } from 'ethers';
 import { makeProvider, type Securex } from '@settlx/securex';
-import { hotWallet, transferFromHot } from '../accounts/hot-wallet';
-import { debit } from '../accounts/ledger';
+import { hotWallet, transferFromHot, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
+import { credit, debit, entryAmount } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
-import type { SecurexEnv } from './actions';
+import { displayToBase, type SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
-import { SecurexSettlement, type SettlementDeps } from './settlement';
+import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
+import { topUpRef } from './top-up';
 
 /**
  * The live wiring for SecureX settlement: the deployment's chain client and
@@ -85,19 +86,53 @@ export function securexSettlement(
     // The company's account pays, when this deployment has accounts. Never
     // for a deal in a currency's token: a fiat deal is public, and a public
     // deal is never funded from an account.
-    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing, ref = deal.id) => {
+    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
       const hw = hotWallet()!;
-      const env = await securexEnv();
-      if (!deal.buyerId) throw new Error('the deal has no buyer');
-      // Debited once per reference -- the deal for its funding, the top-up's
-      // own for a guaranty-fund top-up -- so a retry after a crash finds the
-      // debit done and only completes the transfer.
-      await debit({
-        userId: deal.buyerId, kind: ref === deal.id ? 'DEAL_FUND' : 'DEAL_TOPUP',
-        amount: ethers.formatUnits(missing, env.decimals), ref, dealId: deal.id,
-      });
+      // Debited once per deal (the ref is the deal); a retry after a crash
+      // finds the debit done and only completes the transfer.
+      await debitBuyer(deal, 'DEAL_FUND', deal.id, missing);
       await transferFromHot(hw, buyerAddress, missing);
     } : undefined,
+    topUpAccount: !token && hotWallet() ? topUpAccount(repo) : undefined,
     ...overrides,
   });
+}
+
+async function debitBuyer(deal: SettlementDeal, kind: 'DEAL_FUND' | 'DEAL_TOPUP', ref: string, amount: bigint): Promise<void> {
+  if (!deal.buyerId) throw new Error('the deal has no buyer');
+  const env = await securexEnv();
+  await debit({ userId: deal.buyerId, kind, amount: ethers.formatUnits(amount, env.decimals), ref, dealId: deal.id });
+}
+
+/**
+ * The buyer's account paying for a top-up: the ledger under the top-up's
+ * reference, and hot-wallet transfers written on its row before they are
+ * broadcast (fund_top_ups.hot_transfers), each read back from the chain.
+ */
+function topUpAccount(repo: DealRepository): TopUpAccount {
+  return {
+    debited: async (deal, seq) => {
+      const stored = await entryAmount('DEAL_TOPUP', topUpRef(deal.id, seq));
+      if (stored === null) return 0n;
+      return displayToBase(stored.replace(/^-/, ''), (await securexEnv()).decimals);
+    },
+    debit: (deal, seq, amount) => debitBuyer(deal, 'DEAL_TOPUP', topUpRef(deal.id, seq), amount),
+    transfers: async (deal, seq) => {
+      const hw = hotWallet()!;
+      const sent = await repo.fundTopUpTransfers(deal.id, seq);
+      return Promise.all(sent.map(async (s) => ({ amount: BigInt(s.amount), standing: await transferStanding(hw, s) })));
+    },
+    transfer: async (deal, seq, to, amount) => {
+      await transferFromHotRecorded(hotWallet()!, to, amount, (s) =>
+        repo.recordFundTopUpTransfer(deal.id, seq, { ...s, amount: amount.toString() }));
+    },
+    reverse: async (deal, seq, amount) => {
+      if (!deal.buyerId) throw new Error('the deal has no buyer');
+      const env = await securexEnv();
+      await credit({
+        userId: deal.buyerId, kind: 'DEAL_TOPUP_REVERSED', amount: ethers.formatUnits(amount, env.decimals),
+        ref: topUpRef(deal.id, seq), dealId: deal.id,
+      });
+    },
+  };
 }

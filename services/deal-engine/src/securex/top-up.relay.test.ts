@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import { connect, ERC20_ABI, ESCROW_ABI } from '@settlx/securex';
-import { SecurexSettlement, type SettlementDeal } from './settlement';
+import { SecurexSettlement, TopUpRefusedError, type SettlementDeal } from './settlement';
 import { chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
 import { topUpPayloads, topUpSignedBy } from './top-up';
@@ -85,13 +85,16 @@ let node: FakeNode;
 beforeEach(() => { node = new FakeNode('http://127.0.0.1:9', 90210, { staticNetwork: true }); });
 afterEach(() => node.destroy());
 
-function settlement() {
-  const sx = connect({
+function client() {
+  return connect({
     rpcUrl: '', escrow: ESCROW, token: TOKEN, registrarKey: ethers.Wallet.createRandom().privateKey, chainId: 90210,
     provider: node, receiptTimeoutMs: 1000,
   });
+}
+
+function settlement() {
   return new SecurexSettlement({
-    sx, env: async () => env, dealKey: async (u) => (u === 'b' ? buyer.address : null),
+    sx: client(), env: async () => env, dealKey: async (u) => (u === 'b' ? buyer.address : null),
     signatures: async () => ({}), platform: () => ethers.Wallet.createRandom(), milestones: async () => [],
   });
 }
@@ -135,7 +138,14 @@ describe('a top-up on the wire', () => {
 
   it("sends nothing when the deal's key is not the buyer the escrow has on record", async () => {
     node.onChainBuyer = at(7);
-    await expect(settlement().topUp(deal, await signed(40_000_000n, 0))).rejects.toThrow(/the deal's buyer address/);
+    // Refused by the settlement's own look at the escrow, before any money moves...
+    await expect(settlement().topUp(deal, await signed(40_000_000n, 0))).rejects.toBeInstanceOf(TopUpRefusedError);
+    expect(node.sent).toEqual([]);
+    // ...and by the client itself, were it ever reached.
+    const t = await signed(40_000_000n, 0);
+    await expect(client().permitAndTopUp(
+      deal.escrowContractId!, buyer.address, t.amount, t.permitDeadline, t.permitSignature, NONCE.topUp(0), t.topUpSignature,
+    )).rejects.toThrow(/the deal's buyer address/);
     expect(node.sent).toEqual([]);
   });
 });

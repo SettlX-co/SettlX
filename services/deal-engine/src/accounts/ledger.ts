@@ -9,7 +9,8 @@ import { db, schema } from '../db/client';
  * balance first, so two at once cannot both spend the same money.
  */
 
-export type EntryKind = 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+export type EntryKind =
+  | 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
 
 export interface Entry {
   userId: string;
@@ -51,6 +52,13 @@ export async function debit(e: Entry): Promise<boolean> {
     });
     return true;
   });
+}
+
+/** The amount recorded under (kind, ref) as stored -- a debit negative -- or null when there is none. */
+export async function entryAmount(kind: EntryKind, ref: string): Promise<string | null> {
+  const [row] = await db.select({ amount: schema.accountEntries.amount }).from(schema.accountEntries)
+    .where(and(eq(schema.accountEntries.kind, kind), eq(schema.accountEntries.ref, ref))).limit(1);
+  return row ? String(row.amount) : null;
 }
 
 export async function hasEntry(kind: EntryKind, ref: string): Promise<{ at: Date } | null> {

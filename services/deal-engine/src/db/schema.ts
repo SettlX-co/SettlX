@@ -819,11 +819,13 @@ export const fundTopUps = pgTable('fund_top_ups', {
   dealId: uuid('deal_id').notNull(),
   seq: integer('seq').notNull(),
   amountBase: text('amount_base').notNull(),               // the token's base units
-  status: text('status').notNull().default('SIGNED'),       // SIGNED | DONE | UNCONFIRMED | FAILED
+  status: text('status').notNull().default('SIGNED'),       // SIGNED | DONE | UNCONFIRMED | FAILED | VOID
   source: text('source'),                                    // DEAL_ADDRESS | ACCOUNT | TEST_MONEY | ALREADY_LANDED
   permitDeadline: bigint('permit_deadline', { mode: 'number' }).notNull(),
   permitSignature: text('permit_signature').notNull(),
   topUpSignature: text('top_up_signature').notNull(),
+  // Each hot-wallet transfer sent for it, { tx, nonce, amount }, written before it is broadcast.
+  hotTransfers: jsonb('hot_transfers').notNull().default(sql`'[]'::jsonb`),
   txHash: text('tx_hash'),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1290,7 +1292,7 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
 export const accountEntries = pgTable('account_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull(),
-  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
   kind: text('kind').notNull(),
   amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
   currency: text('currency').notNull().default('USDC'),

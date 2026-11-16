@@ -85,9 +85,12 @@ import {
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
-import { DepositPendingError } from './securex/settlement';
+import { DepositPendingError, TopUpRefusedError, type SecurexSettlement } from './securex/settlement';
 import { MAX_TOP_UP_SEQ } from './securex/nonces';
-import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
+import {
+  STALE_SIGNED_SECS, TOP_UP_PERMIT_SECS, parseTopUpAmount, pendingState, permitDeadlineOk, reconcileTopUp, runTopUp,
+  topUpPayloads, topUpSignedBy, topUpSlot, type TopUpBook,
+} from './securex/top-up';
 import { inspectionStore } from './inspections/store';
 import * as inspections from './inspections/order-machine';
 import type { FundPort } from './inspections/order-machine';
@@ -6912,6 +6915,8 @@ async function topUpDeal(req: any, reply: any): Promise<any | null> {
     return null;
   }
   if (deal.state !== 'ACTIVE' && deal.state !== 'DISPUTED') {
+    // A top-up left pending can no longer be retried here: settle it now, so it is found landed or given back.
+    await reconcileDealTopUps(deal);
     reply.code(409).send({ error: 'the guaranty fund is topped up while the deal is active' });
     return null;
   }
@@ -6930,17 +6935,88 @@ async function fundLeft(deal: any): Promise<string | null> {
   }
 }
 
+/** SIGNED rows last written before this have lost their relayer (securex/top-up.ts STALE_SIGNED_SECS). */
+const staleSignedBefore = () => new Date(Date.now() - STALE_SIGNED_SECS * 1000);
+
+/** How runTopUp and reconcileTopUp record a top-up row of `deal`, audit it as `actor` and reach the chain through `s`. */
+function topUpBook(
+  deal: any, row: { id: string; seq: number; amountBase: string }, actor: string, decimals: number,
+  s: SecurexSettlement, extra: Record<string, unknown> = {},
+): TopUpBook {
+  const money = (v: bigint) => ethers.formatUnits(v, decimals);
+  return {
+    result: (r, from) => repo.setFundTopUpResult(row.id, r, from),
+    movedNothing: () => s.topUpMovedNothing(deal, row.seq),
+    resolve: () => s.resolveTopUp(deal, row.seq),
+    audit: (event, d) => repo.recordAudit(deal.id, actor, event, {
+      seq: row.seq, amount: money(BigInt(row.amountBase)), ...extra,
+      ...(d.txHash !== undefined ? { txHash: d.txHash } : {}),
+      ...(d.source ? { source: d.source } : {}),
+      ...(d.returned !== undefined ? { returned: money(d.returned) } : {}),
+    }),
+    log: (message, err) => app.log.error({ dealId: deal.id, seq: row.seq, err: (err as Error)?.message ?? String(err) }, message),
+  };
+}
+
+/**
+ * Settle a deal's pending top-ups that no one is relaying (securex/top-up.ts
+ * reconcileTopUp): DONE when one landed, VOID -- what it took given back --
+ * when the escrow closed before it could. Never throws: what cannot be
+ * settled now stays pending for the next look.
+ */
+async function reconcileDealTopUps(deal: any, rows?: Array<{ id: string; seq: number; amountBase: string; status: string; updatedAt: Date }>) {
+  try {
+    const pending = (rows ?? await repo.fundTopUps(deal.id)).filter((r) => pendingState(r) === 'retryable');
+    if (pending.length === 0) return [];
+    const { env, token } = await dealChain(deal);
+    const s = securexSettlement(repo, token);
+    const out: Array<{ id: string; seq: number; outcome: string }> = [];
+    for (const r of pending) {
+      try {
+        const o = await reconcileTopUp(
+          async () => !!(await repo.claimFundTopUp(r.id, staleSignedBefore())),
+          topUpBook(deal, r, 'system', env.decimals, s, { settledBy: 'reconcile' }),
+        );
+        out.push({ id: r.id, seq: r.seq, outcome: o?.kind ?? 'held' });
+      } catch (e: any) {
+        app.log.error({ dealId: deal.id, seq: r.seq, err: e?.message }, 'could not reconcile a pending top-up');
+        out.push({ id: r.id, seq: r.seq, outcome: 'error' });
+      }
+    }
+    return out;
+  } catch (e: any) {
+    app.log.error({ dealId: deal.id, err: e?.message }, 'could not reconcile the pending top-ups of a deal');
+    return [];
+  }
+}
+
 app.get('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (req, reply) => {
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
   if (chainOf(deal) !== 'securex' || !deal.escrowContractId) return reply.send({ left: null, topUps: [] });
   const { env } = await dealChain(deal);
+  // A read settles what it can: a pending top-up that landed, or that the escrow's closing made void.
+  await reconcileDealTopUps(deal);
   // The signatures stay on the server: the list says what was added, when, and how it stands.
   const topUps = (await repo.fundTopUps(deal.id)).map((r) => ({
     id: r.id, seq: r.seq, amount: ethers.formatUnits(BigInt(r.amountBase), env.decimals), status: r.status,
     source: r.source, txHash: r.txHash, createdAt: r.createdAt,
   }));
   return reply.send({ left: await fundLeft(deal), topUps });
+});
+
+// SettlX operators settle every pending top-up no one is relaying: a deal no one looks at again still releases its sweep.
+app.post('/v1/admin/securex/top-ups/reconcile', { preHandler: requireSettlx }, async (_req, reply) => {
+  const rows = await repo.reconcilableFundTopUps(staleSignedBefore());
+  const byDeal = new Map<string, typeof rows>();
+  for (const r of rows) byDeal.set(r.dealId, [...(byDeal.get(r.dealId) ?? []), r]);
+  const reconciled: Array<{ dealId: string; id: string; seq: number; outcome: string }> = [];
+  for (const [dealId, dealRows] of byDeal) {
+    const deal = await repo.get(dealId);
+    if (!deal || chainOf(deal) !== 'securex' || !deal.escrowContractId) continue;
+    for (const o of await reconcileDealTopUps(deal, dealRows)) reconciled.push({ dealId, ...o });
+  }
+  return reply.send({ reconciled });
 });
 
 // The two messages the buyer signs for a top-up of `amount`, numbered after the deal's earlier top-ups.
@@ -6997,30 +7073,37 @@ app.post('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (re
   }
   const payloads = await topUpPayloads(env, deal.id, own, amount.value, seq, BigInt(sigs.permitDeadline));
   if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, own)) {
+    if (stored) {
+      // The permit kept from the earlier attempt was signed against the token's nonce of then; an attempt
+      // that got its permit on chain used that nonce up, so it can no longer be checked, let alone relayed.
+      return reply.code(400).send({ error: 'the permit kept from your earlier attempt is no longer good: sign this top-up again', code: 'SIGNATURE_INVALID' });
+    }
     return reply.code(400).send({ error: 'those signatures are not from your key for this deal, or not for this top-up', code: 'SIGNATURE_INVALID' });
   }
   const row = slot.kind === 'new'
     ? await repo.insertFundTopUp({ dealId: deal.id, seq, amountBase: amount.value.toString(), ...sigs })
-    : await repo.claimFundTopUpRetry(slot.row.id, sigs);
+    : await repo.claimFundTopUp(slot.row.id, staleSignedBefore(), sigs);
   if (!row) return reply.code(409).send({ error: 'another top-up of this deal is being sent now: wait for it', code: 'TOPUP_PENDING' });
-  const shown = ethers.formatUnits(amount.value, env.decimals);
-  // runTopUp (securex/top-up.ts) records the row: FAILED only when nothing moved, never once it landed.
-  const out = await runTopUp(row.id, () => securexSettlement(repo, token).topUp(deal, {
+  const s = securexSettlement(repo, token);
+  // runTopUp (securex/top-up.ts) records the row: FAILED only on proof that nothing moved, never once it landed.
+  const out = await runTopUp({ retry: slot.kind === 'retry' }, () => s.topUp(deal, {
     seq, amount: amount.value, permitDeadline: BigInt(sigs.permitDeadline),
     permitSignature: sigs.permitSignature, topUpSignature: sigs.topUpSignature,
-  }), {
-    result: (id, r) => repo.setFundTopUpResult(id, r),
-    audit: (r) => repo.recordAudit(deal.id, u.userId, 'FUND_TOPPED_UP', {
-      seq, amount: shown, source: r.source, txHash: r.txHash, retried: slot.kind === 'retry',
-    }),
-    log: (message, err) => app.log.error({ dealId: deal.id, seq, err: (err as Error)?.message ?? String(err) }, message),
-  });
-  if (out.kind === 'done') return reply.code(201).send({ txHash: out.txHash, seq, left: await fundLeft(deal) });
-  if (out.kind === 'unconfirmed') {
-    // It may yet land, or its money may be on its way: it stays the deal's one pending top-up until a retry settles it.
+  }), topUpBook(deal, row, u.userId, env.decimals, s, { retried: slot.kind === 'retry' }));
+  if (out.kind === 'done' && out.recorded) return reply.code(201).send({ txHash: out.txHash, seq, left: await fundLeft(deal) });
+  if (out.kind === 'done' || out.kind === 'unconfirmed') {
+    // It may yet land, or its money may be on its way, or it landed and is not recorded yet:
+    // it stays the deal's one pending top-up until a retry or a read settles it.
     return reply.code(502).send({
-      error: 'the top-up may have gone through, in whole or in part; it can land only once: retry it, and it will be settled under the same number',
+      error: out.kind === 'done'
+        ? 'the top-up went through but could not be recorded yet; it will be, the next time this deal is read'
+        : 'the top-up may have gone through, in whole or in part; it can land only once: retry it, and it will be settled under the same number',
       code: 'TOPUP_UNCONFIRMED',
+    });
+  }
+  if (out.kind === 'void') {
+    return reply.code(409).send({
+      error: `the escrow closed before this top-up could land; ${ethers.formatUnits(out.returned, env.decimals)} taken for it is back in your account`,
     });
   }
   const e: any = out.error;
@@ -7031,6 +7114,7 @@ app.post('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (re
     });
   }
   if (e instanceof AccountShortError) return reply.code(409).send({ error: e.message, code: 'ACCOUNT_SHORT' });
+  if (e instanceof TopUpRefusedError) return reply.code(409).send({ error: e.message });
   throw e;
 });
 

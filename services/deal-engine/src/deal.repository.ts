@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
@@ -2775,15 +2775,26 @@ export class DealRepository {
   }
 
   /**
-   * Claim an UNCONFIRMED top-up for a retry, under the same number and nonce,
-   * with the signatures the retry carries. Null when another retry claimed it
-   * first: two retries never relay at once.
+   * Claim a pending top-up -- UNCONFIRMED, or SIGNED since before
+   * `signedBefore` (its relayer gone, securex/top-up.ts STALE_SIGNED_SECS) --
+   * for a retry under the same number and nonce, with the signatures the
+   * retry carries, or to reconcile it (no signatures). Null when it is not
+   * pending, or another caller claimed it first: two never act on it at once.
    */
-  async claimFundTopUpRetry(id: string, sigs: { permitDeadline: number; permitSignature: string; topUpSignature: string }) {
-    const [row] = await db.update(schema.fundTopUps).set({ ...sigs, status: 'SIGNED', error: null, updatedAt: new Date() })
-      .where(and(eq(schema.fundTopUps.id, id), eq(schema.fundTopUps.status, 'UNCONFIRMED')))
+  async claimFundTopUp(id: string, signedBefore: Date, sigs?: { permitDeadline: number; permitSignature: string; topUpSignature: string }) {
+    const t = schema.fundTopUps;
+    const [row] = await db.update(t).set({ ...(sigs ?? {}), status: 'SIGNED', updatedAt: new Date() })
+      .where(and(eq(t.id, id), or(eq(t.status, 'UNCONFIRMED'), and(eq(t.status, 'SIGNED'), lt(t.updatedAt, signedBefore)))))
       .returning();
     return row ?? null;
+  }
+
+  /** Every pending top-up that is free to reconcile, oldest first (the operators' reconcile). */
+  async reconcilableFundTopUps(signedBefore: Date) {
+    const t = schema.fundTopUps;
+    return db.select().from(t)
+      .where(or(eq(t.status, 'UNCONFIRMED'), and(eq(t.status, 'SIGNED'), lt(t.updatedAt, signedBefore))))
+      .orderBy(asc(t.updatedAt));
   }
 
   /** A top-up of this deal is being sent or awaits its retry: the account sweep leaves the buyer's address alone (accounts/sweep.ts). */
@@ -2793,12 +2804,37 @@ export class DealRepository {
     return !!row;
   }
 
+  /**
+   * Record how a top-up stands, only while it is still in one of `from` (the
+   * caller holds it SIGNED): false when it no longer is. A hash or a source
+   * already known is never written over with nothing, and ALREADY_LANDED --
+   * the top-up found landed by a later look -- keeps the source it had.
+   */
   async setFundTopUpResult(id: string, r: {
-    status: 'DONE' | 'UNCONFIRMED' | 'FAILED'; txHash?: string | null; source?: string; error?: string;
-  }) {
-    await db.update(schema.fundTopUps).set({
-      status: r.status, txHash: r.txHash ?? null, source: r.source ?? null, error: r.error ?? null, updatedAt: new Date(),
-    }).where(eq(schema.fundTopUps.id, id));
+    status: 'DONE' | 'UNCONFIRMED' | 'FAILED' | 'VOID'; txHash?: string | null; source?: string; error?: string;
+  }, from: readonly string[]): Promise<boolean> {
+    const t = schema.fundTopUps;
+    const source = r.source === 'ALREADY_LANDED' ? sql`coalesce(${t.source}, 'ALREADY_LANDED')` : r.source ? r.source : sql`${t.source}`;
+    const rows = await db.update(t).set({
+      status: r.status, txHash: sql`coalesce(${r.txHash ?? null}, ${t.txHash})`, source, error: r.error ?? null, updatedAt: new Date(),
+    }).where(and(eq(t.id, id), inArray(t.status, [...from]))).returning({ id: t.id });
+    return rows.length > 0;
+  }
+
+  /** The hot-wallet transfers sent for a top-up, as written before each was broadcast. */
+  async fundTopUpTransfers(dealId: string, seq: number): Promise<Array<{ tx: string; nonce: number; amount: string }>> {
+    const t = schema.fundTopUps;
+    const [row] = await db.select({ sent: t.hotTransfers }).from(t).where(and(eq(t.dealId, dealId), eq(t.seq, seq))).limit(1);
+    if (!row) throw new Error(`top-up ${seq} of deal ${dealId} does not exist`);
+    return row.sent as Array<{ tx: string; nonce: number; amount: string }>;
+  }
+
+  /** Write down a hot-wallet transfer for a top-up before it is broadcast; throws when the top-up is not there. */
+  async recordFundTopUpTransfer(dealId: string, seq: number, s: { tx: string; nonce: number; amount: string }): Promise<void> {
+    const t = schema.fundTopUps;
+    const rows = await db.update(t).set({ hotTransfers: sql`${t.hotTransfers} || ${JSON.stringify([s])}::jsonb`, updatedAt: new Date() })
+      .where(and(eq(t.dealId, dealId), eq(t.seq, seq))).returning({ id: t.id });
+    if (rows.length === 0) throw new Error(`top-up ${seq} of deal ${dealId} does not exist`);
   }
 
   /** The signatures given for one step of a deal, by party. */

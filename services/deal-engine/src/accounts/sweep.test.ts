@@ -75,8 +75,8 @@ describe('accountsTick', () => {
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-seller', 'DEAL_RETURN']]);
   });
 
-  // The money on the address is the top-up's: collected now, a retry under the
-  // same debit reference would not debit again and SettlX would pay it.
+  // The money on the address is the top-up's: collected, the top-up could not
+  // land until it was brought again.
   it("leaves a buyer's deal address alone while a top-up of the deal is pending, and sweeps it after", async () => {
     balances.set('0xSecureBuyer', 500n);
     pendingTopUps.add('sec');
@@ -85,6 +85,16 @@ describe('accountsTick', () => {
     pendingTopUps.clear();
     await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
     expect(collected).toEqual([{ from: '0xSecureBuyer', amount: 500n }]);
+  });
+
+  it('asks again just before collecting, so a top-up that began meanwhile keeps its money', async () => {
+    balances.set('0xSecureBuyer', 500n);
+    const r = repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]);
+    let asked = 0;
+    r.hasPendingTopUp = async () => ++asked > 1;
+    await accountsTick(r, 6, () => {});
+    expect(asked).toBe(2);
+    expect(collected).toEqual([]);
   });
 
   it('never sweeps a key that belongs to neither party of the deal', async () => {

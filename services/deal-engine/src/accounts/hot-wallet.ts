@@ -79,6 +79,57 @@ export async function transferFromHot(hw: HotWallet, to: string, amount: bigint)
   return sent(hw, hw.token.transfer(to, amount, GAS));
 }
 
+/** A hot-wallet transfer as `transferFromHotRecorded` wrote it down: its hash and nonce. */
+export interface SentTransfer { tx: string; nonce: number }
+
+/**
+ * A transfer from the hot wallet that is written down before it exists
+ * anywhere but here: signed, handed to `record` (hash and nonce), and only
+ * then broadcast and waited for. A caller that finds the record can always
+ * tell whether it may still land (`transferStanding`), so it never sends the
+ * same money twice; a record whose broadcast failed is simply one whose nonce
+ * the next transfer takes. Signs through the wallet's NonceManager as its own
+ * sendTransaction does, and resets it on any failure, as every send must.
+ */
+export async function transferFromHotRecorded(
+  hw: HotWallet, to: string, amount: bigint, record: (s: SentTransfer) => Promise<void>,
+): Promise<string> {
+  const manager = hw.token.runner as ethers.NonceManager;
+  const nonce = await manager.getNonce('pending');
+  manager.increment();
+  let tx: string;
+  try {
+    const populated = await manager.signer.populateTransaction({
+      to: await hw.token.getAddress(), data: hw.token.interface.encodeFunctionData('transfer', [to, amount]), nonce, ...GAS,
+    });
+    const raw = await manager.signer.signTransaction(populated);
+    tx = ethers.Transaction.from(raw).hash!;
+    await record({ tx, nonce });
+    await hw.provider.broadcastTransaction(raw);
+  } catch (e) {
+    manager.reset();
+    throw e;
+  }
+  await awaitReceipt(hw.provider, tx);
+  return tx;
+}
+
+/**
+ * How a recorded hot-wallet transfer stands: MINED (it paid), FAILED (it
+ * reverted, or another transaction of the hot wallet took its nonce, so it
+ * can never be mined), or PENDING (it may still land).
+ */
+export async function transferStanding(hw: HotWallet, s: SentTransfer): Promise<'MINED' | 'PENDING' | 'FAILED'> {
+  let receipt = await hw.provider.getTransactionReceipt(s.tx);
+  if (!receipt) {
+    if ((await hw.provider.getTransactionCount(hw.address, 'latest')) <= s.nonce) return 'PENDING';
+    // Its nonce is used: asked again, in case it was this transfer, mined in between.
+    receipt = await hw.provider.getTransactionReceipt(s.tx);
+    if (!receipt) return 'FAILED';
+  }
+  return receipt.status === 1 ? 'MINED' : 'FAILED';
+}
+
 /**
  * What a party signs, once per deal address, so the hot wallet may collect
  * what the deal pays to that address (each tranche, a refund, the unused
