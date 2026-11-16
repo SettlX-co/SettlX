@@ -1,8 +1,8 @@
-import { ensureReturnPermit, signedBody, securexRefusal, signSecurexStep } from './securex-sign';
+import { ensureReturnPermit, signedBody, securexRefusal } from './securex-sign';
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, MyProfile } from './api';
+import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, MyProfile, DealInspections } from './api';
 import { modeRefusal } from './mode-refusal';
 import type { ModeRefusal } from './mode-refusal';
 import { VerifiedAccountPicker, walletFormatOk } from './components/RailDetails';
@@ -13,6 +13,8 @@ import {
   dealStateLabel, milestoneStateLabel, missionStatusLabel, amendmentStatusLabel,
 } from './components/StatusPill';
 import { DealTimeline } from './components/DealTimeline';
+import { InspectionsSection } from './components/InspectionsSection';
+import { inspectionRefusal } from './inspection-refusal';
 import { Tabs } from './components/Tabs';
 import type { TabItem } from './components/Tabs';
 import { useToast } from './toast';
@@ -162,6 +164,8 @@ export function DealDetail({ id, onBack, onProfile }: {
 
   const [deal, setDeal] = useState<Deal | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
+  // The deal's inspected milestones and their orders (components/InspectionsSection.tsx).
+  const [inspections, setInspections] = useState<DealInspections | null>(null);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [docs, setDocs] = useState<DealDocument[]>([]);
   const [docUploadBusy, setDocUploadBusy] = useState(false);
@@ -223,6 +227,7 @@ export function DealDetail({ id, onBack, onProfile }: {
     await api.listAmendments(id).then(setAmendments).catch(() => {});
     await api.contacts().then(setContacts).catch(() => {});
     await api.dealMissions(id).then(setMissions).catch(() => {});
+    await api.dealInspections(id).then(setInspections).catch(() => setInspections(null));
     await api.listTransactions(id).then(setTxs).catch(() => {});
     await api.proposal(id, 'RELEASE').then(setRelease).catch(() => {});
     await api.proposal(id, 'REFUND').then(setRefund).catch(() => {});
@@ -263,7 +268,7 @@ export function DealDetail({ id, onBack, onProfile }: {
       setLog((l) => [{ label, ok: true, ...p }, ...l]);
       await reload();
     } catch (e: any) {
-      setLog((l) => [{ label, ok: false, detail: modeRefusal(e, t, 'accept')?.text ?? securexRefusal(e) ?? e.message }, ...l]);
+      setLog((l) => [{ label, ok: false, detail: modeRefusal(e, t, 'accept')?.text ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message }, ...l]);
     } finally {
       setBusy('');
     }
@@ -288,7 +293,7 @@ export function DealDetail({ id, onBack, onProfile }: {
       await reload();
     } catch (e: any) {
       setCancelErr(e?.body?.code === 'DEAL_NOT_CANCELLABLE' ? t('dealDetail.cancel.notCancellable')
-        : modeRefusal(e, t, 'accept')?.text ?? securexRefusal(e) ?? e.message);
+        : modeRefusal(e, t, 'accept')?.text ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
     } finally {
       setCancelBusy(false);
     }
@@ -315,7 +320,7 @@ export function DealDetail({ id, onBack, onProfile }: {
       await reload();
     } catch (e: any) {
       const r = modeRefusal(e, t, 'accept');
-      if (r) setAcceptRefusal(r); else setAcceptErr(securexRefusal(e) ?? e.message);
+      if (r) setAcceptRefusal(r); else setAcceptErr(inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
     } finally {
       setAcceptBusy(false);
     }
@@ -416,6 +421,8 @@ export function DealDetail({ id, onBack, onProfile }: {
 
   const buyerCanSubmit = isBuyer && state === 'DRAFT';
   const sellerCanRespond = isSeller && state === 'PROPOSED';
+  // The seller accepts only once every inspected milestone has its site and window (server: INSPECTION_SITE_REQUIRED).
+  const sitesMissing = !!inspections?.milestones.some((m) => m.siteMissing);
   const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED';
   const active = state === 'ACTIVE';
   const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
@@ -765,7 +772,8 @@ export function DealDetail({ id, onBack, onProfile }: {
               )}
               {sellerCanRespond && (
                 <>
-                  <button disabled={!!busy} className="btn-gold"
+                  <button disabled={!!busy || sitesMissing} className="btn-gold"
+                    title={sitesMissing ? t('inspections.siteMissingAccept') : undefined}
                     onClick={() => deal.privacy === 'PUBLIC' ? openAccept()
                       : run('accept deal', async () => api.acceptDeal(id, await signedBody(deal, 'SELLER', 'activate')), (r) => ({ detail: r.state }))}>
                     {busy === 'accept deal' ? <Spinner size={13} /> : t('dealDetail.acceptDeal')}
@@ -792,6 +800,12 @@ export function DealDetail({ id, onBack, onProfile }: {
           )}
         </div>
 
+        {sellerCanRespond && sitesMissing && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-cream-dim">
+            <span>{t('inspections.siteMissingAccept')}</span>
+            <button className="btn text-sm" onClick={() => setActiveTab('milestones')}>{t('inspections.goToSites')}</button>
+          </div>
+        )}
         <div className="mt-5">
           <DealTimeline deal={deal} />
         </div>
@@ -1368,6 +1382,10 @@ export function DealDetail({ id, onBack, onProfile }: {
         )}
       </section>
 
+      {inspections && inspections.milestones.length > 0 && (
+        <InspectionsSection deal={deal} data={inspections} me={me} onChanged={reload} />
+      )}
+
       {/* --- physical control (missions) --- */}
       {missions.length > 0 && (
         <section className="panel p-6 lc-noprint">
@@ -1392,20 +1410,6 @@ export function DealDetail({ id, onBack, onProfile }: {
                 </div>
 
                 {m.notes && <p className="text-cream-dim text-sm mt-3 italic">« {m.notes} »</p>}
-
-                {/* On SecureX the escrow pays nothing from the buyer's
-                    guaranty fund without their signature, so the buyer
-                    approves each inspection fee here. */}
-                {deal.settlementChain === 'securex' && me === 'BUYER' && m.milestone
-                  && m.status !== 'PAID' && m.status !== 'DECLINED' && (
-                  <button disabled={!!busy} className="btn text-sm mt-3"
-                    onClick={() => run(`approve inspection fee #${m.milestone!.seq}`, async () => {
-                      const s = await signSecurexStep(id, `charge-${m.milestone!.seq}`);
-                      return api.authoriseSecurexCharge(id, m.milestone!.seq, s.signature);
-                    }, (r) => ({ detail: r.paidTxHash ? 'approved · paid' : 'approved', tx: r.paidTxHash }))}>
-                    {t('dealDetail.approveInspectionFee', { fee: fmtMoney(m.feeAmount ?? '') })}
-                  </button>
-                )}
 
                 {m.photos.length > 0 && (
                   <div className="mt-3">

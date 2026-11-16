@@ -533,7 +533,6 @@
     "thresholdMetNotExecuted": "Everyone needed has approved, but the step has not run yet. Anyone who approved can finish it.",
     "securexBadge": "Settles on SecureX",
     "securexHint": "Buyer and seller approve money steps by signing with their key vault; SettlX cannot sign for them.",
-    "approveInspectionFee": "Approve the {{fee}} inspection fee from your guaranty fund",
     "finishNow": "Finish it now",
     "securexTx": "SecureX tx {{hash}}",
     "erasedTitle": "This deal has been erased",

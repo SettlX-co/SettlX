@@ -533,7 +533,6 @@
     "thresholdMetNotExecuted": "Toutes les approbations sont là, mais l’étape n’a pas encore été exécutée. Toute personne ayant approuvé peut la terminer.",
     "securexBadge": "Réglée sur SecureX",
     "securexHint": "L'acheteur et le vendeur approuvent les mouvements de fonds en signant avec leur coffre de clés ; SettlX ne peut pas signer à leur place.",
-    "approveInspectionFee": "Approuver les frais d'inspection de {{fee}} prélevés sur votre fonds de garantie",
     "finishNow": "Terminer maintenant",
     "securexTx": "tx SecureX {{hash}}",
     "erasedTitle": "Cette transaction a été effacée",

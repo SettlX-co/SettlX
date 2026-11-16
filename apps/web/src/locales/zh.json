@@ -533,7 +533,6 @@
     "thresholdMetNotExecuted": "所需批准已齐，但该步骤尚未执行。任何已批准的一方都可以完成它。",
     "securexBadge": "在 SecureX 上结算",
     "securexHint": "买方和卖方用各自的密钥保险库签名来批准资金步骤；SettlX 无法代他们签名。",
-    "approveInspectionFee": "从您的担保金中批准 {{fee}} 的检验费",
     "finishNow": "立即完成",
     "securexTx": "SecureX 交易 {{hash}}",
     "erasedTitle": "此交易已被抹除",

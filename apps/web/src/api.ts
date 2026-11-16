@@ -1084,9 +1084,6 @@ export const api = {
   securexSignPayload: (dealId: string, action: string) =>
     req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; party: 'BUYER' | 'SELLER' }>(
       'GET', `/v1/deals/${dealId}/securex/sign/${action}`),
-  /** The buyer agrees to a milestone's inspection fee being paid from their guaranty fund. */
-  authoriseSecurexCharge: (dealId: string, seq: number, signature: string) =>
-    req<{ authorised: boolean; paidTxHash?: string }>('POST', `/v1/deals/${dealId}/securex/charges/${seq}`, { signature }),
   // ---- Rails: real money onto a SecureX deal and back off it (RailsPanel.tsx)
   securexDeposits: (dealId: string) => req<DealFunding>('GET', `/v1/deals/${dealId}/securex/deposits`),
   openSecurexDeposit: (dealId: string, network: RailNetwork, amount?: string) =>
