@@ -88,6 +88,9 @@ import { registerInspectionRoutes } from './inspections/routes';
 import { inspectionStore } from './inspections/store';
 import * as inspections from './inspections/order-machine';
 import type { FundPort } from './inspections/order-machine';
+import { inspectionReleaseRefusal, siteRefusal } from './inspections/release-gate';
+import { toMilestoneInspection } from './inspections/milestone-terms';
+import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
 
 const repo = new DealRepository();
@@ -525,6 +528,33 @@ async function inspectionFund(deal: any): Promise<FundPort> {
     },
     logError: (detail, message) => app.log.error(detail, message),
   });
+}
+
+/** 409 when a milestone's inspection has not cleared it for release (inspections/release-gate.ts). True when it has answered. */
+async function inspectionBlocksRelease(reply: any, dealId: string, seq: number): Promise<boolean> {
+  const m = await repo.getMilestone(dealId, seq);
+  if (!m) return false;
+  const refusal = inspectionReleaseRefusal(toMilestoneInspection(m), await inspectionStore.ordersOf(dealId, seq));
+  if (!refusal) return false;
+  reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
+  return true;
+}
+
+/**
+ * A released milestone's reported inspection is over: its order closes. Best
+ * effort, and it never throws: the release has happened, and what the
+ * release route records after it (the settlement, the deal's completion, the
+ * escrow's close) must not be skipped for an order left open.
+ */
+async function closeInspectionOnRelease(dealId: string, seq: number): Promise<void> {
+  try {
+    for (const o of (await inspectionStore.ordersOf(dealId, seq)).filter((x) => x.status === 'REPORTED')) {
+      await inspections.closeOrder(inspectionCtx, o.id, 'system', 'RELEASED')
+        .catch((e: any) => app.log.warn({ dealId, orderId: o.id, err: e?.message }, 'inspection order not closed after release'));
+    }
+  } catch (e: any) {
+    app.log.warn({ dealId, seq, err: e?.message }, 'inspection orders not read after release');
+  }
 }
 
 function approverActor(p: any): string {
@@ -1727,8 +1757,10 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   return reply.send(await repo.listMilestones(id));
 });
 
-app.get('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req) => {
+// The deal's parties (and inspectors of its existing missions) only: a milestone carries its inspection site, a facility and a contact's phone number.
+app.get('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
+  if (!(await loadDealForCaller(req, reply, id))) return;
   return repo.listMilestones(id);
 });
 
@@ -2291,6 +2323,9 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // Once. Accepting again would rewrite what the seller is paid to after the
   // deal was agreed (repo.sellerAccept checks again, on the locked row).
   if (acceptRefusedInState(deal.state)) return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+  // The inspection site is a deal term: the seller names it for each inspected milestone before agreeing.
+  const noSite = siteRefusal(await repo.listMilestones(id));
+  if (noSite) return reply.code(noSite.status).send({ error: noSite.error, code: noSite.code });
   // Platform modes (modes.ts): both parties still in the deal's mode, and on
   // a public deal what the seller is paid to: a verified bank account of
   // their own in the deal's currency, or a wallet on the deal's chain.
@@ -2468,27 +2503,40 @@ function refusePublicFunding(reply: any, deal: { privacy: string; rail?: string 
 /**
  * State-transition half of activation: assumes the escrow is already funded
  * (by whichever path got it there — automatic mint or a confirmed bank wire)
- * and flips the deal to ACTIVE, then auto-assigns a field inspector.
+ * and flips the deal to ACTIVE, then opens an inspection order for each
+ * inspected milestone (inspections/order-machine.ts requestOrders): the deal
+ * is validated, so the operator can ask Outspection for quotes.
  */
-async function finalizeActivation(dealId: string): Promise<{ state: string; controllerId?: string }> {
+async function finalizeActivation(dealId: string): Promise<{ state: string; inspectionOrders: number }> {
   await repo.updateContext(dealId, { escrowFunded: true, fullyFunded: true });
   await repo.markActivated(dealId);
   await repo.apply(dealId, 'FINALISE', 'settlx+delubac');
 
-  // Auto-assign a field inspector to the delivery (last) milestone — best effort.
-  let controllerId: string | undefined;
+  // Best effort: the deal is active either way. A milestone left without an
+  // order shows on its inspection card, and SettlX opens it from there
+  // (POST /v1/deals/:id/milestones/:seq/inspection/reopen). One milestone at
+  // a time, so one that fails does not leave the others without theirs.
+  let inspectionOrders = 0;
   try {
-    const ms = await repo.listMilestones(dealId);
-    if (ms.length > 0) {
-      const r = await assignController(dealId, ms[ms.length - 1].seq);
-      controllerId = r.controllerId;
+    for (const m of (await repo.listMilestones(dealId)).map(toMilestoneInspection)) {
+      try {
+        inspectionOrders += (await inspections.requestOrders(inspectionCtx, dealId, [m], 'system')).length;
+      } catch (e: any) {
+        // A 409 is a concurrent validation that opened this milestone's order
+        // first (the unique index on live orders): it is open, as wanted.
+        if (e instanceof InspectionRefused && e.status === 409) {
+          app.log.info({ dealId, seq: m.seq }, 'inspection order already opened by a concurrent validation');
+        } else {
+          app.log.warn({ dealId, seq: m.seq, err: e?.message }, 'inspection order not opened at activation');
+        }
+      }
     }
   } catch (e: any) {
-    app.log.warn({ dealId, err: e?.message }, 'inspector auto-assign skipped');
+    app.log.warn({ dealId, err: e?.message }, 'inspection orders not opened at activation');
   }
 
   const deal = await repo.get(dealId);
-  return { state: deal!.state, controllerId };
+  return { state: deal!.state, inspectionOrders };
 }
 
 /**
@@ -2498,7 +2546,7 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; cont
  * from its deposit, a public fiat one from what its confirmed wires issued
  * to the buyer's deal address (fiat/runtime.ts), a secure one as before.
  */
-async function activateDeal(dealId: string): Promise<{ state: string; controllerId?: string; fundTxHash?: string }> {
+async function activateDeal(dealId: string): Promise<{ state: string; inspectionOrders: number; fundTxHash?: string }> {
   // The caller holds the deal's funding claim (repo.claimFunding). If the fund
   // call fails, nothing reached the escrow: the claim is given back so the
   // deal can be funded again or cancelled. If the escrow was funded and the
@@ -2619,9 +2667,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // Every deal is funded here, a public fiat one too: from what its wires
   // issued to the buyer's deal address, as a public crypto deal is from its
   // deposit (depositStillComing refused the buyer's approval while short).
-  const { state, controllerId, fundTxHash } = await activateDeal(id);
+  const { state, inspectionOrders, fundTxHash } = await activateDeal(id);
   await repo.markProposalExecuted(id, 'FINALISE', fundTxHash ?? '');
-  return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, controllerId });
+  return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, inspectionOrders });
 });
 
 // ===========================================================================
@@ -4459,7 +4507,7 @@ app.put('/v1/admin/fees', { preHandler: requireSettlx }, async (req, reply) => {
 });
 
 // ===========================================================================
-// ADMIN — SettlX operator creates buyer/seller/inspector accounts directly
+// ADMIN — SettlX operator creates buyer/seller accounts directly
 // (manually or via CSV import), instead of the self-serve invite flow above.
 // No email sending exists in this app, so the password is always generated
 // here and returned once in the response for the operator to relay.
@@ -4508,8 +4556,9 @@ app.get('/v1/admin/people', { preHandler: requireSettlx }, async () => repo.list
 
 app.post('/v1/admin/people', { preHandler: requireSettlx }, async (req, reply) => {
   const b = (req.body as any) ?? {};
-  if (!['BUYER', 'SELLER', 'INSPECTOR'].includes(b.party)) {
-    return reply.code(400).send({ error: 'party must be BUYER, SELLER or INSPECTOR' });
+  // No inspector accounts any more: inspections are ordered through Outspection.
+  if (!['BUYER', 'SELLER'].includes(b.party)) {
+    return reply.code(400).send({ error: 'party must be BUYER or SELLER' });
   }
   try {
     const person = await createPerson({
@@ -4523,10 +4572,9 @@ app.post('/v1/admin/people', { preHandler: requireSettlx }, async (req, reply) =
   }
 });
 
-// CSV columns: email,name,party,country,homePorts,zones,productTypes,missionFee
-// (the last four are optional; homePorts/zones/missionFee only apply to
-// party=INSPECTOR, productTypes applies to both INSPECTOR and SELLER; list
-// columns are pipe-separated, e.g. "SNDKR|INNML").
+// CSV columns: email,name,party,country,productTypes (the last two optional;
+// productTypes applies to a SELLER and is pipe-separated, e.g. "AGRI|TEXTILE").
+// party is BUYER or SELLER: inspector accounts are no longer created.
 app.post('/v1/admin/people/import', { preHandler: requireSettlx }, async (req, reply) => {
   const file = await (req as any).file();
   if (!file) return reply.code(400).send({ error: 'file required' });
@@ -4546,7 +4594,7 @@ app.post('/v1/admin/people/import', { preHandler: requireSettlx }, async (req, r
     const email = col(row, 'email');
     try {
       const party = (col(row, 'party') ?? '').toUpperCase();
-      if (!['BUYER', 'SELLER', 'INSPECTOR'].includes(party)) throw new Error('party must be BUYER, SELLER or INSPECTOR');
+      if (!['BUYER', 'SELLER'].includes(party)) throw new Error('party must be BUYER or SELLER');
       const person = await createPerson({
         email: email ?? '', name: col(row, 'name') ?? '', party: party as any, country: col(row, 'country'),
         homePorts: splitList(col(row, 'homeports')), zones: splitList(col(row, 'zones')),
@@ -4561,7 +4609,7 @@ app.post('/v1/admin/people/import', { preHandler: requireSettlx }, async (req, r
   return reply.send({ total: results.length, created, failed: results.length - created, results });
 });
 
-// seller (or assigned inspector) claims a milestone as delivered
+// the seller claims a milestone as delivered (the in-house inspector who could too is retired)
 app.post('/v1/deals/:id/milestones/:seq/claim', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id, seq } = req.params as any;
@@ -4570,9 +4618,8 @@ app.post('/v1/deals/:id/milestones/:seq/claim', { preHandler: requireAuth }, asy
   if (deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'deal not active' });
 
   const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
-  const isInspector = u.role === 'CUSTOMER' && u.party === 'INSPECTOR' && u.userId === deal.inspectorId;
-  if (!isSeller && !isInspector) {
-    return reply.code(403).send({ error: 'only the seller or assigned inspector can claim' });
+  if (!isSeller) {
+    return reply.code(403).send({ error: 'only the seller can claim a milestone as delivered' });
   }
 
   const m = await repo.getMilestone(id, Number(seq));
@@ -4637,6 +4684,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
   if (m.state !== 'ACCEPTED' && m.state !== 'DISPUTED') {
     return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
+  if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   const dealForApproval = await repo.get(id);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
@@ -4651,6 +4699,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   const { rationale } = (req.body as any) ?? {};
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
+  if (await inspectionBlocksRelease(reply, id, m.seq)) return;
 
   const dealForApproval = await repo.get(id);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
@@ -4667,6 +4716,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   const { txHash, allReleased } = await orch.releaseMilestone(id, m.id, approverNames(p));
   await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
   await repo.markMilestoneProposalExecuted(id, m.id, txHash);
+  await closeInspectionOnRelease(id, m.seq);
   await repo.recordSettlement(id, txHash);
   if (allReleased) {
     await repo.maybeComplete(id);
@@ -4730,76 +4780,33 @@ registerInspectionRoutes(app, {
 });
 
 // ===========================================================================
-// CONTROLLERS — physical inspection missions ("contrôleurs")
+// CONTROLLERS — the retired in-house inspection missions: existing ones stay readable
 // ===========================================================================
 
 const UPLOAD_ROOT = join(process.cwd(), 'uploads');
 
-/** Pick the best-ranked controller for a deal and open a mission on a milestone. */
-async function assignController(dealId: string, milestoneSeq: number) {
-  const deal = await repo.get(dealId);
-  if (!deal) throw new Error('deal not found');
-  const m = await repo.getMilestone(dealId, milestoneSeq);
-  if (!m) throw new Error('milestone not found');
-
-  const existing = await ctrl.missionForMilestone(m.id);
-  if (existing) return { mission: existing, controllerId: existing.controllerId, alreadyAssigned: true as const };
-
-  const ranked = await ctrl.rankControllers(deal);
-  if (ranked.length === 0) throw new Error('no active controller available');
-  const best = ranked[0];
-
-  const mission = await ctrl.createMission({
-    dealId, milestoneId: m.id, controllerId: best.userId,
-    assignmentScore: best.score, feeAmount: best.missionFee,
+// The in-house inspector flow is retired: inspections are ordered through
+// Outspection (inspections/routes.ts). Existing missions stay readable below;
+// nothing assigns, accepts, reports or pays one any more, and the buyer's
+// charge for a mission went with it: an inspection fee is now charged when
+// the buyer accepts an offer.
+for (const [method, url] of [
+  ['POST', '/v1/deals/:id/milestones/:seq/mission/assign'],
+  ['GET', '/v1/deals/:id/controllers/ranking'],
+  ['POST', '/v1/missions/:mid/decline'],
+  ['POST', '/v1/missions/:mid/accept'],
+  ['POST', '/v1/missions/:mid/photos'],
+  ['POST', '/v1/missions/:mid/submit'],
+  ['POST', '/v1/deals/:id/securex/charges/:seq'],
+] as const) {
+  app.route({
+    method, url, preHandler: requireAuth,
+    handler: async (_req, reply) => reply.code(410).send({
+      error: 'inspections are ordered through Outspection now: the in-house inspector flow is closed',
+      code: 'INSPECTOR_FLOW_RETIRED',
+    }),
   });
-  // `createMission` uses onConflictDoNothing on the milestone's unique
-  // constraint, so `mission` is null exactly when another request won the
-  // same race between the `existing` check above and this insert (e.g. an
-  // operator double-clicking "assign"). Without this check the code fell
-  // through and (a) overwrote deal.inspectorId with the LOSING candidate,
-  // pointing it at a controller who has no mission row, and (b) wrote a
-  // CONTROLLER_ASSIGNED audit event for an assignment that never happened.
-  if (!mission) {
-    const real = await ctrl.missionForMilestone(m.id);
-    if (!real) throw new Error('mission assignment conflict could not be resolved');
-    return { mission: real, controllerId: real.controllerId, alreadyAssigned: true as const };
-  }
-  await db.update(schema.deals)
-    .set({ inspectorId: best.userId, updatedAt: new Date() })
-    .where(eq(schema.deals.id, dealId));
-  await repo.recordAudit(dealId, 'system', 'CONTROLLER_ASSIGNED', {
-    milestoneSeq, milestoneId: m.id, controllerId: best.userId,
-    score: best.score, breakdown: best.breakdown, missionFee: best.missionFee,
-  });
-  return { mission, controllerId: best.userId, ranked: ranked.slice(0, 5), alreadyAssigned: false as const };
 }
-
-// Operator (or buyer) triggers/inspects assignment for a milestone.
-app.post('/v1/deals/:id/milestones/:seq/mission/assign', { preHandler: requireOperator }, async (req, reply) => {
-  const { id, seq } = req.params as any;
-  try {
-    const r = await assignController(id, Number(seq));
-    return reply.send({
-      missionId: r.mission?.id, controllerId: r.controllerId,
-      alreadyAssigned: r.alreadyAssigned ?? false,
-      ranking: (r as any).ranked ?? [],
-    });
-  } catch (e: any) { return reply.code(409).send({ error: e.message }); }
-});
-
-// Ranking preview (why this controller was picked) — for the console/demo.
-app.get('/v1/deals/:id/controllers/ranking', { preHandler: requireAuth }, async (req, reply) => {
-  const { id } = req.params as any;
-  const deal = await loadDealForCaller(req, reply, id);
-  if (!deal) return;
-  const ranked = await ctrl.rankControllers(deal);
-  const contacts = await repo.listContacts();
-  return ranked.map((r) => ({
-    ...r,
-    name: contacts.find((c) => c.userId === r.userId)?.name ?? r.userId.slice(0, 8),
-  }));
-});
 
 // Controller: my profile (rating, trust, ports, fee).
 app.get('/v1/controllers/me', { preHandler: requireAuth }, async (req, reply) => {
@@ -4854,96 +4861,6 @@ app.get('/v1/deals/:id/missions', { preHandler: requireAuth }, async (req, reply
   });
 });
 
-// Controller declines a mission -> auto-reassign to the next best candidate.
-app.post('/v1/missions/:mid/decline', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { mid } = req.params as any;
-  const { reason } = (req.body as any) ?? {};
-  const m = await ctrl.getMission(mid);
-  if (!m) return reply.code(404).send({ error: 'mission not found' });
-  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
-  if (m.status !== 'ASSIGNED' && m.status !== 'ACCEPTED') {
-    return reply.code(409).send({ error: `mission is ${m.status}` });
-  }
-
-  const declinedBy = [...((m.declinedBy as string[]) ?? []), m.controllerId];
-  await repo.recordAudit(m.dealId, u.userId, 'MISSION_DECLINED', {
-    missionId: mid, controllerId: m.controllerId, reason: reason ?? '',
-  });
-
-  const deal = await repo.get(m.dealId);
-  const ranked = await ctrl.rankControllers(deal!, declinedBy);
-  if (ranked.length === 0) {
-    await ctrl.updateMission(mid, { status: 'DECLINED', declinedBy });
-    await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_POOL_EXHAUSTED', { missionId: mid });
-    return reply.send({ ok: true, status: 'DECLINED', reassigned: false });
-  }
-
-  const next = ranked[0];
-  await ctrl.updateMission(mid, {
-    status: 'ASSIGNED', declinedBy,
-    controllerId: next.userId, assignmentScore: next.score, feeAmount: next.missionFee,
-    assignedAt: new Date(),
-  });
-  await db.update(schema.deals)
-    .set({ inspectorId: next.userId, updatedAt: new Date() })
-    .where(eq(schema.deals.id, m.dealId));
-  await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_REASSIGNED', {
-    missionId: mid, from: m.controllerId, to: next.userId,
-    score: next.score, breakdown: next.breakdown,
-  });
-  return reply.send({ ok: true, status: 'REASSIGNED', reassigned: true, newControllerId: next.userId });
-});
-
-app.post('/v1/missions/:mid/accept', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { mid } = req.params as any;
-  const m = await ctrl.getMission(mid);
-  if (!m) return reply.code(404).send({ error: 'mission not found' });
-  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
-  if (m.status !== 'ASSIGNED') return reply.code(409).send({ error: `mission is ${m.status}` });
-  await ctrl.updateMission(mid, { status: 'ACCEPTED', acceptedAt: new Date() });
-  await repo.recordAudit(m.dealId, u.userId, 'MISSION_ACCEPTED', { missionId: mid });
-  return reply.send({ ok: true, status: 'ACCEPTED' });
-});
-
-// Photo upload (multipart) — hash-anchored, stored on local disk (dev).
-app.post('/v1/missions/:mid/photos', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { mid } = req.params as any;
-  const m = await ctrl.getMission(mid);
-  if (!m) return reply.code(404).send({ error: 'mission not found' });
-  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
-  if (m.status !== 'ASSIGNED' && m.status !== 'ACCEPTED') {
-    return reply.code(409).send({ error: `mission is ${m.status}` });
-  }
-
-  const file = await (req as any).file();
-  if (!file) return reply.code(400).send({ error: 'no file' });
-  const buf = await file.toBuffer();
-  const sha256 = createHash('sha256').update(buf).digest('hex');
-  const photoId = randomUUID();
-
-  // Optional geolocation fields sent alongside the file (best effort from the device).
-  const fields = file.fields ?? {};
-  const lat = fields.lat?.value !== undefined ? Number(fields.lat.value) : undefined;
-  const lng = fields.lng?.value !== undefined ? Number(fields.lng.value) : undefined;
-  const geo = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : {};
-
-  const dir = join(UPLOAD_ROOT, mid);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, photoId), buf);
-
-  const photos = [...((m.photos as any[]) ?? []), {
-    id: photoId, filename: file.filename, sha256, size: buf.length, at: new Date().toISOString(), ...geo,
-  }];
-  await ctrl.updateMission(mid, { photos });
-  await repo.recordAudit(m.dealId, u.userId, 'CONTROL_PHOTO_ANCHORED', {
-    missionId: mid, photoId, filename: file.filename, sha256, size: buf.length, ...geo,
-  });
-  return reply.code(201).send({ id: photoId, sha256, count: photos.length });
-});
-
 app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { mid, photoId } = req.params as any;
@@ -4960,103 +4877,6 @@ app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async 
   reply.header('Content-Type', 'application/octet-stream');
   reply.header('Content-Disposition', contentDisposition('inline', String(meta.filename ?? 'download')));
   return reply.send(readFileSync(path));
-});
-
-// Submit the control report: checklist must be fully positive + at least one photo.
-// Validates the milestone (CLAIMED) and pays the controller on-chain.
-app.post('/v1/missions/:mid/submit', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { mid } = req.params as any;
-  const { lcVerified, deliveryNoteVerified, contentsMatch, notes, buyerRating, sellerRating } = (req.body as any) ?? {};
-  const validRating = (r: unknown): r is number => Number.isInteger(r) && (r as number) >= 1 && (r as number) <= 5;
-  if (buyerRating !== undefined && !validRating(buyerRating)) {
-    return reply.code(400).send({ error: 'buyerRating must be an integer 1-5' });
-  }
-  if (sellerRating !== undefined && !validRating(sellerRating)) {
-    return reply.code(400).send({ error: 'sellerRating must be an integer 1-5' });
-  }
-
-  const m = await ctrl.getMission(mid);
-  if (!m) return reply.code(404).send({ error: 'mission not found' });
-  if (m.controllerId !== u.userId) return reply.code(403).send({ error: 'not your mission' });
-  if (m.status !== 'ASSIGNED' && m.status !== 'ACCEPTED') {
-    return reply.code(409).send({ error: `mission is ${m.status}` });
-  }
-  const deal = await repo.get(m.dealId);
-  if (deal?.state !== 'ACTIVE') return reply.code(409).send({ error: 'deal not active' });
-
-  const photos = (m.photos as any[]) ?? [];
-  if (photos.length === 0) return reply.code(400).send({ error: 'at least one photo required' });
-  if (!(lcVerified && deliveryNoteVerified && contentsMatch)) {
-    return reply.code(400).send({
-      error: 'all checks must pass to validate (LC, delivery note, container contents)',
-    });
-  }
-
-  const milestone = (await repo.listMilestones(m.dealId)).find((x) => x.id === m.milestoneId);
-  if (!milestone) return reply.code(404).send({ error: 'milestone not found' });
-  if (milestone.state !== 'PENDING') return reply.code(409).send({ error: `milestone is ${milestone.state}` });
-
-  await ctrl.updateMission(mid, {
-    status: 'SUBMITTED', submittedAt: new Date(),
-    lcVerified: true, deliveryNoteVerified: true, contentsMatch: true,
-    notes: notes ?? '',
-    ...(validRating(buyerRating) ? { buyerRating } : {}),
-    ...(validRating(sellerRating) ? { sellerRating } : {}),
-  });
-  if (validRating(buyerRating)) await repo.bumpContactRating(deal.buyerId!, buyerRating);
-  if (validRating(sellerRating)) await repo.bumpContactRating(deal.sellerId!, sellerRating);
-  await repo.setMilestoneState(m.milestoneId, { state: 'CLAIMED', claimedBy: 'INSPECTOR', claimedAt: new Date() });
-  await repo.recordAudit(m.dealId, u.userId, 'CONTROL_REPORT_SUBMITTED', {
-    missionId: mid, milestoneSeq: milestone.seq,
-    checklist: { lcVerified: true, deliveryNoteVerified: true, contentsMatch: true },
-    photoHashes: photos.map((p) => p.sha256), notes: notes ?? '',
-    buyerRating: validRating(buyerRating) ? buyerRating : undefined,
-    sellerRating: validRating(sellerRating) ? sellerRating : undefined,
-  });
-
-  // Pay the controller out of this deal's ancillary-cost buffer — held by the
-  // deal's own escrow contract and released through pay_third_party, which
-  // requires the 2-of-3 quorum AND the buyer's authorization. Not a fresh mint,
-  // and the contract enforces its own buffer ceiling, so a bug here cannot pay
-  // out money the buyer never escrowed. (Deals provisioned before the buffer
-  // moved into the contract still transfer from the pooled BUFFER_ACCOUNT —
-  // see release.orchestrator.ts payFromBuffer.)
-  let paidTxHash: string | undefined;
-  let paymentError: string | undefined;
-  try {
-    const wallet = await repo.walletForUser(m.controllerId);
-    const fee = String(m.feeAmount ?? '150');
-    // The mission id is what makes this payment idempotent: payFromBuffer
-    // reserves against it under a unique index, so a concurrent or repeated
-    // submit for the same mission is rejected by the database rather than
-    // paying the controller twice out of the shared pool. The buffer debit is
-    // now committed inside that reservation — there is deliberately no
-    // separate addBufferUsage call here, because the gap between the transfer
-    // and that call was itself the bug.
-    const { txHash } = await orch.payFromBuffer(m.dealId, mid, wallet, fee);
-    paidTxHash = txHash;
-    await ctrl.updateMission(mid, { status: 'PAID', paidTxHash, paidAt: new Date() });
-    await ctrl.bumpControllerStats(m.controllerId);
-    await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_PAID', {
-      missionId: mid, controllerId: m.controllerId, amount: fee, currency: 'USDC', txHash: paidTxHash,
-    });
-  } catch (e: any) {
-    paymentError = e?.message ?? 'payment failed';
-    app.log.error({ err: e, missionId: mid }, 'controller payment failed');
-    await repo.recordAudit(m.dealId, 'system', 'CONTROLLER_PAYMENT_FAILED', {
-      missionId: mid, controllerId: m.controllerId, reason: paymentError,
-    });
-  }
-
-  return reply.send({
-    ok: true,
-    status: paidTxHash ? 'PAID' : 'SUBMITTED',
-    milestoneState: 'CLAIMED',
-    paidTxHash,
-    paymentError,
-    explorer: paidTxHash ? `https://stellar.expert/explorer/testnet/tx/${paidTxHash}` : undefined,
-  });
 });
 
 // ===========================================================================
@@ -7037,6 +6857,8 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   if (!party) return reply.code(403).send({ error: 'only the buyer or the seller signs a deal step' });
   const action = parseAction(String(raw));
   if (!action) return reply.code(400).send({ error: `unknown step ${raw}` });
+  // Nothing is signed for a release the milestone's inspection has not cleared.
+  if (action.kind === 'release' && await inspectionBlocksRelease(reply, id, action.seq)) return;
 
   const own = await dealKeyAddress(u.userId, id);
   if (!own) {
@@ -7066,42 +6888,6 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   } catch (e) {
     return reply.code(409).send({ error: (e as Error).message, code: 'DEAL_KEY_REQUIRED' });
   }
-});
-
-/**
- * The buyer agrees to pay a milestone's inspection fee out of their guaranty
- * fund. The escrow pays nothing from the fund without the buyer among the
- * signers, so this signature is what lets the inspection be paid.
- */
-app.post('/v1/deals/:id/securex/charges/:seq', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { id, seq } = req.params as any;
-  const deal = await loadDealForCaller(req, reply, id);
-  if (!deal) return;
-  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
-  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer authorises a charge on their fund' });
-  if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'charge', seq: Number(seq) }, (req.body as any) ?? {}))) return;
-  await repo.recordAudit(id, u.userId, 'SECUREX_CHARGE_AUTHORISED', { seq: Number(seq) });
-
-  // If the inspector has already reported, the fee was waiting on this
-  // signature: pay it now rather than leaving it for someone to notice.
-  const m = await repo.getMilestone(id, Number(seq));
-  const mission = m ? await ctrl.missionForMilestone(m.id) : null;
-  let paidTxHash: string | undefined;
-  if (mission && mission.status === 'SUBMITTED') {
-    try {
-      const { txHash } = await orch.payFromBuffer(id, mission.id, '', String(mission.feeAmount ?? ''));
-      paidTxHash = txHash;
-      await ctrl.updateMission(mission.id, { status: 'PAID', paidTxHash: txHash, paidAt: new Date() });
-      await ctrl.bumpControllerStats(mission.controllerId);
-      await repo.recordAudit(id, 'system', 'CONTROLLER_PAID', {
-        missionId: mission.id, controllerId: mission.controllerId, amount: String(mission.feeAmount ?? ''), currency: 'USDC', txHash,
-      });
-    } catch (e: any) {
-      app.log.error({ err: e, missionId: mission.id }, 'charge authorised but payment failed');
-    }
-  }
-  return reply.code(201).send({ authorised: true, paidTxHash });
 });
 
 /** 503 with the reason, rather than a crash, when SecureX is not configured. */

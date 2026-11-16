@@ -32,6 +32,9 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   REASON_REQUIRED:
     'Opening a compliance record without a reason. The button stays disabled '
     + 'until one is typed, so the sentence is only for a client that skipped it.',
+  INSPECTOR_FLOW_RETIRED:
+    'A 410 on the retired in-house inspector routes. The app no longer calls them '
+    + '(inspections are ordered through Outspection), so reaching this is a bug report, not a flow.',
   RESERVES_PASS_RUNNING:
     'A 409 when an operator presses "rotate now" while a reserves pass already '
     + 'runs on that rail. Nothing was done; the sentence says to try again once '
