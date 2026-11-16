@@ -121,8 +121,11 @@ export interface InspectionStore {
   setOfferStatus(ids: readonly string[], status: InspectionOfferStatus): Promise<void>;
   /** In the milestone's criteria order. */
   results(orderId: string): Promise<InspectionResult[]>;
-  /** Replaces the order's results with `rows`, keeping their order. */
-  replaceResults(order: InspectionOrder, rows: readonly NewResult[]): Promise<void>;
+  /**
+   * Moves the order out of `from` with `patch` and replaces its results with `rows`, keeping their order, in one step:
+   * null when the status compare-and-set loses, and then no result is written.
+   */
+  publishResults(orderId: string, from: readonly InspectionOrderStatus[], rows: readonly NewResult[], patch: OrderPatch): Promise<InspectionOrder | null>;
   files(orderId: string): Promise<InspectionFileRow[]>;
   file(id: string): Promise<InspectionFileRow | null>;
   /** Stores the file as the next version of its kind on the order. Nothing is ever overwritten. */

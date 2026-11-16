@@ -448,8 +448,9 @@ export async function publishReport(
   const reports = (await ctx.store.files(orderId)).filter((f) => f.kind === 'REPORT_PDF');
   if (reports.length === 0) throw new InspectionRefused({ status: 409, message: 'upload the report PDF before publishing' });
   const rows = reportRows(criteria, input.results);
-  await ctx.store.replaceResults(o, rows);
-  const next = await move(ctx, o, ['SCHEDULED'], { status: 'REPORTED', verdict }, 'publish a report');
+  // One step: a lost status move leaves no results behind.
+  const next = await ctx.store.publishResults(o.id, ['SCHEDULED'], rows, { status: 'REPORTED', verdict });
+  if (!next) wrongStatus((await ctx.store.order(o.id)) ?? o, 'publish a report');
   const latest = reports.reduce((a, b) => (b.version > a.version ? b : a));
   await ctx.audit(o.dealId, actor, 'INSPECTION_REPORTED', {
     orderId, verdict,

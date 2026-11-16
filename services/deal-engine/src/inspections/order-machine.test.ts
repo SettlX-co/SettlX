@@ -56,9 +56,13 @@ function memoryStore() {
     },
     async setOfferStatus(ids, status) { for (const x of offers) if (ids.includes(x.id)) x.status = status; },
     async results(orderId) { return results.filter((r) => r.orderId === orderId); },
-    async replaceResults(order, rows) {
-      for (let i = results.length - 1; i >= 0; i--) if (results[i].orderId === order.id) results.splice(i, 1);
-      for (const r of rows) results.push({ ...r, id: id('result'), orderId: order.id, dealId: order.dealId });
+    async publishResults(i, from, rows, patch) {
+      const o = orders.find((x) => x.id === i);
+      if (!o || !from.includes(o.status)) return null;
+      Object.assign(o, patch, { updatedAt: new Date() });
+      for (let k = results.length - 1; k >= 0; k--) if (results[k].orderId === o.id) results.splice(k, 1);
+      for (const r of rows) results.push({ ...r, id: id('result'), orderId: o.id, dealId: o.dealId });
+      return { ...o };
     },
     async files(orderId) { return files.filter((f) => f.orderId === orderId); },
     async file(fileId) { return files.find((f) => f.id === fileId) ?? null; },
@@ -502,6 +506,21 @@ describe('the report', () => {
       ['KOR', '46.5 lbs', '≥ 47 lbs', false, 'just under'],
     ]);
     expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_REPORTED', payload: { verdict: 'CONDITIONAL', report: { sha256: SHA } } });
+  });
+
+  it('writes no results when the order was moved while the report was being published', async () => {
+    const h = harness();
+    const order = await scheduled(h);
+    await addFile(h.ctx, order.id, file('REPORT_PDF'), 'op');
+    // The order is cancelled between the machine's read and the store's compare-and-set.
+    const real = h.ctx.store.publishResults;
+    h.ctx.store.publishResults = async (...args) => {
+      await h.ctx.store.updateOrder(order.id, ['SCHEDULED'], { status: 'CANCELLED' });
+      return real(...args);
+    };
+    expect((await refusal(publishReport(h.ctx, order.id, CRITERIA, { verdict: 'PASS', results: RESULTS }, 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    expect(h.results).toHaveLength(0);
+    expect(h.events.some((e) => e.eventType === 'INSPECTION_REPORTED')).toBe(false);
   });
 
   it('lets the buyer accept a conditional result with reserve, once, and never a pass', async () => {
