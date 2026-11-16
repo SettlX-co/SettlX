@@ -1656,7 +1656,7 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'milestones editable only in DRAFT' });
   const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number; inspection?: unknown }>;
   // An inspection's fee is a SecureX guaranty-fund charge (inspections/routes.ts): a deal settling elsewhere has none to pay it with.
-  if (items.some((it) => it.inspection) && chainOf(deal) !== 'securex') {
+  if (Array.isArray(items) && items.some((it) => it?.inspection) && chainOf(deal) !== 'securex') {
     return reply.code(409).send({ error: 'inspections are available on deals that settle on SecureX only', code: 'INSPECTION_NEEDS_SECUREX' });
   }
   try { await repo.replaceMilestones(id, items); }

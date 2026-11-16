@@ -2136,8 +2136,14 @@ export class DealRepository {
     const sum = items.reduce((a, b) => a + b.pct, 0);
     if (sum !== 100) throw new Error(`milestones must sum to 100% (got ${sum})`);
     return db.transaction(async (tx) => {
-      // Read before the delete: what the seller entered for an inspected
-      // milestone (its site and window) survives the buyer's rewrite.
+      // The deal row is locked first, as setInspectionSite and sellerAccept
+      // do: a site the seller commits cannot fall between the read below and
+      // the delete, and the rewrite cannot race the acceptance.
+      const [deal] = await tx.select({ state: schema.deals.state }).from(schema.deals)
+        .where(eq(schema.deals.id, dealId)).for('update');
+      if (!deal || deal.state !== 'DRAFT') throw new Error('milestones editable only in DRAFT');
+      // What the seller entered for an inspected milestone (its site and
+      // window) survives the buyer's rewrite.
       const before = await openRows(keys(), 'milestones',
         await tx.select().from(schema.milestones).where(eq(schema.milestones.dealId, dealId)));
       const bySeq = new Map(before.map((m) => [m.seq, m]));
@@ -2155,8 +2161,9 @@ export class DealRepository {
   }
 
   /**
-   * Where and when a milestone's goods can be inspected, set by the seller
-   * (or the buyer) while the deal is DRAFT or PROPOSED. Checked on the locked
+   * Where and when a milestone's goods can be inspected, while the deal is
+   * DRAFT or PROPOSED. Who may set it is the caller's (route's) to enforce;
+   * this enforces the state and that the milestone is inspected. Checked on the locked
    * deal row: sellerAccept locks the same row, so the site cannot change
    * after the acceptance it is a condition of. Throws 'INSPECTION_TERMS_FROZEN'
    * or 'MILESTONE_NOT_INSPECTED'.
