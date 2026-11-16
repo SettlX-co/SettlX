@@ -826,6 +826,8 @@ export const fundTopUps = pgTable('fund_top_ups', {
   topUpSignature: text('top_up_signature').notNull(),
   // Each hot-wallet transfer sent for it, { tx, nonce, amount }, written before it is broadcast.
   hotTransfers: jsonb('hot_transfers').notNull().default(sql`'[]'::jsonb`),
+  // Whoever holds the row (securex/settlement.ts TopUpHold): written by its insert and by each claim of it.
+  claim: uuid('claim').notNull().defaultRandom(),
   txHash: text('tx_hash'),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

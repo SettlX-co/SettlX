@@ -102,7 +102,7 @@ function settlement() {
 async function signed(amount: bigint, seq: number) {
   const p = await topUpPayloads(env, deal.id, buyer.address, amount, seq, 9_999n);
   return {
-    seq, amount, permitDeadline: 9_999n,
+    seq, amount, permitDeadline: 9_999n, hold: { id: 'row', claim: 'c1' },
     permitSignature: await buyer.signTypedData(p.permit.domain, p.permit.types as any, p.permit.value),
     topUpSignature: await buyer.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value),
   };

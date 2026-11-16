@@ -59,8 +59,22 @@ export function hotWalletFor(hw: HotWallet, token: string): HotWallet {
   return { ...hw, token: new ethers.Contract(token, TOKEN_ABI, hw.token.runner) };
 }
 
-async function sent(hw: HotWallet, call: Promise<ethers.ContractTransactionResponse>): Promise<string> {
-  const tx = await call;
+let sending: Promise<unknown> = Promise.resolve();
+
+/**
+ * One hot-wallet transaction at a time, in this process, from taking its
+ * nonce to its broadcast: every sender below goes through here, so two sends
+ * can never take one nonce (the node drops the second silently and its sender
+ * waits for a receipt that cannot come). Receipts are waited for outside it.
+ */
+export function oneHotSendAtATime<T>(start: () => Promise<T>): Promise<T> {
+  const run = sending.then(start, start);
+  sending = run.catch(() => undefined);
+  return run;
+}
+
+async function sent(hw: HotWallet, call: () => Promise<ethers.ContractTransactionResponse>): Promise<string> {
+  const tx = await oneHotSendAtATime(call);
   await awaitReceipt(hw.provider, tx.hash);
   return tx.hash;
 }
@@ -68,7 +82,7 @@ async function sent(hw: HotWallet, call: Promise<ethers.ContractTransactionRespo
 /** Let the Issuer burn from the hot wallet, once: account withdrawals then need no permit. */
 export async function ensureIssuerApproval(hw: HotWallet, issuer: string): Promise<void> {
   if (((await hw.token.allowance(hw.address, issuer)) as bigint) > ethers.MaxUint256 / 2n) return;
-  await sent(hw, hw.token.approve(issuer, ethers.MaxUint256, GAS));
+  await sent(hw, () => hw.token.approve(issuer, ethers.MaxUint256, GAS));
 }
 
 export async function hotBalance(hw: HotWallet): Promise<bigint> {
@@ -76,7 +90,7 @@ export async function hotBalance(hw: HotWallet): Promise<bigint> {
 }
 
 export async function transferFromHot(hw: HotWallet, to: string, amount: bigint): Promise<string> {
-  return sent(hw, hw.token.transfer(to, amount, GAS));
+  return sent(hw, () => hw.token.transfer(to, amount, GAS));
 }
 
 /** A hot-wallet transfer as `transferFromHotRecorded` wrote it down: its hash and nonce. */
@@ -89,27 +103,32 @@ export interface SentTransfer { tx: string; nonce: number }
  * tell whether it may still land (`transferStanding`), so it never sends the
  * same money twice; a record whose broadcast failed is simply one whose nonce
  * the next transfer takes. Signs through the wallet's NonceManager as its own
- * sendTransaction does, and resets it on any failure, as every send must.
+ * sendTransaction does -- the nonce asked for and the counter moved on before
+ * anything is awaited -- inside oneHotSendAtATime, and resets it on any
+ * failure, as every send must.
  */
 export async function transferFromHotRecorded(
   hw: HotWallet, to: string, amount: bigint, record: (s: SentTransfer) => Promise<void>,
 ): Promise<string> {
   const manager = hw.token.runner as ethers.NonceManager;
-  const nonce = await manager.getNonce('pending');
-  manager.increment();
-  let tx: string;
-  try {
-    const populated = await manager.signer.populateTransaction({
-      to: await hw.token.getAddress(), data: hw.token.interface.encodeFunctionData('transfer', [to, amount]), nonce, ...GAS,
-    });
-    const raw = await manager.signer.signTransaction(populated);
-    tx = ethers.Transaction.from(raw).hash!;
-    await record({ tx, nonce });
-    await hw.provider.broadcastTransaction(raw);
-  } catch (e) {
-    manager.reset();
-    throw e;
-  }
+  const tx = await oneHotSendAtATime(async () => {
+    const asked = manager.getNonce('pending');
+    manager.increment();
+    try {
+      const nonce = await asked;
+      const populated = await manager.signer.populateTransaction({
+        to: await hw.token.getAddress(), data: hw.token.interface.encodeFunctionData('transfer', [to, amount]), nonce, ...GAS,
+      });
+      const raw = await manager.signer.signTransaction(populated);
+      const hash = ethers.Transaction.from(raw).hash!;
+      await record({ tx: hash, nonce });
+      await hw.provider.broadcastTransaction(raw);
+      return hash;
+    } catch (e) {
+      manager.reset();
+      throw e;
+    }
+  });
   await awaitReceipt(hw.provider, tx);
   return tx;
 }
@@ -156,12 +175,12 @@ export async function canCollect(hw: HotWallet, owner: string): Promise<boolean>
 export async function applyReturnPermit(hw: HotWallet, owner: string, deadline: bigint, signature: string): Promise<string | null> {
   if (await canCollect(hw, owner)) return null;
   const s = ethers.Signature.from(signature);
-  return sent(hw, hw.token.permit(owner, hw.address, ethers.MaxUint256, deadline, s.v, s.r, s.s, GAS));
+  return sent(hw, () => hw.token.permit(owner, hw.address, ethers.MaxUint256, deadline, s.v, s.r, s.s, GAS));
 }
 
 /** Collect a deal address's balance into the hot wallet. */
 export async function collect(hw: HotWallet, from: string, amount: bigint): Promise<string> {
-  return sent(hw, hw.token.transferFrom(from, hw.address, amount, GAS));
+  return sent(hw, () => hw.token.transferFrom(from, hw.address, amount, GAS));
 }
 
 /** Every transfer from `from` into the hot wallet: what the ledger must have credited. */

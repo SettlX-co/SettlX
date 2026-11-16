@@ -23,7 +23,7 @@ import { sweptToAccount } from '../modes-guards';
  * there is the funding the platform just sent. The same holds while a
  * guaranty-fund top-up of the deal is being sent or awaits its retry. A seller's address only ever
  * receives payouts. A deal address is closed once its deal is over and it is
- * empty.
+ * empty, and for a buyer, no top-up of the deal is pending.
  *
  * Only the deal's own buyer and seller are swept; any other key on a deal is
  * ignored. A transfer already recorded as a public deal's payout
@@ -34,7 +34,15 @@ import { sweptToAccount } from '../modes-guards';
 const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
 const warned = new Set<string>();
 
-export async function accountsTick(repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void) {
+/**
+ * `settleTopUps` settles the pending guaranty-fund top-ups of a deal whose
+ * escrow the sweep finds closed (securex/top-up-reconcile.ts): one nobody
+ * looks at again still becomes VOID, and its buyer's address is swept.
+ */
+export async function accountsTick(
+  repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void,
+  settleTopUps?: (dealId: string) => Promise<void>,
+) {
   const hw = hotWallet();
   const sx = securex()?.sx;
   if (!hw || !sx) return { credited: 0, collected: 0, closed: 0 };
@@ -87,7 +95,11 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
       // collect is sent; a top-up that starts in between can still see its money collected, and then waits,
       // pending, rather than being paid twice: no more is ever sent for one top-up than was debited for it
       // (SecurexSettlement.topUpFromAccount), and it is given back if the deal closes first (resolveTopUp).
-      const toppingUp = isBuyer && await repo.hasPendingTopUp(k.deal_id);
+      let toppingUp = isBuyer && await repo.hasPendingTopUp(k.deal_id);
+      if (toppingUp && settleTopUps && onChain !== null && CLOSED_ON_CHAIN.has(onChain)) {
+        await settleTopUps(k.deal_id);
+        toppingUp = await repo.hasPendingTopUp(k.deal_id);
+      }
       const mayCollect = !toppingUp && (!isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       let balance = await sx.tokenBalance(address);
       if (balance > 0n && mayCollect) {
@@ -107,7 +119,9 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
         }
       }
       const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
-      if (over && balance === 0n) {
+      // Never while a top-up of the deal is pending: a hot-wallet transfer of it may still land on this
+      // address, and a closed key is never swept again (repo.openSecurexDealKeys).
+      if (over && balance === 0n && !(isBuyer && await repo.hasPendingTopUp(k.deal_id))) {
         await repo.closeDealKey(k.id);
         closed++;
       }

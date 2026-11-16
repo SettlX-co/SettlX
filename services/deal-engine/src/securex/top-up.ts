@@ -3,7 +3,7 @@ import { topUpBufferPayload, type TypedPayload } from '@settlx/securex';
 import { chainDealId, type SecurexEnv } from './actions';
 import { MAX_TOP_UP_SEQ, NONCE } from './nonces';
 import { verifyPartySignature } from './seats';
-import { TopUpRelayError, type TopUpResolution } from './settlement';
+import { TopUpClaimLostError, TopUpRelayError, type TopUpHold, type TopUpResolution } from './settlement';
 
 /**
  * A buyer adding to a live SecureX deal's guaranty fund
@@ -118,18 +118,21 @@ export type TopUpOutcome =
   /** Landed. `recorded` false: the DONE write failed, the row is left pending and a retry or a read records it. */
   | { kind: 'done'; txHash: string | null; source: TopUpSource; recorded: boolean }
   | { kind: 'unconfirmed'; error: string }
-  | { kind: 'void'; returned: bigint }
+  /** It can never land: `returned` was credited back to the account now; `delivered` reached the deal address, and the sweep brings it back. */
+  | { kind: 'void'; returned: bigint; delivered: bigint }
   | { kind: 'failed'; error: unknown };
 
-/** A top-up row held by its caller (SIGNED), and what settling it needs. */
+/** A top-up row held by its caller (SIGNED, under the caller's TopUpHold), and what settling it needs. */
 export interface TopUpBook {
-  /** Write a result while the row is still in one of `from`; false when it no longer is. */
-  result(r: TopUpResult, from: readonly TopUpStatus[]): Promise<boolean>;
+  /** Write a result while the caller still holds the row; false when it no longer does. */
+  result(r: TopUpResult): Promise<boolean>;
   /** SecurexSettlement.topUpMovedNothing: true only on proof; throws when unreadable. */
   movedNothing(): Promise<boolean>;
   /** SecurexSettlement.resolveTopUp. */
   resolve(): Promise<TopUpResolution>;
-  audit(event: 'FUND_TOPPED_UP' | 'FUND_TOP_UP_VOID', detail: { txHash?: string | null; source?: string; returned?: bigint }): Promise<void>;
+  audit(
+    event: 'FUND_TOPPED_UP' | 'FUND_TOP_UP_VOID', detail: { txHash?: string | null; source?: string; returned?: bigint; delivered?: bigint },
+  ): Promise<void>;
   log(message: string, err: unknown): void;
 }
 
@@ -141,6 +144,8 @@ export interface TopUpBook {
  * never proves it -- an earlier attempt may have debited, transferred or
  * landed -- and neither does a failure whose proof cannot be read: either is
  * left pending, after asking whether it has in fact landed or can never land.
+ * A caller whose hold was taken over (TopUpClaimLostError) stops at once and
+ * writes nothing: the row is the new holder's.
  */
 export async function runTopUp(
   attempt: { retry: boolean },
@@ -152,8 +157,9 @@ export async function runTopUp(
     r = await send();
   } catch (e: any) {
     const error = String(e?.message ?? e);
+    if (e instanceof TopUpClaimLostError) return { kind: 'unconfirmed', error };
     if (!attempt.retry && !(e instanceof TopUpRelayError) && await proven(book)) {
-      await book.result({ status: 'FAILED', error }, ['SIGNED']);
+      await book.result({ status: 'FAILED', error });
       return { kind: 'failed', error: e };
     }
     return settleHeld(book, error);
@@ -168,9 +174,12 @@ export async function runTopUp(
  * longer pending, or held by someone else. For a read of the deal's top-ups
  * and the operators' reconcile.
  */
-export async function reconcileTopUp(claim: () => Promise<boolean>, book: TopUpBook): Promise<TopUpOutcome | null> {
-  if (!(await claim())) return null;
-  return settleHeld(book, 'left pending: neither landed nor void yet');
+export async function reconcileTopUp(
+  claim: () => Promise<TopUpHold | null>, book: (hold: TopUpHold) => TopUpBook,
+): Promise<TopUpOutcome | null> {
+  const hold = await claim();
+  if (!hold) return null;
+  return settleHeld(book(hold), 'left pending: neither landed nor void yet');
 }
 
 async function proven(book: TopUpBook): Promise<boolean> {
@@ -192,13 +201,14 @@ async function settleHeld(book: TopUpBook, error: string): Promise<TopUpOutcome>
   }
   if (res?.kind === 'landed') return landed(book, { txHash: null, source: 'ALREADY_LANDED' });
   if (res?.kind === 'void') {
-    if (await book.result({ status: 'VOID', error: 'the escrow closed before it landed; what it took was given back' }, ['SIGNED'])) {
-      await book.audit('FUND_TOP_UP_VOID', { returned: res.returned }).catch((e) => book.log('the top-up is void but its audit event could not be written', e));
+    if (await book.result({ status: 'VOID', error: 'the escrow closed before it landed; what it took was given back' })) {
+      await book.audit('FUND_TOP_UP_VOID', { returned: res.returned, delivered: res.delivered })
+        .catch((e) => book.log('the top-up is void but its audit event could not be written', e));
     }
-    return { kind: 'void', returned: res.returned };
+    return { kind: 'void', returned: res.returned, delivered: res.delivered };
   }
   const why = res?.kind === 'settling' ? 'a transfer for it is still on its way to the deal address' : error;
-  await book.result({ status: 'UNCONFIRMED', error: why }, ['SIGNED']);
+  await book.result({ status: 'UNCONFIRMED', error: why });
   return { kind: 'unconfirmed', error: why };
 }
 
@@ -210,10 +220,10 @@ async function settleHeld(book: TopUpBook, error: string): Promise<TopUpOutcome>
 async function landed(book: TopUpBook, r: { txHash: string | null; source: TopUpSource }): Promise<TopUpOutcome> {
   let recorded = false;
   try {
-    recorded = await book.result({ status: 'DONE', txHash: r.txHash, source: r.source }, ['SIGNED']);
+    recorded = await book.result({ status: 'DONE', txHash: r.txHash, source: r.source });
   } catch (e) {
     book.log('the top-up landed but could not be recorded done; left pending for a retry or a read to find it landed', e);
-    await book.result({ status: 'UNCONFIRMED', txHash: r.txHash, source: r.source, error: 'landed; recording it failed' }, ['SIGNED'])
+    await book.result({ status: 'UNCONFIRMED', txHash: r.txHash, source: r.source, error: 'landed; recording it failed' })
       .catch((e2) => book.log('the top-up landed and could not be recorded at all; it stays SIGNED until reconciled', e2));
   }
   if (recorded) {

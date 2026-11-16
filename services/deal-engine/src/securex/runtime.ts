@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { makeProvider, type Securex } from '@settlx/securex';
 import { hotWallet, transferFromHot, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
-import { credit, debit, entryAmount } from '../accounts/ledger';
+import { credit, debit, entryAmount, type LedgerGuard } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
@@ -98,16 +98,20 @@ export function securexSettlement(
   });
 }
 
-async function debitBuyer(deal: SettlementDeal, kind: 'DEAL_FUND' | 'DEAL_TOPUP', ref: string, amount: bigint): Promise<void> {
+async function debitBuyer(
+  deal: SettlementDeal, kind: 'DEAL_FUND' | 'DEAL_TOPUP', ref: string, amount: bigint, guard?: LedgerGuard,
+): Promise<void> {
   if (!deal.buyerId) throw new Error('the deal has no buyer');
   const env = await securexEnv();
-  await debit({ userId: deal.buyerId, kind, amount: ethers.formatUnits(amount, env.decimals), ref, dealId: deal.id });
+  await debit({ userId: deal.buyerId, kind, amount: ethers.formatUnits(amount, env.decimals), ref, dealId: deal.id }, guard);
 }
 
 /**
  * The buyer's account paying for a top-up: the ledger under the top-up's
  * reference, and hot-wallet transfers written on its row before they are
  * broadcast (fund_top_ups.hot_transfers), each read back from the chain.
+ * Every write checks the caller's hold on the row in the same statement or
+ * transaction (deal.repository.ts lockFundTopUpHold, recordFundTopUpTransfer).
  */
 function topUpAccount(repo: DealRepository): TopUpAccount {
   return {
@@ -116,23 +120,24 @@ function topUpAccount(repo: DealRepository): TopUpAccount {
       if (stored === null) return 0n;
       return displayToBase(stored.replace(/^-/, ''), (await securexEnv()).decimals);
     },
-    debit: (deal, seq, amount) => debitBuyer(deal, 'DEAL_TOPUP', topUpRef(deal.id, seq), amount),
+    debit: (deal, seq, amount, hold) =>
+      debitBuyer(deal, 'DEAL_TOPUP', topUpRef(deal.id, seq), amount, (tx) => repo.lockFundTopUpHold(tx, hold)),
     transfers: async (deal, seq) => {
       const hw = hotWallet()!;
       const sent = await repo.fundTopUpTransfers(deal.id, seq);
       return Promise.all(sent.map(async (s) => ({ amount: BigInt(s.amount), standing: await transferStanding(hw, s) })));
     },
-    transfer: async (deal, seq, to, amount) => {
+    transfer: async (_deal, _seq, to, amount, hold) => {
       await transferFromHotRecorded(hotWallet()!, to, amount, (s) =>
-        repo.recordFundTopUpTransfer(deal.id, seq, { ...s, amount: amount.toString() }));
+        repo.recordFundTopUpTransfer(hold, { ...s, amount: amount.toString() }));
     },
-    reverse: async (deal, seq, amount) => {
+    reverse: async (deal, seq, amount, hold) => {
       if (!deal.buyerId) throw new Error('the deal has no buyer');
       const env = await securexEnv();
       await credit({
         userId: deal.buyerId, kind: 'DEAL_TOPUP_REVERSED', amount: ethers.formatUnits(amount, env.decimals),
         ref: topUpRef(deal.id, seq), dealId: deal.id,
-      });
+      }, (tx) => repo.lockFundTopUpHold(tx, hold));
     },
   };
 }

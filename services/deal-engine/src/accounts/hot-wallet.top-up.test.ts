@@ -14,14 +14,16 @@ const to = ethers.getAddress('0x' + 'b1'.repeat(20));
 function wallet(o: { receipts?: Array<{ status: number } | null>; latest?: number; recordFails?: boolean } = {}) {
   const events: string[] = [];
   const receipts = [...(o.receipts ?? [{ status: 1 }])];
+  // As ethers' NonceManager: the nonce handed out counts the increments made before the call, and arrives later.
+  let delta = 0;
   const hw = {
     address: key.address,
     chainId: 90210,
     token: {
       runner: {
-        getNonce: async () => 7,
-        increment: () => events.push('increment'),
-        reset: () => events.push('reset'),
+        getNonce: () => { const n = 7 + delta; return new Promise((r) => setTimeout(() => r(n), 5)); },
+        increment: () => { delta++; events.push('increment'); },
+        reset: () => { delta = 0; events.push('reset'); },
         signer: {
           populateTransaction: async (tx: any) => ({ ...tx, chainId: 90210n, type: 0 }),
           signTransaction: (tx: any) => key.signTransaction(tx),
@@ -48,6 +50,18 @@ describe('a recorded hot-wallet transfer', () => {
     const { hw, events, record } = wallet();
     const tx = await transferFromHotRecorded(hw, to, 40_000_000n, record);
     expect(events).toEqual(['increment', `record ${tx} 7`, `broadcast ${tx}`]);
+  });
+
+  // N3: two sends of this process never take one nonce.
+  it('takes its own nonce when another hot-wallet send is under way, and is sent after it', async () => {
+    const { hw, events } = wallet();
+    const record = async (s: { tx: string; nonce: number }) => {
+      await new Promise((r) => setTimeout(r, 5));
+      events.push(`record ${s.nonce}`);
+    };
+    await Promise.all([transferFromHotRecorded(hw, to, 1n, record), transferFromHotRecorded(hw, to, 2n, record)]);
+    expect(events.filter((e) => !e.startsWith('broadcast')).filter((e) => e !== 'increment')).toEqual(['record 7', 'record 8']);
+    expect(events.map((e) => e.split(' ')[0])).toEqual(['increment', 'record', 'broadcast', 'increment', 'record', 'broadcast']);
   });
 
   it('is never broadcast when it cannot be written down, and gives its nonce back', async () => {

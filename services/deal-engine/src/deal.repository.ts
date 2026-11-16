@@ -17,6 +17,8 @@ import type { CustodyArrival, CustodyOrder, CustodyReport } from './fiat/backing
 import { moneyToBase } from './fiat/amounts';
 import type { InspectionSite, InspectionWindow } from '@settlx/shared';
 import { inspectionColumns } from './inspections/milestone-terms';
+import type { LedgerTx } from './accounts/ledger';
+import { TopUpClaimLostError } from './securex/settlement';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -2778,12 +2780,14 @@ export class DealRepository {
    * Claim a pending top-up -- UNCONFIRMED, or SIGNED since before
    * `signedBefore` (its relayer gone, securex/top-up.ts STALE_SIGNED_SECS) --
    * for a retry under the same number and nonce, with the signatures the
-   * retry carries, or to reconcile it (no signatures). Null when it is not
+   * retry carries, or to reconcile it (no signatures). A new claim token is
+   * written with it (securex/settlement.ts TopUpHold), so an earlier holder
+   * stalled past the bound can write nothing more. Null when it is not
    * pending, or another caller claimed it first: two never act on it at once.
    */
   async claimFundTopUp(id: string, signedBefore: Date, sigs?: { permitDeadline: number; permitSignature: string; topUpSignature: string }) {
     const t = schema.fundTopUps;
-    const [row] = await db.update(t).set({ ...(sigs ?? {}), status: 'SIGNED', updatedAt: new Date() })
+    const [row] = await db.update(t).set({ ...(sigs ?? {}), status: 'SIGNED', claim: randomUUID(), updatedAt: new Date() })
       .where(and(eq(t.id, id), or(eq(t.status, 'UNCONFIRMED'), and(eq(t.status, 'SIGNED'), lt(t.updatedAt, signedBefore)))))
       .returning();
     return row ?? null;
@@ -2805,20 +2809,32 @@ export class DealRepository {
   }
 
   /**
-   * Record how a top-up stands, only while it is still in one of `from` (the
-   * caller holds it SIGNED): false when it no longer is. A hash or a source
+   * Record how a top-up stands, only while `hold` still holds it (SIGNED,
+   * under its claim token): false when it no longer does. A hash or a source
    * already known is never written over with nothing, and ALREADY_LANDED --
    * the top-up found landed by a later look -- keeps the source it had.
    */
-  async setFundTopUpResult(id: string, r: {
+  async setFundTopUpResult(hold: { id: string; claim: string }, r: {
     status: 'DONE' | 'UNCONFIRMED' | 'FAILED' | 'VOID'; txHash?: string | null; source?: string; error?: string;
-  }, from: readonly string[]): Promise<boolean> {
+  }): Promise<boolean> {
     const t = schema.fundTopUps;
     const source = r.source === 'ALREADY_LANDED' ? sql`coalesce(${t.source}, 'ALREADY_LANDED')` : r.source ? r.source : sql`${t.source}`;
     const rows = await db.update(t).set({
       status: r.status, txHash: sql`coalesce(${r.txHash ?? null}, ${t.txHash})`, source, error: r.error ?? null, updatedAt: new Date(),
-    }).where(and(eq(t.id, id), inArray(t.status, [...from]))).returning({ id: t.id });
+    }).where(and(eq(t.id, hold.id), eq(t.claim, hold.claim), eq(t.status, 'SIGNED'))).returning({ id: t.id });
     return rows.length > 0;
+  }
+
+  /**
+   * A ledger guard (accounts/ledger.ts): the top-up's row, locked for the
+   * movement's transaction, still held by `hold`; TopUpClaimLostError if not.
+   * Held until the movement commits, so no claim can take the row over midway.
+   */
+  async lockFundTopUpHold(tx: LedgerTx, hold: { id: string; claim: string }): Promise<void> {
+    const t = schema.fundTopUps;
+    const [row] = await tx.select({ id: t.id }).from(t)
+      .where(and(eq(t.id, hold.id), eq(t.claim, hold.claim), eq(t.status, 'SIGNED'))).for('update');
+    if (!row) throw new TopUpClaimLostError();
   }
 
   /** The hot-wallet transfers sent for a top-up, as written before each was broadcast. */
@@ -2829,12 +2845,16 @@ export class DealRepository {
     return row.sent as Array<{ tx: string; nonce: number; amount: string }>;
   }
 
-  /** Write down a hot-wallet transfer for a top-up before it is broadcast; throws when the top-up is not there. */
-  async recordFundTopUpTransfer(dealId: string, seq: number, s: { tx: string; nonce: number; amount: string }): Promise<void> {
+  /**
+   * Write down a hot-wallet transfer for a top-up before it is broadcast, only
+   * while `hold` holds it: TopUpClaimLostError otherwise, and the transfer is
+   * then never broadcast (accounts/hot-wallet.ts transferFromHotRecorded).
+   */
+  async recordFundTopUpTransfer(hold: { id: string; claim: string }, s: { tx: string; nonce: number; amount: string }): Promise<void> {
     const t = schema.fundTopUps;
     const rows = await db.update(t).set({ hotTransfers: sql`${t.hotTransfers} || ${JSON.stringify([s])}::jsonb`, updatedAt: new Date() })
-      .where(and(eq(t.dealId, dealId), eq(t.seq, seq))).returning({ id: t.id });
-    if (rows.length === 0) throw new Error(`top-up ${seq} of deal ${dealId} does not exist`);
+      .where(and(eq(t.id, hold.id), eq(t.claim, hold.claim), eq(t.status, 'SIGNED'))).returning({ id: t.id });
+    if (rows.length === 0) throw new TopUpClaimLostError();
   }
 
   /** The signatures given for one step of a deal, by party. */

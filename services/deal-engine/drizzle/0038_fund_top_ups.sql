@@ -4,8 +4,10 @@
 -- (retried under the same seq); FAILED only when it is proven nothing moved; VOID when it can never land (its nonce
 -- unused and the escrow closed), what it took from the account then given back. At most one SIGNED or UNCONFIRMED per
 -- deal. hot_transfers lists each hot-wallet transfer sent for it ({ tx, nonce, amount }), written before the transfer
--- is broadcast, so a retry never pays the deal address twice. The signatures are kept for a retry while the permit is
--- still good; they are on chain once relayed, so nothing here is sealed.
+-- is broadcast, so a retry never pays the deal address twice. claim is the token of whoever holds the row (written by
+-- its insert and by each claim of it): every write made on the row's behalf checks it, so a holder taken over after
+-- stalling writes nothing more. The signatures are kept for a retry while the permit is still good; they are on chain
+-- once relayed, so nothing here is sealed.
 CREATE TABLE fund_top_ups (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   deal_id uuid NOT NULL,
@@ -17,6 +19,7 @@ CREATE TABLE fund_top_ups (
   permit_signature text NOT NULL,
   top_up_signature text NOT NULL,
   hot_transfers jsonb NOT NULL DEFAULT '[]'::jsonb,
+  claim uuid NOT NULL DEFAULT gen_random_uuid(),
   tx_hash text,
   error text,
   created_at timestamptz NOT NULL DEFAULT now(),

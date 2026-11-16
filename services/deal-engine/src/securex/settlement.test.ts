@@ -225,21 +225,27 @@ describe('charging the guaranty fund', () => {
   });
 });
 
+/** The caller's hold on the top-up row (securex/settlement.ts TopUpHold). */
+const hold = { id: 'row', claim: 'c1' };
+
 /** The buyer's account for a top-up, as a ledger entry and a list of hot-wallet transfers. */
 function account(o: { debited?: bigint; transfers?: Array<{ amount: bigint; standing: TransferStanding }> } = {}) {
   const a = { debited: o.debited ?? 0n, sent: [...(o.transfers ?? [])], log: [] as unknown[][] };
   const acct: TopUpAccount = {
     debited: async () => a.debited,
-    debit: async (_d, seq, amount) => { a.log.push(['debit', seq, amount]); a.debited = amount; },
+    debit: async (_d, seq, amount, hold) => { a.log.push(['debit', seq, amount, hold.claim]); a.debited = amount; },
     transfers: async () => a.sent,
-    transfer: async (_d, seq, to, amount) => { a.log.push(['transfer', seq, to, amount]); a.sent.push({ amount, standing: 'MINED' }); },
-    reverse: async (_d, seq, amount) => { a.log.push(['reverse', seq, amount]); },
+    transfer: async (_d, seq, to, amount, hold) => {
+      a.log.push(['transfer', seq, to, amount, hold.claim]);
+      a.sent.push({ amount, standing: 'MINED' });
+    },
+    reverse: async (_d, seq, amount, hold) => { a.log.push(['reverse', seq, amount, hold.claim]); },
   };
   return { a, acct };
 }
 
 describe('topping the fund up', () => {
-  const t = { seq: 2, amount: 50_000_000n, permitDeadline: 9_999n, permitSignature: '0xp', topUpSignature: '0xs' };
+  const t = { seq: 2, amount: 50_000_000n, permitDeadline: 9_999n, permitSignature: '0xp', topUpSignature: '0xs', hold };
   const live = { ...deal, escrowContractId: chainDealId(deal.id) };
 
   it('relays the permit and the top-up, paid from what the deal address holds', async () => {
@@ -255,7 +261,7 @@ describe('topping the fund up', () => {
     const { a, acct } = account();
     const { s } = harness({ topUpAccount: acct }, 'Active', 10_000_000n);
     expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
-    expect(a.log).toEqual([['debit', 2, 40_000_000n], ['transfer', 2, buyerKey.address, 40_000_000n]]);
+    expect(a.log).toEqual([['debit', 2, 40_000_000n, 'c1'], ['transfer', 2, buyerKey.address, 40_000_000n, 'c1']]);
   });
 
   it('asks the escrow before any money moves, and moves none when it would refuse', async () => {
@@ -287,7 +293,25 @@ describe('topping the fund up', () => {
     const { a, acct } = account({ debited: 40_000_000n, transfers: [{ amount: 40_000_000n, standing: 'FAILED' }] });
     const { s } = harness({ topUpAccount: acct }, 'Active', 10_000_000n);
     expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
-    expect(a.log).toEqual([['transfer', 2, buyerKey.address, 40_000_000n]]);
+    expect(a.log).toEqual([['transfer', 2, buyerKey.address, 40_000_000n, 'c1']]);
+  });
+
+  // N6: what a retry sends is measured on the ledger, never on the address balance.
+  it('delivers everything debited and not yet delivered, even when money reached the address between attempts', async () => {
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [
+      { amount: 15_000_000n, standing: 'MINED' }, { amount: 25_000_000n, standing: 'FAILED' },
+    ] });
+    // The address now holds 55: the top-up could land without the 25, but the 25 was debited for it.
+    const { s } = harness({ topUpAccount: acct }, 'Active', 55_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
+    expect(a.log).toEqual([['transfer', 2, buyerKey.address, 25_000_000n, 'c1']]);
+  });
+
+  it('debits nothing and sends nothing when the address already holds the amount and nothing was debited', async () => {
+    const { a, acct } = account();
+    const { s } = harness({ topUpAccount: acct }, 'Active', 60_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('DEAL_ADDRESS');
+    expect(a.log).toEqual([]);
   });
 
   it('never sends more for one top-up than was debited for it', async () => {
@@ -345,9 +369,9 @@ describe('what became of a pending top-up', () => {
 
   it('is landed when the escrow took its nonce, open while the escrow still takes top-ups', async () => {
     const { s } = harness({ topUpAccount: account({ debited: 40_000_000n }).acct }, 'Active');
-    expect(await s.resolveTopUp(live, 2)).toEqual({ kind: 'open' });
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'open' });
     (s as any).d.sx.nonceUsed = async () => true;
-    expect(await s.resolveTopUp(live, 2)).toEqual({ kind: 'landed' });
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'landed' });
   });
 
   it('is void once the escrow closed with its nonce unused, and gives back what was debited and never delivered', async () => {
@@ -355,15 +379,15 @@ describe('what became of a pending top-up', () => {
       { amount: 15_000_000n, standing: 'MINED' }, { amount: 25_000_000n, standing: 'FAILED' },
     ] });
     const { s } = harness({ topUpAccount: acct }, 'Settled');
-    expect(await s.resolveTopUp(live, 2)).toEqual({ kind: 'void', returned: 25_000_000n });
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'void', returned: 25_000_000n, delivered: 15_000_000n });
     // The 15 that reached the address is the sweep's to return once the top-up is no longer pending.
-    expect(a.log).toEqual([['reverse', 2, 25_000_000n]]);
+    expect(a.log).toEqual([['reverse', 2, 25_000_000n, 'c1']]);
   });
 
   it('waits while a transfer for it may still land, even on a closed escrow', async () => {
     const { a, acct } = account({ debited: 40_000_000n, transfers: [{ amount: 40_000_000n, standing: 'PENDING' }] });
     const { s } = harness({ topUpAccount: acct }, 'Refunded');
-    expect(await s.resolveTopUp(live, 2)).toEqual({ kind: 'settling' });
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'settling' });
     expect(a.log).toEqual([]);
   });
 

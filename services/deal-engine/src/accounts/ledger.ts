@@ -29,17 +29,34 @@ export class AccountShortError extends Error {
   }
 }
 
+/** A transaction of the ledger, handed to a guard. */
+export type LedgerTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/**
+ * Run inside the movement's own transaction, before it is written: throws to
+ * stop it. What it locks is held until the movement commits (a top-up's row,
+ * so a caller that lost its hold cannot move money: securex/runtime.ts).
+ */
+export type LedgerGuard = (tx: LedgerTx) => Promise<void>;
+
 /** Record a credit. False when it was already recorded. */
-export async function credit(e: Entry): Promise<boolean> {
-  const rows = await db.insert(schema.accountEntries).values({
-    userId: e.userId, kind: e.kind, amount: e.amount, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
-  }).onConflictDoNothing({ target: [schema.accountEntries.kind, schema.accountEntries.ref] }).returning({ id: schema.accountEntries.id });
-  return rows.length > 0;
+export async function credit(e: Entry, guard?: LedgerGuard): Promise<boolean> {
+  const write = async (q: typeof db | LedgerTx) => {
+    const rows = await q.insert(schema.accountEntries).values({
+      userId: e.userId, kind: e.kind, amount: e.amount, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
+    }).onConflictDoNothing({ target: [schema.accountEntries.kind, schema.accountEntries.ref] }).returning({ id: schema.accountEntries.id });
+    return rows.length > 0;
+  };
+  if (!guard) return write(db);
+  return db.transaction(async (tx) => {
+    await guard(tx);
+    return write(tx);
+  });
 }
 
 /** Record a debit if the balance covers it. False when it was already recorded. */
-export async function debit(e: Entry): Promise<boolean> {
+export async function debit(e: Entry, guard?: LedgerGuard): Promise<boolean> {
   return db.transaction(async (tx) => {
+    if (guard) await guard(tx);
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'account:' + e.userId}))`);
     const [done] = await tx.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
       .where(and(eq(schema.accountEntries.kind, e.kind), eq(schema.accountEntries.ref, e.ref))).limit(1);

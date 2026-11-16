@@ -7,6 +7,7 @@ import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
 import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
+import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
 import {
@@ -286,7 +287,10 @@ export async function railsTick(repo: DealRepository, log: Log) {
     }
   }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
-  try { await accountsTick(repo, decimals, log); } catch (e) { log('accounts pass failed', String(e)); }
+  // A pending guaranty-fund top-up of a deal it finds closed is settled there, so its buyer's address is swept.
+  try {
+    await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)));
+  } catch (e) { log('accounts pass failed', String(e)); }
   // Public deals: what they released or returned goes to the parties' own
   // wallets on the deal's chain, queued for the payer above (next pass).
   try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }

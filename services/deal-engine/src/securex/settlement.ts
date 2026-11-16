@@ -36,28 +36,55 @@ type StoredSigs = Partial<Record<Party, { signature: string; meta: any }>>;
 export type TransferStanding = 'MINED' | 'PENDING' | 'FAILED';
 
 /**
+ * A caller's hold on a top-up row: the claim token its conditional claim
+ * wrote (deal.repository.ts insertFundTopUp, claimFundTopUp). Every write
+ * made on the row's behalf -- the debit, a transfer's record, a credit back,
+ * the result -- checks it in the same statement, so a holder that stalled
+ * past STALE_SIGNED_SECS and was taken over stops instead of acting twice.
+ */
+export interface TopUpHold { id: string; claim: string }
+
+/** The hold was taken over by another caller: stop, writing nothing more for this top-up. */
+export class TopUpClaimLostError extends Error {
+  constructor() {
+    super('another attempt took this top-up over');
+    this.name = 'TopUpClaimLostError';
+  }
+}
+
+/**
  * The buyer's SecureX account paying for top-up `seq` of a deal
  * (securex/top-up.ts topUpRef is its ledger reference).
  */
 export interface TopUpAccount {
   /** Base units debited for it; 0n when nothing was. Throws when the ledger cannot be read. */
   debited(deal: SettlementDeal, seq: number): Promise<bigint>;
-  /** Debit `amount` for it, once (DEAL_TOPUP); AccountShortError, before anything is written, when the account is short. */
-  debit(deal: SettlementDeal, seq: number, amount: bigint): Promise<void>;
+  /**
+   * Debit `amount` for it, once (DEAL_TOPUP), while `hold` holds it; AccountShortError, before anything is
+   * written, when the account is short; TopUpClaimLostError when the hold is lost.
+   */
+  debit(deal: SettlementDeal, seq: number, amount: bigint, hold: TopUpHold): Promise<void>;
   /** The hot-wallet transfers sent for it, each as it stands on chain now. Throws when they cannot be read. */
   transfers(deal: SettlementDeal, seq: number): Promise<Array<{ amount: bigint; standing: TransferStanding }>>;
-  /** Pay `amount` from the hot wallet to `to` for it: recorded against it before broadcast, then waited for. */
-  transfer(deal: SettlementDeal, seq: number, to: string, amount: bigint): Promise<void>;
-  /** Credit back what it took from the account and never delivered, once (DEAL_TOPUP_REVERSED). */
-  reverse(deal: SettlementDeal, seq: number, amount: bigint): Promise<void>;
+  /**
+   * Pay `amount` from the hot wallet to `to` for it: recorded against it, while `hold` holds it, before it is
+   * broadcast (never broadcast otherwise: TopUpClaimLostError), then waited for.
+   */
+  transfer(deal: SettlementDeal, seq: number, to: string, amount: bigint, hold: TopUpHold): Promise<void>;
+  /** Credit back what it took from the account and never delivered, once (DEAL_TOPUP_REVERSED), while `hold` holds it. */
+  reverse(deal: SettlementDeal, seq: number, amount: bigint, hold: TopUpHold): Promise<void>;
 }
 
-/** What became of a top-up left pending (SecurexSettlement.resolveTopUp). */
+/**
+ * What became of a top-up left pending (SecurexSettlement.resolveTopUp). A
+ * void one says what was credited back now (`returned`) and what reached the
+ * deal address (`delivered`), which the account sweep brings back.
+ */
 export type TopUpResolution =
   | { kind: 'landed' }
   | { kind: 'open' }
   | { kind: 'settling' }
-  | { kind: 'void'; returned: bigint };
+  | { kind: 'void'; returned: bigint; delivered: bigint };
 
 /** The escrow states in which DealEscrow.topUpBuffer is accepted. Once a deal leaves them it never returns. */
 const TOP_UP_STATES = new Set(['Active', 'Disputed']);
@@ -298,13 +325,14 @@ export class SecurexSettlement {
    * moves; if not, it is relayed under the same nonce, so at most one lands.
    * The account debit and the test money are keyed by `seq` too, and every
    * hot-wallet transfer for it is recorded before it is broadcast, so a retry
-   * finds the debit made, waits for a transfer still on its way, and never
-   * sends more in all than was debited. Every failure after money may have
+   * finds the debit made, waits for a transfer still on its way, and sends
+   * exactly what was debited and not yet delivered (topUpFromAccount). Every
+   * write on the top-up's behalf checks `t.hold`. Every failure after money may have
    * moved is a TopUpRelayError; any other error is thrown before money moved
    * in this call, save devnet test money, which nobody paid for.
    */
   async topUp(deal: SettlementDeal, t: {
-    seq: number; amount: bigint; permitDeadline: bigint; permitSignature: string; topUpSignature: string;
+    seq: number; amount: bigint; permitDeadline: bigint; permitSignature: string; topUpSignature: string; hold: TopUpHold;
   }): Promise<{ txHash: string | null; source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' | 'ALREADY_LANDED' }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     const nonce = NONCE.topUp(t.seq);
@@ -323,21 +351,14 @@ export class SecurexSettlement {
     const env = await this.d.env();
     const have = await this.d.sx.tokenBalance(buyer);
     let source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' = 'DEAL_ADDRESS';
-    if (have < t.amount) {
+    if (have < t.amount && !accountMayFund(deal)) throw new DepositPendingError(t.amount - have, env.decimals);
+    if (accountMayFund(deal) && this.d.topUpAccount) {
+      source = await this.topUpFromAccount(this.d.topUpAccount, deal, t, buyer, have, env.decimals);
+    } else if (have < t.amount) {
       const missing = t.amount - have;
-      if (!accountMayFund(deal)) throw new DepositPendingError(missing, env.decimals);
-      if (this.d.topUpAccount) {
-        await this.topUpFromAccount(this.d.topUpAccount, deal, t.seq, buyer, missing, env.decimals);
-        source = 'ACCOUNT';
-      } else {
-        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(missing, env.decimals);
-        await this.d.sx.devnetIssue(buyer, missing, ethers.id(`settlx-test-topup:${deal.id}:${t.seq}`));
-        source = 'TEST_MONEY';
-      }
-    } else if (this.d.topUpAccount && accountMayFund(deal)) {
-      // A retry finding on the address what an earlier attempt brought from the account. Only a label:
-      // a ledger that cannot be read now does not stop the relay.
-      if (await this.d.topUpAccount.debited(deal, t.seq).catch(() => 0n) > 0n) source = 'ACCOUNT';
+      if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(missing, env.decimals);
+      await this.d.sx.devnetIssue(buyer, missing, ethers.id(`settlx-test-topup:${deal.id}:${t.seq}`));
+      source = 'TEST_MONEY';
     }
     try {
       const { txHash } = await this.d.sx.permitAndTopUp(
@@ -352,43 +373,54 @@ export class SecurexSettlement {
   }
 
   /**
-   * Bring `missing` to the buyer's deal address from their account, for
-   * top-up `seq`. Debited once; what is sent counts every transfer already
-   * sent for it that reached the address, even if the address no longer
-   * holds it, so no more is ever sent for one top-up than was debited for it.
+   * The buyer's account's part in top-up `t.seq`, measured on the ledger,
+   * never on the address balance: a first attempt debits what the address
+   * lacks; then whatever was debited and not yet delivered by a mined
+   * transfer is sent, once no transfer for it may still land. So every unit
+   * debited for a top-up reaches the deal address -- what the relay does not
+   * pull, the account sweep brings back -- and no more is ever sent than was
+   * debited. ACCOUNT when the account paid for it, DEAL_ADDRESS when the
+   * address held enough without it.
    */
   private async topUpFromAccount(
-    acct: TopUpAccount, deal: SettlementDeal, seq: number, buyer: string, missing: bigint, decimals: number,
-  ): Promise<void> {
+    acct: TopUpAccount, deal: SettlementDeal, t: { seq: number; amount: bigint; hold: TopUpHold },
+    buyer: string, have: bigint, decimals: number,
+  ): Promise<'ACCOUNT' | 'DEAL_ADDRESS'> {
     // Reads first: nothing has moved in this call yet.
-    const sent = await acct.transfers(deal, seq);
+    const sent = await acct.transfers(deal, t.seq);
     if (sent.some((s) => s.standing === 'PENDING')) throw new TopUpSettlingError();
     const delivered = sent.filter((s) => s.standing === 'MINED').reduce((a, s) => a + s.amount, 0n);
-    let debited = await acct.debited(deal, seq);
+    let debited = await acct.debited(deal, t.seq);
     if (debited === 0n) {
+      if (have >= t.amount) return 'DEAL_ADDRESS';
       try {
-        await acct.debit(deal, seq, missing);
+        await acct.debit(deal, t.seq, t.amount - have, t.hold);
       } catch (e) {
-        // A short account is refused before the debit is written: nothing moved.
-        // Anything else may come after it, so it is not a failure but an unknown.
-        if (e instanceof AccountShortError) throw e;
+        // A short account is refused before the debit is written: nothing moved; a lost hold
+        // stops here. Anything else may come after the debit: not a failure but an unknown.
+        if (e instanceof AccountShortError || e instanceof TopUpClaimLostError) throw e;
         throw new TopUpFundingError(e);
       }
-      debited = missing;
+      debited = t.amount - have;
     }
-    if (delivered + missing > debited) {
+    const owed = debited > delivered ? debited - delivered : 0n;
+    if (have + owed < t.amount) {
       // What reached the address left it again (collected, say): sending it
       // again would pay twice. The top-up waits, pending, until it can land
-      // or the deal closes and it is given back (resolveTopUp).
+      // or the deal closes and what it took is given back (resolveTopUp).
       throw new TopUpFundingError(new Error(
-        `the deal address lacks ${ethers.formatUnits(delivered + missing - debited, decimals)} beyond what was taken for this top-up`,
+        `the deal address lacks ${ethers.formatUnits(t.amount - have - owed, decimals)} beyond what was taken for this top-up`,
       ));
     }
-    try {
-      await acct.transfer(deal, seq, buyer, missing);
-    } catch (e) {
-      throw new TopUpFundingError(e);
+    if (owed > 0n) {
+      try {
+        await acct.transfer(deal, t.seq, buyer, owed, t.hold);
+      } catch (e) {
+        if (e instanceof TopUpClaimLostError) throw e;
+        throw new TopUpFundingError(e);
+      }
     }
+    return 'ACCOUNT';
   }
 
   /**
@@ -413,7 +445,7 @@ export class SecurexSettlement {
    * account sweep collects and credits to the buyer once the top-up is no
    * longer pending (accounts/sweep.ts).
    */
-  async resolveTopUp(deal: SettlementDeal, seq: number): Promise<TopUpResolution> {
+  async resolveTopUp(deal: SettlementDeal, seq: number, hold: TopUpHold): Promise<TopUpResolution> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     const nonce = NONCE.topUp(seq);
     // The state first, then the nonce: once the escrow is closed nothing can
@@ -422,14 +454,14 @@ export class SecurexSettlement {
     if (await this.d.sx.nonceUsed(deal.escrowContractId, nonce)) return { kind: 'landed' };
     if (TOP_UP_STATES.has(onChain.state)) return { kind: 'open' };
     const acct = this.d.topUpAccount;
-    if (!acct) return { kind: 'void', returned: 0n };
+    if (!acct) return { kind: 'void', returned: 0n, delivered: 0n };
     const sent = await acct.transfers(deal, seq);
     if (sent.some((s) => s.standing === 'PENDING')) return { kind: 'settling' };
     const delivered = sent.filter((s) => s.standing === 'MINED').reduce((a, s) => a + s.amount, 0n);
     const debited = await acct.debited(deal, seq);
     const returned = debited > delivered ? debited - delivered : 0n;
-    if (returned > 0n) await acct.reverse(deal, seq, returned);
-    return { kind: 'void', returned };
+    if (returned > 0n) await acct.reverse(deal, seq, returned, hold);
+    return { kind: 'void', returned, delivered };
   }
 
   async refund(deal: SettlementDeal, approvers: string[]): Promise<{ txHash: string; refunded: string }> {

@@ -30,7 +30,11 @@ const chain = {
     /** The next hot-wallet transfer: confirmed, or broadcast and its receipt never seen. */
     mode: 'ok' as 'ok' | 'lost',
     sent: [] as bigint[],
+    /** Runs before the next transfer is written down: a stall, during which another caller acts. */
+    beforeRecord: null as null | (() => Promise<void>),
   },
+  /** Runs before the next debit: a stall, during which another caller acts. */
+  beforeDebit: null as null | (() => Promise<void>),
 };
 function pay(to: string, amount: bigint) { chain.balances.set(to, (chain.balances.get(to) ?? 0n) + amount); }
 function mine(tx: string) {
@@ -68,6 +72,9 @@ jest.mock('../accounts/hot-wallet', () => ({
   transferFromHotRecorded: async (_hw: unknown, to: string, amount: bigint, record: (s: { tx: string; nonce: number }) => Promise<void>) => {
     const nonce = chain.hot.next++;
     const tx = `0xhot${nonce}`;
+    const stall = chain.hot.beforeRecord;
+    chain.hot.beforeRecord = null;
+    if (stall) await stall();
     await record({ tx, nonce });
     chain.hot.sent.push(amount);
     chain.hot.inPool.set(tx, { to, amount, nonce });
@@ -92,7 +99,12 @@ jest.mock('../accounts/ledger', () => {
   const has = (kind: string, ref: string) => ledger.find((x) => x.kind === kind && x.ref === ref);
   return {
     ...actual,
-    debit: async (e: { userId: string; kind: string; amount: string; ref: string }) => {
+    // As the real ones: the guard runs first, in the movement's transaction; one entry per (kind, ref).
+    debit: async (e: { userId: string; kind: string; amount: string; ref: string }, guard?: (tx: unknown) => Promise<void>) => {
+      const stall = chain.beforeDebit;
+      chain.beforeDebit = null;
+      if (stall) await stall();
+      if (guard) await guard(undefined);
       if (has(e.kind, e.ref)) return false;
       const funds = accountBalance.get(e.userId) ?? 0;
       if (funds < Number(e.amount)) throw new actual.AccountShortError(String(funds), e.amount);
@@ -100,7 +112,8 @@ jest.mock('../accounts/ledger', () => {
       ledger.push({ ...e, amount: `-${Number(e.amount).toFixed(6)}` });
       return true;
     },
-    credit: async (e: { userId: string; kind: string; amount: string; ref: string }) => {
+    credit: async (e: { userId: string; kind: string; amount: string; ref: string }, guard?: (tx: unknown) => Promise<void>) => {
+      if (guard) await guard(undefined);
       if (has(e.kind, e.ref)) return false;
       accountBalance.set(e.userId, (accountBalance.get(e.userId) ?? 0) + Number(e.amount));
       ledger.push({ ...e, amount: Number(e.amount).toFixed(6) });
@@ -114,6 +127,7 @@ import { securexSettlement } from './runtime';
 import { AccountShortError } from '../accounts/ledger';
 import { accountsTick } from '../accounts/sweep';
 import { NONCE } from './nonces';
+import { TopUpClaimLostError, type TopUpHold } from './settlement';
 import { STALE_SIGNED_SECS, pendingState, reconcileTopUp, runTopUp, topUpSlot, type TopUpBook, type TopUpResult } from './top-up';
 import { chainDealId } from './actions';
 
@@ -129,23 +143,30 @@ const ref = `topup:${deal.id}:2`;
 // The top-up's row, as the repository keeps it (deal.repository.ts setFundTopUpResult, claimFundTopUp).
 let row: {
   id: string; seq: number; amountBase: string; status: string; txHash: string | null; source: string | null;
-  updatedAt: Date; transfers: Array<{ tx: string; nonce: number; amount: string }>;
+  claim: string; updatedAt: Date; transfers: Array<{ tx: string; nonce: number; amount: string }>;
 };
-const audits: Array<{ event: string; txHash?: string | null; source?: string; returned?: bigint }> = [];
+let claims = 0;
+const audits: Array<{ event: string; txHash?: string | null; source?: string; returned?: bigint; delivered?: bigint }> = [];
 const logs: string[] = [];
+const closedKeys: string[] = [];
 let resultFails: ((r: TopUpResult) => boolean) | null = null;
 
+const holds = (hold: TopUpHold) => row.id === hold.id && row.claim === hold.claim && row.status === 'SIGNED';
 const repo = {
   fundTopUpTransfers: async () => row.transfers,
-  recordFundTopUpTransfer: async (_d: string, _s: number, s: { tx: string; nonce: number; amount: string }) => { row.transfers.push(s); },
+  recordFundTopUpTransfer: async (hold: TopUpHold, s: { tx: string; nonce: number; amount: string }) => {
+    if (!holds(hold)) throw new TopUpClaimLostError();
+    row.transfers.push(s);
+  },
+  lockFundTopUpHold: async (_tx: unknown, hold: TopUpHold) => { if (!holds(hold)) throw new TopUpClaimLostError(); },
   // The sweep's view.
   uncreditedAccountDeposits: async () => [],
   failedUnburnedAccountWithdrawals: async () => [],
-  openSecurexDealKeys: async () => [{
+  openSecurexDealKeys: async () => (closedKeys.length ? [] : [{
     id: 'k-buyer', subject_id: 'u-buyer', deal_id: deal.id, public_key_jwk: { crv: 'secp256k1', address: buyer },
     state: 'ACTIVE', buyer_id: 'u-buyer', seller_id: 'u-seller', escrow_contract_id: deal.escrowContractId, privacy: 'SECURE',
-  }],
-  closeDealKey: async () => {},
+  }]),
+  closeDealKey: async (id: string) => { closedKeys.push(id); },
   publicCollectRefsAmong: async () => new Set<string>(),
   recordAudit: async () => {},
   hasPendingTopUp: async () => row.status === 'SIGNED' || row.status === 'UNCONFIRMED',
@@ -165,7 +186,7 @@ function settlement() {
         chain.relays.push(nonce);
         const mode = chain.relay;
         chain.relay = 'ok';
-        if (mode === 'lost') throw new Error('no receipt within 150000ms');
+        if (mode === 'lost' || chain.state !== 'Active') throw new Error('no receipt within 150000ms');
         chain.balances.set(owner, (chain.balances.get(owner) ?? 0n) - amount);
         chain.nonces.add(nonce);
         if (mode === 'landed-but-lost') throw new Error('no receipt within 150000ms');
@@ -175,12 +196,13 @@ function settlement() {
   });
 }
 
-function book(): TopUpBook {
+/** As the route's book (securex/top-up-reconcile.ts topUpBook): every write checks the hold. */
+function book(hold: TopUpHold): TopUpBook {
   const s = settlement();
   return {
-    result: async (r, from) => {
+    result: async (r) => {
       if (resultFails?.(r)) throw new Error('the database went away');
-      if (!from.includes(row.status as any)) return false;
+      if (!holds(hold)) return false;
       row.status = r.status;
       row.txHash = r.txHash ?? row.txHash;
       row.source = r.source === 'ALREADY_LANDED' ? (row.source ?? 'ALREADY_LANDED') : (r.source ?? row.source);
@@ -188,41 +210,47 @@ function book(): TopUpBook {
       return true;
     },
     movedNothing: () => s.topUpMovedNothing(deal, row.seq),
-    resolve: () => s.resolveTopUp(deal, row.seq),
+    resolve: () => s.resolveTopUp(deal, row.seq, hold),
     audit: async (event, d) => { audits.push({ event, ...d }); },
     log: (m) => { logs.push(m); },
   };
 }
 
-/** The buyer sends the top-up: a first attempt, or a retry of the pending row (claimed as the route claims it). */
-async function attempt(retry = false) {
-  if (retry) {
-    expect(pendingState(row)).toBe('retryable');
-    row.status = 'SIGNED';
-    row.updatedAt = new Date();
-  }
-  return runTopUp({ retry }, () => settlement().topUp(deal, t), book());
+/** A new claim on the row, as insertFundTopUp and claimFundTopUp write one. */
+function claimRow(): TopUpHold {
+  row.status = 'SIGNED';
+  row.claim = `c${++claims}`;
+  row.updatedAt = new Date();
+  return { id: row.id, claim: row.claim };
 }
 
-/** A read of the deal's top-ups, or the operators' reconcile. */
+/** The buyer sends the top-up: a first attempt, or a retry of the pending row (claimed as the route claims it). */
+async function attempt(retry = false) {
+  if (retry) expect(pendingState(row)).toBe('retryable');
+  const hold = claimRow();
+  return runTopUp({ retry }, () => settlement().topUp(deal, { ...t, hold }), book(hold));
+}
+
+/** A read of the deal's top-ups, the operators' reconcile, or the sweep's. */
 async function reconcile() {
-  return reconcileTopUp(async () => {
-    if (pendingState(row) !== 'retryable') return false;
-    row.status = 'SIGNED';
-    row.updatedAt = new Date();
-    return true;
-  }, book());
+  return reconcileTopUp(async () => (pendingState(row) === 'retryable' ? claimRow() : null), book);
 }
 
 const debits = () => ledger.filter((x) => x.kind === 'DEAL_TOPUP');
+const reversals = () => ledger.filter((x) => x.kind === 'DEAL_TOPUP_REVERSED');
+const sweep = () => accountsTick(repo, 6, () => {}, async () => { await reconcile(); });
 
 beforeEach(() => {
   chain.state = 'Active'; chain.nonces.clear(); chain.balances.clear(); chain.nonceReadFails = 0; chain.relay = 'ok'; chain.relays = [];
   chain.hot.next = 0; chain.hot.latest = 0; chain.hot.mined.clear(); chain.hot.inPool.clear(); chain.hot.mode = 'ok'; chain.hot.sent = [];
-  ledger.length = 0; accountBalance.clear(); collected.length = 0; audits.length = 0; logs.length = 0; resultFails = null;
+  chain.hot.beforeRecord = null; chain.beforeDebit = null;
+  ledger.length = 0; accountBalance.clear(); collected.length = 0; audits.length = 0; logs.length = 0; closedKeys.length = 0;
+  resultFails = null; claims = 0;
   accountBalance.set('u-buyer', 1000);
   chain.balances.set(buyer, 10_000_000n);
-  row = { id: 'row', seq: 2, amountBase: '50000000', status: 'SIGNED', txHash: null, source: null, updatedAt: new Date(), transfers: [] };
+  row = {
+    id: 'row', seq: 2, amountBase: '50000000', status: 'SIGNED', txHash: null, source: null, claim: 'c0', updatedAt: new Date(), transfers: [],
+  };
 });
 
 describe('a hot-wallet transfer whose receipt was not seen', () => {
@@ -255,6 +283,21 @@ describe('a hot-wallet transfer whose receipt was not seen', () => {
     expect([...chain.hot.mined.values()].map((m) => m.amount)).toEqual([40_000_000n]);
     expect(debits()).toHaveLength(1);
     expect(accountBalance.get('u-buyer')).toBe(960);
+  });
+
+  // N6: money reaching the address between attempts does not shrink what the retry delivers.
+  it('is sent again in full when money reached the address meanwhile, and what the relay leaves is swept back', async () => {
+    chain.hot.mode = 'lost';
+    await attempt();
+    drop('0xhot0');
+    pay(buyer, 30_000_000n); // the address now holds 40: the top-up would need only 10 more
+    expect(await attempt(true)).toMatchObject({ kind: 'done', source: 'ACCOUNT' });
+    expect(chain.hot.sent).toEqual([40_000_000n, 40_000_000n]);
+    expect(chain.balances.get(buyer)).toBe(30_000_000n);
+    await sweep();
+    expect(collected).toEqual([30_000_000n]);
+    // Debited 40, of which 10 went into the fund with the buyer's own 40; the 30 left over is credited back.
+    expect(accountBalance.get('u-buyer')).toBe(990);
   });
 });
 
@@ -324,9 +367,10 @@ describe('a top-up that landed but could not be recorded', () => {
   });
 
   it('keeps it DONE when only the audit event cannot be written', async () => {
-    const b = book();
+    const hold = claimRow();
+    const b = book(hold);
     b.audit = async () => { throw new Error('the audit chain is locked'); };
-    expect(await runTopUp({ retry: false }, () => settlement().topUp(deal, t), b)).toMatchObject({ kind: 'done', recorded: true });
+    expect(await runTopUp({ retry: false }, () => settlement().topUp(deal, { ...t, hold }), b)).toMatchObject({ kind: 'done', recorded: true });
     expect(row.status).toBe('DONE');
     expect(logs).toEqual(['the top-up landed but its audit event could not be written']);
   });
@@ -337,14 +381,14 @@ describe('a pending top-up on a deal that has closed', () => {
     chain.relay = 'lost';
     await attempt();
     expect(row.status).toBe('UNCONFIRMED');
-    // Pending: the sweep leaves the address alone.
+    // Pending on a live deal: the sweep leaves the address alone.
     await accountsTick(repo, 6, () => {});
     expect(collected).toEqual([]);
 
     chain.state = 'Settled';
-    expect(await reconcile()).toEqual({ kind: 'void', returned: 0n });
+    expect(await reconcile()).toEqual({ kind: 'void', returned: 0n, delivered: 40_000_000n });
     expect(row.status).toBe('VOID');
-    expect(audits).toEqual([{ event: 'FUND_TOP_UP_VOID', returned: 0n }]);
+    expect(audits).toEqual([{ event: 'FUND_TOP_UP_VOID', returned: 0n, delivered: 40_000_000n }]);
 
     await accountsTick(repo, 6, () => {});
     // The buyer's own 10 and the 40 brought for the top-up, both credited back.
@@ -358,8 +402,8 @@ describe('a pending top-up on a deal that has closed', () => {
     await attempt();
     drop('0xhot0');
     chain.state = 'Refunded';
-    expect(await reconcile()).toEqual({ kind: 'void', returned: 40_000_000n });
-    expect(ledger.filter((x) => x.kind === 'DEAL_TOPUP_REVERSED')).toEqual([
+    expect(await reconcile()).toEqual({ kind: 'void', returned: 40_000_000n, delivered: 0n });
+    expect(reversals()).toEqual([
       { userId: 'u-buyer', kind: 'DEAL_TOPUP_REVERSED', amount: '40.000000', ref, dealId: deal.id },
     ]);
     expect(accountBalance.get('u-buyer')).toBe(1000);
@@ -369,22 +413,66 @@ describe('a pending top-up on a deal that has closed', () => {
     expect(accountBalance.get('u-buyer')).toBe(1000);
   });
 
-  it('waits while a transfer for it may still land', async () => {
-    chain.hot.mode = 'lost';
-    await attempt();
-    chain.state = 'Settled';
-    expect(await reconcile()).toMatchObject({ kind: 'unconfirmed' });
-    expect(row.status).toBe('UNCONFIRMED');
-    expect(ledger.filter((x) => x.kind === 'DEAL_TOPUP_REVERSED')).toEqual([]);
-  });
-
   it('is settled by the retry itself when the escrow closed before it', async () => {
     chain.hot.mode = 'lost';
     await attempt();
     drop('0xhot0');
     chain.state = 'Settled';
-    expect(await attempt(true)).toEqual({ kind: 'void', returned: 40_000_000n });
+    expect(await attempt(true)).toEqual({ kind: 'void', returned: 40_000_000n, delivered: 0n });
     expect(row.status).toBe('VOID');
+  });
+
+  // N1 and N5: the sweep itself settles it, and never closes the address while a transfer of it may land.
+  it('keeps the deal address open while a transfer for it may still land, then voids it and sweeps what landed', async () => {
+    chain.balances.set(buyer, 0n);
+    chain.hot.mode = 'lost';
+    await attempt(); // 50 debited, its transfer still in the pool
+    chain.state = 'Settled';
+
+    await sweep();
+    expect(row.status).toBe('UNCONFIRMED');
+    expect(closedKeys).toEqual([]);
+
+    mine('0xhot0');
+    await sweep();
+    expect(row.status).toBe('VOID');
+    expect(reversals()).toEqual([]);
+    expect(collected).toEqual([50_000_000n]);
+    expect(closedKeys).toEqual(['k-buyer']);
+    expect(accountBalance.get('u-buyer')).toBe(1000);
+  });
+});
+
+describe('a holder taken over after stalling', () => {
+  // N2: a retry debits, stalls past the bound; the escrow closes; a reconcile takes the row
+  // over, gives the 40 back and voids it. The stalled retry must then send nothing.
+  it('cannot send what a reconcile already gave back', async () => {
+    row.status = 'UNCONFIRMED';
+    chain.balances.set(buyer, 10_000_000n);
+    chain.hot.beforeRecord = async () => {
+      row.updatedAt = new Date(Date.now() - (STALE_SIGNED_SECS + 1) * 1000);
+      chain.state = 'Settled';
+      expect(await reconcile()).toEqual({ kind: 'void', returned: 40_000_000n, delivered: 0n });
+    };
+    expect(await attempt(true)).toMatchObject({ kind: 'unconfirmed' });
+    expect(chain.hot.sent).toEqual([]);
+    expect(row.status).toBe('VOID');
+    expect([debits().length, reversals().length]).toEqual([1, 1]);
+    expect(accountBalance.get('u-buyer')).toBe(1000);
+    await sweep();
+    expect(accountBalance.get('u-buyer')).toBe(1010); // the buyer's own 10, nothing more
+  });
+
+  it('cannot debit once a reconcile took the row over', async () => {
+    row.status = 'UNCONFIRMED';
+    chain.beforeDebit = async () => {
+      row.updatedAt = new Date(Date.now() - (STALE_SIGNED_SECS + 1) * 1000);
+      chain.state = 'Settled';
+      expect(await reconcile()).toEqual({ kind: 'void', returned: 0n, delivered: 0n });
+    };
+    expect(await attempt(true)).toMatchObject({ kind: 'unconfirmed' });
+    expect([debits(), chain.hot.sent]).toEqual([[], []]);
+    expect(accountBalance.get('u-buyer')).toBe(1000);
   });
 });
 
