@@ -8,14 +8,21 @@
  * nonce 102, whenever they ask.
  *
  * Ranges leave room: a deal has at most 99 milestones before release and
- * charge numbers could meet, far beyond any real schedule.
+ * charge numbers could meet, far beyond any real schedule. A guaranty-fund
+ * charge pays one inspection order, and a milestone can have several (a
+ * re-inspection after a fail, a new order after a cancellation), so a charge
+ * is numbered by milestone AND by the order's slot: 1000 + 100 * slot + seq.
+ * Slot 0 is the nonce charges always had.
  */
 export const NONCE = {
   activate: 1n,
   release: (seq: number): bigint => 100n + BigInt(seq),
   dispute: 800n,
   refund: 900n,
-  charge: (seq: number): bigint => 1000n + BigInt(seq),
+  charge: (seq: number, slot = 0): bigint => 1000n + 100n * BigInt(slot) + BigInt(seq),
   // One "share destroyed" attestation per holder once the deal is closed.
   destroy: { BUYER: 701n, SELLER: 702n, SETTLX: 703n },
 } as const;
+
+/** The last charge slot: nine inspection orders on one milestone keep every charge nonce below 1900. */
+export const MAX_CHARGE_SLOT = 8;

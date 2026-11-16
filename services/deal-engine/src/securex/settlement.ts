@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import type { Securex } from '@settlx/securex';
-import { amountsOf, chainDealId, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
+import { amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
 
@@ -188,16 +188,21 @@ export class SecurexSettlement {
     return { txHash, payout: ethers.formatUnits(amount, env.decimals), allReleased: after.state === 'Settled' };
   }
 
-  /** A milestone's inspection fee, paid from the fund to the SettlX seat. */
-  async charge(deal: SettlementDeal, seq: number): Promise<{ txHash: string }> {
+  /**
+   * A milestone's inspection fee, paid from the fund to the SettlX seat.
+   * `slot` is the inspection order's charge slot: each order of a milestone
+   * has its own signature and nonce, so a re-inspection can be charged too.
+   */
+  async charge(deal: SettlementDeal, seq: number, slot = 0): Promise<{ txHash: string }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
-    const buyerSig = (await this.d.signatures(deal.id, `charge-${seq}`)).BUYER;
+    const name = chargeActionName(seq, slot);
+    const buyerSig = (await this.d.signatures(deal.id, name)).BUYER;
     if (!buyerSig) throw new Error('the buyer has not approved this inspection fee yet');
     const amount = BigInt(buyerSig.meta?.amount ?? 0);
     if (amount <= 0n) throw new Error('the approved charge has no amount');
     const env = await this.d.env();
-    const sigs = await this.quorum(deal, { kind: 'charge', seq }, `charge-${seq}`, ['BUYER', 'SETTLX'], { chargeAmount: amount });
-    return this.d.sx.chargeBuffer(deal.escrowContractId, env.platform, amount, NONCE.charge(seq), sigs);
+    const sigs = await this.quorum(deal, { kind: 'charge', seq, slot }, name, ['BUYER', 'SETTLX'], { chargeAmount: amount });
+    return this.d.sx.chargeBuffer(deal.escrowContractId, env.platform, amount, NONCE.charge(seq, slot), sigs);
   }
 
   async refund(deal: SettlementDeal, approvers: string[]): Promise<{ txHash: string; refunded: string }> {

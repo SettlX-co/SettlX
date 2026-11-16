@@ -200,6 +200,20 @@ describe('charging the guaranty fund', () => {
     expect([to, amount, nonce]).toEqual([platform.address, 150_000_000n, NONCE.charge(2)]);
   });
 
+  it('charges a re-inspection with its own signature and nonce', async () => {
+    const { s, calls, stored } = harness();
+    stored['charge-2-1'] = { BUYER: { signature: await sig(buyerKey, { kind: 'charge', seq: 2, slot: 1 }, { chargeAmount: 90_000_000n }), meta: { amount: '90000000' } } };
+    await s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2, 1);
+    const [, , to, amount, nonce] = calls.find((c) => c[0] === 'chargeBuffer')!;
+    expect([to, amount, nonce]).toEqual([platform.address, 90_000_000n, NONCE.charge(2, 1)]);
+  });
+
+  it("does not take the first order's signature for a re-inspection", async () => {
+    const { s, stored } = harness();
+    stored['charge-2'] = { BUYER: { signature: await sig(buyerKey, { kind: 'charge', seq: 2 }, { chargeAmount: 150_000_000n }), meta: { amount: '150000000' } } };
+    await expect(s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2, 1)).rejects.toThrow(/buyer has not approved/);
+  });
+
   it('refuses to charge before the buyer has agreed', async () => {
     const { s } = harness();
     await expect(s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2)).rejects.toThrow(/buyer has not approved/);

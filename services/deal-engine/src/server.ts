@@ -21,7 +21,7 @@ import { verifySignature, assertRegisteredKey } from './signing';
 import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
-import { parseAction, payloadFor, displayToBase, type SecurexAction } from './securex/actions';
+import { parseAction, payloadFor, displayToBase, chargeActionName, type SecurexAction } from './securex/actions';
 import { securexEnv, securexClient, dealToken, dealKeyLookup } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
@@ -365,7 +365,8 @@ async function approvalDeal(deal: any) {
 }
 
 function actionName(a: SecurexAction): string {
-  return a.kind === 'release' || a.kind === 'charge' ? `${a.kind}-${a.seq}` : a.kind;
+  if (a.kind === 'charge') return chargeActionName(a.seq, a.slot ?? 0);
+  return a.kind === 'release' ? `release-${a.seq}` : a.kind;
 }
 
 /** A guaranty-fund charge's amount: the inspection fee on that milestone, in base units. */

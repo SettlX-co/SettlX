@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
-import { NONCE } from './nonces';
+import { NONCE, MAX_CHARGE_SLOT } from './nonces';
 import {
-  parseAction, payloadFor, amountsOf, trancheOf, chainDealId, displayToBase, type SecurexEnv, type DealForSigning,
+  parseAction, payloadFor, amountsOf, trancheOf, chainDealId, displayToBase, chargeActionName, type SecurexEnv, type DealForSigning,
 } from './actions';
 
 const env: SecurexEnv = {
@@ -30,6 +30,18 @@ describe('the nonce table', () => {
   it('gives every action of a deal its own nonce', () => {
     const all = [NONCE.activate, NONCE.release(1), NONCE.release(2), NONCE.dispute, NONCE.refund, NONCE.charge(1)];
     expect(new Set(all.map(String)).size).toBe(all.length);
+  });
+
+  it('gives each inspection order of a milestone its own charge nonce, clear of every other action', () => {
+    const charges = [];
+    for (let slot = 0; slot <= MAX_CHARGE_SLOT; slot++) for (const seq of [1, 2, 99]) charges.push(NONCE.charge(seq, slot));
+    const others = [NONCE.activate, NONCE.release(1), NONCE.release(99), NONCE.dispute, NONCE.refund,
+      NONCE.destroy.BUYER, NONCE.destroy.SELLER, NONCE.destroy.SETTLX];
+    const all = [...charges, ...others];
+    expect(new Set(all.map(String)).size).toBe(all.length);
+    // Slot 0 is today's nonce: charges already signed keep working.
+    expect(NONCE.charge(3, 0)).toBe(NONCE.charge(3));
+    expect(NONCE.charge(3, 1)).toBe(1103n);
   });
 });
 
@@ -64,6 +76,20 @@ describe('what each party signs', () => {
     expect(parseAction('charge-3')).toEqual({ kind: 'charge', seq: 3 });
     expect(parseAction('release-x')).toBeNull();
     expect(parseAction('steal')).toBeNull();
+  });
+
+  it('reads a charge slot after the milestone, and only on a charge', () => {
+    expect(parseAction('charge-3-2')).toEqual({ kind: 'charge', seq: 3, slot: 2 });
+    expect(parseAction('charge-3-9')).toBeNull();
+    expect(parseAction('charge-3-0')).toBeNull();
+    expect(parseAction('release-3-2')).toBeNull();
+    expect(chargeActionName(3)).toBe('charge-3');
+    expect(chargeActionName(3, 2)).toBe('charge-3-2');
+  });
+
+  it("charges a later inspection order of a milestone with that order's nonce", async () => {
+    const p = await payloadFor(env, deal, { kind: 'charge', seq: 3, slot: 1 }, { chargeAmount: 150_000_000n });
+    expect(p.value.nonce).toBe(NONCE.charge(3, 1));
   });
 
   it('signs activation with the activate nonce, on the escrow domain', async () => {

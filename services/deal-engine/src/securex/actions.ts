@@ -20,7 +20,8 @@ export type SecurexAction =
   | { kind: 'activate' }
   | { kind: 'permit' }
   | { kind: 'release'; seq: number }
-  | { kind: 'charge'; seq: number }
+  /** `slot`: which inspection order of the milestone this charge pays (securex/nonces.ts). Absent means 0. */
+  | { kind: 'charge'; seq: number; slot?: number }
   | { kind: 'refund' };
 
 export interface SecurexEnv {
@@ -50,9 +51,15 @@ export function chainDealId(rowId: string): string {
 
 export function parseAction(raw: string): SecurexAction | null {
   if (raw === 'activate' || raw === 'permit' || raw === 'refund') return { kind: raw };
-  const m = /^(release|charge)-(\d{1,2})$/.exec(raw);
+  const m = /^(release|charge)-(\d{1,2})(?:-([1-8]))?$/.exec(raw);
   if (!m) return null;
-  return { kind: m[1] as 'release' | 'charge', seq: Number(m[2]) };
+  if (m[1] === 'release') return m[3] ? null : { kind: 'release', seq: Number(m[2]) };
+  return m[3] ? { kind: 'charge', seq: Number(m[2]), slot: Number(m[3]) } : { kind: 'charge', seq: Number(m[2]) };
+}
+
+/** The name a charge's signature is kept under: `charge-<seq>` for the first order of a milestone, `charge-<seq>-<slot>` after. */
+export function chargeActionName(seq: number, slot = 0): string {
+  return slot ? `charge-${seq}-${slot}` : `charge-${seq}`;
 }
 
 /**
@@ -124,7 +131,7 @@ export async function payloadFor(
     }
     case 'charge': {
       if (!extra.chargeAmount || extra.chargeAmount <= 0n) throw new Error('a charge needs an amount');
-      return chargeBufferPayload(env.chainId, env.escrow, id, env.platform, extra.chargeAmount, NONCE.charge(action.seq));
+      return chargeBufferPayload(env.chainId, env.escrow, id, env.platform, extra.chargeAmount, NONCE.charge(action.seq, action.slot ?? 0));
     }
     case 'permit': {
       const { toFund } = amountsOf(deal, env.decimals);
