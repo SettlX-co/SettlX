@@ -4,7 +4,6 @@ import { hotWallet, transferFromHot } from '../accounts/hot-wallet';
 import { debit } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
-import { getMission } from '../controller.service';
 import { dealTokenOf } from '../fiat/banks';
 import type { SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
@@ -97,13 +96,4 @@ export function securexSettlement(
     } : undefined,
     ...overrides,
   });
-}
-
-/** The milestone an inspection mission belongs to, for charging its fee. */
-export async function missionSeq(repo: DealRepository, dealId: string, missionId: string): Promise<number> {
-  const mission = await getMission(missionId);
-  if (!mission) throw new Error('inspection mission not found');
-  const m = (await repo.listMilestones(dealId)).find((x: any) => x.id === mission.milestoneId);
-  if (!m) throw new Error('the mission\'s milestone is not on this deal');
-  return m.seq;
 }

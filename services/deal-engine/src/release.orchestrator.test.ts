@@ -257,6 +257,16 @@ describe('buffer collection at funding (fundEscrow)', () => {
 });
 
 describe('paying an inspector out of the buffer (payFromBuffer)', () => {
+  it('pays nothing from the guaranty fund of a SecureX deal: only the inspection fund port charges it', async () => {
+    const deal = baseDeal({ settlementChain: 'securex' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    await expect(orch.payFromBuffer(deal.id, 'mission-1', INSPECTOR_WALLET, '50'))
+      .rejects.toThrow(/inspection fund/i);
+    expect(mockTransferToContract).not.toHaveBeenCalled();
+    expect(deal.bufferUsed).toBe('0');
+  });
+
   it('transfers from the pooled buffer account, not a fresh mint, when within budget', async () => {
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '30' }); // 70 remaining
     const orch = new ReleaseOrchestrator(fakeRepo(deal));

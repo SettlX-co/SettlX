@@ -38,7 +38,7 @@ import { DealRepository } from './deal.repository.js';
 import { resolvePartyAddress } from './party-address';
 import { secretOrUndefined } from './secrets';
 import { activeChain, chainOf } from './chain-wallets';
-import { securexSettlement, missionSeq, dealToken } from './securex/runtime';
+import { securexSettlement, dealToken } from './securex/runtime';
 import { securex } from './securex.service';
 
 function settlxKey(): Keypair {
@@ -404,8 +404,8 @@ export class ReleaseOrchestrator {
 
   /**
    * Mints this deal's buffer slice into the pooled BUFFER_ACCOUNT. Inspector
-   * fees are hardcoded in USDC (see payFromBuffer / server.ts controller
-   * payment route), so the buffer is collected and tracked in USDC too —
+   * fees are hardcoded in USDC (see payFromBuffer), so the buffer is
+   * collected and tracked in USDC too —
    * `bufferAmount` is computed off `totalAmount` in the deal's funding
    * currency, converted here via the same FX_RATE used for the invoice
    * itself when funding currency isn't already USDC.
@@ -457,11 +457,12 @@ export class ReleaseOrchestrator {
     {
       const deal = await this.repo.get(dealId);
       if (deal && chainOf(deal) === 'securex') {
-        // The fee the buyer approved, paid from their fund. The escrow pays
-        // nothing from it without the buyer's signature, and there is no
-        // wallet to pay to here: the SettlX seat receives it.
-        if (!missionId) throw new Error('a SecureX charge is tied to an inspection mission');
-        return securexSettlement(this.repo, await dealToken(this.repo, deal)).charge(deal as any, await missionSeq(this.repo, dealId, missionId));
+        // A SecureX guaranty fund is charged by the inspection fund port alone
+        // (inspections/securex-fund.ts): it pays an accepted offer's fee with
+        // the buyer's signature over exactly that fee and records the charge
+        // on its order. A charge from here would pay a kept charge signature
+        // with no order to record it on.
+        throw new Error('a SecureX guaranty fund is charged through the inspection fund only');
       }
     }
     // `Number('abc') > remaining` is false, so a non-numeric amount used to
