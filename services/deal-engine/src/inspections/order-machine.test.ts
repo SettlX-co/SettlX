@@ -1,0 +1,250 @@
+import {
+  acceptOffer, addOffer, currentOffers, markQuoting, requestOrders, schedule,
+  type FundPort, type MachineCtx,
+} from './order-machine';
+import { InspectionRefused } from './refusals';
+import type {
+  InspectionFileRow, InspectionOffer, InspectionOrder, InspectionResult, InspectionStore, MilestoneInspection,
+} from './types';
+
+/**
+ * The store contract (types.ts) kept in memory: the unique indexes and the
+ * compare-and-set on status that the drizzle store gets from Postgres.
+ * Copies go in and out, so the machine cannot change a row behind its back.
+ */
+function memoryStore() {
+  const orders: InspectionOrder[] = [];
+  const offers: InspectionOffer[] = [];
+  const results: InspectionResult[] = [];
+  const files: InspectionFileRow[] = [];
+  const waived: Array<{ dealId: string; seq: number; at: Date }> = [];
+  let n = 0;
+  const id = (p: string) => `${p}-${++n}`;
+  const live = (o: InspectionOrder) => o.status !== 'CLOSED' && o.status !== 'CANCELLED';
+  const store: InspectionStore = {
+    async order(i) { const o = orders.find((x) => x.id === i); return o ? { ...o } : null; },
+    async ordersOf(dealId, seq) {
+      return orders.filter((o) => o.dealId === dealId && (seq === undefined || o.milestoneSeq === seq)).map((o) => ({ ...o }));
+    },
+    async insertOrder(o) {
+      const clash = orders.some((x) => x.dealId === o.dealId && x.milestoneSeq === o.milestoneSeq
+        && (live(x) || x.chargeSlot === o.chargeSlot));
+      if (clash) return null;
+      const now = new Date();
+      const row: InspectionOrder = {
+        ...o, id: id('order'), externalRef: null, status: 'REQUESTED', acceptedOfferId: null, feeAmount: null, chargeTx: null,
+        scheduledFor: null, verdict: null, conditionalAcceptedAt: null, cancellationFee: null,
+        refundDue: null, refundPaidAt: null, refundRef: null, inviteList: [],
+        createdAt: now, updatedAt: now,
+      };
+      orders.push(row);
+      return { ...row };
+    },
+    async updateOrder(i, from, patch) {
+      const o = orders.find((x) => x.id === i);
+      if (!o || !from.includes(o.status)) return null;
+      Object.assign(o, patch, { updatedAt: new Date() });
+      return { ...o };
+    },
+    async offers(orderId) { return offers.filter((x) => x.orderId === orderId).map((x) => ({ ...x })); },
+    async insertOffer(o) {
+      const row: InspectionOffer = { ...o, id: id('offer'), status: 'OPEN', createdAt: new Date() };
+      offers.push(row);
+      return { ...row };
+    },
+    async setOfferStatus(ids, status) { for (const x of offers) if (ids.includes(x.id)) x.status = status; },
+    async results(orderId) { return results.filter((r) => r.orderId === orderId); },
+    async replaceResults(order, rows) {
+      for (let i = results.length - 1; i >= 0; i--) if (results[i].orderId === order.id) results.splice(i, 1);
+      for (const r of rows) results.push({ ...r, id: id('result'), orderId: order.id, dealId: order.dealId });
+    },
+    async files(orderId) { return files.filter((f) => f.orderId === orderId); },
+    async file(fileId) { return files.find((f) => f.id === fileId) ?? null; },
+    async insertFile(f) {
+      const version = files.filter((x) => x.orderId === f.orderId && x.kind === f.kind).length + 1;
+      const row: InspectionFileRow = { ...f, id: id('file'), version, createdAt: new Date() };
+      files.push(row);
+      return row;
+    },
+    async setWaived(dealId, seq, at) { waived.push({ dealId, seq, at }); },
+    async listQueue(statuses) { return orders.filter((o) => statuses.includes(o.status)).map((o) => ({ ...o })); },
+    async markRefundPaid(i, at, ref) {
+      const o = orders.find((x) => x.id === i);
+      if (!o || o.status !== 'CANCELLED' || !o.refundDue || o.refundPaidAt) return null;
+      Object.assign(o, { refundPaidAt: at, refundRef: ref, updatedAt: new Date() });
+      return { ...o };
+    },
+  };
+  return { store, orders, offers, results, files, waived };
+}
+
+const DEAL = 'deal-1';
+const NOW = new Date('2026-11-20T10:00:00Z');
+
+function harness() {
+  const mem = memoryStore();
+  const events: Array<{ dealId: string; actor: string; eventType: string; payload: any }> = [];
+  const ctx: MachineCtx = {
+    store: mem.store,
+    audit: async (dealId, actor, eventType, payload) => { events.push({ dealId, actor, eventType, payload }); },
+    now: () => NOW,
+  };
+  return { ...mem, ctx, events, types: () => events.map((e) => e.eventType) };
+}
+type Harness = ReturnType<typeof harness>;
+
+const milestone = (over: Partial<MilestoneInspection> = {}): MilestoneInspection => ({
+  id: 'm-2', seq: 2, title: 'Delivery', inspectionRequired: true, inspectionScopes: ['quantity', 'lab'],
+  inspectionCriteria: [{ name: 'Moisture', target: '', limit: '≤ 10', unit: '%' }, { name: 'KOR', target: '', limit: '≥ 47', unit: 'lbs' }],
+  inspectionGoods: { quantity: '500', unit: 't', packing: 'bags', packingDetail: '' },
+  inspectionWaivedAt: null, ...over,
+});
+
+function fund(remaining = 1_000_000_000n) {
+  const charge = jest.fn(async (_seq: number, _slot: number) => ({ txHash: '0xcharge' }));
+  const port: FundPort = { decimals: 6, remaining: async () => remaining, charge };
+  return { port, charge };
+}
+
+const OFFER = { company: 'Inspecta SA', price: '450.00', currency: 'USDC', proposedDate: '2026-12-02', validUntil: '2026-11-30' };
+
+/** An order with its offers in: REQUESTED, posted (QUOTING), QUOTED by the first offer. */
+async function quoted(h: Harness, offers: Array<Record<string, unknown>> = [OFFER]) {
+  const [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
+  await markQuoting(h.ctx, order.id, 'OUT-1234', 'op');
+  const made: InspectionOffer[] = [];
+  for (const o of offers) made.push(await addOffer(h.ctx, order.id, o, 'USDC', 'op'));
+  return { order, offers: made };
+}
+
+async function refusal(p: Promise<unknown>): Promise<InspectionRefused> {
+  try { await p; } catch (e) { if (e instanceof InspectionRefused) return e; throw e; }
+  throw new Error('expected a refusal');
+}
+
+describe('opening orders at validation', () => {
+  it('opens one REQUESTED order per inspected milestone not waived, and only once', async () => {
+    const h = harness();
+    const ms = [milestone(), milestone({ id: 'm-1', seq: 1, inspectionRequired: false }), milestone({ id: 'm-3', seq: 3, inspectionWaivedAt: NOW })];
+    const created = await requestOrders(h.ctx, DEAL, ms, 'system');
+    expect(created.map((o) => [o.milestoneSeq, o.status, o.chargeSlot, o.provider])).toEqual([[2, 'REQUESTED', 0, 'manual']]);
+    expect(h.types()).toEqual(['INSPECTION_REQUESTED']);
+    expect(await requestOrders(h.ctx, DEAL, ms, 'system')).toEqual([]);
+    expect(h.orders).toHaveLength(1);
+  });
+});
+
+describe('quotes', () => {
+  it('takes the request reference, then offers, the first moving the order to QUOTED', async () => {
+    const h = harness();
+    const [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
+    expect((await markQuoting(h.ctx, order.id, ' OUT-1234 ', 'op')).status).toBe('QUOTING');
+    expect(h.orders[0].externalRef).toBe('OUT-1234');
+    await addOffer(h.ctx, order.id, OFFER, 'USDC', 'op');
+    expect(h.orders[0].status).toBe('QUOTED');
+    await addOffer(h.ctx, order.id, { ...OFFER, company: 'Survey Ltd', price: '380' }, 'USDC', 'op');
+    expect(h.offers.map((o) => o.status)).toEqual(['OPEN', 'OPEN']);
+    expect(h.types()).toEqual(['INSPECTION_REQUESTED', 'INSPECTION_QUOTING', 'INSPECTION_QUOTED', 'INSPECTION_QUOTED']);
+  });
+
+  it('takes no offer before the request is posted', async () => {
+    const h = harness();
+    const [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
+    expect((await refusal(addOffer(h.ctx, order.id, OFFER, 'USDC', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+
+  it("refuses an offer in another currency than the deal's, or without a sane price or rating", async () => {
+    const h = harness();
+    const { order } = await quoted(h, []);
+    expect((await refusal(addOffer(h.ctx, order.id, { ...OFFER, currency: 'EUR' }, 'USDC', 'op'))).status).toBe(400);
+    expect((await refusal(addOffer(h.ctx, order.id, { ...OFFER, price: '-3' }, 'USDC', 'op'))).status).toBe(400);
+    expect((await refusal(addOffer(h.ctx, order.id, { ...OFFER, price: '0' }, 'USDC', 'op'))).status).toBe(400);
+    expect((await refusal(addOffer(h.ctx, order.id, { ...OFFER, rating: '7' }, 'USDC', 'op'))).status).toBe(400);
+    expect((await refusal(addOffer(h.ctx, order.id, { ...OFFER, validUntil: '30/11/2026' }, 'USDC', 'op'))).status).toBe(400);
+    expect((await refusal(markQuoting(h.ctx, order.id, '  ', 'op'))).status).toBe(400);
+  });
+
+  it('marks an offer past its validity EXPIRED when the offers are read', async () => {
+    const h = harness();
+    const { order } = await quoted(h, [OFFER, { ...OFFER, company: 'Late Co', validUntil: '2026-11-19' }]);
+    const offers = await currentOffers(h.ctx, order.id);
+    expect(offers.map((o) => [o.company, o.status])).toEqual([['Inspecta SA', 'OPEN'], ['Late Co', 'EXPIRED']]);
+    expect(h.offers[1].status).toBe('EXPIRED');
+  });
+});
+
+describe('the buyer accepting an offer', () => {
+  it("charges the fund the accepted price in the order's slot and declines the other offers", async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h, [OFFER, { ...OFFER, company: 'Survey Ltd', price: '520.00' }]);
+    const f = fund();
+    const done = await acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
+    expect(f.charge).toHaveBeenCalledTimes(1);
+    expect(f.charge).toHaveBeenCalledWith(2, 0);
+    expect(done).toMatchObject({ status: 'ACCEPTED', acceptedOfferId: offers[0].id, feeAmount: '450.00', chargeTx: '0xcharge' });
+    expect(h.offers.map((o) => o.status)).toEqual(['ACCEPTED', 'DECLINED']);
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', actor: 'buyer-1', payload: { fee: '450.00', chargeTx: '0xcharge' } });
+  });
+
+  it('refuses an expired offer without charging', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h, [{ ...OFFER, validUntil: '2026-11-19' }]);
+    const f = fund();
+    expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('OFFER_EXPIRED');
+    expect(f.charge).not.toHaveBeenCalled();
+    expect(h.orders[0].status).toBe('QUOTED');
+  });
+
+  it('refuses a price above what is left in the fund without charging', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund(449_999_999n);
+    const r = await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect(r.code).toBe('FUND_SHORT');
+    expect(r.message).toMatch(/449\.999999/);
+    expect(f.charge).not.toHaveBeenCalled();
+  });
+
+  it('charges once when two acceptances race', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    const settled = await Promise.allSettled([
+      acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'),
+      acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'),
+    ]);
+    expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(f.charge).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the order back when the charge fails, and says so', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('exceeds buffer'));
+    const r = await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect(r.code).toBe('INSPECTION_CHARGE_FAILED');
+    expect(h.orders[0]).toMatchObject({ status: 'QUOTED', acceptedOfferId: null, feeAmount: null });
+    expect(h.offers[0].status).toBe('OPEN');
+    expect(h.types()).toContain('INSPECTION_CHARGE_FAILED');
+  });
+
+  it('is refused on an order not QUOTED', async () => {
+    const h = harness();
+    const [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
+    expect((await refusal(acceptOffer(h.ctx, order.id, 'offer-x', fund().port, 'buyer-1'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+});
+
+describe('scheduling', () => {
+  it('records the date once the fee is paid, and may move it', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    expect((await refusal(schedule(h.ctx, order.id, '2026-12-02', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
+    expect((await refusal(schedule(h.ctx, order.id, '2026-02-30', 'op'))).status).toBe(400);
+    expect(await schedule(h.ctx, order.id, '2026-12-02', 'op')).toMatchObject({ status: 'SCHEDULED', scheduledFor: '2026-12-02' });
+    expect((await schedule(h.ctx, order.id, '2026-12-03', 'op')).scheduledFor).toBe('2026-12-03');
+    expect(h.types().filter((t) => t === 'INSPECTION_SCHEDULED')).toHaveLength(2);
+  });
+});
