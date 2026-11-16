@@ -13,6 +13,7 @@ const INSPECTION_CODES = [
   'INSPECTION_WRONG_STATUS',
   'INSPECTION_CHARGE_FAILED',
   'INSPECTION_CHARGE_UNCONFIRMED',
+  'INSPECTION_CHARGE_SETTLING',
   'INSPECTION_REOPEN_REFUSED',
   'INSPECTION_OUTSTANDING',
   'INSPECTION_CONDITIONAL_OPEN',
@@ -22,6 +23,6 @@ const INSPECTION_CODES = [
 export function inspectionRefusal(e: any, t: (key: string, options?: any) => string): string | null {
   const code = e?.body?.code;
   if (!(INSPECTION_CODES as readonly string[]).includes(code)) return null;
-  // FUND_SHORT and INSPECTION_CHARGE_FAILED carry the figures or the cause in the server's sentence.
+  // Only FUND_SHORT carries the figures in the server's sentence; the charge refusals say what is known, never the cause.
   return t(`inspections.refusal.${code}`, { detail: e?.body?.error ?? '' });
 }

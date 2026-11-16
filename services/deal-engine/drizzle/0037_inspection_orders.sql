@@ -32,6 +32,8 @@ CREATE TABLE inspection_orders (
   fee_amount numeric(20, 2),
   charge_slot integer NOT NULL,
   charge_tx text,
+  charge_attempt_at timestamptz,
+  charge_pending_tx text,
   scheduled_for date,
   verdict text,
   conditional_accepted_at timestamptz,

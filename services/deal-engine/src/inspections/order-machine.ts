@@ -1,6 +1,5 @@
 import { ethers } from 'ethers';
-import { isIsoDate } from '@settlx/shared';
-import { INSPECTION_ORDER_STATUSES } from '@settlx/shared';
+import { INSPECTION_ORDER_STATUSES, isIsoDate } from '@settlx/shared';
 import type { InspectionOrderStatus } from '@settlx/shared';
 import { MAX_CHARGE_SLOT, NONCE } from '../securex/nonces';
 import { InspectionRefused } from './refusals';
@@ -49,7 +48,32 @@ export interface FundPort {
    * and then every retry reverts: this is how the machine tells the two apart.
    */
   chargeExecuted: (seq: number, slot: number) => Promise<boolean>;
+  /** What became of a charge transaction the port broadcast (its ChargeFailure carried the hash). */
+  txState: (txHash: string) => Promise<TxState>;
 }
+
+export type TxState = 'mined-ok' | 'mined-reverted' | 'pending' | 'unknown-or-dropped';
+
+/**
+ * How a charge failed, decided by the port that sent it (not by reading error
+ * messages here): 'not-sent' failed before the transaction was broadcast,
+ * 'reverted' was mined and reverted: in both the fund was not debited.
+ * 'unknown' (a receipt timeout, an RPC error after broadcast, anything else)
+ * may still mine, so it proves nothing. Any other error counts as 'unknown'.
+ */
+export class ChargeFailure extends Error {
+  constructor(readonly kind: 'not-sent' | 'reverted' | 'unknown', message: string, readonly txHash?: string) {
+    super(message);
+    this.name = 'ChargeFailure';
+  }
+}
+
+/**
+ * How long an unconfirmed charge is left to settle before it is taken as
+ * lost. SecureX is a private chain SettlX runs: a transaction neither mined
+ * nor known to the node after this long has been dropped.
+ */
+export const CHARGE_SETTLE_MS = 15 * 60 * 1000;
 
 const MONEY_RE = /^\d{1,14}(\.\d{1,2})?$/;
 
@@ -204,63 +228,89 @@ export async function acceptOffer(
     });
   }
   // Claimed before the charge, so a racing acceptance is refused here and the fund is charged once.
-  await move(ctx, o, ['QUOTED'], { status: 'ACCEPTED', acceptedOfferId: offer.id, feeAmount: offer.price }, 'accept an offer');
+  await move(ctx, o, ['QUOTED'], {
+    status: 'ACCEPTED', acceptedOfferId: offer.id, feeAmount: offer.price, chargeAttemptAt: ctx.now(), chargePendingTx: null,
+  }, 'accept an offer');
   let txHash: string;
   try {
     ({ txHash } = await fund.charge(o.milestoneSeq, o.chargeSlot));
   } catch (e) {
     ctx.logError?.({ err: (e as Error).message, orderId, offerId }, 'the guaranty fund charge errored');
-    return settleFailedCharge(ctx, o, offer, fund, actor);
+    return settleFailedCharge(ctx, o, offer, fund, e, actor);
   }
   return recordCharge(ctx, o, offer, txHash, actor, null);
 }
 
-const unconfirmed = () => new InspectionRefused({
-  status: 502, code: 'INSPECTION_CHARGE_UNCONFIRMED',
-  message: 'we could not yet confirm whether the fee was charged to the guaranty fund: it is being checked, and the order stays as it is until then',
-});
+const refused = (status: number, code: string, message: string) => new InspectionRefused({ status, code, message });
+
+const unconfirmed = () => refused(502, 'INSPECTION_CHARGE_UNCONFIRMED',
+  'we could not yet confirm whether the fee was charged to the guaranty fund: it is being checked, and the order stays as it is until then');
+
+const settling = () => refused(409, 'INSPECTION_CHARGE_SETTLING',
+  'the fee charge to the guaranty fund is still settling: try again in a few minutes');
 
 /**
- * The charge errored, which does not say it did not happen: a timeout or a
- * lost receipt leaves it possibly mined, and the escrow takes each charge
- * nonce once, so a retry would revert with the fund already debited. The
- * order goes back to QUOTED only once the nonce is proven unused; while that
- * is unknown it stays ACCEPTED, uncharged, for reconcileCharge.
+ * The charge errored. Only a failure the port classified as never sent or
+ * mined-and-reverted proves the fund was not debited, and only then does the
+ * order go back to QUOTED. Anything else may still mine, so the order stays
+ * ACCEPTED, uncharged, with the pending hash and attempt time kept for
+ * reconcileCharge; the one thing that settles it at once is the nonce being
+ * seen consumed (the escrow takes each charge nonce once), which proves the
+ * charge happened. A nonce seen unused proves nothing: the transaction can
+ * still be mined.
  */
 async function settleFailedCharge(
-  ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, fund: FundPort, actor: string,
+  ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, fund: FundPort, error: unknown, actor: string,
 ): Promise<InspectionOrder> {
-  let executed: boolean;
+  const failure = error instanceof ChargeFailure ? error : null;
+  if (failure && failure.kind !== 'unknown') {
+    if (!(await handBack(ctx, o, offer.id, actor))) return (await ctx.store.order(o.id)) ?? o;
+    throw refused(502, 'INSPECTION_CHARGE_FAILED', 'the fee could not be charged to the guaranty fund: nothing was charged, you can accept again');
+  }
+  const hash = failure?.txHash ?? null;
+  if (hash) await ctx.store.updateOrder(o.id, ['ACCEPTED'], { chargePendingTx: hash });
   try {
-    executed = await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot);
+    if (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot)) return recordCharge(ctx, o, offer, hash ?? chargeMarker(o), actor, 'nonce');
   } catch (e) {
     ctx.logError?.({ err: (e as Error).message, orderId: o.id }, 'could not tell whether the guaranty fund charge happened');
-    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_UNCONFIRMED', { orderId: o.id, offerId: offer.id });
-    throw unconfirmed();
   }
-  if (executed) return recordCharge(ctx, o, offer, chargeMarker(o), actor, 'nonce');
-  await handBack(ctx, o, offer.id, actor);
-  throw new InspectionRefused({
-    status: 502, code: 'INSPECTION_CHARGE_FAILED', message: 'the fee could not be charged to the guaranty fund: nothing was charged, you can accept again',
-  });
+  await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_UNCONFIRMED', { orderId: o.id, offerId: offer.id, pendingTx: hash });
+  throw unconfirmed();
 }
 
 /** The charge hash is not known when only the nonce shows the charge happened: the nonce stands in for it. */
 const chargeMarker = (o: InspectionOrder) => `nonce:${NONCE.charge(o.milestoneSeq, o.chargeSlot)}`;
 
-/** Back to QUOTED with the offers open, so the buyer can accept again; the charge is proven not to have happened. */
-async function handBack(ctx: MachineCtx, o: InspectionOrder, offerId: string, actor: string): Promise<void> {
-  await ctx.store.updateOrder(o.id, ['ACCEPTED'], { status: 'QUOTED', acceptedOfferId: null, feeAmount: null });
+/**
+ * Back to QUOTED with the offers open, so the buyer can accept again; only
+ * called once the charge is proven not to have happened. False when the order
+ * moved meanwhile (the compare-and-set lost): then nothing is said about the
+ * charge, and the caller answers with the order as it is.
+ */
+async function handBack(ctx: MachineCtx, o: InspectionOrder, offerId: string, actor: string): Promise<boolean> {
+  const back = await ctx.store.updateOrder(o.id, ['ACCEPTED'], {
+    status: 'QUOTED', acceptedOfferId: null, feeAmount: null, chargeAttemptAt: null, chargePendingTx: null,
+  });
+  if (!back) return false;
   await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_FAILED', { orderId: o.id, offerId });
+  return true;
 }
 
-/** The fund was charged: keeps the record whatever became of the order meanwhile, then settles the offers. */
+/**
+ * The fund was charged. The record is always written, whatever became of the
+ * order meanwhile; the offers settle and the acceptance is audited only when
+ * the order is still ACCEPTED on this offer, otherwise a debit has landed on a
+ * moved order and INSPECTION_CHARGE_LATE puts it in front of an operator.
+ */
 async function recordCharge(
   ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, txHash: string, actor: string, confirmedBy: 'nonce' | null,
 ): Promise<InspectionOrder> {
-  // Not guarded on ACCEPTED: the money has moved, so the row records it even if the order was moved concurrently.
   const done = await ctx.store.updateOrder(o.id, INSPECTION_ORDER_STATUSES, { chargeTx: txHash });
   if (!done) throw new InspectionRefused({ status: 404, message: 'inspection order not found' });
+  if (done.status !== 'ACCEPTED' || done.acceptedOfferId !== offer.id) {
+    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_LATE', { orderId: o.id, offerId: offer.id, chargeTx: txHash, status: done.status });
+    return done;
+  }
   await ctx.store.setOfferStatus([offer.id], 'ACCEPTED');
   const others = (await ctx.store.offers(o.id)).filter((x) => x.id !== offer.id && x.status === 'OPEN').map((x) => x.id);
   if (others.length) await ctx.store.setOfferStatus(others, 'DECLINED');
@@ -272,25 +322,36 @@ async function recordCharge(
 }
 
 /**
- * An ACCEPTED order whose charge is not recorded: asks the escrow again. A
- * consumed nonce records the charge; a nonce proven unused hands the order
- * back to QUOTED; if the escrow cannot be asked, nothing changes.
+ * An ACCEPTED order whose charge is not recorded: looks again, never charging.
+ * A consumed nonce, or a pending transaction found mined, records the charge.
+ * It goes back to QUOTED only when the charge is proven not to have happened
+ * (the transaction was mined and reverted), or when nothing is known of it and
+ * the attempt is older than CHARGE_SETTLE_MS. Otherwise it is refused as
+ * still settling, or unconfirmed when the chain cannot be asked.
  */
 export async function reconcileCharge(ctx: MachineCtx, orderId: string, fund: FundPort, actor: string): Promise<InspectionOrder> {
   const o = await orderOr404(ctx, orderId);
   if (o.status !== 'ACCEPTED' || o.chargeTx !== null || !o.acceptedOfferId) wrongStatus(o, 'have its charge checked');
   const offer = (await ctx.store.offers(orderId)).find((x) => x.id === o.acceptedOfferId);
   if (!offer) throw new InspectionRefused({ status: 404, message: 'offer not found on this order' });
-  let executed: boolean;
+  // Handed back, or (the compare-and-set lost) the order as it now is.
+  const back = async () => { await handBack(ctx, o, offer.id, actor); return (await ctx.store.order(orderId)) ?? o; };
   try {
-    executed = await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot);
+    if (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot)) return recordCharge(ctx, o, offer, o.chargePendingTx ?? chargeMarker(o), actor, 'nonce');
+    if (o.chargePendingTx) {
+      const state = await fund.txState(o.chargePendingTx);
+      if (state === 'mined-ok') return recordCharge(ctx, o, offer, o.chargePendingTx, actor, null);
+      if (state === 'mined-reverted') return await back();
+      if (state === 'pending') throw settling();
+    }
   } catch (e) {
+    if (e instanceof InspectionRefused) throw e;
     ctx.logError?.({ err: (e as Error).message, orderId }, 'could not tell whether the guaranty fund charge happened');
     throw unconfirmed();
   }
-  if (executed) return recordCharge(ctx, o, offer, chargeMarker(o), actor, 'nonce');
-  await handBack(ctx, o, offer.id, actor);
-  return (await ctx.store.order(orderId)) ?? o;
+  const settled = o.chargeAttemptAt !== null && ctx.now().getTime() - o.chargeAttemptAt.getTime() >= CHARGE_SETTLE_MS;
+  if (!settled) throw settling();
+  return back();
 }
 
 /** The operator paid Outspection and has the inspection date; it can be moved while the order is SCHEDULED. */

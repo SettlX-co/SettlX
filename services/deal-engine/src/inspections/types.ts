@@ -20,6 +20,9 @@ export interface InspectionOrder {
   /** Which order of its milestone this is, from 0: picks the charge nonce (securex/nonces.ts). */
   chargeSlot: number;
   chargeTx: string | null;
+  /** When the fund charge was last tried (set when the buyer accepts), and the hash of one left in flight: the machine's settle horizon runs from it. */
+  chargeAttemptAt: Date | null;
+  chargePendingTx: string | null;
   scheduledFor: string | null;
   verdict: InspectionVerdict | null;
   conditionalAcceptedAt: Date | null;
@@ -94,7 +97,7 @@ export interface MilestoneInspection {
 
 export type NewOrder = Pick<InspectionOrder, 'dealId' | 'milestoneSeq' | 'provider' | 'chargeSlot' | 'reinspectionOf'>;
 export type OrderPatch = Partial<Pick<InspectionOrder,
-  'status' | 'externalRef' | 'acceptedOfferId' | 'feeAmount' | 'chargeTx' | 'scheduledFor' | 'verdict'
+  'status' | 'externalRef' | 'acceptedOfferId' | 'feeAmount' | 'chargeTx' | 'chargeAttemptAt' | 'chargePendingTx' | 'scheduledFor' | 'verdict'
   | 'conditionalAcceptedAt' | 'cancellationFee' | 'refundDue'>>;
 export type NewOffer = Omit<InspectionOffer, 'id' | 'status' | 'createdAt'>;
 export type NewResult = Omit<InspectionResult, 'id' | 'orderId' | 'dealId'>;

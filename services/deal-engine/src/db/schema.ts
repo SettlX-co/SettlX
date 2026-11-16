@@ -731,6 +731,9 @@ export const inspectionOrders = pgTable('inspection_orders', {
   feeAmount: numeric('fee_amount', { precision: 20, scale: 2 }),
   chargeSlot: integer('charge_slot').notNull(),
   chargeTx: text('charge_tx'),
+  // When the fund charge was last tried, and the hash of the one left in flight: what tells a charge still settling from one lost.
+  chargeAttemptAt: timestamp('charge_attempt_at', { withTimezone: true }),
+  chargePendingTx: text('charge_pending_tx'),
   scheduledFor: date('scheduled_for'),
   verdict: text('verdict'),                                  // PASS | CONDITIONAL | FAIL
   conditionalAcceptedAt: timestamp('conditional_accepted_at', { withTimezone: true }),
