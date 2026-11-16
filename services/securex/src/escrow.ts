@@ -340,6 +340,11 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
    * failed *because* of the retry. A timeout here means "unknown", not
    * "failed", and deciding to retry needs the deal's state, which is the
    * caller's to read.
+   *
+   * **The hash travels with a failure after broadcast.** An error from waiting
+   * on the receipt (a timeout, a revert, an RPC error) carries `txHash`, the
+   * transaction that was put on the wire, so the caller can ask what became
+   * of it later. An error from the send itself carries none: no hash is known.
    */
   const send = async (
     call: () => Promise<ethers.ContractTransactionResponse>,
@@ -356,6 +361,8 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
       return { txHash: tx.hash };
     } catch (err) {
       registrar.reset();
+      // Added to the error as thrown: its message and type stay what callers already read.
+      if (err !== null && typeof err === 'object') Object.assign(err, { txHash: tx.hash });
       throw err;
     }
   };
