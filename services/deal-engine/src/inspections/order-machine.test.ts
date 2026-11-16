@@ -68,7 +68,17 @@ function memoryStore() {
       files.push(row);
       return row;
     },
-    async setWaived(dealId, seq, at) { waived.push({ dealId, seq, at }); },
+    async setWaived(dealId, seq, at) {
+      if (waived.some((w) => w.dealId === dealId && w.seq === seq)) return false;
+      waived.push({ dealId, seq, at });
+      return true;
+    },
+    async markConditionalAccepted(i, at) {
+      const o = orders.find((x) => x.id === i);
+      if (!o || o.status !== 'REPORTED' || o.verdict !== 'CONDITIONAL' || o.conditionalAcceptedAt) return null;
+      Object.assign(o, { conditionalAcceptedAt: at, updatedAt: new Date() });
+      return { ...o };
+    },
     async listQueue(statuses) { return orders.filter((o) => statuses.includes(o.status)).map((o) => ({ ...o })); },
     async markRefundPaid(i, at, ref) {
       const o = orders.find((x) => x.id === i);
@@ -627,7 +637,8 @@ describe('the buyer waiving the inspection', () => {
     await waive(h.ctx, DEAL, milestone(), 'buyer-1');
     expect(h.waived).toEqual([{ dealId: DEAL, seq: 2, at: NOW }]);
     expect(h.orders[0].status).toBe('CANCELLED');
-    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVED', payload: { seq: 2, cancelledOrder: order.id } });
+    expect(h.types()).toContain('INSPECTION_WAIVED');
+    expect(h.events.find((e) => e.eventType === 'INSPECTION_CANCELLED')?.payload.orderId).toBe(order.id);
   });
 
   it('leaves an order already paid for running', async () => {
@@ -636,7 +647,7 @@ describe('the buyer waiving the inspection', () => {
     await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
     await waive(h.ctx, DEAL, milestone(), 'buyer-1');
     expect(h.orders[0].status).toBe('ACCEPTED');
-    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVED', payload: { cancelledOrder: null } });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVED', payload: { seq: 2 } });
   });
 
   it('does nothing twice, and refuses a milestone without inspection', async () => {
@@ -683,5 +694,76 @@ describe('cancelling an accepted order whose charge is not confirmed', () => {
     await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
     expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
     expect(h.orders[0].status).toBe('ACCEPTED');
+  });
+});
+
+describe('waiving, hardened', () => {
+  it('still audits the waiver once when the order cannot be cancelled, and says so', async () => {
+    const h = harness();
+    const logged: unknown[] = [];
+    h.ctx.logError = (d) => { logged.push(d); };
+    const { order } = await quoted(h);
+    const real = h.ctx.store.updateOrder;
+    h.ctx.store.updateOrder = async (i, from, patch) => (patch.status === 'CANCELLED' ? null : real(i, from, patch));
+    await waive(h.ctx, DEAL, milestone(), 'buyer-1');
+    expect(h.types().filter((t) => t === 'INSPECTION_WAIVED')).toHaveLength(1);
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVE_CANCEL_FAILED', payload: { orderId: order.id } });
+    expect(logged).toHaveLength(1);
+    expect(h.waived).toHaveLength(1);
+  });
+
+  it('audits once when two waivers race', async () => {
+    const h = harness();
+    await quoted(h);
+    await Promise.all([waive(h.ctx, DEAL, milestone(), 'buyer-1'), waive(h.ctx, DEAL, milestone(), 'buyer-1')]);
+    expect(h.types().filter((t) => t === 'INSPECTION_WAIVED')).toHaveLength(1);
+  });
+
+  it('is refused while the open order is accepted with its charge unconfirmed', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect((await refusal(waive(h.ctx, DEAL, milestone(), 'buyer-1'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.waived).toEqual([]);
+  });
+});
+
+describe('hardening', () => {
+  it('takes no file on an accepted order whose charge is unconfirmed', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect((await refusal(addFile(h.ctx, order.id, file('PHOTO'), 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+  });
+
+  it('leaves the failed order REPORTED when the new one cannot be opened', async () => {
+    const h = harness();
+    await reported(h, 'FAIL');
+    // Eight cancelled orders more on the milestone: nine in all, the slots are used up.
+    for (let i = 1; i <= 8; i++) {
+      h.orders.unshift({ ...h.orders[0], id: `old-${i}`, chargeSlot: i + 100, status: 'CANCELLED', verdict: null });
+    }
+    h.orders.push(h.orders.splice(h.orders.findIndex((o) => o.verdict === 'FAIL'), 1)[0]);
+    expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).message).toMatch(/9 inspection orders/);
+    expect(h.orders.find((o) => o.verdict === 'FAIL')?.status).toBe('REPORTED');
+    expect(h.types()).not.toContain('INSPECTION_CLOSED');
+  });
+
+  it('applies and audits a racing second acceptance with reserve once, and bounds the note', async () => {
+    const h = harness();
+    const order = await reported(h, 'CONDITIONAL');
+    expect((await refusal(acceptWithReserve(h.ctx, order.id, 'buyer-1', 'x'.repeat(1001)))).status).toBe(400);
+    const settled = await Promise.allSettled([
+      acceptWithReserve(h.ctx, order.id, 'buyer-1', ' ok '), acceptWithReserve(h.ctx, order.id, 'buyer-1', 'ok'),
+    ]);
+    expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(h.types().filter((t) => t === 'INSPECTION_CONDITIONAL_ACCEPTED')).toHaveLength(1);
+    expect(h.events.at(-1)?.payload.reserve).toBe('ok');
   });
 });

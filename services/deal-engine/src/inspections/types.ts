@@ -127,7 +127,10 @@ export interface InspectionStore {
   file(id: string): Promise<InspectionFileRow | null>;
   /** Stores the file as the next version of its kind on the order. Nothing is ever overwritten. */
   insertFile(f: NewFile): Promise<InspectionFileRow>;
-  setWaived(dealId: string, seq: number, at: Date): Promise<void>;
+  /** Sets the milestone waiver only if it is not set yet; false when it already was, so one request audits it. */
+  setWaived(dealId: string, seq: number, at: Date): Promise<boolean>;
+  /** Marks a REPORTED, CONDITIONAL order accepted with reserve only if it is not yet; null otherwise, so it happens once. */
+  markConditionalAccepted(id: string, at: Date): Promise<InspectionOrder | null>;
   listQueue(statuses: readonly InspectionOrderStatus[]): Promise<InspectionOrder[]>;
   /** Records a refund paid on a CANCELLED order that owes one and is not yet paid; null otherwise, so it is recorded once. */
   markRefundPaid(id: string, at: Date, ref: string): Promise<InspectionOrder | null>;
