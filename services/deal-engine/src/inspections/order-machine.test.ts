@@ -1,5 +1,5 @@
 import {
-  acceptOffer, addOffer, currentOffers, markQuoting, requestOrders, schedule,
+  acceptOffer, addOffer, currentOffers, markQuoting, reconcileCharge, requestOrders, schedule,
   type FundPort, type MachineCtx,
 } from './order-machine';
 import { InspectionRefused } from './refusals';
@@ -102,8 +102,9 @@ const milestone = (over: Partial<MilestoneInspection> = {}): MilestoneInspection
 
 function fund(remaining = 1_000_000_000n) {
   const charge = jest.fn(async (_seq: number, _slot: number) => ({ txHash: '0xcharge' }));
-  const port: FundPort = { decimals: 6, remaining: async () => remaining, charge };
-  return { port, charge };
+  const chargeExecuted = jest.fn(async (_seq: number, _slot: number) => false);
+  const port: FundPort = { decimals: 6, remaining: async () => remaining, charge, chargeExecuted };
+  return { port, charge, chargeExecuted };
 }
 
 const OFFER = { company: 'Inspecta SA', price: '450.00', currency: 'USDC', proposedDate: '2026-12-02', validUntil: '2026-11-30' };
@@ -229,6 +230,50 @@ describe('the buyer accepting an offer', () => {
     expect(h.types()).toContain('INSPECTION_CHARGE_FAILED');
   });
 
+  it('keeps the order ACCEPTED and charged when the charge errored but its nonce was consumed', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h, [OFFER, { ...OFFER, company: 'Survey Ltd' }]);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout: rpc://secret-host'));
+    f.chargeExecuted.mockResolvedValueOnce(true);
+    const done = await acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
+    expect(f.chargeExecuted).toHaveBeenCalledWith(2, 0);
+    expect(done).toMatchObject({ status: 'ACCEPTED', chargeTx: 'nonce:1002' });
+    expect(h.offers.map((o) => o.status)).toEqual(['ACCEPTED', 'DECLINED']);
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { chargeTx: 'nonce:1002', confirmedBy: 'nonce' } });
+    expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
+  });
+
+  it('keeps the order ACCEPTED and uncharged when it cannot be told whether the charge happened', async () => {
+    const h = harness();
+    const logged: unknown[] = [];
+    h.ctx.logError = (d) => { logged.push(d); };
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout: rpc://secret-host'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    const r = await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect(r.code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(r.message).not.toMatch(/secret-host|rpc down/);
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', acceptedOfferId: offers[0].id, chargeTx: null });
+    expect(JSON.stringify(h.events)).not.toMatch(/secret-host|rpc down/);
+    expect(JSON.stringify(logged)).toMatch(/secret-host/);
+    expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
+    // A second acceptance cannot charge again: the order is no longer QUOTED.
+    expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('INSPECTION_WRONG_STATUS');
+    expect(f.charge).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not put the cause of a failed charge in the reply or the audit log', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('exceeds buffer at https://rpc.example/key'));
+    const r = await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect(r.message).not.toMatch(/rpc\.example/);
+    expect(JSON.stringify(h.events)).not.toMatch(/rpc\.example/);
+  });
+
   it('is refused on an order not QUOTED', async () => {
     const h = harness();
     const [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
@@ -236,7 +281,53 @@ describe('the buyer accepting an offer', () => {
   });
 });
 
+describe('reconciling a charge that was left unconfirmed', () => {
+  async function unconfirmed(h: Harness) {
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    return { order, offers, f };
+  }
+
+  it('records the charge once its nonce is seen consumed', async () => {
+    const h = harness();
+    const { order, f } = await unconfirmed(h);
+    f.chargeExecuted.mockResolvedValueOnce(true);
+    expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'ACCEPTED', chargeTx: 'nonce:1002' });
+    expect(h.offers[0].status).toBe('ACCEPTED');
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { confirmedBy: 'nonce' } });
+    expect((await refusal(reconcileCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+
+  it('hands the order back only when the nonce is proven unused', async () => {
+    const h = harness();
+    const { order, offers, f } = await unconfirmed(h);
+    f.chargeExecuted.mockRejectedValueOnce(new Error('still down'));
+    expect((await refusal(reconcileCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0].status).toBe('ACCEPTED');
+    f.chargeExecuted.mockResolvedValueOnce(false);
+    expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'QUOTED', acceptedOfferId: null, feeAmount: null });
+    expect(h.offers[0].status).toBe('OPEN');
+    expect(h.types().at(-1)).toBe('INSPECTION_CHARGE_FAILED');
+    // The buyer can accept again.
+    expect((await acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1')).chargeTx).toBe('0xcharge');
+  });
+});
+
 describe('scheduling', () => {
+  it('is refused while the fee is accepted but its charge is not confirmed', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect((await refusal(schedule(h.ctx, order.id, '2026-12-02', 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0].status).toBe('ACCEPTED');
+  });
+
   it('records the date once the fee is paid, and may move it', async () => {
     const h = harness();
     const { order, offers } = await quoted(h);

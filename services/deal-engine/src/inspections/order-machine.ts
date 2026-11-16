@@ -1,7 +1,8 @@
 import { ethers } from 'ethers';
 import { isIsoDate } from '@settlx/shared';
+import { INSPECTION_ORDER_STATUSES } from '@settlx/shared';
 import type { InspectionOrderStatus } from '@settlx/shared';
-import { MAX_CHARGE_SLOT } from '../securex/nonces';
+import { MAX_CHARGE_SLOT, NONCE } from '../securex/nonces';
 import { InspectionRefused } from './refusals';
 import { DEFAULT_PROVIDER, providerFor } from './provider';
 import type { InspectionOffer, InspectionOrder, InspectionStore, MilestoneInspection, NewOffer, OrderPatch } from './types';
@@ -26,6 +27,8 @@ export interface MachineCtx {
   /** Appends to the deal's hash-chained audit log (repo.recordAudit). */
   audit: (dealId: string, actor: string, eventType: string, payload: Record<string, unknown>) => Promise<void>;
   now: () => Date;
+  /** The server logger's error line: where a failure's detail goes instead of the audit log and the reply. */
+  logError?: (detail: Record<string, unknown>, message: string) => void;
 }
 
 /** The buyer's guaranty fund, which pays the accepted offer. */
@@ -40,6 +43,12 @@ export interface FundPort {
    * confirmation cannot pay twice.
    */
   charge: (seq: number, slot: number) => Promise<{ txHash: string }>;
+  /**
+   * Whether the escrow has taken that charge's nonce (on SecureX: nonceUsed of
+   * NONCE.charge(seq, slot)). A charge that errored may still have been mined,
+   * and then every retry reverts: this is how the machine tells the two apart.
+   */
+  chargeExecuted: (seq: number, slot: number) => Promise<boolean>;
 }
 
 const MONEY_RE = /^\d{1,14}(\.\d{1,2})?$/;
@@ -195,33 +204,105 @@ export async function acceptOffer(
     });
   }
   // Claimed before the charge, so a racing acceptance is refused here and the fund is charged once.
-  const claimed = await move(ctx, o, ['QUOTED'], { status: 'ACCEPTED', acceptedOfferId: offer.id, feeAmount: offer.price }, 'accept an offer');
+  await move(ctx, o, ['QUOTED'], { status: 'ACCEPTED', acceptedOfferId: offer.id, feeAmount: offer.price }, 'accept an offer');
   let txHash: string;
   try {
     ({ txHash } = await fund.charge(o.milestoneSeq, o.chargeSlot));
   } catch (e) {
-    // Handed back so the buyer can accept again. A charge whose confirmation
-    // was lost cannot land twice: the retry reuses the same nonce.
-    await ctx.store.updateOrder(o.id, ['ACCEPTED'], { status: 'QUOTED', acceptedOfferId: null, feeAmount: null });
-    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_FAILED', { orderId, offerId, error: (e as Error).message });
-    throw new InspectionRefused({
-      status: 502, code: 'INSPECTION_CHARGE_FAILED', message: `the fee could not be charged to the guaranty fund: ${(e as Error).message}`,
-    });
+    ctx.logError?.({ err: (e as Error).message, orderId, offerId }, 'the guaranty fund charge errored');
+    return settleFailedCharge(ctx, o, offer, fund, actor);
   }
+  return recordCharge(ctx, o, offer, txHash, actor, null);
+}
+
+const unconfirmed = () => new InspectionRefused({
+  status: 502, code: 'INSPECTION_CHARGE_UNCONFIRMED',
+  message: 'we could not yet confirm whether the fee was charged to the guaranty fund: it is being checked, and the order stays as it is until then',
+});
+
+/**
+ * The charge errored, which does not say it did not happen: a timeout or a
+ * lost receipt leaves it possibly mined, and the escrow takes each charge
+ * nonce once, so a retry would revert with the fund already debited. The
+ * order goes back to QUOTED only once the nonce is proven unused; while that
+ * is unknown it stays ACCEPTED, uncharged, for reconcileCharge.
+ */
+async function settleFailedCharge(
+  ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, fund: FundPort, actor: string,
+): Promise<InspectionOrder> {
+  let executed: boolean;
+  try {
+    executed = await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot);
+  } catch (e) {
+    ctx.logError?.({ err: (e as Error).message, orderId: o.id }, 'could not tell whether the guaranty fund charge happened');
+    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_UNCONFIRMED', { orderId: o.id, offerId: offer.id });
+    throw unconfirmed();
+  }
+  if (executed) return recordCharge(ctx, o, offer, chargeMarker(o), actor, 'nonce');
+  await handBack(ctx, o, offer.id, actor);
+  throw new InspectionRefused({
+    status: 502, code: 'INSPECTION_CHARGE_FAILED', message: 'the fee could not be charged to the guaranty fund: nothing was charged, you can accept again',
+  });
+}
+
+/** The charge hash is not known when only the nonce shows the charge happened: the nonce stands in for it. */
+const chargeMarker = (o: InspectionOrder) => `nonce:${NONCE.charge(o.milestoneSeq, o.chargeSlot)}`;
+
+/** Back to QUOTED with the offers open, so the buyer can accept again; the charge is proven not to have happened. */
+async function handBack(ctx: MachineCtx, o: InspectionOrder, offerId: string, actor: string): Promise<void> {
+  await ctx.store.updateOrder(o.id, ['ACCEPTED'], { status: 'QUOTED', acceptedOfferId: null, feeAmount: null });
+  await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_FAILED', { orderId: o.id, offerId });
+}
+
+/** The fund was charged: keeps the record whatever became of the order meanwhile, then settles the offers. */
+async function recordCharge(
+  ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, txHash: string, actor: string, confirmedBy: 'nonce' | null,
+): Promise<InspectionOrder> {
+  // Not guarded on ACCEPTED: the money has moved, so the row records it even if the order was moved concurrently.
+  const done = await ctx.store.updateOrder(o.id, INSPECTION_ORDER_STATUSES, { chargeTx: txHash });
+  if (!done) throw new InspectionRefused({ status: 404, message: 'inspection order not found' });
   await ctx.store.setOfferStatus([offer.id], 'ACCEPTED');
-  const others = (await ctx.store.offers(orderId)).filter((x) => x.id !== offer.id && x.status === 'OPEN').map((x) => x.id);
+  const others = (await ctx.store.offers(o.id)).filter((x) => x.id !== offer.id && x.status === 'OPEN').map((x) => x.id);
   if (others.length) await ctx.store.setOfferStatus(others, 'DECLINED');
-  const done = (await ctx.store.updateOrder(o.id, ['ACCEPTED'], { chargeTx: txHash })) ?? { ...claimed, chargeTx: txHash };
   await ctx.audit(o.dealId, actor, 'INSPECTION_ACCEPTED', {
-    orderId, offerId, company: offer.company, fee: offer.price, currency: offer.currency, chargeTx: txHash, chargeSlot: o.chargeSlot,
+    orderId: o.id, offerId: offer.id, company: offer.company, fee: offer.price, currency: offer.currency, chargeTx: txHash,
+    chargeSlot: o.chargeSlot, ...(confirmedBy ? { confirmedBy } : {}),
   });
   return done;
+}
+
+/**
+ * An ACCEPTED order whose charge is not recorded: asks the escrow again. A
+ * consumed nonce records the charge; a nonce proven unused hands the order
+ * back to QUOTED; if the escrow cannot be asked, nothing changes.
+ */
+export async function reconcileCharge(ctx: MachineCtx, orderId: string, fund: FundPort, actor: string): Promise<InspectionOrder> {
+  const o = await orderOr404(ctx, orderId);
+  if (o.status !== 'ACCEPTED' || o.chargeTx !== null || !o.acceptedOfferId) wrongStatus(o, 'have its charge checked');
+  const offer = (await ctx.store.offers(orderId)).find((x) => x.id === o.acceptedOfferId);
+  if (!offer) throw new InspectionRefused({ status: 404, message: 'offer not found on this order' });
+  let executed: boolean;
+  try {
+    executed = await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot);
+  } catch (e) {
+    ctx.logError?.({ err: (e as Error).message, orderId }, 'could not tell whether the guaranty fund charge happened');
+    throw unconfirmed();
+  }
+  if (executed) return recordCharge(ctx, o, offer, chargeMarker(o), actor, 'nonce');
+  await handBack(ctx, o, offer.id, actor);
+  return (await ctx.store.order(orderId)) ?? o;
 }
 
 /** The operator paid Outspection and has the inspection date; it can be moved while the order is SCHEDULED. */
 export async function schedule(ctx: MachineCtx, orderId: string, date: string, actor: string): Promise<InspectionOrder> {
   if (!isIsoDate(date)) throw bad('the inspection date is a date (YYYY-MM-DD)');
   const o = await orderOr404(ctx, orderId);
+  if (o.status === 'ACCEPTED' && o.chargeTx === null) {
+    throw new InspectionRefused({
+      status: 409, code: 'INSPECTION_CHARGE_UNCONFIRMED',
+      message: 'the fee is not yet confirmed as charged to the guaranty fund: check the charge first',
+    });
+  }
   const next = await move(ctx, o, ['ACCEPTED', 'SCHEDULED'], { status: 'SCHEDULED', scheduledFor: date }, 'be scheduled');
   await ctx.audit(o.dealId, actor, 'INSPECTION_SCHEDULED', { orderId, scheduledFor: date, rescheduled: o.status === 'SCHEDULED' });
   return next;
