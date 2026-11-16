@@ -1,5 +1,6 @@
 import {
-  acceptOffer, addOffer, ChargeFailure, CHARGE_SETTLE_MS, currentOffers, markQuoting, reconcileCharge, requestOrders, schedule,
+  acceptOffer, acceptWithReserve, addFile, addOffer, cancelOrder, ChargeFailure, CHARGE_SETTLE_MS, closeOrder, currentOffers,
+  markQuoting, publishReport, reconcileCharge, recordRefundPaid, reopen, requestOrders, schedule, waive,
   type FundPort, type MachineCtx, type TxState,
 } from './order-machine';
 import { InspectionRefused } from './refusals';
@@ -424,5 +425,263 @@ describe('scheduling', () => {
     expect(await schedule(h.ctx, order.id, '2026-12-02', 'op')).toMatchObject({ status: 'SCHEDULED', scheduledFor: '2026-12-02' });
     expect((await schedule(h.ctx, order.id, '2026-12-03', 'op')).scheduledFor).toBe('2026-12-03');
     expect(h.types().filter((t) => t === 'INSPECTION_SCHEDULED')).toHaveLength(2);
+  });
+});
+
+const SHA = 'a'.repeat(64);
+const file = (kind: string, sha256 = SHA) => ({
+  kind: kind as 'REPORT_PDF', filename: `${kind}.pdf`, storageRef: `file:${kind}`, iv: 'iv', authTag: 'tag', sha256, uploadedBy: 'op',
+});
+const CRITERIA = milestone().inspectionCriteria!;
+const RESULTS = [
+  { criterion: 'Moisture', measured: '9.1 %', ok: true },
+  { criterion: 'KOR', measured: '46.5 lbs', ok: false, comment: 'just under' },
+];
+
+/** An order accepted and scheduled, ready for its report. */
+async function scheduled(h: Harness) {
+  const { order, offers } = await quoted(h);
+  await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
+  await schedule(h.ctx, order.id, '2026-12-02', 'op');
+  return order;
+}
+
+async function reported(h: Harness, verdict: string) {
+  const order = await scheduled(h);
+  await addFile(h.ctx, order.id, file('REPORT_PDF'), 'op');
+  await publishReport(h.ctx, order.id, CRITERIA, { verdict, results: RESULTS }, 'op');
+  return order;
+}
+
+describe('files', () => {
+  it("anchors each file's SHA-256 in the audit log and versions a revised report", async () => {
+    const h = harness();
+    const order = await scheduled(h);
+    const v1 = await addFile(h.ctx, order.id, file('REPORT_PDF', 'b'.repeat(64)), 'op');
+    const v2 = await addFile(h.ctx, order.id, file('REPORT_PDF', 'c'.repeat(64)), 'op');
+    const photo = await addFile(h.ctx, order.id, file('PHOTO'), 'op');
+    expect([v1.version, v2.version, photo.version]).toEqual([1, 2, 1]);
+    const anchored = h.events.filter((e) => e.eventType === 'INSPECTION_FILE_ANCHORED')
+      .map((e) => [e.payload.kind, e.payload.version, e.payload.sha256]);
+    expect(anchored).toEqual([['REPORT_PDF', 1, 'b'.repeat(64)], ['REPORT_PDF', 2, 'c'.repeat(64)], ['PHOTO', 1, SHA]]);
+    expect(h.files).toHaveLength(3);
+  });
+
+  it('takes no file before an offer is accepted, and none without a SHA-256', async () => {
+    const h = harness();
+    const { order } = await quoted(h);
+    expect((await refusal(addFile(h.ctx, order.id, file('PHOTO'), 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    expect((await refusal(addFile(h.ctx, order.id, file('PHOTO', 'nope'), 'op'))).status).toBe(400);
+  });
+});
+
+describe('the report', () => {
+  it('needs the report PDF and one result per criterion, then publishes the verdict', async () => {
+    const h = harness();
+    const order = await scheduled(h);
+    expect((await refusal(publishReport(h.ctx, order.id, CRITERIA, { verdict: 'PASS', results: RESULTS }, 'op'))).status).toBe(409);
+    await addFile(h.ctx, order.id, file('REPORT_PDF'), 'op');
+    expect((await refusal(publishReport(h.ctx, order.id, CRITERIA, { verdict: 'PASS', results: RESULTS.slice(0, 1) }, 'op'))).message).toMatch(/KOR/);
+    expect((await refusal(publishReport(h.ctx, order.id, CRITERIA,
+      { verdict: 'PASS', results: [...RESULTS, { criterion: 'Colour', measured: 'red', ok: true }] }, 'op'))).message).toMatch(/Colour/);
+    expect((await refusal(publishReport(h.ctx, order.id, CRITERIA, { verdict: 'MAYBE', results: RESULTS }, 'op'))).status).toBe(400);
+    const done = await publishReport(h.ctx, order.id, CRITERIA, { verdict: 'CONDITIONAL', results: RESULTS }, 'op');
+    expect(done).toMatchObject({ status: 'REPORTED', verdict: 'CONDITIONAL' });
+    expect(h.results.map((r) => [r.criterion, r.measured, r.limit, r.ok, r.comment])).toEqual([
+      ['Moisture', '9.1 %', '≤ 10 %', true, null],
+      ['KOR', '46.5 lbs', '≥ 47 lbs', false, 'just under'],
+    ]);
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_REPORTED', payload: { verdict: 'CONDITIONAL', report: { sha256: SHA } } });
+  });
+
+  it('lets the buyer accept a conditional result with reserve, once, and never a pass', async () => {
+    const h = harness();
+    const order = await reported(h, 'CONDITIONAL');
+    expect((await acceptWithReserve(h.ctx, order.id, 'buyer-1', 'price cut agreed')).conditionalAcceptedAt).toEqual(NOW);
+    expect(h.events.find((e) => e.eventType === 'INSPECTION_CONDITIONAL_ACCEPTED')?.payload).toEqual({ orderId: order.id, reserve: 'price cut agreed' });
+    expect((await refusal(acceptWithReserve(h.ctx, order.id, 'buyer-1'))).code).toBe('INSPECTION_WRONG_STATUS');
+    const h2 = harness();
+    const passed = await reported(h2, 'PASS');
+    expect((await refusal(acceptWithReserve(h2.ctx, passed.id, 'buyer-1'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+
+  it('closes a reported order, once', async () => {
+    const h = harness();
+    const order = await reported(h, 'PASS');
+    expect((await closeOrder(h.ctx, order.id, 'system', 'RELEASED')).status).toBe('CLOSED');
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CLOSED', payload: { reason: 'RELEASED', verdict: 'PASS' } });
+    expect((await refusal(closeOrder(h.ctx, order.id, 'system', 'RELEASED'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+});
+
+describe('cancelling', () => {
+  it('is free before an offer is accepted, and declines the open offers', async () => {
+    const h = harness();
+    const { order } = await quoted(h);
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '20.00'))).status).toBe(400);
+    expect(await cancelOrder(h.ctx, order.id, 'op', null)).toMatchObject({ status: 'CANCELLED', cancellationFee: null });
+    expect(h.offers[0].status).toBe('DECLINED');
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CANCELLED', payload: { from: 'QUOTED', refundDue: null } });
+  });
+
+  it('after acceptance takes the fee Outspection kept, never more than was charged, and says what is owed back', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null))).status).toBe(400);
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '500.00'))).status).toBe(400);
+    await cancelOrder(h.ctx, order.id, 'op', '150.00');
+    expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', cancellationFee: '150.00', refundDue: '300.00', refundPaidAt: null });
+    expect(h.events.at(-1)).toMatchObject({
+      eventType: 'INSPECTION_CANCELLED', payload: { feeCharged: '450.00', cancellationFee: '150.00', refundDue: '300.00' },
+    });
+  });
+
+  it('is refused once the report is published', async () => {
+    const h = harness();
+    const order = await reported(h, 'PASS');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+});
+
+describe('the refund SettlX owes after a cancellation', () => {
+  async function cancelledAfterAcceptance(h: Harness, kept = '150.00') {
+    const { order, offers } = await quoted(h);
+    await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
+    await cancelOrder(h.ctx, order.id, 'op', kept);
+    return order;
+  }
+
+  it('is recorded paid once, with its reference, and audited', async () => {
+    const h = harness();
+    const order = await cancelledAfterAcceptance(h);
+    const paid = await recordRefundPaid(h.ctx, order.id, ' SEPA-2026-118 ', 'op');
+    expect(paid).toMatchObject({ refundPaidAt: NOW, refundRef: 'SEPA-2026-118' });
+    expect(h.events.at(-1)).toMatchObject({
+      eventType: 'INSPECTION_REFUND_PAID', payload: { orderId: order.id, amount: '300.00', reference: 'SEPA-2026-118' },
+    });
+    expect((await refusal(recordRefundPaid(h.ctx, order.id, 'again', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+  });
+
+  it('is refused on an order that owes nothing, and without a reference', async () => {
+    const h = harness();
+    const order = await cancelledAfterAcceptance(h, '450.00');
+    expect(h.orders[0].refundDue).toBeNull();
+    expect((await refusal(recordRefundPaid(h.ctx, order.id, 'X', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    const h2 = harness();
+    const o2 = await cancelledAfterAcceptance(h2);
+    expect((await refusal(recordRefundPaid(h2.ctx, o2.id, '  ', 'op'))).status).toBe(400);
+  });
+});
+
+describe('a new inspection on the same milestone', () => {
+  it('follows a fail: the failed order closes and the new one takes the next charge slot', async () => {
+    const h = harness();
+    const order = await reported(h, 'FAIL');
+    const next = await reopen(h.ctx, DEAL, milestone(), 'buyer-1');
+    expect(h.orders[0].status).toBe('CLOSED');
+    expect(next).toMatchObject({ status: 'REQUESTED', chargeSlot: 1, reinspectionOf: order.id });
+  });
+
+  it('follows a cancellation, and is refused while an order runs or after a pass', async () => {
+    const h = harness();
+    const { order } = await quoted(h);
+    expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).code).toBe('INSPECTION_REOPEN_REFUSED');
+    await cancelOrder(h.ctx, order.id, 'op', null);
+    expect((await reopen(h.ctx, DEAL, milestone(), 'buyer-1')).chargeSlot).toBe(1);
+    const h2 = harness();
+    await reported(h2, 'PASS');
+    expect((await refusal(reopen(h2.ctx, DEAL, milestone(), 'buyer-1'))).code).toBe('INSPECTION_REOPEN_REFUSED');
+  });
+
+  it('opens the first order of a milestone that has none', async () => {
+    const h = harness();
+    expect((await reopen(h.ctx, DEAL, milestone(), 'settlx-op')).chargeSlot).toBe(0);
+  });
+
+  it('is refused when another order got in first', async () => {
+    const h = harness();
+    const { order } = await quoted(h);
+    await cancelOrder(h.ctx, order.id, 'op', null);
+    h.ctx.store.insertOrder = async () => null;
+    expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).message).toMatch(/already has an inspection order/);
+  });
+
+  it('stops at nine orders on one milestone, the charge slots there are', async () => {
+    const h = harness();
+    let [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
+    for (let slot = 1; slot <= 8; slot++) {
+      await cancelOrder(h.ctx, order.id, 'op', null);
+      order = await reopen(h.ctx, DEAL, milestone(), 'buyer-1');
+      expect(order.chargeSlot).toBe(slot);
+    }
+    await cancelOrder(h.ctx, order.id, 'op', null);
+    expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).message).toMatch(/9 inspection orders/);
+  });
+});
+
+describe('the buyer waiving the inspection', () => {
+  it('records the waiver and cancels an order nothing was paid for', async () => {
+    const h = harness();
+    const { order } = await quoted(h);
+    await waive(h.ctx, DEAL, milestone(), 'buyer-1');
+    expect(h.waived).toEqual([{ dealId: DEAL, seq: 2, at: NOW }]);
+    expect(h.orders[0].status).toBe('CANCELLED');
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVED', payload: { seq: 2, cancelledOrder: order.id } });
+  });
+
+  it('leaves an order already paid for running', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
+    await waive(h.ctx, DEAL, milestone(), 'buyer-1');
+    expect(h.orders[0].status).toBe('ACCEPTED');
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVED', payload: { cancelledOrder: null } });
+  });
+
+  it('does nothing twice, and refuses a milestone without inspection', async () => {
+    const h = harness();
+    await waive(h.ctx, DEAL, milestone({ inspectionWaivedAt: NOW }), 'buyer-1');
+    expect(h.events).toEqual([]);
+    expect((await refusal(waive(h.ctx, DEAL, milestone({ inspectionRequired: false }), 'buyer-1'))).status).toBe(409);
+  });
+});
+
+describe('a reverted attempt after an earlier one landed', () => {
+  it('records the charge when the nonce is already consumed, and does not hand back', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h, [OFFER, { ...OFFER, company: 'Survey Ltd' }]);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('reverted', 'nonce used', '0xdead'));
+    f.chargeExecuted.mockResolvedValueOnce(true);
+    const done = await acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
+    expect(done).toMatchObject({ status: 'ACCEPTED', chargeTx: 'nonce:1002', acceptedOfferId: offers[0].id });
+    expect(h.offers.map((o) => o.status)).toEqual(['ACCEPTED', 'DECLINED']);
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { chargeTx: 'nonce:1002', confirmedBy: 'nonce' } });
+    expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
+  });
+
+  it('is not handed back while the nonce cannot be read', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('not-sent', 'x'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0].status).toBe('ACCEPTED');
+    expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
+  });
+});
+
+describe('cancelling an accepted order whose charge is not confirmed', () => {
+  it('is refused: what the fund paid, so what is owed back, is not yet known', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new Error('timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0].status).toBe('ACCEPTED');
   });
 });

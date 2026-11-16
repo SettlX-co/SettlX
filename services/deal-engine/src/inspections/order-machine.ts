@@ -1,10 +1,12 @@
 import { ethers } from 'ethers';
-import { INSPECTION_ORDER_STATUSES, isIsoDate } from '@settlx/shared';
-import type { InspectionOrderStatus } from '@settlx/shared';
+import { INSPECTION_FILE_KINDS, INSPECTION_ORDER_ENDED, INSPECTION_ORDER_STATUSES, INSPECTION_VERDICTS, isIsoDate } from '@settlx/shared';
+import type { InspectionCriterion, InspectionFileKind, InspectionOrderStatus, InspectionVerdict } from '@settlx/shared';
 import { MAX_CHARGE_SLOT, NONCE } from '../securex/nonces';
 import { InspectionRefused } from './refusals';
 import { DEFAULT_PROVIDER, providerFor } from './provider';
-import type { InspectionOffer, InspectionOrder, InspectionStore, MilestoneInspection, NewOffer, OrderPatch } from './types';
+import type {
+  InspectionFileRow, InspectionOffer, InspectionOrder, InspectionStore, MilestoneInspection, NewOffer, NewResult, OrderPatch,
+} from './types';
 
 /**
  * The inspection order state machine: the only code that changes an order's
@@ -251,8 +253,9 @@ const settling = () => refused(409, 'INSPECTION_CHARGE_SETTLING',
 
 /**
  * The charge errored. Only a failure the port classified as never sent or
- * mined-and-reverted proves the fund was not debited, and only then does the
- * order go back to QUOTED. Anything else may still mine, so the order stays
+ * mined-and-reverted proves that attempt did not debit the fund, and only
+ * then, with the nonce still unused (an earlier attempt may have landed, and
+ * then every retry reverts), does the order go back to QUOTED. Anything else may still mine, so the order stays
  * ACCEPTED, uncharged, with the pending hash and attempt time kept for
  * reconcileCharge; the one thing that settles it at once is the nonce being
  * seen consumed (the escrow takes each charge nonce once), which proves the
@@ -263,16 +266,21 @@ async function settleFailedCharge(
   ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, fund: FundPort, error: unknown, actor: string,
 ): Promise<InspectionOrder> {
   const failure = error instanceof ChargeFailure ? error : null;
-  if (failure && failure.kind !== 'unknown') {
-    if (!(await handBack(ctx, o, offer.id, actor))) return (await ctx.store.order(o.id)) ?? o;
-    throw refused(502, 'INSPECTION_CHARGE_FAILED', 'the fee could not be charged to the guaranty fund: nothing was charged, you can accept again');
-  }
+  const definite = failure !== null && failure.kind !== 'unknown';
   const hash = failure?.txHash ?? null;
-  if (hash) await ctx.store.updateOrder(o.id, ['ACCEPTED'], { chargePendingTx: hash });
+  if (!definite && hash) await ctx.store.updateOrder(o.id, ['ACCEPTED'], { chargePendingTx: hash });
+  let executed: boolean | null = null;
   try {
-    if (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot)) return recordCharge(ctx, o, offer, hash ?? chargeMarker(o), actor, 'nonce');
+    executed = await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot);
   } catch (e) {
     ctx.logError?.({ err: (e as Error).message, orderId: o.id }, 'could not tell whether the guaranty fund charge happened');
+  }
+  // A consumed nonce means an earlier attempt landed, which is why this one reverted: the charge happened, whatever this attempt says.
+  // A reverted attempt's own hash is not the charge's, so the nonce stands in for it.
+  if (executed) return recordCharge(ctx, o, offer, definite ? chargeMarker(o) : (hash ?? chargeMarker(o)), actor, 'nonce');
+  if (definite && executed === false) {
+    if (!(await handBack(ctx, o, offer.id, actor))) return (await ctx.store.order(o.id)) ?? o;
+    throw refused(502, 'INSPECTION_CHARGE_FAILED', 'the fee could not be charged to the guaranty fund: nothing was charged, you can accept again');
   }
   await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_UNCONFIRMED', { orderId: o.id, offerId: offer.id, pendingTx: hash });
   throw unconfirmed();
@@ -367,4 +375,201 @@ export async function schedule(ctx: MachineCtx, orderId: string, date: string, a
   const next = await move(ctx, o, ['ACCEPTED', 'SCHEDULED'], { status: 'SCHEDULED', scheduledFor: date }, 'be scheduled');
   await ctx.audit(o.dealId, actor, 'INSPECTION_SCHEDULED', { orderId, scheduledFor: date, rescheduled: o.status === 'SCHEDULED' });
   return next;
+}
+
+/** An order takes files once an offer is accepted, and after its report: a revised report is a new version. */
+export const FILE_STATUSES: readonly InspectionOrderStatus[] = ['ACCEPTED', 'SCHEDULED', 'REPORTED'];
+
+export interface FileInput {
+  kind: InspectionFileKind;
+  filename: string;
+  storageRef: string;
+  iv: string;
+  authTag: string;
+  sha256: string;
+  uploadedBy: string;
+}
+
+/** A stored file of the order, its SHA-256 anchored in the deal's audit chain so the report can be checked later. */
+export async function addFile(ctx: MachineCtx, orderId: string, f: FileInput, actor: string): Promise<InspectionFileRow> {
+  if (!(INSPECTION_FILE_KINDS as readonly string[]).includes(f.kind)) throw bad('the file kind is REPORT_PDF, PHOTO, LAB_CERT or OTHER');
+  if (!/^[0-9a-f]{64}$/.test(f.sha256)) throw bad('the file has no SHA-256');
+  const o = await orderOr404(ctx, orderId);
+  if (!FILE_STATUSES.includes(o.status)) wrongStatus(o, 'take files');
+  const row = await ctx.store.insertFile({ ...f, orderId: o.id, dealId: o.dealId });
+  await ctx.audit(o.dealId, actor, 'INSPECTION_FILE_ANCHORED', {
+    orderId, fileId: row.id, kind: row.kind, version: row.version, sha256: row.sha256,
+  });
+  return row;
+}
+
+export interface ReportInput { verdict: string; results: readonly unknown[] }
+
+/** The results as rows in the milestone's criteria order: exactly one per criterion, nothing else. */
+function reportRows(criteria: readonly InspectionCriterion[], given: readonly unknown[]): NewResult[] {
+  const byName = new Map<string, { measured: string; ok: boolean; comment: string | null }>();
+  for (const raw of given) {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const name = typeof r.criterion === 'string' ? r.criterion.trim() : '';
+    if (!criteria.some((c) => c.name === name)) throw bad(`"${name}" is not one of this milestone's criteria`);
+    if (byName.has(name)) throw bad(`"${name}" has two results`);
+    const measured = typeof r.measured === 'string' ? r.measured.trim() : '';
+    if (!measured || measured.length > 200) throw bad(`enter what was measured for "${name}"`);
+    if (typeof r.ok !== 'boolean') throw bad(`say whether "${name}" is within its limit`);
+    byName.set(name, { measured, ok: r.ok, comment: optText(r.comment, 1000, 'comment') });
+  }
+  return criteria.map((c) => {
+    const r = byName.get(c.name);
+    if (!r) throw bad(`"${c.name}" has no result`);
+    const bound = [c.target && `target ${c.target}`, c.limit].filter(Boolean).join(', ');
+    return { criterion: c.name, measured: r.measured, limit: bound ? `${bound}${c.unit ? ` ${c.unit}` : ''}` : null, ok: r.ok, comment: r.comment };
+  });
+}
+
+/** The operator publishes Outspection's report: a result per contract criterion and the overall verdict. Both parties see it at once. */
+export async function publishReport(
+  ctx: MachineCtx, orderId: string, criteria: readonly InspectionCriterion[], input: ReportInput, actor: string,
+): Promise<InspectionOrder> {
+  if (!(INSPECTION_VERDICTS as readonly string[]).includes(input.verdict)) throw bad('the verdict is PASS, CONDITIONAL or FAIL');
+  const verdict = input.verdict as InspectionVerdict;
+  const o = await orderOr404(ctx, orderId);
+  if (o.status !== 'SCHEDULED') wrongStatus(o, 'publish a report');
+  const reports = (await ctx.store.files(orderId)).filter((f) => f.kind === 'REPORT_PDF');
+  if (reports.length === 0) throw new InspectionRefused({ status: 409, message: 'upload the report PDF before publishing' });
+  const rows = reportRows(criteria, input.results);
+  await ctx.store.replaceResults(o, rows);
+  const next = await move(ctx, o, ['SCHEDULED'], { status: 'REPORTED', verdict }, 'publish a report');
+  const latest = reports.reduce((a, b) => (b.version > a.version ? b : a));
+  await ctx.audit(o.dealId, actor, 'INSPECTION_REPORTED', {
+    orderId, verdict,
+    report: { fileId: latest.id, version: latest.version, sha256: latest.sha256 },
+    results: rows.map((r) => ({ criterion: r.criterion, ok: r.ok })),
+  });
+  return next;
+}
+
+/** On a conditional result, the buyer lets the milestone be released with a reserve (release-gate.ts). */
+export async function acceptWithReserve(ctx: MachineCtx, orderId: string, actor: string, note = ''): Promise<InspectionOrder> {
+  const o = await orderOr404(ctx, orderId);
+  if (o.status !== 'REPORTED' || o.verdict !== 'CONDITIONAL' || o.conditionalAcceptedAt) {
+    throw new InspectionRefused({
+      status: 409, code: 'INSPECTION_WRONG_STATUS', message: 'only a conditional result not yet accepted can be accepted with reserve',
+    });
+  }
+  const next = await move(ctx, o, ['REPORTED'], { conditionalAcceptedAt: ctx.now() }, 'be accepted with reserve');
+  await ctx.audit(o.dealId, actor, 'INSPECTION_CONDITIONAL_ACCEPTED', { orderId, reserve: note });
+  return next;
+}
+
+/** Why an order closed: its milestone was released, a re-inspection replaced it, or the operator closed it (a dispute or a refund settled it). */
+export type CloseReason = 'RELEASED' | 'REINSPECTION' | 'OPERATOR';
+
+export async function closeOrder(ctx: MachineCtx, orderId: string, actor: string, reason: CloseReason): Promise<InspectionOrder> {
+  const o = await orderOr404(ctx, orderId);
+  const next = await move(ctx, o, ['REPORTED'], { status: 'CLOSED' }, 'be closed');
+  await ctx.audit(o.dealId, actor, 'INSPECTION_CLOSED', { orderId, reason, verdict: o.verdict });
+  return next;
+}
+
+const CANCELLABLE: readonly InspectionOrderStatus[] = ['REQUESTED', 'QUOTING', 'QUOTED', 'ACCEPTED', 'SCHEDULED'];
+const cents = (s: string): bigint => ethers.parseUnits(s, 2);
+const centsText = (v: bigint): string => `${v / 100n}.${(v % 100n).toString().padStart(2, '0')}`;
+
+/**
+ * Any order before its report can be cancelled. Free before the buyer
+ * accepts an offer. After, the whole fee was charged at acceptance and
+ * Outspection's cancellation terms decide what it keeps: the operator enters
+ * that, and the rest is owed back to the buyer. The escrow cannot put money
+ * back into the fund, so the order records it as refundDue and SettlX pays it
+ * by an operator payment (recordRefundPaid).
+ */
+export async function cancelOrder(ctx: MachineCtx, orderId: string, actor: string, cancellationFee: string | null): Promise<InspectionOrder> {
+  const o = await orderOr404(ctx, orderId);
+  if (!CANCELLABLE.includes(o.status)) wrongStatus(o, 'be cancelled');
+  // Without a recorded charge the fund may or may not have paid, so what is owed back cannot be worked out: check the charge first.
+  if (o.status === 'ACCEPTED' && o.chargeTx === null) {
+    throw refused(409, 'INSPECTION_CHARGE_UNCONFIRMED', 'the fee is not yet confirmed as charged to the guaranty fund: check the charge first');
+  }
+  const charged = o.status === 'ACCEPTED' || o.status === 'SCHEDULED';
+  let kept: string | null = null;
+  if (charged) {
+    if (cancellationFee === null || !MONEY_RE.test(cancellationFee)) throw bad('enter what Outspection kept for the cancellation (0 if nothing)');
+    if (cents(cancellationFee) > cents(o.feeAmount ?? '0')) throw bad(`the cancellation fee cannot be more than the ${o.feeAmount} charged`);
+    kept = cancellationFee;
+  } else if (cancellationFee !== null && cancellationFee !== '' && Number(cancellationFee) !== 0) {
+    throw bad('cancelling before an offer is accepted is free');
+  }
+  const owed = charged ? cents(o.feeAmount ?? '0') - cents(kept ?? '0') : 0n;
+  const refundDue = owed > 0n ? centsText(owed) : null;
+  const next = await move(ctx, o, CANCELLABLE, { status: 'CANCELLED', cancellationFee: kept, refundDue }, 'be cancelled');
+  const open = (await ctx.store.offers(orderId)).filter((x) => x.status === 'OPEN').map((x) => x.id);
+  if (open.length) await ctx.store.setOfferStatus(open, 'DECLINED');
+  await providerFor(o.provider).cancel(next);
+  await ctx.audit(o.dealId, actor, 'INSPECTION_CANCELLED', {
+    orderId, from: o.status,
+    feeCharged: charged ? o.feeAmount : null,
+    cancellationFee: kept,
+    refundDue,
+  });
+  return next;
+}
+
+/**
+ * SettlX paid the buyer back what a cancellation after acceptance left owing
+ * (refundDue), by an operator payment outside the escrow, which cannot put
+ * money back into the fund. The operator records the payment's reference
+ * (a bank reference or a transaction hash), once.
+ */
+export async function recordRefundPaid(ctx: MachineCtx, orderId: string, reference: string, actor: string): Promise<InspectionOrder> {
+  const ref = reference.trim();
+  if (!ref || ref.length > 200) throw bad('enter the reference of the payment to the buyer');
+  const o = await orderOr404(ctx, orderId);
+  const owed = o.status === 'CANCELLED' && o.refundDue !== null && cents(o.refundDue) > 0n;
+  if (!owed || o.refundPaidAt) {
+    throw new InspectionRefused({
+      status: 409, code: 'INSPECTION_WRONG_STATUS',
+      message: o.refundPaidAt ? 'this refund is already recorded as paid' : 'this order owes the buyer nothing',
+    });
+  }
+  const next = await ctx.store.markRefundPaid(o.id, ctx.now(), ref);
+  if (!next) throw new InspectionRefused({ status: 409, code: 'INSPECTION_WRONG_STATUS', message: 'this refund is already recorded as paid' });
+  await ctx.audit(o.dealId, actor, 'INSPECTION_REFUND_PAID', { orderId, amount: o.refundDue, reference: ref });
+  return next;
+}
+
+/**
+ * A new order on a milestone whose last order failed (the result is
+ * contested, or the goods were replaced) or was cancelled, or that has none
+ * (its order could not be opened at validation). Same flow, next charge slot.
+ */
+export async function reopen(ctx: MachineCtx, dealId: string, m: MilestoneInspection, actor: string): Promise<InspectionOrder> {
+  if (!m.inspectionRequired) throw new InspectionRefused({ status: 409, message: 'this milestone has no inspection' });
+  if (m.inspectionWaivedAt) throw new InspectionRefused({ status: 409, message: 'the buyer waived this inspection' });
+  const orders = await ctx.store.ordersOf(dealId, m.seq);
+  const last = orders[orders.length - 1] ?? null;
+  const failed = last !== null && last.verdict === 'FAIL' && (last.status === 'REPORTED' || last.status === 'CLOSED');
+  if (last && !failed && last.status !== 'CANCELLED') {
+    throw new InspectionRefused({
+      status: 409, code: 'INSPECTION_REOPEN_REFUSED', message: 'a new inspection can be ordered only after a failed or cancelled one',
+    });
+  }
+  if (last && failed && last.status === 'REPORTED') await closeOrder(ctx, last.id, actor, 'REINSPECTION');
+  return insertOrder(ctx, dealId, m, actor, last?.id ?? null);
+}
+
+/** Nothing is committed before an offer is accepted, so a waiver cancels such an order; one already paid for runs on, its report published. */
+const UNCOMMITTED: readonly InspectionOrderStatus[] = ['REQUESTED', 'QUOTING', 'QUOTED'];
+
+/** The buyer gives up the inspection on a milestone: an explicit, audited waiver that opens the release gate. */
+export async function waive(ctx: MachineCtx, dealId: string, m: MilestoneInspection, actor: string): Promise<void> {
+  if (!m.inspectionRequired) throw new InspectionRefused({ status: 409, message: 'this milestone has no inspection to waive' });
+  if (m.inspectionWaivedAt) return;
+  await ctx.store.setWaived(dealId, m.seq, ctx.now());
+  const live = (await ctx.store.ordersOf(dealId, m.seq)).find((o) => !INSPECTION_ORDER_ENDED.includes(o.status));
+  let cancelled: string | null = null;
+  if (live && UNCOMMITTED.includes(live.status)) {
+    await cancelOrder(ctx, live.id, actor, null);
+    cancelled = live.id;
+  }
+  await ctx.audit(dealId, actor, 'INSPECTION_WAIVED', { seq: m.seq, cancelledOrder: cancelled });
 }
