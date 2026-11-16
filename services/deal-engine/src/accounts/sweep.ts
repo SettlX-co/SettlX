@@ -20,7 +20,8 @@ import { sweptToAccount } from '../modes-guards';
  *
  * A buyer's deal address is only collected from once the escrow has pulled
  * what it needs (or the deal was cancelled before): before that, what is
- * there is the funding the platform just sent. A seller's address only ever
+ * there is the funding the platform just sent. The same holds while a
+ * guaranty-fund top-up of the deal is being sent or awaits its retry. A seller's address only ever
  * receives payouts. A deal address is closed once its deal is over and it is
  * empty.
  *
@@ -81,7 +82,11 @@ export async function accountsTick(repo: DealRepository, decimals: number, log: 
       const onChain = k.escrow_contract_id ? (await sx.readDeal(k.escrow_contract_id)).state : null;
       const isBuyer = k.subject_id === k.buyer_id;
       const cancelled = k.state === 'CANCELLED';
-      const mayCollect = !isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None');
+      // A top-up being sent, or awaiting its retry, owns what the buyer's address holds (securex/top-up.ts):
+      // collected now, the retry would bring it again under the same debit reference and SettlX would pay it.
+      // Asked right before collecting, so the window is as small as the sweep can make it.
+      const toppingUp = isBuyer && await repo.hasPendingTopUp(k.deal_id);
+      const mayCollect = !toppingUp && (!isBuyer || cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       let balance = await sx.tokenBalance(address);
       if (balance > 0n && mayCollect) {
         if (!(await canCollect(hw, address))) {

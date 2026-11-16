@@ -85,6 +85,9 @@ import {
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
+import { DepositPendingError } from './securex/settlement';
+import { MAX_TOP_UP_SEQ } from './securex/nonces';
+import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
 import { inspectionStore } from './inspections/store';
 import * as inspections from './inspections/order-machine';
 import type { FundPort } from './inspections/order-machine';
@@ -6888,6 +6891,147 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   } catch (e) {
     return reply.code(409).send({ error: (e as Error).message, code: 'DEAL_KEY_REQUIRED' });
   }
+});
+
+// ===========================================================================
+// GUARANTY-FUND TOP-UP: the buyer adds to a live SecureX deal's fund
+// (securex/top-up.ts, DealEscrow.topUpBuffer)
+// ===========================================================================
+
+/** The deal a top-up names, for its buyer, on SecureX, while its escrow is live; null once it has answered. */
+async function topUpDeal(req: any, reply: any): Promise<any | null> {
+  const u = req.user;
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return null;
+  if (chainOf(deal) !== 'securex' || !deal.escrowContractId) {
+    reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+    return null;
+  }
+  if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) {
+    reply.code(403).send({ error: 'only the buyer adds to their guaranty fund' });
+    return null;
+  }
+  if (deal.state !== 'ACTIVE' && deal.state !== 'DISPUTED') {
+    reply.code(409).send({ error: 'the guaranty fund is topped up while the deal is active' });
+    return null;
+  }
+  return deal;
+}
+
+/** What is left in a deal's fund, as the escrow says, in the token's units; null when it cannot be read. */
+async function fundLeft(deal: any): Promise<string | null> {
+  try {
+    const { sx, env } = await dealChain(deal);
+    const onChain = await sx.readDeal(deal.escrowContractId);
+    return ethers.formatUnits(onChain.buffer - onChain.bufferSpent, env.decimals);
+  } catch (e: any) {
+    app.log.warn({ dealId: deal.id, err: e?.message }, 'could not read the guaranty fund');
+    return null;
+  }
+}
+
+app.get('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (req, reply) => {
+  const deal = await loadDealForCaller(req, reply, (req.params as any).id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex' || !deal.escrowContractId) return reply.send({ left: null, topUps: [] });
+  const { env } = await dealChain(deal);
+  // The signatures stay on the server: the list says what was added, when, and how it stands.
+  const topUps = (await repo.fundTopUps(deal.id)).map((r) => ({
+    id: r.id, seq: r.seq, amount: ethers.formatUnits(BigInt(r.amountBase), env.decimals), status: r.status,
+    source: r.source, txHash: r.txHash, createdAt: r.createdAt,
+  }));
+  return reply.send({ left: await fundLeft(deal), topUps });
+});
+
+// The two messages the buyer signs for a top-up of `amount`, numbered after the deal's earlier top-ups.
+app.get('/v1/deals/:id/securex/top-ups/sign', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await topUpDeal(req, reply);
+  if (!deal) return;
+  const own = await dealKeyAddress(u.userId, deal.id);
+  if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  const { env } = await dealChain(deal);
+  const amount = parseTopUpAmount((req.query as any)?.amount, env.decimals, displayToBase(String(deal.totalAmount), env.decimals));
+  if (!amount.ok) return reply.code(400).send({ error: amount.error });
+  // A pending, unconfirmed top-up is signed again under its own number: only that one can be sent now.
+  const slot = topUpSlot(await repo.fundTopUps(deal.id), null, amount.value);
+  if (slot.kind === 'refused') return reply.code(409).send({ error: slot.error, code: slot.code });
+  const seq = slot.kind === 'new' ? slot.seq : slot.row.seq;
+  if (seq > MAX_TOP_UP_SEQ) return reply.code(409).send({ error: 'this deal has had as many top-ups as it can take' });
+  const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + TOP_UP_PERMIT_SECS);
+  const p = await topUpPayloads(env, deal.id, own, amount.value, seq, permitDeadline);
+  return reply.send(JSON.parse(JSON.stringify(
+    {
+      seq, retry: slot.kind === 'retry', amount: ethers.formatUnits(amount.value, env.decimals), permitDeadline,
+      permit: p.permit, topUp: p.topUp,
+    },
+    (_k, v) => (typeof v === 'bigint' ? v.toString() : v),
+  )));
+});
+
+app.post('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const deal = await topUpDeal(req, reply);
+  if (!deal) return;
+  const b = (req.body as any) ?? {};
+  const own = await dealKeyAddress(u.userId, deal.id);
+  if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  const { env, token } = await dealChain(deal);
+  const amount = parseTopUpAmount(b.amount, env.decimals, displayToBase(String(deal.totalAmount), env.decimals));
+  if (!amount.ok) return reply.code(400).send({ error: amount.error });
+  // A new top-up takes the next number; an unconfirmed one is retried under ITS number and
+  // nonce, never a new one, so the escrow's nonce-once rule lets it land at most once.
+  const askedSeq = Number(b.seq);
+  if (!Number.isInteger(askedSeq)) return reply.code(400).send({ error: 'say which top-up number you signed for' });
+  const slot = topUpSlot(await repo.fundTopUps(deal.id), askedSeq, amount.value);
+  if (slot.kind === 'refused') return reply.code(409).send({ error: slot.error, code: slot.code });
+  const seq = slot.kind === 'new' ? slot.seq : slot.row.seq;
+  if (seq > MAX_TOP_UP_SEQ) return reply.code(409).send({ error: 'this deal has had as many top-ups as it can take' });
+  // A retry may carry no signatures: the stored ones serve while their permit is still good.
+  const stored = slot.kind === 'retry' && !b.permitSignature ? slot.row as any : null;
+  const sigs = stored
+    ? { permitDeadline: Number(stored.permitDeadline), permitSignature: stored.permitSignature, topUpSignature: stored.topUpSignature }
+    : { permitDeadline: Number(b.permitDeadline), permitSignature: b.permitSignature, topUpSignature: b.topUpSignature };
+  if (!permitDeadlineOk(sigs.permitDeadline, Math.floor(Date.now() / 1000))) {
+    return reply.code(400).send({ error: 'the top-up permit has expired or runs too long; sign it again', code: 'SIGNATURE_INVALID' });
+  }
+  const payloads = await topUpPayloads(env, deal.id, own, amount.value, seq, BigInt(sigs.permitDeadline));
+  if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, own)) {
+    return reply.code(400).send({ error: 'those signatures are not from your key for this deal, or not for this top-up', code: 'SIGNATURE_INVALID' });
+  }
+  const row = slot.kind === 'new'
+    ? await repo.insertFundTopUp({ dealId: deal.id, seq, amountBase: amount.value.toString(), ...sigs })
+    : await repo.claimFundTopUpRetry(slot.row.id, sigs);
+  if (!row) return reply.code(409).send({ error: 'another top-up of this deal is being sent now: wait for it', code: 'TOPUP_PENDING' });
+  const shown = ethers.formatUnits(amount.value, env.decimals);
+  // runTopUp (securex/top-up.ts) records the row: FAILED only when nothing moved, never once it landed.
+  const out = await runTopUp(row.id, () => securexSettlement(repo, token).topUp(deal, {
+    seq, amount: amount.value, permitDeadline: BigInt(sigs.permitDeadline),
+    permitSignature: sigs.permitSignature, topUpSignature: sigs.topUpSignature,
+  }), {
+    result: (id, r) => repo.setFundTopUpResult(id, r),
+    audit: (r) => repo.recordAudit(deal.id, u.userId, 'FUND_TOPPED_UP', {
+      seq, amount: shown, source: r.source, txHash: r.txHash, retried: slot.kind === 'retry',
+    }),
+    log: (message, err) => app.log.error({ dealId: deal.id, seq, err: (err as Error)?.message ?? String(err) }, message),
+  });
+  if (out.kind === 'done') return reply.code(201).send({ txHash: out.txHash, seq, left: await fundLeft(deal) });
+  if (out.kind === 'unconfirmed') {
+    // It may yet land, or its money may be on its way: it stays the deal's one pending top-up until a retry settles it.
+    return reply.code(502).send({
+      error: 'the top-up may have gone through, in whole or in part; it can land only once: retry it, and it will be settled under the same number',
+      code: 'TOPUP_UNCONFIRMED',
+    });
+  }
+  const e: any = out.error;
+  if (e instanceof DepositPendingError) {
+    return reply.code(409).send({
+      error: `your deal address holds ${ethers.formatUnits(amount.value - e.shortfall, env.decimals)} of the ${ethers.formatUnits(amount.value, env.decimals)} to add`,
+      code: 'TOPUP_FUNDS_MISSING',
+    });
+  }
+  if (e instanceof AccountShortError) return reply.code(409).send({ error: e.message, code: 'ACCOUNT_SHORT' });
+  throw e;
 });
 
 /** 503 with the reason, rather than a crash, when SecureX is not configured. */

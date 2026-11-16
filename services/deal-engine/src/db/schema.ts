@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric, date } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigint, bigserial, boolean, unique, uniqueIndex, index, numeric, date } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
@@ -811,6 +811,28 @@ export const inspectionFiles = pgTable('inspection_files', {
   byDeal: index('inspection_files_deal_idx').on(t.dealId),
 }));
 
+// A buyer adding to a live SecureX deal's guaranty fund (securex/top-up.ts).
+// `seq` picks the TopUpBuffer nonce (securex/nonces.ts NONCE.topUp) and is
+// kept across retries, so a top-up lands at most once (drizzle/0038).
+export const fundTopUps = pgTable('fund_top_ups', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  amountBase: text('amount_base').notNull(),               // the token's base units
+  status: text('status').notNull().default('SIGNED'),       // SIGNED | DONE | UNCONFIRMED | FAILED
+  source: text('source'),                                    // DEAL_ADDRESS | ACCOUNT | TEST_MONEY | ALREADY_LANDED
+  permitDeadline: bigint('permit_deadline', { mode: 'number' }).notNull(),
+  permitSignature: text('permit_signature').notNull(),
+  topUpSignature: text('top_up_signature').notNull(),
+  txHash: text('tx_hash'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  seqUniq: unique('fund_top_ups_deal_seq_unique').on(t.dealId, t.seq),
+  onePending: uniqueIndex('fund_top_ups_pending_uniq').on(t.dealId).where(sql`status in ('SIGNED', 'UNCONFIRMED')`),
+}));
+
 export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   id: uuid('id').primaryKey().defaultRandom(),
   presentationId: uuid('presentation_id').notNull(),
@@ -1268,7 +1290,7 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
 export const accountEntries = pgTable('account_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull(),
-  /** DEPOSIT, DEAL_FUND, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
   kind: text('kind').notNull(),
   amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
   currency: text('currency').notNull().default('USDC'),

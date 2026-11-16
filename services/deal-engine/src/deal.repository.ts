@@ -2756,6 +2756,51 @@ export class DealRepository {
       });
   }
 
+  /** A deal's guaranty-fund top-ups, oldest first (securex/top-up.ts): their count is the next top-up's number. */
+  async fundTopUps(dealId: string) {
+    return db.select().from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)).orderBy(asc(schema.fundTopUps.seq));
+  }
+
+  /** Null when another top-up took this number first, or one is already pending: the unique indexes decide. */
+  async insertFundTopUp(i: {
+    dealId: string; seq: number; amountBase: string; permitDeadline: number; permitSignature: string; topUpSignature: string;
+  }) {
+    try {
+      const [row] = await db.insert(schema.fundTopUps).values(i).returning();
+      return row;
+    } catch (e) {
+      if (pgErrorCode(e) === '23505') return null;
+      throw e;
+    }
+  }
+
+  /**
+   * Claim an UNCONFIRMED top-up for a retry, under the same number and nonce,
+   * with the signatures the retry carries. Null when another retry claimed it
+   * first: two retries never relay at once.
+   */
+  async claimFundTopUpRetry(id: string, sigs: { permitDeadline: number; permitSignature: string; topUpSignature: string }) {
+    const [row] = await db.update(schema.fundTopUps).set({ ...sigs, status: 'SIGNED', error: null, updatedAt: new Date() })
+      .where(and(eq(schema.fundTopUps.id, id), eq(schema.fundTopUps.status, 'UNCONFIRMED')))
+      .returning();
+    return row ?? null;
+  }
+
+  /** A top-up of this deal is being sent or awaits its retry: the account sweep leaves the buyer's address alone (accounts/sweep.ts). */
+  async hasPendingTopUp(dealId: string): Promise<boolean> {
+    const [row] = await db.select({ id: schema.fundTopUps.id }).from(schema.fundTopUps)
+      .where(and(eq(schema.fundTopUps.dealId, dealId), inArray(schema.fundTopUps.status, ['SIGNED', 'UNCONFIRMED']))).limit(1);
+    return !!row;
+  }
+
+  async setFundTopUpResult(id: string, r: {
+    status: 'DONE' | 'UNCONFIRMED' | 'FAILED'; txHash?: string | null; source?: string; error?: string;
+  }) {
+    await db.update(schema.fundTopUps).set({
+      status: r.status, txHash: r.txHash ?? null, source: r.source ?? null, error: r.error ?? null, updatedAt: new Date(),
+    }).where(eq(schema.fundTopUps.id, id));
+  }
+
   /** The signatures given for one step of a deal, by party. */
   async partySignatures(dealId: string, action: string): Promise<Partial<Record<'BUYER' | 'SELLER', { signature: string; meta: any }>>> {
     const rows = await db.select().from(schema.securexSignatures)
@@ -3503,6 +3548,7 @@ export class DealRepository {
       await tx.delete(schema.inspectionResults).where(eq(schema.inspectionResults.dealId, dealId));
       await tx.delete(schema.inspectionFiles).where(eq(schema.inspectionFiles.dealId, dealId));
       await tx.delete(schema.inspectionOrders).where(eq(schema.inspectionOrders.dealId, dealId));
+      await tx.delete(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId));
       await tx.delete(schema.bufferLedger).where(eq(schema.bufferLedger.dealId, dealId));
       await tx.delete(schema.bankTransferRequests).where(eq(schema.bankTransferRequests.dealId, dealId));
       // The deal's own audit chain goes too: event names, actors and times

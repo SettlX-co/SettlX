@@ -3,6 +3,7 @@ import type { Securex } from '@settlx/securex';
 import { amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
+import { AccountShortError } from '../accounts/ledger';
 
 /**
  * A SettlX deal's settlement on SecureX: the steps `ReleaseOrchestrator`
@@ -32,18 +33,19 @@ type Party = 'BUYER' | 'SELLER';
 type StoredSigs = Partial<Record<Party, { signature: string; meta: any }>>;
 
 export interface SettlementDeps {
-  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'permitAndTopUp' | 'nonceUsed' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
   /** Has the buyer opened a real deposit for this deal? Then no test money. */
   depositOpened?: (dealId: string) => Promise<boolean>;
   /**
    * Fund the buyer's deal address from their SecureX account: debit the
-   * account once for this deal, then pay `missing` from the platform's hot
-   * wallet. Throws AccountShortError when the account cannot cover it. When
-   * set, it is the only way a secure deal is topped up: no test money ever
-   * goes straight to its deal address. Never called for a public deal, which
-   * waits for its own deposit (DepositPendingError).
+   * account once per `ref` (the deal for its funding, a top-up's own
+   * reference for a guaranty-fund top-up), then pay `missing` from the
+   * platform's hot wallet. Throws AccountShortError when the account cannot
+   * cover it. When set, it is the only way a secure deal's address is brought
+   * up: no test money ever goes straight to it. Never called for a public
+   * deal, which waits for its own deposit (DepositPendingError).
    */
-  fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
+  fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint, ref?: string) => Promise<void>;
   env: () => Promise<SecurexEnv>;
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
   signatures: (dealId: string, action: string) => Promise<StoredSigs>;
@@ -58,6 +60,35 @@ export class DepositPendingError extends Error {
   readonly code = 'DEPOSIT_PENDING';
   constructor(readonly shortfall: bigint, decimals: number) {
     super(`the deposit has not arrived yet: ${ethers.formatUnits(shortfall, decimals)} still to come`);
+  }
+}
+
+/**
+ * A top-up failed where money may already have moved, so its outcome is
+ * unknown: the top-up stays pending and is retried under the same number,
+ * which settles it. Thrown when the relay failed after it was handed to the
+ * chain (whether it landed is unknown until the escrow's nonce is read), and,
+ * as TopUpFundingError, when bringing the money to the deal address failed.
+ */
+export class TopUpRelayError extends Error {
+  readonly relayError: unknown;
+  constructor(relayError: unknown, what = 'the top-up was sent but not confirmed') {
+    super(`${what}: ${(relayError as Error)?.message ?? String(relayError)}`);
+    this.name = 'TopUpRelayError';
+    this.relayError = relayError;
+  }
+}
+
+/**
+ * Bringing the money for a top-up from the buyer's account failed after the
+ * account may have been debited (the debit is made before the hot wallet's
+ * transfer): only a retry under the same reference completes it without a
+ * second debit.
+ */
+export class TopUpFundingError extends TopUpRelayError {
+  constructor(fundingError: unknown) {
+    super(fundingError, 'the money for the top-up may have been taken from the account but did not reach the deal address');
+    this.name = 'TopUpFundingError';
   }
 }
 
@@ -203,6 +234,64 @@ export class SecurexSettlement {
     const env = await this.d.env();
     const sigs = await this.quorum(deal, { kind: 'charge', seq, slot }, name, ['BUYER', 'SETTLX'], { chargeAmount: amount });
     return this.d.sx.chargeBuffer(deal.escrowContractId, env.platform, amount, NONCE.charge(seq, slot), sigs);
+  }
+
+  /**
+   * Add to a live deal's guaranty fund, on the buyer's two signatures for
+   * top-up `seq` (securex/top-up.ts). The buyer's deal address pays, brought
+   * up to the amount as funding brings it: from the buyer's SecureX account on
+   * a secure deal, with test money on a deployment without accounts (the
+   * devnet). A public deal pays only from what its deal address already holds.
+   *
+   * Safe to call again for the same `seq` after a relay whose outcome is
+   * unknown: if the escrow took the nonce the top-up landed and nothing more
+   * moves; if not, it is relayed under the same nonce, so at most one lands.
+   * The account debit and the test money are keyed by `seq` too, so a retry
+   * after a TopUpFundingError finds the debit made and sends only what the
+   * deal address still lacks. Every failure after money may have moved is a
+   * TopUpRelayError; any other error is thrown before money moved, save
+   * devnet test money, which nobody paid for and a new number may mint again.
+   */
+  async topUp(deal: SettlementDeal, t: {
+    seq: number; amount: bigint; permitDeadline: bigint; permitSignature: string; topUpSignature: string;
+  }): Promise<{ txHash: string | null; source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' | 'ALREADY_LANDED' }> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const nonce = NONCE.topUp(t.seq);
+    if (await this.d.sx.nonceUsed(deal.escrowContractId, nonce)) return { txHash: null, source: 'ALREADY_LANDED' };
+    const { buyer } = await this.parties(deal);
+    if (!buyer) throw new Error('the buyer has not registered a key for this deal');
+    const env = await this.d.env();
+    const have = await this.d.sx.tokenBalance(buyer);
+    let source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' = 'DEAL_ADDRESS';
+    if (have < t.amount) {
+      const missing = t.amount - have;
+      if (!accountMayFund(deal)) throw new DepositPendingError(missing, env.decimals);
+      if (this.d.fundFromAccount) {
+        try {
+          await this.d.fundFromAccount(deal, buyer, missing, `topup:${deal.id}:${t.seq}`);
+        } catch (e) {
+          // A short account is refused before the debit: nothing moved. Anything
+          // else may come after it, so it is not a failure but an unknown.
+          if (e instanceof AccountShortError) throw e;
+          throw new TopUpFundingError(e);
+        }
+        source = 'ACCOUNT';
+      } else {
+        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(missing, env.decimals);
+        await this.d.sx.devnetIssue(buyer, missing, ethers.id(`settlx-test-topup:${deal.id}:${t.seq}`));
+        source = 'TEST_MONEY';
+      }
+    }
+    try {
+      const { txHash } = await this.d.sx.permitAndTopUp(
+        deal.escrowContractId, buyer, t.amount, t.permitDeadline, t.permitSignature, nonce, t.topUpSignature,
+      );
+      return { txHash, source };
+    } catch (e) {
+      // Sent, or perhaps sent: the escrow may have taken it. Never "failed" --
+      // the caller keeps the top-up pending and retries it under this nonce.
+      throw new TopUpRelayError(e);
+    }
   }
 
   async refund(deal: SettlementDeal, approvers: string[]): Promise<{ txHash: string; refunded: string }> {

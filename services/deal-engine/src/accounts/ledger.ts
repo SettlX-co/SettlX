@@ -9,7 +9,7 @@ import { db, schema } from '../db/client';
  * balance first, so two at once cannot both spend the same money.
  */
 
-export type EntryKind = 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+export type EntryKind = 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
 
 export interface Entry {
   userId: string;

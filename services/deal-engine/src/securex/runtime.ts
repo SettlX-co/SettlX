@@ -85,13 +85,17 @@ export function securexSettlement(
     // The company's account pays, when this deployment has accounts. Never
     // for a deal in a currency's token: a fiat deal is public, and a public
     // deal is never funded from an account.
-    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
+    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing, ref = deal.id) => {
       const hw = hotWallet()!;
       const env = await securexEnv();
       if (!deal.buyerId) throw new Error('the deal has no buyer');
-      // Debited once per deal (the ref is the deal); a retry after a crash
-      // finds the debit done and only completes the transfer.
-      await debit({ userId: deal.buyerId, kind: 'DEAL_FUND', amount: ethers.formatUnits(missing, env.decimals), ref: deal.id, dealId: deal.id });
+      // Debited once per reference -- the deal for its funding, the top-up's
+      // own for a guaranty-fund top-up -- so a retry after a crash finds the
+      // debit done and only completes the transfer.
+      await debit({
+        userId: deal.buyerId, kind: ref === deal.id ? 'DEAL_FUND' : 'DEAL_TOPUP',
+        amount: ethers.formatUnits(missing, env.decimals), ref, dealId: deal.id,
+      });
       await transferFromHot(hw, buyerAddress, missing);
     } : undefined,
     ...overrides,

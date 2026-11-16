@@ -73,4 +73,6 @@ it("erases a deal's inspections with it: children before orders, stored files af
     expect(at(t)).toBeLessThan(at('inspectionOrders'));
   }
   expect(blobs).toEqual(['file:lc-1', 'file:insp-1', 'file:insp-2']);
+  // Its guaranty-fund top-ups are its history too.
+  expect(deleted).toContain('fundTopUps');
 });

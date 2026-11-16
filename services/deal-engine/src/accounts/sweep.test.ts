@@ -44,6 +44,7 @@ function key(dealId: string, privacy: string, address: string, subject = 'u-sell
 
 const audits: Array<{ type: string; payload: any }> = [];
 const publicRefs = new Set<string>();
+const pendingTopUps = new Set<string>();
 function repo(keys: unknown[]) {
   return {
     uncreditedAccountDeposits: async () => [],
@@ -52,10 +53,11 @@ function repo(keys: unknown[]) {
     closeDealKey: async () => {},
     publicCollectRefsAmong: async (refs: string[]) => new Set(refs.filter((r) => publicRefs.has(r))),
     recordAudit: async (_d: string, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
+    hasPendingTopUp: async (dealId: string) => pendingTopUps.has(dealId),
   } as any;
 }
 
-beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); });
+beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); pendingTopUps.clear(); });
 
 describe('accountsTick', () => {
   it('never collects or credits a public deal address', async () => {
@@ -71,6 +73,18 @@ describe('accountsTick', () => {
     await accountsTick(repo([key('sec', 'SECURE', '0xSecureSeller'), key('pub', 'PUBLIC', '0xPublicSeller')]), 6, () => {});
     expect(collected).toEqual([{ from: '0xSecureSeller', amount: 500n }]);
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-seller', 'DEAL_RETURN']]);
+  });
+
+  // The money on the address is the top-up's: collected now, a retry under the
+  // same debit reference would not debit again and SettlX would pay it.
+  it("leaves a buyer's deal address alone while a top-up of the deal is pending, and sweeps it after", async () => {
+    balances.set('0xSecureBuyer', 500n);
+    pendingTopUps.add('sec');
+    await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
+    expect(collected).toEqual([]);
+    pendingTopUps.clear();
+    await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
+    expect(collected).toEqual([{ from: '0xSecureBuyer', amount: 500n }]);
   });
 
   it('never sweeps a key that belongs to neither party of the deal', async () => {

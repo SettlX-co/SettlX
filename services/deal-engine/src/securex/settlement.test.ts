@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { SecurexSettlement, type SettlementDeps, type SettlementDeal } from './settlement';
+import { DepositPendingError, SecurexSettlement, TopUpRelayError, type SettlementDeps, type SettlementDeal } from './settlement';
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
 
@@ -32,6 +32,8 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buye
     activateDeal: async (...a: any[]) => { calls.push(['activateDeal', ...a]); return { txHash: '0xa' }; },
     releaseTo: async (...a: any[]) => { calls.push(['releaseTo', ...a]); return { txHash: '0xr' }; },
     chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
+    permitAndTopUp: async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt' }; },
+    nonceUsed: async () => false,
     refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
     devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
     tokenBalance: async () => buyerBalance,
@@ -217,6 +219,68 @@ describe('charging the guaranty fund', () => {
   it('refuses to charge before the buyer has agreed', async () => {
     const { s } = harness();
     await expect(s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2)).rejects.toThrow(/buyer has not approved/);
+  });
+});
+
+describe('topping the fund up', () => {
+  const t = { seq: 2, amount: 50_000_000n, permitDeadline: 9_999n, permitSignature: '0xp', topUpSignature: '0xs' };
+  const live = { ...deal, escrowContractId: chainDealId(deal.id) };
+
+  it('relays the permit and the top-up, paid from what the deal address holds', async () => {
+    const { s, calls } = harness({}, 'Active', 60_000_000n);
+    expect(await s.topUp(live, t)).toEqual({ txHash: '0xt', source: 'DEAL_ADDRESS' });
+    const [, dealId, owner, amount, deadline, permitSig, nonce, sig] = calls.find((c) => c[0] === 'permitAndTopUp')!;
+    expect([dealId, owner, amount, deadline, permitSig, nonce, sig])
+      .toEqual([live.escrowContractId, buyerKey.address, 50_000_000n, 9_999n, '0xp', NONCE.topUp(2), '0xs']);
+    expect(calls.some((c) => c[0] === 'devnetIssue')).toBe(false);
+  });
+
+  it("brings what is missing from the buyer's account on a secure deal, under the top-up's own reference", async () => {
+    const fromAccount = jest.fn(async () => undefined);
+    const { s } = harness({ fundFromAccount: fromAccount }, 'Active', 10_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
+    expect(fromAccount).toHaveBeenCalledWith(live, buyerKey.address, 40_000_000n, `topup:${deal.id}:2`);
+  });
+
+  it('uses test money on the devnet when there are no accounts', async () => {
+    const { s, calls } = harness({}, 'Active', 0n);
+    expect((await s.topUp(live, t)).source).toBe('TEST_MONEY');
+    const [, to, amount] = calls.find((c) => c[0] === 'devnetIssue')!;
+    expect([to, amount]).toEqual([buyerKey.address, 50_000_000n]);
+  });
+
+  it('tops a public deal up only from what its deal address holds', async () => {
+    const { s, calls } = harness({}, 'Active', 10_000_000n);
+    await expect(s.topUp({ ...live, privacy: 'PUBLIC' }, t)).rejects.toBeInstanceOf(DepositPendingError);
+    expect(calls.some((c) => c[0] === 'permitAndTopUp')).toBe(false);
+  });
+
+  // The confirmation of the first relay is lost: the escrow may or may not have
+  // taken it. The retry asks the escrow, and relays again only under the SAME
+  // nonce, so the nonce-once rule lets at most one of the two land.
+  it('retries a top-up whose confirmation was lost under the same nonce', async () => {
+    const { s, calls } = harness({}, 'Active', 60_000_000n);
+    const sx = (s as any).d.sx;
+    sx.permitAndTopUp = async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); throw new Error('no receipt within 40s'); };
+    await expect(s.topUp(live, t)).rejects.toBeInstanceOf(TopUpRelayError);
+    sx.permitAndTopUp = async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt2' }; };
+    expect(await s.topUp(live, t)).toEqual({ txHash: '0xt2', source: 'DEAL_ADDRESS' });
+    const nonces = calls.filter((c) => c[0] === 'permitAndTopUp').map((c) => c[6]);
+    expect(nonces).toEqual([NONCE.topUp(2), NONCE.topUp(2)]);
+  });
+
+  it('moves nothing and relays nothing when the escrow already took the nonce', async () => {
+    const fromAccount = jest.fn(async () => undefined);
+    const { s, calls } = harness({ fundFromAccount: fromAccount }, 'Active', 0n);
+    (s as any).d.sx.nonceUsed = async (_d: string, nonce: bigint) => nonce === NONCE.topUp(2);
+    expect(await s.topUp(live, t)).toEqual({ txHash: null, source: 'ALREADY_LANDED' });
+    expect(fromAccount).not.toHaveBeenCalled();
+    expect(calls.some((c) => c[0] === 'permitAndTopUp' || c[0] === 'devnetIssue')).toBe(false);
+  });
+
+  it('says a failure before anything was relayed is not a relay error', async () => {
+    const { s } = harness({}, 'Active', 0n);
+    await expect(s.topUp({ ...live, privacy: 'PUBLIC' }, t)).rejects.not.toBeInstanceOf(TopUpRelayError);
   });
 });
 
