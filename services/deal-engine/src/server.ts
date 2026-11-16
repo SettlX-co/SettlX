@@ -22,7 +22,7 @@ import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, chargeActionName, type SecurexAction } from './securex/actions';
-import { securexEnv, securexClient, dealToken, dealKeyLookup } from './securex/runtime';
+import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
@@ -84,9 +84,22 @@ import {
   legacyLifecycleRefused,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
+import { registerInspectionRoutes } from './inspections/routes';
+import { inspectionStore } from './inspections/store';
+import * as inspections from './inspections/order-machine';
+import type { FundPort } from './inspections/order-machine';
+import { feeBaseUnits, securexFund } from './inspections/securex-fund';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
+/** What the inspection order machine works with (inspections/order-machine.ts): its store, the deal's audit chain, the clock, the log. */
+const inspectionCtx: inspections.MachineCtx = {
+  store: inspectionStore,
+  audit: (dealId, actor, eventType, payload) => repo.recordAudit(dealId, actor, eventType, payload),
+  now: () => new Date(),
+  // `app` is declared below: this runs only once requests do, by when it exists.
+  logError: (detail, message) => app.log.error(detail, message),
+};
 /**
  * How many reverse proxies sit in front of this service.
  *
@@ -369,13 +382,14 @@ function actionName(a: SecurexAction): string {
   return a.kind === 'release' ? `release-${a.seq}` : a.kind;
 }
 
-/** A guaranty-fund charge's amount: the inspection fee on that milestone, in base units. */
-async function chargeAmountFor(dealId: string, seq: number, decimals: number): Promise<bigint | null> {
-  const m = await repo.getMilestone(dealId, seq);
-  if (!m) return null;
-  const mission = await ctrl.missionForMilestone(m.id);
-  if (!mission) return null;
-  return displayToBase(String(mission.feeAmount ?? '150'), decimals);
+/**
+ * A guaranty-fund charge's amount: the accepted fee of the inspection order
+ * holding that charge slot on the milestone, in base units. Null before an
+ * offer is accepted: there is nothing to charge yet.
+ */
+async function chargeAmountFor(dealId: string, seq: number, slot: number, decimals: number): Promise<bigint | null> {
+  const order = (await inspectionStore.ordersOf(dealId, seq)).find((o) => o.chargeSlot === slot);
+  return order?.feeAmount ? feeBaseUnits(order.feeAmount, decimals) : null;
 }
 
 /**
@@ -431,14 +445,16 @@ async function accountStillShort(reply: any, deal: any): Promise<boolean> {
 async function gateSecurexApproval(
   reply: any, deal: any, approver: string, action: SecurexAction,
   body: { signature?: unknown; permitDeadline?: unknown },
+  // A charge signed as an offer is accepted names its own amount, the offer's price (inspections/routes.ts); otherwise the order's fee is read.
+  extra: { chargeAmount?: bigint } = {},
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
   // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
   const token = await dealToken(repo, deal);
-  let chargeAmount: bigint | undefined;
-  if (action.kind === 'charge') {
+  let chargeAmount: bigint | undefined = action.kind === 'charge' ? extra.chargeAmount : undefined;
+  if (action.kind === 'charge' && !chargeAmount) {
     const env = await securexEnv(token);
-    chargeAmount = (await chargeAmountFor(deal.id, action.seq, env.decimals)) ?? undefined;
+    chargeAmount = (await chargeAmountFor(deal.id, action.seq, action.slot ?? 0, env.decimals)) ?? undefined;
     if (!chargeAmount) {
       reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
       return false;
@@ -462,6 +478,49 @@ async function gateSecurexApproval(
     });
   }
   return true;
+}
+
+/**
+ * The message a buyer signs to let an inspection fee of `amount` be charged
+ * to the guaranty fund (inspections/routes.ts): built from the deal as
+ * stored, exactly as gateSecurexApproval rebuilds it to check the signature.
+ */
+async function chargeSignPayload(deal: any, userId: string, action: SecurexAction, amount: bigint) {
+  const own = await dealKeyAddress(userId, deal.id);
+  if (!own) return { refusal: { status: 409, code: 'DEAL_KEY_REQUIRED', error: 'register your key for this deal first' } };
+  const { env } = await dealChain(deal);
+  const d = await approvalDeal(deal);
+  const [buyer, seller] = await Promise.all([
+    deal.buyerId ? dealKeyAddress(deal.buyerId, deal.id) : null,
+    deal.sellerId ? dealKeyAddress(deal.sellerId, deal.id) : null,
+  ]);
+  return { payload: await payloadFor(env, { ...d, buyer, seller }, action, { chargeAmount: amount }), address: own };
+}
+
+/**
+ * The guaranty fund an inspection fee is charged from (inspections/securex-fund.ts).
+ * The charge pays the accepted fee with the one buyer signature found over
+ * exactly that amount, through a client that marks the hand-off, so a
+ * failure is told apart as not sent, reverted or unknown.
+ */
+async function inspectionFund(deal: any): Promise<FundPort> {
+  const { sx, env, token } = await dealChain(deal);
+  return securexFund({
+    decimals: env.decimals,
+    escrowDealId: deal.escrowContractId ?? null,
+    sx,
+    acceptedFee: async (seq, slot) => (await inspectionStore.ordersOf(deal.id, seq)).find((o) => o.chargeSlot === slot)?.feeAmount ?? null,
+    buyerSignature: async (seq, slot) => (await repo.partySignatures(deal.id, chargeActionName(seq, slot))).BUYER ?? null,
+    pay: (seq, slot, signature, client) => securexSettlement(repo, token, {
+      sx: { ...sx, chargeBuffer: client.chargeBuffer },
+      // The signature checked against the fee, not whatever a racing acceptance has stored since.
+      signatures: async (dealId, action) => (action === chargeActionName(seq, slot) ? { BUYER: signature } : repo.partySignatures(dealId, action)),
+    }).charge(deal, seq, slot),
+    chain: {
+      getTransactionReceipt: (hash: string) => securexReader().getTransactionReceipt(hash),
+      getTransaction: (hash: string) => securexReader().getTransaction(hash),
+    },
+  });
 }
 
 function approverActor(p: any): string {
@@ -4655,6 +4714,18 @@ app.get('/v1/deals/:id/milestones/:seq/proposal', { preHandler: requireAuth }, a
 });
 
 // ===========================================================================
+// INSPECTIONS — ordered through Outspection (inspections/routes.ts)
+// ===========================================================================
+
+registerInspectionRoutes(app, {
+  repo, store: inspectionStore, ctx: inspectionCtx,
+  requireAuth, requireSettlx, loadDealForCaller, gateSecurexApproval, chargeSignPayload,
+  fund: inspectionFund,
+  isSecurex: (deal) => chainOf(deal) === 'securex',
+  contentDisposition,
+});
+
+// ===========================================================================
 // CONTROLLERS — physical inspection missions ("contrôleurs")
 // ===========================================================================
 
@@ -6971,7 +7042,7 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   const { env } = await dealChain(deal);
   let chargeAmount: bigint | undefined;
   if (action.kind === 'charge') {
-    chargeAmount = (await chargeAmountFor(id, action.seq, env.decimals)) ?? undefined;
+    chargeAmount = (await chargeAmountFor(id, action.seq, action.slot ?? 0, env.decimals)) ?? undefined;
     if (!chargeAmount) return reply.code(409).send({ error: 'there is no inspection fee on this milestone to charge' });
   }
   const d = await approvalDeal(deal);

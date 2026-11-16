@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import type { Securex } from '@settlx/securex';
+import { makeProvider, type Securex } from '@settlx/securex';
 import { hotWallet, transferFromHot } from '../accounts/hot-wallet';
 import { debit } from '../accounts/ledger';
 import { securex } from '../securex.service';
@@ -8,7 +8,7 @@ import { getMission } from '../controller.service';
 import { dealTokenOf } from '../fiat/banks';
 import type { SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
-import { SecurexSettlement } from './settlement';
+import { SecurexSettlement, type SettlementDeps } from './settlement';
 
 /**
  * The live wiring for SecureX settlement: the deployment's chain client and
@@ -26,6 +26,20 @@ export function securexClient(token?: string | null): Securex {
   const cfg = securex();
   if (!cfg) throw new Error('this deployment has no SecureX configuration');
   return token ? cfg.sx.withToken(token) : cfg.sx;
+}
+
+let reader: ethers.JsonRpcProvider | undefined;
+
+/**
+ * A read-only view of the chain, for what became of a transaction (an
+ * inspection fee charge left unconfirmed). One per process: every live
+ * provider polls the node on a timer.
+ */
+export function securexReader(): ethers.JsonRpcProvider {
+  const cfg = securex();
+  const rpc = process.env.SECUREX_RPC;
+  if (!cfg || !rpc) throw new Error('this deployment has no SecureX configuration');
+  return (reader ??= makeProvider(rpc, cfg.chainId));
 }
 
 export async function securexEnv(token?: string | null): Promise<SecurexEnv> {
@@ -53,7 +67,14 @@ export function dealKeyLookup(repo: DealRepository) {
     keyAddress((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any);
 }
 
-export function securexSettlement(repo: DealRepository, token?: string | null): SecurexSettlement {
+/**
+ * `overrides` replaces some of the live wiring for one use: the inspection
+ * fee's charge (inspections/securex-fund.ts) pays with the one buyer
+ * signature it checked, and through a client that marks the hand-off.
+ */
+export function securexSettlement(
+  repo: DealRepository, token?: string | null, overrides: Partial<SettlementDeps> = {},
+): SecurexSettlement {
   return new SecurexSettlement({
     sx: securexClient(token),
     env: () => securexEnv(token),
@@ -74,6 +95,7 @@ export function securexSettlement(repo: DealRepository, token?: string | null): 
       await debit({ userId: deal.buyerId, kind: 'DEAL_FUND', amount: ethers.formatUnits(missing, env.decimals), ref: deal.id, dealId: deal.id });
       await transferFromHot(hw, buyerAddress, missing);
     } : undefined,
+    ...overrides,
   });
 }
 

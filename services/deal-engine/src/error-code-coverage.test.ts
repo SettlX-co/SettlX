@@ -57,6 +57,7 @@ function webClientSource(): string {
 const LITERAL_CODE_SOURCES = [
   SERVER, join(__dirname, 'modes-guards.ts'), join(__dirname, 'deal-cancel.ts'), join(__dirname, 'fiat', 'desk.ts'),
   join(__dirname, 'inspections', 'release-gate.ts'), join(__dirname, 'inspections', 'order-machine.ts'),
+  join(__dirname, 'inspections', 'routes.ts'),
 ];
 const MODES = join(__dirname, 'modes.ts');
 
