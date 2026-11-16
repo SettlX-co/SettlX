@@ -14,6 +14,7 @@ import {
 } from './components/StatusPill';
 import { DealTimeline } from './components/DealTimeline';
 import { InspectionsSection } from './components/InspectionsSection';
+import { TopUpPanel } from './components/TopUpPanel';
 import { inspectionRefusal } from './inspection-refusal';
 import { Tabs } from './components/Tabs';
 import type { TabItem } from './components/Tabs';
@@ -1381,6 +1382,11 @@ export function DealDetail({ id, onBack, onProfile }: {
           </>
         )}
       </section>
+
+      {deal.settlementChain === 'securex' && (state === 'ACTIVE' || state === 'DISPUTED') && (
+        <TopUpPanel dealId={deal.id} currency={deal.rail === 'FIAT' && deal.currency ? deal.currency : deal.fundingCurrency}
+          isBuyer={isBuyer} onChanged={reload} />
+      )}
 
       {inspections && inspections.milestones.length > 0 && (
         <InspectionsSection deal={deal} data={inspections} me={me} onChanged={reload} />

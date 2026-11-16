@@ -2195,5 +2195,33 @@
       "refundPaidLine": "已于 {{date}} 支付，编号 {{reference}}",
       "saved": "已保存。"
     }
+  },
+  "topUp": {
+    "title": "担保金",
+    "left": "担保金余额：{{amount}} {{currency}}",
+    "leftUnknown": "暂时无法读取担保金余额。",
+    "hint": "追加担保金以支付超出余额的费用，例如检验费。交易未用完的部分将在交易结束时退还给您。",
+    "amount": "金额（{{currency}}）",
+    "submit": "追加",
+    "done": "担保金已追加。",
+    "history": "追加记录",
+    "status": {
+      "SIGNED": "处理中",
+      "DONE": "已追加",
+      "UNCONFIRMED": "未确认",
+      "FAILED": "失败",
+      "VOID": "已作废"
+    },
+    "voidNote": "已无法完成：已扣除的款项已退回您的账户，交易地址上的资金将随归集退回。",
+    "pending": "一笔 {{amount}} {{currency}} 的追加已发出但未确认。它只能成功一次：请重新发送以完成它。",
+    "retry": "重新发送",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "您的交易地址没有这笔金额。公开交易只能用其交易地址已持有的资金追加。{{detail}}",
+      "TOPUP_STALE": "另一笔追加已先完成：请重新签名。",
+      "TOPUP_PENDING": "该交易另有一笔追加待处理：请先完成那一笔。{{detail}}",
+      "TOPUP_UNCONFIRMED": "追加已发出但未确认。它只能成功一次：SettlX 正在确认，请勿再发送一笔。",
+      "TOPUP_REFUSED": "托管合约现在不接受该交易的追加：交易未生效，或交易密钥不是托管合约中的买方。未扣除任何款项。{{detail}}",
+      "TOPUP_VOID": "这笔追加已无法完成。已扣除但未进入担保金的款项已退回您的账户，交易地址上的资金将随归集退回。{{detail}}"
+    }
   }
 }

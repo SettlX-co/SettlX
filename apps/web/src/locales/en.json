@@ -2195,5 +2195,33 @@
       "refundPaidLine": "Paid on {{date}}, ref. {{reference}}",
       "saved": "Saved."
     }
+  },
+  "topUp": {
+    "title": "Guaranty fund",
+    "left": "Left in the fund: {{amount}} {{currency}}",
+    "leftUnknown": "What is left in the fund could not be read right now.",
+    "hint": "Add to the fund to pay a cost above what is left, an inspection for example. What the deal does not spend comes back to you when it closes.",
+    "amount": "Amount ({{currency}})",
+    "submit": "Top up",
+    "done": "The fund has been topped up.",
+    "history": "Top-ups",
+    "status": {
+      "SIGNED": "In progress",
+      "DONE": "Added",
+      "UNCONFIRMED": "Not confirmed",
+      "FAILED": "Failed",
+      "VOID": "Void"
+    },
+    "voidNote": "No longer possible: what was taken is back in your account, and anything on your deal address comes back with the sweep.",
+    "pending": "A top-up of {{amount}} {{currency}} was sent but not confirmed. It can land only once: send it again to settle it.",
+    "retry": "Send it again",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "Your deal address does not hold this amount. A public deal is topped up only from what its deal address already holds. {{detail}}",
+      "TOPUP_STALE": "Another top-up came first: sign again.",
+      "TOPUP_PENDING": "Another top-up of this deal is pending: settle that one first. {{detail}}",
+      "TOPUP_UNCONFIRMED": "The top-up was sent but not confirmed. It can land only once: SettlX is confirming it, do not send another.",
+      "TOPUP_REFUSED": "The escrow does not accept a top-up for this deal now: it is not live, or the deal key is not the escrow's buyer. Nothing was taken. {{detail}}",
+      "TOPUP_VOID": "This top-up can no longer complete. What was taken and never reached the fund is back in your account, and anything on your deal address comes back with the sweep. {{detail}}"
+    }
   }
 }

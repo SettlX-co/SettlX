@@ -891,6 +891,17 @@ export interface InspectionOfferInput {
   company: string; price: string; currency: string; providerRef: string | null; proposedDate: string | null;
   validUntil: string | null; accreditation: string | null; rating: string | null; includes: string | null; excludes: string | null;
 }
+// ---- The guaranty fund of a live SecureX deal, and the buyer's top-ups (server: /v1/deals/:id/securex/top-ups)
+// VOID is terminal: the deal stopped accepting top-ups; what was taken and never delivered is back in the buyer's account.
+export interface FundTopUp {
+  id: string; seq: number; amount: string; status: 'SIGNED' | 'DONE' | 'UNCONFIRMED' | 'FAILED' | 'VOID';
+  source: string | null; txHash: string | null; createdAt: string;
+}
+export interface FundTopUps { left: string | null; topUps: FundTopUp[] }
+type SignablePayload = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
+export interface TopUpSignPayload {
+  seq: number; retry: boolean; amount: string; permitDeadline: string | number; permit: SignablePayload; topUp: SignablePayload;
+}
 export interface DealDocument {
   id: string; filename: string; sha256: string; uploadedBy: string; uploadedAt: string;
 }
@@ -1457,6 +1468,12 @@ export const api = {
   /** An accepted order whose fee charge was left unconfirmed: asks the chain again, never charges. */
   reconcileInspectionCharge: (orderId: string) =>
     req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/reconcile-charge`, {}),
+  // ---- The guaranty fund (components/TopUpPanel.tsx)
+  fundTopUps: (dealId: string) => req<FundTopUps>('GET', `/v1/deals/${dealId}/securex/top-ups`),
+  topUpSignPayload: (dealId: string, amount: string) =>
+    req<TopUpSignPayload>('GET', `/v1/deals/${dealId}/securex/top-ups/sign?amount=${encodeURIComponent(amount)}`),
+  topUpFund: (dealId: string, body: { amount: string; seq: number; permitDeadline: number; permitSignature: string; topUpSignature: string }) =>
+    req<{ txHash: string; seq: number; left: string | null }>('POST', `/v1/deals/${dealId}/securex/top-ups`, body),
 
   // operator treasury overview: live escrow TVL + platform fee account balances
   treasuryOverview: () => req<{

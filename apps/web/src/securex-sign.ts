@@ -80,6 +80,22 @@ export async function signOfferFee(dealId: string, orderId: string, offerId: str
 }
 
 /**
+ * Add to the guaranty fund: sign, with this deal's key, the permit for
+ * exactly the amount and the TopUpBuffer message the escrow checks, both as
+ * the server returns them (GET .../top-ups/sign) and verifies on the POST.
+ * The server relays both; the buyer sends nothing from this browser.
+ */
+export async function signTopUp(dealId: string, amount: string) {
+  if (!isUnlocked()) throw new LockedError();
+  // The return permit takes the address's first permit nonce, as for every other step.
+  await ensureReturnPermit(dealId);
+  const p = await withDealKey(dealId, () => api.topUpSignPayload(dealId, amount));
+  const permitSignature = await signTypedDataForDeal(dealId, p.permit.domain, p.permit.types, p.permit.value);
+  const topUpSignature = await signTypedDataForDeal(dealId, p.topUp.domain, p.topUp.types, p.topUp.value);
+  return { amount: p.amount, seq: p.seq, permitDeadline: Number(p.permitDeadline), permitSignature, topUpSignature };
+}
+
+/**
  * Run `fn`, registering this deal's key first if the server asks for it.
  * For the steps that need the key's address before anything is signed:
  * opening a deposit, reading a balance.

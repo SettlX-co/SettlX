@@ -2195,5 +2195,33 @@
       "refundPaidLine": "Payé le {{date}}, réf. {{reference}}",
       "saved": "Enregistré."
     }
+  },
+  "topUp": {
+    "title": "Fonds de garantie",
+    "left": "Reste dans le fonds : {{amount}} {{currency}}",
+    "leftUnknown": "Le solde du fonds n’a pas pu être lu pour l’instant.",
+    "hint": "Complétez le fonds pour payer un coût supérieur à ce qui reste, une inspection par exemple. Ce que l’opération ne dépense pas vous revient à sa clôture.",
+    "amount": "Montant ({{currency}})",
+    "submit": "Compléter",
+    "done": "Le fonds a été complété.",
+    "history": "Compléments",
+    "status": {
+      "SIGNED": "En cours",
+      "DONE": "Ajouté",
+      "UNCONFIRMED": "Non confirmé",
+      "FAILED": "Échoué",
+      "VOID": "Annulé"
+    },
+    "voidNote": "Plus possible : ce qui a été prélevé est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage.",
+    "pending": "Un complément de {{amount}} {{currency}} a été envoyé sans confirmation. Il ne peut aboutir qu’une fois : renvoyez-le pour le régler.",
+    "retry": "Le renvoyer",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "Votre adresse d’opération ne détient pas ce montant. Une opération publique n’est complétée qu’à partir de ce que détient déjà son adresse. {{detail}}",
+      "TOPUP_STALE": "Un autre complément est passé avant : signez à nouveau.",
+      "TOPUP_PENDING": "Un autre complément de cette opération est en attente : réglez-le d’abord. {{detail}}",
+      "TOPUP_UNCONFIRMED": "Le complément a été envoyé sans confirmation. Il ne peut aboutir qu’une fois : SettlX le confirme, n’en envoyez pas un autre.",
+      "TOPUP_REFUSED": "Le séquestre n’accepte pas de complément pour cette opération maintenant : elle n’est pas active, ou la clé de l’opération n’est pas celle de l’acheteur du séquestre. Rien n’a été prélevé. {{detail}}",
+      "TOPUP_VOID": "Ce complément ne peut plus aboutir. Ce qui a été prélevé sans atteindre le fonds est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage. {{detail}}"
+    }
   }
 }
