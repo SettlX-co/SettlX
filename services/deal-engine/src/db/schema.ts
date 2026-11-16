@@ -483,6 +483,15 @@ export const milestones = pgTable('milestones', {
   txHash: text('tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  // Inspection terms (inspections/): set by the buyer while DRAFT, the site and
+  // window by the seller (or the buyer) until the seller accepts; fixed after.
+  inspectionRequired: boolean('inspection_required').notNull().default(false),
+  inspectionScopes: jsonb('inspection_scopes').notNull().default([]),
+  inspectionCriteria: jsonb('inspection_criteria'),     // sealed: crypto/schema-map.ts
+  inspectionGoods: jsonb('inspection_goods'),           // { quantity, unit, packing, packingDetail }, sealed
+  inspectionSite: jsonb('inspection_site'),             // sealed: crypto/schema-map.ts
+  inspectionWindow: jsonb('inspection_window'),         // { from, to }, ISO dates
+  inspectionWaivedAt: timestamp('inspection_waived_at', { withTimezone: true }),
 });
 
 export const dealDocuments = pgTable('deal_documents', {
@@ -706,6 +715,97 @@ export const inspectionMissions = pgTable('inspection_missions', {
   paidAt: timestamp('paid_at', { withTimezone: true }),
 }, (t) => ({
   uniqMilestone: unique('inspection_missions_milestone_key').on(t.milestoneId),
+}));
+
+// Inspections ordered through Outspection (drizzle/0037_inspection_orders.sql).
+// One live order per inspected milestone; `chargeSlot` gives each order of a
+// milestone its own guaranty-fund charge nonce (securex/nonces.ts).
+export const inspectionOrders = pgTable('inspection_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  milestoneSeq: integer('milestone_seq').notNull(),
+  provider: text('provider').notNull().default('manual'),   // manual | outspection
+  externalRef: text('external_ref'),                         // Outspection's request id
+  status: text('status').notNull().default('REQUESTED'),
+  acceptedOfferId: uuid('accepted_offer_id'),
+  feeAmount: numeric('fee_amount', { precision: 20, scale: 2 }),
+  chargeSlot: integer('charge_slot').notNull(),
+  chargeTx: text('charge_tx'),
+  scheduledFor: date('scheduled_for'),
+  verdict: text('verdict'),                                  // PASS | CONDITIONAL | FAIL
+  conditionalAcceptedAt: timestamp('conditional_accepted_at', { withTimezone: true }),
+  cancellationFee: numeric('cancellation_fee', { precision: 20, scale: 2 }),
+  // What a cancellation after acceptance leaves owing the buyer, paid back by
+  // SettlX outside the escrow (it cannot put money back into the fund).
+  refundDue: numeric('refund_due', { precision: 20, scale: 2 }),
+  refundPaidAt: timestamp('refund_paid_at', { withTimezone: true }),
+  refundRef: text('refund_ref'),                            // the payment's bank reference or transaction
+  inviteList: jsonb('invite_list').notNull().default([]),   // API phase: inspectors the buyer invites
+  reinspectionOf: uuid('reinspection_of'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  liveUniq: uniqueIndex('inspection_orders_live_uniq').on(t.dealId, t.milestoneSeq)
+    .where(sql`status not in ('CLOSED', 'CANCELLED')`),
+  slotUniq: unique('inspection_orders_slot_unique').on(t.dealId, t.milestoneSeq, t.chargeSlot),
+  byStatus: index('inspection_orders_status_idx').on(t.status),
+}));
+
+export const inspectionOffers = pgTable('inspection_offers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orderId: uuid('order_id').notNull(),
+  // Denormalised from the order: it derives the per-deal key, and erasure deletes by it.
+  dealId: uuid('deal_id').notNull(),
+  company: text('company').notNull(),
+  providerRef: text('provider_ref'),
+  price: numeric('price', { precision: 20, scale: 2 }).notNull(),
+  currency: text('currency').notNull(),
+  includes: text('includes'),
+  excludes: text('excludes'),
+  proposedDate: date('proposed_date'),
+  accreditation: text('accreditation'),
+  rating: numeric('rating', { precision: 3, scale: 2 }),
+  validUntil: date('valid_until'),
+  status: text('status').notNull().default('OPEN'),          // OPEN | ACCEPTED | DECLINED | EXPIRED
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byOrder: index('inspection_offers_order_idx').on(t.orderId),
+}));
+
+export const inspectionResults = pgTable('inspection_results', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orderId: uuid('order_id').notNull(),
+  dealId: uuid('deal_id').notNull(),
+  // The criterion's place in the milestone's list: rows written in one
+  // transaction share created_at, so it cannot order them.
+  position: integer('position').notNull(),
+  criterion: text('criterion').notNull(),
+  measured: text('measured').notNull(),
+  limit: text('limit_value'),
+  ok: boolean('ok').notNull(),
+  comment: text('comment'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byOrder: index('inspection_results_order_idx').on(t.orderId),
+}));
+
+export const inspectionFiles = pgTable('inspection_files', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orderId: uuid('order_id').notNull(),
+  dealId: uuid('deal_id').notNull(),
+  kind: text('kind').notNull(),                              // REPORT_PDF | PHOTO | LAB_CERT | OTHER
+  filename: text('filename').notNull(),
+  // `<scheme>:<key>` in the private blob store (blob-store.ts), like LC documents.
+  storageRef: text('storage_ref').notNull(),
+  iv: text('iv').notNull(),
+  authTag: text('auth_tag').notNull(),
+  sha256: text('sha256').notNull(),                          // of the plaintext; anchored in the audit chain
+  version: integer('version').notNull(),
+  uploadedBy: text('uploaded_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  versionUniq: unique('inspection_files_version_unique').on(t.orderId, t.kind, t.version),
+  byDeal: index('inspection_files_deal_idx').on(t.dealId),
 }));
 
 export const lcPresentedDocuments = pgTable('lc_presented_documents', {

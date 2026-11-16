@@ -85,6 +85,11 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // `claimedBy` is NOT here: it holds 'BUYER' | 'SELLER' | 'INSPECTOR'. See
     // the note on party/enum columns below.
     text: ['title', 'description', 'disputeReason'],
+    // The inspection criteria, quantity and packing are contract terms; the
+    // site names a facility, a person and their phone number. The scopes and
+    // the window are not here: a short enum list and two dates, which
+    // nothing reads in SQL.
+    json: ['inspectionCriteria', 'inspectionGoods', 'inspectionSite'],
   },
   inspection_missions: {
     idColumn: 'id',
@@ -95,6 +100,35 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // reveals routing and counterparty facilities. It is the most revealing
     // column in the schema and the least obvious.
     json: ['photos'],
+  },
+  // The order's own fields are structural (status, slot, amounts, dates)
+  // except the reference of SettlX's refund payment to the buyer: a bank
+  // reference names the buyer's account movements. `externalRef` (the
+  // Outspection request id) and `chargeTx` stay clear: an operator reads the
+  // one off outspection.com and the other is public on chain.
+  inspection_orders: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['refundRef'],
+  },
+  // What an inspection company offers is commercially sensitive; `price`,
+  // `currency`, dates and `status` stay structural (compared and sorted).
+  inspection_offers: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['company', 'includes', 'excludes', 'accreditation'],
+  },
+  // A result says what the goods measured against the contract.
+  inspection_results: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['criterion', 'measured', 'limit', 'comment'],
+  },
+  // As deal_documents: a trade filename carries vessel, commodity and port.
+  inspection_files: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['filename'],
   },
   deal_documents: {
     idColumn: 'id',

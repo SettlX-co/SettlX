@@ -41,7 +41,7 @@ const PER_DEAL_ADDRESSES = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase
  * 500. Checking both keeps working whichever shape a given drizzle/driver
  * version hands back.
  */
-function pgErrorCode(e: unknown): string | undefined {
+export function pgErrorCode(e: unknown): string | undefined {
   const err = e as { code?: unknown; cause?: { code?: unknown } } | undefined;
   return (err?.code as string | undefined) ?? (err?.cause?.code as string | undefined);
 }
@@ -3440,6 +3440,8 @@ export class DealRepository {
       .where(eq(schema.depositIntents.dealId, dealId));
     const lcDocs = await db.select({ ref: schema.lcPresentedDocuments.storageRef }).from(schema.lcPresentedDocuments)
       .where(eq(schema.lcPresentedDocuments.dealId, dealId));
+    const inspectionFiles = await db.select({ ref: schema.inspectionFiles.storageRef }).from(schema.inspectionFiles)
+      .where(eq(schema.inspectionFiles.dealId, dealId));
     await db.transaction(async (tx) => {
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
@@ -3454,6 +3456,11 @@ export class DealRepository {
       await tx.delete(schema.generatedDocuments).where(eq(schema.generatedDocuments.dealId, dealId));
       await tx.delete(schema.lcPresentedDocuments).where(eq(schema.lcPresentedDocuments.dealId, dealId));
       await tx.delete(schema.inspectionMissions).where(eq(schema.inspectionMissions.dealId, dealId));
+      // An inspection's offers, results and files go before the orders they reference.
+      await tx.delete(schema.inspectionOffers).where(eq(schema.inspectionOffers.dealId, dealId));
+      await tx.delete(schema.inspectionResults).where(eq(schema.inspectionResults.dealId, dealId));
+      await tx.delete(schema.inspectionFiles).where(eq(schema.inspectionFiles.dealId, dealId));
+      await tx.delete(schema.inspectionOrders).where(eq(schema.inspectionOrders.dealId, dealId));
       await tx.delete(schema.bufferLedger).where(eq(schema.bufferLedger.dealId, dealId));
       await tx.delete(schema.bankTransferRequests).where(eq(schema.bankTransferRequests.dealId, dealId));
       // The deal's own audit chain goes too: event names, actors and times
@@ -3479,6 +3486,7 @@ export class DealRepository {
     secretCache.set(dealId, { v: 'erased', at: Date.now() });
     // Stored files go last: a failure here leaves an unreadable blob, not a readable deal.
     for (const d of lcDocs) await deleteBlob(d.ref).catch(() => {});
+    for (const f of inspectionFiles) await deleteBlob(f.ref).catch(() => {});
     // That it happened, and nothing else: the platform log keeps the id only.
     await this.writeAudit(null, 'system', 'DEAL_ERASED', { dealId });
   }

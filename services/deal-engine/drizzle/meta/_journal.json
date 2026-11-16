@@ -260,6 +260,13 @@
       "when": 1793437200000,
       "tag": "0036_platform_modes_c",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793523600000,
+      "tag": "0037_inspection_orders",
+      "breakpoints": true
     }
   ]
 }
