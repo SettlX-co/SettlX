@@ -85,23 +85,29 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
   let erased = 0;
+  // Each pass says why each deal it leaves waits (one line: a deal is looked
+  // at once a pass): a deal that never goes must not look like one the eraser
+  // never saw. Reasons only, never an address, an amount or a signature.
+  const waits = (id: string, reason: string) => log(`deal ${id}: not erased yet: ${reason}`);
   for (const c of await d.candidates()) {
     // Platform modes, part A: a public deal is never shredded, on chain or
-    // here. Skipped first; eraseDeal refuses it again as the last line.
+    // here. Skipped first, and silently: it waits on nothing. eraseDeal
+    // refuses it again as the last line.
     if (c.privacy === 'PUBLIC') continue;
-    if (now() - c.closedAt.getTime() < d.graceMs) continue;
+    if (now() - c.closedAt.getTime() < d.graceMs) { waits(c.id, 'within the grace period'); continue; }
     try {
       let on = await d.readDeal(c.id);
-      if (!CLOSED.includes(on.state)) continue;
-      if ((await d.pendingWithdrawals(c.id)) > 0) continue;
+      if (!CLOSED.includes(on.state)) { waits(c.id, 'not closed on the escrow'); continue; }
+      if ((await d.pendingWithdrawals(c.id)) > 0) { waits(c.id, 'a withdrawal is still running'); continue; }
       // A confirmed wire not issued yet is money on its way to a deal
       // address: neither the escrow nor the deal's keys may go before it lands.
-      if ((await d.unissuedArrivals(c.id)) > 0) continue;
+      if ((await d.unissuedArrivals(c.id)) > 0) { waits(c.id, 'a confirmed wire is not issued yet'); continue; }
       // Retried each pass: the deal goes once the order is closed, the refund recorded, the top-up settled.
-      if (owedOnInspectionsOrTopUps(await d.inspectionsAndTopUps(c.id))) continue;
+      const owed = owedOnInspectionsOrTopUps(await d.inspectionsAndTopUps(c.id));
+      if (owed) { waits(c.id, owed); continue; }
       if (on.buyer !== ZERO) {
         // Not purged yet: nothing may be left to withdraw.
-        if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) continue;
+        if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) { waits(c.id, 'money is left on a deal address'); continue; }
         if (on.state !== 'Shredded') {
           const party = await d.partyAttestation(c.id);
           if (!party) {

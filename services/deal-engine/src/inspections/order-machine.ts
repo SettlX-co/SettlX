@@ -328,8 +328,12 @@ async function recordCharge(
   const done = await ctx.store.updateOrder(o.id, INSPECTION_ORDER_STATUSES, { chargeTx: txHash });
   if (!done) throw new InspectionRefused({ status: 404, message: 'inspection order not found' });
   if (done.status !== 'ACCEPTED' || done.acceptedOfferId !== offer.id) {
-    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_LATE', { orderId: o.id, offerId: offer.id, chargeTx: txHash, status: done.status });
-    return done;
+    const kept = await keepLateFee(ctx, done, offer);
+    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_LATE', {
+      orderId: o.id, offerId: offer.id, chargeTx: txHash, status: kept.status,
+      ...(kept.refundDue !== done.refundDue ? { refundDue: kept.refundDue } : {}),
+    });
+    return kept;
   }
   await ctx.store.setOfferStatus([offer.id], 'ACCEPTED');
   const others = (await ctx.store.offers(o.id)).filter((x) => x.id !== offer.id && x.status === 'OPEN').map((x) => x.id);
@@ -339,6 +343,22 @@ async function recordCharge(
     chargeSlot: o.chargeSlot, ...(confirmedBy ? { confirmedBy } : {}),
   });
   return done;
+}
+
+/**
+ * A late charge's fee, written on an order no acceptance holds any more, as
+ * what the fund paid for it: handed back (QUOTED, with no fee of its own until
+ * it is accepted again), so that a cancellation owes it back (cancelOrder); or
+ * already cancelled from there, owing nothing until now, so that it owes the
+ * whole fee: Outspection never took that order on. An order with a fee of its
+ * own (an acceptance, or a cancellation that worked out what it owes) is left
+ * as it is.
+ */
+async function keepLateFee(ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer): Promise<InspectionOrder> {
+  if (o.feeAmount !== null || (o.status !== 'QUOTED' && o.status !== 'CANCELLED')) return o;
+  const fee = centsText(cents(offer.price));
+  const patch = o.status === 'QUOTED' ? { feeAmount: fee } : { feeAmount: fee, refundDue: fee };
+  return (await ctx.store.updateOrder(o.id, [o.status], patch)) ?? (await ctx.store.order(o.id)) ?? o;
 }
 
 /**
@@ -488,12 +508,18 @@ export type CloseReason = 'RELEASED' | 'REINSPECTION' | 'OPERATOR';
  * REPORTED) nor replaced (reopen needs a FAIL), and the milestone would stay
  * behind INSPECTION_CONDITIONAL_OPEN with a waiver its only way out. A
  * release closes it whatever the answer: the gate already let it through.
+ * `dealOver`: the deal is no longer ACTIVE or DISPUTED (refunded, or settled
+ * through its other milestones), so no release will ever come to close the
+ * order, the answer no longer decides anything, and an order left open would
+ * keep the eraser from the deal for ever (rails/eraser.ts).
  */
 export async function closeOrder(
-  ctx: MachineCtx, orderId: string, actor: string, reason: CloseReason, milestoneWaived = false,
+  ctx: MachineCtx, orderId: string, actor: string, reason: CloseReason,
+  { milestoneWaived = false, dealOver = false }: { milestoneWaived?: boolean; dealOver?: boolean } = {},
 ): Promise<InspectionOrder> {
   const o = await orderOr404(ctx, orderId);
-  if (reason !== 'RELEASED' && o.status === 'REPORTED' && o.verdict === 'CONDITIONAL' && !o.conditionalAcceptedAt && !milestoneWaived) {
+  const answered = !!o.conditionalAcceptedAt || milestoneWaived || dealOver;
+  if (reason !== 'RELEASED' && o.status === 'REPORTED' && o.verdict === 'CONDITIONAL' && !answered) {
     throw refused(409, 'INSPECTION_CONDITIONAL_UNANSWERED',
       'the buyer has not yet answered this conditional result (accepted it with reserve or waived the inspection): it cannot be closed before');
   }
@@ -506,6 +532,9 @@ const CANCELLABLE: readonly InspectionOrderStatus[] = ['REQUESTED', 'QUOTING', '
 const cents = (s: string): bigint => ethers.parseUnits(s, 2);
 const centsText = (v: bigint): string => `${v / 100n}.${(v % 100n).toString().padStart(2, '0')}`;
 
+/** Whether the fund paid an order's charge nonce: null where the deal has no escrow to ask. */
+export type ChargeCheck = Pick<FundPort, 'chargeExecuted'> | null;
+
 /**
  * Any order before its report can be cancelled, an ACCEPTED one once its
  * charge is recorded (otherwise what is owed back is not known). Free before the buyer
@@ -514,15 +543,34 @@ const centsText = (v: bigint): string => `${v / 100n}.${(v % 100n).toString().pa
  * that, and the rest is owed back to the buyer. The escrow cannot put money
  * back into the fund, so the order records it as refundDue and SettlX pays it
  * by an operator payment (recordRefundPaid).
+ *
+ * A QUOTED order can have been charged too: an acceptance handed back whose
+ * charge landed after (INSPECTION_CHARGE_LATE, keepLateFee). What the fund
+ * paid is then owed back whole. So a charge recorded on the order (chargeTx),
+ * or its charge nonce seen used (`fund`), counts as charged whatever the
+ * status; a used nonce with no charge recorded says a charge happened but not
+ * how much it took, and the cancellation is refused rather than owe nothing.
  */
-export async function cancelOrder(ctx: MachineCtx, orderId: string, actor: string, cancellationFee: string | null): Promise<InspectionOrder> {
+export async function cancelOrder(
+  ctx: MachineCtx, orderId: string, actor: string, cancellationFee: string | null, fund: ChargeCheck,
+): Promise<InspectionOrder> {
   const o = await orderOr404(ctx, orderId);
   if (!CANCELLABLE.includes(o.status)) wrongStatus(o, 'be cancelled');
   // Without a recorded charge the fund may or may not have paid, so what is owed back cannot be worked out: check the charge first.
   if (awaitsCharge(o)) throw chargeNotConfirmed();
-  const charged = o.status === 'ACCEPTED' || o.status === 'SCHEDULED';
+  // Outspection took the order on: its terms may keep part of the fee.
+  const engaged = o.status === 'ACCEPTED' || o.status === 'SCHEDULED';
+  const charged = engaged || o.chargeTx !== null;
+  // Only a QUOTED order can have been accepted before (and handed back): no charge nonce is used before that.
+  if (!charged && o.status === 'QUOTED' && fund && (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot))) {
+    throw refused(409, 'INSPECTION_CHARGE_UNCONFIRMED',
+      'the guaranty fund was charged for this order but the charge is not recorded on it: what is owed back is not known yet');
+  }
+  if (charged && o.feeAmount === null) {
+    throw refused(409, 'INSPECTION_CHARGE_UNCONFIRMED', 'a charge is recorded on this order without its fee: what is owed back is not known');
+  }
   let kept: string | null = null;
-  if (charged) {
+  if (engaged) {
     if (cancellationFee === null || !MONEY_RE.test(cancellationFee)) throw bad('enter what Outspection kept for the cancellation (0 if nothing)');
     if (cents(cancellationFee) > cents(o.feeAmount ?? '0')) throw bad(`the cancellation fee cannot be more than the ${o.feeAmount} charged`);
     kept = cancellationFee;
@@ -597,7 +645,7 @@ export async function reopen(ctx: MachineCtx, dealId: string, m: MilestoneInspec
 const UNCOMMITTED: readonly InspectionOrderStatus[] = ['REQUESTED', 'QUOTING', 'QUOTED'];
 
 /** The buyer gives up the inspection on a milestone: an explicit, audited waiver that opens the release gate. */
-export async function waive(ctx: MachineCtx, dealId: string, m: MilestoneInspection, actor: string): Promise<void> {
+export async function waive(ctx: MachineCtx, dealId: string, m: MilestoneInspection, actor: string, fund: ChargeCheck): Promise<void> {
   if (!m.inspectionRequired) throw new InspectionRefused({ status: 409, message: 'this milestone has no inspection to waive' });
   if (m.inspectionWaivedAt) return;
   const live = (await ctx.store.ordersOf(dealId, m.seq)).find((o) => !INSPECTION_ORDER_ENDED.includes(o.status));
@@ -608,7 +656,7 @@ export async function waive(ctx: MachineCtx, dealId: string, m: MilestoneInspect
   await ctx.audit(dealId, actor, 'INSPECTION_WAIVED', { seq: m.seq });
   if (live && UNCOMMITTED.includes(live.status)) {
     try {
-      await cancelOrder(ctx, live.id, actor, null);
+      await cancelOrder(ctx, live.id, actor, null, fund);
     } catch (e) {
       // The waiver stands; the order moved under us (a quote, an acceptance) and stays for an operator to settle.
       ctx.logError?.({ err: (e as Error).message, orderId: live.id }, 'the order could not be cancelled at the waiver');

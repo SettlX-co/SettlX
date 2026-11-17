@@ -96,6 +96,15 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
    * `seesRefundRef`: the caller is the buyer or SettlX. The refund's bank reference names the buyer's account
    * movements (sealed for that reason, crypto/schema-map.ts): the seller sees that the refund was paid, not how.
    */
+  /**
+   * Whether the escrow took an order's charge nonce, for a cancellation
+   * (order-machine.ts cancelOrder). The fund is built only when asked: most
+   * cancellations need no chain read.
+   */
+  const chargeCheck = (deal: any): machine.ChargeCheck => (d.isSecurex(deal)
+    ? { chargeExecuted: async (seq, slot) => (await d.fund(deal)).chargeExecuted(seq, slot) }
+    : null);
+
   const orderView = async (order: InspectionOrder, seesRefundRef: boolean) => {
     const [offers, results, files] = await Promise.all([
       machine.currentOffers(d.ctx, order.id), d.store.results(order.id), d.store.files(order.id),
@@ -264,7 +273,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!m) return notFound(reply, 'milestone not found');
     if (m.state === 'RELEASED') return reply.code(409).send({ error: 'this milestone is already released' });
     try {
-      await machine.waive(d.ctx, deal.id, toMilestoneInspection(m), actorOf(u));
+      await machine.waive(d.ctx, deal.id, toMilestoneInspection(m), actorOf(u), chargeCheck(deal));
       return reply.send({ ok: true });
     } catch (e) { return sendRefusal(reply, e); }
   });
@@ -394,12 +403,14 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     return machine.publishReport(d.ctx, o.id, toMilestoneInspection(m).inspectionCriteria ?? [],
       { verdict: String(b.verdict ?? ''), results: Array.isArray(b.results) ? b.results : [] }, actor);
   });
-  operatorStep('/v1/inspections/orders/:oid/cancel', (o, b, actor) =>
+  operatorStep('/v1/inspections/orders/:oid/cancel', (o, b, actor, deal) =>
     machine.cancelOrder(d.ctx, o.id, actor, b.cancellationFee === undefined || b.cancellationFee === null || b.cancellationFee === ''
-      ? null : String(b.cancellationFee)));
-  operatorStep('/v1/inspections/orders/:oid/close', async (o, _b, actor) => {
+      ? null : String(b.cancellationFee), chargeCheck(deal)));
+  operatorStep('/v1/inspections/orders/:oid/close', async (o, _b, actor, deal) => {
     const m = await d.repo.getMilestone(o.dealId, o.milestoneSeq);
-    return machine.closeOrder(d.ctx, o.id, actor, 'OPERATOR', !!m?.inspectionWaivedAt);
+    return machine.closeOrder(d.ctx, o.id, actor, 'OPERATOR', {
+      milestoneWaived: !!m?.inspectionWaivedAt, dealOver: deal.state !== 'ACTIVE' && deal.state !== 'DISPUTED',
+    });
   });
   // SettlX paid the buyer back what a cancellation after acceptance left owing, outside the escrow.
   operatorStep('/v1/inspections/orders/:oid/refund-paid', (o, b, actor) =>

@@ -123,3 +123,42 @@ describe('a deal that still owes on its inspections or top-ups', () => {
     expect(w.calls).toContain('erase');
   });
 });
+
+describe('why a deal is not erased yet', () => {
+  function logged(over: Parameters<typeof world>[0]) {
+    const w = world(over);
+    const lines: string[] = [];
+    w.deps.log = (msg) => { lines.push(msg); };
+    return { w, lines };
+  }
+
+  // Without a line, a deal that never goes looks like a deal the eraser never saw.
+  it.each([
+    ['the grace period lasts', { closedAgoMs: 1_000 }, 'within the grace period'],
+    ['the escrow has not closed it', { state: 'Active' }, 'not closed on the escrow'],
+    ['a withdrawal runs', { pending: 1 }, 'a withdrawal is still running'],
+    ['a confirmed wire is not issued', { unissued: 1 }, 'a confirmed wire is not issued yet'],
+    ['money is left on a deal address', { balances: { '0xS': 1n } }, 'money is left on a deal address'],
+    ['an inspection order is open', { inspections: { orders: [{ status: 'REPORTED', refundDue: null, refundPaidAt: null }], topUps: [] } }, 'an inspection order is still open'],
+    ['a top-up is not settled', { inspections: { orders: [], topUps: [{ status: 'UNCONFIRMED' }] } }, 'a guaranty-fund top-up is not settled'],
+  ] as const)('says so, at most once a pass, when %s', async (_what, over, reason) => {
+    const { w, lines } = logged(over as any);
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+    expect(lines).toEqual([`deal d1: not erased yet: ${reason}`]);
+    // The next pass says it again: an operator reading today's log sees why.
+    await eraseClosedDeals(w.deps);
+    expect(lines).toHaveLength(2);
+  });
+
+  it('names no address, amount or signature', async () => {
+    const { w, lines } = logged({ balances: { '0xS': 5n } });
+    await eraseClosedDeals(w.deps);
+    expect(lines.join('\n')).not.toMatch(/0xS|0xB|5n|\b5\b/);
+  });
+
+  it('says nothing of a public deal, which is never erased by design', async () => {
+    const { w, lines } = logged({ privacy: 'PUBLIC' });
+    await eraseClosedDeals(w.deps);
+    expect(lines).toEqual([]);
+  });
+});

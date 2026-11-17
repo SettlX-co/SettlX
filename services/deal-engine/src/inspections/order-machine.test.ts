@@ -549,10 +549,21 @@ describe('the report', () => {
   it('lets the operator close an unanswered conditional result once the buyer waived the inspection, and a release close it', async () => {
     const h = harness();
     const order = await reported(h, 'CONDITIONAL');
-    expect((await closeOrder(h.ctx, order.id, 'op', 'OPERATOR', true)).status).toBe('CLOSED');
+    expect((await closeOrder(h.ctx, order.id, 'op', 'OPERATOR', { milestoneWaived: true })).status).toBe('CLOSED');
     const h2 = harness();
     const other = await reported(h2, 'CONDITIONAL');
     expect((await closeOrder(h2.ctx, other.id, 'system', 'RELEASED')).status).toBe('CLOSED');
+  });
+
+  // A deal refunded, or settled through its other milestones, never releases
+  // this one: nothing else would close the order, and the eraser waits on an
+  // open order for ever.
+  it('lets the operator close an unanswered conditional result once the deal is no longer live', async () => {
+    const h = harness();
+    const order = await reported(h, 'CONDITIONAL');
+    expect((await refusal(closeOrder(h.ctx, order.id, 'op', 'OPERATOR', { dealOver: false }))).code).toBe('INSPECTION_CONDITIONAL_UNANSWERED');
+    expect((await closeOrder(h.ctx, order.id, 'op', 'OPERATOR', { dealOver: true })).status).toBe('CLOSED');
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CLOSED', payload: { reason: 'OPERATOR', verdict: 'CONDITIONAL' } });
   });
 
   it('closes a reported order, once', async () => {
@@ -568,8 +579,8 @@ describe('cancelling', () => {
   it('is free before an offer is accepted, and declines the open offers', async () => {
     const h = harness();
     const { order } = await quoted(h);
-    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '20.00'))).status).toBe(400);
-    expect(await cancelOrder(h.ctx, order.id, 'op', null)).toMatchObject({ status: 'CANCELLED', cancellationFee: null });
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '20.00', null))).status).toBe(400);
+    expect(await cancelOrder(h.ctx, order.id, 'op', null, null)).toMatchObject({ status: 'CANCELLED', cancellationFee: null });
     expect(h.offers[0].status).toBe('DECLINED');
     expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CANCELLED', payload: { from: 'QUOTED', refundDue: null } });
   });
@@ -578,9 +589,9 @@ describe('cancelling', () => {
     const h = harness();
     const { order, offers } = await quoted(h);
     await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
-    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null))).status).toBe(400);
-    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '500.00'))).status).toBe(400);
-    await cancelOrder(h.ctx, order.id, 'op', '150.00');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null, null))).status).toBe(400);
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '500.00', null))).status).toBe(400);
+    await cancelOrder(h.ctx, order.id, 'op', '150.00', null);
     expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', cancellationFee: '150.00', refundDue: '300.00', refundPaidAt: null });
     expect(h.events.at(-1)).toMatchObject({
       eventType: 'INSPECTION_CANCELLED', payload: { feeCharged: '450.00', cancellationFee: '150.00', refundDue: '300.00' },
@@ -590,7 +601,7 @@ describe('cancelling', () => {
   it('is refused once the report is published', async () => {
     const h = harness();
     const order = await reported(h, 'PASS');
-    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_WRONG_STATUS');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0', null))).code).toBe('INSPECTION_WRONG_STATUS');
   });
 });
 
@@ -598,7 +609,7 @@ describe('the refund SettlX owes after a cancellation', () => {
   async function cancelledAfterAcceptance(h: Harness, kept = '150.00') {
     const { order, offers } = await quoted(h);
     await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
-    await cancelOrder(h.ctx, order.id, 'op', kept);
+    await cancelOrder(h.ctx, order.id, 'op', kept, null);
     return order;
   }
 
@@ -637,7 +648,7 @@ describe('a new inspection on the same milestone', () => {
     const h = harness();
     const { order } = await quoted(h);
     expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).code).toBe('INSPECTION_REOPEN_REFUSED');
-    await cancelOrder(h.ctx, order.id, 'op', null);
+    await cancelOrder(h.ctx, order.id, 'op', null, null);
     expect((await reopen(h.ctx, DEAL, milestone(), 'buyer-1')).chargeSlot).toBe(1);
     const h2 = harness();
     await reported(h2, 'PASS');
@@ -652,7 +663,7 @@ describe('a new inspection on the same milestone', () => {
   it('is refused when another order got in first', async () => {
     const h = harness();
     const { order } = await quoted(h);
-    await cancelOrder(h.ctx, order.id, 'op', null);
+    await cancelOrder(h.ctx, order.id, 'op', null, null);
     h.ctx.store.insertOrder = async () => null;
     expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).message).toMatch(/already has an inspection order/);
   });
@@ -661,11 +672,11 @@ describe('a new inspection on the same milestone', () => {
     const h = harness();
     let [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
     for (let slot = 1; slot <= 8; slot++) {
-      await cancelOrder(h.ctx, order.id, 'op', null);
+      await cancelOrder(h.ctx, order.id, 'op', null, null);
       order = await reopen(h.ctx, DEAL, milestone(), 'buyer-1');
       expect(order.chargeSlot).toBe(slot);
     }
-    await cancelOrder(h.ctx, order.id, 'op', null);
+    await cancelOrder(h.ctx, order.id, 'op', null, null);
     expect((await refusal(reopen(h.ctx, DEAL, milestone(), 'buyer-1'))).message).toMatch(/9 inspection orders/);
   });
 });
@@ -674,7 +685,7 @@ describe('the buyer waiving the inspection', () => {
   it('records the waiver and cancels an order nothing was paid for', async () => {
     const h = harness();
     const { order } = await quoted(h);
-    await waive(h.ctx, DEAL, milestone(), 'buyer-1');
+    await waive(h.ctx, DEAL, milestone(), 'buyer-1', null);
     expect(h.waived).toEqual([{ dealId: DEAL, seq: 2, at: NOW }]);
     expect(h.orders[0].status).toBe('CANCELLED');
     expect(h.types()).toContain('INSPECTION_WAIVED');
@@ -685,16 +696,16 @@ describe('the buyer waiving the inspection', () => {
     const h = harness();
     const { order, offers } = await quoted(h);
     await acceptOffer(h.ctx, order.id, offers[0].id, fund().port, 'buyer-1');
-    await waive(h.ctx, DEAL, milestone(), 'buyer-1');
+    await waive(h.ctx, DEAL, milestone(), 'buyer-1', null);
     expect(h.orders[0].status).toBe('ACCEPTED');
     expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVED', payload: { seq: 2 } });
   });
 
   it('does nothing twice, and refuses a milestone without inspection', async () => {
     const h = harness();
-    await waive(h.ctx, DEAL, milestone({ inspectionWaivedAt: NOW }), 'buyer-1');
+    await waive(h.ctx, DEAL, milestone({ inspectionWaivedAt: NOW }), 'buyer-1', null);
     expect(h.events).toEqual([]);
-    expect((await refusal(waive(h.ctx, DEAL, milestone({ inspectionRequired: false }), 'buyer-1'))).status).toBe(409);
+    expect((await refusal(waive(h.ctx, DEAL, milestone({ inspectionRequired: false }), 'buyer-1', null))).status).toBe(409);
   });
 });
 
@@ -745,7 +756,59 @@ describe('a charge that lands after its order was handed back', () => {
     expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
     expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
     expect((await refusal(schedule(h.ctx, order.id, '2026-12-02', 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
-    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0', null))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+  });
+});
+
+describe('cancelling an order the fund was charged for after it was handed back', () => {
+  /** QUOTED again, its first acceptance's charge landed late (INSPECTION_CHARGE_LATE): the fund paid 450.00. */
+  async function handedBackThenCharged(h: Harness) {
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    let land!: (v: { txHash: string }) => void;
+    f.charge.mockImplementationOnce(() => new Promise((res) => { land = res; }));
+    const first = acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
+    await new Promise((r) => setImmediate(r));
+    h.setNow(later(CHARGE_SETTLE_MS));
+    await reconcileCharge(h.ctx, order.id, f.port, 'op');
+    return { order, f, land: async () => { land({ txHash: '0xlate' }); return first; } };
+  }
+
+  // Cancelled QUOTED, it would owe nothing, and the eraser would then delete
+  // the order with the fee the buyer paid.
+  it('owes the buyer the whole fee the late charge took', async () => {
+    const h = harness();
+    const { order, f, land } = await handedBackThenCharged(h);
+    expect(await land()).toMatchObject({ status: 'QUOTED', chargeTx: '0xlate', feeAmount: '450.00' });
+    await cancelOrder(h.ctx, order.id, 'op', null, f.port);
+    expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', cancellationFee: null, refundDue: '450.00', refundPaidAt: null });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CANCELLED', payload: { from: 'QUOTED', feeCharged: '450.00', refundDue: '450.00' } });
+    // Outspection never took this order on: nothing of it is kept.
+    const h2 = harness();
+    const second = await handedBackThenCharged(h2);
+    await second.land();
+    expect((await refusal(cancelOrder(h2.ctx, second.order.id, 'op', '50.00', second.f.port))).status).toBe(400);
+  });
+
+  it('owes it too when the order was cancelled before the late charge landed', async () => {
+    const h = harness();
+    const { order, f, land } = await handedBackThenCharged(h);
+    await cancelOrder(h.ctx, order.id, 'op', null, f.port);
+    expect(h.orders[0].refundDue).toBeNull();
+    expect(await land()).toMatchObject({ status: 'CANCELLED', chargeTx: '0xlate', feeAmount: '450.00', refundDue: '450.00' });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CHARGE_LATE', payload: { status: 'CANCELLED', refundDue: '450.00' } });
+  });
+
+  // The nonce shows a charge happened, not how much it took: the cancellation
+  // waits rather than owe nothing.
+  it('is refused while the charge nonce is used but no charge is recorded on the order', async () => {
+    const h = harness();
+    const { order, f } = await handedBackThenCharged(h);
+    f.chargeExecuted.mockResolvedValue(true);
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null, f.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0].status).toBe('QUOTED');
+    f.chargeExecuted.mockResolvedValue(false);
+    expect((await cancelOrder(h.ctx, order.id, 'op', null, f.port)).refundDue).toBeNull();
   });
 });
 
@@ -757,7 +820,7 @@ describe('cancelling an accepted order whose charge is not confirmed', () => {
     f.charge.mockRejectedValueOnce(new Error('timeout'));
     f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
     await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
-    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0', null))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
     expect(h.orders[0].status).toBe('ACCEPTED');
   });
 });
@@ -770,7 +833,7 @@ describe('waiving, hardened', () => {
     const { order } = await quoted(h);
     const real = h.ctx.store.updateOrder;
     h.ctx.store.updateOrder = async (i, from, patch) => (patch.status === 'CANCELLED' ? null : real(i, from, patch));
-    await waive(h.ctx, DEAL, milestone(), 'buyer-1');
+    await waive(h.ctx, DEAL, milestone(), 'buyer-1', null);
     expect(h.types().filter((t) => t === 'INSPECTION_WAIVED')).toHaveLength(1);
     expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_WAIVE_CANCEL_FAILED', payload: { orderId: order.id } });
     expect(logged).toHaveLength(1);
@@ -780,7 +843,7 @@ describe('waiving, hardened', () => {
   it('audits once when two waivers race', async () => {
     const h = harness();
     await quoted(h);
-    await Promise.all([waive(h.ctx, DEAL, milestone(), 'buyer-1'), waive(h.ctx, DEAL, milestone(), 'buyer-1')]);
+    await Promise.all([waive(h.ctx, DEAL, milestone(), 'buyer-1', null), waive(h.ctx, DEAL, milestone(), 'buyer-1', null)]);
     expect(h.types().filter((t) => t === 'INSPECTION_WAIVED')).toHaveLength(1);
   });
 
@@ -791,7 +854,7 @@ describe('waiving, hardened', () => {
     f.charge.mockRejectedValueOnce(new Error('timeout'));
     f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
     await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
-    expect((await refusal(waive(h.ctx, DEAL, milestone(), 'buyer-1'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect((await refusal(waive(h.ctx, DEAL, milestone(), 'buyer-1', null))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
     expect(h.waived).toEqual([]);
   });
 });
