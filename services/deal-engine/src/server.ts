@@ -26,6 +26,7 @@ import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement,
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
+import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
 import { keyAddress, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
@@ -7246,6 +7247,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         context: { chain: 'securex' } as any,
         settlementChain: 'securex',
       });
+      // Paid in one release of the whole price: milestone 1, which the
+      // release relay below takes as the only release this deal has.
+      await repo.replaceMilestones(row.id, [{ seq: 1, title: 'Settlement', pct: 100 }]);
     } catch (e) {
       return reply.code(400).send({ error: `could not record the deal: ${(e as Error).message}` });
     }
@@ -7287,6 +7291,22 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   }
 });
 
+/**
+ * The deal row behind a SecureX deal id the relay was given, or null once it
+ * has answered. A chain deal this database has no row for is not relayed:
+ * who its parties are, and what its milestones pay, is known only from the row.
+ */
+async function relayedDeal(reply: any, chainDealId: unknown): Promise<any | null> {
+  const id = typeof chainDealId === 'string' && /^0x[0-9a-fA-F]{64}$/.test(chainDealId)
+    ? await repo.idBySecurexDealId(chainDealId) : null;
+  const deal = id ? await repo.get(id) : null;
+  if (!deal) reply.code(404).send({ error: 'no deal of this platform has that SecureX deal id' });
+  return deal;
+}
+
+// The relay takes only the nonce of the action it relays (securex/relay.ts):
+// the escrow shares one nonce space between every action of a deal, and a
+// used charge or top-up nonce reads as that fee paid or that top-up landed.
 app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, async (req, reply) => {
   const cfg = securexOr503(reply);
   if (!cfg) return;
@@ -7301,8 +7321,14 @@ app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, asyn
       error: "activate needs both counterparties' signatures; the escrow refuses one",
     });
   }
+  const deal = await relayedDeal(reply, dealId);
+  if (!deal) return;
+  // Only the deal's own parties, and SettlX, relay its signatures.
+  if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
+  const refusal = activateNonceRefusal(nonce);
+  if (refusal) return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
   try {
-    const { txHash } = await cfg.sx.activateDeal(dealId, BigInt(nonce ?? 1), sigs);
+    const { txHash } = await cfg.sx.activateDeal(dealId, NONCE.activate, sigs);
     // Move the row with the chain. A Deals screen showing DRAFT for a deal
     // the escrow considers Active is worse than no screen at all.
     const rowId = await repo.setSecurexDealState(dealId, 'ACTIVE');
@@ -7324,13 +7350,31 @@ app.post('/v1/securex/deals/:dealId/release', { preHandler: requireAuth }, async
   if (!Array.isArray(sigs) || sigs.length < 2) {
     return reply.code(400).send({ error: 'release needs a quorum; the escrow refuses one signature' });
   }
+  const deal = await relayedDeal(reply, dealId);
+  if (!deal) return;
+  if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
+  const milestone = releaseNonceSeq(nonce, (await repo.listMilestones(deal.id)).map((m: any) => m.seq));
+  if ('refusal' in milestone) {
+    return reply.code(milestone.refusal.status).send({ error: milestone.refusal.error, code: milestone.refusal.code });
+  }
+  // After the party check, as on the milestone release routes: the gate's answer tells the inspection outcome.
+  if (await inspectionBlocksRelease(reply, deal.id, milestone.seq)) return;
   try {
-    const { txHash } = await cfg.sx.releaseTo(dealId, to, BigInt(amount), BigInt(nonce ?? 2), sigs);
+    // The release the milestone routes would send (securex/settlement.ts releaseMilestone), paid to the
+    // escrow's own seller: on a deal provisioned at finalisation that is the seller's registered deal key
+    // (provision writes it, and dealKeyLocked keeps it once the escrow exists), on one opened through
+    // this relay the only seller there is.
+    const { env } = await dealChain(deal);
+    const seller = (await cfg.sx.readDeal(dealId)).seller;
+    const expected = await expectedRelease(env, { ...(await approvalDeal(deal)), buyer: null, seller }, milestone.seq);
+    const mismatch = releaseMismatch({ to, amount }, expected);
+    if (mismatch) return reply.code(mismatch.status).send({ error: mismatch.error, code: mismatch.code });
+    const { txHash } = await cfg.sx.releaseTo(dealId, expected.to, expected.amount, expected.nonce, sigs);
     // Read the state back rather than assuming: a partial release leaves the
     // deal Active, and only the contract knows whether this one finished it.
     const onChain = await cfg.sx.readDeal(dealId);
     const rowId = await repo.setSecurexDealState(dealId, onChain.state === 'Settled' ? 'SETTLED' : 'ACTIVE');
-    await repo.recordAudit(rowId, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, to, amount, txHash });
+    await repo.recordAudit(rowId, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, seq: milestone.seq, to: expected.to, amount: expected.amount.toString(), txHash });
     return reply.send({ txHash });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });

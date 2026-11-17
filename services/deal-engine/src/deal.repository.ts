@@ -2607,6 +2607,13 @@ export class DealRepository {
     return row?.id ?? null;
   }
 
+  /** The deal row a SecureX deal id points at (attachSecurexEscrow), or null when this database has none. */
+  async idBySecurexDealId(chainDealId: string): Promise<string | null> {
+    const [row] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(eq(schema.deals.escrowContractId, chainDealId)).limit(1);
+    return row?.id ?? null;
+  }
+
   async registerSigningKey(input: {
     subjectId: string; subjectKind: string; dealId?: string | null;
     publicKeyJwk: unknown; label?: string;

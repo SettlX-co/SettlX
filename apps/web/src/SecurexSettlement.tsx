@@ -4,7 +4,9 @@ import {
   readDeal, relayActivate, relayCreate, relayRelease, securexConfig,
 } from './securex-api';
 import { ethers } from 'ethers';
+import { useTranslation } from 'react-i18next';
 import { EscrowLookup } from './EscrowLookup';
+import { relayRefusal } from './relay-refusal';
 import { useSession } from './session';
 import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
@@ -112,6 +114,7 @@ export default function SecurexSettlement() {
 }
 
 function Walkthrough() {
+  const { t } = useTranslation();
   const [manifest, setManifest] = useState<Manifest>();
   const [loadErr, setLoadErr] = useState<string>();
   const [unlocked, setUnlocked] = useState(isUnlocked());
@@ -191,7 +194,9 @@ function Walkthrough() {
       // ---- 2. open the settlement, RELAYED BY THE PLATFORM ---------------
       setPhase('creating');
       const decimals = manifest.token.decimals;
-      const total = ethers.parseUnits(amount.replace(/[^\d.]/g, '') || '0', decimals);
+      // One string for both: the deal row's price is what the release relay checks the release against.
+      const price = amount.replace(/[^\d.]/g, '') || '0';
+      const total = ethers.parseUnits(price, decimals);
       const content = ethers.toUtf8Bytes(JSON.stringify({ commodity }));
       const created = await relayCreate({
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
@@ -202,7 +207,7 @@ function Walkthrough() {
         content: btoa(String.fromCharCode(...content)),
         reference: `SX-${new Date().toISOString().slice(0, 10)}-${session.slice(2, 8)}`,
         assetDescription: commodity,
-        displayAmount: amount,
+        displayAmount: price,
       });
       // The server's id, derived from the row it just wrote. Everything after
       // this point uses it, including the typed data the escrow will check.
@@ -289,12 +294,17 @@ function Walkthrough() {
           : `Expected ${fmt(fee)}. The escrow paid something other than the fee the deal was created with.`);
 
       // ---- 5. release -----------------------------------------------------
+      //
+      // The deal is paid in one release, its milestone 1, so it is signed with
+      // that milestone's release nonce (101, deal-engine securex/nonces.ts): the
+      // relay takes no other, and pays only what that milestone's release pays.
       setPhase('releasing');
+      const RELEASE_NONCE = 101n;
       const RELEASE = { Release: [
         { name: 'dealId', type: 'bytes32' }, { name: 'to', type: 'address' },
         { name: 'amount', type: 'uint256' }, { name: 'nonce', type: 'uint256' },
       ] };
-      const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: 2n };
+      const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: RELEASE_NONCE };
       const sellerRelease = await signTypedDataForDeal(`${session}:seller`, domain, RELEASE, relValue);
       const platformRelease = await platform.signTypedData(domain, RELEASE, relValue);
 
@@ -308,14 +318,14 @@ function Walkthrough() {
       );
       let refused = false;
       try {
-        await escrowRead.release.staticCall(id, sellerId.address, total, 2n, [sellerRelease]);
+        await escrowRead.release.staticCall(id, sellerId.address, total, RELEASE_NONCE, [sellerRelease]);
       } catch { refused = true; }
       note('settlx', refused ? 'One signature alone was refused' : 'WARNING: one signature was NOT refused',
         refused
           ? 'Checked against the deployed contract, on this deal, a moment before two succeed.'
           : 'This should be impossible. Do not trust this deployment.');
 
-      const released = await relayRelease(id, sellerId.address, total.toString(), '2', [platformRelease, sellerRelease]);
+      const released = await relayRelease(id, sellerId.address, total.toString(), RELEASE_NONCE.toString(), [platformRelease, sellerRelease]);
       note('seller', `Paid ${amount} ${manifest.token.symbol}`, 'Released on two approvals. No single party could have moved it.', released.txHash);
 
       const onChain = await readDeal(id);
@@ -340,7 +350,7 @@ function Walkthrough() {
       setPhase('settled');
       provider.destroy();
     } catch (e) {
-      setError((e as Error).message);
+      setError(relayRefusal(e, t) ?? (e as Error).message);
       setPhase('failed');
     }
   };

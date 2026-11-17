@@ -2235,5 +2235,11 @@
       "TOPUP_REFUSED": "The escrow does not accept a top-up for this deal now: it is not live, or the deal key is not the escrow's buyer. Nothing was taken. {{detail}}",
       "TOPUP_VOID": "This top-up can no longer complete. What was taken and never reached the fund is back in your account, and anything on your deal address comes back to your account automatically. {{detail}}"
     }
+  },
+  "relay": {
+    "refusal": {
+      "RELAY_NONCE_REFUSED": "The platform relays a signature only with the number of the step it was given for: the activation, or a milestone's release. This one carries another step's number, so nothing was sent. {{detail}}",
+      "RELAY_RELEASE_MISMATCH": "A relayed release pays exactly what its milestone's release pays, to the deal's seller. This one asks for another amount or another recipient, so nothing was sent. {{detail}}"
+    }
   }
 }

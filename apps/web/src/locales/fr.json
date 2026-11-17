@@ -2235,5 +2235,11 @@
       "TOPUP_REFUSED": "Le séquestre n’accepte pas de complément pour cette opération maintenant : elle n’est pas active, ou la clé de l’opération n’est pas celle de l’acheteur du séquestre. Rien n’a été prélevé. {{detail}}",
       "TOPUP_VOID": "Ce complément ne peut plus aboutir. Ce qui a été prélevé sans atteindre le fonds est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage. {{detail}}"
     }
+  },
+  "relay": {
+    "refusal": {
+      "RELAY_NONCE_REFUSED": "La plateforme ne relaie une signature qu’avec le numéro de l’étape pour laquelle elle a été donnée : l’activation, ou la libération d’un jalon. Celle-ci porte le numéro d’une autre étape : rien n’a été envoyé. {{detail}}",
+      "RELAY_RELEASE_MISMATCH": "Une libération relayée verse exactement ce que verse la libération de son jalon, au vendeur de l’opération. Celle-ci demande un autre montant ou un autre destinataire : rien n’a été envoyé. {{detail}}"
+    }
   }
 }
