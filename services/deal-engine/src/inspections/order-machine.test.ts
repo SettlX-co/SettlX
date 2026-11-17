@@ -534,6 +534,27 @@ describe('the report', () => {
     expect((await refusal(acceptWithReserve(h2.ctx, passed.id, 'buyer-1'))).code).toBe('INSPECTION_WRONG_STATUS');
   });
 
+  // Closed unanswered, a conditional result could be neither accepted with
+  // reserve (that needs REPORTED) nor replaced (reopen needs a FAIL).
+  it("refuses the operator's close of a conditional result the buyer has not answered", async () => {
+    const h = harness();
+    const order = await reported(h, 'CONDITIONAL');
+    expect((await refusal(closeOrder(h.ctx, order.id, 'op', 'OPERATOR'))).code).toBe('INSPECTION_CONDITIONAL_UNANSWERED');
+    expect(h.orders[0].status).toBe('REPORTED');
+    expect(h.types()).not.toContain('INSPECTION_CLOSED');
+    await acceptWithReserve(h.ctx, order.id, 'buyer-1');
+    expect((await closeOrder(h.ctx, order.id, 'op', 'OPERATOR')).status).toBe('CLOSED');
+  });
+
+  it('lets the operator close an unanswered conditional result once the buyer waived the inspection, and a release close it', async () => {
+    const h = harness();
+    const order = await reported(h, 'CONDITIONAL');
+    expect((await closeOrder(h.ctx, order.id, 'op', 'OPERATOR', true)).status).toBe('CLOSED');
+    const h2 = harness();
+    const other = await reported(h2, 'CONDITIONAL');
+    expect((await closeOrder(h2.ctx, other.id, 'system', 'RELEASED')).status).toBe('CLOSED');
+  });
+
   it('closes a reported order, once', async () => {
     const h = harness();
     const order = await reported(h, 'PASS');
@@ -581,14 +602,14 @@ describe('the refund SettlX owes after a cancellation', () => {
     return order;
   }
 
-  it('is recorded paid once, with its reference, and audited', async () => {
+  it('is recorded paid once, with its reference, and audited without it: the seller reads the audit trail too', async () => {
     const h = harness();
     const order = await cancelledAfterAcceptance(h);
     const paid = await recordRefundPaid(h.ctx, order.id, ' SEPA-2026-118 ', 'op');
     expect(paid).toMatchObject({ refundPaidAt: NOW, refundRef: 'SEPA-2026-118' });
-    expect(h.events.at(-1)).toMatchObject({
-      eventType: 'INSPECTION_REFUND_PAID', payload: { orderId: order.id, amount: '300.00', reference: 'SEPA-2026-118' },
-    });
+    expect(h.events.at(-1)).toEqual(expect.objectContaining({
+      eventType: 'INSPECTION_REFUND_PAID', payload: { orderId: order.id, amount: '300.00' },
+    }));
     expect((await refusal(recordRefundPaid(h.ctx, order.id, 'again', 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
   });
 
@@ -700,6 +721,31 @@ describe('a reverted attempt after an earlier one landed', () => {
     expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
     expect(h.orders[0].status).toBe('ACCEPTED');
     expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
+  });
+});
+
+describe('a charge that lands after its order was handed back', () => {
+  it('does not make a later acceptance of the order read as charged', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    // The first attempt's charge is slow: past the horizon the order is handed back, then it lands.
+    let land!: (v: { txHash: string }) => void;
+    f.charge.mockImplementationOnce(() => new Promise((res) => { land = res; }));
+    const first = acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
+    await new Promise((r) => setImmediate(r));
+    h.setNow(later(CHARGE_SETTLE_MS));
+    expect((await reconcileCharge(h.ctx, order.id, f.port, 'op')).status).toBe('QUOTED');
+    land({ txHash: '0xlate' });
+    expect(await first).toMatchObject({ status: 'QUOTED', chargeTx: '0xlate' });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CHARGE_LATE', payload: { chargeTx: '0xlate' } });
+    // The buyer accepts again; this attempt's outcome is not known.
+    f.charge.mockRejectedValueOnce(new ChargeFailure('unknown', 'timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
+    expect((await refusal(schedule(h.ctx, order.id, '2026-12-02', 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
   });
 });
 

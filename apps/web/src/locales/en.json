@@ -2133,6 +2133,7 @@
     "cancelledNote": "This order was cancelled.",
     "refundDue": "Refund due to the buyer: {{amount}} {{currency}}, paid back by SettlX.",
     "refundPaid": "{{amount}} {{currency}} refunded by SettlX on {{date}} (ref. {{reference}}).",
+    "refundPaidNoRef": "{{amount}} {{currency}} refunded by SettlX on {{date}}.",
     "topUpFund": "Top up the guaranty fund",
     "inboxTitle": "Inspections waiting for you",
     "inbox": {
@@ -2155,6 +2156,7 @@
       "INSPECTION_MILESTONE_WAIVED": "The buyer waived the inspection on this milestone, so its offers can no longer be accepted.",
       "INSPECTION_OUTSTANDING": "This milestone waits for its inspection result before it can be released.",
       "INSPECTION_CONDITIONAL_OPEN": "The inspection result is conditional: the buyer accepts it with reserve or disputes it before this milestone is released.",
+      "INSPECTION_CONDITIONAL_UNANSWERED": "The buyer has not yet answered this conditional result (accepted it with reserve or waived the inspection), so it cannot be closed yet.",
       "INSPECTION_FAILED": "This milestone failed its inspection and cannot be released. Dispute it, refund, or order a new inspection; the buyer may also waive it."
     },
     "console": {

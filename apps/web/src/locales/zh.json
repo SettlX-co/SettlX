@@ -2133,6 +2133,7 @@
     "cancelledNote": "该订单已取消。",
     "refundDue": "应退还买方：{{amount}} {{currency}}，由 SettlX 支付。",
     "refundPaid": "SettlX 已于 {{date}} 退还 {{amount}} {{currency}}（编号 {{reference}}）。",
+    "refundPaidNoRef": "SettlX 已于 {{date}} 退还 {{amount}} {{currency}}。",
     "topUpFund": "追加担保金",
     "inboxTitle": "待您处理的检验",
     "inbox": {
@@ -2155,6 +2156,7 @@
       "INSPECTION_MILESTONE_WAIVED": "买方已放弃该里程碑的检验，其报价不能再被接受。",
       "INSPECTION_OUTSTANDING": "该里程碑需等待检验结果后才能释放。",
       "INSPECTION_CONDITIONAL_OPEN": "检验结果为有条件：买方需附保留意见接受或提出争议后，该里程碑才能释放。",
+      "INSPECTION_CONDITIONAL_UNANSWERED": "买方尚未回应此有条件结果（附保留意见接受或放弃检验），因此暂不能关闭。",
       "INSPECTION_FAILED": "该里程碑未通过检验，不能释放。请提出争议、退款或重新检验；买方也可以放弃检验。"
     },
     "console": {

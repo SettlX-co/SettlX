@@ -85,8 +85,11 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealSt
   };
   const refundLine = (o: InspectionOrderView) => o.status === 'CANCELLED' && o.refundDue && (
     <p className="text-xs text-cream-dim">
+      {/* The seller is not sent the reference: it names the buyer's account movements. */}
       {o.refundPaidAt
-        ? t('inspections.refundPaid', { amount: fmtMoney(o.refundDue), currency, date: day(o.refundPaidAt), reference: o.refundRef ?? '' })
+        ? o.refundRef
+          ? t('inspections.refundPaid', { amount: fmtMoney(o.refundDue), currency, date: day(o.refundPaidAt), reference: o.refundRef })
+          : t('inspections.refundPaidNoRef', { amount: fmtMoney(o.refundDue), currency, date: day(o.refundPaidAt) })
         : t('inspections.refundDue', { amount: fmtMoney(o.refundDue), currency })}
     </p>
   );

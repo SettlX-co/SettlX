@@ -232,8 +232,10 @@ export async function acceptOffer(
     });
   }
   // Claimed before the charge, so a racing acceptance is refused here and the fund is charged once.
+  // chargeTx cleared: an earlier attempt's charge that landed after the order was handed back is
+  // written on it (recordCharge, INSPECTION_CHARGE_LATE), and kept, it would read as this acceptance's.
   await move(ctx, o, ['QUOTED'], {
-    status: 'ACCEPTED', acceptedOfferId: offer.id, feeAmount: offer.price, chargeAttemptAt: ctx.now(), chargePendingTx: null,
+    status: 'ACCEPTED', acceptedOfferId: offer.id, feeAmount: offer.price, chargeTx: null, chargeAttemptAt: ctx.now(), chargePendingTx: null,
   }, 'accept an offer');
   let txHash: string;
   try {
@@ -479,8 +481,22 @@ export async function acceptWithReserve(ctx: MachineCtx, orderId: string, actor:
 /** Why an order closed: its milestone was released, a re-inspection replaced it, or the operator closed it (a dispute or a refund settled it). */
 export type CloseReason = 'RELEASED' | 'REINSPECTION' | 'OPERATOR';
 
-export async function closeOrder(ctx: MachineCtx, orderId: string, actor: string, reason: CloseReason): Promise<InspectionOrder> {
+/**
+ * `milestoneWaived`: the buyer waived the milestone's inspection, which
+ * answers a conditional result as accepting it with reserve does. Closed
+ * unanswered, a conditional result could no longer be accepted (that needs
+ * REPORTED) nor replaced (reopen needs a FAIL), and the milestone would stay
+ * behind INSPECTION_CONDITIONAL_OPEN with a waiver its only way out. A
+ * release closes it whatever the answer: the gate already let it through.
+ */
+export async function closeOrder(
+  ctx: MachineCtx, orderId: string, actor: string, reason: CloseReason, milestoneWaived = false,
+): Promise<InspectionOrder> {
   const o = await orderOr404(ctx, orderId);
+  if (reason !== 'RELEASED' && o.status === 'REPORTED' && o.verdict === 'CONDITIONAL' && !o.conditionalAcceptedAt && !milestoneWaived) {
+    throw refused(409, 'INSPECTION_CONDITIONAL_UNANSWERED',
+      'the buyer has not yet answered this conditional result (accepted it with reserve or waived the inspection): it cannot be closed before');
+  }
   const next = await move(ctx, o, ['REPORTED'], { status: 'CLOSED' }, 'be closed');
   await ctx.audit(o.dealId, actor, 'INSPECTION_CLOSED', { orderId, reason, verdict: o.verdict });
   return next;
@@ -547,7 +563,8 @@ export async function recordRefundPaid(ctx: MachineCtx, orderId: string, referen
   }
   const next = await ctx.store.markRefundPaid(o.id, ctx.now(), ref);
   if (!next) throw new InspectionRefused({ status: 409, code: 'INSPECTION_WRONG_STATUS', message: 'this refund is already recorded as paid' });
-  await ctx.audit(o.dealId, actor, 'INSPECTION_REFUND_PAID', { orderId, amount: o.refundDue, reference: ref });
+  // The reference stays on the order, sealed, for the buyer and SettlX: both parties read the audit trail.
+  await ctx.audit(o.dealId, actor, 'INSPECTION_REFUND_PAID', { orderId, amount: o.refundDue });
   return next;
 }
 

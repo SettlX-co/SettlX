@@ -2133,6 +2133,7 @@
     "cancelledNote": "Cette commande a été annulée.",
     "refundDue": "Remboursement dû à l’acheteur : {{amount}} {{currency}}, versé par SettlX.",
     "refundPaid": "{{amount}} {{currency}} remboursés par SettlX le {{date}} (réf. {{reference}}).",
+    "refundPaidNoRef": "{{amount}} {{currency}} remboursés par SettlX le {{date}}.",
     "topUpFund": "Compléter le fonds de garantie",
     "inboxTitle": "Inspections en attente de votre part",
     "inbox": {
@@ -2155,6 +2156,7 @@
       "INSPECTION_MILESTONE_WAIVED": "L’acheteur a renoncé à l’inspection de ce jalon : ses offres ne peuvent plus être acceptées.",
       "INSPECTION_OUTSTANDING": "Ce jalon attend le résultat de son inspection avant de pouvoir être libéré.",
       "INSPECTION_CONDITIONAL_OPEN": "Le résultat d’inspection est sous réserve : l’acheteur l’accepte avec réserve ou le conteste avant que ce jalon soit libéré.",
+      "INSPECTION_CONDITIONAL_UNANSWERED": "L’acheteur n’a pas encore répondu à ce résultat sous réserve (en l’acceptant avec réserve ou en renonçant à l’inspection) : il ne peut pas encore être clôturé.",
       "INSPECTION_FAILED": "Ce jalon n’a pas passé son inspection et ne peut pas être libéré. Contestez, remboursez ou commandez une nouvelle inspection ; l’acheteur peut aussi y renoncer."
     },
     "console": {

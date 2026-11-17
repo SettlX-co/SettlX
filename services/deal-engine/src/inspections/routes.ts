@@ -91,13 +91,18 @@ export function seqParam(raw: unknown): number | null {
 const badSeq = (reply: any) => reply.code(400).send({ error: 'the milestone number is a whole number from 1 to 99' });
 
 export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRouteDeps): void {
-  /** An order as both screens show it: who acts next, its offers ranked, its results, its files without their storage fields. */
-  const orderView = async (order: InspectionOrder) => {
+  /**
+   * An order as both screens show it: who acts next, its offers ranked, its results, its files without their storage fields.
+   * `seesRefundRef`: the caller is the buyer or SettlX. The refund's bank reference names the buyer's account
+   * movements (sealed for that reason, crypto/schema-map.ts): the seller sees that the refund was paid, not how.
+   */
+  const orderView = async (order: InspectionOrder, seesRefundRef: boolean) => {
     const [offers, results, files] = await Promise.all([
       machine.currentOffers(d.ctx, order.id), d.store.results(order.id), d.store.files(order.id),
     ]);
     return {
       ...order,
+      refundRef: seesRefundRef ? order.refundRef : null,
       nextActor: nextInspectionActor(order),
       offers: rankOffers(offers),
       results,
@@ -167,7 +172,10 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!deal) return;
     const ms = (await d.repo.listMilestones(deal.id)).filter((m: any) => m.inspectionRequired);
     const orders = await d.store.ordersOf(deal.id);
-    return reply.send({ currency: dealCurrency(deal), milestones: ms.map(milestoneView), orders: await Promise.all(orders.map(orderView)) });
+    const seesRefundRef = partyOf((req as any).user, deal) === 'BUYER' || isSettlx((req as any).user);
+    return reply.send({
+      currency: dealCurrency(deal), milestones: ms.map(milestoneView), orders: await Promise.all(orders.map((o) => orderView(o, seesRefundRef))),
+    });
   });
 
   // The seller names where and when the goods can be inspected while the deal is negotiated; the buyer may correct it too.
@@ -222,7 +230,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!(await d.gateSecurexApproval(reply, found.deal, 'BUYER', chargeAction(found.order), (req.body as any) ?? {}, { chargeAmount: amount }))) return;
     try {
       const order = await machine.acceptOffer(d.ctx, found.order.id, found.offer.id, fund, actorOf((req as any).user));
-      return reply.send(await orderView(order));
+      return reply.send(await orderView(order, true));
     } catch (e) { return sendRefusal(reply, e); }
   });
 
@@ -236,7 +244,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!order) return;
     const raw = (req.body as any)?.note;
     const note = typeof raw === 'string' ? raw.trim().slice(0, 1000) : '';
-    try { return reply.send(await orderView(await machine.acceptWithReserve(d.ctx, order.id, actorOf(u), note))); }
+    try { return reply.send(await orderView(await machine.acceptWithReserve(d.ctx, order.id, actorOf(u), note), true)); }
     catch (e) { return sendRefusal(reply, e); }
   });
 
@@ -274,7 +282,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     const m = await d.repo.getMilestone(deal.id, seq);
     if (!m) return notFound(reply, 'milestone not found');
     // A racing order on the milestone (its unique index) comes back as the machine's 409.
-    try { return reply.send(await orderView(await machine.reopen(d.ctx, deal.id, toMilestoneInspection(m), actorOf(u)))); }
+    try { return reply.send(await orderView(await machine.reopen(d.ctx, deal.id, toMilestoneInspection(m), actorOf(u)), true)); }
     catch (e) { return sendRefusal(reply, e); }
   });
 
@@ -339,7 +347,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!deal || !m) return notFound(reply, "the order's deal or milestone is gone");
     const mv = milestoneView(m);
     return reply.send({
-      order: await orderView(order),
+      order: await orderView(order, true),
       deal: { id: deal.id, reference: deal.reference, state: deal.state, currency: dealCurrency(deal) },
       milestone: mv,
       summary: outspectionRequest({
@@ -371,7 +379,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
       if (!deal) return notFound(reply, "the order's deal is gone");
       try { await step(order, (req.body as any) ?? {}, actorOf((req as any).user), deal); }
       catch (e) { return sendRefusal(reply, e); }
-      return reply.send(await orderView((await d.store.order(order.id))!));
+      return reply.send(await orderView((await d.store.order(order.id))!, true));
     });
 
   operatorStep('/v1/inspections/orders/:oid/quoting', (o, b, actor) =>
@@ -389,8 +397,10 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
   operatorStep('/v1/inspections/orders/:oid/cancel', (o, b, actor) =>
     machine.cancelOrder(d.ctx, o.id, actor, b.cancellationFee === undefined || b.cancellationFee === null || b.cancellationFee === ''
       ? null : String(b.cancellationFee)));
-  operatorStep('/v1/inspections/orders/:oid/close', (o, _b, actor) =>
-    machine.closeOrder(d.ctx, o.id, actor, 'OPERATOR'));
+  operatorStep('/v1/inspections/orders/:oid/close', async (o, _b, actor) => {
+    const m = await d.repo.getMilestone(o.dealId, o.milestoneSeq);
+    return machine.closeOrder(d.ctx, o.id, actor, 'OPERATOR', !!m?.inspectionWaivedAt);
+  });
   // SettlX paid the buyer back what a cancellation after acceptance left owing, outside the escrow.
   operatorStep('/v1/inspections/orders/:oid/refund-paid', (o, b, actor) =>
     machine.recordRefundPaid(d.ctx, o.id, String(b.reference ?? ''), actor));
