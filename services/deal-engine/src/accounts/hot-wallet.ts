@@ -73,8 +73,23 @@ export function oneHotSendAtATime<T>(start: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * A hot-wallet send through the wallet's NonceManager, which moves its counter
+ * on before the send is made: a send that fails before it is broadcast (a
+ * refused estimate, an RPC error) leaves a nonce no transaction will ever
+ * take, and every later send waits behind that gap. So the counter is reset
+ * on failure, read again from the node, inside the queue so the next send
+ * starts from it. A send that was broadcast after all is counted by the node.
+ */
 async function sent(hw: HotWallet, call: () => Promise<ethers.ContractTransactionResponse>): Promise<string> {
-  const tx = await oneHotSendAtATime(call);
+  const tx = await oneHotSendAtATime(async () => {
+    try {
+      return await call();
+    } catch (e) {
+      (hw.token.runner as Partial<ethers.NonceManager> | null)?.reset?.();
+      throw e;
+    }
+  });
   await awaitReceipt(hw.provider, tx.hash);
   return tx.hash;
 }
