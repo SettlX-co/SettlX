@@ -28,12 +28,19 @@ export function TopUpPanel({ dealId, currency, isBuyer, onChanged }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [done, setDone] = useState('');
-  const load = () => { api.fundTopUps(dealId).then(setData).catch(() => setData(null)); };
+  const [listFailed, setListFailed] = useState(false);
+  // A failed read keeps the last list and says so: the form is never offered on a list that is not known.
+  const load = () => { api.fundTopUps(dealId).then((d) => { setData(d); setListFailed(false); }).catch(() => setListFailed(true)); };
   useEffect(() => { load(); }, [dealId]);
-  const amountOk = /^\d+(\.\d{1,6})?$/.test(amount.trim()) && Number(amount) > 0;
+  // The server's rule (14 digits, 6 decimals); a decimal comma is taken for the point.
+  const clean = amount.trim().replace(',', '.');
+  const amountOk = /^\d{1,14}(\.\d{1,6})?$/.test(clean) && Number(clean) > 0;
   // A top-up sent but not confirmed is the only one that can be sent now: again, for its amount,
   // under its own number (server: it lands at most once).
   const pending = data?.topUps.find((u) => u.status === 'UNCONFIRMED') ?? null;
+  // One being relayed now (or whose request timed out): the server refuses another until it is settled.
+  const inFlight = data?.topUps.find((u) => u.status === 'SIGNED') ?? null;
+  const canAdd = isBuyer && data != null && !listFailed && !pending && !inFlight;
 
   const submit = async (value: string) => {
     setBusy(true); setErr(''); setDone('');
@@ -57,7 +64,16 @@ export function TopUpPanel({ dealId, currency, isBuyer, onChanged }: {
       <p className="text-sm">
         {data?.left != null ? t('topUp.left', { amount: fmtMoney(data.left, 6), currency }) : t('topUp.leftUnknown')}
       </p>
-      {isBuyer && pending && (
+      {listFailed && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-red-600 dark:text-red-400">
+          <span>{t('topUp.listFailed')}</span>
+          <button className="btn-gold text-sm" onClick={load}>{t('topUp.reload')}</button>
+        </div>
+      )}
+      {isBuyer && !listFailed && inFlight && !pending && (
+        <p className="text-sm">{t('topUp.inFlight', { amount: fmtMoney(inFlight.amount, 6), currency })}</p>
+      )}
+      {isBuyer && !listFailed && pending && (
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <span>{t('topUp.pending', { amount: fmtMoney(pending.amount, 6), currency })}</span>
           <button className="btn-gold text-sm" disabled={busy} onClick={() => submit(pending.amount)}>
@@ -65,15 +81,15 @@ export function TopUpPanel({ dealId, currency, isBuyer, onChanged }: {
           </button>
         </div>
       )}
-      {isBuyer && !pending && (
+      {canAdd && (
         <>
-          <p className="text-cream-dim text-xs">{t('topUp.hint')}</p>
+          <p className="text-cream-dim text-xs">{t('topUp.hint')} {t('topUp.amountRule')}</p>
           <div className="flex flex-wrap items-end gap-3">
             <label className="block w-48">
               <span className="label block mb-1.5">{t('topUp.amount', { currency })}</span>
               <input className="field w-full" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
             </label>
-            <button className="btn-gold text-sm" disabled={busy || !amountOk} onClick={() => submit(amount.trim())}>
+            <button className="btn-gold text-sm" disabled={busy || !amountOk} onClick={() => submit(clean)}>
               {busy ? <Spinner size={13} /> : t('topUp.submit')}
             </button>
           </div>

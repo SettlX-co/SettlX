@@ -2212,14 +2212,18 @@
       "FAILED": "Échoué",
       "VOID": "Annulé"
     },
-    "voidNote": "Plus possible : ce qui a été prélevé est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage.",
-    "pending": "Un complément de {{amount}} {{currency}} a été envoyé sans confirmation. Il ne peut aboutir qu’une fois : renvoyez-le pour le régler.",
+    "voidNote": "N’est plus possible : ce qui a été prélevé est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage.",
+    "pending": "Un complément de {{amount}} {{currency}} a été envoyé mais n’est pas encore confirmé. Renvoyez-le : cela relance ce même complément sous son propre numéro, donc rien n’est prélevé deux fois.",
+    "listFailed": "Les compléments n’ont pas pu être chargés pour l’instant.",
+    "reload": "Réessayer",
+    "inFlight": "Un complément de {{amount}} {{currency}} est en cours d’envoi. Attendez-le avant d’en ajouter un autre.",
+    "amountRule": "14 chiffres au plus et 6 décimales ; la virgule fonctionne comme séparateur décimal.",
     "retry": "Le renvoyer",
     "refusal": {
       "TOPUP_FUNDS_MISSING": "Votre adresse d’opération ne détient pas ce montant. Une opération publique n’est complétée qu’à partir de ce que détient déjà son adresse. {{detail}}",
       "TOPUP_STALE": "Un autre complément est passé avant : signez à nouveau.",
       "TOPUP_PENDING": "Un autre complément de cette opération est en attente : réglez-le d’abord. {{detail}}",
-      "TOPUP_UNCONFIRMED": "Le complément a été envoyé sans confirmation. Il ne peut aboutir qu’une fois : SettlX le confirme, n’en envoyez pas un autre.",
+      "TOPUP_UNCONFIRMED": "Le complément a été envoyé mais n’est pas encore confirmé. Renvoyez-le avec le bouton « Le renvoyer » : cela relance ce même complément sous son propre numéro, donc rien n’est prélevé deux fois. {{detail}}",
       "TOPUP_REFUSED": "Le séquestre n’accepte pas de complément pour cette opération maintenant : elle n’est pas active, ou la clé de l’opération n’est pas celle de l’acheteur du séquestre. Rien n’a été prélevé. {{detail}}",
       "TOPUP_VOID": "Ce complément ne peut plus aboutir. Ce qui a été prélevé sans atteindre le fonds est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage. {{detail}}"
     }

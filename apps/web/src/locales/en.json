@@ -2212,16 +2212,20 @@
       "FAILED": "Failed",
       "VOID": "Void"
     },
-    "voidNote": "No longer possible: what was taken is back in your account, and anything on your deal address comes back with the sweep.",
-    "pending": "A top-up of {{amount}} {{currency}} was sent but not confirmed. It can land only once: send it again to settle it.",
+    "voidNote": "No longer possible: what was taken is back in your account, and anything on your deal address comes back to your account automatically.",
+    "pending": "A top-up of {{amount}} {{currency}} was sent but is not confirmed yet. Send it again: it retries this same top-up under its own number, so nothing is taken twice.",
+    "listFailed": "The top-ups could not be loaded right now.",
+    "reload": "Try again",
+    "inFlight": "A top-up of {{amount}} {{currency}} is being sent now. Wait for it before adding another.",
+    "amountRule": "Up to 14 digits and 6 decimals; a comma works as the decimal point.",
     "retry": "Send it again",
     "refusal": {
       "TOPUP_FUNDS_MISSING": "Your deal address does not hold this amount. A public deal is topped up only from what its deal address already holds. {{detail}}",
       "TOPUP_STALE": "Another top-up came first: sign again.",
       "TOPUP_PENDING": "Another top-up of this deal is pending: settle that one first. {{detail}}",
-      "TOPUP_UNCONFIRMED": "The top-up was sent but not confirmed. It can land only once: SettlX is confirming it, do not send another.",
+      "TOPUP_UNCONFIRMED": "The top-up was sent but is not confirmed yet. Send it again with the \"Send it again\" button: it retries this same top-up under its own number, so nothing is taken twice. {{detail}}",
       "TOPUP_REFUSED": "The escrow does not accept a top-up for this deal now: it is not live, or the deal key is not the escrow's buyer. Nothing was taken. {{detail}}",
-      "TOPUP_VOID": "This top-up can no longer complete. What was taken and never reached the fund is back in your account, and anything on your deal address comes back with the sweep. {{detail}}"
+      "TOPUP_VOID": "This top-up can no longer complete. What was taken and never reached the fund is back in your account, and anything on your deal address comes back to your account automatically. {{detail}}"
     }
   }
 }
