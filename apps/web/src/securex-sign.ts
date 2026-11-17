@@ -73,10 +73,20 @@ export async function signSecurexStep(dealId: string, step: SecurexStep): Promis
  * message from the offer as stored and charges the fund on this signature at
  * once, so the buyer never signs a figure they were not shown.
  */
-export async function signOfferFee(dealId: string, orderId: string, offerId: string): Promise<string> {
+export async function signOfferFee(dealId: string, orderId: string, offerId: string, shownPrice: string): Promise<string> {
   if (!isUnlocked()) throw new LockedError();
   await ensureReturnPermit(dealId);
-  const { payload } = await withDealKey(dealId, () => api.inspectionOfferSignPayload(dealId, orderId, offerId));
+  const { payload, price, decimals } = await withDealKey(dealId, () => api.inspectionOfferSignPayload(dealId, orderId, offerId));
+  // Money is charged on this signature: refuse unless the message's amount is exactly the price the buyer was shown.
+  const bad = () => new Error('the fee to sign does not match the offer chosen');
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) throw bad();
+  let shown: bigint, said: bigint, signed: bigint;
+  try {
+    shown = ethers.parseUnits(shownPrice.trim().replace(',', '.'), decimals);
+    said = ethers.parseUnits(price, decimals);
+    signed = BigInt(payload.value.amount);
+  } catch { throw bad(); }
+  if (shown !== said || signed !== shown) throw bad();
   return signTypedDataForDeal(dealId, payload.domain, payload.types, payload.value);
 }
 

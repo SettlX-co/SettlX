@@ -20,6 +20,9 @@ function currentOrder(orders: InspectionOrderView[]): InspectionOrderView | null
   return live[live.length - 1] ?? orders[orders.length - 1] ?? null;
 }
 
+/** The server's MAX_CHARGE_SLOT: a milestone takes at most this many orders after its first, and a further reopen is refused. */
+const MAX_ORDERS = 8;
+
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : '');
 
 /**
@@ -29,11 +32,12 @@ const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : 
  * verdict, results and files, and the buyer's choices on a conditional or a
  * failed result, or to waive the inspection.
  */
-export function InspectionCard({ dealId, currency, milestone, orders, me, dealActive, onChanged }: {
+export function InspectionCard({ dealId, currency, milestone, orders, me, dealState, onChanged }: {
   dealId: string; currency: string; milestone: InspectionMilestoneView; orders: InspectionOrderView[];
   /** BUYER and SELLER act on their own steps; the buyer or SETTLX may open a missing order; anyone else reads. */
   me?: string;
-  dealActive: boolean;
+  /** The deal's state: opening an order needs ACTIVE, a waiver ACCEPTED or ACTIVE, the fund's top-up panel ACTIVE or DISPUTED. */
+  dealState: string;
   onChanged: () => Promise<void> | void;
 }) {
   const { t } = useTranslation();
@@ -50,6 +54,11 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
   const isBuyer = me === 'BUYER';
   const order = currentOrder(orders);
   const released = milestone.state === 'RELEASED';
+  const dealActive = dealState === 'ACTIVE';
+  const topUpShown = dealState === 'ACTIVE' || dealState === 'DISPUTED';
+  // The server refuses a waiver while an accepted offer's charge is unconfirmed (the fee may yet be handed back).
+  const chargeUnconfirmed = orders.some((o) => o.status === 'ACCEPTED' && !o.chargeTx);
+  const canWaive = isBuyer && (dealState === 'ACCEPTED' || dealState === 'ACTIVE') && !milestone.waivedAt && !released && !chargeUnconfirmed;
 
   const orderKey = order ? `${order.id}:${order.status}:${order.updatedAt}` : '';
   const act = async (label: string, fn: () => Promise<unknown>, holdOnCharge = false) => {
@@ -59,11 +68,9 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
       setErr(inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
       const code = e?.body?.code ?? '';
       setErrCode(code);
-      if (holdOnCharge && (code === 'INSPECTION_CHARGE_UNCONFIRMED' || code === 'INSPECTION_CHARGE_SETTLING')) {
-        setHeld(orderKey);
-        // The charge may have moved the order meanwhile: show the order as it is now.
-        try { await onChanged(); } catch { /* the refusal stays on screen */ }
-      }
+      if (holdOnCharge && (code === 'INSPECTION_CHARGE_UNCONFIRMED' || code === 'INSPECTION_CHARGE_SETTLING')) setHeld(orderKey);
+      // A refusal often means the order moved meanwhile (an offer expired, a status changed): show it as it is now.
+      try { await onChanged(); } catch { /* the refusal stays on screen */ }
     }
     finally { setBusy(''); }
   };
@@ -74,15 +81,35 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
       const a = document.createElement('a');
       a.href = url; a.download = f.filename; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) { setErr(inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message); }
   };
+  const refundLine = (o: InspectionOrderView) => o.status === 'CANCELLED' && o.refundDue && (
+    <p className="text-xs text-cream-dim">
+      {o.refundPaidAt
+        ? t('inspections.refundPaid', { amount: fmtMoney(o.refundDue), currency, date: day(o.refundPaidAt), reference: o.refundRef ?? '' })
+        : t('inspections.refundDue', { amount: fmtMoney(o.refundDue), currency })}
+    </p>
+  );
+  const fileButtons = (o: InspectionOrderView) => o.files.length > 0 && (
+    <ul className="flex flex-wrap gap-2">
+      {o.files.map((f) => (
+        <li key={f.id}>
+          <button className="btn !py-1 !px-2 text-xs" title={`sha256 ${f.sha256}`} onClick={() => download(f)}>
+            {t('inspections.fileVersion', { kind: t(`inspections.fileKind.${f.kind}`), version: f.version })} · {t('inspections.download')}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  // The milestone's other orders (a failed one before a reinspection, a cancelled one with its refund): what the buyer may still need.
+  const earlier = order ? orders.filter((o) => o.id !== order.id) : [];
 
   const reached = order && order.status !== 'CANCELLED' ? STEPS.indexOf(order.status as (typeof STEPS)[number]) : -1;
   const accepted = order?.offers.find((o) => o.id === order.acceptedOfferId) ?? null;
   const reported = order?.status === 'REPORTED';
   const conditionalOpen = reported && order?.verdict === 'CONDITIONAL' && !order.conditionalAcceptedAt;
   const failed = order?.verdict === 'FAIL' && (order.status === 'REPORTED' || order.status === 'CLOSED');
-  const canReopen = !!order && isBuyer && dealActive && !milestone.waivedAt && !released && (order.status === 'CANCELLED' || failed);
+  const canReopen = !!order && isBuyer && dealActive && orders.length <= MAX_ORDERS && !milestone.waivedAt && !released && (order.status === 'CANCELLED' || failed);
 
   return (
     <div className="rounded-xl border border-ink-600 p-4 space-y-3">
@@ -96,7 +123,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
       {milestone.waivedAt && <p className="text-xs text-cream-dim">{t('inspections.waived', { date: day(milestone.waivedAt) })}</p>}
       {!order && !milestone.waivedAt && (
         <div className="flex flex-wrap items-center gap-3">
-          <p className="text-xs text-cream-dim">{t('inspections.notOrderedYet')}</p>
+          {!dealActive && <p className="text-xs text-cream-dim">{t('inspections.notOrderedYet')}</p>}
           {(me === 'SETTLX' || isBuyer) && dealActive && (
             <button className="btn !py-1 !px-3 text-xs" disabled={!!busy}
               onClick={() => act('open', () => api.reopenInspection(dealId, milestone.seq))}>
@@ -116,13 +143,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
         </ol>
       )}
       {order?.status === 'CANCELLED' && <p className="text-xs text-cream-dim">{t('inspections.cancelledNote')}</p>}
-      {order?.status === 'CANCELLED' && order.refundDue && (
-        <p className="text-xs text-cream-dim">
-          {order.refundPaidAt
-            ? t('inspections.refundPaid', { amount: fmtMoney(order.refundDue), currency, date: day(order.refundPaidAt), reference: order.refundRef ?? '' })
-            : t('inspections.refundDue', { amount: fmtMoney(order.refundDue), currency })}
-        </p>
-      )}
+      {order && refundLine(order)}
 
       {order && (order.status === 'QUOTING' || order.status === 'QUOTED') && (
         <div className="space-y-2">
@@ -147,7 +168,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
               ) : isBuyer && order.status === 'QUOTED' && held !== orderKey && (
                 <button className="btn-gold !py-1 !px-3 text-xs" disabled={!!busy}
                   onClick={() => act(`accept ${o.id}`, async () =>
-                    api.acceptInspectionOffer(dealId, order.id, o.id, await signOfferFee(dealId, order.id, o.id)), true)}>
+                    api.acceptInspectionOffer(dealId, order.id, o.id, await signOfferFee(dealId, order.id, o.id, o.price)), true)}>
                   {busy === `accept ${o.id}` ? <Spinner size={13} /> : t('inspections.acceptAndSign')}
                 </button>
               )}
@@ -156,11 +177,14 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
         </div>
       )}
 
-      {order?.feeAmount && order.status !== 'CANCELLED' && (
+      {order?.feeAmount && order.status !== 'CANCELLED' && (order.chargeTx ? (
         <p className="text-xs text-cream-dim">
           {t('inspections.feeCharged', { fee: fmtMoney(order.feeAmount), currency })}{accepted ? ` · ${accepted.company}` : ''}
         </p>
-      )}
+      ) : (
+        // feeAmount is set when the offer is accepted, before the charge is confirmed: say only what is known.
+        <p className="text-xs text-cream-dim">{t('inspections.refusal.INSPECTION_CHARGE_UNCONFIRMED')}</p>
+      ))}
       {order?.status === 'SCHEDULED' && order.scheduledFor && (
         <p className="text-xs text-cream-dim">{t('inspections.scheduledFor', { date: order.scheduledFor })}</p>
       )}
@@ -204,15 +228,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
       {order && order.files.length > 0 && (
         <div className="space-y-1">
           <span className="label block">{t('inspections.files')}</span>
-          <ul className="flex flex-wrap gap-2">
-            {order.files.map((f) => (
-              <li key={f.id}>
-                <button className="btn !py-1 !px-2 text-xs" title={`sha256 ${f.sha256}`} onClick={() => download(f)}>
-                  {t('inspections.fileVersion', { kind: t(`inspections.fileKind.${f.kind}`), version: f.version })} · {t('inspections.download')}
-                </button>
-              </li>
-            ))}
-          </ul>
+          {fileButtons(order)}
         </div>
       )}
 
@@ -228,7 +244,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
         </div>
       )}
       {isBuyer && reported && failed && <p className="text-sm">{t('inspections.failPrompt')}</p>}
-      {isBuyer && (conditionalOpen || (reported && failed)) && (disputing ? (
+      {isBuyer && milestone.state !== 'DISPUTED' && (conditionalOpen || (reported && failed)) && (disputing ? (
         <div className="space-y-2">
           <textarea className="field w-full text-xs" rows={2} placeholder={t('inspections.disputeReason')}
             value={disputeReason} onChange={(e) => setDisputeReason(e.target.value)} />
@@ -258,22 +274,38 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealAc
             {busy === 'reopen' ? <Spinner size={13} /> : t('inspections.reopen')}
           </button>
         )}
-        {isBuyer && !milestone.waivedAt && !released && (
+        {canWaive && (
           <button className="text-cream-dim hover:text-cream text-xs underline" disabled={!!busy} onClick={() => setWaiveOpen(true)}>
             {t('inspections.waive')}
           </button>
         )}
       </div>
 
+      {earlier.length > 0 && (
+        <div className="space-y-2 border-t border-ink-600/60 pt-2">
+          {earlier.map((o) => (
+            <div key={o.id} className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusPill label={t(`inspections.status.${o.status}`)} tone={o.status === 'CANCELLED' ? 'neutral' : 'gold'} />
+                {o.verdict && <StatusPill label={t(`inspections.verdict.${o.verdict}`)} tone={VERDICT_TONE[o.verdict]} />}
+                <span className="text-xs text-cream-dim">{day(o.createdAt)}</span>
+              </div>
+              {refundLine(o)}
+              {fileButtons(o)}
+            </div>
+          ))}
+        </div>
+      )}
+
       {waiveOpen && (
         <ConfirmDialog
           title={t('inspections.waiveTitle', { seq: milestone.seq })} message={t('inspections.waiveBody')}
           confirmLabel={t('inspections.waive')} cancelLabel={t('common.cancel')} danger busy={busy === 'waive'}
           onCancel={() => setWaiveOpen(false)}
-          onConfirm={() => act('waive', async () => { await api.waiveInspection(dealId, milestone.seq); setWaiveOpen(false); })} />
+          onConfirm={async () => { await act('waive', () => api.waiveInspection(dealId, milestone.seq)); setWaiveOpen(false); }} />
       )}
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
-      {errCode === 'FUND_SHORT' && isBuyer && (
+      {errCode === 'FUND_SHORT' && isBuyer && topUpShown && (
         <button className="btn !py-1 !px-3 text-xs"
           onClick={() => document.getElementById('guaranty-fund')?.scrollIntoView({ behavior: 'smooth' })}>
           {t('inspections.topUpFund')}

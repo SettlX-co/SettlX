@@ -27,7 +27,7 @@ export function InspectionsSection({ deal, data, me, onChanged }: {
         ) : (
           <InspectionCard key={m.seq} dealId={deal.id} currency={data.currency} milestone={m}
             orders={data.orders.filter((o) => o.milestoneSeq === m.seq)} me={me}
-            dealActive={deal.state === 'ACTIVE'} onChanged={onChanged} />
+            dealState={deal.state} onChanged={onChanged} />
         ))}
       </div>
     </section>

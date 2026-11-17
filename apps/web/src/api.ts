@@ -1434,7 +1434,7 @@ export const api = {
     req<InspectionMilestoneView>('PUT', `/v1/deals/${dealId}/milestones/${seq}/inspection-site`, { site, window }),
   /** The guaranty-fund charge the buyer signs to accept an offer (securex-sign.ts signOfferFee). */
   inspectionOfferSignPayload: (dealId: string, orderId: string, offerId: string) =>
-    req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string }>(
+    req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; price: string; decimals: number }>(
       'GET', `/v1/deals/${dealId}/inspections/orders/${orderId}/offers/${offerId}/sign`),
   acceptInspectionOffer: (dealId: string, orderId: string, offerId: string, signature: string) =>
     req<InspectionOrderView>('POST', `/v1/deals/${dealId}/inspections/orders/${orderId}/offers/${offerId}/accept`, { signature }),

@@ -14,7 +14,7 @@ import { StatusPill } from './StatusPill';
 export function InspectionInbox({ onOpen }: { onOpen: (dealId: string) => void }) {
   const { t } = useTranslation();
   const [items, setItems] = useState<InspectionInboxItem[]>([]);
-  const load = () => { api.inspectionInbox().then(setItems).catch(() => setItems([])); };
+  const load = () => { api.inspectionInbox().then(setItems).catch(() => { /* a failed poll keeps what was shown */ }); };
   useEffect(() => { load(); }, []);
   usePolling(load, 30_000);
   if (items.length === 0) return null;

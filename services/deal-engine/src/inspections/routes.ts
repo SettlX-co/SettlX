@@ -134,6 +134,8 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!deal) return null;
     if (partyOf(req.user, deal) !== 'BUYER') { reply.code(403).send({ error: 'only the buyer accepts an inspection offer' }); return null; }
     if (!d.isSecurex(deal)) { needsSecurex(reply); return null; }
+    // Inspections are ordered and paid while the deal is active: no fee is charged to a fund of a deal that has moved on.
+    if (deal.state !== 'ACTIVE') { reply.code(409).send({ error: 'inspection offers are accepted while the deal is active' }); return null; }
     const order = await orderOfDeal(reply, deal.id, oid);
     if (!order) return null;
     const m = await d.repo.getMilestone(deal.id, order.milestoneSeq);
@@ -206,7 +208,8 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     const r = await d.chargeSignPayload(found.deal, (req as any).user.userId, chargeAction(found.order),
       feeBaseUnits(found.offer.price, fund.decimals));
     if ('refusal' in r) return reply.code(r.refusal.status).send({ error: r.refusal.error, code: r.refusal.code });
-    return reply.send(plainJson({ payload: r.payload, address: r.address }));
+    // The price and the token's decimals let the browser check the message's amount against the offer it clicked before signing.
+    return reply.send(plainJson({ payload: r.payload, address: r.address, price: found.offer.price, decimals: fund.decimals }));
   });
 
   // Accepting is signing the fee: the signature is checked and kept, then the order machine charges the fund.
