@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import {
   activatePayload, releasePayload, refundPayload, chargeBufferPayload, type TypedPayload,
 } from '@settlx/securex';
-import { NONCE } from './nonces';
+import { isMilestoneSeq, MAX_CHARGE_SLOT, NONCE } from './nonces';
 
 /**
  * What a party signs for each step of a SecureX deal, built in one place.
@@ -49,16 +49,27 @@ export function chainDealId(rowId: string): string {
   return ethers.keccak256(ethers.toUtf8Bytes(rowId));
 }
 
+/**
+ * A step named in a URL, or null. The numbers are written as chargeActionName
+ * writes them (no leading zero, slot 0 left out) and must be in the nonce
+ * table's range: `charge-3-9` would be another action's nonce, and
+ * `release-03` another name for `release-3`'s signatures.
+ */
 export function parseAction(raw: string): SecurexAction | null {
   if (raw === 'activate' || raw === 'permit' || raw === 'refund') return { kind: raw };
-  const m = /^(release|charge)-(\d{1,2})(?:-([1-8]))?$/.exec(raw);
+  const m = /^(release|charge)-([1-9]\d*)(?:-([1-9]\d*))?$/.exec(raw);
   if (!m) return null;
-  if (m[1] === 'release') return m[3] ? null : { kind: 'release', seq: Number(m[2]) };
-  return m[3] ? { kind: 'charge', seq: Number(m[2]), slot: Number(m[3]) } : { kind: 'charge', seq: Number(m[2]) };
+  const seq = Number(m[2]);
+  if (!isMilestoneSeq(seq)) return null;
+  if (m[1] === 'release') return m[3] ? null : { kind: 'release', seq };
+  if (!m[3]) return { kind: 'charge', seq };
+  const slot = Number(m[3]);
+  return slot <= MAX_CHARGE_SLOT ? { kind: 'charge', seq, slot } : null;
 }
 
 /** The name a charge's signature is kept under: `charge-<seq>` for the first order of a milestone, `charge-<seq>-<slot>` after. */
 export function chargeActionName(seq: number, slot = 0): string {
+  NONCE.charge(seq, slot); // throws outside the range: the name and the nonce stand for the same charge
   return slot ? `charge-${seq}-${slot}` : `charge-${seq}`;
 }
 

@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { NONCE, MAX_CHARGE_SLOT } from './nonces';
+import { NONCE, MAX_CHARGE_SLOT, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './nonces';
 import {
   parseAction, payloadFor, amountsOf, trancheOf, chainDealId, displayToBase, chargeActionName, type SecurexEnv, type DealForSigning,
 } from './actions';
@@ -43,6 +43,33 @@ describe('the nonce table', () => {
     expect(NONCE.charge(3, 0)).toBe(NONCE.charge(3));
     expect(NONCE.charge(3, 1)).toBe(1103n);
   });
+
+  // A nonce used on chain is read as "that action happened": a number out of
+  // range would sign another action's nonce, e.g. release(901) is charge(1).
+  it.each([0, 100, 101, 601, 700, 800, 901, 1900, -1, 1.5, NaN])('refuses milestone %p for a release or a charge', (seq) => {
+    expect(() => NONCE.release(seq)).toThrow(/out of range/);
+    expect(() => NONCE.charge(seq)).toThrow(/out of range/);
+    expect(() => chargeActionName(seq)).toThrow(/out of range/);
+  });
+
+  it.each([-1, MAX_CHARGE_SLOT + 1, 0.5])('refuses charge slot %p', (slot) => {
+    expect(() => NONCE.charge(1, slot)).toThrow(/out of range/);
+    expect(() => chargeActionName(1, slot)).toThrow(/out of range/);
+  });
+
+  it.each([-1, MAX_TOP_UP_SEQ + 1, 2.5])('refuses top-up %p', (n) => {
+    expect(() => NONCE.topUp(n)).toThrow(/out of range/);
+  });
+
+  it('keeps every release, charge, top-up and fixed nonce of a deal apart across the whole range', () => {
+    const all: bigint[] = [NONCE.activate, NONCE.dispute, NONCE.refund, NONCE.destroy.BUYER, NONCE.destroy.SELLER, NONCE.destroy.SETTLX];
+    for (let seq = 1; seq <= MAX_MILESTONE_SEQ; seq++) {
+      all.push(NONCE.release(seq));
+      for (let slot = 0; slot <= MAX_CHARGE_SLOT; slot++) all.push(NONCE.charge(seq, slot));
+    }
+    for (let n = 0; n <= MAX_TOP_UP_SEQ; n++) all.push(NONCE.topUp(n));
+    expect(new Set(all.map(String)).size).toBe(all.length);
+  });
 });
 
 describe('the money, in base units', () => {
@@ -85,6 +112,16 @@ describe('what each party signs', () => {
     expect(parseAction('release-3-2')).toBeNull();
     expect(chargeActionName(3)).toBe('charge-3');
     expect(chargeActionName(3, 2)).toBe('charge-3-2');
+  });
+
+  it('reads only the numbers the nonce table holds, written as chargeActionName writes them', () => {
+    expect(parseAction(`charge-3-${MAX_CHARGE_SLOT}`)).toEqual({ kind: 'charge', seq: 3, slot: MAX_CHARGE_SLOT });
+    expect(parseAction(`charge-3-${MAX_CHARGE_SLOT + 1}`)).toBeNull();
+    expect(parseAction('charge-3-10')).toBeNull();
+    expect(parseAction(`release-${MAX_MILESTONE_SEQ}`)).toEqual({ kind: 'release', seq: MAX_MILESTONE_SEQ });
+    for (const raw of ['release-0', 'charge-0', 'release-100', 'charge-901', 'release-03', 'charge-3-02']) {
+      expect(parseAction(raw)).toBeNull();
+    }
   });
 
   it("charges a later inspection order of a milestone with that order's nonce", async () => {

@@ -19,6 +19,7 @@ import type { InspectionSite, InspectionWindow } from '@settlx/shared';
 import { inspectionColumns } from './inspections/milestone-terms';
 import type { LedgerTx } from './accounts/ledger';
 import { TopUpClaimLostError } from './securex/settlement';
+import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -2018,6 +2019,7 @@ export class DealRepository {
 
 
   async addMilestone(dealId: string, m: { seq: number; title: string; description?: string; pct: number }) {
+    if (!isMilestoneSeq(m.seq)) throw new Error(`milestone number ${m.seq} must be a whole number from 1 to ${MAX_MILESTONE_SEQ}`);
     const [row] = await db.insert(schema.milestones)
       .values({ dealId, seq: m.seq, title: m.title, description: m.description, pct: m.pct })
       .returning();
@@ -2131,6 +2133,11 @@ export class DealRepository {
     // and required a negative release on the other. Each pct drives a real
     // on-chain release amount, so it gets the same bound as the total.
     for (const it of items) {
+      // The number picks the milestone's release and charge nonces
+      // (securex/nonces.ts): out of range it would sign another action's.
+      if (!isMilestoneSeq(it.seq)) {
+        throw new Error(`milestone "${it.title}" has an invalid number (${it.seq}): must be a whole number from 1 to ${MAX_MILESTONE_SEQ}`);
+      }
       if (!Number.isFinite(it.pct) || it.pct <= 0 || it.pct > 100) {
         throw new Error(`milestone "${it.title}" has an invalid share (${it.pct}) — must be between 0 and 100`);
       }

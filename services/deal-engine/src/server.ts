@@ -86,7 +86,7 @@ import {
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
-import { MAX_TOP_UP_SEQ } from './securex/nonces';
+import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
 import { reconcileDealTopUps, staleSignedBefore, topUpBook, type TopUpLog } from './securex/top-up-reconcile';
 import { inspectionStore } from './inspections/store';
@@ -1752,6 +1752,10 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer can edit milestones' });
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'milestones editable only in DRAFT' });
   const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number; inspection?: unknown }>;
+  // A milestone's number picks its release and charge nonces (securex/nonces.ts); replaceMilestones refuses it too.
+  if (!Array.isArray(items) || items.some((it) => !isMilestoneSeq(it?.seq))) {
+    return reply.code(400).send({ error: `each milestone needs a whole number from 1 to ${MAX_MILESTONE_SEQ}` });
+  }
   // An inspection's fee is a SecureX guaranty-fund charge (inspections/routes.ts): a deal settling elsewhere has none to pay it with.
   if (Array.isArray(items) && items.some((it) => it?.inspection) && chainOf(deal) !== 'securex') {
     return reply.code(409).send({ error: 'inspections are available on deals that settle on SecureX only', code: 'INSPECTION_NEEDS_SECUREX' });

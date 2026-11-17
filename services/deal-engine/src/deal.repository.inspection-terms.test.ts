@@ -110,3 +110,26 @@ describe('replaceMilestones around the seller\'s site', () => {
     expect(ops).not.toContain('delete:milestones');
   });
 });
+
+describe('replaceMilestones and the milestone numbers', () => {
+  // A milestone's number picks its release and charge nonces: milestone 901
+  // would release with milestone 1's first charge nonce, 101 with its second.
+  it.each([0, 100, 101, 901, 1900, -1, 1.5, '1'])('refuses milestone number %p and writes nothing', async (seq) => {
+    await expect(new DealRepository().replaceMilestones(DEAL, [{ seq: seq as number, title: 'Delivery', pct: 100 }]))
+      .rejects.toThrow(/invalid number .*whole number from 1 to 99/);
+    expect(ops).not.toContain('delete:milestones');
+    expect(ops).not.toContain('insert:milestones');
+  });
+
+  it('refuses the whole schedule when one milestone is out of range', async () => {
+    await expect(new DealRepository().replaceMilestones(DEAL, [
+      { seq: 1, title: 'Loaded', pct: 99 }, { seq: 901, title: 'Paperwork', pct: 1 },
+    ])).rejects.toThrow(/"Paperwork" has an invalid number \(901\)/);
+    expect(ops).not.toContain('delete:milestones');
+  });
+
+  it('accepts milestones 1 and 99', async () => {
+    await new DealRepository().replaceMilestones(DEAL, [{ seq: 1, title: 'A', pct: 50 }, { seq: 99, title: 'B', pct: 50 }]);
+    expect(milestoneRows.map((r) => r.seq)).toEqual([1, 99]);
+  });
+});
