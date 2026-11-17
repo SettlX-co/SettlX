@@ -1,11 +1,13 @@
 import { useTranslation } from 'react-i18next';
 import type { Deal, DealInspections } from '../api';
-import { InspectionSiteForm, InspectionSiteSummary, InspectionTermsSummary } from './InspectionSiteForm';
+import { InspectionSiteForm } from './InspectionSiteForm';
+import { InspectionCard } from './InspectionCard';
 
 /**
  * A deal's inspected milestones. While the deal is negotiated (DRAFT,
  * PROPOSED) each shows its terms and the site form, editable by the buyer and
- * the seller; once agreed, its terms and its site.
+ * the seller; once agreed, its inspection card: the order, the offers, the
+ * report and the buyer's choices.
  */
 export function InspectionsSection({ deal, data, me, onChanged }: {
   deal: Deal; data: DealInspections;
@@ -23,11 +25,9 @@ export function InspectionsSection({ deal, data, me, onChanged }: {
         {data.milestones.map((m) => negotiating ? (
           <InspectionSiteForm key={m.seq} dealId={deal.id} milestone={m} editable={party} onSaved={onChanged} />
         ) : (
-          <div key={m.seq} className="rounded-xl border border-ink-600 p-4 space-y-2">
-            <div className="text-cream font-medium">{t('inspections.milestoneLine', { seq: m.seq, title: m.title })}</div>
-            <InspectionTermsSummary milestone={m} />
-            <InspectionSiteSummary milestone={m} />
-          </div>
+          <InspectionCard key={m.seq} dealId={deal.id} currency={data.currency} milestone={m}
+            orders={data.orders.filter((o) => o.milestoneSeq === m.seq)} me={me}
+            dealActive={deal.state === 'ACTIVE'} onChanged={onChanged} />
         ))}
       </div>
     </section>

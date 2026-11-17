@@ -14,6 +14,7 @@ import { fmtMoney } from './format';
 import { useOnboarding } from './useOnboarding';
 import { usePolling } from './usePolling';
 import { FirstSteps, type FirstStepsScreen } from './FirstSteps';
+import { InspectionInbox } from './components/InspectionInbox';
 
 const DEAL_STATES = [
   'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
@@ -254,6 +255,8 @@ export function Deals({ onOpen, onVerify, onGo }: {
           onVisible={setFirstStepsVisible}
         />
       )}
+
+      {(isBuyer || isSeller) && <InspectionInbox onOpen={onOpen} />}
 
       {(isBuyer || isSeller) && showOnboarding && !firstStepsVisible && (
         <section className="panel p-5 border-gold/30 relative mb-6">
