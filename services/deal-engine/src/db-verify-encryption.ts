@@ -2,6 +2,9 @@ import 'dotenv/config';
 import postgres from 'postgres';
 import { keys, isEncrypted, decryptField, decryptJson, blindIndex, ENCRYPTED_COLUMNS, BLIND_INDEXED , resolveScope} from './crypto';
 import type { KeyScope } from './crypto';
+import { getTableColumns, getTableName, is } from 'drizzle-orm';
+import { PgTable } from 'drizzle-orm/pg-core';
+import * as schema from './db/schema';
 
 /**
  * Verify the encryption rollout against the database, rather than trusting the
@@ -18,6 +21,18 @@ import type { KeyScope } from './crypto';
  */
 
 const snake = (s: string) => s.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
+
+// The registry names a column by its schema property; most properties are the
+// column in camelCase, but not all (inspection_results.limit is `limit_value`,
+// `limit` being an SQL keyword). The schema's own column name is the authority.
+const TABLES = new Map(
+  Object.values(schema).filter((v) => is(v, PgTable)).map((t) => [getTableName(t as PgTable), t as PgTable]),
+);
+const dbColumn = (table: string, property: string): string => {
+  const t = TABLES.get(table);
+  const c = t ? (getTableColumns(t) as Record<string, { name: string }>)[property] : undefined;
+  return c?.name ?? snake(property);
+};
 
 async function main() {
   const url = process.env.DATABASE_URL;
@@ -44,7 +59,7 @@ async function main() {
           .map((r) => r.column_name),
       );
       for (const column of [...(spec.text ?? []), ...(spec.json ?? [])]) {
-        const c = snake(column);
+        const c = dbColumn(table, column);
         if (!actual.has(c)) { fail(`${table}.${c} declared in registry but missing from schema`); continue; }
         const rows = await sql<{ v: unknown }[]>`
           select ${sql(c)} as v from ${sql(table)} where ${sql(c)} is not null`;
