@@ -6998,7 +6998,7 @@ app.get('/v1/deals/:id/securex/top-ups/sign', { preHandler: requireAuth }, async
   const p = await topUpPayloads(env, deal.id, own, amount.value, seq, permitDeadline);
   return reply.send(JSON.parse(JSON.stringify(
     {
-      seq, retry: slot.kind === 'retry', amount: ethers.formatUnits(amount.value, env.decimals), permitDeadline,
+      seq, retry: slot.kind === 'retry', amount: ethers.formatUnits(amount.value, env.decimals), decimals: env.decimals, permitDeadline,
       permit: p.permit, topUp: p.topUp,
     },
     (_k, v) => (typeof v === 'bigint' ? v.toString() : v),

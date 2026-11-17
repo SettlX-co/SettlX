@@ -900,7 +900,7 @@ export interface FundTopUp {
 export interface FundTopUps { left: string | null; topUps: FundTopUp[] }
 type SignablePayload = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
 export interface TopUpSignPayload {
-  seq: number; retry: boolean; amount: string; permitDeadline: string | number; permit: SignablePayload; topUp: SignablePayload;
+  seq: number; retry: boolean; amount: string; decimals: number; permitDeadline: string | number; permit: SignablePayload; topUp: SignablePayload;
 }
 export interface DealDocument {
   id: string; filename: string; sha256: string; uploadedBy: string; uploadedAt: string;

@@ -1,3 +1,4 @@
+import { ethers } from 'ethers';
 import { api } from './api';
 import type { RailNetwork, WithdrawalLeg } from './api';
 import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal } from './signing';
@@ -90,14 +91,18 @@ export async function signTopUp(dealId: string, amount: string) {
   // The return permit takes the address's first permit nonce, as for every other step.
   await ensureReturnPermit(dealId);
   const p = await withDealKey(dealId, () => api.topUpSignPayload(dealId, amount));
-  // Money is pulled on these two signatures: refuse unless both name the one figure the buyer asked for.
-  // Token units are not known here, so compare the digits with their zeros at both ends dropped.
-  const digits = (x: string) => { const [i, f = ''] = x.split('.'); return (i + f).replace(/^0+/, '').replace(/0+$/, ''); };
-  const asked = digits(amount.trim().replace(',', '.'));
-  const permitValue = String(p.permit.value.value);
-  if (digits(p.amount) !== asked || digits(permitValue) !== asked || permitValue !== String(p.topUp.value.amount)) {
-    throw new Error('the top-up to sign does not match the amount asked for');
-  }
+  // Money is pulled on these two signatures: refuse unless the permit, the TopUpBuffer message and the
+  // server's own figure all equal, exactly in the token's units, the amount the buyer asked for.
+  const bad = () => new Error('the top-up to sign does not match the amount asked for');
+  if (!Number.isInteger(p.decimals) || p.decimals < 0 || p.decimals > 36) throw bad();
+  let asked: bigint, permitValue: bigint, topUpValue: bigint, said: bigint;
+  try {
+    asked = ethers.parseUnits(amount.trim().replace(',', '.'), p.decimals);
+    permitValue = BigInt(p.permit.value.value);
+    topUpValue = BigInt(p.topUp.value.amount);
+    said = ethers.parseUnits(p.amount, p.decimals);
+  } catch { throw bad(); }
+  if (permitValue !== asked || topUpValue !== asked || said !== asked) throw bad();
   const permitSignature = await signTypedDataForDeal(dealId, p.permit.domain, p.permit.types, p.permit.value);
   const topUpSignature = await signTypedDataForDeal(dealId, p.topUp.domain, p.topUp.types, p.topUp.value);
   return { amount: p.amount, seq: p.seq, permitDeadline: Number(p.permitDeadline), permitSignature, topUpSignature };
