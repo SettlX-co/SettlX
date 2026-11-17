@@ -123,7 +123,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealSt
       {milestone.waivedAt && <p className="text-xs text-cream-dim">{t('inspections.waived', { date: day(milestone.waivedAt) })}</p>}
       {!order && !milestone.waivedAt && (
         <div className="flex flex-wrap items-center gap-3">
-          {!dealActive && <p className="text-xs text-cream-dim">{t('inspections.notOrderedYet')}</p>}
+          <p className="text-xs text-cream-dim">{t(dealActive ? 'inspections.notOrderedActive' : 'inspections.notOrderedYet')}</p>
           {(me === 'SETTLX' || isBuyer) && dealActive && (
             <button className="btn !py-1 !px-3 text-xs" disabled={!!busy}
               onClick={() => act('open', () => api.reopenInspection(dealId, milestone.seq))}>
@@ -165,7 +165,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealSt
               </div>
               {o.status !== 'OPEN' ? (
                 <StatusPill label={t(`inspections.offerStatus.${o.status}`)} tone="neutral" />
-              ) : isBuyer && order.status === 'QUOTED' && held !== orderKey && (
+              ) : isBuyer && dealActive && order.status === 'QUOTED' && held !== orderKey && (
                 <button className="btn-gold !py-1 !px-3 text-xs" disabled={!!busy}
                   onClick={() => act(`accept ${o.id}`, async () =>
                     api.acceptInspectionOffer(dealId, order.id, o.id, await signOfferFee(dealId, order.id, o.id, o.price)), true)}>
@@ -183,7 +183,7 @@ export function InspectionCard({ dealId, currency, milestone, orders, me, dealSt
         </p>
       ) : (
         // feeAmount is set when the offer is accepted, before the charge is confirmed: say only what is known.
-        <p className="text-xs text-cream-dim">{t('inspections.refusal.INSPECTION_CHARGE_UNCONFIRMED')}</p>
+        <p className="text-xs text-cream-dim">{t('inspections.chargeConfirming')}</p>
       ))}
       {order?.status === 'SCHEDULED' && order.scheduledFor && (
         <p className="text-xs text-cream-dim">{t('inspections.scheduledFor', { date: order.scheduledFor })}</p>

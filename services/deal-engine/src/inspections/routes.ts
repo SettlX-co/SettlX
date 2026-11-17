@@ -135,7 +135,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (partyOf(req.user, deal) !== 'BUYER') { reply.code(403).send({ error: 'only the buyer accepts an inspection offer' }); return null; }
     if (!d.isSecurex(deal)) { needsSecurex(reply); return null; }
     // Inspections are ordered and paid while the deal is active: no fee is charged to a fund of a deal that has moved on.
-    if (deal.state !== 'ACTIVE') { reply.code(409).send({ error: 'inspection offers are accepted while the deal is active' }); return null; }
+    if (deal.state !== 'ACTIVE') { reply.code(409).send({ error: 'inspection offers are accepted while the deal is active', code: 'INSPECTION_DEAL_NOT_ACTIVE' }); return null; }
     const order = await orderOfDeal(reply, deal.id, oid);
     if (!order) return null;
     const m = await d.repo.getMilestone(deal.id, order.milestoneSeq);
