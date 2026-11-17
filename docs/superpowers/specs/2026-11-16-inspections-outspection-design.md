@@ -130,7 +130,9 @@ status, report) arrive through the state machine either way.
   `CONDITIONAL` with `conditionalAcceptedAt` set, or the buyer has waived the inspection
   for that milestone (an explicit, audited `INSPECTION_WAIVED` by the buyer). The gate is
   in the platform, not the escrow contract: the inspection protects the buyer, who can
-  always waive it.
+  always waive it. After a failed inspection only the buyer decides whether to accept the
+  shipment (by waiving, or by ordering a new inspection that passes); SettlX's arbitration
+  cannot release the milestone over a `FAIL` (decided 2026-11-17).
 - **Fee.** The accepted offer's price, charged from the guaranty fund on the buyer's
   signature through the existing SecureX charge path. An offer whose price exceeds what is
   left in the fund cannot be accepted until the buyer tops up the fund; the refusal says so
