@@ -2196,7 +2196,10 @@
       "refundReference": "付款编号（银行编号或交易哈希）",
       "markRefundPaid": "标记为已退款",
       "refundPaidLine": "已于 {{date}} 支付，编号 {{reference}}",
-      "saved": "已保存。"
+      "saved": "已保存。",
+      "reconcileCharge": "再次检查扣收",
+      "settleTopUps": "处理待定的充值",
+      "topUpsSettled": "已检查的待定充值：{{count}}。"
     }
   },
   "topUp": {

@@ -2196,7 +2196,10 @@
       "refundReference": "Référence du paiement (référence bancaire ou transaction)",
       "markRefundPaid": "Marquer le remboursement payé",
       "refundPaidLine": "Payé le {{date}}, réf. {{reference}}",
-      "saved": "Enregistré."
+      "saved": "Enregistré.",
+      "reconcileCharge": "Vérifier à nouveau le prélèvement",
+      "settleTopUps": "Régler les recharges en attente",
+      "topUpsSettled": "Recharges en attente vérifiées : {{count}}."
     }
   },
   "topUp": {

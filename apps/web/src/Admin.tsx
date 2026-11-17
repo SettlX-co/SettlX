@@ -107,10 +107,7 @@ function BreakdownBars({ rows, toneOf }: { rows: Array<{ label: string; count: n
 }
 
 function emptyForm() {
-  return {
-    email: '', name: '', party: 'BUYER' as PartyRole, country: '',
-    homePorts: '', zones: '', productTypes: '', missionFee: '150',
-  };
+  return { email: '', name: '', party: 'BUYER' as PartyRole, country: '', productTypes: '' };
 }
 
 const roleTone = (role: string): PillTone =>
@@ -349,11 +346,7 @@ export function Admin() {
       const person = await api.createPerson({
         email: form.email.trim(), name: form.name.trim(), party: form.party,
         country: form.country || undefined,
-        ...(form.party === 'INSPECTOR' ? {
-          homePorts: form.homePorts, zones: form.zones, productTypes: form.productTypes, missionFee: form.missionFee,
-        } : form.party === 'SELLER' ? {
-          productTypes: form.productTypes,
-        } : {}),
+        ...(form.party === 'SELLER' ? { productTypes: form.productTypes } : {}),
       });
       setCreated(person);
       setForm(emptyForm());
@@ -411,9 +404,9 @@ export function Admin() {
             <span className="label block mb-1.5">{t('admin.role')}</span>
             <SelectModal value={form.party}
               options={[
+                // No inspector accounts: inspections are ordered through Outspection. Existing ones still list as inspectors.
                 { value: 'BUYER', label: t('admin.roleBuyer') },
                 { value: 'SELLER', label: t('admin.roleSeller') },
-                { value: 'INSPECTOR', label: t('admin.roleInspector') },
               ]}
               placeholder={t('admin.role')} title={t('admin.role')}
               onChange={(v) => setForm({ ...form, party: v as PartyRole })} />
@@ -425,31 +418,6 @@ export function Admin() {
               onChange={(country) => setForm({ ...form, country })} />
           </label>
         </div>
-
-        {form.party === 'INSPECTOR' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.homePorts')}</span>
-              <input className="field w-full" placeholder="SNDKR|INNML" value={form.homePorts}
-                onChange={(e) => setForm({ ...form, homePorts: e.target.value })} />
-            </label>
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.zones')}</span>
-              <input className="field w-full" placeholder="SN|GM" value={form.zones}
-                onChange={(e) => setForm({ ...form, zones: e.target.value })} />
-            </label>
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.productTypes')}</span>
-              <input className="field w-full" placeholder="AGRI|TEXTILE" value={form.productTypes}
-                onChange={(e) => setForm({ ...form, productTypes: e.target.value })} />
-            </label>
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.missionFee')}</span>
-              <input className="field w-full" value={form.missionFee}
-                onChange={(e) => setForm({ ...form, missionFee: e.target.value })} />
-            </label>
-          </div>
-        )}
 
         {form.party === 'SELLER' && (
           <div className="mt-4">

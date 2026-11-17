@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import { api, setAccountSecureOnlyHandler } from './api';
-import type { Mode } from './api';
+import type { InspectionQueueRow, Mode } from './api';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
 import { Login } from './Login';
@@ -15,7 +15,7 @@ import { Treasury } from './Treasury';
 import { Dashboard } from './Dashboard';
 import { BankTransfers } from './BankTransfers';
 import { BankDesk } from './BankDesk';
-import { Control } from './Control';
+import { Inspections } from './Inspections';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
 import { BankAccounts } from './BankAccounts';
@@ -55,7 +55,7 @@ type View =
   | { name: 'treasury' }
   | { name: 'bankTransfers' }
   | { name: 'bankDesk' }
-  | { name: 'control' }
+  | { name: 'inspections' }
   | { name: 'templates' }
   | { name: 'admin' }
   | { name: 'verification' }
@@ -76,9 +76,8 @@ function Shell() {
   toastRef.current = toast;
   const isController = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
   const isOperator = session?.role === 'OPERATOR';
-  const [view, setView] = useState<View>(
-    isController ? { name: 'control' } : isOperator ? { name: 'dashboard' } : { name: 'deals' },
-  );
+  // An inspector account from the retired in-house flow lands on the deals it can still read.
+  const [view, setView] = useState<View>(isOperator ? { name: 'dashboard' } : { name: 'deals' });
   const [mobileOpen, setMobileOpen] = useState(false);
   // Desktop only — the mobile drawer is already an open/closed affordance of
   // its own, collapsing it too would be a toggle on top of a toggle.
@@ -97,7 +96,7 @@ function Shell() {
     const labelKey: Record<Exclude<View['name'], 'deal'>, string> = {
       dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
-      bankTransfers: 'nav.bankTransfers', bankDesk: 'nav.bankDesk', control: 'nav.control',
+      bankTransfers: 'nav.bankTransfers', bankDesk: 'nav.bankDesk', inspections: 'nav.inspections',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
       verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
       howto: 'nav.howto', profile: 'nav.profile',
@@ -115,13 +114,13 @@ function Shell() {
   const badge = isOperator ? session?.institution : session?.party;
 
   // Sidebar counts of what's actually waiting on this person — the cards on
-  // Approvals/Control/Disputes already highlight actionable rows once you're
+  // Approvals/Inspections/Disputes already highlight actionable rows once you're
   // on the page, but nothing signaled that before you clicked in. Reusing
   // each page's own (unpaginated) list endpoint keeps this cheap; re-fetched
   // on every navigation so cosigning/resolving something updates the count
   // without needing a dedicated polling loop.
-  const [navCounts, setNavCounts] = useState<{ approvals: number; control: number; disputes: number; kyc: number }>(
-    { approvals: 0, control: 0, disputes: 0, kyc: 0 },
+  const [navCounts, setNavCounts] = useState<{ approvals: number; inspections: number; disputes: number; kyc: number }>(
+    { approvals: 0, inspections: 0, disputes: 0, kyc: 0 },
   );
   useEffect(() => {
     let cancelled = false;
@@ -131,20 +130,18 @@ function Shell() {
         api.openProposals().catch(() => []),
         api.listDisputes().catch(() => []),
         api.listKyc('PENDING').catch(() => []),
-      ]).then(([proposals, disputes, pendingKyc]) => {
+        // The inspection queue is SettlX's alone (requireSettlx): a partner bank's operator would only be refused.
+        isSettlxOperator ? api.inspectionQueue().catch((): InspectionQueueRow[] => []) : Promise.resolve<InspectionQueueRow[]>([]),
+      ]).then(([proposals, disputes, pendingKyc, orders]) => {
         if (cancelled) return;
         const unsigned = proposals.filter((r) => !me || !r.approvals.some((a) => a.approver === me)).length;
         const stale = disputes.filter((d) => d.disputedAt && Date.now() - new Date(d.disputedAt).getTime() > 3 * 86400_000).length;
-        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale, kyc: pendingKyc.length }));
-      });
-    } else if (isController) {
-      api.missionsMine().catch(() => []).then((missions) => {
-        if (cancelled) return;
-        setNavCounts((c) => ({ ...c, control: missions.filter((m) => m.status === 'ASSIGNED').length }));
+        const waiting = orders.filter((o) => o.nextActor === 'OPERATOR').length;
+        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale, kyc: pendingKyc.length, inspections: waiting }));
       });
     }
     return () => { cancelled = true; };
-  }, [isOperator, isController, session?.institution, view]);
+  }, [isOperator, isSettlxOperator, session?.institution, view]);
 
   /**
    * A public customer has no account balance (platform modes): Wallet, with
@@ -205,11 +202,12 @@ function Shell() {
   type NavName = Exclude<View['name'], 'deal'>;
   type NavItem = { name: NavName; labelKey: string; icon: typeof LayoutDashboard; show: boolean; count?: number };
   const allNavItems: NavItem[] = [
-    { name: 'control', labelKey: 'nav.control', icon: ClipboardCheck, show: isController, count: navCounts.control },
     { name: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard, show: isOperator },
     { name: 'deals', labelKey: 'nav.deals', icon: FileText, show: true },
     { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator && !isCustodian, count: navCounts.approvals },
     { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
+    // SettlX's operator carries inspection orders to Outspection by hand (Inspections.tsx).
+    { name: 'inspections', labelKey: 'nav.inspections', icon: ClipboardCheck, show: isSettlxOperator, count: navCounts.inspections },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
     // A partner bank's operators act on their bank's wires here; SettlX reads every bank's.
@@ -451,7 +449,7 @@ function Shell() {
           {view.name === 'profile' && isCustomer && !isController && <BankAccounts />}
           {view.name === 'verification' && isCustomer && <Verification />}
           {view.name === 'kyc' && isOperator && <KycQueue readOnly={isCustodian} />}
-          {view.name === 'control' && isController && <Control />}
+          {view.name === 'inspections' && isSettlxOperator && <Inspections onOpenDeal={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
           {view.name === 'securex' && <SecurexSettlement />}

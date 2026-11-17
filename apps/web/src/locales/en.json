@@ -2196,7 +2196,10 @@
       "refundReference": "Payment reference (bank reference or transaction)",
       "markRefundPaid": "Mark the refund paid",
       "refundPaidLine": "Paid on {{date}}, ref. {{reference}}",
-      "saved": "Saved."
+      "saved": "Saved.",
+      "reconcileCharge": "Check the charge again",
+      "settleTopUps": "Settle pending top-ups",
+      "topUpsSettled": "Pending top-ups checked: {{count}}."
     }
   },
   "topUp": {

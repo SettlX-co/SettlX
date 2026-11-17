@@ -656,11 +656,6 @@ export interface Mission {
   } | null;
   milestone?: { seq: number; title: string; pct: number; state: string } | null;
 }
-export interface ControllerRank {
-  userId: string; name: string; score: number;
-  breakdown: { port: number; product: number; zone: number; rating: number; trust: number };
-  rating: string; trustScore: number; missionsCompleted: number; missionFee: string;
-}
 export interface ControllerProfile {
   userId: string; homePorts: string[]; zones: string[]; productTypes: string[];
   rating: string; trustScore: number; missionsCompleted: number; missionFee: string; status: string;
@@ -859,7 +854,7 @@ export interface InspectionFileView {
 export interface InspectionOrderCore {
   id: string; dealId: string; milestoneSeq: number; provider: 'manual' | 'outspection'; externalRef: string | null;
   status: InspectionOrderStatus; acceptedOfferId: string | null; feeAmount: string | null; chargeSlot: number;
-  chargeTx: string | null; scheduledFor: string | null; verdict: InspectionVerdict | null;
+  chargeTx: string | null; chargeAttemptAt: string | null; scheduledFor: string | null; verdict: InspectionVerdict | null;
   conditionalAcceptedAt: string | null; cancellationFee: string | null; reinspectionOf: string | null;
   /** What a cancellation after acceptance left owing the buyer, and SettlX's payment of it. */
   refundDue: string | null; refundPaidAt: string | null; refundRef: string | null;
@@ -1468,6 +1463,9 @@ export const api = {
   /** An accepted order whose fee charge was left unconfirmed: asks the chain again, never charges. */
   reconcileInspectionCharge: (orderId: string) =>
     req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/reconcile-charge`, {}),
+  /** SettlX: asks the chain about every guaranty-fund top-up left pending, across deals. */
+  reconcileTopUps: () =>
+    req<{ reconciled: Array<{ dealId: string; id: string; seq: number; outcome: string }> }>('POST', '/v1/admin/securex/top-ups/reconcile', {}),
   // ---- The guaranty fund (components/TopUpPanel.tsx)
   fundTopUps: (dealId: string) => req<FundTopUps>('GET', `/v1/deals/${dealId}/securex/top-ups`),
   topUpSignPayload: (dealId: string, amount: string) =>
@@ -1541,32 +1539,11 @@ export const api = {
     hsCode: string; originCountry: string; destinationCountry: string;
   }) => req<Deal>('POST', '/v1/deals', b),
 
-  // controller missions
+  // the retired in-house inspector flow: its missions stay readable, nothing writes to them any more
   missionsMine: () => req<Mission[]>('GET', '/v1/missions/mine'),
   controllerMe: () => req<ControllerProfile>('GET', '/v1/controllers/me'),
-  acceptMission: (id: string) => req<{ ok: boolean; status: string }>('POST', `/v1/missions/${id}/accept`, {}),
-  declineMission: (id: string, reason?: string) =>
-    req<{ ok: boolean; status: string; reassigned: boolean; newControllerId?: string }>(
-      'POST', `/v1/missions/${id}/decline`, { reason }),
-  submitMission: (id: string, b: { lcVerified: boolean; deliveryNoteVerified: boolean; contentsMatch: boolean; notes?: string; buyerRating?: number; sellerRating?: number }) =>
-    req<{ ok: boolean; status: string; milestoneState: string; paidTxHash?: string; explorer?: string; paymentError?: string }>(
-      'POST', `/v1/missions/${id}/submit`, b),
-  uploadMissionPhoto: async (id: string, file: File, geo?: { lat: number; lng: number }) => {
-    const fd = new FormData();
-    // fields must precede the file so @fastify/multipart exposes them on file.fields
-    if (geo) { fd.append('lat', String(geo.lat)); fd.append('lng', String(geo.lng)); }
-    fd.append('file', file);
-    const res = await fetch(`${BASE}/v1/missions/${id}/photos`, {
-      method: 'POST', credentials: 'include', body: fd,
-    });
-    const data = await res.json().catch(() => undefined);
-    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
-    return data as { id: string; sha256: string; count: number };
-  },
   missionPhotoUrl: (missionId: string, photoId: string) =>
     `${BASE}/v1/missions/${missionId}/photos/${photoId}`,
-  controllersRanking: (dealId: string) =>
-    req<ControllerRank[]>('GET', `/v1/deals/${dealId}/controllers/ranking`),
   dealMissions: (dealId: string) => req<Mission[]>('GET', `/v1/deals/${dealId}/missions`),
   listDeals: (opts?: { q?: string; state?: string; offset?: number; limit?: number; sort?: 'buyer' | 'seller' }) => {
     const params = new URLSearchParams();
