@@ -50,3 +50,33 @@ describe("the seller's accept", () => {
       .toBe('INSPECTION_SITE_REQUIRED');
   });
 });
+
+describe('who hears the release gate', () => {
+  // server.ts cannot be loaded in a test (it starts the server), so its
+  // routes are read, as error-code-coverage.test.ts reads them. The gate's
+  // answer names a milestone's inspection outcome (failed, conditional,
+  // outstanding): only a caller already resolved as an approver of the deal,
+  // or as one of its parties, may hear it.
+  const server = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.ts'), 'utf8') as string;
+  const handler = (route: string, method = 'post') => {
+    const start = server.indexOf(`app.${method}('${route}'`);
+    expect(start).toBeGreaterThan(-1);
+    const end = server.indexOf('\napp.', start + 1);
+    return server.slice(start, end < 0 ? undefined : end);
+  };
+
+  it.each(['/v1/deals/:id/milestones/:seq/release/propose', '/v1/deals/:id/milestones/:seq/release/cosign'])(
+    'answers on %s only after the caller is resolved as an approver', (route) => {
+      const body = handler(route);
+      const approver = body.indexOf('if (!approver) return;');
+      const gate = body.indexOf('inspectionBlocksRelease(');
+      expect(approver).toBeGreaterThan(-1);
+      expect(gate).toBeGreaterThan(approver);
+    },
+  );
+
+  it('answers on the sign route only after the caller is found to be the buyer or the seller', () => {
+    const body = handler('/v1/deals/:id/securex/sign/:action', 'get');
+    expect(body.indexOf('inspectionBlocksRelease(')).toBeGreaterThan(body.indexOf('if (!party) return reply.code(403)'));
+  });
+});

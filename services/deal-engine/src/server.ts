@@ -4692,10 +4692,11 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
   if (m.state !== 'ACCEPTED' && m.state !== 'DISPUTED') {
     return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
-  if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   const dealForApproval = await repo.get(id);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  // After the approver: the gate's answer tells a milestone's inspection outcome, which only the deal's approvers may learn.
+  if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
   const p = await repo.createMilestoneProposal(id, m.id, approver, rationale);
   return reply.send({ kind: 'RELEASE', milestoneId: m.id, seq: m.seq, ...summarise(p) });
@@ -4707,11 +4708,12 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   const { rationale } = (req.body as any) ?? {};
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
-  if (await inspectionBlocksRelease(reply, id, m.seq)) return;
 
   const dealForApproval = await repo.get(id);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  // After the approver, as on propose: the gate's answer tells the inspection outcome.
+  if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
 
   const p = await repo.addMilestoneApproval(id, m.id, approver, rationale);
