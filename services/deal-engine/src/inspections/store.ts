@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { InspectionFileKind, InspectionOfferStatus, InspectionOrderStatus, InspectionVerdict } from '@settlx/shared';
 import { db, schema } from '../db/client';
 import { keys, sealRow, openRow, openRows } from '../crypto';
-import { pgErrorCode } from '../deal.repository';
+import { holdDealAgainstErase, pgErrorCode } from '../deal.repository';
 import type { InspectionFileRow, InspectionOffer, InspectionOrder, InspectionResult, InspectionStore, ProviderName } from './types';
 
 /**
@@ -77,9 +77,14 @@ export const inspectionStore: InspectionStore = {
 
   async insertOrder(o) {
     try {
-      const [r] = await db.insert(T).values({
-        dealId: o.dealId, milestoneSeq: o.milestoneSeq, provider: o.provider, chargeSlot: o.chargeSlot, reinspectionOf: o.reinspectionOf,
-      }).returning();
+      // Held against eraseDeal, which reads the deal's orders again on the same row before it deletes them.
+      const r = await db.transaction(async (tx) => {
+        await holdDealAgainstErase(tx, o.dealId);
+        const [row] = await tx.insert(T).values({
+          dealId: o.dealId, milestoneSeq: o.milestoneSeq, provider: o.provider, chargeSlot: o.chargeSlot, reinspectionOf: o.reinspectionOf,
+        }).returning();
+        return row;
+      });
       return (await opened([r]))[0];
     } catch (e) {
       // A live order on the milestone already, or a racing insert took the slot.

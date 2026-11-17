@@ -20,6 +20,7 @@ import { inspectionColumns } from './inspections/milestone-terms';
 import type { LedgerTx } from './accounts/ledger';
 import { TopUpClaimLostError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
+import { owedOnInspectionsOrTopUps } from './rails/eraser';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -49,6 +50,18 @@ const PER_DEAL_ADDRESSES = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase
 export function pgErrorCode(e: unknown): string | undefined {
   const err = e as { code?: unknown; cause?: { code?: unknown } } | undefined;
   return (err?.code as string | undefined) ?? (err?.cause?.code as string | undefined);
+}
+
+/**
+ * Holds a deal row for the rest of `tx` against eraseDeal, which locks it to
+ * read again what the deal owes, and refuses a deal already erased. A share
+ * lock: two inserts on one deal do not wait on each other, only on the erase.
+ */
+export async function holdDealAgainstErase(tx: LedgerTx, dealId: string): Promise<void> {
+  const [deal] = await tx.select({ erasedAt: schema.deals.erasedAt }).from(schema.deals)
+    .where(eq(schema.deals.id, dealId)).for('share');
+  if (!deal) throw new Error(`deal ${dealId} not found`);
+  if (deal.erasedAt) throw new Error(`deal ${dealId} is erased`);
 }
 
 // Stellar amounts are integers of 1e-7 ("stroops"). Money comparisons are done
@@ -2782,8 +2795,11 @@ export class DealRepository {
     dealId: string; seq: number; amountBase: string; permitDeadline: number; permitSignature: string; topUpSignature: string;
   }) {
     try {
-      const [row] = await db.insert(schema.fundTopUps).values(i).returning();
-      return row;
+      return await db.transaction(async (tx) => {
+        await holdDealAgainstErase(tx, i.dealId);
+        const [row] = await tx.insert(schema.fundTopUps).values(i).returning();
+        return row;
+      });
     } catch (e) {
       if (pgErrorCode(e) === '23505') return null;
       throw e;
@@ -3600,6 +3616,22 @@ export class DealRepository {
     const inspectionFiles = await db.select({ ref: schema.inspectionFiles.storageRef }).from(schema.inspectionFiles)
       .where(eq(schema.inspectionFiles.dealId, dealId));
     await db.transaction(async (tx) => {
+      // What the deal owes, read again on its locked row: the eraser checked
+      // before its chain steps (rails/eraser.ts), and a top-up or an order
+      // that came in since would go with the deal. Their inserts take the
+      // same row (insertFundTopUp, the inspection store's insertOrder), so one
+      // waits for the other: a row inserted first is seen here, and one
+      // inserted after finds the deal erased.
+      const [locked] = await tx.select({ id: schema.deals.id }).from(schema.deals)
+        .where(eq(schema.deals.id, dealId)).for('update');
+      if (!locked) throw new Error(`deal ${dealId} not found: not erasing`);
+      const o = schema.inspectionOrders;
+      const orders = await tx.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o)
+        .where(eq(o.dealId, dealId));
+      const topUps = await tx.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps)
+        .where(eq(schema.fundTopUps.dealId, dealId));
+      const owed = owedOnInspectionsOrTopUps({ orders, topUps });
+      if (owed) throw new Error(`not erasing deal ${dealId}: ${owed}`);
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
       }
