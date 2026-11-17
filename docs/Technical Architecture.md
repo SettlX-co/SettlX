@@ -461,8 +461,9 @@ destroyed verifiably. Each deal is split in two:
 
 **Erasing a closed private deal.** Only private deals are erased (a public deal is
 kept for good), and only where `SECUREX_ERASE=on` and compliance records are kept. When the escrow has closed the deal (Settled or Refunded), nothing is left on
-either party's deal address, no withdrawal is still running, and a short grace
-period has passed (`SECUREX_ERASE_AFTER_SECS`), SettlX brings the compliance record
+either party's deal address, no withdrawal is still running, no inspection order
+is open, no cancelled inspection's refund is unpaid, no guaranty-fund top-up is
+unsettled, and a short grace period has passed (`SECUREX_ERASE_AFTER_SECS`), SettlX brings the compliance record
 up to date (a deal whose record cannot be kept is not erased), then erases it:
 
 - on SecureX, its own seat and one party attest that they destroyed their share

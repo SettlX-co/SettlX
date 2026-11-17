@@ -3,8 +3,9 @@
  *
  * A deal is erased once it is closed on the escrow (Settled or Refunded),
  * nothing is left on either party's deal address, no withdrawal is still
- * running, no wire the bank confirmed is still to be issued to it, and a
- * short grace period has passed so the parties see the end.
+ * running, no wire the bank confirmed is still to be issued to it, nothing is
+ * owed on its inspections or guaranty-fund top-ups, and a short grace period
+ * has passed so the parties see the end.
  *
  * On the chain first: SettlX's seat and one party attest they destroyed
  * their share -- two of three, so the escrow marks the deal Shredded -- and
@@ -21,6 +22,32 @@ const CLOSED = ['Settled', 'Refunded', 'Shredded'];
 
 /** Deals already reported as waiting, so the log says it once, not every pass. */
 const toldWaiting = new Set<string>();
+
+/** What the eraser reads of a deal's inspection orders and guaranty-fund top-ups. */
+export interface InspectionsAndTopUps {
+  orders: Array<{ status: string; refundDue: string | null; refundPaidAt: Date | null }>;
+  topUps: Array<{ status: string }>;
+}
+
+/** Where a top-up stands once nothing more will happen to it. */
+const TOP_UP_SETTLED = ['DONE', 'FAILED', 'VOID'];
+/** Where an inspection order stands once nothing more will happen to it, but a refund. */
+const ORDER_ENDED = ['CLOSED', 'CANCELLED'];
+
+/**
+ * Why the deal must wait on its inspections or top-ups, or null. Erasing
+ * deletes the orders and the top-ups (eraseDeal), and with them what is owed:
+ * an order still to be inspected or reported, a cancellation's refund SettlX
+ * has not paid, a top-up whose account debit is not yet settled or reversed.
+ */
+export function owedOnInspectionsOrTopUps(x: InspectionsAndTopUps): string | null {
+  if (x.topUps.some((t) => !TOP_UP_SETTLED.includes(t.status))) return 'a guaranty-fund top-up is not settled';
+  if (x.orders.some((o) => !ORDER_ENDED.includes(o.status))) return 'an inspection order is still open';
+  if (x.orders.some((o) => o.status === 'CANCELLED' && o.refundDue !== null && Number(o.refundDue) > 0 && !o.refundPaidAt)) {
+    return "a cancelled inspection's refund is not paid";
+  }
+  return null;
+}
 
 export interface OnChainDeal {
   state: string;
@@ -40,6 +67,8 @@ export interface EraserDeps {
    * deal address that no balance shows yet.
    */
   unissuedArrivals(dealId: string): Promise<number>;
+  /** The deal's inspection orders and guaranty-fund top-ups (owedOnInspectionsOrTopUps). */
+  inspectionsAndTopUps(dealId: string): Promise<InspectionsAndTopUps>;
   /** A party's signed attestation, kept from their withdrawal. */
   partyAttestation(dealId: string): Promise<{ nonce: bigint; signature: string } | null>;
   /** SettlX's seat's attestation, signed now. */
@@ -68,6 +97,8 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
       // A confirmed wire not issued yet is money on its way to a deal
       // address: neither the escrow nor the deal's keys may go before it lands.
       if ((await d.unissuedArrivals(c.id)) > 0) continue;
+      // Retried each pass: the deal goes once the order is closed, the refund recorded, the top-up settled.
+      if (owedOnInspectionsOrTopUps(await d.inspectionsAndTopUps(c.id))) continue;
       if (on.buyer !== ZERO) {
         // Not purged yet: nothing may be left to withdraw.
         if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) continue;

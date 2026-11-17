@@ -1,8 +1,9 @@
-import { eraseClosedDeals, type EraserDeps, type OnChainDeal } from './eraser';
+import { INSPECTION_ORDER_STATUSES } from '@settlx/shared';
+import { eraseClosedDeals, owedOnInspectionsOrTopUps, type EraserDeps, type InspectionsAndTopUps, type OnChainDeal } from './eraser';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number }> = {}) {
+function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: InspectionsAndTopUps }> = {}) {
   const calls: string[] = [];
   const attested = new Set<bigint>();
   let chain: OnChainDeal = { state: over.state ?? 'Settled', buyer: '0xB', seller: '0xS' };
@@ -16,6 +17,7 @@ function world(over: Partial<{ state: string; balances: Record<string, bigint>; 
     balance: async (a) => balances[a] ?? 0n,
     pendingWithdrawals: async () => over.pending ?? 0,
     unissuedArrivals: async () => over.unissued ?? 0,
+    inspectionsAndTopUps: async () => over.inspections ?? { orders: [], topUps: [] },
     partyAttestation: async () => (over.partySig === false ? null : { nonce: 702n, signature: '0xseller' }),
     platformAttestation: async () => ({ nonce: 703n, signature: '0xplatform' }),
     attest: async (_id, nonce) => {
@@ -83,5 +85,41 @@ describe('erasing closed deals', () => {
     purged.calls.length = 0;
     expect(await eraseClosedDeals(purged.deps)).toEqual({ erased: 0 });
     expect(purged.calls).not.toContain('erase');
+  });
+});
+
+describe('a deal that still owes on its inspections or top-ups', () => {
+  const order = (status: string, refundDue: string | null = null, refundPaidAt: Date | null = null) => ({ status, refundDue, refundPaidAt });
+  const owing: Array<[string, InspectionsAndTopUps]> = [
+    ...['SIGNED', 'UNCONFIRMED'].map((status): [string, InspectionsAndTopUps] => [`a ${status} top-up`, { orders: [], topUps: [{ status: 'DONE' }, { status }] }]),
+    ...INSPECTION_ORDER_STATUSES.filter((st) => st !== 'CLOSED' && st !== 'CANCELLED').map((status): [string, InspectionsAndTopUps] => [`a ${status} order`, { orders: [order('CLOSED'), order(status)], topUps: [] }]),
+    ['a cancelled order whose refund is not paid', { orders: [order('CANCELLED', '400.00')], topUps: [] }],
+  ];
+
+  // Erasing deletes the orders and top-ups, and with them a refund SettlX
+  // owes the buyer or a debit no one reversed.
+  it.each(owing)('is not erased, nor shredded on chain, while it has %s', async (_what, inspections) => {
+    expect(owedOnInspectionsOrTopUps(inspections)).not.toBeNull();
+    const w = world({ inspections });
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+    expect(w.calls.filter((c) => c !== 'read')).toEqual([]);
+  });
+
+  it('owes nothing once its orders are closed or cancelled with any refund paid and its top-ups done, failed or void', () => {
+    expect(owedOnInspectionsOrTopUps({
+      orders: [order('CLOSED'), order('CANCELLED'), order('CANCELLED', '0.00'), order('CANCELLED', '400.00', new Date())],
+      topUps: [{ status: 'DONE' }, { status: 'FAILED' }, { status: 'VOID' }],
+    })).toBeNull();
+  });
+
+  it('is erased on a later pass once what it owed is settled', async () => {
+    const inspections: InspectionsAndTopUps = { orders: [order('CANCELLED', '400.00')], topUps: [{ status: 'UNCONFIRMED' }] };
+    const w = world({ inspections });
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+    inspections.topUps = [{ status: 'VOID' }];
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+    inspections.orders = [order('CANCELLED', '400.00', new Date())];
+    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 1 });
+    expect(w.calls).toContain('erase');
   });
 });

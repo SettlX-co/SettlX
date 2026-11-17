@@ -3780,6 +3780,16 @@ export class DealRepository {
     return rows.length;
   }
 
+  /** The status, refund owed and refund paid of a deal's inspection orders, and the status of its top-ups (rails/eraser.ts). None of these is sealed. */
+  async inspectionsAndTopUpsOf(dealId: string) {
+    const o = schema.inspectionOrders;
+    const [orders, topUps] = await Promise.all([
+      db.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o).where(eq(o.dealId, dealId)),
+      db.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)),
+    ]);
+    return { orders, topUps };
+  }
+
   /** Closed SecureX deals not yet erased: candidates for the eraser. */
   async closedUnerasedSecurexDeals() {
     return db.select({
