@@ -2147,7 +2147,7 @@ export class DealRepository {
     // on-chain release amount, so it gets the same bound as the total.
     for (const it of items) {
       // The number picks the milestone's release and charge nonces
-      // (securex/nonces.ts): out of range it would sign another action's.
+      // (securex/nonces.ts): out of range its charge would be another order's.
       if (!isMilestoneSeq(it.seq)) {
         throw new Error(`milestone "${it.title}" has an invalid number (${it.seq}): must be a whole number from 1 to ${MAX_MILESTONE_SEQ}`);
       }

@@ -7318,9 +7318,11 @@ async function finalizeRelayedActivation(deal: any, chainDealId: string): Promis
   await openInspectionOrders(deal.id);
 }
 
-// The relay takes only the nonce of the action it relays (securex/relay.ts):
-// the escrow shares one nonce space between every action of a deal, and a
-// used charge or top-up nonce reads as that fee paid or that top-up landed.
+// The relay takes only the nonce of the step it relays (securex/relay.ts): a
+// release only a milestone's own release nonce, for that milestone's amount
+// and recipient, recorded as the cosign route records it, so a milestone is
+// paid once and its record follows. Not dead code: the escrow keeping each
+// operation's nonces apart does not make this check redundant.
 app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, async (req, reply) => {
   const cfg = securexOr503(reply);
   if (!cfg) return;

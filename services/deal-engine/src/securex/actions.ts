@@ -52,8 +52,9 @@ export function chainDealId(rowId: string): string {
 /**
  * A step named in a URL, or null. The numbers are written as chargeActionName
  * writes them (no leading zero, slot 0 left out) and must be in the nonce
- * table's range: `charge-3-9` would be another action's nonce, and
- * `release-03` another name for `release-3`'s signatures.
+ * table's range: `charge-3-9` is past the last charge slot, a nonce
+ * NONCE.charge refuses to build, and `release-03` another name for
+ * `release-3`'s signatures.
  */
 export function parseAction(raw: string): SecurexAction | null {
   if (raw === 'activate' || raw === 'permit' || raw === 'refund') return { kind: raw };

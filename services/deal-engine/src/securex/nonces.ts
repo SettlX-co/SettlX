@@ -19,7 +19,7 @@
  * action happened" (inspections/order-machine.ts), and only in that action's
  * own domain (`nonceUsed(deal, op, nonce)`): the escrow, not the ranges
  * below, keeps a release's number from reading as a charge. A number outside
- * its range is thrown on, never built: it could be another action's nonce.
+ * its range is thrown on, never built: a charge's could be another order's.
  */
 
 /** The last milestone number: release nonces stay below 200, charges below 1900. */
@@ -53,7 +53,8 @@ export const NONCE = {
   // One "share destroyed" attestation per holder once the deal is closed.
   destroy: { BUYER: 701n, SELLER: 702n, SETTLX: 703n },
   // The buyer's top-ups of the guaranty fund, numbered from 0 per deal
-  // (securex/top-up.ts): above every charge, which stop at 1899.
+  // (securex/top-up.ts). Their own domain on the escrow; from 2000 so one
+  // number still names one step of a deal.
   topUp: (n: number): bigint => {
     if (!within(n, 0, MAX_TOP_UP_SEQ)) throw new Error(`top-up ${n} is out of range (0-${MAX_TOP_UP_SEQ})`);
     return 2000n + BigInt(n);

@@ -92,9 +92,9 @@ export const TOP_UP_BUFFER_TYPES: TypedTypes = {
  * "this operation happened" only when asked in that operation's domain.
  *
  * Literals rather than computed from the structs above, so the drift test
- * (test/escrow.int.test.ts) can compute them from @securex/core and disagree. A wrong tag does not revert:
- * nonceUsed reads false for a domain nothing ever spent, and a landed charge
- * would read as never sent.
+ * (test/escrow.int.test.ts) can compute them from @securex/core and
+ * disagree. A wrong tag does not revert: nonceUsed reads false for a domain
+ * nothing ever spent, and a landed charge would read as never sent.
  */
 export const ESCROW_OP = {
   Activate: '0x6259cf1e90533503210ab95d2716c68528b591ca504ce3dc528a3ff4669ff9d8',

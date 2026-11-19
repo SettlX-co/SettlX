@@ -6,14 +6,20 @@ import { isMilestoneSeq, NONCE } from './nonces';
  * What the SecureX relay routes (server.ts, /v1/securex/deals/:dealId/activate
  * and /release) put on chain, bound to the nonce table.
  *
- * DealEscrow keeps one nonce space per deal for every action, and SettlX reads
- * a used nonce as "that action happened": a charge nonce as an inspection fee
- * paid (inspections/order-machine.ts), a top-up nonce as a top-up landed
- * (securex/top-up.ts). A relay that took any nonce the caller chose would let
- * a buyer and a seller who agree spend one of those with a one-unit release,
- * and SettlX would then pay Outspection a fee the fund never paid. So activate
- * takes only the activation nonce, and a release only a milestone's release
- * nonce, paying exactly what that milestone's release pays.
+ * Not a guard against nonces of other operations: DealEscrow keeps each
+ * operation's nonces in a domain of its own, so a release relayed with a
+ * charge's or a top-up's number spends it as a release and never reads as a
+ * fee paid or a top-up landed. What this binds is the step itself. A release
+ * is taken only with the release nonce of one of the deal's milestones, and
+ * only for that milestone's own amount to its own recipient (expectedRelease,
+ * releaseMismatch), and the route then records it as the cosign route does
+ * (recordMilestoneReleased). Because each milestone has exactly one release
+ * nonce and the escrow takes it once, a milestone is paid once, by whichever
+ * route, and is recorded as released. A relay that took any nonce would let a
+ * quorum pay any amount under a number SettlX never maps to a milestone:
+ * nothing recorded, and the milestone's own nonce still free to pay it on top.
+ * An activation takes only NONCE.activate, the number SettlX builds every
+ * activation over. Keep both checks: they are not dead code.
  */
 
 export interface RelayRefusal { status: 400 | 409; code?: string; error: string }

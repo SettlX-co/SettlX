@@ -32,9 +32,13 @@ describe('the nonce table', () => {
     expect(new Set(all.map(String)).size).toBe(all.length);
   });
 
-  it('gives each inspection order of a milestone its own charge nonce, clear of every other action', () => {
+  it('gives each inspection order of each milestone its own charge nonce', () => {
+    // What the charge domain needs: one number per (milestone, slot) across the whole table.
     const charges = [];
-    for (let slot = 0; slot <= MAX_CHARGE_SLOT; slot++) for (const seq of [1, 2, 99]) charges.push(NONCE.charge(seq, slot));
+    for (let slot = 0; slot <= MAX_CHARGE_SLOT; slot++) for (let seq = 1; seq <= MAX_MILESTONE_SEQ; seq++) charges.push(NONCE.charge(seq, slot));
+    expect(new Set(charges.map(String)).size).toBe(charges.length);
+    // The escrow keeps operations apart by itself; the numbers stay apart too, so
+    // one number names one step of a deal in logs and audits.
     const others = [NONCE.activate, NONCE.release(1), NONCE.release(99), NONCE.dispute, NONCE.refund,
       NONCE.destroy.BUYER, NONCE.destroy.SELLER, NONCE.destroy.SETTLX];
     const all = [...charges, ...others];
@@ -44,8 +48,9 @@ describe('the nonce table', () => {
     expect(NONCE.charge(3, 1)).toBe(1103n);
   });
 
-  // A nonce used on chain is read as "that action happened": a number out of
-  // range would sign another action's nonce, e.g. release(901) is charge(1).
+  // A used charge nonce is read as "that order's fee was charged": out of
+  // range, a milestone's charge would be another order's, e.g. milestone 101's
+  // charge is milestone 1's slot-1 charge, 1101. Releases share the bound.
   it.each([0, 100, 101, 601, 700, 800, 901, 1900, -1, 1.5, NaN])('refuses milestone %p for a release or a charge', (seq) => {
     expect(() => NONCE.release(seq)).toThrow(/out of range/);
     expect(() => NONCE.charge(seq)).toThrow(/out of range/);

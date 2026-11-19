@@ -21,8 +21,6 @@ export const ESCROW_ABI = [
   'function cancel(bytes32 dealId)',
   'function attestShareDestroyed(bytes32 dealId, uint256 nonce, bytes sig)',
   'function purge(bytes32 dealId)',
-  'function attestShareDestroyed(bytes32 dealId, uint256 nonce, bytes sig)',
-  'function purge(bytes32 dealId)',
   'function partyUsed(address) view returns (bool)',
   // These carry the deal id and nothing that identifies anyone. The escrow
   // used to put the buyer, the seller and the exact total in `DealCreated`
