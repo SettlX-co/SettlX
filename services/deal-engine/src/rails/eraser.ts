@@ -24,9 +24,10 @@ const CLOSED = ['Settled', 'Refunded', 'Shredded'];
  * The last line logged for each deal the eraser leaves, so a deal's reason is
  * said when it changes, not on every pass (one every 15 seconds would be
  * thousands of identical lines a day for one stuck deal). In memory: a
- * restart says each reason once more.
+ * restart says each reason once more. Per deal, one line for why it waits,
+ * and one for each attestation that was skipped, until it goes through.
  */
-const toldWhy = new Map<string, string>();
+const toldWhy = new Map<string, Map<string, string>>();
 
 /** What the eraser reads of a deal's inspection orders and guaranty-fund top-ups. */
 export interface InspectionsAndTopUps {
@@ -93,10 +94,12 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
   // Why each deal it leaves waits is said once, then again only when the
   // reason changes: a deal that never goes must not look like one the eraser
   // never saw. Reasons only, never an address, an amount or a signature.
-  const tell = (id: string, line: string) => {
-    if (toldWhy.get(id) === line) return;
-    toldWhy.set(id, line);
-    log(line);
+  const tell = (id: string, line: string, detail?: unknown, about = 'why') => {
+    const told = toldWhy.get(id) ?? new Map<string, string>();
+    toldWhy.set(id, told);
+    if (told.get(about) === line) return;
+    told.set(about, line);
+    if (detail === undefined) log(line); else log(line, detail);
   };
   const waits = (id: string, reason: string) => tell(id, `deal ${id}: not erased yet: ${reason}`);
   for (const c of await d.candidates()) {
@@ -124,11 +127,15 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
           const platform = await d.platformAttestation(c.id);
           for (const a of [platform, party]) {
             // Already attested is fine; re-reading the escrow decides.
-            try { await d.attest(c.id, a.nonce, a.signature); } catch (e) { log(`deal ${c.id}: attestation skipped`, String(e)); }
+            const about = `attestation ${a.nonce}`;
+            try {
+              await d.attest(c.id, a.nonce, a.signature);
+              toldWhy.get(c.id)?.delete(about);
+            } catch (e) { tell(c.id, `deal ${c.id}: attestation skipped`, String(e), about); }
           }
           on = await d.readDeal(c.id);
           if (on.state !== 'Shredded') {
-            log(`deal ${c.id}: attestations did not shred it; will retry`);
+            tell(c.id, `deal ${c.id}: attestations did not shred it; will retry`);
             continue;
           }
         }

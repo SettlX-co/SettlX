@@ -3,7 +3,7 @@ import { eraseClosedDeals, owedOnInspectionsOrTopUps, type EraserDeps, type Insp
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-function world(over: Partial<{ id: string; state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: InspectionsAndTopUps }> = {}) {
+function world(over: Partial<{ id: string; shreds: boolean; attestThrows: boolean; state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: InspectionsAndTopUps }> = {}) {
   const calls: string[] = [];
   const attested = new Set<bigint>();
   let chain: OnChainDeal = { state: over.state ?? 'Settled', buyer: '0xB', seller: '0xS' };
@@ -22,6 +22,8 @@ function world(over: Partial<{ id: string; state: string; balances: Record<strin
     platformAttestation: async () => ({ nonce: 703n, signature: '0xplatform' }),
     attest: async (_id, nonce) => {
       calls.push(`attest ${nonce}`);
+      if (over.attestThrows) throw new Error('already attested');
+      if (over.shreds === false) return;
       attested.add(nonce);
       if (attested.size >= 2) chain = { ...chain, state: 'Shredded' };
     },
@@ -191,9 +193,23 @@ describe('why a deal is not erased yet', () => {
   });
 
   it('names no address, amount or signature', async () => {
-    const { w, lines } = logged({ balances: { '0xS': 5n } });
+    const { w, lines } = logged({ id: 'no-address', balances: { '0xS': 5n } });
     await eraseClosedDeals(w.deps);
+    expect(lines).toEqual(['deal no-address: not erased yet: money is left on a deal address']);
     expect(lines.join('\n')).not.toMatch(/0xS|0xB|5n|\b5\b/);
+  });
+
+  it('says once that the attestations did not shred a deal, and once that an attestation was skipped, not every pass', async () => {
+    const quiet = logged({ id: 'unshred', shreds: false });
+    for (let pass = 0; pass < 3; pass++) await eraseClosedDeals(quiet.w.deps);
+    expect(quiet.lines).toEqual(['deal unshred: attestations did not shred it; will retry']);
+
+    // One line for each attestation skipped (SettlX's and the party's), once, not on every pass.
+    const skipped = logged({ id: 'skipped', attestThrows: true });
+    for (let pass = 0; pass < 3; pass++) await eraseClosedDeals(skipped.w.deps);
+    expect(skipped.lines).toEqual([
+      'deal skipped: attestation skipped', 'deal skipped: attestation skipped', 'deal skipped: attestations did not shred it; will retry',
+    ]);
   });
 
   it('says nothing of a public deal, which is never erased by design', async () => {
