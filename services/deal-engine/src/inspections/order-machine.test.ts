@@ -1,7 +1,7 @@
 import {
   acceptOffer, acceptWithReserve, addFile, addOffer, cancelOrder, ChargeFailure, CHARGE_SETTLE_MS, closeOrder, currentOffers,
   markQuoting, publishReport, reconcileCharge, recordRefundPaid, reopen, requestOrders, schedule, waive,
-  type FundPort, type MachineCtx, type TxState,
+  type ChargeOnChain, type FundPort, type MachineCtx, type TxState,
 } from './order-machine';
 import { InspectionRefused } from './refusals';
 import type {
@@ -123,7 +123,7 @@ function fund(remaining = 1_000_000_000n) {
   const chargeExecuted = jest.fn(async (_seq: number, _slot: number) => false);
   const txState = jest.fn(async (_hash: string): Promise<TxState> => 'unknown-or-dropped');
   // What the chain says the slot's charge took: asked only once its nonce reads used.
-  const chargedFee = jest.fn(async (_seq: number, _slot: number): Promise<{ fee: string; txHash: string } | null> => ({ fee: '450.00', txHash: '0xlanded' }));
+  const chargedFee = jest.fn(async (_seq: number, _slot: number): Promise<ChargeOnChain | null> => ({ fee: '450.00', txHash: '0xlanded' }));
   const port: FundPort = { decimals: 6, remaining: async () => remaining, charge, chargeExecuted, chargedFee, txState };
   return { port, charge, chargeExecuted, chargedFee, txState };
 }
@@ -832,6 +832,8 @@ describe('cancelling an order the fund was charged for after it was handed back'
     expect(JSON.stringify(h.events)).not.toMatch(/secret-host/);
     expect(JSON.stringify(logged)).toMatch(/secret-host/);
     expect(h.orders[0].status).toBe('QUOTED');
+    // Flagged once for the order, not once a failed read.
+    expect(h.types().filter((t) => t === 'INSPECTION_CHARGE_AMOUNT_UNKNOWN')).toHaveLength(1);
     f.chargeExecuted.mockResolvedValue(false);
     expect((await cancelOrder(h.ctx, order.id, 'op', null, f.port)).refundDue).toBeNull();
   });
@@ -896,6 +898,47 @@ describe('a charge confirmed by its nonce records what the chain says it took, n
     expect((await refusal(reconcileCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
     expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
     expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'ACCEPTED', chargeTx: '0xlanded', feeAmount: '450.00' });
+  });
+});
+
+describe("a charge on the slot's nonce that paid anyone but the SettlX seat", () => {
+  // The escrow pays a charge to any payee the buyer co-signs: a buyer and a seller who spend the order's charge nonce
+  // paying the buyer the whole fund paid no inspection fee. Booked as one, a cancellation would owe it back from SettlX.
+  const drained: ChargeOnChain = { foreignPayee: true, txHash: '0xdrain' };
+  const flags = (h: Harness) => h.events.filter((e) => e.eventType === 'INSPECTION_CHARGE_AMOUNT_UNKNOWN');
+
+  it('is never booked as the fee of an accepted order, which stays flagged for the operator and is never handed back', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('reverted', 'nonce used', '0xrevert'));
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValue(drained);
+    expect(await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).toMatchObject({ status: 502, code: 'INSPECTION_CHARGE_UNCONFIRMED' });
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null, feeAmount: '450.00' });
+    expect(h.types()).not.toContain('INSPECTION_ACCEPTED');
+    expect(flags(h)).toEqual([expect.objectContaining({ payload: { orderId: order.id, chargeSlot: 0, foreignPayee: true, chargeTx: '0xdrain' } })]);
+    // The nonce is spent: whatever the horizon, it is never handed back as not charged, and it is flagged once.
+    h.setNow(later(CHARGE_SETTLE_MS * 4));
+    for (let i = 0; i < 3; i++) expect((await refusal(reconcileCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
+    expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
+    expect(flags(h)).toHaveLength(1);
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', '0', f.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+  });
+
+  it('is never recorded as the late charge of a handed-back order: the cancellation is refused and the order flagged', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('not-sent', 'x'));
+    expect((await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).code).toBe('INSPECTION_CHARGE_FAILED');
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValue(drained);
+    for (let i = 0; i < 2; i++) expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null, f.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0]).toMatchObject({ status: 'QUOTED', chargeTx: null, feeAmount: null, refundDue: null });
+    expect(h.types()).not.toContain('INSPECTION_CHARGE_LATE');
+    expect(flags(h)).toEqual([expect.objectContaining({ payload: expect.objectContaining({ foreignPayee: true }) })]);
   });
 });
 

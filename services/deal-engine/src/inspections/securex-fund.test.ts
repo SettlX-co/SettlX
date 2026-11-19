@@ -7,6 +7,9 @@ import {
 } from './securex-fund';
 
 const ESCROW_ID = '0x' + 'ab'.repeat(32);
+/** The SettlX seat: the address every charge SettlX sends pays (settlement.ts charge, env.platform). */
+const SEAT = ethers.getAddress('0x' + 'aa'.repeat(20));
+const BUYER = ethers.getAddress('0x' + 'b1'.repeat(20));
 const sig = (amount: string): StoredSignature => ({ signature: '0xsig', meta: { amount } });
 
 /** A fund over fakes: fee 150.00 accepted, the buyer's signature over 150 in a six-decimal token, a charge that lands. */
@@ -15,6 +18,7 @@ function harness(over: Partial<SecurexFundDeps> = {}) {
   const deps: SecurexFundDeps = {
     decimals: 6,
     escrowDealId: ESCROW_ID,
+    payee: SEAT,
     sx: {
       readDeal: async () => ({ buffer: 1_000_000_000n, bufferSpent: 250_000_000n } as any),
       nonceUsed: async (...a: unknown[]) => { calls.nonceUsed.push(a); return false; },
@@ -169,13 +173,22 @@ describe('the guaranty fund on SecureX', () => {
       chargeOf: async (...a: unknown[]) => { asked.push(a); return found; },
     }) as any;
     const at = (found: unknown) => harness({ sx: sx(found) }).fund;
-    expect(await at({ to: '0xseat', amount: 450_000_000n, txHash: '0xlate' }).chargedFee(3, 2)).toEqual({ fee: '450.00', txHash: '0xlate' });
+    expect(await at({ to: SEAT, amount: 450_000_000n, txHash: '0xlate' }).chargedFee(3, 2)).toEqual({ fee: '450.00', txHash: '0xlate' });
     expect(asked).toEqual([[ESCROW_ID, 1203n]]);
-    expect(await at({ to: '0xseat', amount: 1_234_500_000n, txHash: '0x2' }).chargedFee(1, 0)).toEqual({ fee: '1234.50', txHash: '0x2' });
+    expect(await at({ to: SEAT, amount: 1_234_500_000n, txHash: '0x2' }).chargedFee(1, 0)).toEqual({ fee: '1234.50', txHash: '0x2' });
     // Not a whole number of cents: stated without rounding it cannot be, so it is not stated.
-    expect(await at({ to: '0xseat', amount: 450_001_000n, txHash: '0x3' }).chargedFee(1, 0)).toBeNull();
+    expect(await at({ to: SEAT, amount: 450_001_000n, txHash: '0x3' }).chargedFee(1, 0)).toBeNull();
     expect(await at(null).chargedFee(1, 0)).toBeNull();
     expect(await harness({ escrowDealId: null }).fund.chargedFee(1, 0)).toBeNull();
+  });
+
+  // The escrow pays a charge to any payee the buyer co-signs. One that spent the slot's nonce paying anyone but the
+  // SettlX seat paid no inspection fee: it is never booked as one, or a cancellation would owe it back from SettlX.
+  it('books a charge as the fee only when it paid the SettlX seat, and says so when it paid anyone else', async () => {
+    const sx = (found: unknown) => ({ chargeOf: async () => found }) as any;
+    const at = (found: unknown) => harness({ sx: sx(found) }).fund;
+    expect(await at({ to: BUYER, amount: 5_000_000_000n, txHash: '0xdrain' }).chargedFee(1, 0)).toEqual({ foreignPayee: true, txHash: '0xdrain' });
+    expect(await at({ to: SEAT.toLowerCase(), amount: 450_000_000n, txHash: '0xfee' }).chargedFee(1, 0)).toEqual({ fee: '450.00', txHash: '0xfee' });
   });
 
   it('turns base units into the fee exactly, or not at all', () => {

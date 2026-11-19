@@ -47,6 +47,8 @@ export interface SecurexFundDeps {
   decimals: number;
   /** The deal on the escrow (deals.escrow_contract_id); null before it is provisioned. */
   escrowDealId: string | null;
+  /** The SettlX seat every inspection charge pays (the settlement's env.platform): the only payee a charge is a fee to. */
+  payee: string;
   sx: Pick<Securex, 'readDeal' | 'nonceUsed' | 'chargeBuffer' | 'chargeOf'>;
   /** The fee accepted on the milestone's order in that charge slot (InspectionOrder.feeAmount), null when none is. */
   acceptedFee: (seq: number, slot: number) => Promise<string | null>;
@@ -178,11 +180,14 @@ export function securexFund(d: SecurexFundDeps): FundPort {
     },
 
     // The escrow's events carry no amount: the charge's own call, found through the deal's BufferCharged logs, says what it took.
+    // The escrow takes any payee the buyer co-signs: a charge on this nonce that paid anyone but the SettlX seat is no fee.
     chargedFee: async (seq, slot) => {
       if (!d.escrowDealId) return null;
       const found = await d.sx.chargeOf(d.escrowDealId, NONCE.charge(seq, slot));
-      const fee = found ? feeText(found.amount, d.decimals) : null;
-      return found && fee ? { fee, txHash: found.txHash } : null;
+      if (!found) return null;
+      if (!ethers.isAddress(found.to) || ethers.getAddress(found.to) !== ethers.getAddress(d.payee)) return { foreignPayee: true, txHash: found.txHash };
+      const fee = feeText(found.amount, d.decimals);
+      return fee ? { fee, txHash: found.txHash } : null;
     },
 
     txState: async (txHash): Promise<TxState> => {

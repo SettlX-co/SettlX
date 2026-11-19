@@ -521,6 +521,8 @@ async function inspectionFund(deal: any): Promise<FundPort> {
   return securexFund({
     decimals: env.decimals,
     escrowDealId: deal.escrowContractId ?? null,
+    // Where securex/settlement.ts charge pays every inspection fee.
+    payee: env.platform,
     sx,
     acceptedFee: async (seq, slot) => (await inspectionStore.ordersOf(deal.id, seq)).find((o) => o.chargeSlot === slot)?.feeAmount ?? null,
     buyerSignature: async (seq, slot) => (await repo.partySignatures(deal.id, chargeActionName(seq, slot))).BUYER ?? null,

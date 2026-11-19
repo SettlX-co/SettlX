@@ -58,14 +58,20 @@ export interface FundPort {
    * deal's BufferCharged logs, whose events carry no amount); null when it
    * cannot be found or is not a whole number of cents. Asked once the nonce
    * reads used: the slot has one nonce, so one charge, whichever acceptance
-   * sent it, and the offer at hand need not be the one it paid.
+   * sent it, and the offer at hand need not be the one it paid. A charge that
+   * paid anyone but the SettlX seat (the escrow takes any payee the buyer
+   * co-signs) paid no inspection fee: it comes back as `foreignPayee`, never
+   * with a fee, and never with its payee's address.
    */
-  chargedFee: (seq: number, slot: number) => Promise<{ fee: string; txHash: string } | null>;
+  chargedFee: (seq: number, slot: number) => Promise<ChargeOnChain | null>;
   /** What became of a charge transaction the port broadcast (its ChargeFailure carried the hash). */
   txState: (txHash: string) => Promise<TxState>;
 }
 
 export type TxState = 'mined-ok' | 'mined-reverted' | 'pending' | 'unknown-or-dropped';
+
+/** The slot's charge as the chain shows it (FundPort.chargedFee): the fee it paid the SettlX seat, or that it paid someone else. */
+export type ChargeOnChain = { fee: string; txHash: string } | { foreignPayee: true; txHash: string };
 
 /**
  * How a charge failed, decided by the port that sent it (not by reading error
@@ -318,20 +324,44 @@ async function settleFailedCharge(
 interface Charge { txHash: string; fee: string }
 
 /**
+ * Orders already flagged INSPECTION_CHARGE_AMOUNT_UNKNOWN, by store (one per
+ * process in the server, one per test), so a read that keeps failing flags
+ * the order once, not on every reconcile or cancel. Keyed by why, so a
+ * foreign payee found after a failed read is still said. In memory: a restart
+ * flags it once more.
+ */
+const flagged = new WeakMap<InspectionStore, Set<string>>();
+
+/**
  * The slot's charge as the chain shows it (FundPort.chargedFee), once its
- * nonce reads used; null when it cannot be read, and then the order is left
- * as it is, flagged for the operator (INSPECTION_CHARGE_AMOUNT_UNKNOWN):
- * what is owed back is worked out from this fee, so it is never guessed.
+ * nonce reads used, when it paid the SettlX seat a fee; null otherwise. The
+ * order is then left as it is, flagged for the operator
+ * (INSPECTION_CHARGE_AMOUNT_UNKNOWN): what is owed back is worked out from
+ * this fee, so it is never guessed, and a charge that paid someone else (the
+ * nonce spent outside SettlX's own charge) is never booked as the fee. The
+ * nonce is spent either way, so the callers never hand such an order back as
+ * not charged.
  */
 async function chargeOnChain(ctx: MachineCtx, o: InspectionOrder, fund: Pick<FundPort, 'chargedFee'>, actor: string): Promise<Charge | null> {
-  let found: Charge | null = null;
+  let found: ChargeOnChain | null = null;
   try {
     found = await fund.chargedFee(o.milestoneSeq, o.chargeSlot);
   } catch (e) {
     ctx.logError?.({ err: (e as Error).message, orderId: o.id }, 'could not read what the guaranty fund charge took');
   }
-  if (found && MONEY_RE.test(found.fee) && cents(found.fee) > 0n) return { txHash: found.txHash, fee: centsText(cents(found.fee)) };
-  await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN', { orderId: o.id, chargeSlot: o.chargeSlot });
+  if (found && 'fee' in found && MONEY_RE.test(found.fee) && cents(found.fee) > 0n) {
+    return { txHash: found.txHash, fee: centsText(cents(found.fee)) };
+  }
+  const foreign = !!found && 'foreignPayee' in found;
+  const seen = flagged.get(ctx.store) ?? new Set<string>();
+  flagged.set(ctx.store, seen);
+  const key = `${o.id}:${foreign ? 'foreign' : 'unread'}`;
+  if (!seen.has(key)) {
+    seen.add(key);
+    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN', {
+      orderId: o.id, chargeSlot: o.chargeSlot, ...(foreign ? { foreignPayee: true, chargeTx: found!.txHash } : {}),
+    });
+  }
   return null;
 }
 
