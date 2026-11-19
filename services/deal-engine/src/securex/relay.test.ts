@@ -136,4 +136,31 @@ describe('the relay routes in server.ts', () => {
     // What is sent is what was checked, never the body's own values.
     expect(body).toContain('cfg.sx.releaseTo(dealId, expected.to, expected.amount, expected.nonce, sigs)');
   });
+
+  // A relayed release pays the same release nonce as the cosign route, so whichever lands is the milestone's only
+  // release: it must leave the database where cosign would, or the milestone stays ACCEPTED and the deal ACTIVE for ever.
+  it('release: once it lands, the bookkeeping of the cosign route, through the same function', () => {
+    const body = handler('/v1/securex/deals/:dealId/release');
+    order(body, ['cfg.sx.releaseTo(', "state === 'Settled'", 'recordMilestoneReleased(milestoneReleasedDeps, deal.id, m, txHash, allReleased)']);
+    // The row's state is the state machine's (maybeComplete), never written past it.
+    expect(body).not.toContain('setSecurexDealState(');
+    const cosign = handler('/v1/deals/:id/milestones/:seq/release/cosign');
+    order(cosign, ['orch.releaseMilestone(', 'recordMilestoneReleased(milestoneReleasedDeps, id, m, txHash, allReleased)']);
+    // The bookkeeping lives in milestone-released.ts only, not copied into either route.
+    for (const b of [body, cosign]) {
+      for (const step of ['closeInspectionOnRelease(', 'markMilestoneProposalExecuted(', 'maybeComplete(', 'closeEscrow(']) expect(b).not.toContain(step);
+    }
+  });
+
+  it('activate: once it lands, the activation of the finalise route for a deal provisioned at finalisation, and its inspection orders either way', () => {
+    const body = handler('/v1/securex/deals/:dealId/activate');
+    order(body, ['cfg.sx.activateDeal(', 'await finalizeRelayedActivation(deal, dealId)']);
+    expect(body).not.toContain('setSecurexDealState(');
+    const start = server.indexOf('async function finalizeRelayedActivation(');
+    expect(start).toBeGreaterThan(-1);
+    const fn = server.slice(start, server.indexOf('\n}\n', start));
+    order(fn, ["deal.state === 'ACCEPTED'", 'await finalizeActivation(deal.id)', "setSecurexDealState(chainDealId, 'ACTIVE')", 'await openInspectionOrders(deal.id)']);
+    const finalize = server.slice(server.indexOf('async function finalizeActivation('), server.indexOf('async function activateDeal('));
+    order(finalize, ["repo.apply(dealId, 'FINALISE'", 'await openInspectionOrders(dealId)']);
+  });
 });

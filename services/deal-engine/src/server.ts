@@ -6,6 +6,7 @@ import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
+import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
@@ -561,6 +562,11 @@ async function closeInspectionOnRelease(dealId: string, seq: number): Promise<vo
     app.log.warn({ dealId, seq, err: e?.message }, 'inspection orders not read after release');
   }
 }
+
+/** What a released milestone leaves in the database (milestone-released.ts), for every route that releases one. */
+const milestoneReleasedDeps: MilestoneReleasedDeps = {
+  repo, orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
+};
 
 function approverActor(p: any): string {
   const names = ((p?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver);
@@ -2520,11 +2526,22 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; insp
   await repo.updateContext(dealId, { escrowFunded: true, fullyFunded: true });
   await repo.markActivated(dealId);
   await repo.apply(dealId, 'FINALISE', 'settlx+delubac');
+  const inspectionOrders = await openInspectionOrders(dealId);
 
-  // Best effort: the deal is active either way. A milestone left without an
-  // order shows on its inspection card, and SettlX opens it from there
-  // (POST /v1/deals/:id/milestones/:seq/inspection/reopen). One milestone at
-  // a time, so one that fails does not leave the others without theirs.
+  const deal = await repo.get(dealId);
+  return { state: deal!.state, inspectionOrders };
+}
+
+/**
+ * An inspection order for each inspected milestone of a deal just activated
+ * (inspections/order-machine.ts requestOrders), how many were opened.
+ *
+ * Best effort: the deal is active either way. A milestone left without an
+ * order shows on its inspection card, and SettlX opens it from there
+ * (POST /v1/deals/:id/milestones/:seq/inspection/reopen). One milestone at
+ * a time, so one that fails does not leave the others without theirs.
+ */
+async function openInspectionOrders(dealId: string): Promise<number> {
   let inspectionOrders = 0;
   try {
     for (const m of (await repo.listMilestones(dealId)).map(toMilestoneInspection)) {
@@ -2543,9 +2560,7 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; insp
   } catch (e: any) {
     app.log.warn({ dealId, err: e?.message }, 'inspection orders not opened at activation');
   }
-
-  const deal = await repo.get(dealId);
-  return { state: deal!.state, inspectionOrders };
+  return inspectionOrders;
 }
 
 /**
@@ -4725,31 +4740,8 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   if (!(await requireStepUp(req, reply, { op: 'milestone-release', dealId: id, milestoneSeq: Number(seq) }))) return;
 
   const { txHash, allReleased } = await orch.releaseMilestone(id, m.id, approverNames(p));
-  await repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
-  await repo.markMilestoneProposalExecuted(id, m.id, txHash);
-  await closeInspectionOnRelease(id, m.seq);
-  await repo.recordSettlement(id, txHash);
-  if (allReleased) {
-    await repo.maybeComplete(id);
-    // Every milestone is paid, so close the escrow: the platform fee is drawn
-    // from the ancillary buffer and whatever is left (an unused buffer, e.g. no
-    // inspector fee incurred) goes back to the buyer.
-    //
-    // Note this runs on "all tranches released", not "contract settled" — the
-    // v2 contract deliberately stays open after the final release so the buffer
-    // is not stranded, and closing it is exactly what this call does.
-    const closed = await orch.closeEscrow(id).catch((e: any) => {
-      app.log.warn({ dealId: id, err: e?.message }, 'escrow close skipped');
-      return null;
-    });
-    if (closed && Number(closed.amount) > 0) {
-      await repo.recordBufferRefund(id, closed.amount, closed.txHash);
-    }
-  }
-  // Each validated milestone pushes the contract's rolling timelock forward —
-  // refresh the display snapshot to match ("refund by" field, LC document).
-  const newDeadline = await orch.refundDeadline(id).catch(() => null);
-  if (newDeadline) await repo.setRefundDeadline(id, newDeadline);
+  // The milestone RELEASED, its inspection closed, the deal completed and its escrow closed on the last tranche.
+  await recordMilestoneReleased(milestoneReleasedDeps, id, m, txHash, allReleased);
 
   // A fiat seller is paid once: the fiat payout pass collects the released
   // tokens from their deal address and orders the wire (fiat/payouts.ts).
@@ -7304,6 +7296,26 @@ async function relayedDeal(reply: any, chainDealId: unknown): Promise<any | null
   return deal;
 }
 
+/**
+ * The database half of a relayed activation, once the escrow is Active. A
+ * deal provisioned at finalisation (ACCEPTED, its escrow funded by the
+ * finalisation) is activated as the finalise route activates it
+ * (finalizeActivation): FINALISE through the state machine, its activation
+ * time, its inspection orders. A deal this relay opened
+ * (POST /v1/securex/deals) is a DRAFT, which the state machine has no
+ * FINALISE from: it is set ACTIVE with the chain, and its inspected
+ * milestones get their orders the same way.
+ */
+async function finalizeRelayedActivation(deal: any, chainDealId: string): Promise<void> {
+  if (deal.state === 'ACCEPTED') {
+    await finalizeActivation(deal.id);
+    return;
+  }
+  await repo.setSecurexDealState(chainDealId, 'ACTIVE');
+  await repo.markActivated(deal.id);
+  await openInspectionOrders(deal.id);
+}
+
 // The relay takes only the nonce of the action it relays (securex/relay.ts):
 // the escrow shares one nonce space between every action of a deal, and a
 // used charge or top-up nonce reads as that fee paid or that top-up landed.
@@ -7329,10 +7341,10 @@ app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, asyn
   if (refusal) return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
   try {
     const { txHash } = await cfg.sx.activateDeal(dealId, NONCE.activate, sigs);
+    await repo.recordAudit(deal.id, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });
     // Move the row with the chain. A Deals screen showing DRAFT for a deal
     // the escrow considers Active is worse than no screen at all.
-    const rowId = await repo.setSecurexDealState(dealId, 'ACTIVE');
-    await repo.recordAudit(rowId, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });
+    await finalizeRelayedActivation(deal, dealId);
     return reply.send({ txHash });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });
@@ -7353,7 +7365,8 @@ app.post('/v1/securex/deals/:dealId/release', { preHandler: requireAuth }, async
   const deal = await relayedDeal(reply, dealId);
   if (!deal) return;
   if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
-  const milestone = releaseNonceSeq(nonce, (await repo.listMilestones(deal.id)).map((m: any) => m.seq));
+  const milestones = await repo.listMilestones(deal.id);
+  const milestone = releaseNonceSeq(nonce, milestones.map((m: any) => m.seq));
   if ('refusal' in milestone) {
     return reply.code(milestone.refusal.status).send({ error: milestone.refusal.error, code: milestone.refusal.code });
   }
@@ -7370,11 +7383,15 @@ app.post('/v1/securex/deals/:dealId/release', { preHandler: requireAuth }, async
     const mismatch = releaseMismatch({ to, amount }, expected);
     if (mismatch) return reply.code(mismatch.status).send({ error: mismatch.error, code: mismatch.code });
     const { txHash } = await cfg.sx.releaseTo(dealId, expected.to, expected.amount, expected.nonce, sigs);
+    await repo.recordAudit(deal.id, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, seq: milestone.seq, to: expected.to, amount: expected.amount.toString(), txHash });
     // Read the state back rather than assuming: a partial release leaves the
     // deal Active, and only the contract knows whether this one finished it.
-    const onChain = await cfg.sx.readDeal(dealId);
-    const rowId = await repo.setSecurexDealState(dealId, onChain.state === 'Settled' ? 'SETTLED' : 'ACTIVE');
-    await repo.recordAudit(rowId, u.userId, 'SECUREX_DEAL_RELEASED', { dealId, seq: milestone.seq, to: expected.to, amount: expected.amount.toString(), txHash });
+    const allReleased = (await cfg.sx.readDeal(dealId)).state === 'Settled';
+    // This release paid the milestone's one release nonce, so no co-signature will ever pay it: what the cosign
+    // route records after its release is recorded here, by the same function. The row's state moves only through
+    // the state machine (maybeComplete), as there; a partial release leaves it as it is, Disputed included.
+    const m = milestones.find((x: any) => x.seq === milestone.seq)!;
+    await recordMilestoneReleased(milestoneReleasedDeps, deal.id, m, txHash, allReleased);
     return reply.send({ txHash });
   } catch (e) {
     return reply.code(502).send({ error: (e as Error).message });
