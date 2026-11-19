@@ -358,8 +358,13 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     const m = await d.repo.getMilestone(order.dealId, order.milestoneSeq);
     if (!deal || !m) return notFound(reply, "the order's deal or milestone is gone");
     const mv = milestoneView(m);
+    // Flagged when a chain read found the order's charge nonce spent paying someone else (order-machine.ts chargeOnChain),
+    // while the order is live: what offers settle-foreign-charge, which proves it from the chain again. A yes or no, never the payee.
+    const foreignPayee = !INSPECTION_ORDER_ENDED.includes(order.status) && (await d.repo.getAudit(order.dealId)).some((e: any) =>
+      e.eventType === 'INSPECTION_CHARGE_AMOUNT_UNKNOWN' && e.payload?.orderId === order.id && e.payload?.foreignPayee === true);
     return reply.send({
       order: await orderView(order, true),
+      foreignPayee,
       deal: { id: deal.id, reference: deal.reference, state: deal.state, currency: dealCurrency(deal) },
       milestone: mv,
       summary: outspectionRequest({
@@ -422,6 +427,12 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
   operatorStep('/v1/inspections/orders/:oid/reconcile-charge', async (o, _b, actor, deal) => {
     if (!d.isSecurex(deal)) throw new InspectionRefused({ status: 409, code: 'INSPECTION_NEEDS_SECUREX', message: 'this deal does not settle on SecureX' });
     return machine.reconcileCharge(d.ctx, o.id, await d.fund(deal), actor);
+  });
+  // An order whose charge nonce the parties spent paying someone else: cancelled owing nothing once the chain shows it (order-machine.ts settleForeignCharge).
+  operatorStep('/v1/inspections/orders/:oid/settle-foreign-charge', async (o, _b, actor, deal) => {
+    const check = chargeCheck(deal);
+    if (!check) throw new InspectionRefused({ status: 409, code: 'INSPECTION_NEEDS_SECUREX', message: 'this deal does not settle on SecureX' });
+    return machine.settleForeignCharge(d.ctx, o.id, check, actor);
   });
 
   // The report, photos and certificates: encrypted and stored like LC documents, each a new version, anchored by the machine.

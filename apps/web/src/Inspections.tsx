@@ -28,7 +28,9 @@ const orNull = (v: string) => (v.trim() ? v.trim() : null);
  * form, ready to copy, then Outspection's reference, the offers, the
  * inspection date once paid, the files, the result per criterion and the
  * verdict -- and the refunds a cancellation after acceptance leaves owing,
- * paid by SettlX outside the escrow. SettlX operators only (server: requireSettlx).
+ * paid by SettlX outside the escrow; an order whose charge the parties spent
+ * paying someone else is cancelled owing nothing. SettlX operators only
+ * (server: requireSettlx).
  */
 export function Inspections({ onOpenDeal }: { onOpenDeal: (dealId: string) => void }) {
   const { t } = useTranslation();
@@ -105,6 +107,7 @@ function OrderPage({ orderId, onBack, onOpenDeal }: { orderId: string; onBack: (
   const [results, setResults] = useState<Record<string, { measured: string; ok: boolean; comment: string }>>({});
   const [verdict, setVerdict] = useState<InspectionVerdict | ''>('');
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [settleOpen, setSettleOpen] = useState(false);
   const [cancelFee, setCancelFee] = useState('');
   const [refundRef, setRefundRef] = useState('');
 
@@ -125,7 +128,7 @@ function OrderPage({ orderId, onBack, onOpenDeal }: { orderId: string; onBack: (
   };
 
   if (!d) return <Spinner />;
-  const { order, deal, milestone, summary } = d;
+  const { order, deal, milestone, summary, foreignPayee } = d;
   const s = order.status;
   // An accepted order is charged once the fund's charge is recorded: until then the fee may or may not have been taken, so
   // the server refuses scheduling, files and cancellation, and the operator checks the charge first.
@@ -224,7 +227,25 @@ function OrderPage({ orderId, onBack, onOpenDeal }: { orderId: string; onBack: (
         )}
       </section>
 
-      {awaitsCharge && (
+      {foreignPayee && (
+        // The buyer and the seller spent the order's charge paying someone else: no fee to confirm, nothing owed either way.
+        // The server proves it from the chain again before it cancels anything.
+        <section className="panel p-6 space-y-3">
+          <p className="text-sm text-cream-dim">{t('inspections.console.foreignPayee')}</p>
+          <button className="btn text-sm border-red-500/40 hover:border-red-400 hover:text-red-300" disabled={!!busy}
+            onClick={() => setSettleOpen(true)}>
+            {t('inspections.console.settleForeign')}
+          </button>
+        </section>
+      )}
+      {settleOpen && (
+        <ConfirmDialog title={t('inspections.console.settleForeignTitle')} message={t('inspections.console.settleForeignBody')}
+          confirmLabel={t('inspections.console.settleForeign')} cancelLabel={t('common.cancel')} danger busy={busy === 'settleForeign'}
+          onCancel={() => setSettleOpen(false)}
+          onConfirm={() => step('settleForeign', () => api.settleForeignInspectionCharge(order.id), () => setSettleOpen(false))} />
+      )}
+
+      {awaitsCharge && !foreignPayee && (
         <section className="panel p-6 space-y-3">
           <p className="text-sm text-cream-dim">{t('inspections.chargeConfirming')}</p>
           {order.chargeAttemptAt && (
@@ -351,7 +372,8 @@ function OrderPage({ orderId, onBack, onOpenDeal }: { orderId: string; onBack: (
         </section>
       )}
 
-      {cancellable && (
+      {/* The usual cancellation is refused on such an order: what its charge took is no fee to work a refund out from. */}
+      {cancellable && !foreignPayee && (
         <div>
           <button className="btn text-sm border-red-500/40 hover:border-red-400 hover:text-red-300" disabled={!!busy}
             onClick={() => { setCancelFee(''); setCancelOpen(true); }}>

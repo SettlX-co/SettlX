@@ -2151,6 +2151,8 @@
       "INSPECTION_CHARGE_FAILED": "Les frais n’ont pas pu être prélevés sur le fonds de garantie ; rien n’a été accepté. {{detail}}",
       "INSPECTION_CHARGE_UNCONFIRMED": "Le prélèvement des frais a été envoyé mais son résultat n’est pas encore connu. SettlX le vérifie ; n’acceptez pas cette offre à nouveau.",
       "INSPECTION_CHARGE_SETTLING": "Un prélèvement pour cette inspection est encore en cours de règlement. Réessayez dans quelques minutes.",
+      "INSPECTION_NOT_FOREIGN_PAYEE": "La chaîne ne montre pas le prélèvement de cette commande payant quelqu’un d’autre que SettlX, ou n’a pas pu être lue pour l’instant. Rien n’a été modifié.",
+      "INSPECTION_CHARGE_TO_SETTLX": "Le prélèvement de cette commande a payé SettlX : ce sont des frais. Vérifiez le prélèvement, puis annulez la commande comme d’habitude.",
       "INSPECTION_DEAL_NOT_ACTIVE": "Les offres d’inspection ne peuvent être acceptées que tant que l’opération est active.",
       "INSPECTION_REOPEN_REFUSED": "Une nouvelle inspection ne peut être commandée qu’après une inspection non conforme ou annulée.",
       "INSPECTION_MILESTONE_WAIVED": "L’acheteur a renoncé à l’inspection de ce jalon : ses offres ne peuvent plus être acceptées.",
@@ -2200,6 +2202,10 @@
       "refundPaidLine": "Payé le {{date}}, réf. {{reference}}",
       "saved": "Enregistré.",
       "reconcileCharge": "Vérifier à nouveau le prélèvement",
+      "foreignPayee": "L’acheteur et le vendeur ont utilisé le prélèvement de cette commande pour payer quelqu’un d’autre que SettlX. Aucuns frais n’ont été perçus et Outspection n’a pas été payé.",
+      "settleForeign": "Annuler sans rien devoir",
+      "settleForeignTitle": "Annuler cette commande sans rien devoir ?",
+      "settleForeignBody": "La chaîne est d’abord vérifiée à nouveau. La commande est ensuite annulée sans frais, sans frais d’annulation et sans remboursement dû à l’acheteur, qui peut commander l’inspection à nouveau ou y renoncer.",
       "settleTopUps": "Régler les recharges en attente",
       "topUpsSettled": "Recharges en attente vérifiées : {{count}}."
     }

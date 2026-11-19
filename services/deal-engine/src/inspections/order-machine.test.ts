@@ -1,9 +1,11 @@
 import {
   acceptOffer, acceptWithReserve, addFile, addOffer, cancelOrder, ChargeFailure, CHARGE_SETTLE_MS, closeOrder, currentOffers,
-  markQuoting, publishReport, reconcileCharge, recordRefundPaid, reopen, requestOrders, schedule, waive,
+  markQuoting, publishReport, reconcileCharge, recordRefundPaid, reopen, requestOrders, schedule, settleForeignCharge, waive,
   type ChargeOnChain, type FundPort, type MachineCtx, type TxState,
 } from './order-machine';
 import { InspectionRefused } from './refusals';
+import { inspectionReleaseRefusal } from './release-gate';
+import { owedOnInspectionsOrTopUps } from '../rails/eraser';
 import type {
   InspectionFileRow, InspectionOffer, InspectionOrder, InspectionResult, InspectionStore, MilestoneInspection,
 } from './types';
@@ -915,7 +917,8 @@ describe("a charge on the slot's nonce that paid anyone but the SettlX seat", ()
     f.chargeExecuted.mockResolvedValue(true);
     f.chargedFee.mockResolvedValue(drained);
     expect(await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'))).toMatchObject({ status: 502, code: 'INSPECTION_CHARGE_UNCONFIRMED' });
-    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null, feeAmount: '450.00' });
+    // No fee shown either: the offer's price, written when the acceptance was claimed, was never taken by SettlX.
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null, feeAmount: null });
     expect(h.types()).not.toContain('INSPECTION_ACCEPTED');
     expect(flags(h)).toEqual([expect.objectContaining({ payload: { orderId: order.id, chargeSlot: 0, foreignPayee: true, chargeTx: '0xdrain' } })]);
     // The nonce is spent: whatever the horizon, it is never handed back as not charged, and it is flagged once.
@@ -939,6 +942,162 @@ describe("a charge on the slot's nonce that paid anyone but the SettlX seat", ()
     expect(h.orders[0]).toMatchObject({ status: 'QUOTED', chargeTx: null, feeAmount: null, refundDue: null });
     expect(h.types()).not.toContain('INSPECTION_CHARGE_LATE');
     expect(flags(h)).toEqual([expect.objectContaining({ payload: expect.objectContaining({ foreignPayee: true }) })]);
+  });
+});
+
+describe("SettlX settling an order whose charge nonce paid someone else", () => {
+  const drained: ChargeOnChain = { foreignPayee: true, txHash: '0xdrain' };
+  const settled = (h: Harness) => h.events.filter((e) => e.eventType === 'INSPECTION_FOREIGN_CHARGE_SETTLED');
+
+  /** An accepted order whose charge nonce the parties spent paying someone else: ACCEPTED, no charge recorded, flagged. */
+  async function stuckAccepted(h: Harness) {
+    const { order, offers } = await quoted(h, [OFFER, { ...OFFER, company: 'Other SA', price: '500.00' }]);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('reverted', 'nonce used', '0xrevert'));
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValue(drained);
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
+    return { order, offers, f };
+  }
+
+  /** A handed-back order whose nonce was then spent paying someone else: QUOTED, its cancellation refused. */
+  async function stuckQuoted(h: Harness) {
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('not-sent', 'x'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValue(drained);
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null, f.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    return { order, offers, f };
+  }
+
+  it('cancels an accepted one owing nothing, with no fee on it, and audits the charge once without its payee', async () => {
+    const h = harness();
+    const { order, f } = await stuckAccepted(h);
+    f.chargeExecuted.mockClear();
+    f.chargedFee.mockClear();
+    const next = await settleForeignCharge(h.ctx, order.id, f.port, 'op');
+    expect(next).toMatchObject({ status: 'CANCELLED', feeAmount: null, refundDue: null, cancellationFee: null, chargeTx: null });
+    expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', feeAmount: null, refundDue: null, cancellationFee: null });
+    // Asked of the chain now, for this order's own slot.
+    expect(f.chargeExecuted).toHaveBeenCalledWith(2, 0);
+    expect(f.chargedFee).toHaveBeenCalledWith(2, 0);
+    expect(h.offers.map((x) => x.status)).toEqual(['DECLINED', 'DECLINED']);
+    expect(settled(h)).toEqual([expect.objectContaining({
+      actor: 'op', payload: { orderId: order.id, from: 'ACCEPTED', chargeSlot: 0, chargeTx: '0xdrain' },
+    })]);
+    expect(h.types()).not.toContain('INSPECTION_ACCEPTED');
+    expect(h.types()).not.toContain('INSPECTION_CANCELLED');
+  });
+
+  it('cancels a handed-back QUOTED one the same way', async () => {
+    const h = harness();
+    const { order, f } = await stuckQuoted(h);
+    expect(await settleForeignCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'CANCELLED', feeAmount: null, refundDue: null });
+    expect(settled(h)).toEqual([expect.objectContaining({ payload: { orderId: order.id, from: 'QUOTED', chargeSlot: 0, chargeTx: '0xdrain' } })]);
+  });
+
+  it('is refused unless the chain shows the charge paying someone else now, whatever the order was flagged before', async () => {
+    const h = harness();
+    const { order, f } = await stuckAccepted(h);
+    const before = { ...h.orders[0] };
+    const notForeign = async () => {
+      const e = await refusal(settleForeignCharge(h.ctx, order.id, f.port, 'op'));
+      expect(e).toMatchObject({ status: 409, code: 'INSPECTION_NOT_FOREIGN_PAYEE' });
+    };
+    // The nonce unused.
+    f.chargeExecuted.mockResolvedValueOnce(false);
+    await notForeign();
+    // Used, but what it paid and to whom cannot be read: an unreadable amount proves nothing.
+    f.chargedFee.mockResolvedValueOnce(null);
+    await notForeign();
+    // The chain cannot be asked at all.
+    f.chargedFee.mockRejectedValueOnce(new Error('rpc down'));
+    await notForeign();
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await notForeign();
+    expect(h.orders[0]).toEqual(before);
+    expect(settled(h)).toHaveLength(0);
+  });
+
+  it('is refused when the charge paid the SettlX seat: that is a fee, cancelled the usual way', async () => {
+    const h = harness();
+    const { order, f } = await stuckAccepted(h);
+    f.chargedFee.mockResolvedValueOnce({ fee: '450.00', txHash: '0xseat' });
+    expect(await refusal(settleForeignCharge(h.ctx, order.id, f.port, 'op'))).toMatchObject({ status: 409, code: 'INSPECTION_CHARGE_TO_SETTLX' });
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
+    // A charge already recorded on the order is the seat's: refused without asking the chain.
+    const h2 = harness();
+    const { order: paid, offers } = await quoted(h2);
+    const f2 = fund();
+    await acceptOffer(h2.ctx, paid.id, offers[0].id, f2.port, 'buyer-1');
+    f2.chargeExecuted.mockResolvedValue(true);
+    f2.chargedFee.mockResolvedValue(drained);
+    expect(await refusal(settleForeignCharge(h2.ctx, paid.id, f2.port, 'op'))).toMatchObject({ status: 409, code: 'INSPECTION_CHARGE_TO_SETTLX' });
+    expect(h2.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: '0xcharge', feeAmount: '450.00' });
+    expect(settled(h)).toHaveLength(0);
+    expect(settled(h2)).toHaveLength(0);
+  });
+
+  it('is refused in any other status', async () => {
+    const h = harness();
+    const [order] = await requestOrders(h.ctx, DEAL, [milestone()], 'system');
+    const f = fund();
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValue(drained);
+    expect((await refusal(settleForeignCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    expect(settled(h)).toHaveLength(0);
+    // Settled already: a second press is refused, and audits nothing more.
+    const h2 = harness();
+    const { order: done, f: f2 } = await stuckAccepted(h2);
+    await settleForeignCharge(h2.ctx, done.id, f2.port, 'op');
+    expect((await refusal(settleForeignCharge(h2.ctx, done.id, f2.port, 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
+    expect(settled(h2)).toHaveLength(1);
+  });
+
+  it('settles once under a race, and not at all when the order moved while the chain was read', async () => {
+    const h = harness();
+    const { order, f } = await stuckAccepted(h);
+    const raced = await Promise.allSettled([
+      settleForeignCharge(h.ctx, order.id, f.port, 'op-1'), settleForeignCharge(h.ctx, order.id, f.port, 'op-2'),
+    ]);
+    expect(raced.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const lost = raced.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(lost.reason).toMatchObject({ status: 409, code: 'INSPECTION_WRONG_STATUS' });
+    expect(settled(h)).toHaveLength(1);
+
+    // The buyer accepts again while the chain is read: the compare-and-set on QUOTED loses, nothing is cancelled.
+    const h2 = harness();
+    const { order: q, f: f2 } = await stuckQuoted(h2);
+    f2.chargedFee.mockImplementationOnce(async () => { h2.orders[0].status = 'ACCEPTED'; return drained; });
+    expect(await refusal(settleForeignCharge(h2.ctx, q.id, f2.port, 'op'))).toMatchObject({ status: 409, code: 'INSPECTION_WRONG_STATUS' });
+    expect(h2.orders[0].status).toBe('ACCEPTED');
+    expect(settled(h2)).toHaveLength(0);
+  });
+
+  it('lets the eraser go on, and the milestone be waived or ordered again like after any cancellation', async () => {
+    const h = harness();
+    const { order, f } = await stuckAccepted(h);
+    const owed = () => owedOnInspectionsOrTopUps({ orders: h.orders, topUps: [] });
+    expect(owed()).toBe('an inspection order is still open');
+    await settleForeignCharge(h.ctx, order.id, f.port, 'op');
+    expect(owed()).toBeNull();
+    // The release gate reads it as any cancelled order: the milestone waits for an inspection or a waiver.
+    expect(inspectionReleaseRefusal(milestone(), h.orders)?.code).toBe('INSPECTION_OUTSTANDING');
+    // Ordered again: the next charge slot, never the spent one.
+    const next = await reopen(h.ctx, DEAL, milestone(), 'buyer-1');
+    expect(next).toMatchObject({ status: 'REQUESTED', chargeSlot: 1, reinspectionOf: order.id });
+
+    // Or waived: nothing live is left to wait on, and the gate opens.
+    const h2 = harness();
+    const { order: o2, f: f2 } = await stuckAccepted(h2);
+    expect((await refusal(waive(h2.ctx, DEAL, milestone(), 'buyer-1', f2.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    await settleForeignCharge(h2.ctx, o2.id, f2.port, 'op');
+    await waive(h2.ctx, DEAL, milestone(), 'buyer-1', f2.port);
+    expect(h2.types()).toContain('INSPECTION_WAIVED');
+    expect(inspectionReleaseRefusal(milestone({ inspectionWaivedAt: NOW }), h2.orders)).toBeNull();
   });
 });
 

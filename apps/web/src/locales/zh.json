@@ -2151,6 +2151,8 @@
       "INSPECTION_CHARGE_FAILED": "无法从担保金中扣费；未接受任何报价。{{detail}}",
       "INSPECTION_CHARGE_UNCONFIRMED": "费用扣款已发出，但结果尚不明确。SettlX 正在核实；请勿再次接受该报价。",
       "INSPECTION_CHARGE_SETTLING": "该检验的一笔扣款仍在结算中。请几分钟后重试。",
+      "INSPECTION_NOT_FOREIGN_PAYEE": "链上记录未显示该订单的扣款付给了 SettlX 以外的一方，或暂时无法读取。未作任何更改。",
+      "INSPECTION_CHARGE_TO_SETTLX": "该订单的扣款已付给 SettlX，属于费用。请先检查扣款，再按常规方式取消订单。",
       "INSPECTION_DEAL_NOT_ACTIVE": "只有在交易处于生效状态时才能接受检验报价。",
       "INSPECTION_REOPEN_REFUSED": "只有在检验不合格或已取消后才能重新下检验订单。",
       "INSPECTION_MILESTONE_WAIVED": "买方已放弃该里程碑的检验，其报价不能再被接受。",
@@ -2200,6 +2202,10 @@
       "refundPaidLine": "已于 {{date}} 支付，编号 {{reference}}",
       "saved": "已保存。",
       "reconcileCharge": "再次检查扣收",
+      "foreignPayee": "买方和卖方已将该订单的扣款用于向 SettlX 以外的一方付款。未收取任何费用，Outspection 也未获付款。",
+      "settleForeign": "取消，无任何欠款",
+      "settleForeignTitle": "取消该订单且无任何欠款？",
+      "settleForeignBody": "将先再次核查链上记录。随后订单被取消：不收费用、不收取消费，也不欠买方退款；买方可重新订购检验或放弃检验。",
       "settleTopUps": "处理待定的充值",
       "topUpsSettled": "已检查的待定充值：{{count}}。"
     }

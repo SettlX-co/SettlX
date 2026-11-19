@@ -154,3 +154,120 @@ describe("the operator's cancellation of an order handed back after an acceptanc
     expect(res.json()).toMatchObject({ status: 'CANCELLED', refundDue: null });
   });
 });
+
+describe("SettlX's settlement of an order whose charge nonce paid someone else", () => {
+  const DEAL_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+  const ORDER_ID = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';
+
+  function app(onChain: { used: boolean; charge: unknown }, opts: { securex?: boolean; settlx?: boolean; flagged?: boolean } = {}) {
+    const { securex = true, settlx = true, flagged = true } = opts;
+    const server = Fastify();
+    const order = {
+      id: ORDER_ID, dealId: DEAL_ID, milestoneSeq: 2, chargeSlot: 0, provider: 'manual', status: 'ACCEPTED', verdict: null,
+      acceptedOfferId: 'offer-1', feeAmount: null, chargeTx: null, conditionalAcceptedAt: null, cancellationFee: null,
+      refundDue: null, refundPaidAt: null, refundRef: null,
+    } as unknown as InspectionOrder;
+    const events: Array<{ eventType: string; payload: any }> = [];
+    const store = {
+      order: async () => ({ ...order }),
+      updateOrder: async (_id: string, from: string[], patch: Record<string, unknown>) => (from.includes(order.status) ? Object.assign(order, patch) && { ...order } : null),
+      offers: async () => [], setOfferStatus: async () => {}, results: async () => [], files: async () => [],
+    } as unknown as InspectionStore;
+    const asked: Array<[number, number]> = [];
+    registerInspectionRoutes(server, {
+      repo: {
+        get: async () => ({ id: DEAL_ID, reference: 'SX-1', state: 'ACTIVE', buyerId: 'buyer-1', sellerId: 'seller-1', fundingCurrency: 'USDC' }),
+        getMilestone: async () => ({ seq: 2, title: 'Delivery', inspectionRequired: true, inspectionWaivedAt: null }),
+        getAudit: async () => (flagged
+          ? [{ eventType: 'INSPECTION_CHARGE_AMOUNT_UNKNOWN', payload: { orderId: ORDER_ID, chargeSlot: 0, foreignPayee: true, chargeTx: '0xdrain' } }]
+          : []),
+      },
+      store,
+      ctx: { store, audit: async (_d: string, _a: string, eventType: string, payload: any) => { events.push({ eventType, payload }); }, now: () => new Date() },
+      requireAuth: async () => {},
+      requireSettlx: async (req: any, reply: any) => {
+        if (!settlx) return reply.code(403).send({ error: 'forbidden' });
+        req.user = { role: 'OPERATOR', institution: 'SETTLX', userId: 'op-1' };
+      },
+      loadDealForCaller: async () => null,
+      isSecurex: () => securex,
+      fund: async () => ({
+        chargeExecuted: async (seq: number, slot: number) => { asked.push([seq, slot]); return onChain.used; },
+        chargedFee: async () => onChain.charge,
+      }),
+    } as unknown as InspectionRouteDeps);
+    const settle = () => server.inject({ method: 'POST', url: `/v1/inspections/orders/${ORDER_ID}/settle-foreign-charge`, payload: {} });
+    return { server, settle, order, events, asked };
+  }
+
+  const foreign = { used: true, charge: { foreignPayee: true, txHash: '0xdrain' } };
+
+  it('cancels the order owing nothing once the chain shows the charge paying someone else, and audits its transaction', async () => {
+    const a = app(foreign);
+    const res = await a.settle();
+    await a.server.close();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'CANCELLED', feeAmount: null, refundDue: null, cancellationFee: null });
+    expect(a.asked).toEqual([[2, 0]]);
+    expect(a.events).toEqual([
+      { eventType: 'INSPECTION_FOREIGN_CHARGE_SETTLED', payload: { orderId: ORDER_ID, from: 'ACCEPTED', chargeSlot: 0, chargeTx: '0xdrain' } },
+    ]);
+  });
+
+  it('is refused unless the order really is foreign-payee', async () => {
+    for (const onChain of [{ used: false, charge: null }, { used: true, charge: null }]) {
+      const a = app(onChain);
+      const res = await a.settle();
+      await a.server.close();
+      expect(res.statusCode).toBe(409);
+      expect(res.json().code).toBe('INSPECTION_NOT_FOREIGN_PAYEE');
+      expect(a.order.status).toBe('ACCEPTED');
+      expect(a.events).toEqual([]);
+    }
+  });
+
+  it('is refused when the charge paid the SettlX seat', async () => {
+    const a = app({ used: true, charge: { fee: '450.00', txHash: '0xseat' } });
+    const res = await a.settle();
+    await a.server.close();
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('INSPECTION_CHARGE_TO_SETTLX');
+    expect(a.order.status).toBe('ACCEPTED');
+  });
+
+  it('settles once when two operators press it together', async () => {
+    const a = app(foreign);
+    const [r1, r2] = await Promise.all([a.settle(), a.settle()]);
+    await a.server.close();
+    expect([r1.statusCode, r2.statusCode].sort()).toEqual([200, 409]);
+    expect([r1, r2].find((r) => r.statusCode === 409)!.json().code).toBe('INSPECTION_WRONG_STATUS');
+    expect(a.events.filter((e) => e.eventType === 'INSPECTION_FOREIGN_CHARGE_SETTLED')).toHaveLength(1);
+  });
+
+  it('is for SettlX operators only, on SecureX deals only', async () => {
+    const outsider = app(foreign, { settlx: false });
+    expect((await outsider.settle()).statusCode).toBe(403);
+    await outsider.server.close();
+    const stellar = app(foreign, { securex: false });
+    const res = await stellar.settle();
+    await stellar.server.close();
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('INSPECTION_NEEDS_SECUREX');
+    expect(outsider.order.status).toBe('ACCEPTED');
+    expect(stellar.order.status).toBe('ACCEPTED');
+  });
+
+  it('tells the console whether the order is flagged foreign-payee, as a yes or no, never the payee', async () => {
+    const flagged = app(foreign);
+    const res = await flagged.server.inject({ method: 'GET', url: `/v1/inspections/orders/${ORDER_ID}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().foreignPayee).toBe(true);
+    // Once settled the order is over: nothing is left to settle.
+    await flagged.settle();
+    expect((await flagged.server.inject({ method: 'GET', url: `/v1/inspections/orders/${ORDER_ID}` })).json().foreignPayee).toBe(false);
+    await flagged.server.close();
+    const plain = app(foreign, { flagged: false });
+    expect((await plain.server.inject({ method: 'GET', url: `/v1/inspections/orders/${ORDER_ID}` })).json().foreignPayee).toBe(false);
+    await plain.server.close();
+  });
+});

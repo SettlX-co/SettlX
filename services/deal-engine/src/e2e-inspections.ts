@@ -39,7 +39,8 @@ import { NONCE } from './securex/nonces';
  *   CLOSED), once -> a charge the parties sent themselves to the SettlX seat,
  *   for another amount than the offer, is recorded at what the chain took ->
  *   one they sent to anyone else is never booked as the fee: the order is
- *   flagged (foreignPayee), with no address in the audit.
+ *   flagged (foreignPayee), with no address in the audit, then SettlX settles
+ *   it, cancelled owing nothing, and the milestone is ordered again.
  *
  *   The transactions the parties send themselves go from a throwaway wallet
  *   this run makes and forgets, carrying the two deal-key signatures: SecureX
@@ -916,15 +917,18 @@ async function foreignPayeePath(c: Ctx) {
   const o = await orderById(c, d.id, oid);
   check(`${L}: the order is ACCEPTED with no charge recorded`, o?.status === 'ACCEPTED' && o?.chargeTx === null,
     JSON.stringify(o && { s: o.status, tx: o.chargeTx, fee: o.feeAmount }));
-  note(`${L}: the order's feeAmount reads ${o?.feeAmount} (set when the acceptance was claimed, before the charge; no charge is recorded)`);
+  check(`${L}: the order shows no fee (the offer's price is taken off once the charge is found paying someone else)`,
+    o?.feeAmount === null, String(o?.feeAmount));
   check(`${L}: no INSPECTION_ACCEPTED (no fee booked)`, (await orderEvents(c, d.id, oid, 'INSPECTION_ACCEPTED')).length === 0);
   const flags = await orderEvents(c, d.id, oid, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN');
   check(`${L}: one INSPECTION_CHARGE_AMOUNT_UNKNOWN with foreignPayee true and the charge's tx`,
     flags.length === 1 && flags[0].payload?.foreignPayee === true && flags[0].payload?.chargeTx === tx, JSON.stringify(flags.map((e) => e.payload)));
   const trail = JSON.stringify(await auditOf(c.buyer, d.id)).toLowerCase();
   check(`${L}: the payee's address is nowhere in the audit trail`, !trail.includes(payee.slice(2).toLowerCase()), shown(acc));
-  const console_ = JSON.stringify((await answer(c.op, 'GET', `/v1/inspections/orders/${oid}`)).body ?? {}).toLowerCase();
+  const detail = await answer(c.op, 'GET', `/v1/inspections/orders/${oid}`);
+  const console_ = JSON.stringify(detail.body ?? {}).toLowerCase();
   check(`${L}: nor in the console's order view`, !console_.includes(payee.slice(2).toLowerCase()));
+  check(`${L}: the console's order view says foreignPayee`, detail.body?.foreignPayee === true, shown(detail));
   await refusedWith(`${L}: scheduling waits for the charge (INSPECTION_CHARGE_UNCONFIRMED)`, 409, 'INSPECTION_CHARGE_UNCONFIRMED',
     answer(c.op, 'POST', `/v1/inspections/orders/${oid}/schedule`, { date: day(2) }));
   await refusedWith(`${L}: cancelling waits for the charge (INSPECTION_CHARGE_UNCONFIRMED)`, 409, 'INSPECTION_CHARGE_UNCONFIRMED',
@@ -936,6 +940,19 @@ async function foreignPayeePath(c: Ctx) {
     o2?.status === 'ACCEPTED' && o2?.chargeTx === null && (await orderEvents(c, d.id, oid, 'INSPECTION_CHARGE_FAILED')).length === 0,
     JSON.stringify(o2 && { s: o2.status, tx: o2.chargeTx }));
   check(`${L}: still flagged once`, (await orderEvents(c, d.id, oid, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN')).length === 1);
+  // SettlX settles it: cancelled owing nothing, the chain read again; then the milestone is ordered again like after any cancellation.
+  const st = await must(`${L}: SettlX's settle-foreign-charge`, answer(c.op, 'POST', `/v1/inspections/orders/${oid}/settle-foreign-charge`, {}));
+  check(`${L}: the order is CANCELLED with no fee, no cancellation fee and nothing owed`,
+    st.body?.status === 'CANCELLED' && st.body?.feeAmount === null && st.body?.cancellationFee === null && st.body?.refundDue === null, shown(st));
+  const settledEv = await orderEvents(c, d.id, oid, 'INSPECTION_FOREIGN_CHARGE_SETTLED');
+  check(`${L}: one INSPECTION_FOREIGN_CHARGE_SETTLED with the charge's tx`, settledEv.length === 1 && settledEv[0].payload?.chargeTx === tx,
+    JSON.stringify(settledEv.map((e) => e.payload)));
+  check(`${L}: the payee's address is still nowhere in the audit trail`,
+    !JSON.stringify(await auditOf(c.buyer, d.id)).toLowerCase().includes(payee.slice(2).toLowerCase()));
+  await refusedWith(`${L}: a second settle is refused (INSPECTION_WRONG_STATUS)`, 409, 'INSPECTION_WRONG_STATUS',
+    answer(c.op, 'POST', `/v1/inspections/orders/${oid}/settle-foreign-charge`, {}));
+  const re = await must(`${L}: the buyer orders the inspection again`, answer(c.buyer, 'POST', `/v1/deals/${d.id}/milestones/2/inspection/reopen`, {}));
+  check(`${L}: the new order is REQUESTED in charge slot 1`, re.body?.status === 'REQUESTED' && re.body?.chargeSlot === 1, shown(re));
 }
 
 async function retired(c: Ctx, dealId: string) {

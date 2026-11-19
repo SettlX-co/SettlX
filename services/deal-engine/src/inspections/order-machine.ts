@@ -14,7 +14,8 @@ import type {
  * (docs/superpowers/specs/2026-11-16-inspections-outspection-design.md).
  *
  *   REQUESTED -> QUOTING -> QUOTED -> ACCEPTED -> SCHEDULED -> REPORTED -> CLOSED
- *   any status before REPORTED -> CANCELLED (ACCEPTED only once its charge is recorded)
+ *   any status before REPORTED -> CANCELLED (ACCEPTED only once its charge is recorded,
+ *   or settleForeignCharge once the chain shows its charge nonce paid someone else)
  *
  * The operator console's routes call it now; an Outspection webhook handler
  * will call the same functions. Each transition writes an audit event on the
@@ -341,6 +342,12 @@ const flagged = new WeakMap<InspectionStore, Set<string>>();
  * nonce spent outside SettlX's own charge) is never booked as the fee. The
  * nonce is spent either way, so the callers never hand such an order back as
  * not charged.
+ *
+ * A charge that paid someone else also takes the offer's price off an
+ * accepted order (written when the acceptance was claimed, for the port to
+ * charge): the slot's one nonce is spent, so no fee to SettlX can ever be
+ * charged or recorded on it, and the price shown would read as one SettlX
+ * took. SettlX settles such an order with settleForeignCharge.
  */
 async function chargeOnChain(ctx: MachineCtx, o: InspectionOrder, fund: Pick<FundPort, 'chargedFee'>, actor: string): Promise<Charge | null> {
   let found: ChargeOnChain | null = null;
@@ -353,6 +360,8 @@ async function chargeOnChain(ctx: MachineCtx, o: InspectionOrder, fund: Pick<Fun
     return { txHash: found.txHash, fee: centsText(cents(found.fee)) };
   }
   const foreign = !!found && 'foreignPayee' in found;
+  // A compare-and-set on ACCEPTED rather than a test of `o`: an acceptance passes the order as it read it, QUOTED, before claiming it.
+  if (foreign) await ctx.store.updateOrder(o.id, ['ACCEPTED'], { feeAmount: null });
   const seen = flagged.get(ctx.store) ?? new Set<string>();
   flagged.set(ctx.store, seen);
   const key = `${o.id}:${foreign ? 'foreign' : 'unread'}`;
@@ -677,6 +686,61 @@ export async function cancelOrder(
     feeCharged: charged ? o.feeAmount : null,
     cancellationFee: kept,
     refundDue,
+  });
+  return next;
+}
+
+/**
+ * SettlX settles an order whose charge nonce paid someone else. The escrow
+ * takes any payee the buyer co-signs, and the one quorum without SettlX is
+ * the buyer and the seller: they spent the order's nonce on a charge of their
+ * own (chargeOnChain flags it, foreignPayee). That charge paid SettlX no fee,
+ * and Outspection was paid nothing (it is paid at schedule, which waits for a
+ * recorded charge), so the order is cancelled owing nothing: no fee, no
+ * cancellation fee, no refund. Left alone, an accepted one would stay
+ * ACCEPTED and a handed-back one keep its cancellation refused, for good:
+ * the milestone could be neither waived nor ordered again, and the eraser
+ * would wait on the order for ever.
+ *
+ * Proven from the chain at the time, never from the flag alone: the slot's
+ * nonce reads used and its charge reads paying anyone but the SettlX seat
+ * (FundPort.chargedFee). A charge that paid the seat is a fee, cancelled the
+ * usual way once it is recorded (reconcileCharge, cancelOrder); one that
+ * cannot be read proves nothing. The audit names the charge's transaction,
+ * never its payee.
+ */
+export async function settleForeignCharge(
+  ctx: MachineCtx, orderId: string, fund: Pick<FundPort, 'chargeExecuted' | 'chargedFee'>, actor: string,
+): Promise<InspectionOrder> {
+  const o = await orderOr404(ctx, orderId);
+  const doing = 'be settled as charged to someone else';
+  // An acceptance, or a handed-back one, is where the nonce gets spent; before, the order is cancelled free with no chain read.
+  if (o.status !== 'ACCEPTED' && o.status !== 'QUOTED') wrongStatus(o, doing);
+  const paidSettlx = () => new InspectionRefused({
+    status: 409, code: 'INSPECTION_CHARGE_TO_SETTLX',
+    message: "this order's charge paid SettlX: it is a fee, so check the charge and cancel the order the usual way, which works out what is owed back",
+  });
+  // Only a charge that paid the seat is ever recorded (chargeOnChain).
+  if (o.chargeTx !== null) throw paidSettlx();
+  let found: ChargeOnChain | null = null;
+  try {
+    if (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot)) found = await fund.chargedFee(o.milestoneSeq, o.chargeSlot);
+  } catch (e) {
+    ctx.logError?.({ err: (e as Error).message, orderId: o.id }, "could not read the order's charge to settle it");
+  }
+  if (found && 'fee' in found) throw paidSettlx();
+  if (!found) {
+    throw new InspectionRefused({
+      status: 409, code: 'INSPECTION_NOT_FOREIGN_PAYEE',
+      message: "the chain does not show this order's charge paying anyone but SettlX, or could not be read just now: nothing was changed",
+    });
+  }
+  const next = await move(ctx, o, [o.status], { status: 'CANCELLED', feeAmount: null, cancellationFee: null, refundDue: null }, doing);
+  const open = (await ctx.store.offers(orderId)).filter((x) => x.status === 'OPEN').map((x) => x.id);
+  if (open.length) await ctx.store.setOfferStatus(open, 'DECLINED');
+  await providerFor(o.provider).cancel(next);
+  await ctx.audit(o.dealId, actor, 'INSPECTION_FOREIGN_CHARGE_SETTLED', {
+    orderId, from: o.status, chargeSlot: o.chargeSlot, chargeTx: found.txHash,
   });
   return next;
 }

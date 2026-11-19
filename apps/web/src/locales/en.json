@@ -2151,6 +2151,8 @@
       "INSPECTION_CHARGE_FAILED": "The fee could not be charged to the guaranty fund; nothing was accepted. {{detail}}",
       "INSPECTION_CHARGE_UNCONFIRMED": "The fee charge was sent but its outcome is not known yet. SettlX is checking it; do not accept this offer again.",
       "INSPECTION_CHARGE_SETTLING": "A charge for this inspection is still being settled. Try again in a few minutes.",
+      "INSPECTION_NOT_FOREIGN_PAYEE": "The chain does not show this order's charge paying anyone but SettlX, or could not be read just now. Nothing was changed.",
+      "INSPECTION_CHARGE_TO_SETTLX": "This order's charge paid SettlX, so it is a fee. Check the charge, then cancel the order the usual way.",
       "INSPECTION_DEAL_NOT_ACTIVE": "Inspection offers can be accepted only while the deal is active.",
       "INSPECTION_REOPEN_REFUSED": "A new inspection can be ordered only after a failed or cancelled one.",
       "INSPECTION_MILESTONE_WAIVED": "The buyer waived the inspection on this milestone, so its offers can no longer be accepted.",
@@ -2200,6 +2202,10 @@
       "refundPaidLine": "Paid on {{date}}, ref. {{reference}}",
       "saved": "Saved.",
       "reconcileCharge": "Check the charge again",
+      "foreignPayee": "The buyer and the seller spent this order's charge paying someone other than SettlX. No fee was taken and Outspection was not paid.",
+      "settleForeign": "Cancel with nothing owed",
+      "settleForeignTitle": "Cancel this order with nothing owed?",
+      "settleForeignBody": "The chain is checked again first. The order is then cancelled with no fee, no cancellation fee and no refund owed to the buyer, who can order the inspection again or waive it.",
       "settleTopUps": "Settle pending top-ups",
       "topUpsSettled": "Pending top-ups checked: {{count}}."
     }

@@ -878,6 +878,8 @@ export interface InspectionInboxItem {
 export interface InspectionQueueRow extends InspectionOrderCore { dealReference: string; milestoneTitle: string }
 export interface InspectionOrderDetail {
   order: InspectionOrderView;
+  /** A chain read found the live order's charge nonce spent paying someone else: SettlX can settle it (settleForeignInspectionCharge). Never the payee. */
+  foreignPayee: boolean;
   deal: { id: string; reference: string; state: string; currency: string };
   milestone: InspectionMilestoneView;
   summary: { fields: Array<{ label: string; value: string }>; text: string };
@@ -1463,6 +1465,9 @@ export const api = {
   /** An accepted order whose fee charge was left unconfirmed: asks the chain again, never charges. */
   reconcileInspectionCharge: (orderId: string) =>
     req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/reconcile-charge`, {}),
+  /** An order whose charge nonce the parties spent paying someone else: cancelled owing nothing once the chain shows it. */
+  settleForeignInspectionCharge: (orderId: string) =>
+    req<InspectionOrderView>('POST', `/v1/inspections/orders/${orderId}/settle-foreign-charge`, {}),
   /** SettlX: asks the chain about every guaranty-fund top-up left pending, across deals. */
   reconcileTopUps: () =>
     req<{ reconciled: Array<{ dealId: string; id: string; seq: number; outcome: string }> }>('POST', '/v1/admin/securex/top-ups/reconcile', {}),
