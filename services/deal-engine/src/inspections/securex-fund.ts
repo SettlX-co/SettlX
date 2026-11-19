@@ -29,6 +29,16 @@ export function feeBaseUnits(price: string, decimals: number): bigint {
   return ethers.parseUnits(price, decimals);
 }
 
+/** The other way: base units as a fee with two decimals, or null when they are not a whole number of cents above zero (never rounded). */
+export function feeText(amount: bigint, decimals: number): string | null {
+  if (amount <= 0n) return null;
+  const [whole, frac = ''] = ethers.formatUnits(amount, decimals).split('.');
+  const cents = frac.replace(/0+$/, '');
+  if (cents.length > 2) return null;
+  const fee = `${whole}.${cents.padEnd(2, '0')}`;
+  return feeBaseUnits(fee, decimals) === amount ? fee : null;
+}
+
 export interface StoredSignature { signature: string; meta: any }
 export type ChargeClient = Pick<Securex, 'chargeBuffer'>;
 
@@ -37,7 +47,7 @@ export interface SecurexFundDeps {
   decimals: number;
   /** The deal on the escrow (deals.escrow_contract_id); null before it is provisioned. */
   escrowDealId: string | null;
-  sx: Pick<Securex, 'readDeal' | 'nonceUsed' | 'chargeBuffer'>;
+  sx: Pick<Securex, 'readDeal' | 'nonceUsed' | 'chargeBuffer' | 'chargeOf'>;
   /** The fee accepted on the milestone's order in that charge slot (InspectionOrder.feeAmount), null when none is. */
   acceptedFee: (seq: number, slot: number) => Promise<string | null>;
   /** The buyer's signature kept for that charge (securex_signatures, under chargeActionName). */
@@ -164,6 +174,14 @@ export function securexFund(d: SecurexFundDeps): FundPort {
     chargeExecuted: async (seq, slot) => {
       if (!d.escrowDealId) return false;
       return d.sx.nonceUsed(d.escrowDealId, NONCE.charge(seq, slot));
+    },
+
+    // The escrow's events carry no amount: the charge's own call, found through the deal's BufferCharged logs, says what it took.
+    chargedFee: async (seq, slot) => {
+      if (!d.escrowDealId) return null;
+      const found = await d.sx.chargeOf(d.escrowDealId, NONCE.charge(seq, slot));
+      const fee = found ? feeText(found.amount, d.decimals) : null;
+      return found && fee ? { fee, txHash: found.txHash } : null;
     },
 
     txState: async (txHash): Promise<TxState> => {

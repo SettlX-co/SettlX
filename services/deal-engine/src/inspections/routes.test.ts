@@ -104,7 +104,7 @@ describe("the operator's cancellation of an order handed back after an acceptanc
   const DEAL_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
   const ORDER_ID = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';
 
-  async function cancel(nonceUsed: boolean) {
+  async function cancel(nonceUsed: boolean, charged: { fee: string; txHash: string } | null = null) {
     const app = Fastify();
     const order = {
       id: ORDER_ID, dealId: DEAL_ID, milestoneSeq: 1, chargeSlot: 0, provider: 'manual', status: 'QUOTED', verdict: null,
@@ -124,7 +124,10 @@ describe("the operator's cancellation of an order handed back after an acceptanc
       requireSettlx: async (req: any) => { req.user = { role: 'OPERATOR', institution: 'SETTLX', userId: 'op-1' }; },
       loadDealForCaller: async () => null,
       isSecurex: () => true,
-      fund: async () => ({ chargeExecuted: async (seq: number, slot: number) => { asked.push([seq, slot]); return nonceUsed; } }),
+      fund: async () => ({
+        chargeExecuted: async (seq: number, slot: number) => { asked.push([seq, slot]); return nonceUsed; },
+        chargedFee: async () => charged,
+      }),
     } as unknown as InspectionRouteDeps);
     const res = await app.inject({ method: 'POST', url: `/v1/inspections/orders/${ORDER_ID}/cancel`, payload: {} });
     await app.close();
@@ -132,11 +135,17 @@ describe("the operator's cancellation of an order handed back after an acceptanc
   }
 
   // Its charge may have landed after the hand-back: cancelled as free, what the fund paid would be owed by no one.
-  it("asks the escrow about the order's charge nonce, and is refused while it is used and no charge is recorded", async () => {
+  it("asks the escrow about the order's charge nonce, and is refused while it is used and what it took cannot be read", async () => {
     const { res, asked } = await cancel(true);
     expect(asked).toEqual([[1, 0]]);
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+  });
+
+  it('records the charge the chain shows when the nonce is used, and owes it all back', async () => {
+    const { res } = await cancel(true, { fee: '450.00', txHash: '0xlate' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'CANCELLED', chargeTx: '0xlate', feeAmount: '450.00', refundDue: '450.00' });
   });
 
   it('cancels it as free while the nonce is unused', async () => {

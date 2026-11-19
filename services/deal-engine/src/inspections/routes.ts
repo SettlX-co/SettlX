@@ -97,12 +97,15 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
    * movements (sealed for that reason, crypto/schema-map.ts): the seller sees that the refund was paid, not how.
    */
   /**
-   * Whether the escrow took an order's charge nonce, for a cancellation
-   * (order-machine.ts cancelOrder). The fund is built only when asked: most
-   * cancellations need no chain read.
+   * Whether the escrow took an order's charge nonce, and what that charge
+   * took, for a cancellation (order-machine.ts cancelOrder). The fund is
+   * built only when asked: most cancellations need no chain read.
    */
   const chargeCheck = (deal: any): machine.ChargeCheck => (d.isSecurex(deal)
-    ? { chargeExecuted: async (seq, slot) => (await d.fund(deal)).chargeExecuted(seq, slot) }
+    ? {
+      chargeExecuted: async (seq, slot) => (await d.fund(deal)).chargeExecuted(seq, slot),
+      chargedFee: async (seq, slot) => (await d.fund(deal)).chargedFee(seq, slot),
+    }
     : null);
 
   const orderView = async (order: InspectionOrder, seesRefundRef: boolean) => {

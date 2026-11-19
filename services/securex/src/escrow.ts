@@ -1,5 +1,6 @@
 import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
+import { findCharge, type FoundCharge } from './charges';
 import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
   activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, type TypedPayload,
@@ -210,6 +211,12 @@ export interface Securex {
   topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
   /** Has the escrow taken this nonce on this deal? What tells a landed step from one that never ran. */
   nonceUsed(dealId: string, nonce: bigint): Promise<boolean>;
+  /**
+   * What the fund charge with this nonce paid on this deal, read from its
+   * transaction (charges.ts findCharge), or null when none is found: the
+   * escrow's events carry no amounts.
+   */
+  chargeOf(dealId: string, nonce: bigint): Promise<FoundCharge | null>;
   destroyDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   /**
    * The permit a buyer signs so the escrow may pull `value` from `owner`.
@@ -576,6 +583,8 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
       topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
 
     nonceUsed: async (dealId, nonce) => (await escrow.nonceUsed(dealId, nonce)) as boolean,
+
+    chargeOf: (dealId, nonce) => findCharge(provider, cfg.escrow, dealId, nonce),
 
     permitDigest: async (owner, value, deadline) =>
       permitPayload(

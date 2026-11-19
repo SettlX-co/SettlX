@@ -31,6 +31,8 @@
 export { connect, type Securex, type SecurexConfig } from './escrow';
 export type { CreateArgs, DealState, DealStateName } from './escrow';
 export { makeProvider, awaitReceipt, ZERO_GAS } from './provider';
+// What a guaranty-fund charge took, read from its transaction: the escrow's events carry no amounts.
+export { findCharge, type FoundCharge, type ChargeReader } from './charges';
 export { ESCROW_ABI, ERC20_ABI, ISSUER_ABI } from './abi';
 // What a holder can withdraw and where. The mirror is fungible; its backing
 // is not, so these are read from the Issuer's ledger rather than totalled

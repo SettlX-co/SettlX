@@ -122,8 +122,10 @@ function fund(remaining = 1_000_000_000n) {
   const charge = jest.fn(async (_seq: number, _slot: number) => ({ txHash: '0xcharge' }));
   const chargeExecuted = jest.fn(async (_seq: number, _slot: number) => false);
   const txState = jest.fn(async (_hash: string): Promise<TxState> => 'unknown-or-dropped');
-  const port: FundPort = { decimals: 6, remaining: async () => remaining, charge, chargeExecuted, txState };
-  return { port, charge, chargeExecuted, txState };
+  // What the chain says the slot's charge took: asked only once its nonce reads used.
+  const chargedFee = jest.fn(async (_seq: number, _slot: number): Promise<{ fee: string; txHash: string } | null> => ({ fee: '450.00', txHash: '0xlanded' }));
+  const port: FundPort = { decimals: 6, remaining: async () => remaining, charge, chargeExecuted, chargedFee, txState };
+  return { port, charge, chargeExecuted, chargedFee, txState };
 }
 
 const OFFER = { company: 'Inspecta SA', price: '450.00', currency: 'USDC', proposedDate: '2026-12-02', validUntil: '2026-11-30' };
@@ -257,9 +259,9 @@ describe('the buyer accepting an offer', () => {
     f.chargeExecuted.mockResolvedValueOnce(true);
     const done = await acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
     expect(f.chargeExecuted).toHaveBeenCalledWith(2, 0);
-    expect(done).toMatchObject({ status: 'ACCEPTED', chargeTx: 'nonce:1002' });
+    expect(done).toMatchObject({ status: 'ACCEPTED', chargeTx: '0xlanded' });
     expect(h.offers.map((o) => o.status)).toEqual(['ACCEPTED', 'DECLINED']);
-    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { chargeTx: 'nonce:1002', confirmedBy: 'nonce' } });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { chargeTx: '0xlanded', confirmedBy: 'nonce' } });
     expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
   });
 
@@ -360,7 +362,7 @@ describe('reconciling a charge that was left unconfirmed', () => {
     const h = harness();
     const { order, f } = await unconfirmed(h);
     f.chargeExecuted.mockResolvedValueOnce(true);
-    expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'ACCEPTED', chargeTx: 'nonce:1002' });
+    expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'ACCEPTED', chargeTx: '0xlanded' });
     expect(h.offers[0].status).toBe('ACCEPTED');
     expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { confirmedBy: 'nonce' } });
     expect((await refusal(reconcileCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_WRONG_STATUS');
@@ -717,9 +719,9 @@ describe('a reverted attempt after an earlier one landed', () => {
     f.charge.mockRejectedValueOnce(new ChargeFailure('reverted', 'nonce used', '0xdead'));
     f.chargeExecuted.mockResolvedValueOnce(true);
     const done = await acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
-    expect(done).toMatchObject({ status: 'ACCEPTED', chargeTx: 'nonce:1002', acceptedOfferId: offers[0].id });
+    expect(done).toMatchObject({ status: 'ACCEPTED', chargeTx: '0xlanded', acceptedOfferId: offers[0].id });
     expect(h.offers.map((o) => o.status)).toEqual(['ACCEPTED', 'DECLINED']);
-    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { chargeTx: 'nonce:1002', confirmedBy: 'nonce' } });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { chargeTx: '0xlanded', confirmedBy: 'nonce' } });
     expect(h.types()).not.toContain('INSPECTION_CHARGE_FAILED');
   });
 
@@ -799,16 +801,101 @@ describe('cancelling an order the fund was charged for after it was handed back'
     expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CHARGE_LATE', payload: { status: 'CANCELLED', refundDue: '450.00' } });
   });
 
-  // The nonce shows a charge happened, not how much it took: the cancellation
-  // waits rather than owe nothing.
-  it('is refused while the charge nonce is used but no charge is recorded on the order', async () => {
+  // The nonce shows a charge happened, not how much it took: the amount is
+  // read from the chain and recorded as the late charge it is, so the order
+  // is cancelled owing it back rather than left live for ever.
+  it('records the late charge the chain shows when the charge nonce is used but nothing is recorded, then owes it all back', async () => {
     const h = harness();
     const { order, f } = await handedBackThenCharged(h);
     f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValue({ fee: '380.00', txHash: '0xresurfaced' });
+    const done = await cancelOrder(h.ctx, order.id, 'op', null, f.port);
+    expect(f.chargedFee).toHaveBeenCalledWith(2, 0);
+    expect(done).toMatchObject({ status: 'CANCELLED', chargeTx: '0xresurfaced', feeAmount: '380.00', refundDue: '380.00' });
+    expect(h.types().slice(-2)).toEqual(['INSPECTION_CHARGE_LATE', 'INSPECTION_CANCELLED']);
+    expect(h.events.at(-2)).toMatchObject({ payload: { orderId: order.id, chargeTx: '0xresurfaced', status: 'QUOTED', fee: '380.00', confirmedBy: 'nonce' } });
+    expect(h.events.at(-1)).toMatchObject({ payload: { from: 'QUOTED', feeCharged: '380.00', refundDue: '380.00' } });
+  });
+
+  it('is refused, and flagged for the operator, while the amount the used nonce took cannot be read; free when the nonce is unused', async () => {
+    const h = harness();
+    const logged: unknown[] = [];
+    h.ctx.logError = (d) => { logged.push(d); };
+    const { order, f } = await handedBackThenCharged(h);
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValueOnce(null);
     expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null, f.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0]).toMatchObject({ status: 'QUOTED', chargeTx: null, feeAmount: null });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_CHARGE_AMOUNT_UNKNOWN', payload: { orderId: order.id, chargeSlot: 0 } });
+    f.chargedFee.mockRejectedValueOnce(new Error('rpc://secret-host down'));
+    expect((await refusal(cancelOrder(h.ctx, order.id, 'op', null, f.port))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(JSON.stringify(h.events)).not.toMatch(/secret-host/);
+    expect(JSON.stringify(logged)).toMatch(/secret-host/);
     expect(h.orders[0].status).toBe('QUOTED');
     f.chargeExecuted.mockResolvedValue(false);
     expect((await cancelOrder(h.ctx, order.id, 'op', null, f.port)).refundDue).toBeNull();
+  });
+});
+
+describe('a charge confirmed by its nonce records what the chain says it took, never the offer at hand', () => {
+  // O2: the first acceptance (450.00) was handed back and its charge landed late; the buyer then accepts a
+  // 600.00 offer, whose charge reverts on the used nonce. The fund paid 450.00, so 450.00 is what is owed back.
+  it('a re-acceptance after a late charge keeps the fee the fund paid', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h, [OFFER, { ...OFFER, company: 'Survey Ltd', price: '600.00' }]);
+    const f = fund();
+    let land!: (v: { txHash: string }) => void;
+    f.charge.mockImplementationOnce(() => new Promise((res) => { land = res; }));
+    const first = acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1');
+    await new Promise((r) => setImmediate(r));
+    h.setNow(later(CHARGE_SETTLE_MS));
+    await reconcileCharge(h.ctx, order.id, f.port, 'op');
+    land({ txHash: '0xlate' });
+    expect(await first).toMatchObject({ status: 'QUOTED', chargeTx: '0xlate', feeAmount: '450.00' });
+
+    f.charge.mockRejectedValueOnce(new ChargeFailure('reverted', 'nonce used', '0xrevert'));
+    f.chargeExecuted.mockResolvedValueOnce(true);
+    f.chargedFee.mockResolvedValueOnce({ fee: '450.00', txHash: '0xlate' });
+    const again = await acceptOffer(h.ctx, order.id, offers[1].id, f.port, 'buyer-1');
+    expect(again).toMatchObject({ status: 'ACCEPTED', acceptedOfferId: offers[1].id, feeAmount: '450.00', chargeTx: '0xlate' });
+    expect(h.events.at(-1)).toMatchObject({
+      eventType: 'INSPECTION_ACCEPTED', payload: { fee: '450.00', offerPrice: '600.00', chargeTx: '0xlate', confirmedBy: 'nonce' },
+    });
+    await cancelOrder(h.ctx, order.id, 'op', '0', f.port);
+    expect(h.orders[0]).toMatchObject({ status: 'CANCELLED', refundDue: '450.00' });
+  });
+
+  it('reconciling records the amount and the transaction the chain shows', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('unknown', 'timeout'));
+    f.chargeExecuted.mockRejectedValueOnce(new Error('rpc down'));
+    await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    f.chargeExecuted.mockResolvedValueOnce(true);
+    f.chargedFee.mockResolvedValueOnce({ fee: '300.00', txHash: '0xearlier' });
+    expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'ACCEPTED', feeAmount: '300.00', chargeTx: '0xearlier' });
+    expect(h.events.at(-1)).toMatchObject({ eventType: 'INSPECTION_ACCEPTED', payload: { fee: '300.00', offerPrice: '450.00' } });
+  });
+
+  it('leaves an accepted order unconfirmed and flagged for the operator while the amount cannot be read, then records it', async () => {
+    const h = harness();
+    const { order, offers } = await quoted(h);
+    const f = fund();
+    f.charge.mockRejectedValueOnce(new ChargeFailure('reverted', 'nonce used', '0xrevert'));
+    f.chargeExecuted.mockResolvedValue(true);
+    f.chargedFee.mockResolvedValueOnce(null);
+    const r = await refusal(acceptOffer(h.ctx, order.id, offers[0].id, f.port, 'buyer-1'));
+    expect(r).toMatchObject({ status: 502, code: 'INSPECTION_CHARGE_UNCONFIRMED' });
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
+    expect(h.types().at(-1)).toBe('INSPECTION_CHARGE_AMOUNT_UNKNOWN');
+    expect(h.types()).not.toContain('INSPECTION_ACCEPTED');
+    // Never handed back: the nonce says the fund was charged.
+    h.setNow(later(CHARGE_SETTLE_MS * 4));
+    f.chargedFee.mockRejectedValueOnce(new Error('rpc down'));
+    expect((await refusal(reconcileCharge(h.ctx, order.id, f.port, 'op'))).code).toBe('INSPECTION_CHARGE_UNCONFIRMED');
+    expect(h.orders[0]).toMatchObject({ status: 'ACCEPTED', chargeTx: null });
+    expect(await reconcileCharge(h.ctx, order.id, f.port, 'op')).toMatchObject({ status: 'ACCEPTED', chargeTx: '0xlanded', feeAmount: '450.00' });
   });
 });
 

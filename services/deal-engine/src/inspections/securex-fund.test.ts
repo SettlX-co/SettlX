@@ -3,7 +3,7 @@ import { chargeActionName } from '../securex/actions';
 import { SecurexSettlement, type SettlementDeps } from '../securex/settlement';
 import { ChargeFailure } from './order-machine';
 import {
-  CHARGE_TIMEOUT_MS, chargeOverrides, classifyChargeError, securexFund, type SecurexFundDeps, type StoredSignature,
+  CHARGE_TIMEOUT_MS, chargeOverrides, classifyChargeError, feeText, securexFund, type SecurexFundDeps, type StoredSignature,
 } from './securex-fund';
 
 const ESCROW_ID = '0x' + 'ab'.repeat(32);
@@ -147,6 +147,29 @@ describe('the guaranty fund on SecureX', () => {
     expect(await fund.chargeExecuted(3, 2)).toBe(false);
     expect(calls.nonceUsed).toEqual([[ESCROW_ID, 1203n]]);
     expect(await harness({ escrowDealId: null }).fund.chargeExecuted(3, 2)).toBe(false);
+  });
+
+  it("reads what the slot's charge took from its transaction on the chain, in the fee's two decimals", async () => {
+    const asked: unknown[][] = [];
+    const sx = (found: unknown) => ({
+      chargeOf: async (...a: unknown[]) => { asked.push(a); return found; },
+    }) as any;
+    const at = (found: unknown) => harness({ sx: sx(found) }).fund;
+    expect(await at({ to: '0xseat', amount: 450_000_000n, txHash: '0xlate' }).chargedFee(3, 2)).toEqual({ fee: '450.00', txHash: '0xlate' });
+    expect(asked).toEqual([[ESCROW_ID, 1203n]]);
+    expect(await at({ to: '0xseat', amount: 1_234_500_000n, txHash: '0x2' }).chargedFee(1, 0)).toEqual({ fee: '1234.50', txHash: '0x2' });
+    // Not a whole number of cents: stated without rounding it cannot be, so it is not stated.
+    expect(await at({ to: '0xseat', amount: 450_001_000n, txHash: '0x3' }).chargedFee(1, 0)).toBeNull();
+    expect(await at(null).chargedFee(1, 0)).toBeNull();
+    expect(await harness({ escrowDealId: null }).fund.chargedFee(1, 0)).toBeNull();
+  });
+
+  it('turns base units into the fee exactly, or not at all', () => {
+    expect(feeText(450_000_000n, 6)).toBe('450.00');
+    expect(feeText(5n, 2)).toBe('0.05');
+    expect(feeText(45n, 0)).toBe('45.00');
+    expect(feeText(450_000_001n, 6)).toBeNull();
+    expect(feeText(0n, 6)).toBeNull();
   });
 
   it('tells a mined, a reverted, a pending and an unknown transaction apart', async () => {

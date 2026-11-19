@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { INSPECTION_FILE_KINDS, INSPECTION_ORDER_ENDED, INSPECTION_ORDER_STATUSES, INSPECTION_VERDICTS, isIsoDate } from '@settlx/shared';
 import type { InspectionCriterion, InspectionFileKind, InspectionOrderStatus, InspectionVerdict } from '@settlx/shared';
-import { MAX_CHARGE_SLOT, NONCE } from '../securex/nonces';
+import { MAX_CHARGE_SLOT } from '../securex/nonces';
 import { InspectionRefused } from './refusals';
 import { DEFAULT_PROVIDER, providerFor } from './provider';
 import type {
@@ -50,6 +50,16 @@ export interface FundPort {
    * and then every retry reverts: this is how the machine tells the two apart.
    */
   chargeExecuted: (seq: number, slot: number) => Promise<boolean>;
+  /**
+   * What the slot's charge took from the fund, in the fee's two decimals, and
+   * the transaction that took it, read from the chain (on SecureX: the
+   * chargeBuffer call carrying NONCE.charge(seq, slot), found through the
+   * deal's BufferCharged logs, whose events carry no amount); null when it
+   * cannot be found or is not a whole number of cents. Asked once the nonce
+   * reads used: the slot has one nonce, so one charge, whichever acceptance
+   * sent it, and the offer at hand need not be the one it paid.
+   */
+  chargedFee: (seq: number, slot: number) => Promise<{ fee: string; txHash: string } | null>;
   /** What became of a charge transaction the port broadcast (its ChargeFailure carried the hash). */
   txState: (txHash: string) => Promise<TxState>;
 }
@@ -244,7 +254,8 @@ export async function acceptOffer(
     ctx.logError?.({ err: (e as Error).message, orderId, offerId }, 'the guaranty fund charge errored');
     return settleFailedCharge(ctx, o, offer, fund, e, actor);
   }
-  return recordCharge(ctx, o, offer, txHash, actor, null);
+  // This acceptance's own charge: the port paid exactly the fee it signed for, this offer's price.
+  return recordCharge(ctx, o, offer, { txHash, fee: centsText(cents(offer.price)) }, actor, null);
 }
 
 const refused = (status: number, code: string, message: string) => new InspectionRefused({ status, code, message });
@@ -269,8 +280,8 @@ const settling = () => refused(409, 'INSPECTION_CHARGE_SETTLING',
  * hash and attempt time kept for
  * reconcileCharge; the one thing that settles it at once is the nonce being
  * seen consumed (the escrow takes each charge nonce once), which proves the
- * charge happened. A nonce seen unused proves nothing: the transaction can
- * still be mined.
+ * charge happened, recorded at what the chain says it took. A nonce seen
+ * unused proves nothing: the transaction can still be mined.
  */
 async function settleFailedCharge(
   ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, fund: FundPort, error: unknown, actor: string,
@@ -286,8 +297,12 @@ async function settleFailedCharge(
     ctx.logError?.({ err: (e as Error).message, orderId: o.id }, 'could not tell whether the guaranty fund charge happened');
   }
   // A consumed nonce means an earlier attempt landed, which is why this one reverted: the charge happened, whatever this attempt says.
-  // A reverted attempt's own hash is not the charge's, so the nonce stands in for it.
-  if (executed) return recordCharge(ctx, o, offer, definite ? chargeMarker(o) : (hash ?? chargeMarker(o)), actor, 'nonce');
+  // That attempt may have been for another offer, so what it took, and its hash, are read from the chain; unread, the order waits.
+  if (executed) {
+    const charge = await chargeOnChain(ctx, o, fund, actor);
+    if (!charge) throw unconfirmed();
+    return recordCharge(ctx, o, offer, charge, actor, 'nonce');
+  }
   if (definite && executed === false) {
     if (!(await handBack(ctx, o, offer.id, actor))) return (await ctx.store.order(o.id)) ?? o;
     throw refused(502, 'INSPECTION_CHARGE_FAILED', 'the fee could not be charged to the guaranty fund: nothing was charged, you can accept again');
@@ -298,8 +313,26 @@ async function settleFailedCharge(
   throw unconfirmed();
 }
 
-/** The charge hash is not known when only the nonce shows the charge happened: the nonce stands in for it. */
-const chargeMarker = (o: InspectionOrder) => `nonce:${NONCE.charge(o.milestoneSeq, o.chargeSlot)}`;
+/** A charge as the order records it: the transaction that took the fee, and the fee it took. */
+interface Charge { txHash: string; fee: string }
+
+/**
+ * The slot's charge as the chain shows it (FundPort.chargedFee), once its
+ * nonce reads used; null when it cannot be read, and then the order is left
+ * as it is, flagged for the operator (INSPECTION_CHARGE_AMOUNT_UNKNOWN):
+ * what is owed back is worked out from this fee, so it is never guessed.
+ */
+async function chargeOnChain(ctx: MachineCtx, o: InspectionOrder, fund: Pick<FundPort, 'chargedFee'>, actor: string): Promise<Charge | null> {
+  let found: Charge | null = null;
+  try {
+    found = await fund.chargedFee(o.milestoneSeq, o.chargeSlot);
+  } catch (e) {
+    ctx.logError?.({ err: (e as Error).message, orderId: o.id }, 'could not read what the guaranty fund charge took');
+  }
+  if (found && MONEY_RE.test(found.fee) && cents(found.fee) > 0n) return { txHash: found.txHash, fee: centsText(cents(found.fee)) };
+  await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN', { orderId: o.id, chargeSlot: o.chargeSlot });
+  return null;
+}
 
 /**
  * Back to QUOTED with the offers open, so the buyer can accept again; only
@@ -317,20 +350,27 @@ async function handBack(ctx: MachineCtx, o: InspectionOrder, offerId: string, ac
 }
 
 /**
- * The fund was charged. The record is always written, whatever became of the
- * order meanwhile; the offers settle and the acceptance is audited only when
- * the order is still ACCEPTED on this offer, otherwise a debit has landed on a
- * moved order and INSPECTION_CHARGE_LATE puts it in front of an operator.
+ * The fund was charged `charge.fee`. The record is always written, whatever
+ * became of the order meanwhile; the offers settle and the acceptance is
+ * audited only when the order is still ACCEPTED on this offer, otherwise a
+ * debit has landed on a moved order and INSPECTION_CHARGE_LATE puts it in
+ * front of an operator. An accepted order's fee becomes what the fund paid
+ * (the slot's one charge may be an earlier acceptance's, at another price),
+ * before the charge is recorded: until then nothing builds on the fee.
  */
 async function recordCharge(
-  ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, txHash: string, actor: string, confirmedBy: 'nonce' | null,
+  ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer, charge: Charge, actor: string, confirmedBy: 'nonce' | null,
 ): Promise<InspectionOrder> {
-  const done = await ctx.store.updateOrder(o.id, INSPECTION_ORDER_STATUSES, { chargeTx: txHash });
+  const now = await ctx.store.order(o.id);
+  if (now?.status === 'ACCEPTED' && (now.feeAmount === null || cents(now.feeAmount) !== cents(charge.fee))) {
+    await ctx.store.updateOrder(o.id, ['ACCEPTED'], { feeAmount: charge.fee });
+  }
+  const done = await ctx.store.updateOrder(o.id, INSPECTION_ORDER_STATUSES, { chargeTx: charge.txHash });
   if (!done) throw new InspectionRefused({ status: 404, message: 'inspection order not found' });
   if (done.status !== 'ACCEPTED' || done.acceptedOfferId !== offer.id) {
-    const kept = await keepLateFee(ctx, done, offer);
+    const kept = await keepLateFee(ctx, done, charge.fee);
     await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_LATE', {
-      orderId: o.id, offerId: offer.id, chargeTx: txHash, status: kept.status,
+      orderId: o.id, offerId: offer.id, chargeTx: charge.txHash, status: kept.status,
       ...(kept.refundDue !== done.refundDue ? { refundDue: kept.refundDue } : {}),
     });
     return kept;
@@ -339,24 +379,25 @@ async function recordCharge(
   const others = (await ctx.store.offers(o.id)).filter((x) => x.id !== offer.id && x.status === 'OPEN').map((x) => x.id);
   if (others.length) await ctx.store.setOfferStatus(others, 'DECLINED');
   await ctx.audit(o.dealId, actor, 'INSPECTION_ACCEPTED', {
-    orderId: o.id, offerId: offer.id, company: offer.company, fee: offer.price, currency: offer.currency, chargeTx: txHash,
+    orderId: o.id, offerId: offer.id, company: offer.company, fee: charge.fee, currency: offer.currency, chargeTx: charge.txHash,
     chargeSlot: o.chargeSlot, ...(confirmedBy ? { confirmedBy } : {}),
+    // The fund paid another amount than this offer's price: an earlier acceptance's charge took the slot's nonce.
+    ...(cents(charge.fee) !== cents(offer.price) ? { offerPrice: offer.price } : {}),
   });
   return done;
 }
 
 /**
- * A late charge's fee, written on an order no acceptance holds any more, as
- * what the fund paid for it: handed back (QUOTED, with no fee of its own until
+ * A late charge's fee (what the fund paid), written on an order no acceptance
+ * holds any more: handed back (QUOTED, with no fee of its own until
  * it is accepted again), so that a cancellation owes it back (cancelOrder); or
  * already cancelled from there, owing nothing until now, so that it owes the
  * whole fee: Outspection never took that order on. An order with a fee of its
  * own (an acceptance, or a cancellation that worked out what it owes) is left
  * as it is.
  */
-async function keepLateFee(ctx: MachineCtx, o: InspectionOrder, offer: InspectionOffer): Promise<InspectionOrder> {
+async function keepLateFee(ctx: MachineCtx, o: InspectionOrder, fee: string): Promise<InspectionOrder> {
   if (o.feeAmount !== null || (o.status !== 'QUOTED' && o.status !== 'CANCELLED')) return o;
-  const fee = centsText(cents(offer.price));
   const patch = o.status === 'QUOTED' ? { feeAmount: fee } : { feeAmount: fee, refundDue: fee };
   return (await ctx.store.updateOrder(o.id, [o.status], patch)) ?? (await ctx.store.order(o.id)) ?? o;
 }
@@ -377,10 +418,16 @@ export async function reconcileCharge(ctx: MachineCtx, orderId: string, fund: Fu
   // Handed back, or (the compare-and-set lost) the order as it now is.
   const back = async () => { await handBack(ctx, o, offer.id, actor); return (await ctx.store.order(orderId)) ?? o; };
   try {
-    if (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot)) return recordCharge(ctx, o, offer, o.chargePendingTx ?? chargeMarker(o), actor, 'nonce');
+    if (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot)) {
+      // Which acceptance's charge took the nonce, and so how much, the chain says: unread, the order waits as it is.
+      const charge = await chargeOnChain(ctx, o, fund, actor);
+      if (!charge) throw unconfirmed();
+      return recordCharge(ctx, o, offer, charge, actor, 'nonce');
+    }
     if (o.chargePendingTx) {
       const state = await fund.txState(o.chargePendingTx);
-      if (state === 'mined-ok') return recordCharge(ctx, o, offer, o.chargePendingTx, actor, null);
+      // This acceptance's own transaction: it paid the fee signed for this offer.
+      if (state === 'mined-ok') return recordCharge(ctx, o, offer, { txHash: o.chargePendingTx, fee: centsText(cents(offer.price)) }, actor, null);
       if (state === 'mined-reverted') return await back();
       if (state === 'pending') throw settling();
     }
@@ -532,8 +579,8 @@ const CANCELLABLE: readonly InspectionOrderStatus[] = ['REQUESTED', 'QUOTING', '
 const cents = (s: string): bigint => ethers.parseUnits(s, 2);
 const centsText = (v: bigint): string => `${v / 100n}.${(v % 100n).toString().padStart(2, '0')}`;
 
-/** Whether the fund paid an order's charge nonce: null where the deal has no escrow to ask. */
-export type ChargeCheck = Pick<FundPort, 'chargeExecuted'> | null;
+/** Whether the fund paid an order's charge nonce, and what that charge took: null where the deal has no escrow to ask. */
+export type ChargeCheck = Pick<FundPort, 'chargeExecuted' | 'chargedFee'> | null;
 
 /**
  * Any order before its report can be cancelled, an ACCEPTED one once its
@@ -548,24 +595,35 @@ export type ChargeCheck = Pick<FundPort, 'chargeExecuted'> | null;
  * charge landed after (INSPECTION_CHARGE_LATE, keepLateFee). What the fund
  * paid is then owed back whole. So a charge recorded on the order (chargeTx),
  * or its charge nonce seen used (`fund`), counts as charged whatever the
- * status; a used nonce with no charge recorded says a charge happened but not
- * how much it took, and the cancellation is refused rather than owe nothing.
+ * status. A used nonce with no charge recorded says a charge happened but not
+ * how much it took: that is read from the chain and recorded as the late
+ * charge it is (INSPECTION_CHARGE_LATE), and while it cannot be read the
+ * cancellation is refused rather than owe nothing or a guess.
  */
 export async function cancelOrder(
   ctx: MachineCtx, orderId: string, actor: string, cancellationFee: string | null, fund: ChargeCheck,
 ): Promise<InspectionOrder> {
-  const o = await orderOr404(ctx, orderId);
+  let o = await orderOr404(ctx, orderId);
   if (!CANCELLABLE.includes(o.status)) wrongStatus(o, 'be cancelled');
   // Without a recorded charge the fund may or may not have paid, so what is owed back cannot be worked out: check the charge first.
   if (awaitsCharge(o)) throw chargeNotConfirmed();
   // Outspection took the order on: its terms may keep part of the fee.
   const engaged = o.status === 'ACCEPTED' || o.status === 'SCHEDULED';
-  const charged = engaged || o.chargeTx !== null;
   // Only a QUOTED order can have been accepted before (and handed back): no charge nonce is used before that.
-  if (!charged && o.status === 'QUOTED' && fund && (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot))) {
-    throw refused(409, 'INSPECTION_CHARGE_UNCONFIRMED',
-      'the guaranty fund was charged for this order but the charge is not recorded on it: what is owed back is not known yet');
+  if (!engaged && o.chargeTx === null && o.status === 'QUOTED' && fund && (await fund.chargeExecuted(o.milestoneSeq, o.chargeSlot))) {
+    const charge = await chargeOnChain(ctx, o, fund, actor);
+    if (!charge) {
+      throw refused(409, 'INSPECTION_CHARGE_UNCONFIRMED',
+        'the guaranty fund was charged for this order but what it took cannot be read yet: what is owed back is not known');
+    }
+    const late = await ctx.store.updateOrder(o.id, ['QUOTED'], { chargeTx: charge.txHash, feeAmount: charge.fee });
+    if (!late) wrongStatus((await ctx.store.order(o.id)) ?? o, 'be cancelled');
+    await ctx.audit(o.dealId, actor, 'INSPECTION_CHARGE_LATE', {
+      orderId: o.id, chargeTx: charge.txHash, status: late.status, fee: charge.fee, confirmedBy: 'nonce',
+    });
+    o = late;
   }
+  const charged = engaged || o.chargeTx !== null;
   if (charged && o.feeAmount === null) {
     throw refused(409, 'INSPECTION_CHARGE_UNCONFIRMED', 'a charge is recorded on this order without its fee: what is owed back is not known');
   }
