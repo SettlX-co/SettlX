@@ -336,7 +336,7 @@ export class SecurexSettlement {
   }): Promise<{ txHash: string | null; source: 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' | 'ALREADY_LANDED' }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     const nonce = NONCE.topUp(t.seq);
-    if (await this.d.sx.nonceUsed(deal.escrowContractId, nonce)) return { txHash: null, source: 'ALREADY_LANDED' };
+    if (await this.d.sx.nonceUsed(deal.escrowContractId, 'TopUpBuffer', nonce)) return { txHash: null, source: 'ALREADY_LANDED' };
     const { buyer } = await this.parties(deal);
     if (!buyer) throw new Error('the buyer has not registered a key for this deal');
     // Asked of the escrow before any money moves: money brought for a top-up
@@ -432,7 +432,7 @@ export class SecurexSettlement {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
     const debited = this.d.topUpAccount ? await this.d.topUpAccount.debited(deal, seq) : 0n;
     if (debited > 0n) return false;
-    return !(await this.d.sx.nonceUsed(deal.escrowContractId, NONCE.topUp(seq)));
+    return !(await this.d.sx.nonceUsed(deal.escrowContractId, 'TopUpBuffer', NONCE.topUp(seq)));
   }
 
   /**
@@ -451,7 +451,7 @@ export class SecurexSettlement {
     // The state first, then the nonce: once the escrow is closed nothing can
     // take the nonce, so an unused one read after it is unused for good.
     const onChain = await this.d.sx.readDeal(deal.escrowContractId);
-    if (await this.d.sx.nonceUsed(deal.escrowContractId, nonce)) return { kind: 'landed' };
+    if (await this.d.sx.nonceUsed(deal.escrowContractId, 'TopUpBuffer', nonce)) return { kind: 'landed' };
     if (TOP_UP_STATES.has(onChain.state)) return { kind: 'open' };
     const acct = this.d.topUpAccount;
     if (!acct) return { kind: 'void', returned: 0n, delivered: 0n };

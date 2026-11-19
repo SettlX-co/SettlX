@@ -83,6 +83,32 @@ export const TOP_UP_BUFFER_TYPES: TypedTypes = {
 };
 
 /**
+ * The tag of each operation's nonce domain on DealEscrow: its struct's
+ * typehash, keccak256 of the type string, which the contract exposes as a
+ * public constant (ACTIVATE_TYPEHASH and so on).
+ *
+ * The escrow keeps the nonces each operation spent apart, per deal: a number
+ * a release spent is still unused for a charge. So a nonce read as used means
+ * "this operation happened" only when asked in that operation's domain.
+ *
+ * Literals rather than computed from the structs above, so the drift test
+ * (test/escrow.int.test.ts) can compute them from @securex/core and disagree. A wrong tag does not revert:
+ * nonceUsed reads false for a domain nothing ever spent, and a landed charge
+ * would read as never sent.
+ */
+export const ESCROW_OP = {
+  Activate: '0x6259cf1e90533503210ab95d2716c68528b591ca504ce3dc528a3ff4669ff9d8',
+  Release: '0xb10b06cbdf947a218354f5dc4720af5af6b9313208c08642c845a443dfef1b4d',
+  Refund: '0x495862d6d1d8a98b9254c8c02f76f4cc0fa39030c2723335e5f74f734b12c531',
+  ChargeBuffer: '0x08e4ff3be0480802e337c29bb52fb20a6ab32ef97b0c1d36262ca7acf833b945',
+  TopUpBuffer: '0x8015f852b1beb754b8b06ad4b2d8513fdf89ec3a8e52c49a50b362cede8d8703',
+  DestroyShare: '0x5a7649751dfe999bf14e85a0e9fb465639d918de0776153c451a709c81fb808c',
+} as const;
+
+/** An operation whose nonces the escrow keeps in a domain of their own, named by its struct. */
+export type EscrowOp = keyof typeof ESCROW_OP;
+
+/**
  * EIP-2612, as OpenZeppelin's ERC20Permit hashes it. Not in @securex/core:
  * it is the token standard's struct, not the escrow's, and the token's own
  * domain (its name, version "1") is read from the token at signing time.

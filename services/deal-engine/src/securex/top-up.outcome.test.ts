@@ -13,7 +13,7 @@ import { ethers } from 'ethers';
 const ESCROW = '0x' + 'ee'.repeat(20);
 const buyer = ethers.getAddress('0x' + 'b1'.repeat(20));
 
-// The chain: the escrow's state and nonces, token balances, and the hot wallet's transfers.
+// The chain: the escrow's state and the top-up nonces it took, token balances, and the hot wallet's transfers.
 const chain = {
   state: 'Active',
   nonces: new Set<bigint>(),
@@ -176,9 +176,9 @@ function settlement() {
   return securexSettlement(repo, null, {
     dealKey: async (u) => (u === 'u-buyer' ? buyer : null),
     sx: {
-      nonceUsed: async (_d: string, nonce: bigint) => {
+      nonceUsed: async (_d: string, op: string, nonce: bigint) => {
         if (chain.nonceReadFails > 0) { chain.nonceReadFails--; throw new Error('the RPC node is not answering'); }
-        return chain.nonces.has(nonce);
+        return op === 'TopUpBuffer' && chain.nonces.has(nonce);
       },
       readDeal: async () => ({ buyer, state: chain.state }),
       tokenBalance: async (who: string) => chain.balances.get(who) ?? 0n,

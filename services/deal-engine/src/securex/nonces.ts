@@ -1,21 +1,25 @@
 /**
  * The nonce each action of a SecureX deal is signed with.
  *
- * `DealEscrow` accepts each nonce once per deal, in any order. Fixing the
- * nonce by WHAT is being signed -- rather than handing out the next free
- * number -- lets two parties sign the same message without coordinating: the
- * buyer and the seller each ask for "release milestone 2" and both get
- * nonce 102, whenever they ask.
+ * `DealEscrow` keeps each operation's nonces in a domain of its own, keyed by
+ * the operation's typehash: each operation accepts each of its nonces once per
+ * deal, in any order, and a number one operation spent is still unused for
+ * another. Fixing the nonce by WHAT is being signed -- rather than handing out
+ * the next free number -- lets two parties sign the same message without
+ * coordinating: the buyer and the seller each ask for "release milestone 2"
+ * and both get nonce 102, whenever they ask.
  *
- * The ranges hold only while a milestone is numbered 1 to MAX_MILESTONE_SEQ:
- * release(seq) is 100 + seq, so milestone 601 would sign destroy's 701 and
- * milestone 901 a charge's 1001. A guaranty-fund charge pays one inspection
- * order, and a milestone can have several (a re-inspection after a fail, a
- * new order after a cancellation), so a charge is numbered by milestone AND
- * by the order's slot: 1000 + 100 * slot + seq. Slot 0 is the nonce charges
- * always had. A nonce used on chain is read as "this action happened"
- * (inspections/order-machine.ts), so a number outside its range is thrown on,
- * never built: it would be another action's nonce.
+ * A number must still be unique within its operation. A guaranty-fund
+ * charge pays one inspection order, and a milestone can have several (a
+ * re-inspection after a fail, a new order after a cancellation), so a charge
+ * is numbered by milestone AND by the order's slot: 1000 + 100 * slot + seq.
+ * Slot 0 is the nonce charges always had. That holds only while a milestone
+ * is numbered 1 to MAX_MILESTONE_SEQ: milestone 101's charge would be
+ * milestone 1's slot-1 charge, 1101. A nonce used on chain is read as "this
+ * action happened" (inspections/order-machine.ts), and only in that action's
+ * own domain (`nonceUsed(deal, op, nonce)`): the escrow, not the ranges
+ * below, keeps a release's number from reading as a charge. A number outside
+ * its range is thrown on, never built: it could be another action's nonce.
  */
 
 /** The last milestone number: release nonces stay below 200, charges below 1900. */

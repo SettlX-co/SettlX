@@ -171,9 +171,10 @@ export function securexFund(d: SecurexFundDeps): FundPort {
     },
 
     // The escrow takes each charge nonce once: a used one is a charge that happened, whatever its sender was told.
+    // Asked of the charge domain only: the same number spent by a release or any other operation moved no fee.
     chargeExecuted: async (seq, slot) => {
       if (!d.escrowDealId) return false;
-      return d.sx.nonceUsed(d.escrowDealId, NONCE.charge(seq, slot));
+      return d.sx.nonceUsed(d.escrowDealId, 'ChargeBuffer', NONCE.charge(seq, slot));
     },
 
     // The escrow's events carry no amount: the charge's own call, found through the deal's BufferCharged logs, says what it took.

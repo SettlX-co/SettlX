@@ -145,8 +145,22 @@ describe('the guaranty fund on SecureX', () => {
   it("asks the escrow whether the charge's nonce, by milestone and slot, is used", async () => {
     const { fund, calls } = harness();
     expect(await fund.chargeExecuted(3, 2)).toBe(false);
-    expect(calls.nonceUsed).toEqual([[ESCROW_ID, 1203n]]);
+    expect(calls.nonceUsed).toEqual([[ESCROW_ID, 'ChargeBuffer', 1203n]]);
     expect(await harness({ escrowDealId: null }).fund.chargeExecuted(3, 2)).toBe(false);
+  });
+
+  // The escrow keeps each operation's nonces apart: a release relayed with a
+  // charge's number spends it in the release domain and moves no fee.
+  it("reads a charge's number spent by a release as not charged, asking the charge domain only", async () => {
+    const used = new Set([`Release:${1203n}`]);
+    const asked: unknown[][] = [];
+    const { fund } = harness({
+      sx: { nonceUsed: async (...a: unknown[]) => { asked.push(a); return used.has(`${a[1]}:${a[2]}`); } } as any,
+    });
+    expect(await fund.chargeExecuted(3, 2)).toBe(false);
+    expect(asked).toEqual([[ESCROW_ID, 'ChargeBuffer', 1203n]]);
+    used.add(`ChargeBuffer:${1203n}`);
+    expect(await fund.chargeExecuted(3, 2)).toBe(true);
   });
 
   it("reads what the slot's charge took from its transaction on the chain, in the fee's two decimals", async () => {

@@ -46,7 +46,8 @@ export interface FundPort {
   charge: (seq: number, slot: number) => Promise<{ txHash: string }>;
   /**
    * Whether the escrow has taken that charge's nonce (on SecureX: nonceUsed of
-   * NONCE.charge(seq, slot)). A charge that errored may still have been mined,
+   * NONCE.charge(seq, slot) in the ChargeBuffer domain, never another
+   * operation's). A charge that errored may still have been mined,
    * and then every retry reverts: this is how the machine tells the two apart.
    */
   chargeExecuted: (seq: number, slot: number) => Promise<boolean>;

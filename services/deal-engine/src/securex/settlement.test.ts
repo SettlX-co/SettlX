@@ -352,7 +352,7 @@ describe('topping the fund up', () => {
   it('moves nothing and relays nothing when the escrow already took the nonce', async () => {
     const { a, acct } = account();
     const { s, calls } = harness({ topUpAccount: acct }, 'Active', 0n);
-    (s as any).d.sx.nonceUsed = async (_d: string, nonce: bigint) => nonce === NONCE.topUp(2);
+    (s as any).d.sx.nonceUsed = async (_d: string, op: string, nonce: bigint) => op === 'TopUpBuffer' && nonce === NONCE.topUp(2);
     expect(await s.topUp(live, t)).toEqual({ txHash: null, source: 'ALREADY_LANDED' });
     expect(a.log).toEqual([]);
     expect(calls.some((c) => c[0] === 'permitAndTopUp' || c[0] === 'devnetIssue')).toBe(false);
@@ -370,7 +370,7 @@ describe('what became of a pending top-up', () => {
   it('is landed when the escrow took its nonce, open while the escrow still takes top-ups', async () => {
     const { s } = harness({ topUpAccount: account({ debited: 40_000_000n }).acct }, 'Active');
     expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'open' });
-    (s as any).d.sx.nonceUsed = async () => true;
+    (s as any).d.sx.nonceUsed = async (_d: string, op: string) => op === 'TopUpBuffer';
     expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'landed' });
   });
 
@@ -395,7 +395,7 @@ describe('what became of a pending top-up', () => {
     expect(await harness({ topUpAccount: account().acct }).s.topUpMovedNothing(live, 2)).toBe(true);
     expect(await harness({ topUpAccount: account({ debited: 1n }).acct }).s.topUpMovedNothing(live, 2)).toBe(false);
     const landed = harness({ topUpAccount: account().acct }).s;
-    (landed as any).d.sx.nonceUsed = async () => true;
+    (landed as any).d.sx.nonceUsed = async (_d: string, op: string) => op === 'TopUpBuffer';
     expect(await landed.topUpMovedNothing(live, 2)).toBe(false);
     const blind = harness({ topUpAccount: account().acct }).s;
     (blind as any).d.sx.nonceUsed = async () => { throw new Error('rpc down'); };

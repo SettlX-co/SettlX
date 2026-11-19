@@ -55,5 +55,7 @@ export {
   CHARGE_BUFFER_TYPES,
   TOP_UP_BUFFER_TYPES,
   PERMIT_TYPES,
+  ESCROW_OP,
+  type EscrowOp,
   type TypedPayload,
 } from './typed-data';

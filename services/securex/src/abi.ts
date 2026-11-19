@@ -15,7 +15,8 @@ export const ESCROW_ABI = [
   'function getDeal(bytes32 dealId) view returns (tuple(address buyer,address seller,address platform,address token,uint256 total,uint256 released,uint256 buffer,uint256 fee,uint256 bufferSpent,uint64 deadline,uint8 state,bytes32 contentHash))',
   'function chargeBuffer(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
   'function topUpBuffer(bytes32 dealId, uint256 amount, uint256 nonce, bytes sig)',
-  'function nonceUsed(bytes32 dealId, uint256 nonce) view returns (bool)',
+  // Per operation: `op` is the operation's typehash (typed-data.ts ESCROW_OP).
+  'function nonceUsed(bytes32 dealId, bytes32 op, uint256 nonce) view returns (bool)',
   'function refund(bytes32 dealId, uint256 nonce, bytes[] sigs)',
   'function cancel(bytes32 dealId)',
   'function attestShareDestroyed(bytes32 dealId, uint256 nonce, bytes sig)',

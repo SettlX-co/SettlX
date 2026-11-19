@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ethers } from 'ethers';
+import type { EscrowOp } from '@settlx/securex';
 import { API, Session, dealWallet, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
@@ -246,19 +247,20 @@ async function acceptOffer(c: Ctx, id: string, oid: string, offerId: string): Pr
 }
 
 const escrowOf = (id: string) => securex()!.sx.readDeal(chainDealId(id));
-const nonceUsed = (id: string, nonce: bigint) => securex()!.sx.nonceUsed(chainDealId(id), nonce);
+// Per operation: the escrow keeps each operation's nonces in a domain of its own.
+const nonceUsed = (id: string, op: EscrowOp, nonce: bigint) => securex()!.sx.nonceUsed(chainDealId(id), op, nonce);
 
 /** Accept an offer and check the fund paid it: charge nonce used, bufferSpent up by the price. */
 async function acceptAndCheckCharge(c: Ctx, label: string, id: string, oid: string, offer: any, slot: number, seq = 2) {
   const units = (v: bigint) => ethers.formatUnits(v, c.decimals);
   const nonce = NONCE.charge(seq, slot);
   const before = await escrowOf(id);
-  check(`${label}: charge nonce ${nonce} is unused before`, !(await nonceUsed(id, nonce)));
+  check(`${label}: charge nonce ${nonce} is unused before`, !(await nonceUsed(id, 'ChargeBuffer', nonce)));
   const acc = await must(`${label}: the buyer accepts ${offer.company}'s offer (${offer.price}) by signing the fee`,
     acceptOffer(c, id, oid, offer.id), (r) => r.status === 200 && r.body?.status === 'ACCEPTED' && !!r.body?.chargeTx);
   record(`${label}: fee ${offer.price} charged, chargeBuffer tx ${acc.body.chargeTx} (slot ${acc.body.chargeSlot})`);
   check(`${label}: the order is in charge slot ${slot}`, acc.body.chargeSlot === slot, String(acc.body.chargeSlot));
-  check(`${label}: the escrow took charge nonce ${nonce}`, await nonceUsed(id, nonce));
+  check(`${label}: the escrow took charge nonce ${nonce}`, await nonceUsed(id, 'ChargeBuffer', nonce));
   const after = await escrowOf(id);
   const price = ethers.parseUnits(offer.price, c.decimals);
   check(`${label}: bufferSpent rose by the price`, after.bufferSpent - before.bufferSpent === price,
@@ -455,16 +457,16 @@ async function passPath(c: Ctx) {
   const dear = view.offers.find((o: any) => o.company === 'E2E Dear Inspect');
   const short = await refusedWith(`${L}: accepting it answers FUND_SHORT`, 409, 'FUND_SHORT', acceptOffer(c, id, oid, dear.id));
   check(`${L}: and nothing was charged (order still QUOTED, nonce 1002 unused)`,
-    (await orderById(c, id, oid))?.status === 'QUOTED' && !(await nonceUsed(id, NONCE.charge(2))), shown(short));
+    (await orderById(c, id, oid))?.status === 'QUOTED' && !(await nonceUsed(id, 'ChargeBuffer', NONCE.charge(2))), shown(short));
   const diff = ethers.parseUnits(dearPrice, c.decimals) - left0;
   const diffText = ethers.formatUnits(diff, c.decimals);
   const tu = await signTopUp(c, id, diffText);
   const topUpNonce = NONCE.topUp(tu.seq);
-  check(`${L}: top-up nonce ${topUpNonce} is unused before`, !(await nonceUsed(id, topUpNonce)));
+  check(`${L}: top-up nonce ${topUpNonce} is unused before`, !(await nonceUsed(id, 'TopUpBuffer', topUpNonce)));
   const acct0 = await answer(c.buyer, 'GET', '/v1/account');
   const sent = await must(`${L}: the buyer tops the fund up by the difference (${diffText})`, sendTopUp(c, id, tu.body), (r) => r.status === 201);
   record(`${L}: top-up ${tu.seq} of ${diffText}, topUpBuffer tx ${sent.body.txHash} (nonce ${topUpNonce})`);
-  check(`${L}: the top-up landed with nonce 2000 + ${tu.seq}`, await nonceUsed(id, topUpNonce));
+  check(`${L}: the top-up landed with nonce 2000 + ${tu.seq}`, await nonceUsed(id, 'TopUpBuffer', topUpNonce));
   const fund1 = await escrowOf(id);
   check(`${L}: the escrow's buffer rose by the amount`, fund1.buffer - fund0.buffer === diff, `${units(fund0.buffer)} -> ${units(fund1.buffer)}`);
   check(`${L}: the reply's "left" is the new remainder`, sent.body.left === ethers.formatUnits(fund1.buffer - fund1.bufferSpent, c.decimals), JSON.stringify(sent.body));
@@ -616,7 +618,7 @@ async function waiverPath(c: Ctx) {
   check(`${L}: INSPECTION_WAIVED is audited`, eventsOf(await auditOf(c.buyer, d.id), 'INSPECTION_WAIVED').some((e) => e.payload?.seq === 2));
   const o = await orderById(c, d.id, oid);
   check(`${L}: the order is CANCELLED, owing nothing`, o?.status === 'CANCELLED' && !o?.refundDue, JSON.stringify(o && { s: o.status, r: o.refundDue }));
-  check(`${L}: the charge nonce was never used`, !(await nonceUsed(d.id, NONCE.charge(2))));
+  check(`${L}: the charge nonce was never used`, !(await nonceUsed(d.id, 'ChargeBuffer', NONCE.charge(2))));
   await claimAndAccept(c, L, d.id);
   await release(c, L, d.id);
 }
@@ -688,7 +690,7 @@ async function topUpRefusals(c: Ctx, id: string) {
     refused.length === 1 && refused[0].status === 409 && ['TOPUP_PENDING', 'TOPUP_STALE'].includes(refused[0].body?.code),
     refused.map(shown).join(' | '));
   if (landed[0]) record(`${L}: concurrent top-up ${a.seq} landed, tx ${landed[0].body.txHash}; the other answered ${refused[0]?.body?.code}`);
-  check(`${L}: one nonce used for that number`, await nonceUsed(id, NONCE.topUp(a.seq)));
+  check(`${L}: one nonce used for that number`, await nonceUsed(id, 'TopUpBuffer', NONCE.topUp(a.seq)));
 
   // In turn: the second, signed for the number the first took, is stale.
   const c1 = await signTopUp(c, id, '1.50');

@@ -3,7 +3,8 @@ import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { findCharge, type FoundCharge } from './charges';
 import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
-  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, type TypedPayload,
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, ESCROW_OP, type EscrowOp,
+  type TypedPayload,
 } from './typed-data';
 
 /**
@@ -209,8 +210,12 @@ export interface Securex {
   refundDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
   topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
-  /** Has the escrow taken this nonce on this deal? What tells a landed step from one that never ran. */
-  nonceUsed(dealId: string, nonce: bigint): Promise<boolean>;
+  /**
+   * Has the escrow taken this nonce for this operation on this deal? What
+   * tells a landed step from one that never ran. Asked of the operation's own
+   * domain: the same number spent by another operation reads false here.
+   */
+  nonceUsed(dealId: string, op: EscrowOp, nonce: bigint): Promise<boolean>;
   /**
    * What the fund charge with this nonce paid on this deal, read from its
    * transaction (charges.ts findCharge), or null when none is found: the
@@ -582,7 +587,11 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
     topUpBufferDigest: async (dealId, amount, nonce) =>
       topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
 
-    nonceUsed: async (dealId, nonce) => (await escrow.nonceUsed(dealId, nonce)) as boolean,
+    nonceUsed: async (dealId, op, nonce) => {
+      // Thrown on, not asked: an unknown tag would read false for a step that landed.
+      if (!Object.prototype.hasOwnProperty.call(ESCROW_OP, op)) throw new Error(`no nonce domain for operation ${String(op)}`);
+      return (await escrow.nonceUsed(dealId, ESCROW_OP[op], nonce)) as boolean;
+    },
 
     chargeOf: (dealId, nonce) => findCharge(provider, cfg.escrow, dealId, nonce),
 
