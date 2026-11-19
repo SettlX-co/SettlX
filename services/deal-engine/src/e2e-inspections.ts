@@ -32,6 +32,20 @@ import { NONCE } from './securex/nonces';
  *   top-up refusals (TOPUP_PENDING / TOPUP_STALE, 403 for the seller) -> the
  *   retired inspector flow answers 410.
  *
+ *   The escrow's nonce domains and the relay: the parties spend an order's
+ *   charge number in the Release domain, and it neither reads as charged nor
+ *   blocks the fee -> a milestone with a passed inspection released through
+ *   the SecureX relay is recorded as cosign records it (RELEASED, its order
+ *   CLOSED), once -> a charge the parties sent themselves to the SettlX seat,
+ *   for another amount than the offer, is recorded at what the chain took ->
+ *   one they sent to anyone else is never booked as the fee: the order is
+ *   flagged (foreignPayee), with no address in the audit.
+ *
+ *   The transactions the parties send themselves go from a throwaway wallet
+ *   this run makes and forgets, carrying the two deal-key signatures: SecureX
+ *   charges no gas, so it needs no money, and the engine's relayer key and its
+ *   nonce manager are never touched.
+ *
  *   dotenv -e .env -- tsx src/e2e-inspections.ts
  *
  * Run ON THE HOST, against the running service, with the service's .env (it
@@ -250,6 +264,34 @@ const escrowOf = (id: string) => securex()!.sx.readDeal(chainDealId(id));
 // Per operation: the escrow keeps each operation's nonces in a domain of its own.
 const nonceUsed = (id: string, op: EscrowOp, nonce: bigint) => securex()!.sx.nonceUsed(chainDealId(id), op, nonce);
 
+/** What the parties can send the escrow themselves, with their own two signatures: no role is needed. */
+const PARTY_SENDS = [
+  'function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
+  'function chargeBuffer(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',
+];
+
+/**
+ * A transaction the parties send outside SettlX, from a throwaway wallet:
+ * zero gas on SecureX, so it needs no money, and the engine's relayer key and
+ * nonce manager are left alone. Its hash once mined; thrown on otherwise.
+ */
+async function sendOutside(fn: 'release' | 'chargeBuffer', id: string, to: string, amount: bigint, nonce: bigint, sigs: string[]): Promise<string> {
+  const provider = new ethers.JsonRpcProvider(process.env.SECUREX_RPC);
+  const carrier = ethers.Wallet.createRandom().connect(provider);
+  const escrow = new ethers.Contract(securex()!.escrow, PARTY_SENDS, carrier);
+  const tx = await escrow[fn](chainDealId(id), to, amount, nonce, sigs, { gasPrice: 0, gasLimit: 250_000 });
+  const receipt = await tx.wait();
+  if (receipt?.status !== 1) throw new Error(`${fn} was not mined OK: ${tx.hash}`);
+  return tx.hash;
+}
+
+/** The buyer's and the seller's deal keys sign `payload` with some of its values replaced. */
+async function bothSign(c: Ctx, id: string, payload: any, values: Record<string, unknown> = {}): Promise<string[]> {
+  const value = { ...payload.value, ...values };
+  const [b, s] = [await dealWallet(c.buyerVault, id), await dealWallet(c.sellerVault, id)];
+  return [await b.signTypedData(payload.domain, payload.types, value), await s.signTypedData(payload.domain, payload.types, value)];
+}
+
 /** Accept an offer and check the fund paid it: charge nonce used, bufferSpent up by the price. */
 async function acceptAndCheckCharge(c: Ctx, label: string, id: string, oid: string, offer: any, slot: number, seq = 2) {
   const units = (v: bigint) => ethers.formatUnits(v, c.decimals);
@@ -266,7 +308,9 @@ async function acceptAndCheckCharge(c: Ctx, label: string, id: string, oid: stri
   check(`${label}: bufferSpent rose by the price`, after.bufferSpent - before.bufferSpent === price,
     `${units(before.bufferSpent)} -> ${units(after.bufferSpent)}, price ${offer.price}`);
   const audit = eventsOf(await auditOf(c.buyer, id), 'INSPECTION_ACCEPTED').find((e) => e.payload?.orderId === oid);
-  check(`${label}: INSPECTION_ACCEPTED is audited with the charge`, audit?.payload?.chargeTx === acc.body.chargeTx, JSON.stringify(audit?.payload));
+  check(`${label}: INSPECTION_ACCEPTED is audited with the charge, at the offer's price, by this acceptance's own charge`,
+    audit?.payload?.chargeTx === acc.body.chargeTx && audit?.payload?.fee === offer.price && !audit?.payload?.confirmedBy,
+    JSON.stringify(audit?.payload));
   return acc.body;
 }
 
@@ -630,6 +674,7 @@ async function cancelPath(c: Ctx) {
   const oid: string = (await liveOrder(c, d.id)).id;
   const currency = (await inspectionsOf(c.buyer, d.id)).body.currency;
   const view = await quote(c, L, oid, [{ company: 'E2E Cancelled Inspect', price: '40.00', validUntil: day(14) }], currency);
+  await crossDomain(c, `${L} (nonce domains)`, d.id, oid);
   await acceptAndCheckCharge(c, L, d.id, oid, view.offers[0], 0);
   await refusedWith(`${L}: cancelling without what Outspection kept is refused`, 400, null,
     answer(c.op, 'POST', `/v1/inspections/orders/${oid}/cancel`, {}));
@@ -705,6 +750,194 @@ async function topUpRefusals(c: Ctx, id: string) {
     sendTopUp(c, id, { ...(await signTopUp(c, id, '1.00')).body, topUpSignature: await ethers.Wallet.createRandom().signMessage('x') }));
 }
 
+/** The order's own audit events of `type`. */
+const orderEvents = async (c: Ctx, id: string, oid: string, type: string) =>
+  eventsOf(await auditOf(c.buyer, id), type).filter((e) => e.payload?.orderId === oid);
+
+/**
+ * (a) An order's charge number spent in another operation's domain: the
+ * relay refuses it outright; the parties' own release under it lands in the
+ * Release domain only, and the order is not read as charged. The charge that
+ * follows (acceptAndCheckCharge) is the acceptance's own, at its price.
+ */
+async function crossDomain(c: Ctx, L: string, id: string, oid: string) {
+  const n = NONCE.charge(2);
+  const seller = (await escrowOf(id)).seller;
+  await refusedWith(`${L}: the relay refuses a release under charge nonce ${n}`, 409, 'RELAY_NONCE_REFUSED',
+    answer(c.buyer, 'POST', `/v1/securex/deals/${chainDealId(id)}/release`, { to: seller, amount: '1', nonce: n.toString(), sigs: ['0x00', '0x00'] }));
+  const sign = await must(`${L}: the parties take the release message of milestone 1`, answer(c.buyer, 'GET', `/v1/deals/${id}/securex/sign/release-1`));
+  check(`${L}: charge nonce ${n} is unused in both domains before`,
+    !(await nonceUsed(id, 'Release', n)) && !(await nonceUsed(id, 'ChargeBuffer', n)));
+  let tx: string;
+  try {
+    tx = await sendOutside('release', id, sign.body.payload.value.to, 1n, n,
+      await bothSign(c, id, sign.body.payload, { amount: 1n, nonce: n }));
+  } catch (e) {
+    note(`${L}: SKIPPED, the parties' own release could not be sent from a throwaway wallet: ${(e as Error).message.slice(0, 200)}`);
+    return;
+  }
+  record(`${L}: the parties' release of one base unit under nonce ${n} (Release domain), tx ${tx}`);
+  check(`${L}: nonce ${n} is used in the Release domain`, await nonceUsed(id, 'Release', n));
+  check(`${L}: nonce ${n} is still unused in the ChargeBuffer domain`, !(await nonceUsed(id, 'ChargeBuffer', n)));
+  const o = await orderById(c, id, oid);
+  check(`${L}: the order is not recorded as charged (QUOTED, no chargeTx)`, o?.status === 'QUOTED' && o?.chargeTx === null,
+    JSON.stringify(o && { s: o.status, tx: o.chargeTx }));
+  const late = [...await orderEvents(c, id, oid, 'INSPECTION_CHARGE_LATE'), ...await orderEvents(c, id, oid, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN')];
+  check(`${L}: no late charge nor unknown charge is audited on it`, late.length === 0, JSON.stringify(late.map((e) => e.eventType)));
+}
+
+/** (b) A passed milestone released through the SecureX relay is recorded as cosign records it, once. */
+async function relayPath(c: Ctx) {
+  console.log('\n== 3a. a release through the SecureX relay ==');
+  const L = 'relay';
+  const d = await activeDeal(c, L);
+  const escrowId = chainDealId(d.id);
+  const relay = (body: unknown) => answer(c.buyer, 'POST', `/v1/securex/deals/${escrowId}/release`, body);
+  const oid: string = (await liveOrder(c, d.id)).id;
+  const currency = (await inspectionsOf(c.buyer, d.id)).body.currency;
+  const view = await quote(c, L, oid, [{ company: 'E2E Relay Inspect', price: '20.00', validUntil: day(14) }], currency);
+  await acceptAndCheckCharge(c, L, d.id, oid, view.offers[0], 0);
+  const seller = (await escrowOf(d.id)).seller;
+  await refusedWith(`${L}: before the report the relay refuses milestone 2 with INSPECTION_OUTSTANDING`, 409, 'INSPECTION_OUTSTANDING',
+    relay({ to: seller, amount: '1', nonce: NONCE.release(2).toString(), sigs: ['0x00', '0x00'] }));
+  await report(c, L, oid, 'PASS');
+  const bodyFor = async (seq: number) => {
+    const s = await must(`${L}: the parties take the release message of milestone ${seq}`, answer(c.buyer, 'GET', `/v1/deals/${d.id}/securex/sign/release-${seq}`));
+    const v = s.body.payload.value;
+    return { to: v.to, amount: String(v.amount), nonce: String(v.nonce), sigs: await bothSign(c, d.id, s.body.payload) };
+  };
+  const b2 = await bodyFor(2);
+  const r = await must(`${L}: the buyer relays the parties' release of milestone 2`, relay(b2), (x) => x.status === 200 && !!x.body?.txHash);
+  record(`${L}: deal ${d.reference}, relayed release of milestone 2, tx ${r.body.txHash}`);
+  const ms = (await answer(c.buyer, 'GET', `/v1/deals/${d.id}/milestones`)).body ?? [];
+  const m2 = ms.find((m: any) => m.seq === 2);
+  check(`${L}: milestone 2 is RELEASED, with the relay's transaction`, m2?.state === 'RELEASED' && m2?.txHash === r.body.txHash,
+    JSON.stringify(m2 && { s: m2.state, tx: m2.txHash }));
+  check(`${L}: milestone 1 is untouched`, ms.find((m: any) => m.seq === 1)?.state === 'PENDING', ms.find((m: any) => m.seq === 1)?.state);
+  const o = await orderById(c, d.id, oid);
+  check(`${L}: the order is CLOSED`, o?.status === 'CLOSED', String(o?.status));
+  const closed = await orderEvents(c, d.id, oid, 'INSPECTION_CLOSED');
+  check(`${L}: INSPECTION_CLOSED with reason RELEASED, once`, closed.length === 1 && closed[0].payload?.reason === 'RELEASED',
+    JSON.stringify(closed.map((e) => e.payload)));
+  check(`${L}: SECUREX_DEAL_RELEASED is audited for milestone 2`,
+    eventsOf(await auditOf(c.buyer, d.id), 'SECUREX_DEAL_RELEASED').some((e) => e.payload?.seq === 2 && e.payload?.txHash === r.body.txHash));
+  check(`${L}: the deal is still ACTIVE (milestone 1 is not paid)`, (await repo.get(d.id))?.state === 'ACTIVE', (await repo.get(d.id))?.state);
+  const again = await relay(b2);
+  check(`${L}: a second relay of the same release is refused`, again.status >= 400, shown(again));
+  check(`${L}: and changed nothing (still one INSPECTION_CLOSED, one release paid)`,
+    (await orderEvents(c, d.id, oid, 'INSPECTION_CLOSED')).length === 1
+      && eventsOf(await auditOf(c.buyer, d.id), 'SECUREX_DEAL_RELEASED').filter((e) => e.payload?.seq === 2).length === 1);
+  await refusedWith(`${L}: SettlX can no longer propose milestone 2's release through cosign`, 409, null,
+    answer(c.op, 'POST', `/v1/deals/${d.id}/milestones/2/release/propose`, {}));
+  const r1 = await must(`${L}: the buyer relays the release of milestone 1, the last`, relay(await bodyFor(1)), (x) => x.status === 200 && !!x.body?.txHash);
+  record(`${L}: relayed release of milestone 1, tx ${r1.body.txHash}`);
+  const onChain = await escrowOf(d.id);
+  check(`${L}: the escrow is Settled`, onChain.state === 'Settled', onChain.state);
+  const state = (await repo.get(d.id))?.state;
+  check(`${L}: the deal is COMPLETED in SettlX, as cosign leaves it`, state === 'COMPLETED', String(state));
+  const m1 = ((await answer(c.buyer, 'GET', `/v1/deals/${d.id}/milestones`)).body ?? []).find((m: any) => m.seq === 1);
+  check(`${L}: milestone 1 is RELEASED`, m1?.state === 'RELEASED', String(m1?.state));
+}
+
+/** The fee message the buyer would sign for `offer`: its domain, types, the SettlX seat and the order's charge nonce. */
+async function feeMessage(c: Ctx, id: string, oid: string, offerId: string) {
+  const r = await answer(c.buyer, 'GET', `/v1/deals/${id}/inspections/orders/${oid}/offers/${offerId}/sign`);
+  if (r.status !== 200) throw new Error(`fee message: ${shown(r)}`);
+  return r.body.payload;
+}
+
+/** (c) A charge the parties sent themselves to the SettlX seat, for another amount than the offer: recorded at what the chain took. */
+async function chainAmountPath(c: Ctx) {
+  console.log('\n== 3b. a charge that landed outside SettlX, recorded at the chain\'s amount ==');
+  const L = 'chain amount';
+  const d = await activeDeal(c, L);
+  const oid: string = (await liveOrder(c, d.id)).id;
+  const currency = (await inspectionsOf(c.buyer, d.id)).body.currency;
+  const view = await quote(c, L, oid, [{ company: 'E2E Chain Amount Inspect', price: '20.00', validUntil: day(14) }], currency);
+  const offer = view.offers[0];
+  const fee = await feeMessage(c, d.id, oid, offer.id);
+  const nonce = NONCE.charge(2);
+  const paid = '12.34';
+  const amount = ethers.parseUnits(paid, c.decimals);
+  const before = await escrowOf(d.id);
+  let tx: string;
+  try {
+    tx = await sendOutside('chargeBuffer', d.id, fee.value.to, amount, nonce, await bothSign(c, d.id, fee, { amount }));
+  } catch (e) {
+    note(`${L}: SKIPPED, the parties' own charge could not be sent from a throwaway wallet: ${(e as Error).message.slice(0, 200)}`);
+    return;
+  }
+  record(`${L}: deal ${d.reference}, the parties' own chargeBuffer of ${paid} to the SettlX seat under nonce ${nonce}, tx ${tx}`);
+  check(`${L}: it is in the ChargeBuffer domain`, await nonceUsed(d.id, 'ChargeBuffer', nonce));
+  const o0 = await orderById(c, d.id, oid);
+  check(`${L}: the order is still QUOTED, nothing recorded yet`, o0?.status === 'QUOTED' && o0?.chargeTx === null, JSON.stringify(o0 && { s: o0.status, tx: o0.chargeTx }));
+  const acc = await acceptOffer(c, d.id, oid, offer.id);
+  check(`${L}: the buyer accepts the offer (${offer.price}): ACCEPTED, charged by the landed transaction`,
+    acc.status === 200 && acc.body?.status === 'ACCEPTED' && acc.body?.chargeTx === tx, shown(acc));
+  check(`${L}: the order's fee is what the chain took (${paid}), not the offer's price`, acc.body?.feeAmount === paid, String(acc.body?.feeAmount));
+  const after = await escrowOf(d.id);
+  check(`${L}: the fund was charged once, by ${paid}`, after.bufferSpent - before.bufferSpent === amount,
+    `${ethers.formatUnits(before.bufferSpent, c.decimals)} -> ${ethers.formatUnits(after.bufferSpent, c.decimals)}`);
+  const ev = (await orderEvents(c, d.id, oid, 'INSPECTION_ACCEPTED'))[0];
+  check(`${L}: INSPECTION_ACCEPTED says fee ${paid}, the offer's price, confirmed by the nonce`,
+    ev?.payload?.fee === paid && ev?.payload?.offerPrice === offer.price && ev?.payload?.confirmedBy === 'nonce' && ev?.payload?.chargeTx === tx,
+    JSON.stringify(ev?.payload));
+  const can = await must(`${L}: SettlX cancels it, Outspection kept nothing`,
+    answer(c.op, 'POST', `/v1/inspections/orders/${oid}/cancel`, { cancellationFee: '0' }), (r) => r.status === 200 && r.body?.status === 'CANCELLED');
+  check(`${L}: what is owed back is what the fund paid (${paid})`, can.body?.refundDue === paid, String(can.body?.refundDue));
+  await must(`${L}: SettlX marks that refund paid`,
+    answer(c.op, 'POST', `/v1/inspections/orders/${oid}/refund-paid`, { reference: `E2E-REFUND-${randomBytes(3).toString('hex')}` }));
+}
+
+/** (d) A charge the parties sent to someone else under the order's charge nonce: never booked as the fee. */
+async function foreignPayeePath(c: Ctx) {
+  console.log('\n== 3c. a charge to a foreign payee on the order\'s nonce ==');
+  const L = 'foreign payee';
+  const d = await activeDeal(c, L);
+  const oid: string = (await liveOrder(c, d.id)).id;
+  const currency = (await inspectionsOf(c.buyer, d.id)).body.currency;
+  const view = await quote(c, L, oid, [{ company: 'E2E Foreign Inspect', price: '20.00', validUntil: day(14) }], currency);
+  const offer = view.offers[0];
+  const fee = await feeMessage(c, d.id, oid, offer.id);
+  const nonce = NONCE.charge(2);
+  const payee = ethers.Wallet.createRandom().address;
+  const amount = ethers.parseUnits('5.00', c.decimals);
+  let tx: string;
+  try {
+    tx = await sendOutside('chargeBuffer', d.id, payee, amount, nonce, await bothSign(c, d.id, fee, { to: payee, amount }));
+  } catch (e) {
+    note(`${L}: SKIPPED, the parties' own charge could not be sent from a throwaway wallet: ${(e as Error).message.slice(0, 200)}`);
+    return;
+  }
+  record(`${L}: deal ${d.reference}, the parties' own chargeBuffer of 5.00 to a throwaway address under nonce ${nonce}, tx ${tx}`);
+  check(`${L}: the payee holds 5.00`, (await securex()!.sx.tokenBalance(payee)) === amount);
+  const acc = await refusedWith(`${L}: the buyer's acceptance answers 502 INSPECTION_CHARGE_UNCONFIRMED`, 502, 'INSPECTION_CHARGE_UNCONFIRMED',
+    acceptOffer(c, d.id, oid, offer.id));
+  const o = await orderById(c, d.id, oid);
+  check(`${L}: the order is ACCEPTED with no charge recorded`, o?.status === 'ACCEPTED' && o?.chargeTx === null,
+    JSON.stringify(o && { s: o.status, tx: o.chargeTx, fee: o.feeAmount }));
+  note(`${L}: the order's feeAmount reads ${o?.feeAmount} (set when the acceptance was claimed, before the charge; no charge is recorded)`);
+  check(`${L}: no INSPECTION_ACCEPTED (no fee booked)`, (await orderEvents(c, d.id, oid, 'INSPECTION_ACCEPTED')).length === 0);
+  const flags = await orderEvents(c, d.id, oid, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN');
+  check(`${L}: one INSPECTION_CHARGE_AMOUNT_UNKNOWN with foreignPayee true and the charge's tx`,
+    flags.length === 1 && flags[0].payload?.foreignPayee === true && flags[0].payload?.chargeTx === tx, JSON.stringify(flags.map((e) => e.payload)));
+  const trail = JSON.stringify(await auditOf(c.buyer, d.id)).toLowerCase();
+  check(`${L}: the payee's address is nowhere in the audit trail`, !trail.includes(payee.slice(2).toLowerCase()), shown(acc));
+  const console_ = JSON.stringify((await answer(c.op, 'GET', `/v1/inspections/orders/${oid}`)).body ?? {}).toLowerCase();
+  check(`${L}: nor in the console's order view`, !console_.includes(payee.slice(2).toLowerCase()));
+  await refusedWith(`${L}: scheduling waits for the charge (INSPECTION_CHARGE_UNCONFIRMED)`, 409, 'INSPECTION_CHARGE_UNCONFIRMED',
+    answer(c.op, 'POST', `/v1/inspections/orders/${oid}/schedule`, { date: day(2) }));
+  await refusedWith(`${L}: cancelling waits for the charge (INSPECTION_CHARGE_UNCONFIRMED)`, 409, 'INSPECTION_CHARGE_UNCONFIRMED',
+    answer(c.op, 'POST', `/v1/inspections/orders/${oid}/cancel`, { cancellationFee: '0' }));
+  await refusedWith(`${L}: SettlX's reconcile still cannot book it (502 INSPECTION_CHARGE_UNCONFIRMED)`, 502, 'INSPECTION_CHARGE_UNCONFIRMED',
+    answer(c.op, 'POST', `/v1/inspections/orders/${oid}/reconcile-charge`, {}));
+  const o2 = await orderById(c, d.id, oid);
+  check(`${L}: never handed back: still ACCEPTED, no charge, no INSPECTION_CHARGE_FAILED`,
+    o2?.status === 'ACCEPTED' && o2?.chargeTx === null && (await orderEvents(c, d.id, oid, 'INSPECTION_CHARGE_FAILED')).length === 0,
+    JSON.stringify(o2 && { s: o2.status, tx: o2.chargeTx }));
+  check(`${L}: still flagged once`, (await orderEvents(c, d.id, oid, 'INSPECTION_CHARGE_AMOUNT_UNKNOWN')).length === 1);
+}
+
 async function retired(c: Ctx, dealId: string) {
   console.log('\n== 2f. the retired inspector flow ==');
   const L = 'retired';
@@ -745,6 +978,9 @@ async function main() {
   await run('waiver', () => waiverPath(c));
   cancelDeal = (await run('cancel', () => cancelPath(c))) as string | null;
   if (cancelDeal) await run('top-ups', () => topUpRefusals(c, cancelDeal!));
+  await run('relay', () => relayPath(c));
+  await run('chain amount', () => chainAmountPath(c));
+  await run('foreign payee', () => foreignPayeePath(c));
   await run('retired', () => retired(c, passDeal ?? cancelDeal ?? randomUUID()));
 
   console.log('\n== deal references and transactions ==');
@@ -754,6 +990,8 @@ async function main() {
   console.log('  TOPUP_FUNDS_MISSING: needs a public deal funded by a cross-chain deposit');
   console.log('  the screens: forms, cards, console, sidebar count, confirmation dialogs, Dispute / Order a new inspection buttons');
   console.log('  an old inspector account signing in to its past missions\' deals');
+  console.log('  a relayed activation: finalise provisions and activates in one step, so no deal sits provisioned and not active for the relay');
+  console.log('  a charge left unconfirmed by a lost receipt, then reconciled: needs the RPC stopped mid-charge');
   console.log(`\n${passes} ok, ${failures} failed`);
 }
 
