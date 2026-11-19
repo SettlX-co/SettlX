@@ -3,14 +3,14 @@ import { eraseClosedDeals, owedOnInspectionsOrTopUps, type EraserDeps, type Insp
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-function world(over: Partial<{ state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: InspectionsAndTopUps }> = {}) {
+function world(over: Partial<{ id: string; state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: InspectionsAndTopUps }> = {}) {
   const calls: string[] = [];
   const attested = new Set<bigint>();
   let chain: OnChainDeal = { state: over.state ?? 'Settled', buyer: '0xB', seller: '0xS' };
   const balances = over.balances ?? {};
   const deps: EraserDeps = {
     candidates: async () => [{
-      id: 'd1', closedAt: new Date(Date.now() - (over.closedAgoMs ?? 600_000)),
+      id: over.id ?? 'd1', closedAt: new Date(Date.now() - (over.closedAgoMs ?? 600_000)),
       ...(over.privacy !== undefined ? { privacy: over.privacy } : {}),
     }],
     readDeal: async () => { calls.push('read'); return chain; },
@@ -141,13 +141,53 @@ describe('why a deal is not erased yet', () => {
     ['money is left on a deal address', { balances: { '0xS': 1n } }, 'money is left on a deal address'],
     ['an inspection order is open', { inspections: { orders: [{ status: 'REPORTED', refundDue: null, refundPaidAt: null }], topUps: [] } }, 'an inspection order is still open'],
     ['a top-up is not settled', { inspections: { orders: [], topUps: [{ status: 'UNCONFIRMED' }] } }, 'a guaranty-fund top-up is not settled'],
-  ] as const)('says so, at most once a pass, when %s', async (_what, over, reason) => {
-    const { w, lines } = logged(over as any);
+  ] as const)('says so once, when %s, and not again on the next pass for the same reason', async (what, over, reason) => {
+    const id = `once: ${what}`;
+    const { w, lines } = logged({ ...(over as any), id });
     expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
-    expect(lines).toEqual([`deal d1: not erased yet: ${reason}`]);
-    // The next pass says it again: an operator reading today's log sees why.
+    expect(lines).toEqual([`deal ${id}: not erased yet: ${reason}`]);
+    // A pass every 15 seconds: the same reason each time would be thousands of lines a day for one deal.
     await eraseClosedDeals(w.deps);
-    expect(lines).toHaveLength(2);
+    await eraseClosedDeals(w.deps);
+    expect(lines).toHaveLength(1);
+  });
+
+  it('says it again when the reason changes, and when an earlier reason comes back', async () => {
+    const inspections: InspectionsAndTopUps = { orders: [{ status: 'REPORTED', refundDue: null, refundPaidAt: null }], topUps: [] };
+    const { w, lines } = logged({ id: 'changes', inspections });
+    await eraseClosedDeals(w.deps);
+    await eraseClosedDeals(w.deps);
+    inspections.orders = [{ status: 'CANCELLED', refundDue: '400.00', refundPaidAt: null }];
+    await eraseClosedDeals(w.deps);
+    await eraseClosedDeals(w.deps);
+    inspections.orders = [{ status: 'REPORTED', refundDue: null, refundPaidAt: null }];
+    await eraseClosedDeals(w.deps);
+    expect(lines).toEqual([
+      'deal changes: not erased yet: an inspection order is still open',
+      "deal changes: not erased yet: a cancelled inspection's refund is not paid",
+      'deal changes: not erased yet: an inspection order is still open',
+    ]);
+  });
+
+  it("tells each deal's reason apart, and the wait for a party's attestation once until the deal waits on something else", async () => {
+    const a = logged({ id: 'deal-a', pending: 1 });
+    const b = logged({ id: 'deal-b', pending: 1 });
+    await eraseClosedDeals(a.w.deps);
+    await eraseClosedDeals(b.w.deps);
+    expect([...a.lines, ...b.lines]).toEqual([
+      'deal deal-a: not erased yet: a withdrawal is still running', 'deal deal-b: not erased yet: a withdrawal is still running',
+    ]);
+    const c = logged({ id: 'deal-c', partySig: false });
+    await eraseClosedDeals(c.w.deps);
+    await eraseClosedDeals(c.w.deps);
+    expect(c.lines).toEqual(["deal deal-c: closed, waiting for a party's attestation to erase it"]);
+    const later = logged({ id: 'deal-c', pending: 1 });
+    await eraseClosedDeals(later.w.deps);
+    const again = logged({ id: 'deal-c', partySig: false });
+    await eraseClosedDeals(again.w.deps);
+    expect([...later.lines, ...again.lines]).toEqual([
+      'deal deal-c: not erased yet: a withdrawal is still running', "deal deal-c: closed, waiting for a party's attestation to erase it",
+    ]);
   });
 
   it('names no address, amount or signature', async () => {

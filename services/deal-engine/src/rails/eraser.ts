@@ -20,8 +20,13 @@
 const ZERO = '0x0000000000000000000000000000000000000000';
 const CLOSED = ['Settled', 'Refunded', 'Shredded'];
 
-/** Deals already reported as waiting, so the log says it once, not every pass. */
-const toldWaiting = new Set<string>();
+/**
+ * The last line logged for each deal the eraser leaves, so a deal's reason is
+ * said when it changes, not on every pass (one every 15 seconds would be
+ * thousands of identical lines a day for one stuck deal). In memory: a
+ * restart says each reason once more.
+ */
+const toldWhy = new Map<string, string>();
 
 /** What the eraser reads of a deal's inspection orders and guaranty-fund top-ups. */
 export interface InspectionsAndTopUps {
@@ -85,10 +90,15 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
   let erased = 0;
-  // Each pass says why each deal it leaves waits (one line: a deal is looked
-  // at once a pass): a deal that never goes must not look like one the eraser
+  // Why each deal it leaves waits is said once, then again only when the
+  // reason changes: a deal that never goes must not look like one the eraser
   // never saw. Reasons only, never an address, an amount or a signature.
-  const waits = (id: string, reason: string) => log(`deal ${id}: not erased yet: ${reason}`);
+  const tell = (id: string, line: string) => {
+    if (toldWhy.get(id) === line) return;
+    toldWhy.set(id, line);
+    log(line);
+  };
+  const waits = (id: string, reason: string) => tell(id, `deal ${id}: not erased yet: ${reason}`);
   for (const c of await d.candidates()) {
     // Platform modes, part A: a public deal is never shredded, on chain or
     // here. Skipped first, and silently: it waits on nothing. eraseDeal
@@ -110,11 +120,7 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
         if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) { waits(c.id, 'money is left on a deal address'); continue; }
         if (on.state !== 'Shredded') {
           const party = await d.partyAttestation(c.id);
-          if (!party) {
-            if (!toldWaiting.has(c.id)) log(`deal ${c.id}: closed, waiting for a party's attestation to erase it`);
-            toldWaiting.add(c.id);
-            continue;
-          }
+          if (!party) { tell(c.id, `deal ${c.id}: closed, waiting for a party's attestation to erase it`); continue; }
           const platform = await d.platformAttestation(c.id);
           for (const a of [platform, party]) {
             // Already attested is fine; re-reading the escrow decides.
@@ -129,6 +135,7 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
         await d.purge(c.id);
       }
       await d.erase(c.id);
+      toldWhy.delete(c.id);
       erased++;
       log(`deal ${c.id}: erased`);
     } catch (e) {
