@@ -1,7 +1,11 @@
 import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
+import { findCharge, type FoundCharge } from './charges';
 import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
-import { activatePayload, releasePayload, type TypedPayload } from './typed-data';
+import {
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, ESCROW_OP, type EscrowOp,
+  type TypedPayload,
+} from './typed-data';
 
 /**
  * The order in `contracts/DealEscrow.sol:28`. Index-mapped, so the order here
@@ -27,6 +31,14 @@ import { activatePayload, releasePayload, type TypedPayload } from './typed-data
  */
 const DEFAULT_RECEIPT_TIMEOUT_MS = 150_000;
 
+/** The devnet's chain id; test money is refused anywhere else. */
+const DEVNET_CHAIN_ID = 90210n;
+/**
+ * The Issuer bucket test money is booked under. Named so the backing ledger
+ * says plainly what it is: no origin chain holds collateral for it.
+ */
+const DEVNET_TEST_ORIGIN = ethers.id('devnet-test-funds');
+
 const STATES = [
   'None', 'Created', 'Funded', 'Active',
   'Disputed', 'Settled', 'Refunded', 'Shredded',
@@ -41,6 +53,12 @@ export interface DealState {
   token: string;
   total: bigint;
   released: bigint;
+  /** The guaranty fund posted on top of `total`. Costs are paid from it. */
+  buffer: bigint;
+  /** The platform's fee, paid out of `buffer` when the deal activates. */
+  fee: bigint;
+  /** How much of `buffer` has gone: the fee plus any charged costs. */
+  bufferSpent: bigint;
   deadline: bigint;
   state: DealStateName;
   contentHash: string;
@@ -51,7 +69,20 @@ export interface CreateArgs {
   buyer: string;
   seller: string;
   platform: string;
+  /** The goods price, in token base units. Paid to the seller. */
   total: bigint;
+  /**
+   * The guaranty fund the buyer posts ON TOP of `total` -- ten per cent by
+   * the application's convention. `fund` pulls `total + buffer`, so a buyer
+   * who approved only `total` cannot fund the deal at all.
+   */
+  buffer: bigint;
+  /**
+   * The platform's fee, paid out of `buffer` at activation. The contract
+   * refuses a fee larger than the buffer, because a fee that cannot be paid
+   * would leave the deal stuck in Funded with the buyer's money inside it.
+   */
+  fee: bigint;
   deadline: bigint;
   contentHash: string;
   commitments: [string, string, string];
@@ -72,6 +103,8 @@ export interface SecurexConfig {
    */
   registrarKey: string;
   chainId?: number;
+  /** The Issuer, for `devnetIssue`. Optional: only the devnet uses it. */
+  issuer?: string;
   /**
    * Reuse an existing provider instead of creating one.
    *
@@ -90,6 +123,8 @@ export interface Securex {
   readonly escrowAddress: string;
   readonly tokenAddress: string;
   chainId(): Promise<bigint>;
+  /** The same client in another mirror token: same provider, same registrar (one nonce counter), same escrow. */
+  withToken(token: string): Securex;
 
   createDeal(a: CreateArgs): Promise<{ txHash: string }>;
   fundFrom(dealId: string, funder: ethers.Signer): Promise<{ txHash: string }>;
@@ -97,6 +132,72 @@ export interface Securex {
   releaseTo(
     dealId: string, to: string, amount: bigint, nonce: bigint, sigs: string[],
   ): Promise<{ txHash: string }>;
+
+  /**
+   * Fund a deal for a buyer who sends nothing: the platform relays their
+   * EIP-2612 permit for exactly `total + buffer`, then `fund`. Both are
+   * registrar transactions; the buyer only signed.
+   */
+  permitAndFund(dealId: string, owner: string, deadline: bigint, signature: string): Promise<{ txHash: string }>;
+  /** Pay a cost out of the guaranty fund. Two signatures, one of them the buyer's. */
+  chargeBuffer(
+    dealId: string, to: string, amount: bigint, nonce: bigint, sigs: string[],
+  ): Promise<{ txHash: string }>;
+  /**
+   * Add to a live deal's guaranty fund for a buyer who sends nothing: the
+   * platform relays their EIP-2612 permit for exactly `amount`, then
+   * `topUpBuffer` with their TopUpBuffer signature. Both are registrar
+   * transactions; the buyer only signed.
+   */
+  permitAndTopUp(
+    dealId: string, owner: string, amount: bigint, permitDeadline: bigint, permitSignature: string,
+    nonce: bigint, topUpSignature: string,
+  ): Promise<{ txHash: string }>;
+  /** Everything not yet released back to the buyer, and the unspent fund. */
+  refundDeal(dealId: string, nonce: bigint, sigs: string[]): Promise<{ txHash: string }>;
+  /** Close a deal that was created and never funded. Registrar only. */
+  cancelDeal(dealId: string): Promise<{ txHash: string }>;
+  /**
+   * Record that a holder destroyed their share of a closed deal. The second
+   * attestation marks the deal Shredded. Anyone may relay a holder's signature.
+   */
+  attestShareDestroyed(dealId: string, nonce: bigint, signature: string): Promise<{ txHash: string }>;
+  /** Blank a shredded deal's record: parties and amounts, for good. */
+  purgeDeal(dealId: string): Promise<{ txHash: string }>;
+  /**
+   * TEST MONEY, devnet only: issue mirror tokens to `to` through the Issuer,
+   * under an origin named for what it is, with no deposit behind them. Refused
+   * on any chain other than the devnet (90210). The same `depositRef` twice
+   * is the Issuer's "already used" -- treated as done, so a retried funding
+   * step does not fail on money it already received.
+   */
+  devnetIssue(to: string, amount: bigint, depositRef: string): Promise<{ txHash: string | null }>;
+
+  /**
+   * Mint for a CONFIRMED deposit on an origin chain, under that chain's
+   * origin. One `depositRef`, one mint: a repeat is the Issuer's "already
+   * used", reported as `{ txHash: null }` so a watcher rerun after a crash
+   * does not fail on money it already credited.
+   */
+  issueDeposit(to: string, amount: bigint, origin: string, depositRef: string): Promise<{ txHash: string | null }>;
+  /**
+   * Burn `amount` from `owner` so the collateral can be paid out on `origin`.
+   *
+   * The token's burn spends an allowance to the Issuer, so the holder
+   * consents by signing a permit (`redeemPermitDigest`); this relays it and
+   * burns, and the holder sends nothing. A `redemptionRef` already burned is
+   * `{ txHash: null }`. Refused by the Issuer when the origin's backing
+   * cannot cover it.
+   */
+  redeemWithPermit(
+    owner: string, amount: bigint, origin: string, redemptionRef: string, deadline: bigint, signature: string,
+    /** What the permit allows, when one permit covers several withdrawals (a split): their total. */
+    permitValue?: bigint,
+  ): Promise<{ txHash: string | null }>;
+  /** Has this redemption been burned already? */
+  redemptionDone(redemptionRef: string): Promise<boolean>;
+  /** How much collateral the Issuer counts on `origin`. */
+  backing(origin: string): Promise<bigint>;
 
   readDeal(dealId: string): Promise<DealState>;
   tokenBalance(who: string): Promise<bigint>;
@@ -106,6 +207,30 @@ export interface Securex {
   activateDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   /** The payload a counterparty signs to release. Never hand-build this. */
   releaseDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  refundDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
+  chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  /**
+   * Has the escrow taken this nonce for this operation on this deal? What
+   * tells a landed step from one that never ran. Asked of the operation's own
+   * domain: the same number spent by another operation reads false here.
+   */
+  nonceUsed(dealId: string, op: EscrowOp, nonce: bigint): Promise<boolean>;
+  /**
+   * What the fund charge with this nonce paid on this deal, read from its
+   * transaction (charges.ts findCharge), or null when none is found: the
+   * escrow's events carry no amounts.
+   */
+  chargeOf(dealId: string, nonce: bigint): Promise<FoundCharge | null>;
+  destroyDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
+  /**
+   * The permit a buyer signs so the escrow may pull `value` from `owner`.
+   * Carries the token's CURRENT nonce for `owner`: a permit is good once,
+   * and one signed against a stale nonce is refused by the token.
+   */
+  permitDigest(owner: string, value: bigint, deadline: bigint): Promise<TypedPayload>;
+  /** The permit a holder signs so the Issuer may burn `value` for a withdrawal. */
+  redeemPermitDigest(owner: string, value: bigint, deadline: bigint): Promise<TypedPayload>;
 }
 
 export function connect(cfg: SecurexConfig): Securex {
@@ -123,6 +248,15 @@ export function connect(cfg: SecurexConfig): Securex {
    * Observed on this chain: nonce 72 stranded behind an account already at 73.
    */
   const registrar = new ethers.NonceManager(new ethers.Wallet(cfg.registrarKey, provider));
+  return bind(cfg, provider, registrar);
+}
+
+/**
+ * The client over one provider and one registrar, in `cfg.token`. Everything
+ * per token lives here; the provider and the registrar's nonce counter are
+ * the caller's, so every token view shares them.
+ */
+function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: ethers.NonceManager): Securex {
   const RECEIPT_TIMEOUT_MS = cfg.receiptTimeoutMs ?? DEFAULT_RECEIPT_TIMEOUT_MS;
 
   const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI as unknown as string[], registrar);
@@ -130,6 +264,23 @@ export function connect(cfg: SecurexConfig): Securex {
 
   let cachedChainId: bigint | undefined;
   let cachedDecimals: number | undefined;
+  let cachedTokenName: string | undefined;
+  const tokenName = async (): Promise<string> => {
+    if (cachedTokenName === undefined) cachedTokenName = String(await token.name());
+    return cachedTokenName;
+  };
+  const asRegistrar = token.connect(registrar) as ethers.Contract;
+
+  const issuerContract = (): ethers.Contract => {
+    if (!cfg.issuer) throw new Error('no Issuer configured');
+    return new ethers.Contract(cfg.issuer, [
+      'function issue(address token, address to, uint256 amount, bytes32 origin, bytes32 depositRef)',
+      'function redeem(address token, address from, uint256 amount, bytes32 origin, bytes32 redemptionRef)',
+      'function backing(address token, bytes32 origin) view returns (uint256)',
+      'function redemptionUsed(bytes32 redemptionRef) view returns (bool)',
+      'function depositUsed(bytes32 depositRef) view returns (bool)',
+    ], registrar);
+  };
 
   const chainId = async (): Promise<bigint> => {
     if (cachedChainId === undefined) cachedChainId = (await provider.getNetwork()).chainId;
@@ -201,6 +352,11 @@ export function connect(cfg: SecurexConfig): Securex {
    * failed *because* of the retry. A timeout here means "unknown", not
    * "failed", and deciding to retry needs the deal's state, which is the
    * caller's to read.
+   *
+   * **The hash travels with a failure after broadcast.** An error from waiting
+   * on the receipt (a timeout, a revert, an RPC error) carries `txHash`, the
+   * transaction that was put on the wire, so the caller can ask what became
+   * of it later. An error from the send itself carries none: no hash is known.
    */
   const send = async (
     call: () => Promise<ethers.ContractTransactionResponse>,
@@ -217,7 +373,30 @@ export function connect(cfg: SecurexConfig): Securex {
       return { txHash: tx.hash };
     } catch (err) {
       registrar.reset();
+      // Added to the error as thrown: its message and type stay what callers already read.
+      if (err !== null && typeof err === 'object') Object.assign(err, { txHash: tx.hash });
       throw err;
+    }
+  };
+
+  /**
+   * Mint through the Issuer; a `depositRef` already used is done, not failed.
+   *
+   * Asked of the contract rather than read from the error: sends carry a
+   * fixed gas limit, so a revert is mined and its receipt has no reason.
+   */
+  const issueUnder = async (
+    to: string, amount: bigint, origin: string, depositRef: string,
+  ): Promise<{ txHash: string | null }> => {
+    const iss = issuerContract();
+    if ((await iss.depositUsed(depositRef)) as boolean) return { txHash: null };
+    try {
+      return await send(() =>
+        iss.issue(cfg.token, to, amount, origin, depositRef, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      );
+    } catch (e) {
+      if ((await iss.depositUsed(depositRef)) as boolean) return { txHash: null };
+      throw e;
     }
   };
 
@@ -225,12 +404,16 @@ export function connect(cfg: SecurexConfig): Securex {
     escrowAddress: cfg.escrow,
     tokenAddress: cfg.token,
     chainId,
+    // A second connect() would put a second nonce counter on the relay key:
+    // two counters on one account is the stranded-nonce failure described on
+    // `registrar`.
+    withToken: (t) => bind({ ...cfg, token: t }, provider, registrar),
 
     createDeal: (a) =>
       send(() =>
         escrow.create(
           a.dealId, a.buyer, a.seller, a.platform, cfg.token,
-          a.total, a.deadline, a.contentHash, a.commitments, a.content,
+          a.total, a.buffer, a.fee, a.deadline, a.contentHash, a.commitments, a.content,
           GAS_CREATE,
         ) as Promise<ethers.ContractTransactionResponse>,
       ),
@@ -263,8 +446,13 @@ export function connect(cfg: SecurexConfig): Securex {
       const erc20 = token.connect(funder) as ethers.Contract;
       const deal = await readDealVia(escrow, dealId);
 
+      // The price AND the guaranty fund: `fund` pulls both in one transfer.
+      // Read from the deal rather than passed in, so the approval is exactly
+      // what the escrow will take -- an approval for `total` alone would make
+      // `fund` revert, and one computed here independently could drift from
+      // the buffer the deal was actually created with.
       const approveTx = (await erc20.approve(
-        cfg.escrow, deal.total, GAS_CALL,
+        cfg.escrow, deal.total + deal.buffer, GAS_CALL,
       )) as ethers.ContractTransactionResponse;
       await awaitReceipt(approveTx);
 
@@ -275,6 +463,95 @@ export function connect(cfg: SecurexConfig): Securex {
       await awaitReceipt(tx);
       return { txHash: tx.hash };
     },
+
+    permitAndFund: async (dealId, owner, deadline, signature) => {
+      // The amount is read from the deal, never passed in: the permit must be
+      // for exactly what `fund` will pull, and the buyer signed that figure.
+      const deal = await readDealVia(escrow, dealId);
+      if (ethers.getAddress(owner) !== ethers.getAddress(deal.buyer)) {
+        throw new Error('the permit must come from the deal\'s buyer address');
+      }
+      const sig = ethers.Signature.from(signature);
+      await send(() =>
+        asRegistrar.permit(
+          owner, cfg.escrow, deal.total + deal.buffer, deadline, sig.v, sig.r, sig.s, GAS_CALL,
+        ) as Promise<ethers.ContractTransactionResponse>,
+      );
+      return send(() => escrow.fund(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>);
+    },
+
+    chargeBuffer: (dealId, to, amount, nonce, sigs) =>
+      send(() =>
+        escrow.chargeBuffer(dealId, to, amount, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      ),
+
+    permitAndTopUp: async (dealId, owner, amount, permitDeadline, permitSignature, nonce, topUpSignature) => {
+      // As permitAndFund: the permit must come from the deal's own buyer
+      // address, the one the escrow pulls from.
+      const deal = await readDealVia(escrow, dealId);
+      if (ethers.getAddress(owner) !== ethers.getAddress(deal.buyer)) {
+        throw new Error('the permit must come from the deal\'s buyer address');
+      }
+      const sig = ethers.Signature.from(permitSignature);
+      await send(() =>
+        asRegistrar.permit(
+          owner, cfg.escrow, amount, permitDeadline, sig.v, sig.r, sig.s, GAS_CALL,
+        ) as Promise<ethers.ContractTransactionResponse>,
+      );
+      return send(() =>
+        escrow.topUpBuffer(dealId, amount, nonce, topUpSignature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+      );
+    },
+
+    refundDeal: (dealId, nonce, sigs) =>
+      send(() => escrow.refund(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    cancelDeal: (dealId) =>
+      send(() => escrow.cancel(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    attestShareDestroyed: (dealId, nonce, signature) =>
+      send(() => escrow.attestShareDestroyed(dealId, nonce, signature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    purgeDeal: (dealId) =>
+      send(() => escrow.purge(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+
+    devnetIssue: async (to, amount, depositRef) => {
+      if ((await chainId()) !== DEVNET_CHAIN_ID) {
+        throw new Error(`test money is issued on the devnet (${DEVNET_CHAIN_ID}) only`);
+      }
+      return issueUnder(to, amount, DEVNET_TEST_ORIGIN, depositRef);
+    },
+
+    issueDeposit: (to, amount, origin, depositRef) => {
+      if (origin === DEVNET_TEST_ORIGIN) throw new Error('a real deposit cannot be minted as test money');
+      return issueUnder(to, amount, origin, depositRef);
+    },
+
+    redeemWithPermit: async (owner, amount, origin, redemptionRef, deadline, signature, permitValue = amount) => {
+      const iss = issuerContract();
+      if ((await iss.redemptionUsed(redemptionRef)) as boolean) return { txHash: null };
+      // A crash between the permit and the burn leaves the allowance in
+      // place and the permit's nonce spent, so the retry burns without it.
+      const allowance = (await token.allowance(owner, cfg.issuer)) as bigint;
+      if (allowance < amount) {
+        const sig = ethers.Signature.from(signature);
+        await send(() =>
+          asRegistrar.permit(owner, cfg.issuer, permitValue, deadline, sig.v, sig.r, sig.s, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        );
+      }
+      try {
+        return await send(() =>
+          iss.redeem(cfg.token, owner, amount, origin, redemptionRef, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        );
+      } catch (e) {
+        if ((await iss.redemptionUsed(redemptionRef)) as boolean) return { txHash: null };
+        throw e;
+      }
+    },
+
+    redemptionDone: async (redemptionRef) => (await issuerContract().redemptionUsed(redemptionRef)) as boolean,
+
+    backing: async (origin) => (await issuerContract().backing(cfg.token, origin)) as bigint,
 
     activateDeal: (dealId, nonce, sigs) =>
       send(() => escrow.activate(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
@@ -300,6 +577,37 @@ export function connect(cfg: SecurexConfig): Securex {
 
     releaseDigest: async (dealId, to, amount, nonce) =>
       releasePayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+
+    refundDigest: async (dealId, nonce) => refundPayload(await chainId(), cfg.escrow, dealId, nonce),
+    destroyDigest: async (dealId, nonce) => destroyPayload(await chainId(), cfg.escrow, dealId, nonce),
+
+    chargeBufferDigest: async (dealId, to, amount, nonce) =>
+      chargeBufferPayload(await chainId(), cfg.escrow, dealId, to, amount, nonce),
+
+    topUpBufferDigest: async (dealId, amount, nonce) =>
+      topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
+
+    nonceUsed: async (dealId, op, nonce) => {
+      // Thrown on, not asked: an unknown tag would read false for a step that landed.
+      if (!Object.prototype.hasOwnProperty.call(ESCROW_OP, op)) throw new Error(`no nonce domain for operation ${String(op)}`);
+      return (await escrow.nonceUsed(dealId, ESCROW_OP[op], nonce)) as boolean;
+    },
+
+    chargeOf: (dealId, nonce) => findCharge(provider, cfg.escrow, dealId, nonce),
+
+    permitDigest: async (owner, value, deadline) =>
+      permitPayload(
+        await chainId(), cfg.token, await tokenName(),
+        owner, cfg.escrow, value, (await token.nonces(owner)) as bigint, deadline,
+      ),
+
+    redeemPermitDigest: async (owner, value, deadline) => {
+      if (!cfg.issuer) throw new Error('no Issuer configured');
+      return permitPayload(
+        await chainId(), cfg.token, await tokenName(),
+        owner, cfg.issuer, value, (await token.nonces(owner)) as bigint, deadline,
+      );
+    },
   };
 }
 
@@ -318,7 +626,9 @@ async function readDealVia(escrow: ethers.Contract, dealId: string): Promise<Dea
   }
   return {
     buyer: d.buyer, seller: d.seller, platform: d.platform, token: d.token,
-    total: d.total, released: d.released, deadline: d.deadline,
+    total: d.total, released: d.released,
+    buffer: d.buffer, fee: d.fee, bufferSpent: d.bufferSpent,
+    deadline: d.deadline,
     state: name, contentHash: d.contentHash,
   };
 }

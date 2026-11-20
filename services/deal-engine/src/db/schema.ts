@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigserial, boolean, unique, uniqueIndex, index, numeric } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigint, bigserial, boolean, unique, uniqueIndex, index, numeric, date } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
@@ -24,6 +24,9 @@ export const deals = pgTable('deals', {
   escrowAddress: text('escrow_address'),
   // Persisted deal context (the booleans the state machine guards read)
   context: jsonb('context').notNull(),
+  // The chain this deal settles on, fixed at creation -- see chain-wallets.ts
+  // chainOf. Not the deployment's CHAIN setting, which only decides new deals.
+  settlementChain: text('settlement_chain').notNull().default('stellar'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   feeAmount: numeric('fee_amount', { precision: 20, scale: 7 }),
@@ -50,8 +53,20 @@ export const deals = pgTable('deals', {
   // Settlement rail chosen at creation — CRYPTO funds/pays automatically as
   // today; FIAT defers funding to a dealId-scoped bank transfer (buyer side)
   // or queues a manual wire for operator traceability (seller payout side).
-  fundingMethod: text('funding_method').notNull().default('CRYPTO'), // CRYPTO | FIAT
-  payoutMethod: text('payout_method').notNull().default('CRYPTO'),  // CRYPTO | FIAT
+  /** PUBLIC | SECURE, stamped at creation from the parties' shared mode. Never changes. */
+  privacy: text('privacy').notNull().default('SECURE'),
+  /** FIAT | CRYPTO. Funding and payout always use the same rail. */
+  rail: text('rail').notNull().default('CRYPTO'),
+  /** Fiat deals: ISO 4217 code. */
+  currency: text('currency'),
+  /** Fiat deals: the bank holding the deal's currency at creation; never changed. */
+  bankId: uuid('bank_id'),
+  /** Public crypto deals: the rails Network the money comes in and goes out on. */
+  chain: text('chain'),
+  buyerBankAccountId: uuid('buyer_bank_account_id'),
+  sellerBankAccountId: uuid('seller_bank_account_id'),
+  buyerRefundWallet: text('buyer_refund_wallet'),
+  sellerPayoutWallet: text('seller_payout_wallet'),
   // Ancillary-cost buffer: 10% of totalAmount, funded alongside the invoice,
   // returned to the buyer at COMPLETED if unused.
   bufferAmount: numeric('buffer_amount', { precision: 20, scale: 7 }),
@@ -64,6 +79,12 @@ export const deals = pgTable('deals', {
   // first ancillary payment, and one marked 'POOLED' whose contract holds the
   // money would pay out of a pool that was never funded for it.
   bufferLocation: text('buffer_location').notNull().default('POOLED'),
+  /** When the deal was erased for good: its amounts blanked, its records deleted, its key destroyed. */
+  erasedAt: timestamp('erased_at', { withTimezone: true }),
+  /** Compliance fields a party must give to open a deal: the goods' HS code and where they go from and to. */
+  hsCode: text('hs_code'),
+  originCountry: text('origin_country'),
+  destinationCountry: text('destination_country'),
 });
 
 // Line-item ledger for every debit against a deal's slice of the pooled
@@ -165,6 +186,57 @@ export const withdrawalDestinations = pgTable('withdrawal_destinations', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const bankAccounts = pgTable('bank_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  holderName: text('holder_name').notNull(),
+  accountNumber: text('account_number').notNull(),
+  bic: text('bic'),
+  bankName: text('bank_name'),
+  currency: text('currency').notNull(),
+  label: text('label'),
+  /** Set by a SettlX operator after checking the holder against KYC; cleared by any edit. */
+  verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  verifiedBy: uuid('verified_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Partner banks (platform modes part C): each holds fiat currencies, confirms
+ * the wires that arrive for its deals and sends the ones they pay out. Its
+ * operators are those of the institution named by its code.
+ */
+export const bankPartners = pgTable('bank_partners', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  accountHolder: text('account_holder').notNull(),
+  accountNumber: text('account_number').notNull(),
+  bic: text('bic'),
+  bankName: text('bank_name').notNull(),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** The currencies fiat deals may be in, each held by one partner bank. */
+export const fiatCurrencies = pgTable('fiat_currencies', {
+  code: text('code').primaryKey(),
+  addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  addedBy: uuid('added_by'),
+  bankId: uuid('bank_id').notNull(),
+  /** The currency's mirror token on SecureX, written once by `npm run fiat:token`; null until then, and not offered. */
+  token: text('token'),
+});
+
+/** Platform settings SettlX keeps in the admin interface (deal fees, in basis points). */
+export const platformSettings = pgTable('platform_settings', {
+  key: text('key').primaryKey(),
+  value: integer('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: uuid('updated_by'),
+});
+
 // Bank-transfer funding requests: manual-reconciliation rail (no real banking
 // partner is integrated) — a customer declares an incoming wire with a unique
 // reference, an operator matches it against the real bank statement and
@@ -191,6 +263,131 @@ export const bankTransferRequests = pgTable('bank_transfer_requests', {
   mintTxHash: text('mint_tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * The wire a public fiat deal's buyer is asked to send (platform modes part
+ * C): one per deal, with a reference of its own for the transfer's memo, to
+ * the bank that holds the deal's currency. What arrives is issued to
+ * `recipient`, the buyer's deal address.
+ */
+export const fiatExpectedWires = pgTable('fiat_expected_wires', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull().unique(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  /** `SXW-` and 8 upper-case hex digits. */
+  reference: text('reference').notNull().unique(),
+  /** Bank money, whole cents: the smallest wire whose issue covers the deal's funding. */
+  expectedAmount: numeric('expected_amount', { precision: 20, scale: 2 }).notNull(),
+  recipient: text('recipient').notNull(),
+  buyerSentAt: timestamp('buyer_sent_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A wire the bank saw land on its custody account, confirmed by the bank's
+ * own operator. One row per bank transaction: (bank, bank reference) is
+ * unique in the database, so an arrival is confirmed at most once. A
+ * CONFIRMED arrival issues `issued` base units (its amount less 0.2%) to the
+ * expected wire's recipient, once, with the arrival's id as the Issuer's
+ * depositRef; an UNMATCHED one names no deal and issues nothing, and is
+ * RETURNED once the bank has sent it back.
+ */
+export const fiatArrivals = pgTable('fiat_arrivals', {
+  id: uuid('id').primaryKey(),
+  bankId: uuid('bank_id').notNull(),
+  expectedId: uuid('expected_id'),
+  dealId: uuid('deal_id'),
+  currency: text('currency').notNull(),
+  amount: numeric('amount', { precision: 20, scale: 2 }).notNull(),
+  valueDate: date('value_date', { mode: 'string' }).notNull(),
+  bankRef: text('bank_ref').notNull(),
+  status: text('status').notNull(),            // CONFIRMED | UNMATCHED | RETURNED
+  /** MANUAL: the bank's operator. A bank API or arrival notice later confirms through the same step. */
+  source: text('source').notNull().default('MANUAL'),
+  /** Base units issued (amount less 0.2%), and the fee kept; null on an unmatched wire. */
+  issued: text('issued'),
+  fee: text('fee'),
+  issueTx: text('issue_tx'),
+  issuedAt: timestamp('issued_at', { withTimezone: true }),
+  note: text('note'),
+  confirmedBy: uuid('confirmed_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  bankRef: unique('fiat_arrivals_bank_ref_unique').on(t.bankId, t.bankRef),
+  byDeal: index('fiat_arrivals_deal_idx').on(t.dealId),
+}));
+
+/**
+ * A wire a public fiat deal pays out (to the seller) or refunds (to the
+ * buyer), sent by the bank holding the deal's currency (fiat/payouts.ts). One
+ * order per collection from a deal address: `collectRef` (the collecting
+ * transfer's `tx:logIndex`) is unique, so a collection never becomes two
+ * orders. Amounts are the mirror token's base units; `net` is always a whole
+ * number of cents. QUEUED until the bank's operator marks it SENT, which burns
+ * `gross`; RETURNED if it bounced, which issues `gross` again and HOLDs it
+ * until the account is verified again; HELD while the account cannot be paid.
+ * Dust (net under a cent) is recorded SENT by 'SYSTEM': burned, kept as fee.
+ */
+export const fiatWireOrders = pgTable('fiat_wire_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  party: text('party').notNull(),              // SELLER | BUYER
+  userId: uuid('user_id').notNull(),
+  bankAccountId: uuid('bank_account_id').notNull(),
+  purpose: text('purpose').notNull(),          // PAYOUT | REFUND
+  reason: text('reason'),                      // a refund's: OVERPAYMENT | BUFFER | REFUND
+  milestoneSeq: integer('milestone_seq'),
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  status: text('status').notNull().default('QUEUED'),   // QUEUED | SENT | RETURNED | HELD
+  heldReason: text('held_reason'),             // ACCOUNT | RETURNED
+  /** The bank's own reference for the wire it sent, canonical (fiat/amounts.ts canonicalBankRef). */
+  bankRef: text('bank_ref'),
+  sentDate: date('sent_date', { mode: 'string' }),
+  /** The operator who marked it sent, or 'SYSTEM' (fiat/payouts.ts SYSTEM_SENT) for dust kept as fee, never wired. */
+  sentBy: text('sent_by'),
+  /** How many times it was marked sent: each attempt burns, and re-issues, under references of its own. */
+  attempt: integer('attempt').notNull().default(0),
+  burnTx: text('burn_tx'),
+  burnedAt: timestamp('burned_at', { withTimezone: true }),
+  returnedAt: timestamp('returned_at', { withTimezone: true }),
+  reissueTx: text('reissue_tx'),
+  reissuedAt: timestamp('reissued_at', { withTimezone: true }),
+  collectRef: text('collect_ref').notNull().unique(),
+  collectTx: text('collect_tx').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byDeal: index('fiat_wire_orders_deal_idx').on(t.dealId),
+  byStatus: index('fiat_wire_orders_status_idx').on(t.status),
+}));
+
+/**
+ * The balance a bank's operator reports its custody account holds for a
+ * currency, as of a date (fiat/backing.ts), with what the account was
+ * expected to hold when it was reported: the latest per bank and currency is
+ * compared with that, so money moving after it shows no difference. Every
+ * report is kept.
+ */
+export const fiatCustodyReports = pgTable('fiat_custody_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  bankId: uuid('bank_id').notNull(),
+  currency: text('currency').notNull(),
+  /** Bank money, whole cents. */
+  balance: numeric('balance', { precision: 20, scale: 2 }).notNull(),
+  asOf: date('as_of', { mode: 'string' }).notNull(),
+  /** What the account should have held when the report was recorded, whole cents, either sign. */
+  expectedCustody: numeric('expected_custody', { precision: 20, scale: 2 }).notNull(),
+  reportedBy: uuid('reported_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byBank: index('fiat_custody_reports_bank_idx').on(t.bankId, t.currency, t.createdAt),
+}));
 
 export const releaseProposals = pgTable('release_proposals', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -259,6 +456,10 @@ export const customers = pgTable('customers', {
   userId: uuid('user_id').notNull(),
   party: text('party').notNull(),       // 'BUYER' | 'SELLER'
   displayName: text('display_name'),
+  /** PUBLIC | SECURE. Set only by a SettlX operator. New users are public. */
+  mode: text('mode').notNull().default('PUBLIC'),
+  /** FIAT | CRYPTO | BOTH. Chosen by the user; a secure user is CRYPTO. */
+  rails: text('rails').notNull().default('CRYPTO'),
   /** As on `operators`. A customer can be issued a temporary password too. */
   mustChangePassword: boolean('must_change_password').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -282,6 +483,15 @@ export const milestones = pgTable('milestones', {
   txHash: text('tx_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  // Inspection terms (inspections/): set by the buyer while DRAFT, the site and
+  // window by the seller (or the buyer) until the seller accepts; fixed after.
+  inspectionRequired: boolean('inspection_required').notNull().default(false),
+  inspectionScopes: jsonb('inspection_scopes').notNull().default([]),
+  inspectionCriteria: jsonb('inspection_criteria'),     // sealed: crypto/schema-map.ts
+  inspectionGoods: jsonb('inspection_goods'),           // { quantity, unit, packing, packingDetail }, sealed
+  inspectionSite: jsonb('inspection_site'),             // sealed: crypto/schema-map.ts
+  inspectionWindow: jsonb('inspection_window'),         // { from, to }, ISO dates
+  inspectionWaivedAt: timestamp('inspection_waived_at', { withTimezone: true }),
 });
 
 export const dealDocuments = pgTable('deal_documents', {
@@ -358,10 +568,27 @@ export const sellerInvites = pgTable('seller_invites', {
   name: text('name').notNull(),
   userId: uuid('user_id').notNull(),
   invitedBy: uuid('invited_by'),
+  // The inviting buyer's mode when the invitation was sent (platform modes):
+  // SECURE means the invitee waits for SettlX to make them secure.
+  forMode: text('for_mode'),
   status: text('status').notNull().default('PENDING'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// What buyer and seller signed for each step of a SecureX deal -- see
+// drizzle/0024_securex_signatures.sql and securex/actions.ts.
+export const securexSignatures = pgTable('securex_signatures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  action: text('action').notNull(),
+  party: text('party').notNull(),
+  signature: text('signature').notNull(),
+  meta: jsonb('meta'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  uniqDealActionParty: unique('securex_signatures_deal_action_party_key').on(t.dealId, t.action, t.party),
+}));
 
 export const signingKeys = pgTable('signing_keys', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -371,6 +598,8 @@ export const signingKeys = pgTable('signing_keys', {
   publicKeyJwk: jsonb('public_key_jwk').notNull(),
   label: text('label'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** A SecureX deal address: set once the deal is over and its money is back in the company's account. */
+  closedAt: timestamp('closed_at', { withTimezone: true }),
 }, (t) => ({
   uniqSubjectDeal: unique().on(t.subjectId, t.dealId),
 }));
@@ -488,6 +717,126 @@ export const inspectionMissions = pgTable('inspection_missions', {
   uniqMilestone: unique('inspection_missions_milestone_key').on(t.milestoneId),
 }));
 
+// Inspections ordered through Outspection (drizzle/0037_inspection_orders.sql).
+// One live order per inspected milestone; `chargeSlot` gives each order of a
+// milestone its own guaranty-fund charge nonce (securex/nonces.ts).
+export const inspectionOrders = pgTable('inspection_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  milestoneSeq: integer('milestone_seq').notNull(),
+  provider: text('provider').notNull().default('manual'),   // manual | outspection
+  externalRef: text('external_ref'),                         // Outspection's request id
+  status: text('status').notNull().default('REQUESTED'),
+  acceptedOfferId: uuid('accepted_offer_id'),
+  feeAmount: numeric('fee_amount', { precision: 20, scale: 2 }),
+  chargeSlot: integer('charge_slot').notNull(),
+  chargeTx: text('charge_tx'),
+  // When the fund charge was last tried, and the hash of the one left in flight: what tells a charge still settling from one lost.
+  chargeAttemptAt: timestamp('charge_attempt_at', { withTimezone: true }),
+  chargePendingTx: text('charge_pending_tx'),
+  scheduledFor: date('scheduled_for'),
+  verdict: text('verdict'),                                  // PASS | CONDITIONAL | FAIL
+  conditionalAcceptedAt: timestamp('conditional_accepted_at', { withTimezone: true }),
+  cancellationFee: numeric('cancellation_fee', { precision: 20, scale: 2 }),
+  // What a cancellation after acceptance leaves owing the buyer, paid back by
+  // SettlX outside the escrow (it cannot put money back into the fund).
+  refundDue: numeric('refund_due', { precision: 20, scale: 2 }),
+  refundPaidAt: timestamp('refund_paid_at', { withTimezone: true }),
+  refundRef: text('refund_ref'),                            // the payment's bank reference or transaction
+  inviteList: jsonb('invite_list').notNull().default([]),   // API phase: inspectors the buyer invites
+  reinspectionOf: uuid('reinspection_of'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  liveUniq: uniqueIndex('inspection_orders_live_uniq').on(t.dealId, t.milestoneSeq)
+    .where(sql`status not in ('CLOSED', 'CANCELLED')`),
+  slotUniq: unique('inspection_orders_slot_unique').on(t.dealId, t.milestoneSeq, t.chargeSlot),
+  byStatus: index('inspection_orders_status_idx').on(t.status),
+}));
+
+export const inspectionOffers = pgTable('inspection_offers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orderId: uuid('order_id').notNull(),
+  // Denormalised from the order: it derives the per-deal key, and erasure deletes by it.
+  dealId: uuid('deal_id').notNull(),
+  company: text('company').notNull(),
+  providerRef: text('provider_ref'),
+  price: numeric('price', { precision: 20, scale: 2 }).notNull(),
+  currency: text('currency').notNull(),
+  includes: text('includes'),
+  excludes: text('excludes'),
+  proposedDate: date('proposed_date'),
+  accreditation: text('accreditation'),
+  rating: numeric('rating', { precision: 3, scale: 2 }),
+  validUntil: date('valid_until'),
+  status: text('status').notNull().default('OPEN'),          // OPEN | ACCEPTED | DECLINED | EXPIRED
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byOrder: index('inspection_offers_order_idx').on(t.orderId),
+}));
+
+export const inspectionResults = pgTable('inspection_results', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orderId: uuid('order_id').notNull(),
+  dealId: uuid('deal_id').notNull(),
+  // The criterion's place in the milestone's list: rows written in one
+  // transaction share created_at, so it cannot order them.
+  position: integer('position').notNull(),
+  criterion: text('criterion').notNull(),
+  measured: text('measured').notNull(),
+  limit: text('limit_value'),
+  ok: boolean('ok').notNull(),
+  comment: text('comment'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byOrder: index('inspection_results_order_idx').on(t.orderId),
+}));
+
+export const inspectionFiles = pgTable('inspection_files', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  orderId: uuid('order_id').notNull(),
+  dealId: uuid('deal_id').notNull(),
+  kind: text('kind').notNull(),                              // REPORT_PDF | PHOTO | LAB_CERT | OTHER
+  filename: text('filename').notNull(),
+  // `<scheme>:<key>` in the private blob store (blob-store.ts), like LC documents.
+  storageRef: text('storage_ref').notNull(),
+  iv: text('iv').notNull(),
+  authTag: text('auth_tag').notNull(),
+  sha256: text('sha256').notNull(),                          // of the plaintext; anchored in the audit chain
+  version: integer('version').notNull(),
+  uploadedBy: text('uploaded_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  versionUniq: unique('inspection_files_version_unique').on(t.orderId, t.kind, t.version),
+  byDeal: index('inspection_files_deal_idx').on(t.dealId),
+}));
+
+// A buyer adding to a live SecureX deal's guaranty fund (securex/top-up.ts).
+// `seq` picks the TopUpBuffer nonce (securex/nonces.ts NONCE.topUp) and is
+// kept across retries, so a top-up lands at most once (drizzle/0038).
+export const fundTopUps = pgTable('fund_top_ups', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  amountBase: text('amount_base').notNull(),               // the token's base units
+  status: text('status').notNull().default('SIGNED'),       // SIGNED | DONE | UNCONFIRMED | FAILED | VOID
+  source: text('source'),                                    // DEAL_ADDRESS | ACCOUNT | TEST_MONEY | ALREADY_LANDED
+  permitDeadline: bigint('permit_deadline', { mode: 'number' }).notNull(),
+  permitSignature: text('permit_signature').notNull(),
+  topUpSignature: text('top_up_signature').notNull(),
+  // Each hot-wallet transfer sent for it, { tx, nonce, amount }, written before it is broadcast.
+  hotTransfers: jsonb('hot_transfers').notNull().default(sql`'[]'::jsonb`),
+  // Whoever holds the row (securex/settlement.ts TopUpHold): written by its insert and by each claim of it.
+  claim: uuid('claim').notNull().defaultRandom(),
+  txHash: text('tx_hash'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  seqUniq: unique('fund_top_ups_deal_seq_unique').on(t.dealId, t.seq),
+  onePending: uniqueIndex('fund_top_ups_pending_uniq').on(t.dealId).where(sql`status in ('SIGNED', 'UNCONFIRMED')`),
+}));
+
 export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   id: uuid('id').primaryKey().defaultRandom(),
   presentationId: uuid('presentation_id').notNull(),
@@ -555,6 +904,28 @@ export const kycSubmissions = pgTable('kyc_submissions', {
   // permanently retrievable by anyone who learns a hash.
   documentRef: text('document_ref'),
   documentSha256: text('document_sha256'),
+  // The back of an ID card, where its MRZ is. Same treatment as the front.
+  documentBackRef: text('document_back_ref'),
+  documentBackSha256: text('document_back_sha256'),
+  // What the server read off the document and how it compares with the
+  // typed details (kyc/document-check.ts). Encrypted: it holds the name and
+  // birth date as printed.
+  documentCheck: text('document_check'),
+  // Screening against the official sanctions lists (kyc/sanctions/).
+  // Encrypted, never shown to the applicant.
+  sanctionsCheck: text('sanctions_check'),
+  // The selfie check (kyc/face/): one straight-on photo, stored like the
+  // document, and what the server measured. Encrypted.
+  selfieRef: text('selfie_ref'),
+  selfieSha256: text('selfie_sha256'),
+  livenessCheck: text('liveness_check'),
+
+  // Know your business (kyc/kyb.ts). The country and LEI are compared and
+  // looked up, so they stay readable; what the registry said is encrypted.
+  companyCountry: text('company_country'),
+  lei: text('lei'),
+  registryCheck: text('registry_check'),
+  ownersDeclaredAt: timestamp('owners_declared_at', { withTimezone: true }),
 
   reviewedBy: text('reviewed_by'),
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
@@ -564,6 +935,74 @@ export const kycSubmissions = pgTable('kyc_submissions', {
 }, (t) => ({
   byStatus: index('kyc_submissions_status_idx').on(t.status),
 }));
+
+/**
+ * A company's documents for KYB (kyc/kyb.ts): registry extract, articles,
+ * ownership register. One of each kind; a new upload replaces the old.
+ * The files are sealed and stored exactly like identity documents.
+ */
+export const kybDocuments = pgTable('kyb_documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  submissionId: uuid('submission_id').notNull().references(() => kycSubmissions.id, { onDelete: 'cascade' }),
+  // The applicant: their key seals the file.
+  userId: uuid('user_id').notNull(),
+  kind: text('kind').notNull(),
+  documentRef: text('document_ref').notNull(),
+  documentSha256: text('document_sha256').notNull(),
+  uploadedAt: timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  oneOfEachKind: unique('kyb_documents_submission_kind_unique').on(t.submissionId, t.kind),
+}));
+
+/**
+ * A company's beneficial owners and directors (kyc/kyb.ts), each with an
+ * identity document. Encrypted under the applicant's key, like the
+ * applicant's own details; `nationality` stays readable because the
+ * screening compares it.
+ */
+export const kybPeople = pgTable('kyb_people', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  submissionId: uuid('submission_id').notNull().references(() => kycSubmissions.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull(),
+  isOwner: boolean('is_owner').notNull().default(false),
+  isDirector: boolean('is_director').notNull().default(false),
+  sharePct: numeric('share_pct', { precision: 5, scale: 2 }),
+  legalName: text('legal_name'),
+  dateOfBirth: text('date_of_birth'),
+  nationality: text('nationality'),
+  documentType: text('document_type'),
+  documentNumber: text('document_number'),
+  documentRef: text('document_ref'),
+  documentSha256: text('document_sha256'),
+  documentBackRef: text('document_back_ref'),
+  documentBackSha256: text('document_back_sha256'),
+  documentCheck: text('document_check'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  bySubmission: index('kyb_people_submission_idx').on(t.submissionId),
+}));
+
+/**
+ * Politically exposed persons from OpenSanctions (kyc/pep/). Loaded into a
+ * staging table and swapped in whole on each refresh; written and read with
+ * raw SQL only.
+ */
+export const pepEntries = pgTable('pep_entries', {
+  ref: text('ref').primaryKey(),
+  names: text('names').array().notNull(),
+  birthYears: integer('birth_years').array().notNull().default(sql`'{}'`),
+  countries: text('countries').array().notNull().default(sql`'{}'`),
+  positions: text('positions').notNull().default(''),
+  keys: text('keys').array().notNull(),
+});
+
+export const pepMeta = pgTable('pep_meta', {
+  id: integer('id').primaryKey(),
+  fetchedAt: timestamp('fetched_at', { withTimezone: true }),
+  etag: text('etag'),
+  entries: integer('entries').notNull().default(0),
+});
 
 /**
  * One key vault per user: the passphrase-wrapped vault secret, plus the three
@@ -601,3 +1040,271 @@ export const userVaults = pgTable('user_vaults', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * A declared intention to bring value onto SecureX from a public chain.
+ *
+ * A deposit arriving on an origin chain carries an `accountRef` and nothing
+ * else -- the escrow contract is never told who anybody is, deliberately,
+ * because the chain should not carry identity. This is what maps that
+ * reference back to an account. Without a row here the watcher sees a real
+ * payment it cannot place, and its only correct response is to stop and wait.
+ *
+ * It does NOT authorise a mint. A confirmed deposit on the origin chain does
+ * that, and nothing else: an intent with no payment behind it credits nobody,
+ * and a user who declares 1000 and sends 900 is credited 900. The collateral
+ * is what is real; the declaration is a statement of plan and a record of the
+ * quote they were shown.
+ */
+export const depositIntents = pgTable('deposit_intents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  /**
+   * The opaque handle the depositor puts on chain.
+   *
+   * Unique, and random rather than derived from the user id: a reference
+   * anyone could compute from an account would let an observer of the public
+   * chain link every deposit to one customer, which is the privacy this
+   * handle exists to provide.
+   */
+  accountRef: text('account_ref').notNull().unique(),
+  /** The Issuer's bucket key for the origin chain. Decides where the
+   *  collateral sits, and therefore where it can later be withdrawn. */
+  origin: text('origin').notNull(),
+  currency: text('currency').notNull(),
+  declaredAmount: numeric('declared_amount', { precision: 38, scale: 6 }).notNull(),
+  quotedFee: numeric('quoted_fee', { precision: 38, scale: 6 }).notNull(),
+  quotedNet: numeric('quoted_net', { precision: 38, scale: 6 }).notNull(),
+  /**
+   * AWAITING -> CREDITED, or AWAITING -> EXPIRED.
+   *
+   * EXPIRED closes the quote, not the reference. A payment arriving after
+   * expiry is still that user's money and is still credited.
+   */
+  status: text('status').notNull().default('AWAITING'),
+  creditedAmount: numeric('credited_amount', { precision: 38, scale: 6 }),
+  /** The origin chain's own identifier for the payment that credited this. */
+  depositRef: text('deposit_ref'),
+  creditedAt: timestamp('credited_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** The deal this deposit funds, when it was opened from one. */
+  dealId: uuid('deal_id'),
+  /** The SecureX address the mint goes to: the buyer's deal address. */
+  recipient: text('recipient'),
+  /** Which rail: 'stellar-testnet'. */
+  network: text('network'),
+  /** How far the watcher has read this deposit account's payments. */
+  cursor: text('cursor'),
+}, (t) => ({
+  byAccountRef: index('deposit_intents_account_ref_idx').on(t.accountRef),
+  byUserStatus: index('deposit_intents_user_status_idx').on(t.userId, t.status),
+  byDeal: index('deposit_intents_deal_idx').on(t.dealId),
+}));
+
+/**
+ * One payment credited to a deposit, and whether its money has been swept.
+ * Unique on the payment's reference, as the Issuer's mint is.
+ */
+export const railDepositCredits = pgTable('rail_deposit_credits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  intentId: uuid('intent_id').notNull(),
+  depositRef: text('deposit_ref').notNull().unique(),
+  /** Base units: what arrived, the 0.2% fee, what was minted. */
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  mintTx: text('mint_tx'),
+  sweepTx: text('sweep_tx'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byIntent: index('rail_deposit_credits_intent_idx').on(t.intentId),
+}));
+
+/**
+ * Each erasable deal's own secret, which its encryption key is derived from
+ * together with the root key (see crypto/key-service.ts). Erasing the deal
+ * nulls the secret and records when: the key can never be derived again.
+ */
+export const dealSecrets = pgTable('deal_secrets', {
+  dealId: uuid('deal_id').primaryKey(),
+  secret: text('secret'),
+  erasedAt: timestamp('erased_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * The wallets a rail's reserves are spread over: capped, 2-of-3, delayed, and
+ * rotated to fresh ones every month (see rails/reserves/).
+ * ANNOUNCED -> ACTIVE -> ROTATING (its replacement exists) -> RETIRED (empty).
+ * QUARANTINED: built with a stamped pair that is not SettlX's (the multisig
+ * changed the keys); in no plan, left for a human (rails/reserves/runner.ts).
+ */
+export const railVaults = pgTable('rail_vaults', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  network: text('network').notNull(),
+  address: text('address').notNull(),
+  /** The three owner addresses / public keys; two sign a transfer out. */
+  owners: jsonb('owners').notNull(),
+  status: text('status').notNull(),
+  /** When the vault may receive and send: after the registry's delay. */
+  activeAt: timestamp('active_at', { withTimezone: true }).notNull(),
+  /** The vault this one replaces in a rotation. */
+  replaces: uuid('replaces'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  retiredAt: timestamp('retired_at', { withTimezone: true }),
+});
+
+/**
+ * The deal-engine's own owner key (owner 0) of each vault, encrypted under
+ * the platform's global key. Owners 1 and 2 (co-signer, cold) are never
+ * stored here. Pre-v2 vaults had three rows each; migrate-custody-v2.ts
+ * removes them.
+ */
+export const railVaultKeys = pgTable('rail_vault_keys', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  vaultId: uuid('vault_id').notNull(),
+  owner: text('owner').notNull(),
+  secret: text('secret').notNull(),
+});
+
+/**
+ * A transfer out of a vault: proposed with two owner signatures, runnable
+ * after the delay, cancellable by one owner until then.
+ * PROPOSED -> EXECUTED | CANCELLED (FAILED when it could not be proposed).
+ */
+export const railVaultMoves = pgTable('rail_vault_moves', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  network: text('network').notNull(),
+  fromVault: uuid('from_vault').notNull(),
+  toAddress: text('to_address').notNull(),
+  toVault: uuid('to_vault'),
+  amount: text('amount').notNull(),
+  /** REFILL (to the payout wallet) | ROTATION (to its replacement) | SPREAD (to another vault). */
+  reason: text('reason').notNull(),
+  status: text('status').notNull(),
+  readyAt: timestamp('ready_at', { withTimezone: true }).notNull(),
+  /** The transfer's salt or memo: what makes it once-only on the chain. */
+  ref: text('ref').notNull(),
+  /** Stellar: the pre-signed transaction, valid only after the delay. */
+  signed: text('signed'),
+  proposeTx: text('propose_tx'),
+  executeTx: text('execute_tx'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * What anti-money-laundering rules require be kept about a deal, kept APART
+ * from the deal: the parties and their verified identities, the amounts and
+ * dates, the goods and the countries they travel between, the screening
+ * results, and every transaction on every chain with its addresses.
+ *
+ * Encrypted under the compliance key (its own root, and this record's own
+ * secret), readable only by compliance, every read logged. Kept until
+ * `retainUntil`, then destroyed verifiably: the secret is deleted, so the
+ * record can never be decrypted again. Erasing a deal never touches it.
+ */
+export const complianceRecords = pgTable('compliance_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull().unique(),
+  secret: text('secret'),
+  payload: text('payload'),
+  version: integer('version').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  retainUntil: timestamp('retain_until', { withTimezone: true }),
+  destroyedAt: timestamp('destroyed_at', { withTimezone: true }),
+});
+
+/** Every read of a compliance record: who, why, when. */
+export const complianceAccess = pgTable('compliance_access', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  recordId: uuid('record_id').notNull(),
+  dealId: uuid('deal_id').notNull(),
+  actor: text('actor').notNull(),
+  reason: text('reason').notNull(),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** How far a rail's watcher has read a chain, and the hash it saw there (to catch a reorg). */
+export const railCursors = pgTable('rail_cursors', {
+  name: text('name').primaryKey(),
+  block: integer('block').notNull(),
+  hash: text('hash').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A withdrawal from a SecureX deal address to another chain.
+ * REQUESTED -> BURNED -> PAID, or -> FAILED before anything was burned.
+ * A public deal's payout or refund (purpose PUBLIC_*) is HELD instead of
+ * FAILED or STUCK, and retried (rails/withdrawals.ts).
+ */
+export const securexWithdrawals = pgTable('securex_withdrawals', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** Null for a withdrawal from the company's SecureX account (burned from the hot wallet). */
+  dealId: uuid('deal_id'),
+  userId: uuid('user_id').notNull(),
+  party: text('party').notNull(),
+  holder: text('holder').notNull(),
+  network: text('network').notNull(),
+  destination: text('destination').notNull(),
+  /** Base units: burned on SecureX, the 0.2% fee, paid out. */
+  gross: text('gross').notNull(),
+  fee: text('fee').notNull(),
+  net: text('net').notNull(),
+  redemptionRef: text('redemption_ref').notNull().unique(),
+  permitDeadline: text('permit_deadline').notNull(),
+  permitSignature: text('permit_signature').notNull(),
+  /** The holder's signature over where the money goes. */
+  intentSignature: text('intent_signature').notNull(),
+  /** EVM only: the nonce the payout contract's reference is built from. */
+  payoutNonce: text('payout_nonce'),
+  /** The legs of one withdrawal split across rails share a batch... */
+  batchId: uuid('batch_id'),
+  /** ...and one permit, for their total. Null: the permit is for this leg alone. */
+  permitValue: text('permit_value'),
+  status: text('status').notNull().default('REQUESTED'),
+  /** Failed payout attempts; STUCK after enough (rails/withdrawals.ts). */
+  attempts: integer('attempts').notNull().default(0),
+  burnTx: text('burn_tx'),
+  payTx: text('pay_tx'),
+  error: text('error'),
+  /** ACCOUNT, or PUBLIC_PAYOUT / PUBLIC_REFUND: a public deal paying a party's stamped wallet (rails/public-payouts.ts). */
+  purpose: text('purpose').notNull().default('ACCOUNT'),
+  /** PUBLIC_PAYOUT: the latest milestone released when it was collected. */
+  milestoneSeq: integer('milestone_seq'),
+  /** PUBLIC_REFUND: OVERPAYMENT, BUFFER or REFUND, best effort from the escrow's state when collected; else null. */
+  reason: text('reason'),
+  /** PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each. */
+  collectRef: text('collect_ref').unique(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byDeal: index('securex_withdrawals_deal_idx').on(t.dealId),
+  byStatus: index('securex_withdrawals_status_idx').on(t.status),
+}));
+
+/**
+ * A company's SecureX account: its balance is the sum of these rows; the money
+ * itself is in the platform's SecureX hot wallet. Every movement is here once:
+ * (kind, ref) is unique. Amounts in money, signed (credits positive).
+ * See docs/superpowers/plans/2026-10-27-securex-accounts.md.
+ */
+export const accountEntries = pgTable('account_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+  kind: text('kind').notNull(),
+  amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
+  currency: text('currency').notNull().default('USDC'),
+  ref: text('ref').notNull(),
+  dealId: uuid('deal_id'),
+  network: text('network'),
+  tx: text('tx'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  kindRef: uniqueIndex('account_entries_kind_ref_unique').on(t.kind, t.ref),
+  byUser: index('account_entries_user_idx').on(t.userId),
+  byDeal: index('account_entries_deal_idx').on(t.dealId),
+}));

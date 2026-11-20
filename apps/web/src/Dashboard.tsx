@@ -88,7 +88,7 @@ function fmtPct(n: number, total: number): string {
   return total > 0 ? `${((n / total) * 100).toFixed(0)}%` : '—';
 }
 
-type NavTarget = 'deals' | 'disputes' | 'treasury' | 'control';
+type NavTarget = 'deals' | 'disputes' | 'treasury';
 
 export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => void }) {
   const { t } = useTranslation();

@@ -7,6 +7,7 @@ import {
   Networks,
   BASE_FEE,
 } from '@stellar/stellar-sdk';
+import { fundingBlocked, publicOffSecurex } from './modes-guards';
 import {
   deployEscrowInstance,
   mintToContract,
@@ -34,8 +35,10 @@ import {
   type AuthSigner,
 } from '@settlx/settlement';
 import { DealRepository } from './deal.repository.js';
+import { resolvePartyAddress } from './party-address';
 import { secretOrUndefined } from './secrets';
-import { activeChain } from './chain-wallets';
+import { activeChain, chainOf } from './chain-wallets';
+import { securexSettlement, dealToken } from './securex/runtime';
 import { securex } from './securex.service';
 
 function settlxKey(): Keypair {
@@ -121,6 +124,25 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
+    // Platform modes: a public deal is funded on its rail, through SecureX
+    // only: crypto from its deposit on its chain, fiat from what its wires
+    // issued to the buyer's deal address (part C); one with no rail is not.
+    if (fundingBlocked(deal)) throw new Error('a public deal with no rail is not funded');
+    if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
+
+    // A SecureX deal is a record inside the one shared escrow, created with
+    // the parties' own deal addresses. Same idempotence as below: a deal that
+    // has its escrow id already keeps it.
+    if (chainOf(deal) === 'securex') {
+      if (deal.escrowContractId) {
+        return { contractId: deal.escrowContractId, timelockWindowSecs: deal.timelockWindowSecs ?? 60 * 24 * 3600 };
+      }
+      const sx = securexSettlement(this.repo, await dealToken(this.repo, deal));
+      const r = await sx.provision(deal as any);
+      await this.repo.setEscrowContract(dealId, r.contractId, r.timelockWindowSecs, 'ESCROW');
+      await this.repo.attachSecurexEscrow(dealId, securex()!.escrow, r.contractId);
+      return { contractId: r.contractId, timelockWindowSecs: r.timelockWindowSecs };
+    }
 
     // IDEMPOTENT. A deal that already has a contract must never get a second
     // one: the existing instance is the one the buyer's deposit certificate
@@ -326,7 +348,16 @@ export class ReleaseOrchestrator {
   }> {
     const deal = await this.repo.get(dealId);
     if (!deal) throw new Error('deal not found');
+    // Platform modes: a public deal is funded on its rail, through SecureX
+    // only: crypto from its deposit on its chain, fiat from what its wires
+    // issued to the buyer's deal address (part C); one with no rail is not.
+    if (fundingBlocked(deal)) throw new Error('a public deal with no rail is not funded');
+    if (publicOffSecurex(deal, chainOf(deal))) throw new Error('a public deal is funded through SecureX only');
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    if (chainOf(deal) === 'securex') {
+      const r = await securexSettlement(this.repo, await dealToken(this.repo, deal)).fund(deal as any);
+      return { invoiceFunded: r.invoiceFunded, feeCollected: r.feeCollected, fundTxHash: r.fundTxHash, feeTxHash: r.activateTxHash };
+    }
 
     const fundingCurrency = (deal.fundingCurrency as Currency) ?? 'USDC';
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
@@ -373,8 +404,8 @@ export class ReleaseOrchestrator {
 
   /**
    * Mints this deal's buffer slice into the pooled BUFFER_ACCOUNT. Inspector
-   * fees are hardcoded in USDC (see payFromBuffer / server.ts controller
-   * payment route), so the buffer is collected and tracked in USDC too —
+   * fees are hardcoded in USDC (see payFromBuffer), so the buffer is
+   * collected and tracked in USDC too —
    * `bufferAmount` is computed off `totalAmount` in the deal's funding
    * currency, converted here via the same FX_RATE used for the invoice
    * itself when funding currency isn't already USDC.
@@ -423,6 +454,17 @@ export class ReleaseOrchestrator {
     toWallet: string,
     amountUsdc: string,
   ): Promise<{ txHash: string }> {
+    {
+      const deal = await this.repo.get(dealId);
+      if (deal && chainOf(deal) === 'securex') {
+        // A SecureX guaranty fund is charged by the inspection fund port alone
+        // (inspections/securex-fund.ts): it pays an accepted offer's fee with
+        // the buyer's signature over exactly that fee and records the charge
+        // on its order. A charge from here would pay a kept charge signature
+        // with no order to record it on.
+        throw new Error('a SecureX guaranty fund is charged through the inspection fund only');
+      }
+    }
     // `Number('abc') > remaining` is false, so a non-numeric amount used to
     // sail past the ceiling check entirely. Validate the shape up front.
     const amt = Number(amountUsdc);
@@ -536,6 +578,7 @@ export class ReleaseOrchestrator {
   } | null> {
     const deal = await this.repo.get(dealId);
     if (!deal) return null;
+    if (chainOf(deal) === 'securex') return securexSettlement(this.repo, await dealToken(this.repo, deal)).close(deal as any);
 
     if (!this.inEscrow(deal)) {
       const remaining = (this.bufferAmountUsdc(deal) - Number(deal.bufferUsed ?? 0)).toFixed(7);
@@ -685,6 +728,9 @@ export class ReleaseOrchestrator {
   ): Promise<{ txHash: string; payout: string; allReleased: boolean }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
+    if (chainOf(deal) === 'securex') {
+      return securexSettlement(this.repo, await dealToken(this.repo, deal)).releaseMilestone(deal as any, milestoneId, approved ?? []);
+    }
 
     const milestones = await this.repo.listMilestones(dealId);
     const m = milestones.find((x) => x.id === milestoneId);
@@ -741,6 +787,10 @@ export class ReleaseOrchestrator {
   ): Promise<{ txHash: string; refunded: string }> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) throw new Error('escrow not provisioned');
+    if (chainOf(deal) === 'securex') {
+      // No unilateral path: the SecureX escrow refunds on two signatures only.
+      return securexSettlement(this.repo, await dealToken(this.repo, deal)).refund(deal as any, approved ?? []);
+    }
 
     const payoutCurrency = (deal.payoutCurrency as Currency) ?? 'USDC';
     const balBefore = await tokenBalance(sacFor(payoutCurrency), deal.escrowContractId);
@@ -765,6 +815,7 @@ export class ReleaseOrchestrator {
   async refundDeadline(dealId: string): Promise<Date | null> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) return null;
+    if (chainOf(deal) === 'securex') return securexSettlement(this.repo, await dealToken(this.repo, deal)).deadline(deal as any);
     return escrowDeadline(deal.escrowContractId);
   }
 
@@ -832,7 +883,10 @@ export class ReleaseOrchestrator {
    */
   private async securexTreasuryOverview() {
     const { items: activeDeals } = await this.repo.list({ state: 'ACTIVE', limit: 1000 });
-    const withEscrow = activeDeals.filter((d) => d.escrowContractId);
+    // The balance below is the escrow's in the USDC mirror: the deals counted
+    // are those funded in it. A fiat deal's escrow is in its currency's token
+    // (fiat/banks.ts dealTokenOf), which the bank desk's backing check covers.
+    const withEscrow = activeDeals.filter((d) => d.escrowContractId && d.rail !== 'FIAT');
 
     const cfg = securex();
     if (!cfg) throw new Error('CHAIN=securex but SecureX is not configured');
@@ -875,6 +929,9 @@ export class ReleaseOrchestrator {
   async settled(dealId: string): Promise<boolean> {
     const deal = await this.repo.get(dealId);
     if (!deal?.escrowContractId) return false;
+    if (chainOf(deal) === 'securex') {
+      return (await securex()!.sx.readDeal(deal.escrowContractId)).state === 'Settled';
+    }
     return isSettled(deal.escrowContractId);
   }
 
@@ -949,13 +1006,22 @@ export class ReleaseOrchestrator {
    * immutable config, so minting a fresh address afterwards would have the
    * service funding one address while the contract paid another.
    */
+  // Both go through `resolvePartyAddress`, which is the one place that decides
+  // between a custodial wallet and an address the party derived themselves.
+  // `mayCreate` is false once an escrow exists: the signer set is fixed at
+  // deployment, so minting a wallet afterwards could only produce an address
+  // the contract has never heard of.
   private async buyerAddress(deal: any): Promise<string> {
     if (!deal.buyerId) throw new Error('deal has no buyerId');
-    return this.repo.walletForDeal(deal.buyerId, deal.id, { mayCreate: !deal.escrowContractId });
+    return resolvePartyAddress(this.repo as any, deal.buyerId, deal.id, {
+      mayCreate: !deal.escrowContractId,
+    });
   }
   private async sellerAddress(deal: any): Promise<string> {
     if (!deal.sellerId) throw new Error('deal has no sellerId');
-    return this.repo.walletForDeal(deal.sellerId, deal.id, { mayCreate: !deal.escrowContractId });
+    return resolvePartyAddress(this.repo as any, deal.sellerId, deal.id, {
+      mayCreate: !deal.escrowContractId,
+    });
   }
 
   async releaseAll(dealId: string, approved?: string[]): Promise<{ txHash: string; payout: string }> {

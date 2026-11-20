@@ -134,6 +134,146 @@
       "when": 1786633200000,
       "tag": "0018_must_change_password",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1790168174000,
+      "tag": "0019_deposit_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792918800000,
+      "tag": "0020_kyc_document_check",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1792922400000,
+      "tag": "0021_kyc_sanctions_check",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1792926000000,
+      "tag": "0022_kyc_liveness",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1792929600000,
+      "tag": "0023_settlement_chain",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1792933200000,
+      "tag": "0024_securex_signatures",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1792936800000,
+      "tag": "0025_rails",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1792940400000,
+      "tag": "0026_rails_sepolia",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1792944000000,
+      "tag": "0027_deal_erasure",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1792947600000,
+      "tag": "0028_withdrawal_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1792951200000,
+      "tag": "0029_reserve_vaults",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1792954800000,
+      "tag": "0030_compliance_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1793059200000,
+      "tag": "0031_securex_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793091600000,
+      "tag": "0032_withdrawal_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793178000000,
+      "tag": "0033_kyb",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793264400000,
+      "tag": "0034_platform_modes",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793350800000,
+      "tag": "0035_platform_modes_b",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793437200000,
+      "tag": "0036_platform_modes_c",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793523600000,
+      "tag": "0037_inspection_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1793610000000,
+      "tag": "0038_fund_top_ups",
+      "breakpoints": true
     }
   ]
 }

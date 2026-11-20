@@ -13,6 +13,8 @@ import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { useOnboarding } from './useOnboarding';
 import { usePolling } from './usePolling';
+import { FirstSteps, type FirstStepsScreen } from './FirstSteps';
+import { InspectionInbox } from './components/InspectionInbox';
 
 const DEAL_STATES = [
   'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
@@ -29,7 +31,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVerify?: () => void }) {
+export function Deals({ onOpen, onVerify, onGo }: {
+  onOpen: (id: string) => void;
+  onVerify?: () => void;
+  /** Opens another screen of the app -- used by the first-steps checklist. */
+  onGo?: (screen: FirstStepsScreen | 'profile') => void;
+}) {
   const { session } = useSession();
   const { t } = useTranslation();
   const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
@@ -43,7 +50,7 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
   const initialFilters = (() => {
     try {
       const raw = sessionStorage.getItem(FILTER_KEY);
-      return raw ? JSON.parse(raw) as { q: string; stateFilter: string; offset: number } : null;
+      return raw ? JSON.parse(raw) as { q: string; stateFilter: string; offset: number; sort?: '' | 'buyer' | 'seller' } : null;
     } catch { return null; }
   })();
 
@@ -52,6 +59,9 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
   const [offset, setOffset] = useState(initialFilters?.offset ?? 0);
   const [q, setQ] = useState(initialFilters?.q ?? '');
   const [stateFilter, setStateFilter] = useState(initialFilters?.stateFilter ?? '');
+  // Operators: newest first (default), or by buyer or seller name, A to Z.
+  const isOperator = session?.role === 'OPERATOR';
+  const [sort, setSort] = useState<'' | 'buyer' | 'seller'>(initialFilters?.sort ?? '');
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -81,19 +91,19 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
   }, []);
 
   const load = () =>
-    api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE })
+    api.listDeals({ q: q || undefined, state: stateFilter || undefined, offset, limit: PAGE_SIZE, sort: (isOperator && sort) || undefined })
       .then((r) => { setDeals(r.items); setTotal(r.total); })
       .catch(() => {})
       .finally(() => setListLoading(false));
   const loadContacts = () => api.contacts().then(setContacts).catch(() => {});
-  useEffect(() => { load(); }, [offset, stateFilter]);
+  useEffect(() => { load(); }, [offset, stateFilter, sort]);
   useEffect(() => { loadContacts(); }, []);
   // Silent — load() never flips listLoading back to true, so this can't
   // flash the skeleton mid-session, only quietly refresh counts/states.
   usePolling(load, 30_000);
   useEffect(() => {
-    sessionStorage.setItem(FILTER_KEY, JSON.stringify({ q, stateFilter, offset }));
-  }, [q, stateFilter, offset]);
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify({ q, stateFilter, offset, sort }));
+  }, [q, stateFilter, offset, sort]);
   // debounce free-text search — reset to page 1 and reload after the user pauses
   // typing. Skipped on the very first run: q there is a restored filter, not a
   // fresh keystroke, and resetting offset would throw away a restored page.
@@ -112,6 +122,19 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
   // since "hit New deal" means nothing to a seller who only ever receives them ---
   const onboardingKey = session?.userId ? `settlx.onboarding.deals.${session.userId}` : null;
   const { show: showOnboarding, dismiss: dismissOnboarding } = useOnboarding(onboardingKey);
+
+  // Whether this user has ANY deal, counted without the screen's filters.
+  // `total` below follows the search box, so a newcomer who searched and
+  // got nothing would otherwise see 'first deal' as undone, and a veteran
+  // filtering to an empty state would see it reappear.
+  const [hasAnyDeal, setHasAnyDeal] = useState(false);
+  useEffect(() => {
+    api.listDeals({ offset: 0, limit: 1 }).then((r) => setHasAnyDeal(r.total > 0)).catch(() => {});
+  }, []);
+  // The old first-run tip says 'hit New deal', which a newcomer cannot do yet.
+  // While the checklist is up it holds the tip back; once setup is done the
+  // checklist goes and the tip is the right next thing to say.
+  const [firstStepsVisible, setFirstStepsVisible] = useState(false);
 
   // --- invite a new seller — opened from inside CreateDealModal, resolves
   // with the new seller's id once the flow completes (or null if cancelled) ---
@@ -180,7 +203,11 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
       case 'PROPOSED':
         return isSeller ? t('deals.hint.awaitingYourResponse') : isBuyer ? t('deals.hint.awaitingSeller') : null;
       case 'ACCEPTED':
-        if (isBuyer && d.fundingMethod === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
+        // A public crypto deal is funded on its own chain; a public fiat one by bank wire (its page shows the wire).
+        if (d.privacy === 'PUBLIC' && d.rail === 'CRYPTO') return isBuyer ? t('deals.hint.fundOnChain') : t('deals.hint.awaitingFundingOnChain');
+        if (d.privacy === 'PUBLIC' && d.rail === 'FIAT' && d.settlementChain === 'securex') return isBuyer ? t('deals.hint.payByWire') : t('deals.hint.awaitingWire');
+        if (d.privacy === 'PUBLIC') return t('modes.refusal.PUBLIC_FUNDING_NOT_READY');
+        if (isBuyer && d.rail === 'FIAT' && !!d.escrowContractId) return t('deals.hint.awaitingWireFunding');
         return t('deals.hint.awaitingActivation');
       case 'ACTIVE':
         if (isBuyer && pastRefundDeadline(d)) return t('deals.hint.claimRefund');
@@ -199,7 +226,7 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
   const needsAction = (d: Deal): boolean => {
     if (isBuyer) {
       if (d.state === 'DRAFT') return true;
-      if (d.state === 'ACCEPTED' && d.fundingMethod === 'FIAT' && !!d.escrowContractId) return true;
+      if (d.state === 'ACCEPTED' && d.privacy !== 'PUBLIC' && d.rail === 'FIAT' && !!d.escrowContractId) return true;
       if (d.state === 'ACTIVE' && pastRefundDeadline(d)) return true;
     }
     if (isSeller && d.state === 'PROPOSED') return true;
@@ -218,7 +245,20 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
         )}
       />
 
-      {(isBuyer || isSeller) && showOnboarding && (
+      {(isBuyer || isSeller) && session?.userId && onGo && (
+        <FirstSteps
+          userId={session.userId}
+          isBuyer={isBuyer}
+          kycStatus={kycStatus}
+          hasDeals={hasAnyDeal || total > 0}
+          go={onGo}
+          onVisible={setFirstStepsVisible}
+        />
+      )}
+
+      {(isBuyer || isSeller) && <InspectionInbox onOpen={onOpen} />}
+
+      {(isBuyer || isSeller) && showOnboarding && !firstStepsVisible && (
         <section className="panel p-5 border-gold/30 relative mb-6">
           <button onClick={dismissOnboarding} aria-label={t('common.close')}
             className="icon-btn absolute top-3 right-3"><X size={14} /></button>
@@ -252,6 +292,18 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
             placeholder={t('deals.allStates')} title={t('deals.filterByState')}
             onChange={(v) => { setStateFilter(v); setOffset(0); }} />
         </div>
+        {isOperator && (
+          <div className="w-48">
+            <SelectModal value={sort}
+              options={[
+                { value: '', label: t('deals.sortNewest') },
+                { value: 'buyer', label: t('deals.sortBuyer') },
+                { value: 'seller', label: t('deals.sortSeller') },
+              ]}
+              placeholder={t('deals.sortNewest')} title={t('deals.sortBy')}
+              onChange={(v) => { setSort(v as '' | 'buyer' | 'seller'); setOffset(0); }} />
+          </div>
+        )}
       </div>
 
       {/* Dashboard grid — one card per deal: reference/status up top, progress,
@@ -272,7 +324,8 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {[...deals].sort((a, b) => Number(needsAction(b)) - Number(needsAction(a))).map((d) => {
+          {/* Deals needing me float up -- except when an operator sorted by party, where the order is the point. */}
+          {(isOperator && sort ? deals : [...deals].sort((a, b) => Number(needsAction(b)) - Number(needsAction(a)))).map((d) => {
             const counterpartId = isBuyer ? d.sellerId : isSeller ? d.buyerId : null;
             const counterpart = counterpartId ? nameFor(counterpartId) : null;
             const hint = nextActionHint(d);
@@ -298,9 +351,19 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
                     <div className="min-w-0">
                       <div className="font-mono text-xs text-cream-dim truncate">{d.reference}</div>
                       {counterpart && <div className="text-cream text-sm truncate">{counterpart}</div>}
+                      {isOperator && (d.buyerName || d.sellerName) && (
+                        <div className="text-cream text-sm truncate" title={`${d.buyerName ?? '—'} → ${d.sellerName ?? '—'}`}>
+                          <span className={sort === 'buyer' ? 'text-gold' : ''}>{d.buyerName ?? '—'}</span>
+                          <span className="text-cream-dim"> → </span>
+                          <span className={sort === 'seller' ? 'text-gold' : ''}>{d.sellerName ?? '—'}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <StatusPill label={dealStateLabel(t, d.state)} tone={dealStateTone(d.state)} />
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <StatusPill label={dealStateLabel(t, d.state)} tone={dealStateTone(d.state)} />
+                    {d.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
+                  </div>
                 </div>
 
                 {!NO_PROGRESS_STATES.has(d.state) && (
@@ -355,6 +418,7 @@ export function Deals({ onOpen, onVerify }: { onOpen: (id: string) => void; onVe
           onCreated={onDealCreated}
           onInviteSeller={openInviteFlow}
           onVerify={onVerify}
+          onProfile={onGo ? () => onGo('profile') : undefined}
         />
       )}
 

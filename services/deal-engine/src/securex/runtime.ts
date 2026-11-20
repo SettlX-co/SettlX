@@ -1,0 +1,143 @@
+import { ethers } from 'ethers';
+import { makeProvider, type Securex } from '@settlx/securex';
+import { hotWallet, transferFromHot, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
+import { credit, debit, entryAmount, type LedgerGuard } from '../accounts/ledger';
+import { securex } from '../securex.service';
+import type { DealRepository } from '../deal.repository';
+import { dealTokenOf } from '../fiat/banks';
+import { displayToBase, type SecurexEnv } from './actions';
+import { keyAddress, platformAddress, platformSigner } from './seats';
+import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
+import { topUpRef } from './top-up';
+
+/**
+ * The live wiring for SecureX settlement: the deployment's chain client and
+ * keys, the repository's stored keys and signatures. One place, so the
+ * server's approval checks and the orchestrator's settlement steps build the
+ * same messages from the same configuration.
+ */
+
+/**
+ * The chain client in a mirror token: the deployment's USDC mirror when no
+ * token is named (a crypto deal), otherwise a view of the same client in that
+ * token, sharing its provider and its one registrar nonce counter.
+ */
+export function securexClient(token?: string | null): Securex {
+  const cfg = securex();
+  if (!cfg) throw new Error('this deployment has no SecureX configuration');
+  return token ? cfg.sx.withToken(token) : cfg.sx;
+}
+
+let reader: ethers.JsonRpcProvider | undefined;
+
+/**
+ * A read-only view of the chain, for what became of a transaction (an
+ * inspection fee charge left unconfirmed). One per process: every live
+ * provider polls the node on a timer.
+ */
+export function securexReader(): ethers.JsonRpcProvider {
+  const cfg = securex();
+  const rpc = process.env.SECUREX_RPC;
+  if (!cfg || !rpc) throw new Error('this deployment has no SecureX configuration');
+  return (reader ??= makeProvider(rpc, cfg.chainId));
+}
+
+export async function securexEnv(token?: string | null): Promise<SecurexEnv> {
+  const cfg = securex();
+  if (!cfg) throw new Error('this deployment has no SecureX configuration');
+  const sx = securexClient(token);
+  return {
+    chainId: await sx.chainId(),
+    escrow: cfg.escrow,
+    decimals: await sx.tokenDecimals(),
+    platform: platformAddress(),
+    permitPayload: (owner, value, deadline) => sx.permitDigest(owner, value, deadline),
+  };
+}
+
+/** A deal's mirror token: null for a crypto deal (the USDC mirror), its currency's token for a fiat one. */
+export async function dealToken(
+  repo: DealRepository, deal: { rail?: string | null; currency?: string | null },
+): Promise<string | null> {
+  return dealTokenOf(deal, async (c) => (await repo.fiatCurrency(c))?.token ?? null);
+}
+
+export function dealKeyLookup(repo: DealRepository) {
+  return async (userId: string, dealId: string): Promise<string | null> =>
+    keyAddress((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any);
+}
+
+/**
+ * `overrides` replaces some of the live wiring for one use: the inspection
+ * fee's charge (inspections/securex-fund.ts) pays with the one buyer
+ * signature it checked, and through a client that marks the hand-off.
+ */
+export function securexSettlement(
+  repo: DealRepository, token?: string | null, overrides: Partial<SettlementDeps> = {},
+): SecurexSettlement {
+  return new SecurexSettlement({
+    sx: securexClient(token),
+    env: () => securexEnv(token),
+    dealKey: dealKeyLookup(repo),
+    signatures: (dealId, action) => repo.partySignatures(dealId, action),
+    platform: platformSigner,
+    milestones: async (dealId) => (await repo.listMilestones(dealId)).map((m: any) => ({ id: m.id, seq: m.seq, pct: m.pct })),
+    depositOpened: async (dealId) => (await repo.dealDeposits(dealId)).length > 0,
+    // The company's account pays, when this deployment has accounts. Never
+    // for a deal in a currency's token: a fiat deal is public, and a public
+    // deal is never funded from an account.
+    fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
+      const hw = hotWallet()!;
+      // Debited once per deal (the ref is the deal); a retry after a crash
+      // finds the debit done and only completes the transfer.
+      await debitBuyer(deal, 'DEAL_FUND', deal.id, missing);
+      await transferFromHot(hw, buyerAddress, missing);
+    } : undefined,
+    topUpAccount: !token && hotWallet() ? topUpAccount(repo) : undefined,
+    ...overrides,
+  });
+}
+
+async function debitBuyer(
+  deal: SettlementDeal, kind: 'DEAL_FUND' | 'DEAL_TOPUP', ref: string, amount: bigint, guard?: LedgerGuard,
+): Promise<void> {
+  if (!deal.buyerId) throw new Error('the deal has no buyer');
+  const env = await securexEnv();
+  await debit({ userId: deal.buyerId, kind, amount: ethers.formatUnits(amount, env.decimals), ref, dealId: deal.id }, guard);
+}
+
+/**
+ * The buyer's account paying for a top-up: the ledger under the top-up's
+ * reference, and hot-wallet transfers written on its row before they are
+ * broadcast (fund_top_ups.hot_transfers), each read back from the chain.
+ * Every write checks the caller's hold on the row in the same statement or
+ * transaction (deal.repository.ts lockFundTopUpHold, recordFundTopUpTransfer).
+ */
+function topUpAccount(repo: DealRepository): TopUpAccount {
+  return {
+    debited: async (deal, seq) => {
+      const stored = await entryAmount('DEAL_TOPUP', topUpRef(deal.id, seq));
+      if (stored === null) return 0n;
+      return displayToBase(stored.replace(/^-/, ''), (await securexEnv()).decimals);
+    },
+    debit: (deal, seq, amount, hold) =>
+      debitBuyer(deal, 'DEAL_TOPUP', topUpRef(deal.id, seq), amount, (tx) => repo.lockFundTopUpHold(tx, hold)),
+    transfers: async (deal, seq) => {
+      const hw = hotWallet()!;
+      const sent = await repo.fundTopUpTransfers(deal.id, seq);
+      return Promise.all(sent.map(async (s) => ({ amount: BigInt(s.amount), standing: await transferStanding(hw, s) })));
+    },
+    transfer: async (_deal, _seq, to, amount, hold) => {
+      await transferFromHotRecorded(hotWallet()!, to, amount, (s) =>
+        repo.recordFundTopUpTransfer(hold, { ...s, amount: amount.toString() }));
+    },
+    reverse: async (deal, seq, amount, hold) => {
+      if (!deal.buyerId) throw new Error('the deal has no buyer');
+      const env = await securexEnv();
+      await credit({
+        userId: deal.buyerId, kind: 'DEAL_TOPUP_REVERSED', amount: ethers.formatUnits(amount, env.decimals),
+        ref: topUpRef(deal.id, seq), dealId: deal.id,
+      }, (tx) => repo.lockFundTopUpHold(tx, hold));
+    },
+  };
+}

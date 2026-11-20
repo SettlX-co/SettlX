@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Person, CreatedPerson, ImportResult } from './api';
+import { bpsOfPercent } from './fee-percent';
+import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey, AdminCurrency, BankPartnerRef } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
 import { Modal } from './components/Modal';
-import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2 } from 'lucide-react';
+import { Users, UploadCloud, Copy, CheckCircle2, XCircle, TrendingUp, PieChart, Globe2, Landmark, X, ChevronRight, Percent } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { useToast } from './toast';
 import { TONE_BAR_CLASS } from './components/StatusPill';
 import { PageHeader } from './components/PageHeader';
 import { SelectModal } from './components/SelectModal';
+import { AdminUser } from './AdminUser';
 
 type PartyRole = 'BUYER' | 'SELLER' | 'INSPECTOR';
 
@@ -105,14 +107,215 @@ function BreakdownBars({ rows, toneOf }: { rows: Array<{ label: string; count: n
 }
 
 function emptyForm() {
-  return {
-    email: '', name: '', party: 'BUYER' as PartyRole, country: '',
-    homePorts: '', zones: '', productTypes: '', missionFee: '150',
-  };
+  return { email: '', name: '', party: 'BUYER' as PartyRole, country: '', productTypes: '' };
 }
 
 const roleTone = (role: string): PillTone =>
   role === 'BUYER' ? 'gold' : role === 'SELLER' ? 'emerald' : role === 'INSPECTOR' ? 'steel' : 'neutral';
+
+/**
+ * The listed currencies (SettlX operators), each held by one partner bank.
+ * A user can add a bank account in any listed currency; a new fiat deal can be
+ * in one only once its mirror token is deployed (and its bank is active). A
+ * currency is moved to another bank here; deals already made keep theirs.
+ */
+function BankCurrencies() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [rows, setRows] = useState<AdminCurrency[] | null>(null);
+  const [banks, setBanks] = useState<BankPartnerRef[]>([]);
+  const [code, setCode] = useState('');
+  const [bankId, setBankId] = useState('');
+  const [busy, setBusy] = useState('');
+
+  useEffect(() => {
+    api.adminFiatCurrencies().then(setRows).catch((e) => { setRows([]); toast.error(e.message); });
+    api.adminBanks().then(setBanks).catch((e) => toast.error(e.message));
+  }, []);
+
+  const bankOptions = banks.map((b) => ({ value: b.id, label: b.active ? b.name : `${b.name} (${t('admin.currencies.bankInactive')})`, hint: b.code }));
+  // The bank may be left out only when exactly one is active: the server picks it.
+  const oneActive = banks.filter((b) => b.active).length === 1;
+  const valid = /^[A-Za-z]{3}$/.test(code.trim()) && (!!bankId || oneActive);
+  const add = async () => {
+    if (!valid) return;
+    setBusy('add');
+    try {
+      setRows(await api.addFiatCurrency(code.trim().toUpperCase(), bankId || undefined));
+      setCode('');
+    } catch (e: any) { toast.error(e.message); }
+    finally { setBusy(''); }
+  };
+  const move = async (row: AdminCurrency, to: string) => {
+    if (to === row.bankId) return;
+    setBusy(`bank:${row.code}`);
+    try {
+      setRows(await api.setCurrencyBank(row.code, to));
+      toast.success(t('admin.currencies.moved', { code: row.code }));
+    } catch (e: any) { toast.error(e.message); }
+    finally { setBusy(''); }
+  };
+  const remove = async (row: AdminCurrency) => {
+    setBusy(row.code);
+    try { setRows(await api.removeFiatCurrency(row.code)); }
+    catch (e: any) {
+      // CURRENCY_IN_USE: its mirror token keeps it listed, or a deal that is not over is in it.
+      toast.error(e?.body?.code === 'CURRENCY_IN_USE'
+        ? t(row.token ? 'admin.currencies.inUseToken' : 'admin.currencies.inUseDeal', { code: row.code })
+        : e.message);
+    }
+    finally { setBusy(''); }
+  };
+  const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+  return (
+    <section className="panel p-6 space-y-4">
+      <h3 className="text-lg inline-flex items-center gap-2"><Landmark size={18} className="text-gold" />{t('admin.bankCurrenciesTitle')}</h3>
+      <p className="text-cream-dim text-sm">{t('admin.bankCurrenciesHint')}</p>
+      {rows === null ? (
+        <div className="panel-flat h-10 animate-pulse" />
+      ) : rows.length === 0 ? (
+        <p className="text-cream-dim/60 text-sm">{t('admin.bankCurrenciesNone')}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-cream-dim text-xs">
+                <th className="py-2 pr-3 font-normal">{t('admin.currencies.code')}</th>
+                <th className="py-2 pr-3 font-normal">{t('admin.currencies.bank')}</th>
+                <th className="py-2 pr-3 font-normal">{t('admin.currencies.token')}</th>
+                <th className="py-2 font-normal" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.code} className="border-t border-ink-600/60 align-top">
+                  <td className="py-2.5 pr-3 font-mono text-cream">{r.code}</td>
+                  <td className="py-2.5 pr-3 min-w-[12rem]">
+                    {busy === `bank:${r.code}` ? <Spinner size={13} /> : (
+                      <SelectModal value={r.bankId} options={bankOptions} placeholder={r.bankName ?? t('admin.currencies.pickBank')}
+                        title={t('admin.currencies.bankFor', { code: r.code })} onChange={(v) => void move(r, v)} />
+                    )}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    {r.token ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs text-cream" title={r.token}>{short(r.token)}</span>
+                        <StatusPill label={r.offered ? t('admin.currencies.offered') : t('admin.currencies.notOffered')}
+                          tone={r.offered ? 'emerald' : 'neutral'} />
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <p className="text-amber-700 dark:text-amber-300 text-xs">{t('admin.currencies.tokenMissing')}</p>
+                        <p className="text-cream-dim text-xs">{t('admin.currencies.tokenHint')} <code className="font-mono">npm run fiat:token -- {r.code}</code></p>
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5 text-right">
+                    {/* A currency with a mirror token stays listed: its token is written once. */}
+                    {!r.token && (
+                      <button className="icon-btn !p-1 hover:!text-red-400" disabled={busy === r.code} onClick={() => void remove(r)}
+                        aria-label={t('admin.removeCurrency', { code: r.code })} title={t('admin.removeCurrency', { code: r.code })}>
+                        {busy === r.code ? <Spinner size={11} /> : <X size={14} />}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <form className="flex flex-wrap items-center gap-3" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+        <input className="field w-28 font-mono uppercase" maxLength={3} placeholder="EUR" value={code}
+          aria-label={t('admin.currencyCode')} onChange={(e) => setCode(e.target.value)} />
+        {banks.length > 0 && (
+          <div className="min-w-[12rem]">
+            <SelectModal value={bankId} options={bankOptions} placeholder={t('admin.currencies.pickBank')}
+              title={t('admin.currencies.bank')} onChange={setBankId} />
+          </div>
+        )}
+        <button type="submit" className="btn text-sm" disabled={!valid || busy === 'add'}>
+          {busy === 'add' ? <Spinner size={13} /> : t('admin.addCurrency')}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+/**
+ * The platform's fees (SettlX operators). The deal fee is a setting for each
+ * kind of deal, charged on deals created afterwards (a deal keeps the fee it
+ * was created with); the transfer fee is fixed in the Ethereum deposit and
+ * payout contracts, so it is shown and cannot be changed here.
+ */
+function Fees() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [fees, setFees] = useState<AdminFees | null>(null);
+  const [draft, setDraft] = useState<Record<FeeKey, string>>({ dealFeeSecureBps: '', dealFeePublicBps: '' });
+  const [busy, setBusy] = useState<FeeKey | ''>('');
+  const adopt = (f: AdminFees) => {
+    setFees(f);
+    setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100) });
+  };
+  useEffect(() => { api.adminFees().then(adopt).catch((e) => toast.error(e.message)); }, []);
+
+  // Within the server's own bounds, which it sends with the fees.
+  const bpsOf = (percent: string) => (fees ? bpsOfPercent(percent, fees.minBps, fees.maxBps) : null);
+
+  const save = async (key: FeeKey) => {
+    const bps = bpsOf(draft[key]);
+    if (bps === null) return;
+    setBusy(key);
+    try { adopt(await api.setAdminFee(key, bps)); toast.success(t('admin.fees.saved')); }
+    catch (e: any) { toast.error(e?.body?.error ?? e.message); }
+    finally { setBusy(''); }
+  };
+
+  const row = (key: FeeKey, label: string, hint: string) => {
+    const bps = bpsOf(draft[key]);
+    const changed = !!fees && bps !== null && bps !== fees[key];
+    return (
+      <form key={key} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end" onSubmit={(e) => { e.preventDefault(); void save(key); }}>
+        <label className="block">
+          <span className="label block mb-1.5">{label}</span>
+          <span className="flex items-center gap-2">
+            <input className="field w-28" inputMode="decimal" value={draft[key]} aria-invalid={bps === null}
+              onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))} />
+            <span className="text-cream-dim text-sm">%</span>
+          </span>
+          <span className={`text-xs mt-1 block ${bps === null ? 'text-red-600 dark:text-red-400' : 'text-cream-dim/60'}`}>
+            {bps === null ? t('admin.fees.invalid', { min: (fees?.minBps ?? 0) / 100, max: (fees?.maxBps ?? 0) / 100 }) : hint}
+          </span>
+        </label>
+        <button type="submit" className="btn text-sm" disabled={!changed || busy !== ''}>
+          {busy === key ? <Spinner size={13} /> : t('admin.fees.save')}
+        </button>
+      </form>
+    );
+  };
+
+  return (
+    <section className="panel p-6 space-y-4">
+      <h3 className="text-lg inline-flex items-center gap-2"><Percent size={18} className="text-gold" />{t('admin.fees.title')}</h3>
+      <p className="text-cream-dim text-sm">{t('admin.fees.hint')}</p>
+      {fees === null ? (
+        <div className="panel-flat h-10 animate-pulse" />
+      ) : (
+        <div className="space-y-4">
+          {row('dealFeeSecureBps', t('admin.fees.secure'), t('admin.fees.secureHint'))}
+          {row('dealFeePublicBps', t('admin.fees.public'), t('admin.fees.publicHint'))}
+          <div>
+            <span className="label block mb-1.5">{t('admin.fees.transfer')}</span>
+            <p className="text-cream">{fees.transferFeeBps / 100}%</p>
+            <p className="text-cream-dim/60 text-xs mt-1">{t('admin.fees.transferHint')}</p>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function Admin() {
   const { t, i18n } = useTranslation();
@@ -125,6 +328,8 @@ export function Admin() {
   const [importBusy, setImportBusy] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // A person's own page replaces the directory until the operator comes back.
+  const [openUser, setOpenUser] = useState<string | null>(null);
 
   const load = () => api.listPeople().then(setPeople).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
@@ -141,11 +346,7 @@ export function Admin() {
       const person = await api.createPerson({
         email: form.email.trim(), name: form.name.trim(), party: form.party,
         country: form.country || undefined,
-        ...(form.party === 'INSPECTOR' ? {
-          homePorts: form.homePorts, zones: form.zones, productTypes: form.productTypes, missionFee: form.missionFee,
-        } : form.party === 'SELLER' ? {
-          productTypes: form.productTypes,
-        } : {}),
+        ...(form.party === 'SELLER' ? { productTypes: form.productTypes } : {}),
       });
       setCreated(person);
       setForm(emptyForm());
@@ -180,6 +381,8 @@ export function Admin() {
     .slice(0, 6)
     .map(([code, count]) => ({ label: countryLabel(code), count }));
 
+  if (openUser) return <AdminUser userId={openUser} onBack={() => { setOpenUser(null); load(); }} />;
+
   return (
     <div>
       <PageHeader title={t('admin.heading')} subtitle={t('admin.subtitle')} />
@@ -201,9 +404,9 @@ export function Admin() {
             <span className="label block mb-1.5">{t('admin.role')}</span>
             <SelectModal value={form.party}
               options={[
+                // No inspector accounts: inspections are ordered through Outspection. Existing ones still list as inspectors.
                 { value: 'BUYER', label: t('admin.roleBuyer') },
                 { value: 'SELLER', label: t('admin.roleSeller') },
-                { value: 'INSPECTOR', label: t('admin.roleInspector') },
               ]}
               placeholder={t('admin.role')} title={t('admin.role')}
               onChange={(v) => setForm({ ...form, party: v as PartyRole })} />
@@ -215,31 +418,6 @@ export function Admin() {
               onChange={(country) => setForm({ ...form, country })} />
           </label>
         </div>
-
-        {form.party === 'INSPECTOR' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.homePorts')}</span>
-              <input className="field w-full" placeholder="SNDKR|INNML" value={form.homePorts}
-                onChange={(e) => setForm({ ...form, homePorts: e.target.value })} />
-            </label>
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.zones')}</span>
-              <input className="field w-full" placeholder="SN|GM" value={form.zones}
-                onChange={(e) => setForm({ ...form, zones: e.target.value })} />
-            </label>
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.productTypes')}</span>
-              <input className="field w-full" placeholder="AGRI|TEXTILE" value={form.productTypes}
-                onChange={(e) => setForm({ ...form, productTypes: e.target.value })} />
-            </label>
-            <label className="block">
-              <span className="label block mb-1.5">{t('admin.missionFee')}</span>
-              <input className="field w-full" value={form.missionFee}
-                onChange={(e) => setForm({ ...form, missionFee: e.target.value })} />
-            </label>
-          </div>
-        )}
 
         {form.party === 'SELLER' && (
           <div className="mt-4">
@@ -284,6 +462,10 @@ export function Admin() {
         </section>
       )}
 
+      <Fees />
+
+      <BankCurrencies />
+
       <section className="panel p-6">
         <h3 className="text-lg mb-4">{t('admin.directory')}</h3>
         {loading && people.length === 0 ? (
@@ -298,7 +480,8 @@ export function Admin() {
         ) : (
           <div className="space-y-2">
             {people.map((p) => (
-              <div key={p.userId} className="flex items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl">
+              <button key={p.userId} type="button" onClick={() => setOpenUser(p.userId)}
+                className="w-full text-left flex items-center justify-between gap-3 p-4 bg-ink-900/40 border border-ink-600/60 rounded-2xl hover:border-gold/40 transition-colors">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="w-10 h-10 rounded-full bg-gold/10 text-gold flex items-center justify-center text-xs font-semibold shrink-0 uppercase">
                     {p.name.slice(0, 2)}
@@ -307,6 +490,7 @@ export function Admin() {
                     <div className="flex items-center gap-2">
                       <span className="text-cream truncate">{p.name}</span>
                       <StatusPill label={roleLabel(p.role)} tone={roleTone(p.role)} />
+                      {p.mode === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
                     </div>
                     <div className="text-cream-dim text-xs mt-0.5 truncate">
                       {p.email ?? '—'} · {countryLabel(p.country)}
@@ -316,10 +500,11 @@ export function Admin() {
                     </div>
                   </div>
                 </div>
-                <span className="text-cream-dim text-xs shrink-0">
+                <span className="text-cream-dim text-xs shrink-0 inline-flex items-center gap-2">
                   {p.ratingCount > 0 ? `★${(p.ratingSum / p.ratingCount).toFixed(1)} (${p.ratingCount})` : '—'}
+                  <ChevronRight size={14} aria-hidden />
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         )}

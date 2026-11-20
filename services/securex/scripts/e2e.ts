@@ -6,6 +6,7 @@
  * takes half a minute; `test/` keeps the checks that need no chain. Run it:
  *
  *   SECUREX_REGISTRAR_KEY=0x... pnpm --filter @settlx/securex e2e
+ *   (SECUREX_ESCROW overrides the manifest's escrow after an upgrade; SECUREX_ISSUER adds the rails checks)
  *
  * It exits non-zero on any failed check, so CI can call it directly.
  *
@@ -63,10 +64,34 @@ function check(what: string, ok: boolean, detail = '') {
   }
 }
 
+/**
+ * The manifest, from a URL or from a path on disk.
+ *
+ * It used to be `fetch(MANIFEST)` and nothing else, which stopped working the
+ * day the devnet origin went behind a credential: the only default is an
+ * https URL that now answers 401, and this script is most useful run ON the
+ * host, where the file is sitting in /var/www and no credential is needed to
+ * read it. `file://` is not an answer — Node's fetch rejects that scheme with
+ * "not implemented... yet...", which is a confusing thing to meet while
+ * debugging a settlement.
+ */
+async function readManifest(where: string): Promise<any> {
+  if (/^https?:\/\//.test(where)) {
+    const res = await fetch(where);
+    if (!res.ok) {
+      throw new Error(
+        `devnet manifest unreachable at ${where} (HTTP ${res.status})` +
+          (res.status === 401 ? ' — the origin is credential-gated; point SECUREX_MANIFEST at the file on the host' : ''),
+      );
+    }
+    return res.json();
+  }
+  const { readFileSync } = await import('node:fs');
+  return JSON.parse(readFileSync(where.replace(/^file:\/\//, ''), 'utf8'));
+}
+
 async function main() {
-  const res = await fetch(MANIFEST);
-  if (!res.ok) throw new Error(`devnet manifest unreachable at ${MANIFEST}`);
-  const manifest = (await res.json()) as {
+  const manifest = (await readManifest(MANIFEST)) as {
     chainId: number;
     contracts: { escrow: string; token: string; dispenser: string };
   };
@@ -85,7 +110,7 @@ async function main() {
   const provider = makeProvider(RPC, manifest.chainId);
 
   const sx = connect({
-    rpcUrl: RPC, provider, escrow: manifest.contracts.escrow,
+    rpcUrl: RPC, provider, escrow: process.env.SECUREX_ESCROW ?? manifest.contracts.escrow,
     token: manifest.contracts.token, registrarKey, chainId: manifest.chainId,
   });
 
@@ -110,10 +135,15 @@ async function main() {
   await (await dispenser.drip(buyer.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
   step('buyer funded from the faucet');
 
+  // The deal the application creates: ten per cent on top as the guaranty
+  // fund, two per cent of the price as the platform's fee out of it.
+  const buffer = (total * 1000n) / 10_000n;
+  const fee = (total * 200n) / 10_000n;
+
   const content = Buffer.from(JSON.stringify({ note: 'e2e' }));
   await sx.createDeal({
     dealId, buyer: buyer.address, seller: sellerId.identity.address,
-    platform: platform.address, total,
+    platform: platform.address, total, buffer, fee,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
     contentHash: ethers.keccak256(content),
     commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
@@ -121,8 +151,20 @@ async function main() {
   });
   check('deal is Created', (await sx.readDeal(dealId)).state === 'Created');
 
-  await sx.fundFrom(dealId, buyer);
+  const buyerBefore = await sx.tokenBalance(buyer.address);
+  // The buyer SIGNS an allowance and sends nothing; the relay submits the
+  // permit and then `fund`. This is how a counterparty with no wallet and no
+  // gas puts money into escrow.
+  const permitDeadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+  const permit = await sx.permitDigest(buyer.address, total + buffer, permitDeadline);
+  await sx.permitAndFund(dealId, buyer.address, permitDeadline,
+    await buyerId.wallet.signTypedData(permit.domain, permit.types, permit.value));
   check('deal is Funded', (await sx.readDeal(dealId)).state === 'Funded');
+  const pulled = buyerBefore - (await sx.tokenBalance(buyer.address));
+  check('funding took the price AND the guaranty fund', pulled === total + buffer,
+    `${pulled} != ${total + buffer}`);
+  check('no fee is paid before both sides sign',
+    (await sx.tokenBalance(platform.address)) === 0n);
 
   const act = await sx.activateDigest(dealId, 1n);
   await sx.activateDeal(dealId, 1n, [
@@ -130,6 +172,36 @@ async function main() {
     await sellerId.wallet.signTypedData(act.domain, act.types, act.value),
   ]);
   check('deal is Active after two typed-data signatures', (await sx.readDeal(dealId)).state === 'Active');
+  // Measured at the platform's own address, which was minted for this run --
+  // so its whole balance is this deal's fee and nothing else.
+  check('the platform was paid its fee at activation',
+    (await sx.tokenBalance(platform.address)) === fee);
+  check('the fee came out of the buffer, not the price',
+    (await sx.readDeal(dealId)).bufferSpent === fee);
+
+  // A cost paid out of the guaranty fund -- an inspection -- to an address
+  // that is not a party. The platform alone cannot do it, nor with the
+  // seller: the buyer must be one of the two.
+  const inspector = ethers.Wallet.createRandom().address;
+  const charge = buffer / 4n;
+  const chg = await sx.chargeBufferDigest(dealId, inspector, charge, 1001n);
+  const platformCharge = await platform.signTypedData(chg.domain, chg.types, chg.value);
+  const sellerCharge = await sellerId.wallet.signTypedData(chg.domain, chg.types, chg.value);
+  let chargeRefused = false;
+  try {
+    await sx.chargeBuffer(dealId, inspector, charge, 1001n, [platformCharge, sellerCharge]);
+  } catch {
+    chargeRefused = true;
+  }
+  check('a charge without the buyer is refused', chargeRefused);
+  await sx.chargeBuffer(dealId, inspector, charge, 1002n, await (async () => {
+    const c2 = await sx.chargeBufferDigest(dealId, inspector, charge, 1002n);
+    return [
+      await buyerId.wallet.signTypedData(c2.domain, c2.types, c2.value),
+      await platform.signTypedData(c2.domain, c2.types, c2.value),
+    ];
+  })());
+  check('the inspector was paid out of the fund', (await sx.tokenBalance(inspector)) === charge);
 
   const before = await sx.tokenBalance(sellerId.identity.address);
   const rel = await sx.releaseDigest(dealId, sellerId.identity.address, total, 2n);
@@ -160,6 +232,14 @@ async function main() {
   const paid = (await sx.tokenBalance(sellerId.identity.address)) - before;
   check('seller received the full amount', paid === total, `${paid} != ${total}`);
 
+  // The buyer ends down exactly the price and the fee: the rest of the
+  // guaranty fund came back the moment the deal settled.
+  const buyerNet = buyerBefore - (await sx.tokenBalance(buyer.address));
+  check('the unspent guaranty fund came back to the buyer', buyerNet === total + fee + charge,
+    `buyer is down ${buyerNet}, expected ${total + fee + charge}`);
+  check('the buyer never sent a transaction',
+    (await provider.getTransactionCount(buyer.address)) === 0);
+
   // The product claim, as a number. A wallet that never sent a transaction
   // has nonce 0: the seller was paid ten tokens without ever touching the
   // network, holding gas, or approving a prompt.
@@ -171,6 +251,97 @@ async function main() {
     'platform signer never sent a transaction',
     (await provider.getTransactionCount(platform.address)) === 0,
   );
+
+  // ---- a deal created and never funded is cancelled by the registrar ------
+  {
+    const b = await deriveDealIdentity(PASS, dealSalt(`e2e-cb-${stamp}`));
+    const s2 = await deriveDealIdentity(PASS, dealSalt(`e2e-cs-${stamp}`));
+    const id = ethers.hexlify(ethers.randomBytes(32));
+    await sx.createDeal({
+      dealId: id, buyer: b.identity.address, seller: s2.identity.address, platform: platform.address,
+      total, buffer, fee, deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+      contentHash: ethers.keccak256('0x'), commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
+      content: new Uint8Array(),
+    });
+    await sx.cancelDeal(id);
+    check('an unfunded deal can be cancelled, and ends Refunded', (await sx.readDeal(id)).state === 'Refunded');
+  }
+
+  // ---- a funded, active deal refunded by buyer + platform ----------------
+  {
+    const b = await deriveDealIdentity(PASS, dealSalt(`e2e-rb-${stamp}`));
+    const s3 = await deriveDealIdentity(PASS, dealSalt(`e2e-rs-${stamp}`));
+    await (await dispenser.drip(b.identity.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
+    const id = ethers.hexlify(ethers.randomBytes(32));
+    await sx.createDeal({
+      dealId: id, buyer: b.identity.address, seller: s3.identity.address, platform: platform.address,
+      total, buffer, fee, deadline: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+      contentHash: ethers.keccak256('0x'), commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
+      content: new Uint8Array(),
+    });
+    const start = await sx.tokenBalance(b.identity.address);
+    const pd = BigInt(Math.floor(Date.now() / 1000) + 3600);
+    const pm = await sx.permitDigest(b.identity.address, total + buffer, pd);
+    await sx.permitAndFund(id, b.identity.address, pd, await b.wallet.signTypedData(pm.domain, pm.types, pm.value));
+    const a2 = await sx.activateDigest(id, 1n);
+    await sx.activateDeal(id, 1n, [
+      await b.wallet.signTypedData(a2.domain, a2.types, a2.value),
+      await s3.wallet.signTypedData(a2.domain, a2.types, a2.value),
+    ]);
+    const rf = await sx.refundDigest(id, 900n);
+    await sx.refundDeal(id, 900n, [
+      await b.wallet.signTypedData(rf.domain, rf.types, rf.value),
+      await platform.signTypedData(rf.domain, rf.types, rf.value),
+    ]);
+    check('the refunded deal ends Refunded', (await sx.readDeal(id)).state === 'Refunded');
+    const lost = start - (await sx.tokenBalance(b.identity.address));
+    check('a refund returns everything but the fee already paid', lost === fee, `buyer is down ${lost}, expected ${fee}`);
+  }
+
+  // Rails: a deposit is minted under its origin, once; a withdrawal burns it
+  // back with the holder's permit, once, and never past the origin's backing.
+  const issuer = process.env.SECUREX_ISSUER;
+  if (!issuer) {
+    console.log('  skip rails checks: set SECUREX_ISSUER');
+  } else {
+    const rx = connect({
+      rpcUrl: RPC, provider, escrow: process.env.SECUREX_ESCROW ?? manifest.contracts.escrow,
+      token: manifest.contracts.token, registrarKey, chainId: manifest.chainId, issuer,
+    });
+    const h = await deriveDealIdentity(PASS, dealSalt(`e2e-rail-${stamp}`));
+    const who = h.identity.address;
+    const origin = ethers.id(`e2e-origin-${stamp}`);
+    const depositRef = ethers.id(`e2e-deposit-${stamp}`);
+    const minted = await rx.issueDeposit(who, 5_000_000n, origin, depositRef);
+    check('a deposit is minted', !!minted.txHash && (await rx.tokenBalance(who)) === 5_000_000n);
+    check('the same deposit is not minted twice', (await rx.issueDeposit(who, 5_000_000n, origin, depositRef)).txHash === null
+      && (await rx.tokenBalance(who)) === 5_000_000n);
+    check('the origin counts the deposit as backing', (await rx.backing(origin)) === 5_000_000n);
+    let testMoneyRefused = false;
+    try { await rx.issueDeposit(who, 1n, ethers.id('devnet-test-funds'), ethers.id(`e2e-tm-${stamp}`)); } catch { testMoneyRefused = true; }
+    check('a deposit cannot be minted as test money', testMoneyRefused);
+
+    const redemptionRef = ethers.id(`e2e-redeem-${stamp}`);
+    const dl = BigInt(Math.floor(Date.now() / 1000) + 3600);
+    const rp = await rx.redeemPermitDigest(who, 2_000_000n, dl);
+    const rsig = await h.wallet.signTypedData(rp.domain, rp.types, rp.value);
+    const burned = await rx.redeemWithPermit(who, 2_000_000n, origin, redemptionRef, dl, rsig);
+    check("a withdrawal burns with the holder's permit", !!burned.txHash && (await rx.tokenBalance(who)) === 3_000_000n
+      && (await rx.backing(origin)) === 3_000_000n && (await rx.redemptionDone(redemptionRef)));
+    check('the same withdrawal does not burn twice',
+      (await rx.redeemWithPermit(who, 2_000_000n, origin, redemptionRef, dl, rsig)).txHash === null
+      && (await rx.tokenBalance(who)) === 3_000_000n);
+
+    // Enough balance, but most of it backed on another origin.
+    await rx.issueDeposit(who, 5_000_000n, ethers.id(`e2e-origin2-${stamp}`), ethers.id(`e2e-deposit2-${stamp}`));
+    const big = await rx.redeemPermitDigest(who, 4_000_000n, dl);
+    let overRefused = false;
+    try {
+      await rx.redeemWithPermit(who, 4_000_000n, origin, ethers.id(`e2e-redeem2-${stamp}`), dl,
+        await h.wallet.signTypedData(big.domain, big.types, big.value));
+    } catch { overRefused = true; }
+    check("a withdrawal past the origin's backing is refused", overRefused && (await rx.tokenBalance(who)) === 8_000_000n);
+  }
 
   provider.destroy();
 }

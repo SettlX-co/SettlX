@@ -1,0 +1,98 @@
+import { ethers } from 'ethers';
+import { checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from './approvals';
+import { payloadFor, type SecurexEnv } from './actions';
+
+const buyerKey = ethers.Wallet.createRandom();
+const sellerKey = ethers.Wallet.createRandom();
+const stranger = ethers.Wallet.createRandom();
+
+const env: SecurexEnv = {
+  chainId: 90210n, escrow: '0x' + 'ee'.repeat(20), decimals: 6, platform: '0x' + 'aa'.repeat(20),
+  permitPayload: async (owner, value, deadline) => ({
+    domain: { name: 'USDCs', version: '1', chainId: 90210n, verifyingContract: '0x' + 'cc'.repeat(20) },
+    types: { Permit: [
+      { name: 'owner', type: 'address' }, { name: 'spender', type: 'address' }, { name: 'value', type: 'uint256' },
+      { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' },
+    ] },
+    value: { owner, spender: '0x' + 'ee'.repeat(20), value, nonce: 0n, deadline },
+  }),
+};
+
+const deal: ApprovalDeal = {
+  id: '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', settlementChain: 'securex',
+  totalAmount: '1000.00', feeBps: 200, milestones: [{ seq: 1, pct: 60 }, { seq: 2, pct: 40 }],
+  buyerId: 'buyer-user', sellerId: 'seller-user',
+};
+
+const NOW = 1_800_000_000_000;
+const keys: Record<string, string | null> = { 'buyer-user': buyerKey.address, 'seller-user': sellerKey.address };
+const deps: ApprovalDeps = {
+  env: async () => env,
+  dealKey: async (userId) => keys[userId] ?? null,
+  now: () => NOW,
+};
+
+async function sign(w: ethers.Wallet, action: any, extra: any = {}) {
+  const p = await payloadFor(env, { ...deal, buyer: buyerKey.address, seller: sellerKey.address }, action, extra);
+  return w.signTypedData(p.domain, p.types as any, p.value);
+}
+
+describe('approvals on a SecureX deal', () => {
+  it('accept the party\'s own signature over the step, and hand it back', async () => {
+    const signature = await sign(sellerKey, { kind: 'release', seq: 1 });
+    const v = await checkApprovalSignature(deps, deal, 'SELLER', { kind: 'release', seq: 1 }, { signature });
+    expect(v).toEqual({ ok: true, party: 'SELLER', signature, meta: {} });
+  });
+
+  it('refuse an approval with no signature', async () => {
+    const v = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'activate' }, {});
+    expect(v).toMatchObject({ ok: false, code: 'SIGNATURE_REQUIRED' });
+  });
+
+  it('refuse a signature from another key', async () => {
+    const signature = await sign(stranger, { kind: 'activate' });
+    const v = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'activate' }, { signature });
+    expect(v).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+  });
+
+  // A signature for milestone 1 must not approve milestone 2.
+  it('refuse a signature over a different step', async () => {
+    const signature = await sign(sellerKey, { kind: 'release', seq: 1 });
+    const v = await checkApprovalSignature(deps, deal, 'SELLER', { kind: 'release', seq: 2 }, { signature });
+    expect(v).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+  });
+
+  it('refuse a party that has not registered a key for the deal', async () => {
+    const d = { ...deal, buyerId: 'nobody' };
+    const v = await checkApprovalSignature(deps, d, 'BUYER', { kind: 'activate' }, { signature: '0x00' });
+    expect(v).toMatchObject({ ok: false, code: 'DEAL_KEY_REQUIRED' });
+  });
+
+  it('refuse Banque Delubac, which has no seat here', async () => {
+    const v = await checkApprovalSignature(deps, deal, 'DELUBAC', { kind: 'refund' }, {});
+    expect(v).toMatchObject({ ok: false, code: 'NO_SECUREX_SEAT', status: 409 });
+  });
+
+  it('need nothing from SettlX, which signs when the step executes', async () => {
+    expect(await checkApprovalSignature(deps, deal, 'SETTLX', { kind: 'refund' }, {})).toEqual({ ok: true });
+  });
+
+  it('take a buyer\'s permit with its deadline, and refuse a stale one', async () => {
+    const deadline = Math.floor(NOW / 1000) + 3600;
+    const signature = await sign(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) });
+    const ok = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'permit' }, { signature, permitDeadline: deadline });
+    expect(ok).toMatchObject({ ok: true, meta: { permitDeadline: deadline } });
+
+    const stale = Math.floor(NOW / 1000) + 30;
+    const s2 = await sign(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(stale) });
+    const no = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'permit' }, { signature: s2, permitDeadline: stale });
+    expect(no).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+  });
+});
+
+describe('approvals on a Stellar deal', () => {
+  it('are untouched: no signature asked for', async () => {
+    const v = await checkApprovalSignature(deps, { ...deal, settlementChain: 'stellar' }, 'BUYER', { kind: 'activate' }, {});
+    expect(v).toEqual({ ok: true });
+  });
+});

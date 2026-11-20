@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
-import { api } from './api';
+import { api, setAccountSecureOnlyHandler } from './api';
+import type { InspectionQueueRow, Mode } from './api';
 import { UserProvider } from './user';
 import { SessionProvider, useSession } from './session';
 import { Login } from './Login';
@@ -13,21 +14,23 @@ import { Disputes } from './Disputes';
 import { Treasury } from './Treasury';
 import { Dashboard } from './Dashboard';
 import { BankTransfers } from './BankTransfers';
-import { Control } from './Control';
+import { BankDesk } from './BankDesk';
+import { Inspections } from './Inspections';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
+import { BankAccounts } from './BankAccounts';
 import { Register } from './Register';
 import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, KeyRound, MoreVertical, ChevronLeft,
+  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen, Landmark as BankIcon, Banknote,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
 import { LangSwitch } from './components/LangSwitch';
 import { AssistantChat } from './components/AssistantChat';
-import { ToastProvider } from './toast';
+import { ToastProvider, useToast } from './toast';
 import { useTranslation } from 'react-i18next';
 
 // The `qrcode` library only ever benefits this one settings page, so it's
@@ -40,6 +43,7 @@ const Security = lazy(() => import('./Security').then((m) => ({ default: m.Secur
 const SecurexSettlement = lazy(() => import('./SecurexSettlement'));
 const VaultPanel = lazy(() => import('./VaultPanel'));
 const ChangePassword = lazy(() => import('./ChangePassword'));
+const HowTo = lazy(() => import('./HowTo'));
 
 type View =
   | { name: 'dashboard' }
@@ -50,24 +54,30 @@ type View =
   | { name: 'disputes' }
   | { name: 'treasury' }
   | { name: 'bankTransfers' }
-  | { name: 'control' }
+  | { name: 'bankDesk' }
+  | { name: 'inspections' }
   | { name: 'templates' }
   | { name: 'admin' }
   | { name: 'verification' }
   | { name: 'kyc' }
   | { name: 'security' }
+  | { name: 'profile' }
   | { name: 'securex' }
-  | { name: 'vault' };
+  | { name: 'vault' }
+  | { name: 'howto' };
 
 function Shell() {
   const { session, logout, webauthnRequired } = useSession();
 
   const { t } = useTranslation();
+  // useToast() hands back a fresh object each render; the handler below keeps the latest in a ref.
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const isController = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
   const isOperator = session?.role === 'OPERATOR';
-  const [view, setView] = useState<View>(
-    isController ? { name: 'control' } : isOperator ? { name: 'dashboard' } : { name: 'deals' },
-  );
+  // An inspector account from the retired in-house flow lands on the deals it can still read.
+  const [view, setView] = useState<View>(isOperator ? { name: 'dashboard' } : { name: 'deals' });
   const [mobileOpen, setMobileOpen] = useState(false);
   // Desktop only — the mobile drawer is already an open/closed affordance of
   // its own, collapsing it too would be a toggle on top of a toggle.
@@ -86,9 +96,10 @@ function Shell() {
     const labelKey: Record<Exclude<View['name'], 'deal'>, string> = {
       dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
-      bankTransfers: 'nav.bankTransfers', control: 'nav.control',
+      bankTransfers: 'nav.bankTransfers', bankDesk: 'nav.bankDesk', inspections: 'nav.inspections',
       templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
       verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
+      howto: 'nav.howto', profile: 'nav.profile',
     };
     document.title = `${t(labelKey[view.name])} — SettlX`;
   }, [view, t]);
@@ -103,13 +114,13 @@ function Shell() {
   const badge = isOperator ? session?.institution : session?.party;
 
   // Sidebar counts of what's actually waiting on this person — the cards on
-  // Approvals/Control/Disputes already highlight actionable rows once you're
+  // Approvals/Inspections/Disputes already highlight actionable rows once you're
   // on the page, but nothing signaled that before you clicked in. Reusing
   // each page's own (unpaginated) list endpoint keeps this cheap; re-fetched
   // on every navigation so cosigning/resolving something updates the count
   // without needing a dedicated polling loop.
-  const [navCounts, setNavCounts] = useState<{ approvals: number; control: number; disputes: number; kyc: number }>(
-    { approvals: 0, control: 0, disputes: 0, kyc: 0 },
+  const [navCounts, setNavCounts] = useState<{ approvals: number; inspections: number; disputes: number; kyc: number }>(
+    { approvals: 0, inspections: 0, disputes: 0, kyc: 0 },
   );
   useEffect(() => {
     let cancelled = false;
@@ -119,20 +130,47 @@ function Shell() {
         api.openProposals().catch(() => []),
         api.listDisputes().catch(() => []),
         api.listKyc('PENDING').catch(() => []),
-      ]).then(([proposals, disputes, pendingKyc]) => {
+        // The inspection queue is SettlX's alone (requireSettlx): a partner bank's operator would only be refused.
+        isSettlxOperator ? api.inspectionQueue().catch((): InspectionQueueRow[] => []) : Promise.resolve<InspectionQueueRow[]>([]),
+      ]).then(([proposals, disputes, pendingKyc, orders]) => {
         if (cancelled) return;
         const unsigned = proposals.filter((r) => !me || !r.approvals.some((a) => a.approver === me)).length;
         const stale = disputes.filter((d) => d.disputedAt && Date.now() - new Date(d.disputedAt).getTime() > 3 * 86400_000).length;
-        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale, kyc: pendingKyc.length }));
-      });
-    } else if (isController) {
-      api.missionsMine().catch(() => []).then((missions) => {
-        if (cancelled) return;
-        setNavCounts((c) => ({ ...c, control: missions.filter((m) => m.status === 'ASSIGNED').length }));
+        const waiting = orders.filter((o) => o.nextActor === 'OPERATOR').length;
+        setNavCounts((c) => ({ ...c, approvals: unsigned, disputes: stale, kyc: pendingKyc.length, inspections: waiting }));
       });
     }
     return () => { cancelled = true; };
-  }, [isOperator, isController, session?.institution, view]);
+  }, [isOperator, isSettlxOperator, session?.institution, view]);
+
+  /**
+   * A public customer has no account balance (platform modes): Wallet, with
+   * its account, deposit and withdrawal screens, is hidden for them. Unknown
+   * until the profile answers, which is treated as "not secure" so a public
+   * user never sees the screen flash up first. Re-read on every navigation, so
+   * a mode SettlX has just changed shows without signing out.
+   */
+  const [mode, setMode] = useState<Mode | null>(null);
+  // Never carry one user's mode over to the next (a sign-out and sign-in as someone else).
+  useEffect(() => { setMode(null); }, [session?.userId]);
+  useEffect(() => {
+    if (!isCustomer) return;
+    let cancelled = false;
+    api.myProfile().then((p) => { if (!cancelled) setMode(p.mode); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [isCustomer, session?.userId, view.name]);
+  const hasAccount = isCustomer && mode === 'SECURE';
+
+  // ACCOUNT_SECURE_ONLY: an account route refused this customer because they
+  // are public. Whatever screen asked, the answer is the deals, with the reason.
+  useEffect(() => {
+    setAccountSecureOnlyHandler(() => {
+      setMode('PUBLIC');
+      setView({ name: 'deals' });
+      toastRef.current.error(t('modes.accountSecureOnly'));
+    });
+    return () => setAccountSecureOnlyHandler(null);
+  }, [t]);
 
   const { theme, toggle } = useTheme();
   const { i18n } = useTranslation();
@@ -164,23 +202,29 @@ function Shell() {
   type NavName = Exclude<View['name'], 'deal'>;
   type NavItem = { name: NavName; labelKey: string; icon: typeof LayoutDashboard; show: boolean; count?: number };
   const allNavItems: NavItem[] = [
-    { name: 'control', labelKey: 'nav.control', icon: ClipboardCheck, show: isController, count: navCounts.control },
     { name: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard, show: isOperator },
     { name: 'deals', labelKey: 'nav.deals', icon: FileText, show: true },
     { name: 'approvals', labelKey: 'nav.approvals', icon: GitPullRequest, show: isOperator && !isCustodian, count: navCounts.approvals },
     { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
+    // SettlX's operator carries inspection orders to Outspection by hand (Inspections.tsx).
+    { name: 'inspections', labelKey: 'nav.inspections', icon: ClipboardCheck, show: isSettlxOperator, count: navCounts.inspections },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
+    // A partner bank's operators act on their bank's wires here; SettlX reads every bank's.
+    { name: 'bankDesk', labelKey: 'nav.bankDesk', icon: Banknote, show: isOperator },
     { name: 'templates', labelKey: 'nav.templates', icon: FileEdit, show: isSettlxOperator },
     { name: 'admin', labelKey: 'nav.admin', icon: Users, show: isSettlxOperator },
-    { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: isCustomer },
-    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: true },
+    { name: 'wallet', labelKey: 'nav.wallet', icon: WalletIcon, show: hasAccount },
+    // The SecureX walkthrough deals between secure users only: a public
+    // customer would only be refused (MODE_MISMATCH), so it is not offered.
+    { name: 'securex', labelKey: 'nav.securex', icon: ShieldCheck, show: !isCustomer || hasAccount },
     { name: 'vault', labelKey: 'nav.vault', icon: KeyRound, show: isCustomer },
     // Verification comes before trading in the product's own order — create an
     // account, verify, then deal — so it is a primary nav item, not something
     // buried in settings that a party finds only after being refused.
     { name: 'verification', labelKey: 'nav.verification', icon: ShieldCheck, show: isCustomer },
     { name: 'kyc', labelKey: 'nav.kyc', icon: ShieldCheck, show: isOperator, count: isCustodian ? undefined : navCounts.kyc },
+    { name: 'howto', labelKey: 'nav.howto', icon: BookOpen, show: true },
   ];
   const navItems = allNavItems.filter((i) => i.show);
 
@@ -273,6 +317,12 @@ function Shell() {
                   {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
                 </button>
               </div>
+              {isCustomer && !isController && (
+                <button onClick={() => { goTo('profile'); setProfileMenuOpen(false); onNavigate?.(); }}
+                  className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
+                  <BankIcon size={15} />{t('nav.profile')}
+                </button>
+              )}
               <button onClick={() => { goTo('security'); setProfileMenuOpen(false); onNavigate?.(); }}
                 className="flex items-center gap-2 w-full px-2 py-1.5 rounded-lg text-sm text-cream-dim hover:text-cream hover:bg-ink-700/60 transition-colors">
                 <ShieldCheck size={15} />{t('nav.security')}
@@ -386,21 +436,34 @@ function Shell() {
             <Deals
               onOpen={(id) => setView({ name: 'deal', id })}
               onVerify={() => setView({ name: 'verification' })}
+              onGo={(screen) => setView({ name: screen } as View)}
             />
           )}
-          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} />}
+          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} onProfile={() => setView({ name: 'profile' })} />}
           {view.name === 'approvals' && isOperator && !isCustodian && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}
           {view.name === 'bankTransfers' && isOperator && <BankTransfers />}
-          {view.name === 'wallet' && isCustomer && <Wallet />}
+          {view.name === 'bankDesk' && isOperator && <BankDesk />}
+          {view.name === 'wallet' && hasAccount && <Wallet />}
+          {view.name === 'profile' && isCustomer && !isController && <BankAccounts />}
           {view.name === 'verification' && isCustomer && <Verification />}
           {view.name === 'kyc' && isOperator && <KycQueue readOnly={isCustodian} />}
-          {view.name === 'control' && isController && <Control />}
+          {view.name === 'inspections' && isSettlxOperator && <Inspections onOpenDeal={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
           {view.name === 'securex' && <SecurexSettlement />}
           {view.name === 'vault' && isCustomer && <VaultPanel userId={session?.userId ?? ''} />}
+          {view.name === 'howto' && (
+            <Suspense fallback={<div className="space-y-4 max-w-4xl"><Skeleton className="h-7 w-48" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
+              <HowTo
+                go={(screen) => setView({ name: screen } as View)}
+                // Security is reached from the account menu rather than the nav,
+                // but every signed-in user can open it.
+                reachable={new Set([...navItems.map((i) => i.name), 'security'])}
+              />
+            </Suspense>
+          )}
           {view.name === 'security' && (
             <Suspense fallback={<div className="space-y-4 max-w-2xl"><Skeleton className="h-7 w-32" /><div className="panel p-6"><Skeleton className="h-4 w-full" /></div></div>}>
               <Security />

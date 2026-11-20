@@ -89,6 +89,24 @@ export function bankTransferStatusTone(status: string): PillTone {
   }
 }
 
+/** A public fiat deal's wire out: queued for the bank, sent, or held (returned, or its account to verify again). */
+export function wireOrderStatusTone(status: string): PillTone {
+  switch (status) {
+    case 'SENT': return 'emerald';
+    case 'RETURNED': case 'HELD': return 'red';
+    default: return 'gold'; // QUEUED
+  }
+}
+
+/** A wire that arrived at the bank: matched to a deal, unmatched (to send back), or sent back. */
+export function arrivalStatusTone(status: string): PillTone {
+  switch (status) {
+    case 'CONFIRMED': return 'emerald';
+    case 'UNMATCHED': return 'red';
+    default: return 'neutral'; // RETURNED
+  }
+}
+
 export function proposalKindTone(kind: string): PillTone {
   switch (kind) {
     case 'REFUND': return 'red';
@@ -121,6 +139,12 @@ export function amendmentStatusLabel(t: T, status: string): string {
 }
 export function bankTransferStatusLabel(t: T, status: string): string {
   return t(`bankTransferStatus.${status}`, { defaultValue: status });
+}
+export function wireOrderStatusLabel(t: T, status: string): string {
+  return t(`fiatDeal.status.${status}`, { defaultValue: status });
+}
+export function arrivalStatusLabel(t: T, status: string): string {
+  return t(`bankDesk.arrivalStatus.${status}`, { defaultValue: status });
 }
 export function proposalKindLabel(t: T, kind: string): string {
   return t(`proposalKind.${kind}`, { defaultValue: kind });

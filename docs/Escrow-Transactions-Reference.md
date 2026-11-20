@@ -1,17 +1,37 @@
 # SettlX — Escrow & Buffer Transaction Reference
 
-This document describes **what is actually implemented today** (as of this
-audit/fix pass), traced directly from the code — not the product/pitch
+> **Status, 25 October 2026 — this is an August 2026 snapshot, and parts of it are
+> no longer current.** It was accurate for the v1 Soroban escrow when written.
+> Since then:
+>
+> - **Signers.** New escrows (since 18 September) are signed by **buyer, seller and
+>   SettlX**, two of three. The SettlX / Delubac / arbitration set below applies only
+>   to escrows deployed before then. Banque Delubac now holds no key.
+> - **The buffer moved into the escrow.** New deals hold their 10% buffer inside the
+>   per-deal contract, and the platform fee is paid out of it; the pooled
+>   `BUFFER_ACCOUNT` serves only deals opened before the switch. See
+>   `Buffer-Architecture.md`.
+> - **No auto-settle on full release.** v2 does not settle the moment the invoice is
+>   paid, because doing so stranded the unspent buffer inside a locked contract.
+> - **SecureX** settles through `DealEscrow.sol` in the private-blockchain repository,
+>   which carries the same price / guaranty-fund / fee model; this document does not
+>   cover it.
+>
+> Read the sections below as a record of v1, and check any behaviour that matters
+> against the code before relying on it.
+
+This document described **what was implemented** as of its audit/fix pass in
+August 2026, traced directly from the code — not the product/pitch
 architecture. It exists so that "does the money move correctly?" has one
 place with a definitive, current answer, and so future changes to this flow
 have a checklist to verify against.
 
-> Note: `docs/Technical Architecture.md` describes an earlier design based on
-> Stellar's **native account-level multisig** ("no custom contract needed").
-> The system actually running today uses a **Soroban smart contract**
-> (`contracts/escrow/src/lib.rs`) instead — that native-multisig doc is
-> out of date on this specific point and should not be used as a reference
-> for how release/refund authorization actually works.
+> Note: older versions of `docs/Technical Architecture.md` described a design based
+> on Stellar's **native account-level multisig** ("no custom contract needed"). The
+> system uses a **Soroban smart contract** (`contracts/escrow/src/lib.rs`) instead.
+> The current revision of that document describes the Soroban v2 contract — buyer,
+> seller and SettlX as signers, the buffer inside the escrow — and is the better
+> reference for how authorization works today.
 
 ## 1. Actors and accounts
 
@@ -50,8 +70,9 @@ One fresh contract instance is deployed per deal (`provisionEscrow`,
   `signers`, `total <= 0`, `timelock_window == 0`,
   `max_lifetime_secs < timelock_window`.
 - **`release_amount(approvers, amount)`** — pays `amount` to the seller.
-  Requires 2 **distinct** signers out of the 3 configured (SettlX, Delubac,
-  arbitration). Rejects if `Released + amount > Total`. Resets
+  Requires 2 **distinct** signers out of the 3 configured — in v1 escrows SettlX,
+  Delubac and arbitration; in escrows since 18 September 2026, buyer, seller and
+  SettlX. Rejects if `Released + amount > Total`. Resets
   `LastActivity` to now. Auto-sets `Settled = true` once `Released == Total`.
 - **`refund(approvers)`** — pays the entire current contract balance to the
   buyer. Two paths: (a) **timelock** — if `now >= effective_deadline`, no
@@ -100,9 +121,12 @@ One fresh contract instance is deployed per deal (`provisionEscrow`,
 ## 3. Deal funding — what actually moves money
 
 `ReleaseOrchestrator.fundEscrow` (`services/deal-engine/src/release.orchestrator.ts`),
-called from `activateDeal` in `server.ts`, for **both** `fundingMethod=CRYPTO`
-and `fundingMethod=FIAT` (a confirmed bank transfer just triggers the same
-function — see the comment at `server.ts:1021-1024`):
+called from `activateDeal` in `server.ts`, for **both** `rail=CRYPTO`
+and `rail=FIAT` (a confirmed bank transfer just triggers the same
+function — see the comment at `server.ts:1021-1024`). `rail` is the deal's one
+rail, stamped at creation; it replaced the `fundingMethod`/`payoutMethod` pair. A
+public deal, whatever its rail, is not funded until platform modes parts B and C
+exist: the server refuses with `PUBLIC_FUNDING_NOT_READY`.
 
 1. **Invoice** (`deal.totalAmount`) → minted straight into the escrow
    contract (`mintToContract`).

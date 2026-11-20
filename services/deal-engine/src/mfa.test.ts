@@ -1,5 +1,9 @@
 import { generateSync } from 'otplib';
-import { beginTotpEnrollment, actionId, constantTimeEquals, webAuthnConfigured } from './mfa';
+import { randomBytes } from 'node:crypto';
+import { generateRegistrationOptions, generateAuthenticationOptions } from '@simplewebauthn/server';
+import {
+  beginTotpEnrollment, actionId, constantTimeEquals, webAuthnConfigured, challengeBytes,
+} from './mfa';
 
 // These cover the parts of MFA that are pure logic. Enrollment, verification,
 // recovery codes and challenge consumption all touch the database and belong in
@@ -117,5 +121,67 @@ describe('WebAuthn relying-party configuration', () => {
     process.env.WEBAUTHN_RP_ID = 'settlx.co';
     process.env.ALLOWED_ORIGINS = 'https://app.settlx.co, https://ops.settlx.co';
     expect(webAuthnConfigured()).toBe(true);
+  });
+});
+
+describe('the WebAuthn challenge survives the trip to the browser and back', () => {
+  // The invariant: whatever `issueChallenge` wrote to `auth_challenges` must be
+  // the exact string the browser is handed, because the browser sends that
+  // string back and `consumeChallenge` looks it up verbatim.
+  //
+  // It was not. `generateRegistrationOptions` accepts `challenge` as
+  // `string | Uint8Array`, and given a STRING, v13 runs it through
+  // `isoUint8Array.fromUTF8String` and base64url-encodes the result -- so a
+  // base64url challenge went out double-encoded, came back double-encoded,
+  // matched no row, and every ceremony died as "registration could not be
+  // verified". Registration, passkey login and step-up were all broken by it,
+  // and the deployment had zero enrolled passkeys to show for it.
+  //
+  // These tests go through the real library rather than a stub. A stub would
+  // have agreed with whatever we believed and is precisely why the existing
+  // suite missed this.
+  const issued = () => randomBytes(32).toString('base64url');
+
+  it('REGISTRATION: the options carry the challenge exactly as issued', async () => {
+    const challenge = issued();
+    const options = await generateRegistrationOptions({
+      rpName: 'SettlX', rpID: 'example.test', userName: 'a@b.c',
+      userID: new TextEncoder().encode('subject-1'),
+      challenge: challengeBytes(challenge),
+    });
+    expect(options.challenge).toBe(challenge);
+  });
+
+  it('ASSERTION: the options carry the challenge exactly as issued', async () => {
+    const challenge = issued();
+    const options = await generateAuthenticationOptions({
+      rpID: 'example.test',
+      challenge: challengeBytes(challenge),
+    });
+    expect(options.challenge).toBe(challenge);
+  });
+
+  // The negative control, and the reason `challengeBytes` exists at all.
+  //
+  // If a future version of the library ever makes the string path round-trip
+  // correctly, this test fails -- which is the signal to delete the helper
+  // rather than carry it forever as dead defence. Without it, the fix above is
+  // a line nobody can tell is still load-bearing.
+  it('shows why: handing the same challenge over as a STRING does not round-trip', async () => {
+    const challenge = issued();
+    const options = await generateRegistrationOptions({
+      rpName: 'SettlX', rpID: 'example.test', userName: 'a@b.c',
+      userID: new TextEncoder().encode('subject-1'),
+      challenge,
+    });
+    expect(options.challenge).not.toBe(challenge);
+    // Specifically: it is the UTF-8 bytes of our string, base64url-encoded.
+    expect(options.challenge).toBe(Buffer.from(challenge, 'utf8').toString('base64url'));
+  });
+
+  it('decodes to the 32 random bytes the challenge was made from', () => {
+    const challenge = issued();
+    expect(challengeBytes(challenge)).toHaveLength(32);
+    expect(Buffer.from(challengeBytes(challenge)).toString('base64url')).toBe(challenge);
   });
 });

@@ -3,12 +3,14 @@ import { api } from './api';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
+import { StatusPill } from './components/StatusPill';
 import { usePolling } from './usePolling';
 
 type Row = {
   milestoneId: string; dealId: string; seq: number; title: string;
   disputeReason: string | null; disputedAt: string | null; trancheAmount: string | null;
   reference: string; buyerId: string; sellerId: string; totalAmount: string; fundingCurrency: string;
+  privacy: string;
 };
 
 const STALE_DAYS = 3;
@@ -62,6 +64,7 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs text-cream-dim">{r.reference}</span>
+                        {r.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
                         {stale ? (
                           <span className="inline-flex items-center gap-1 bg-red-500 text-white text-[10px] font-semibold rounded-full px-2 py-0.5">
                             {t('disputes.stale')}

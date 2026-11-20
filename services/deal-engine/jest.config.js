@@ -17,8 +17,10 @@ module.exports = {
   // re-ignores the file — the reason a narrower pattern here did nothing.
   // Scanning the rest of the path with `.*` avoids that, and the character
   // class covers Windows backslash separators.
+  //
+  // @stellar/stellar-sdk (rails/soroban.ts) adds uint8array-extras, ESM only too.
   transformIgnorePatterns: [
-    'node_modules[/\\\\](?!.*(otplib|@otplib|@scure|@noble))',
+    'node_modules[/\\\\](?!.*(otplib|@otplib|@scure|@noble|mrz|uint8array-extras))',
   ],
 
   transform: {

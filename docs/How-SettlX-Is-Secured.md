@@ -1,0 +1,415 @@
+# How SettlX Is Secured — and How Confidential It Really Is
+
+*Plain-language explanation. No cryptography background needed.*
+
+> **Circulation:** internal and partner use. Section 5 lists what is live and what is
+> still being built. Do not publish externally until everything there is green.
+
+---
+
+## The short version
+
+Your money sits in an escrow that needs **two signatures out of three** to move —
+yours, your counterparty's and SettlX's — and SettlX only holds one of them. Your
+documents are encrypted, each with its own key. The public ledger records that a
+payment happened and how much, but **never who you are, what you are shipping, or
+where it is going**.
+
+Every deal runs in one of two modes, agreed with SettlX before you trade:
+
+- **Private** (shown as *Privé*): **only the counterparties and SettlX can read your
+  deal, and once it closes its content is erased, beyond anyone's reach, ours
+  included.** Records the law requires are kept by compliance alone, for the legal
+  retention period only, and then destroyed verifiably. Those records are who traded,
+  when, and how much — never what was agreed *(section 2)*.
+- **Public**: the deal is kept for good, encrypted on our disks and readable by you,
+  your counterparty, SettlX and compliance. It can be paid in fiat through the bank as
+  well as in crypto, and each payment goes straight to your wallet or bank account.
+
+There is a limit to that confidentiality, and this document is specific about where
+it is. Section 3 is the part most vendors leave out.
+
+---
+
+## 1. Your money
+
+### Nobody can move it alone — including us
+
+Every deal has its own escrow. Three keys can sign for it:
+
+- **The buyer**
+- **The seller**
+- **SettlX**
+
+**Any payment needs two of those three.** SettlX has one key, so SettlX cannot move
+your money on its own. Neither can an attacker who steals one key. Buyer and seller
+together can settle a deal without SettlX at all; SettlX's key is the tie-breaker
+when one side stalls or a dispute is resolved.
+
+**Banque Delubac holds no key.** It is the fiat custodian: on a deal paid in euros it
+holds the money and sends the wires SettlX orders, but it is not a signer on the
+escrow and approves nothing. *(Escrows opened on Stellar before 18 September 2026
+were built with a different set — SettlX, Banque Delubac and an offline arbitration
+key. Those keep the set they were created with; a deployed escrow's signers cannot be
+changed.)*
+
+There is no override, no administrator who can move money, no "exceptional
+circumstances" path. The escrow has one administrative role: it opens deals, and it
+can cancel a deal only while nothing has been paid into it. Replacing a party's
+address after they lose their key needs a signature from that address and one from
+their counterparty, and then waits a fixed period during which the counterparty can
+still cancel it. The two-signature rule is the only way funds move.
+
+This is what *non-custodial* means in practice: while your money is in a deal it is
+never on SettlX's balance sheet, and SettlX going bankrupt, being hacked, or simply
+disappearing does not put it at risk.
+
+**Between deals, the two modes differ.** A public deal keeps no balance at all: each
+payment goes from the escrow straight to the wallet or bank account named on the
+deal. In private mode a company keeps a balance between deals, and that balance is
+held by SettlX on its behalf — in SettlX's own wallet on SecureX, backed by vaults on
+each chain that need two of three keys and a 24-hour wait to move. That is custody,
+and we say so.
+
+### The rules are enforced by code, not by our word
+
+The escrow is a program. Before any version of it can be used, it must pass a test
+for every rule below. These are not policies we promise to follow — they are
+conditions that are checked on every single payment, by the network, automatically.
+
+**Money cannot go where it should not:**
+
+- The price can only ever be paid to the buyer or the seller. No combination of
+  signatures, SettlX's included, can send it anywhere else.
+- A release can never exceed the invoice total.
+- The contingency buffer cannot be spent on the seller's invoice, and the seller's
+  invoice cannot be paid out of the buffer. The two pots stay separate.
+- The platform fee is fixed when the deal is created and can never be raised
+  afterwards. It is taken out of the guaranty fund at the moment buyer and seller
+  both sign to activate the deal — never out of the price.
+- Combined buffer payouts can never exceed the agreed allowance.
+- Every payout carries a reference that can only ever execute once — the same payment
+  cannot be made twice, by accident or otherwise.
+- A third-party payout (for example, paying an inspector) requires the **buyer's own**
+  authorisation and can only draw on the buffer.
+
+**Two signatures always means two:**
+
+- A release with one signature fails.
+- The same signer cannot sign twice to fake a quorum.
+- Each approver must provide genuine authorisation — a listed signer is not enough,
+  they have to actually sign.
+
+**Nobody can hold the money hostage — including us:**
+
+This is the most important cluster, and the one worth reading twice.
+
+- Every deal has a **refund window**, chosen when it is created: 14, 30, 60, 90, 120
+  or 180 days. Until it ends, any two of the three keys decide. If the seller stalls,
+  the buyer and SettlX can return what is left to the buyer; if the buyer stalls, the
+  seller and SettlX can release what is due.
+- **Once the window has passed, SettlX's key stops counting.** Buyer and seller decide
+  between them, and nothing SettlX does — or fails to do — can block them.
+- The window is fixed when the deal is created. No payment extends it, so nobody can
+  keep an escrow open by drip-feeding small releases.
+- Either party can raise a dispute on their own. SettlX cannot.
+- Whatever is left of the guaranty fund goes back to the buyer when the deal closes,
+  whether it settles or is refunded.
+- A dispute mid-deal refunds only what is left, correctly, without disturbing what has
+  already been legitimately released.
+
+What the window does **not** do is give the buyer a refund on their own. Deals settle
+on SecureX, and there every movement needs two signatures. A buyer whose seller has
+disappeared should come to SettlX before the window ends; after it, the seller's
+signature is needed.
+
+**In plain terms: if SettlX ceased to exist tomorrow, nothing in the escrow would
+depend on us once the refund window had passed. Buyer and seller could settle or
+refund the deal between them, with no cooperation from us.**
+
+*Deals settled on Stellar use a different contract with a stronger exit for the
+buyer: after the deadline the buyer can recover the funds with no signatures from
+anyone, and each validated milestone extends that deadline up to a hard ceiling.*
+
+### Nothing can be quietly rewritten afterwards
+
+Every event in a deal — a state change, an approval, an inspection result, a payment
+— is written to an audit log where **each entry contains a fingerprint of the one
+before it.**
+
+The effect is that history is welded together. Altering a past record changes its
+fingerprint, which breaks the next record, which breaks the one after that, all the
+way to the present. You cannot edit one entry; you would have to rebuild every entry
+since, and the mismatch is immediately visible.
+
+Anyone entitled to see a deal can run the check and get a straight yes or no on
+whether the record is intact.
+
+---
+
+## 2. Your information
+
+Information about a deal lives in four places. Each is protected differently.
+
+### Documents — contracts, bills of lading, LCs, inspection photos
+
+Every document is encrypted with its **own individual key**, before it leaves our
+systems. There is no master key that opens everything.
+
+That matters because it limits damage. If a key is ever compromised, it exposes the
+documents that key protects — not the archive. A stolen backup, a leaked
+configuration file, or a copy of the database yields unreadable data.
+
+Each document is also cryptographically tied to the deal it belongs to. A file lifted
+from one deal cannot be slipped into another; the decryption simply fails.
+
+### Deal details — the commercial substance
+
+Commodity, tonnage, ports, prices, milestone conditions, inspector notes, dispute
+reasons, filenames, even the GPS coordinates on inspection photographs — all of it is
+encrypted field by field in the database, under a key specific to that deal.
+
+The test we hold ourselves to: **a complete dump of the production database contains
+no readable business content.** Not descriptions, not names, not emails, not
+locations.
+
+### The compliance register — what the law requires us to keep
+
+Anti-money-laundering law requires an intermediary to keep a record of every
+transaction for years after it ends. So every deal is split in two.
+
+- **The compliance record:** who, when, and how much. The two parties with their
+  verified identities and the result of their sanctions screening; the dates; the
+  amounts, each payment out of the escrow, and every deposit and withdrawal on every
+  chain, with its addresses and transaction reference; the goods only as a category
+  and a customs (HS) code, with the countries they leave and reach. Nothing commercial:
+  not the description, not the prices, not the terms, not the documents.
+- **The commercial content:** everything else. In private mode it is erased with the
+  deal's key once the deal is closed and nothing is left on it *(section 3.5)*. In
+  public mode it is kept for good, encrypted, and readable by the parties, SettlX and
+  compliance.
+
+The record is encrypted under a key of its own — not the application's key and not
+the deal's key, so destroying a deal never destroys it. Only SettlX compliance can open
+it: not the counterparties, not Banque Delubac. Opening it needs a stated reason and a
+security key, and every opening is logged *before* anything is decrypted. It is kept
+for the legal retention period after the deal closes (ten years by default, the Swiss
+standard), then destroyed: its key material is deleted, so it can never be read again,
+and the deletion is logged.
+
+Because the law asks for it at the start, a deal cannot be opened without the goods'
+HS code and the countries of origin and destination. And both parties are screened
+again against the sanctions lists **before any money comes in** — someone cleared at
+sign-up may have been listed since. A possible match holds the funding until
+compliance clears it.
+
+### The public ledger — what the world can see
+
+The blockchain record contains **no names, no company identities, no commodity, no
+tonnage, no vessel, no route, no incoterm, and no deal reference.** Not encrypted —
+simply never sent there in the first place. The escrow does arithmetic; it has no
+reason to know what is being traded, so it is never told.
+
+A useful way to picture it: the public ledger is a bank statement with the payee
+names torn off and the reference line blank. You can see that a payment of a certain
+size happened on a certain date. You cannot see who, or what for.
+
+**On SecureX the settlement ledger is not public at all.** Every SecureX node is run by
+SettlX, and no node answers anyone outside the platform: there is no public access
+point to query it. Your own balance is shown to you by the platform, for your own
+wallet and nothing else. What does stay public is the money entering and leaving
+through Stellar or Ethereum *(section 3.1)*.
+
+---
+
+## 3. Where confidentiality stops
+
+Five boundaries. All of them are deliberate, and all of them are things a technical
+reviewer will find anyway — so we state them first.
+
+### 3.1 Amounts and dates are public
+
+The escrow works because thousands of independent computers each verify every
+payment: *is this within the agreed total? has the buffer allowance been exceeded? is
+the quorum satisfied?* They cannot check a number they cannot read. Hiding the amount
+would mean nothing could enforce the rules — and it would mean nobody outside the
+deal, an auditor included, could check that the escrow did what it was told.
+
+**What this means for you in practice:** an observer of the ledger sees that some
+amount moved on some date between two anonymous addresses. They cannot connect it to
+you, your counterparty, or your cargo.
+
+*On SecureX* this applies to the deposits and withdrawals on the public chains (a
+deposit arriving on Stellar or Ethereum, a payout leaving it), not to the deal itself:
+the SecureX ledger, where the deal settles, is read by the platform alone.
+
+**The one caution:** anyone who already knows your escrow address can read that
+deal's amounts and schedule. So the address is confidential information. It should
+never appear in an invoice, a contract, an email footer, or a shared link. Because
+every deal has its own addresses *(section 3.4)*, a leaked address exposes that one
+deal — not the rest of your book.
+
+### 3.2 SettlX can read your documents
+
+This is by design, and it is the honest limit of the encryption.
+
+As escrow agent, SettlX has to be able to open a bill of lading to arbitrate a
+dispute, review documents for compliance, and help when something goes wrong. An
+escrow agent who is cryptographically blind cannot do its job.
+
+So the accurate statement is: **your documents are unreadable to everyone outside
+SettlX and the deal's own participants.** Every access by SettlX is authenticated,
+logged with the person, the document, and the reason, and unusual bulk access raises
+an alert.
+
+In private mode this lasts while the deal does. Once a closed deal is erased, its
+documents and terms can no longer be opened by anyone, SettlX included; what remains
+is the compliance record *(section 2)*, which holds none of them. A public deal is
+never erased, so this access lasts as long as the deal is kept.
+
+What we will never claim: "end-to-end encrypted" or "zero-knowledge." We hold keys.
+Anyone in this market telling you otherwise while also offering arbitration is
+describing something that cannot be true at the same time.
+
+### 3.3 Your bank and your customs authority see everything
+
+When money becomes euros, hryvnia, or dong, the bank sees the sender, the recipient,
+the amount, and the purpose. When goods cross a border, customs sees the origin
+certificate, the commodity code, and the declared value.
+
+**This is true of every payment method ever invented.** It is not a blockchain
+limitation, and no blockchain — public, private, or encrypted — changes it. Anyone
+selling you a ledger that removes this is either misinformed or describing something
+you should not want to be part of.
+
+*A note if you never convert to fiat:* if you fund from an existing stablecoin balance
+and hold the proceeds, there is no bank in the picture and this boundary does not
+apply at the time of the trade. Two things still do. The customs record is unaffected
+— the goods still cross a border. And the conversion is deferred, not avoided: staff,
+suppliers, and tax are paid in local currency eventually, and a large lump conversion
+with no invoice behind it attracts more attention than a matched trade payment, not
+less.
+
+### 3.4 Every deal gets its own addresses — single-use, never repeated
+
+The buyer and the seller each receive a **fresh address for every deal**. It is used
+for that one deal and never again. So there is no wallet that carries a company's
+trades from one deal to the next — and nothing on the ledger to group.
+
+This matters more than it sounds. Even with every amount and name hidden, a single
+address that appeared on twenty deals would tie those twenty deals together, and a
+patient observer could estimate a company's whole trading volume without ever learning
+its name. Single-use addresses remove the thread that would join them.
+
+**You do not manage these addresses.** Each one is derived in your own browser from
+your key vault, so there is nothing extra to store, back up, or remember — one vault
+produces a different address for every deal, and only you can produce yours.
+
+**On SecureX it is enforced, not just followed.** The escrow contract keeps a record
+of every counterparty address it has ever seen and **refuses a deal that reuses one**.
+So this is not a policy SettlX promises to keep; it is a condition of the deal being
+accepted at all. If our own software ever regressed and tried to reuse an address,
+creating the deal would fail outright rather than quietly producing a linkable record.
+
+*One honest qualification, for deals settled on Stellar:* fresh addresses apply to
+deals created since the feature was switched on. A deal's escrow addresses are fixed
+when its contract is deployed, so deals opened before then keep the single address
+they were created with.
+
+### 3.5 The law's record outlives the deal
+
+Erasing a closed private deal removes what was agreed — never the fact that it
+happened. *(Public deals are not erased at all.)*
+Who traded with whom, when, and how much stays in the compliance register for the
+legal retention period, readable by SettlX compliance alone and handed to a regulator
+who asks with legal standing. Then it is destroyed.
+
+Two things are still to be confirmed with counsel before production: the exact
+retention period for each jurisdiction, and whether a regulator expects the contract
+or invoice itself to be kept too (guidance on trade-based money laundering sometimes
+does). If it does, those documents move into the compliance record and only the rest
+is erased.
+
+Erasing runs only where compliance records are being kept. The record is brought up
+to date just before a deal goes, and a deal whose record cannot be kept is not erased.
+
+---
+
+## 4. What this adds up to
+
+For a counterparty worried that a trade will be traced back to them, here is the
+honest picture.
+
+| Could someone find out… | From the public ledger? |
+|---|---|
+| Who the buyer is | **No** |
+| Who the seller is | **No** |
+| What commodity, tonnage, or vessel | **No** |
+| The route, ports, or incoterm | **No** |
+| The deal reference or contract number | **No** |
+| Who inspected the cargo | **No** |
+| Which other deals belong to the same company | **No** — every deal uses its own single-use addresses *(section 3.4)* |
+| The amount, and the date it moved | **Yes** — but attached to nothing |
+
+The information that identifies a trade is not on the ledger. What remains is a
+number with nothing to connect it to.
+
+And inside SettlX, after a private deal closes and is erased:
+
+| Could someone find out… | After erasure? |
+|---|---|
+| What was agreed — description, prices, terms, documents | **No one**, SettlX included |
+| Who traded with whom, when, and how much | **SettlX compliance only**, for the retention period, then no one |
+
+---
+
+## 5. What is live today, and what is still being built
+
+Confidence in the above depends on knowing which parts are running.
+
+| | Status |
+|---|---|
+| Escrow needing two of three signatures (buyer, seller, SettlX); no administrator able to move money | **Live**, verified on-chain |
+| All escrow rules in section 1, enforced by contract | **Live**, full test coverage |
+| Refund window: once it has passed, SettlX's key no longer counts | **Live** on SecureX. On Stellar the buyer can also refund alone after the deadline |
+| Public and private modes; public deals paid out automatically to the wallet or bank account named on the deal | **Live on the devnet** |
+| Hash-chained audit log with verification | **Live** |
+| Document encryption (individual key per document) | **Live** |
+| Field-level encryption of deal content and PII | **Partly wired** — core tables done, several remaining |
+| Encrypted documents held outside public storage | **Live** for new documents. Documents stored before the move are still on public IPFS, encrypted |
+| Document access control (who may open what) | **In progress** — being hardened, not yet complete |
+| Fresh, single-use address per deal *(section 3.4)* | **Live** — enforced by the escrow on SecureX; on for new deals on Stellar |
+| Buyer and seller hold their own escrow keys *(section 1)* | **Live on SecureX** — derived in your browser from your key vault; SettlX never holds them. **On Stellar, not yet by default** — see below |
+| Platform fee and costs paid out of a guaranty fund, never out of the price | **Live** on both |
+| Compliance register: separate key, reason + security key to open, every opening logged, destroyed after retention *(section 2)* | **Live** on the devnet |
+| Sanctions re-screening of both parties before funding | **Live** |
+| HS code and countries of origin and destination required to open a deal | **Live** |
+| Erasure of a closed private deal's commercial content | **Live on the devnet**, only where compliance records are kept |
+| SecureX ledger readable by the platform alone (no public node access) | **Live** |
+| Key custody moved to HSM/KMS | **Planned** |
+
+**The custody row deserves a plain explanation.** Section 1's promise — *SettlX cannot
+move your money on its own* — depends on the buyer and the seller each holding their
+own key. On SecureX they do. On Stellar the default configuration still has SettlX
+operate custodial wallets that sign for the buyer's and seller's seats, which means the
+two-of-three rule is enforced by SettlX's software rather than by the escrow itself.
+Self-custody on Stellar is only partly built: a deal's addresses can already come
+from your own vault, but signing has not yet moved to you, so it is not offered. Until
+it is, a Stellar customer should treat section 1 as a description of the design, not
+of their deal.
+
+The gaps are funded work with a defined scope, not open questions. But until the
+access-control item is finished, the accurate statement to a customer is *"this is
+how it is built and here is what is still landing"* — not *"this is how it works
+today."*
+
+---
+
+## Related documents
+
+- `Confidentiality-Spec.md` — the full technical specification, requirement by
+  requirement
+- `Confidentiality-Position.md` — the detailed argument for why Stellar, aimed at
+  technical reviewers who ask about privacy chains
+- `Technical Architecture.md` — system architecture and diagrams
+- `Security-Assessment-2026-08.md` — the assessment the in-progress items come from

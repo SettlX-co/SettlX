@@ -1,0 +1,66 @@
+/**
+ * What SettlX records once a milestone's tranche has been released on chain,
+ * whichever route released it: the 2-of-3 co-signature
+ * (POST /v1/deals/:id/milestones/:seq/release/cosign) or the SecureX relay of
+ * signatures the parties gathered themselves
+ * (POST /v1/securex/deals/:dealId/release).
+ *
+ * Both pay the milestone's one release nonce, so only one of them lands, and
+ * whichever does must leave the database where the other would have. A
+ * release recorded by one route only left the milestone ACCEPTED after the
+ * other (every later co-signature reverting "nonce used"), its inspection
+ * order open, and the deal ACTIVE although its escrow was Settled: never
+ * completed, so never erased.
+ *
+ * Pure of the server, so it is tested without one; server.ts hands it the
+ * repository, the orchestrator and its inspection close.
+ */
+
+export interface MilestoneReleasedDeps {
+  repo: {
+    setMilestoneState(milestoneId: string, patch: { state: string; txHash: string; releasedAt: Date }): Promise<unknown>;
+    markMilestoneProposalExecuted(dealId: string, milestoneId: string, txHash: string): Promise<unknown>;
+    recordSettlement(dealId: string, txHash: string): Promise<unknown>;
+    maybeComplete(dealId: string): Promise<unknown>;
+    recordBufferRefund(dealId: string, amount: string, txHash: string): Promise<unknown>;
+    setRefundDeadline(dealId: string, deadline: Date): Promise<unknown>;
+  };
+  orch: {
+    closeEscrow(dealId: string): Promise<{ txHash: string; amount: string } | null>;
+    refundDeadline(dealId: string): Promise<Date | null>;
+  };
+  /** Closes the milestone's reported inspection order; best effort, never throws (server.ts). */
+  closeInspectionOnRelease(dealId: string, seq: number): Promise<void>;
+  warn(detail: Record<string, unknown>, message: string): void;
+}
+
+/** `allReleased`: the escrow reads Settled after this release, so it paid the last tranche. */
+export async function recordMilestoneReleased(
+  d: MilestoneReleasedDeps, dealId: string, m: { id: string; seq: number }, txHash: string, allReleased: boolean,
+): Promise<void> {
+  await d.repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
+  await d.repo.markMilestoneProposalExecuted(dealId, m.id, txHash);
+  await d.closeInspectionOnRelease(dealId, m.seq);
+  await d.repo.recordSettlement(dealId, txHash);
+  if (allReleased) {
+    await d.repo.maybeComplete(dealId);
+    // Every milestone is paid, so close the escrow: the platform fee is drawn
+    // from the ancillary buffer and whatever is left (an unused buffer, e.g. no
+    // inspector fee incurred) goes back to the buyer.
+    //
+    // Note this runs on "all tranches released", not "contract settled" — the
+    // v2 contract deliberately stays open after the final release so the buffer
+    // is not stranded, and closing it is exactly what this call does.
+    const closed = await d.orch.closeEscrow(dealId).catch((e: any) => {
+      d.warn({ dealId, err: e?.message }, 'escrow close skipped');
+      return null;
+    });
+    if (closed && Number(closed.amount) > 0) {
+      await d.repo.recordBufferRefund(dealId, closed.amount, closed.txHash);
+    }
+  }
+  // Each validated milestone pushes the contract's rolling timelock forward —
+  // refresh the display snapshot to match ("refund by" field, LC document).
+  const newDeadline = await d.orch.refundDeadline(dealId).catch(() => null);
+  if (newDeadline) await d.repo.setRefundDeadline(dealId, newDeadline);
+}

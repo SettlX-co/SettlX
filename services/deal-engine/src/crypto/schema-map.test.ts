@@ -292,3 +292,45 @@ describe('audit payloads', () => {
     expect(await openRow(keys, 'audit_events', sealed)).toEqual(plain);
   });
 });
+
+describe('inspection content', () => {
+  it('encrypts what names the goods, a facility, a person or a result', () => {
+    expect(ENCRYPTED_COLUMNS.milestones.json).toEqual(expect.arrayContaining(['inspectionCriteria', 'inspectionGoods', 'inspectionSite']));
+    for (const t of ['inspection_offers', 'inspection_results', 'inspection_files']) {
+      expect(ENCRYPTED_COLUMNS[t]?.scope).toEqual({ kind: 'deal', column: 'dealId' });
+    }
+    expect(ENCRYPTED_COLUMNS.inspection_results.text).toEqual(expect.arrayContaining(['criterion', 'measured', 'limit', 'comment']));
+    expect(ENCRYPTED_COLUMNS.inspection_orders.text).toEqual(['refundRef']);
+  });
+
+  it('seals the reference of a refund SettlX paid, and nothing the queue sorts or compares', async () => {
+    const plain = { id: 'o-1', dealId: DEAL_ID, status: 'CANCELLED', refundDue: '300.00', refundRef: 'SEPA-2026-118 FR76 3000' };
+    const sealed = await sealRow(keys, 'inspection_orders', plain);
+    expect(isEncrypted(sealed.refundRef)).toBe(true);
+    expect(JSON.stringify(sealed)).not.toContain('FR76');
+    expect(sealed.status).toBe('CANCELLED');
+    expect(sealed.refundDue).toBe('300.00');
+    expect(await openRow(keys, 'inspection_orders', sealed)).toEqual(plain);
+  });
+
+  it("seals a milestone's inspection site and leaves its window readable", async () => {
+    const site = { country: 'SN', city: 'Dakar', siteType: 'port', address: 'Môle 8', contactName: 'A. Diop', contactPhone: '+221 77 000 00 00' };
+    const plain = {
+      id: 'm-insp', dealId: DEAL_ID, seq: 1, title: 'Delivery', pct: 100,
+      inspectionRequired: true, inspectionScopes: ['quantity'],
+      inspectionCriteria: [{ name: 'Moisture', target: '', limit: '≤ 10', unit: '%' }],
+      inspectionGoods: { quantity: '500', unit: 't', packing: 'bags', packingDetail: 'jute 50 kg' },
+      inspectionSite: site, inspectionWindow: { from: '2026-12-01', to: '2026-12-05' },
+    };
+    const sealed = await sealRow(keys, 'milestones', plain);
+    expect(isEncrypted(sealed.inspectionSite)).toBe(true);
+    expect(isEncrypted(sealed.inspectionCriteria)).toBe(true);
+    expect(isEncrypted(sealed.inspectionGoods)).toBe(true);
+    expect(JSON.stringify(sealed)).not.toContain('jute');
+    expect(JSON.stringify(sealed)).not.toContain('Dakar');
+    expect(JSON.stringify(sealed)).not.toContain('Moisture');
+    // Dates both parties see, and that nothing compares in SQL: kept in the clear.
+    expect(sealed.inspectionWindow).toEqual(plain.inspectionWindow);
+    expect(await openRow(keys, 'milestones', sealed)).toEqual(plain);
+  });
+});

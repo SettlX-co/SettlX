@@ -4,6 +4,10 @@ import {
   readDeal, relayActivate, relayCreate, relayRelease, securexConfig,
 } from './securex-api';
 import { ethers } from 'ethers';
+import { useTranslation } from 'react-i18next';
+import { EscrowLookup } from './EscrowLookup';
+import { relayRefusal } from './relay-refusal';
+import { useSession } from './session';
 import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
 /**
@@ -55,7 +59,7 @@ const MANIFEST_URL = import.meta.env.VITE_SECUREX_MANIFEST ?? '/devnet.json';
  * and gives ethers the URL it needs.
  */
 const RPC_URL = new URL(
-  import.meta.env.VITE_SECUREX_RPC ?? '/rpc',
+  import.meta.env.VITE_SECUREX_RPC ?? `${import.meta.env.VITE_API_BASE ?? 'http://localhost:3000'}/v1/securex/rpc`,
   window.location.origin,
 ).toString();
 
@@ -93,7 +97,24 @@ const PHASE_LABEL: Record<Phase, string> = {
   failed: 'Stopped',
 };
 
+/**
+ * The escrow lookup for everyone; the walkthrough for SettlX operators only,
+ * because it drives the chain from the browser and the SecureX ledger is read
+ * by the platform alone (its JSON-RPC goes through /v1/securex/rpc).
+ */
 export default function SecurexSettlement() {
+  const { session } = useSession();
+  const settlx = session?.role === 'OPERATOR' && session?.institution === 'SETTLX';
+  return (
+    <div className="space-y-4">
+      <EscrowLookup />
+      {settlx && <Walkthrough />}
+    </div>
+  );
+}
+
+function Walkthrough() {
+  const { t } = useTranslation();
   const [manifest, setManifest] = useState<Manifest>();
   const [loadErr, setLoadErr] = useState<string>();
   const [unlocked, setUnlocked] = useState(isUnlocked());
@@ -173,7 +194,9 @@ export default function SecurexSettlement() {
       // ---- 2. open the settlement, RELAYED BY THE PLATFORM ---------------
       setPhase('creating');
       const decimals = manifest.token.decimals;
-      const total = ethers.parseUnits(amount.replace(/[^\d.]/g, '') || '0', decimals);
+      // One string for both: the deal row's price is what the release relay checks the release against.
+      const price = amount.replace(/[^\d.]/g, '') || '0';
+      const total = ethers.parseUnits(price, decimals);
       const content = ethers.toUtf8Bytes(JSON.stringify({ commodity }));
       const created = await relayCreate({
         buyer: buyerId.address, seller: sellerId.address, platform: platform.address,
@@ -184,7 +207,7 @@ export default function SecurexSettlement() {
         content: btoa(String.fromCharCode(...content)),
         reference: `SX-${new Date().toISOString().slice(0, 10)}-${session.slice(2, 8)}`,
         assetDescription: commodity,
-        displayAmount: amount,
+        displayAmount: price,
       });
       // The server's id, derived from the row it just wrote. Everything after
       // this point uses it, including the typed data the escrow will check.
@@ -196,10 +219,29 @@ export default function SecurexSettlement() {
       setPhase('funding');
       const erc20 = new ethers.Contract(
         manifest.contracts.token,
-        ['function approve(address,uint256) returns (bool)'],
+        ['function approve(address,uint256) returns (bool)', 'function balanceOf(address) view returns (uint256)'],
         buyerWallet,
       );
-      const approveTx = await erc20.approve(cfg.escrow, total, { gasPrice: 0, gasLimit: 120_000 });
+      const fmt = (v: bigint) => `${Number(ethers.formatUnits(v, decimals)).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${manifest.token.symbol}`;
+      const toFund = BigInt(created.toFund);
+      const buffer = BigInt(created.buffer);
+      const fee = BigInt(created.fee);
+      const buyerBefore = (await erc20.balanceOf(buyerId.address)) as bigint;
+      if (buyerBefore < toFund) {
+        // The faucet gives a fixed amount, and the buyer now owes the price
+        // PLUS the guaranty fund. Without this the shortfall surfaces as a
+        // revert from `fund` with no reason attached, mid-run -- worth saying
+        // in words while it is still a matter of typing a smaller number.
+        throw new Error(
+          `The buyer holds ${fmt(buyerBefore)} and this deal needs ${fmt(toFund)} — the price plus the ${fmt(buffer)} guaranty fund. Try a value of ${fmt((buyerBefore * 10_000n) / 11_000n)} or less.`,
+        );
+      }
+
+      // `toFund`, not `total`. The escrow pulls the price AND the guaranty
+      // fund in one transfer, so an approval for the price alone makes `fund`
+      // revert -- which it should: a deal funded for its goods and not for its
+      // costs is one that cannot pay its inspector.
+      const approveTx = await erc20.approve(cfg.escrow, toFund, { gasPrice: 0, gasLimit: 120_000 });
       await awaitReceipt(provider, approveTx.hash);
       const escrowAsBuyer = new ethers.Contract(
         cfg.escrow, ['function fund(bytes32 dealId)'], buyerWallet,
@@ -213,7 +255,7 @@ export default function SecurexSettlement() {
         nonce: await provider.getTransactionCount(buyerId.address, 'latest'),
       });
       await awaitReceipt(provider, fundTx.hash);
-      note('buyer', `${amount} ${manifest.token.symbol} placed in escrow`, 'The only transaction a counterparty sends: the escrow pulls from the holder, so it must come from the buyer. Zero gas, no prompt.', fundTx.hash);
+      note('buyer', `${fmt(toFund)} placed in escrow`, `The price of ${fmt(BigInt(created.total))} plus a ${fmt(buffer)} guaranty fund for the deal’s costs — the fee, inspection, customs. Whatever it does not need comes back. The only transaction a counterparty sends; zero gas, no prompt.`, fundTx.hash);
 
       // ---- 4. both approve, and neither sends anything --------------------
       //
@@ -241,13 +283,28 @@ export default function SecurexSettlement() {
       const activated = await relayActivate(id, '1', [buyerSig, sellerSig]);
       note('settlx', 'Both approvals recorded', 'The platform carried two signatures to the chain. It could not have supplied either \u2014 the escrow recovers each signer itself.', activated.txHash);
 
+      // Read from the chain, not taken from `created.fee`: the claim on the
+      // page is that the escrow paid it, and only the token balance can say
+      // that. The platform seat here is a key minted for this run, so its
+      // whole balance is this deal's fee.
+      const feeReceived = (await erc20.balanceOf(platform.address)) as bigint;
+      note('settlx', `Platform fee received: ${fmt(feeReceived)}`,
+        feeReceived === fee
+          ? 'Two per cent of the price, paid out of the guaranty fund at the moment both sides signed \u2014 never out of the price, and not before the seller agreed.'
+          : `Expected ${fmt(fee)}. The escrow paid something other than the fee the deal was created with.`);
+
       // ---- 5. release -----------------------------------------------------
+      //
+      // The deal is paid in one release, its milestone 1, so it is signed with
+      // that milestone's release nonce (101, deal-engine securex/nonces.ts): the
+      // relay takes no other, and pays only what that milestone's release pays.
       setPhase('releasing');
+      const RELEASE_NONCE = 101n;
       const RELEASE = { Release: [
         { name: 'dealId', type: 'bytes32' }, { name: 'to', type: 'address' },
         { name: 'amount', type: 'uint256' }, { name: 'nonce', type: 'uint256' },
       ] };
-      const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: 2n };
+      const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: RELEASE_NONCE };
       const sellerRelease = await signTypedDataForDeal(`${session}:seller`, domain, RELEASE, relValue);
       const platformRelease = await platform.signTypedData(domain, RELEASE, relValue);
 
@@ -261,18 +318,28 @@ export default function SecurexSettlement() {
       );
       let refused = false;
       try {
-        await escrowRead.release.staticCall(id, sellerId.address, total, 2n, [sellerRelease]);
+        await escrowRead.release.staticCall(id, sellerId.address, total, RELEASE_NONCE, [sellerRelease]);
       } catch { refused = true; }
       note('settlx', refused ? 'One signature alone was refused' : 'WARNING: one signature was NOT refused',
         refused
           ? 'Checked against the deployed contract, on this deal, a moment before two succeed.'
           : 'This should be impossible. Do not trust this deployment.');
 
-      const released = await relayRelease(id, sellerId.address, total.toString(), '2', [platformRelease, sellerRelease]);
+      const released = await relayRelease(id, sellerId.address, total.toString(), RELEASE_NONCE.toString(), [platformRelease, sellerRelease]);
       note('seller', `Paid ${amount} ${manifest.token.symbol}`, 'Released on two approvals. No single party could have moved it.', released.txHash);
 
       const onChain = await readDeal(id);
       note('settlx', `Deal state on chain: ${onChain.state}`, 'Read back from the contract through the platform, not from this page\u2019s own memory of what it did.');
+
+      // What the guaranty fund did not spend, measured as the buyer's balance
+      // against where it stood before funding. In this run the only cost is
+      // the fee, so the buyer should end down exactly the price and the fee.
+      const buyerAfter = (await erc20.balanceOf(buyerId.address)) as bigint;
+      const returned = buyerAfter - (buyerBefore - toFund);
+      note('buyer', `Unused guaranty fund returned: ${fmt(returned)}`,
+        returned === buffer - fee
+          ? `The fund was ${fmt(buffer)}; the fee took ${fmt(fee)} and the rest came back when the deal settled. Nothing of it was left in the escrow.`
+          : `Expected ${fmt(buffer - fee)} back. Something other than the fee was taken from the fund.`);
 
       const nonce = await provider.getTransactionCount(sellerId.address);
       note('seller', `Transactions sent by the seller: ${nonce}`,
@@ -283,7 +350,7 @@ export default function SecurexSettlement() {
       setPhase('settled');
       provider.destroy();
     } catch (e) {
-      setError((e as Error).message);
+      setError(relayRefusal(e, t) ?? (e as Error).message);
       setPhase('failed');
     }
   };

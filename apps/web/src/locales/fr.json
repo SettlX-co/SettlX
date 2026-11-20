@@ -5,9 +5,9 @@
     "approvals": "Approbations",
     "disputes": "Litiges",
     "treasury": "Trésorerie",
-    "bankTransfers": "Virements",
+    "bankTransfers": "Alimentations de compte",
     "wallet": "Portefeuille",
-    "control": "Contrôles",
+    "inspections": "Commandes d’inspection",
     "templates": "Modèles",
     "admin": "Utilisateurs",
     "signOut": "Déconnexion",
@@ -18,7 +18,7 @@
     "menu": "Menu",
     "tagline": "Plateforme d'escrow commercial",
     "securityTitle": "Escrow non-custodial",
-    "securityBody": "Les fonds sont verrouillés dans un contrat Soroban multisig 2-sur-3 — SettlX ne détient jamais seul la garde.",
+    "securityBody": "L'argent d'un deal est dans un contrat de séquestre qui exige deux signatures sur trois pour bouger. Entre deux deals, le solde de votre compte est détenu par SettlX.",
     "security": "Sécurité",
     "options": "Options",
     "collapse": "Réduire la barre latérale",
@@ -26,7 +26,10 @@
     "verification": "Vérification",
     "kyc": "File de vérification",
     "securex": "SecureX",
-    "vault": "Coffre de clés"
+    "vault": "Coffre de clés",
+    "howto": "Mode d’emploi",
+    "profile": "Profil et banque",
+    "bankDesk": "Guichet bancaire"
   },
   "common": {
     "loading": "Chargement…",
@@ -181,17 +184,13 @@
     "none": "Aucun",
     "funding": "Financement",
     "payout": "Paiement",
-    "fundingMethod": "Mode de financement",
-    "payoutMethod": "Mode de paiement",
-    "methodCrypto": "Crypto (automatique)",
-    "methodFiat": "Virement bancaire (manuel)",
-    "fundingMethodHint": "Fiat : l'acheteur finance l'entiercement par virement bancaire suivi plutôt qu'un dépôt automatique.",
-    "payoutMethodHint": "Fiat : le vendeur est quand même payé on-chain, plus un virement est mis en file pour que l'opérateur l'envoie manuellement.",
     "refundWindow": "Délai de remboursement automatique",
     "days14": "14 jours",
     "days30": "30 jours",
     "days60": "60 jours",
     "days90": "90 jours",
+    "days120": "120 jours",
+    "days180": "180 jours (6 mois)",
     "onboardingTitle": "Nouveau ici ? Le chemin le plus rapide.",
     "onboardingBody": "Clique sur « Nouveau deal », choisis ton vendeur, décris la marchandise — ou utilise « Remplir avec l'IA » pour compléter le formulaire automatiquement. C'est suffisant pour l'envoyer au vendeur ; le reste (Incoterm, plusieurs jalons, documents justificatifs) s'ajoute depuis la page du deal une fois qu'il a accepté.",
     "onboardingTitleSeller": "Nouveau ici ? Voici comment ça marche.",
@@ -229,7 +228,11 @@
       "awaitingActivation": "En attente d'activation",
       "inProgress": "En cours",
       "disputed": "En litige",
-      "claimRefund": "Remboursement disponible — le réclamer"
+      "claimRefund": "Remboursement disponible — le réclamer",
+      "fundOnChain": "Financez ce deal sur sa chaîne",
+      "awaitingFundingOnChain": "En attente que l’acheteur finance sur la chaîne du deal",
+      "payByWire": "Payez ce deal par virement",
+      "awaitingWire": "En attente du virement de l’acheteur"
     },
     "lcMode": "Émettre comme lettre de crédit",
     "lcModeHint": "Génère un crédit documentaire formel pour cette transaction.",
@@ -268,13 +271,48 @@
       "ENERGY": "Énergie",
       "OTHER": "Autre"
     },
-    "goVerify": "Vérifier mon identité"
+    "goVerify": "Vérifier mon identité",
+    "hsCode": "Code SH de la marchandise",
+    "hsCodeInvalid": "Un code SH compte 6 chiffres (ou 8 ou 10 pour un tarif national).",
+    "originCountry": "Pays de départ de la marchandise",
+    "destinationCountry": "Pays de destination de la marchandise",
+    "complianceHint": "Exigé par les règles anti-blanchiment. Conservé dans le dossier de conformité du deal, que seule la conformité peut ouvrir.",
+    "sortBy": "Trier par",
+    "sortNewest": "Plus récents",
+    "sortBuyer": "Acheteur A–Z",
+    "sortSeller": "Vendeur A–Z",
+    "rail": "Mode de règlement",
+    "pickRail": "Choisir un mode de règlement",
+    "railOnly": "Règlement en {{rail}} : le seul mode que vous partagez.",
+    "railSecure": "Crypto, via votre compte privé",
+    "railSecureHint": "Une transaction privée est réglée en crypto via votre compte privé : il n'y a rien d'autre à choisir.",
+    "currency": "Devise",
+    "pickCurrency": "Choisir une devise",
+    "refundAccount": "Compte de remboursement",
+    "pickAccount": "Choisir un compte vérifié",
+    "noVerifiedAccount": "Vous n'avez aucun compte bancaire vérifié en {{currency}}.",
+    "accountsAwaiting": "Votre compte en {{currency}} attend d'être vérifié par SettlX.",
+    "goToBankAccounts": "Ouvrir mes comptes bancaires",
+    "chain": "Réseau",
+    "refundWallet": "Wallet de remboursement",
+    "refundWalletHint": "Si la transaction est remboursée, l'argent revient à cette adresse sur le réseau ci-dessus.",
+    "walletInvalidFor": "Cette adresse n'est pas valide sur {{chain}}.",
+    "sellerPendingSecure": "En attente de SettlX pour activer les transactions privées avec ce vendeur.",
+    "profileLoadFailed": "Votre profil n'a pas pu être chargé : fermez cette fenêtre et réessayez.",
+    "noChainAvailable": "Aucune blockchain n'est disponible pour les transactions en crypto pour le moment.",
+    "currenciesLoadFailed": "Les devises de la banque n'ont pas pu être chargées.",
+    "retry": "Réessayer",
+    "sellerUnavailable": "Indisponible : pas dans votre mode",
+    "noSellersInMode": "Aucun vendeur dans votre mode (public ou privé) pour l'instant : invitez-en un.",
+    "feeApplies": "Frais de deal {{pct}} %, fixés par SettlX, plus {{transfer}} % sur chaque dépôt et paiement.",
+    "dealFee": "Frais de deal"
   },
   "security": {
     "title": "Sécurité",
     "subtitle": "Ajoute un second facteur pour que ton mot de passe seul ne suffise plus à te connecter.",
-    "statusEnabled": "L'authentification à deux facteurs est activée — {{count}} facteur(s) enregistré(s).",
-    "statusDisabled": "L'authentification à deux facteurs est désactivée. Configure une application d'authentification ci-dessous.",
+    "statusEnabled_one": "L'authentification à deux facteurs est activée — {{count}} facteur enregistré.",
+    "statusEnabled_other": "L'authentification à deux facteurs est activée — {{count}} facteurs enregistrés.",
+    "statusDisabled": "L'authentification à deux facteurs est désactivée.",
     "appsHeading": "Applications d'authentification",
     "authenticatorApp": "Application d'authentification",
     "addedOn": "ajouté le {{date}}",
@@ -297,7 +335,8 @@
     "download": "Télécharger",
     "savedContinue": "Je les ai enregistrés",
     "recoveryHeading": "Codes de récupération",
-    "recoveryRemaining": "{{count}} code(s) non utilisé(s) restant(s).",
+    "recoveryRemaining_one": "{{count}} code non utilisé restant.",
+    "recoveryRemaining_other": "{{count}} codes non utilisés restants.",
     "recoveryNone": "Plus aucun code de récupération — génère un nouveau jeu pour ne pas rester bloqué si tu perds ton authentificateur.",
     "regenerate": "Générer de nouveaux codes",
     "regenConfirmTitle": "Générer de nouveaux codes de récupération ?",
@@ -320,7 +359,16 @@
     "passkeyEnrolledToast": "Clé d'accès ajoutée.",
     "confirmWithPassword": "Saisissez votre mot de passe actuel pour confirmer",
     "confirmWithPasskey": "Utiliser votre clé d'accès à la place",
-    "removedLastToast": "Facteur supprimé. L'authentification à deux facteurs est désormais désactivée pour ce compte."
+    "removedLastToast": "Facteur supprimé. L'authentification à deux facteurs est désormais désactivée pour ce compte.",
+    "twoFactorTitle": "Authentification à deux facteurs",
+    "twoFactorChoose": "Choisissez l'une des deux : une clé d'accès ou une application d'authentification. Les deux ne sont pas nécessaires.",
+    "twoFactorChooseMore": "Vous pouvez ajouter l'autre méthode en secours, au cas où vous perdriez l'appareil configuré en premier.",
+    "twoFactorOperator": "Les comptes opérateurs exigent une clé d'accès. Une application d'authentification peut être ajoutée en secours, pas à la place.",
+    "recommended": "Recommandé",
+    "required": "Obligatoire",
+    "backupOnly": "Secours uniquement",
+    "passkeyVaultNote": "C'est aussi elle qui ouvre votre coffre de clés, indispensable pour effectuer des transactions.",
+    "or": "ou"
   },
   "control": {
     "title": "Espace inspecteur",
@@ -375,11 +423,21 @@
     "sellerAcceptedHint": "Vendeur a accepté — finalisez ci-dessous pour provisionner et financer l'entiercement.",
     "timelockExpiredHint": "Le délai de remboursement est dépassé sans déblocage.",
     "claimTimelockRefund": "Réclamer le remboursement",
+    "cancelDeal": "Annuler le deal",
+    "cancel": {
+      "title": "Annuler ce deal ?",
+      "message": "Le deal est annulé définitivement : il ne peut pas être rouvert. Rien n’a encore été versé dans son séquestre.",
+      "publicRefund": "Ce que vous avez déjà déposé pour ce deal vous est remboursé sur votre portefeuille de remboursement sur {{chain}}, moins les frais de transfert de 0,2 %. Votre coffre de clés peut d’abord vous demander de signer le permis de remboursement.",
+      "secureRefund": "Ce que vous avez déjà déposé pour ce deal revient sur votre compte SecureX.",
+      "confirm": "Annuler le deal",
+      "keep": "Garder le deal",
+      "notCancellable": "Ce deal ne peut plus être annulé : son séquestre est financé, ou en cours de financement. Une fois financé, seul un remboursement y met fin.",
+      "fiatRefund": "Ce qui est arrivé retourne sur votre compte de remboursement, moins 0,2 %. Votre coffre de clés peut d’abord vous demander de signer le permis de remboursement."
+    },
     "banner": {
       "buyerCanSubmit": "Prêt à envoyer — vérifie les détails ci-dessous, puis envoie-le au vendeur.",
       "sellerCanRespond": "Ce deal t'attend — accepte-le pour avancer, ou refuse-le.",
       "buyerCanClaimTimelock": "Le délai de remboursement est dépassé sans déblocage — tu peux récupérer tes fonds maintenant.",
-      "buyerAwaitingFiatFunding": "Finance ce deal par virement bancaire ci-dessous pour activer l'entiercement.",
       "operatorCanFinalise": "Le vendeur a accepté — finalise dans l'onglet Gouvernance pour provisionner et financer l'entiercement.",
       "draft": "Brouillon — pas encore visible par le vendeur.",
       "buyerAwaitingSeller": "Envoyé au vendeur — en attente de sa réponse (acceptation ou refus).",
@@ -392,14 +450,10 @@
       "completed": "Terminé — tous les fonds ont été réglés.",
       "cancelled": "Ce deal a été annulé.",
       "refunded": "Ce deal a été remboursé à l'acheteur.",
-      "default": "Aucune action requise pour le moment."
+      "default": "Aucune action requise pour le moment.",
+      "buyerFundsOnChain": "Financez ce deal sur {{chain}} ci-dessous, puis approuvez le financement.",
+      "buyerPaysByWire": "Payez ce deal par virement bancaire ci-dessous, puis approuvez le financement une fois le virement arrivé."
     },
-    "fundByWireHeading": "Financer ce deal par virement bancaire",
-    "fundByWireSubtitle": "Ce deal est configuré pour un financement fiat — l'entiercement s'active une fois le virement confirmé.",
-    "amountDueHint": "Total dû : {{amount}} {{currency}} (facture + frais + marge de 10%)",
-    "requestTransfer": "Demander un virement",
-    "transferRequested": "Demande de virement créée — voir les coordonnées ci-dessous.",
-    "myTransfersForDeal": "Mes virements pour ce deal",
     "invoice": "Facture",
     "fee": "Frais",
     "asset": "Actif",
@@ -476,7 +530,22 @@
     "controlDeliveryNote": "Bon de livraison",
     "controlContents": "Contenu du conteneur",
     "controllerPaid": "Inspecteur payé {{amount}} USDC",
-    "thresholdMetNotExecuted": "Les approbations sont complètes mais l’exécution on-chain n’a pas eu lieu. SettlX doit la relancer."
+    "thresholdMetNotExecuted": "Toutes les approbations sont là, mais l’étape n’a pas encore été exécutée. Toute personne ayant approuvé peut la terminer.",
+    "securexBadge": "Réglée sur SecureX",
+    "securexHint": "L'acheteur et le vendeur approuvent les mouvements de fonds en signant avec leur coffre de clés ; SettlX ne peut pas signer à leur place.",
+    "finishNow": "Terminer maintenant",
+    "securexTx": "tx SecureX {{hash}}",
+    "erasedTitle": "Cette transaction a été effacée",
+    "erasedBody": "Il s'est clôturé sans plus rien à verser, et le {{date}} sa clé a été détruite : sa description, ses conditions, ses documents et son historique ne peuvent plus être lus par personne, ni vous, ni l'autre partie, ni SettlX. Ce que la loi exige (qui a traité, quand, et les montants transférés) est conservé par la seule conformité de SettlX, pendant la durée légale de conservation, puis détruit.",
+    "acceptModalTitle": "Accepter cette transaction",
+    "acceptFiatHint": "Choisissez le compte bancaire vérifié en {{currency}} sur lequel vous voulez être payé.",
+    "acceptCryptoHint": "Indiquez l'adresse du wallet sur {{chain}} où vous voulez être payé.",
+    "payoutAccount": "Me payer sur",
+    "payoutWallet": "Wallet de paiement",
+    "fundedPaidOn": "Financé et payé sur {{chain}}",
+    "acceptPermitHint": "Accepter demande à votre coffre de clés de signer un permis de paiement, une seule fois : il permet à SettlX de verser ce que le deal vous libère sur ce portefeuille sur {{chain}}, et nulle part ailleurs.",
+    "fundedPaidByWire": "Financé et payé par virement bancaire",
+    "acceptFiatPermitHint": "Accepter demande à votre coffre de clés de signer un permis de paiement, une seule fois : il permet à SettlX de virer ce que le deal vous libère sur ce compte, et nulle part ailleurs."
   },
   "wallet": {
     "title": "Portefeuille",
@@ -510,6 +579,7 @@
     "tabCrypto": "Dépôt crypto",
     "tabBank": "Virement bancaire",
     "cryptoHint": "Envoyez des USDC ou EURC (Stellar testnet) vers cette adresse depuis n'importe quel portefeuille externe. Les fonds apparaissent automatiquement une fois la transaction validée.",
+    "cryptoHintSecurex": "Envoyez l'actif miroir à cette adresse sur SecureX. N'envoyez pas d'actifs Stellar ni ceux d'une autre chaîne — cette adresse n'existe que sur SecureX, et tout envoi depuis une autre chaîne est perdu.",
     "recentDeposits": "Dépôts récents",
     "noDeposits": "Aucun dépôt pour le moment.",
     "bankNote": "Note (facultatif)",
@@ -547,22 +617,17 @@
     "escrowTvlUsdc": "TVL escrow (USDC)",
     "escrowTvlEurc": "TVL escrow (EURC)",
     "tvlHint": "Somme des soldes SAC courants des escrows actifs, pas le montant financé figé en base.",
-    "activeDeals": "Deals actifs avec escrow financé",
+    "activeDeals": "Deals actifs en escrow USDC",
     "feeAccount": "Compte de frais plateforme"
   },
   "bankTransfers": {
-    "heading": "Virements bancaires",
+    "heading": "Alimentations de compte par virement",
     "subtitle": "File de rapprochement manuel — vérifiez chaque demande sur le relevé bancaire réel avant de confirmer.",
     "noPending": "Aucune demande de virement en attente.",
     "reference": "Référence",
     "requester": "Demandeur",
     "deal": "Deal",
-    "payout": "Paiement",
-    "deposit": "Dépôt",
     "accountTopUp": "Alimentation compte",
-    "markWired": "Marquer viré",
-    "amount": "Montant",
-    "note": "Note",
     "submitted": "Soumis le",
     "confirm": "Confirmer",
     "reject": "Rejeter",
@@ -748,7 +813,7 @@
     "missionFee": "Frais de mission (USDC)",
     "create": "Créer le compte",
     "importCsv": "Importer un CSV",
-    "csvHint": "Colonnes : email,name,party,country,homePorts,zones,productTypes,missionFee — les quatre dernières sont séparées par | (ex. SNDKR|INNML) et utilisées seulement pour party=INSPECTOR.",
+    "csvHint": "Colonnes : email,name,party,country,productTypes — party vaut BUYER ou SELLER ; productTypes est séparé par | (ex. AGRI|TEXTILE) et utilisé seulement pour un vendeur.",
     "directory": "Annuaire",
     "none": "Aucun compte créé pour le moment.",
     "rating": "Note",
@@ -762,7 +827,41 @@
     "growthTitle": "Croissance du parc utilisateurs",
     "growthRange": "{{from}} – {{to}}",
     "byRole": "Par rôle",
-    "byCountry": "Par pays"
+    "byCountry": "Par pays",
+    "bankCurrenciesTitle": "Devises de la banque",
+    "bankCurrenciesHint": "Chaque devise listée est détenue par une banque partenaire. Un utilisateur peut ajouter un compte bancaire dans n’importe laquelle. Un nouveau deal ne peut être dans une devise qu’une fois son jeton miroir déployé.",
+    "bankCurrenciesNone": "Aucune devise pour l’instant.",
+    "removeCurrency": "Retirer {{code}}",
+    "currencyCode": "Code de la devise (3 lettres)",
+    "addCurrency": "Ajouter",
+    "fees": {
+      "title": "Frais",
+      "hint": "Les frais de deal que SettlX prélève. Un changement s’applique aux deals créés ensuite : chaque deal garde les frais avec lesquels il a été créé.",
+      "secure": "Frais de deal, deals privés",
+      "secureHint": "Prélevés sur chaque deal privé (sécurisé).",
+      "public": "Frais de deal, deals publics",
+      "publicHint": "Prélevés sur chaque deal public.",
+      "transfer": "Frais de transfert",
+      "transferHint": "Fixés par les contrats de dépôt et de paiement Ethereum : ils s’appliquent à chaque dépôt et chaque paiement, pour tout le monde, et ne se changent pas ici.",
+      "save": "Enregistrer",
+      "saved": "Frais enregistrés.",
+      "invalid": "Un pourcentage de {{min}} à {{max}}, avec deux décimales au plus."
+    },
+    "currencies": {
+      "code": "Devise",
+      "bank": "Banque",
+      "token": "Jeton miroir",
+      "pickBank": "Choisir une banque",
+      "bankFor": "Banque qui détient {{code}}",
+      "bankInactive": "inactive",
+      "moved": "{{code}} déplacée. Les deals déjà créés gardent leur banque.",
+      "offered": "Proposée",
+      "notOffered": "Non proposée",
+      "tokenMissing": "Jeton manquant — non proposée pour les nouveaux deals",
+      "tokenHint": "Déployez-le avec",
+      "inUseToken": "{{code}} a un jeton miroir : elle reste listée.",
+      "inUseDeal": "Un deal en cours est en {{code}} : retirez-la une fois ces deals terminés."
+    }
   },
   "lc": {
     "tabTitle": "Lettre de crédit",
@@ -796,7 +895,7 @@
     "documentType": "Type de document",
     "documentNumber": "Numéro du document",
     "documentTitle": "Pièce d'identité",
-    "documentHint": "Passeport ou carte d'identité. Stocké chiffré, lisible uniquement par SettlX.",
+    "documentHint": "La page photo de votre passeport, ou les deux faces de votre carte d'identité. Une photo ou un scan net, en PDF, JPEG, PNG ou WebP. Conservé chiffré et lisible uniquement par SettlX.",
     "documentOnFile": "Document reçu",
     "chooseFile": "Choisir un fichier",
     "documentUploaded": "Document envoyé.",
@@ -819,7 +918,12 @@
       "APPROVED": "Vous êtes vérifié et pouvez créer des transactions.",
       "REJECTED": "Votre dossier a été refusé. Corrigez les informations ci-dessous et soumettez à nouveau.",
       "NOT_APPLICABLE": ""
-    }
+    },
+    "unsupportedType": "Envoyez un PDF, ou une photo JPEG, PNG ou WebP du document.",
+    "sideFront": "Recto de la carte",
+    "sideBack": "Verso de la carte (avec les lignes de <<<)",
+    "sidePassport": "Page photo du passeport",
+    "replaceFile": "Remplacer"
   },
   "kycQueue": {
     "title": "File de vérification",
@@ -842,11 +946,1306 @@
       "passport": "Passeport",
       "national_id": "Carte d'identité"
     },
-    "awaitingSettlx": "En attente d’examen par SettlX."
+    "awaitingSettlx": "En attente d’examen par SettlX.",
+    "viewDocument": "Voir la pièce d'identité",
+    "documentTitle": "Pièce d'identité — {{name}}",
+    "documentLogged": "L'ouverture de ce document est enregistrée dans le journal d'audit.",
+    "documentFailed": "Impossible d'ouvrir le document.",
+    "documentIntegrity": "Le fichier conservé ne correspond pas à celui qui a été envoyé ; il n'est donc pas affiché. Demandez au demandeur de l'envoyer à nouveau.",
+    "erase": "Effacer les données d'identité",
+    "eraseTitle": "Effacer les données d'identité — {{name}}",
+    "eraseBody": "Cette action supprime la pièce d'identité et toutes les données personnelles de cette demande. Elle est irréversible. Le journal d'audit conserve l'existence de la demande, la date de la décision et cet effacement. Le compte ne pourra plus effectuer de transactions avant une nouvelle vérification.",
+    "eraseReason": "Motif (enregistré dans le journal d'audit)",
+    "eraseReasonRequired": "Un motif est obligatoire.",
+    "eraseConfirm": "Effacer définitivement",
+    "cancel": "Annuler",
+    "erased": "Données d'identité effacées.",
+    "eraseFailed": "Impossible d'effacer les données.",
+    "notDeletable": "Ce document a été stocké sur un réseau public avant le changement de stockage et ne peut pas être supprimé d'ici. Rien n'a été effacé.",
+    "erasedNote": "Données d'identité effacées. Seule l'existence de la demande est conservée.",
+    "viewFront": "Voir le recto",
+    "viewBack": "Voir le verso",
+    "check": {
+      "title": "Contrôle du document",
+      "running": "Lecture du document…",
+      "error": "Le contrôle du document n'a pas pu s'exécuter. Ouvrez le scan et vérifiez-le à l'œil.",
+      "rerun": "Contrôler à nouveau",
+      "rerunStarted": "Nouveau contrôle du document lancé.",
+      "rerunFailed": "Impossible de lancer le contrôle.",
+      "checkDigitsOk": "Chiffres de contrôle de la MRZ corrects",
+      "checkDigitsFailed": "Les chiffres de contrôle de la MRZ ne concordent pas",
+      "readFrom": {
+        "front": "lu au recto",
+        "back": "lu au verso"
+      },
+      "readOnDocument": "Sur le document : {{name}}, né(e) le {{dob}}, expire le {{expiry}}",
+      "unreadableHint": "Aucune zone de lecture automatique n'a été trouvée. La photo est peut-être floue, recadrée ou de la mauvaise face. Vérifiez le scan à l'œil ou demandez-en un plus net.",
+      "verdict": {
+        "consistent": "Conforme aux informations",
+        "needs_attention": "À examiner",
+        "unreadable": "Illisible"
+      },
+      "field": {
+        "name": "Nom",
+        "dateOfBirth": "Naissance",
+        "documentNumber": "Numéro",
+        "country": "Pays",
+        "documentType": "Type",
+        "expiry": "Validité"
+      },
+      "agreement": {
+        "match": "concorde",
+        "partial": "en partie",
+        "mismatch": "diffère",
+        "not_given": "non saisi",
+        "not_on_document": "absent du document"
+      },
+      "expiry": {
+        "valid": "valide",
+        "expired": "expiré",
+        "unknown": "inconnue"
+      }
+    },
+    "sanctions": {
+      "title": "Filtrage sanctions",
+      "status": {
+        "clear": "Aucune correspondance",
+        "review": "Correspondance possible",
+        "unavailable": "Listes non chargées"
+      },
+      "notScreened": "Pas encore filtré",
+      "rescreen": "Filtrer à nouveau",
+      "screenFailed": "Filtrage impossible.",
+      "stale": "Une liste date de plus de trois jours.",
+      "similarity": "nom similaire à {{pct}} %",
+      "birthYear": {
+        "match": "année de naissance identique",
+        "differs": "année de naissance différente",
+        "unknown": "pas d'année de naissance à comparer"
+      },
+      "nationality": {
+        "match": "nationalité identique",
+        "differs": "nationalité différente",
+        "unknown": "pas de nationalité à comparer"
+      },
+      "against": "trouvé sur « {{name}} »",
+      "discounted": "écarté : année de naissance différente",
+      "reviewHint": "Ouvrez chaque entrée à sa source et confirmez que le demandeur n'est pas cette personne ou société. L'approbation exige un motif écrit, conservé dans le journal d'audit.",
+      "reasonRequired": "Cette demande présente une correspondance possible avec une liste de sanctions ou n'a pas été filtrée. Indiquez dans le champ motif pourquoi vous l'approuvez.",
+      "listsAsOf": "Listes de sanctions à jour au : {{lists}}",
+      "listsNotReady": "Les listes de sanctions ne sont pas encore chargées : toutes les demandes apparaissent comme non filtrées."
+    },
+    "viewSelfie": "Voir le selfie",
+    "liveness": {
+      "title": "Vérification par selfie",
+      "notDone": "Non faite",
+      "verdict": {
+        "passed": "Personne réelle",
+        "failed": "Non confirmée"
+      },
+      "document": {
+        "match": "Visage conforme au document",
+        "uncertain": "Visage peut-être conforme",
+        "no_match": "Visage différent du document",
+        "no_document_face": "Aucun visage sur le document"
+      },
+      "detail": "{{steps}} instructions sur {{total}} constatées · écart entre selfies {{same}} · écart avec le document {{doc}} (plus bas = plus proche)"
+    },
+    "kyb": {
+      "applicant": "Demandeur : {{name}}",
+      "registry": "Registre des sociétés",
+      "notChecked": "Non vérifié",
+      "checking": "Vérification…",
+      "foundIn": "Trouvée : {{source}}",
+      "source": {
+        "GLEIF": "GLEIF (LEI)",
+        "SIRENE": "registre français (SIRENE)",
+        "COMPANIES_HOUSE": "Companies House",
+        "null": "—"
+      },
+      "companyStatus": {
+        "active": "Active",
+        "inactive": "N'est plus active",
+        "unknown": "Statut inconnu"
+      },
+      "name": "Nom",
+      "number": "Numéro",
+      "agree": {
+        "match": "concorde",
+        "partial": "proche",
+        "mismatch": "diffère",
+        "unknown": "non comparé",
+        "undefined": "non comparé"
+      },
+      "reason": {
+        "not_found": "Introuvable dans un registre gratuit",
+        "lookup_failed": "Registre injoignable",
+        "no_identifier": "Rien à rechercher"
+      },
+      "recheck": "Vérifier à nouveau",
+      "readExtract": "Vérifiez la société avec l'extrait du registre qu'elle a envoyé.",
+      "noDocuments": "aucun pour le moment",
+      "declared": "Le demandeur a déclaré que les bénéficiaires listés sont tous ceux qui détiennent 25 % ou plus.",
+      "notDeclared": "Le demandeur n'a pas déclaré que la liste des bénéficiaires est complète.",
+      "noPeople": "Aucun bénéficiaire ni dirigeant pour le moment.",
+      "incomplete": "Dossier société incomplet : il manque {{items}}.",
+      "registryReasonRequired": "Aucun registre n'a confirmé cette société : indiquez comment vous l'avez confirmée avec l'extrait du registre avant d'approuver."
+    },
+    "pep": {
+      "title": "Personnes politiquement exposées",
+      "status": {
+        "clear": "Aucune correspondance",
+        "review": "PPE possible",
+        "unavailable": "Non contrôlé"
+      },
+      "reviewHint": "Une PPE est acceptée, avec plus de vigilance : vérifiez de qui il s'agit, l'origine des fonds, et indiquez pourquoi vous approuvez.",
+      "reasonRequired": "Une personne du dossier est peut-être politiquement exposée, ou n'a pas été contrôlée : indiquez qui et pourquoi vous approuvez.",
+      "dataAsOf": "Données PPE (OpenSanctions) du {{date}} · {{count}} personnes",
+      "notReady": "Données PPE pas encore chargées",
+      "disabled": "Le contrôle PPE est désactivé"
+    }
   },
   "auth": {
     "passkeyRequiredTitle": "Connectez-vous avec votre clé d'accès",
     "passkeyRequiredBody": "Ce déploiement exige que les opérateurs se connectent avec une clé de sécurité ou la biométrie. Vous vous êtes connecté avec un mot de passe : les actions d'opérateur sont refusées jusqu'à une nouvelle connexion avec votre clé d'accès.",
     "passkeyRequiredAction": "Se déconnecter et utiliser ma clé d'accès"
+  },
+  "howto": {
+    "title": "Comment fonctionne SettlX",
+    "subtitle": "Tout ce qu’il vous faut pour votre première opération, dans l’ordre où vous en aurez besoin.",
+    "glanceLabel": "En un coup d’œil",
+    "glance": [
+      {
+        "title": "Pour commencer",
+        "body": "Inscrivez-vous, faites vérifier votre entreprise, activez l’authentification à deux facteurs et créez votre coffre de clés."
+      },
+      {
+        "title": "Conclure la transaction",
+        "body": "L’acheteur propose les conditions et les jalons. Le vendeur accepte."
+      },
+      {
+        "title": "La financer",
+        "body": "L’acheteur paie le prix plus un fonds de garantie de 10 % dans l’escrow propre à la transaction."
+      },
+      {
+        "title": "Être payé",
+        "body": "Chaque jalon est libéré avec deux approbations sur trois. Personne ne déplace l’argent seul."
+      }
+    ],
+    "sections": [
+      {
+        "id": "setup",
+        "eyebrow": "Nouveau ici ? Commencez ici",
+        "title": "Vos premiers pas",
+        "steps": [
+          {
+            "title": "Créez votre compte",
+            "body": "Ouvrez le lien d’invitation que vous avez reçu, ou choisissez Nouveau sur SettlX ? sur la page de connexion. Votre compte appartient à votre entreprise, et vous vous connectez avec votre e-mail et votre mot de passe."
+          },
+          {
+            "title": "Faites vérifier votre entreprise",
+            "body": "Ouvrez Vérification et passez les contrôles. Vous pouvez effectuer des transactions dès que votre entreprise est vérifiée, et votre contrepartie passe les mêmes contrôles."
+          },
+          {
+            "title": "Activez l’authentification à deux facteurs",
+            "body": "Ouvrez le menu du compte en bas de la barre latérale et choisissez Sécurité. Choisissez UNE méthode : une clé d’accès — votre empreinte, votre visage ou votre code — ou une application d’authentification sur votre téléphone. Pas besoin des deux. Nous recommandons la clé d’accès, car c’est aussi elle qui ouvre votre coffre de clés à l’étape suivante."
+          },
+          {
+            "title": "Créez votre coffre de clés",
+            "body": "Ouvrez Coffre de clés et choisissez Créer le coffre avec une clé d’accès. Le coffre génère les clés avec lesquelles vous signez vos transactions : votre clé d’accès l’ouvre, et SettlX ne le peut pas. Une part de récupération ne s’affiche qu’une seule fois — conservez-la en dehors de ce navigateur, dans un gestionnaire de mots de passe ou sur papier."
+          }
+        ]
+      },
+      {
+        "id": "session",
+        "eyebrow": "À chaque session",
+        "title": "À chaque connexion",
+        "steps": [
+          {
+            "title": "Déverrouillez votre coffre",
+            "body": "Ouvrez Coffre de clés et choisissez Déverrouiller avec la clé d’accès. Le coffre ne s’ouvre que pour cet onglet du navigateur : un nouvel onglet ou un rechargement vous le redemande. C’est voulu : la clé ne reste jamais ouverte plus longtemps que vous ne l’utilisez."
+          }
+        ]
+      },
+      {
+        "id": "agree",
+        "eyebrow": "Acheteur et vendeur",
+        "title": "Conclure une transaction",
+        "steps": [
+          {
+            "title": "Acheteur — créez la transaction",
+            "body": "Dans Transactions, choisissez Nouveau deal. Décrivez la marchandise, le montant et la devise, ainsi que les jalons : les étapes auxquelles l’argent est libéré, par exemple au chargement et à l’arrivée."
+          },
+          {
+            "title": "Acheteur — envoyez-la au vendeur",
+            "body": "Choisissez Soumettre au vendeur. La transaction reste Proposée jusqu’à la réponse du vendeur."
+          },
+          {
+            "title": "Vendeur — acceptez ou refusez",
+            "body": "Le vendeur relit les conditions et choisit Accepter la transaction. En cas de refus, la transaction retourne à l’acheteur pour qu’il la modifie."
+          }
+        ]
+      },
+      {
+        "id": "fund",
+        "eyebrow": "Acheteur",
+        "title": "Financer la transaction",
+        "steps": [
+          {
+            "title": "Ce que vous payez",
+            "body": "Le prix plus un fonds de garantie de 10 % ; la transaction affiche le total exact à payer. Le fonds couvre les frais de plateforme de 2 % et les coûts propres à la transaction, comme l’inspection ou la douane. Ce qu’il n’utilise pas vous revient à la clôture de la transaction."
+          },
+          {
+            "title": "Comment vous payez",
+            "body": "Sur SecureX, ouvrez un dépôt depuis la page de la transaction : payez avec Stellar, ou depuis un portefeuille Ethereum comme MetaMask, et envoyez le montant indiqué (sur le devnet, un clic l’envoie pour vous). Une fois arrivé, approuvez la finalisation : vous signez une fois dans votre navigateur et la transaction est financée et activée, sans frais de gas sur SecureX. Ensuite, chaque partie peut retirer ce qu’elle détient vers un compte Stellar ou une adresse Ethereum. Chaque sens coûte 0,2 %. Sur les transactions Stellar, payez par dépôt crypto sur l’escrow de la transaction, ou par virement pour les transactions en monnaie fiduciaire."
+          },
+          {
+            "title": "Où se trouve votre argent",
+            "body": "Dans un escrow propre à cette seule transaction. Pour en déplacer une partie, il faut deux approbations sur trois — l’acheteur, le vendeur et SettlX."
+          }
+        ]
+      },
+      {
+        "id": "deliver",
+        "eyebrow": "Jalon par jalon",
+        "title": "Livraison et paiement",
+        "steps": [
+          {
+            "title": "Vendeur — déclarez la livraison",
+            "body": "Quand un jalon est terminé, le vendeur choisit Déclarer livré sur ce jalon. Il apparaît alors comme Livré — en attente de validation."
+          },
+          {
+            "title": "Acheteur — vérifiez",
+            "body": "L’acheteur contrôle les documents et valide le jalon, ou le conteste en indiquant la raison."
+          },
+          {
+            "title": "Libération",
+            "body": "Un jalon validé est libéré avec deux approbations sur trois. Le vendeur reçoit le montant complet du jalon : les coûts sont prélevés sur le fonds de garantie, jamais sur le prix."
+          },
+          {
+            "title": "Clôture",
+            "body": "Quand le dernier jalon est payé, la transaction se termine et la part inutilisée du fonds de garantie revient à l’acheteur."
+          }
+        ]
+      },
+      {
+        "id": "problems",
+        "eyebrow": "Litiges et remboursements",
+        "title": "En cas de problème",
+        "steps": [
+          {
+            "title": "Contester un jalon",
+            "body": "Chaque partie peut contester un jalon en expliquant pourquoi. SettlX l’examine et tranche entre libérer l’argent au vendeur et rembourser l’acheteur — et cette décision demande encore une seconde approbation avant tout mouvement d’argent."
+          },
+          {
+            "title": "La date de remboursement",
+            "body": "Chaque transaction a une date de remboursement. Si rien n’a été libéré d’ici là, l’acheteur peut choisir Réclamer le remboursement sur la transaction et récupérer son argent."
+          }
+        ]
+      }
+    ],
+    "feesTitle": "Ce que ça coûte",
+    "fees": [
+      {
+        "label": "Frais de plateforme",
+        "value": "2 %",
+        "note": "Sur la transaction, payés par l’acheteur, prélevés sur le fonds de garantie."
+      },
+      {
+        "label": "Fonds de garantie",
+        "value": "10 %",
+        "note": "En plus du prix. Couvre les frais et les coûts de la transaction ; le reste est restitué."
+      },
+      {
+        "label": "Apporter de l’argent sur SecureX depuis une autre chaîne",
+        "value": "0,2 %",
+        "note": ""
+      },
+      {
+        "label": "Le retirer",
+        "value": "0,2 %",
+        "note": ""
+      }
+    ],
+    "feesNote": "Déplacer de l’argent entre les parties au sein d’une transaction ne coûte rien de plus.",
+    "privacyTitle": "Votre confidentialité",
+    "privacy": [
+      "Vos documents sont chiffrés, chacun avec sa propre clé.",
+      "Le registre public montre des montants et des dates — jamais qui vous êtes, ce que vous expédiez, ni où cela va.",
+      "Chaque transaction utilise de nouvelles adresses : vos transactions ne peuvent pas être reliées entre elles.",
+      "SettlX peut ouvrir vos documents, car il le faut pour trancher un litige. Chaque accès est enregistré."
+    ],
+    "demoTitle": "Voir un règlement en action",
+    "demoBody": "Vos vraies transactions se règlent aussi sur SecureX. Cet écran déroule un règlement complet dans un seul onglet, avec l’acheteur, le vendeur et SettlX côte à côte — pratique pour voir qui signe quoi avant votre première transaction.",
+    "helpTitle": "Quand quelque chose semble anormal",
+    "help": [
+      {
+        "q": "« Votre coffre de clés est verrouillé »",
+        "a": "Ouvrez Coffre de clés et choisissez Déverrouiller avec la clé d’accès. Chaque onglet du navigateur se déverrouille séparément."
+      },
+      {
+        "q": "« Enregistrez d’abord une clé d’accès dans Sécurité »",
+        "a": "Votre coffre s’ouvre avec une clé d’accès : ajoutez-en une dans Sécurité avant de créer le coffre."
+      },
+      {
+        "q": "« La configuration de la clé d’accès a été annulée ou a expiré »",
+        "a": "La fenêtre de votre appareil s’est fermée avant votre réponse. Réessayez et répondez tout de suite."
+      },
+      {
+        "q": "« Votre session a expiré »",
+        "a": "Connectez-vous à nouveau. Rien de ce qui est en cours n’est perdu : vos transactions sont conservées sur le serveur et sur la chaîne."
+      },
+      {
+        "q": "J’ai perdu ma clé d’accès",
+        "a": "Ce navigateur et la part de SettlX peuvent ensemble restaurer votre coffre. Si vous avez perdu à la fois votre clé d’accès et ce navigateur, il vous faut la part de récupération enregistrée à la création du coffre."
+      }
+    ]
+  },
+  "firstSteps": {
+    "title": "Vos premiers pas",
+    "progress": "{{done}} sur {{total}} terminées",
+    "hide": "Masquer pour l'instant",
+    "done": "Terminé",
+    "inReview": "En cours d'examen",
+    "needsAttention": "À reprendre",
+    "go": "Y aller",
+    "account": {
+      "title": "Créer votre compte",
+      "body": "Vous êtes connecté — cette étape est faite."
+    },
+    "verify": {
+      "title": "Faire vérifier votre société",
+      "body": "Les transactions s'ouvrent une fois votre société vérifiée. La soumission prend quelques minutes."
+    },
+    "twoFactor": {
+      "title": "Activer l'authentification à deux facteurs",
+      "body": "Choisissez une clé d'accès ou une application d'authentification. La clé d'accès est recommandée : elle ouvre aussi votre coffre de clés."
+    },
+    "vault": {
+      "title": "Créer votre coffre de clés",
+      "body": "Votre coffre génère les clés avec lesquelles vous signez vos transactions. Seule votre clé d'accès l'ouvre — SettlX ne le peut pas.",
+      "needsPasskey": "Nécessite d'abord une clé d'accès — ajoutez-en une dans l'authentification à deux facteurs."
+    },
+    "firstDealBuyer": {
+      "title": "Créer votre première transaction",
+      "body": "Choisissez Nouveau deal, fixez les conditions et les jalons, puis soumettez-le à votre vendeur."
+    },
+    "firstDealSeller": {
+      "title": "Accepter votre première transaction",
+      "body": "Quand un acheteur vous envoie une transaction, elle apparaît ici. Vérifiez les conditions et acceptez-la."
+    },
+    "guide": "Le mode d'emploi, étape par étape"
+  },
+  "selfie": {
+    "title": "Vérification par selfie",
+    "hint": "Une courte vérification que vous êtes bien la personne du document. La caméra s'ouvre et vous demande de regarder droit devant, puis de tourner la tête. Placez-vous dans un endroit bien éclairé, seul dans le cadre. Les photos sont vérifiées par SettlX et conservées chiffrées.",
+    "start": "Commencer la vérification",
+    "tryAgain": "Réessayer",
+    "checking": "Vérification…",
+    "done": "Vérification par selfie terminée",
+    "progress": "Étape {{step}} sur {{total}}",
+    "step": {
+      "straight": "Regardez droit vers la caméra",
+      "turn_left": "Tournez la tête vers votre gauche",
+      "turn_right": "Tournez la tête vers votre droite"
+    },
+    "retry": {
+      "no_face": "Votre visage n'était pas visible sur toutes les photos. Améliorez l'éclairage, tenez la caméra à hauteur des yeux et réessayez.",
+      "several_faces": "Un autre visage était visible. Assurez-vous d’être seul dans le cadre et réessayez.",
+      "not_confirmed": "La vérification n'a pas pu être confirmée. Suivez chaque instruction pendant le compte à rebours et réessayez."
+    },
+    "expired": "La vérification a pris trop de temps. Recommencez-la.",
+    "noCamera": "La caméra n'a pas pu s'ouvrir. Autorisez l'accès à la caméra pour ce site dans votre navigateur, puis réessayez.",
+    "documentFirst": "Envoyez d'abord votre pièce d'identité.",
+    "failed": "La vérification par selfie n'a pas pu aboutir. Réessayez."
+  },
+  "rails": {
+    "heading": "Entrées et sorties d’argent",
+    "fundHeading": "Financer cette transaction",
+    "position": "Votre adresse de transaction détient {{balance}} des {{needed}} {{asset}} nécessaires (le prix plus le fonds de garantie de 10 %).",
+    "openDeposit": "Financer par un paiement Stellar",
+    "sendExactly": "Envoyez {{amount}} {{asset}} sur le réseau de test Stellar à ce compte :",
+    "toAccount": "Compte :",
+    "assetIssuer": "{{asset}} émis par :",
+    "feeNote": "0,2 % ({{fee}}) est retenu comme frais ; {{net}} {{asset}} arrive sur votre adresse de transaction.",
+    "received": "Reçu jusqu’ici : {{received}} {{asset}}.",
+    "devnetPay": "L’envoyer depuis le portefeuille de test du devnet",
+    "depositCredited": "Dépôt reçu : {{credited}} {{asset}} est sur votre adresse de transaction.",
+    "readyToFinalise": "Votre dépôt est arrivé. Approuvez la finalisation pour financer et démarrer la transaction.",
+    "showBalance": "Afficher ce que je détiens sur cette transaction",
+    "youHold": "Votre adresse de transaction détient {{balance}} {{asset}}.",
+    "amount": "Montant ({{asset}})",
+    "withdraw": "Retirer",
+    "testAccount": "Créer un compte Stellar de test pour le recevoir",
+    "withdrawalLine": "{{amount}} {{asset}} ({{net}} versés) vers",
+    "status": {
+      "REQUESTED": "En attente",
+      "BURNED": "Versement en cours",
+      "PAID": "Versé",
+      "FAILED": "Non effectué",
+      "STUCK": "Retardé, SettlX s'en occupe",
+      "RETURNED": "Recrédité sur votre compte"
+    },
+    "subtitleBoth": "Cette transaction se règle sur SecureX. L’argent arrive depuis Stellar ou Ethereum et repart vers l’un ou l’autre, en USDC. Chaque sens coûte 0,2 %.",
+    "open": {
+      "stellar-testnet": "Payer avec Stellar",
+      "ethereum-sepolia": "Payer depuis un portefeuille Ethereum (Sepolia)"
+    },
+    "sepoliaDeposit": "Déposez {{amount}} {{asset}} sur Sepolia depuis votre portefeuille Ethereum. Il vous demandera d’autoriser, puis de déposer.",
+    "payFromWallet": "Payer depuis mon portefeuille",
+    "walletDeposited": "Dépôt envoyé ({{tx}}). Il est crédité après quelques confirmations.",
+    "noWallet": "Aucun portefeuille Ethereum dans ce navigateur. Installez MetaMask, ou utilisez le portefeuille de test du devnet ci-dessous.",
+    "getTestUsdc": "Recevoir des USDC de test dans mon portefeuille",
+    "testUsdcSent": "{{amount}} USDC de test arrivent dans votre portefeuille.",
+    "reference": "référence :",
+    "token": "jeton USDC :",
+    "withdrawHeadingAny": "Retrait",
+    "destinationFor": {
+      "stellar-testnet": "Adresse du wallet",
+      "evm": "Adresse du wallet"
+    },
+    "useMyWallet": "Utiliser l’adresse de mon portefeuille",
+    "devnetSent": "Paiement envoyé. Il est crédité ici dès que le réseau le confirme, en général en une ou deux minutes.",
+    "chooseWallet": "Vous avez plusieurs portefeuilles dans ce navigateur. Lequel utiliser ?",
+    "usingWallet": "Portefeuille utilisé : {{name}}.",
+    "changeWallet": "Changer de portefeuille",
+    "eraseHeading": "Effacer cette transaction",
+    "eraseBody": "Le deal est clôturé et vous n'y détenez plus rien. L'effacer détruit votre part de sa clé : dès qu'il ne reste rien pour aucune des parties, sa description, ses conditions, ses documents et son historique sont effacés définitivement, ici et sur SecureX. Ce que la loi exige (qui, quand et les montants transférés) reste à la seule conformité de SettlX pendant la durée légale de conservation, puis est détruit. Personne ne peut revenir en arrière.",
+    "eraseNow": "Effacer cette transaction maintenant",
+    "eraseAsked": "C’est fait. La transaction sera effacée d’ici quelques minutes, dès qu’il ne reste rien pour aucune des parties.",
+    "splitHint": "Encore manquant une fois le dépôt ouvert arrivé : {{missing}} {{asset}}. Vous pouvez l’apporter par un autre moyen.",
+    "bringAmount": "Montant à apporter par ce moyen ({{asset}})",
+    "railLabel": "Choisir la blockchain",
+    "proposedSplit": "Proposé : tout votre solde, par les réseaux qui peuvent le verser.",
+    "noProposal": "Les réseaux ne peuvent pas verser tout votre solde pour l’instant. Retirez ce qu’ils peuvent, et le reste plus tard.",
+    "addLeg": "Ajouter une destination",
+    "removeLeg": "Supprimer",
+    "useProposal": "Revenir à la répartition proposée",
+    "totalLine": "Total {{total}} {{asset}}, {{net}} versés après 0,2 %",
+    "withdrawNoteSplit": "Vous signez une seule fois avec votre coffre de clés pour tous les réseaux. 0,2 % est retenu comme frais sur chacun. Un compte Stellar doit accepter les USDC de cet émetteur.",
+    "leftToAllocate": "{{left}} {{asset}} pas encore répartis",
+    "nowAndLater": "{{now}} versables maintenant, le reste sous 24 h",
+    "public": {
+      "heading": "Argent entrant, argent sortant",
+      "subtitle": "Ce deal est financé et payé sur {{chain}}. Aucun compte n’intervient : vous payez pour ce deal, et chaque paiement et chaque remboursement va au portefeuille convenu sur le deal.",
+      "feesLabel": "Ce que cela coûte",
+      "dealFee": "Frais de deal : {{pct}} %",
+      "transferFee": "Frais de transfert : {{pct}} % sur chaque dépôt et chaque paiement, prélevés sur le montant envoyé.",
+      "refundsGoTo": "Les remboursements vont à",
+      "paidTo": "Vous êtes payé sur",
+      "sellerWaiting": "En attente que l’acheteur finance ce deal sur {{chain}}. Chaque paiement se fait sur {{chain}} uniquement.",
+      "fundHeading": "Financer sur {{chain}}",
+      "needs": "Ce deal a besoin de {{needed}} USDC sur son adresse : le prix plus le fonds de garantie de 10 %, qui paie aussi les frais de deal de {{fee}} % (ce qu’il en reste vous revient à la fin). L’adresse de votre deal détient pour l’instant {{balance}} USDC.",
+      "arrived": "Votre dépôt est arrivé.",
+      "approveHint": "Approuver le financement demande à votre coffre de clés de signer, une seule fois : le démarrage du deal, son financement, et un permis de remboursement qui permet à SettlX de verser un remboursement sur votre portefeuille de remboursement et nulle part ailleurs.",
+      "approve": "Approuver le financement",
+      "approvedWaiting": "Vous avez approuvé. En attente de la cosignature de SettlX.",
+      "missing": "Il manque encore {{missing}} USDC après les frais de transfert. Les dépôts suivants vers la même adresse s’additionnent.",
+      "openHint": "Ouvre une adresse de dépôt pour ce deal, sur cette chaîne uniquement. Le montant à envoyer est un peu supérieur à ce qui manque : les frais de transfert de {{pct}} % en sont prélevés.",
+      "open": "Montrez-moi où l’envoyer",
+      "noRail": "Ce déploiement ne peut pas recevoir de dépôts sur {{chain}} pour le moment.",
+      "partly": "{{received}} USDC reçus sur {{amount}} : envoyez le reste à la même adresse.",
+      "detected": "Nous le détectons seuls : une fois confirmé, il est émis vers l’adresse de votre deal et le deal peut être financé.",
+      "payoutsHeading": "Paiements et remboursements",
+      "noPayouts": "Rien n’a encore été payé.",
+      "payoutTo": "Paiement au vendeur",
+      "refundReason": {
+        "OVERPAYMENT": "Remboursement d’un trop-perçu",
+        "BUFFER": "Fonds de garantie inutilisé restitué",
+        "REFUND": "Remboursement à l’acheteur"
+      },
+      "milestone": "jalon {{seq}}",
+      "sentNet": "{{net}} USDC envoyés",
+      "feeOf": "frais {{fee}} sur {{gross}}",
+      "status": {
+        "REQUESTED": "En file",
+        "BURNED": "Envoyé",
+        "PAID": "Payé",
+        "HELD": "Retenu"
+      },
+      "heldMine": "Votre portefeuille ne peut pas encore recevoir : {{reason}}. Nouvel essai toutes les quelques minutes ; le paiement part dès que possible.",
+      "heldOther": "Retenu : ce portefeuille ne peut pas encore recevoir. Nouvel essai automatique.",
+      "reasonStellar": "le compte Stellar doit exister et avoir une trustline USDC",
+      "reasonGeneric": "l’adresse doit être valide sur cette chaîne",
+      "waitingMine": "En attente de votre portefeuille",
+      "waitingMineBody": "{{amount}} USDC libérés pour vous ne peuvent pas encore être payés : votre portefeuille ne peut pas recevoir sur {{chain}} ({{reason}}). Rendez-le apte à recevoir et le paiement part tout seul.",
+      "waitingOther": {
+        "SELLER": "En attente du portefeuille du vendeur",
+        "BUYER": "En attente du portefeuille de l’acheteur"
+      },
+      "waitingOtherBody": "{{amount}} USDC libérés ne peuvent pas encore être payés : ce portefeuille ne peut pas recevoir. Le paiement part tout seul dès qu’il le pourra.",
+      "fundingUnavailable": "Impossible de lire l’état du financement. Nouvel essai dans quelques secondes.",
+      "heldPayment": "Paiement retenu : le règlement n’a pas abouti. Nouvel essai toutes les quelques minutes."
+    },
+    "wrongChain": "Votre portefeuille n'est pas sur {{chain}}. Passez-le sur {{chain}} et réessayez."
+  },
+  "escrowLookup": {
+    "title": "Consulter un enregistrement d’escrow",
+    "hint": "Collez l’identifiant d’escrow d’une transaction (affiché sur sa page) pour voir son enregistrement tel que SecureX le conserve. Un enregistrement actif n’est montré qu’à ses parties ; un enregistrement effacé, à tous.",
+    "look": "Consulter",
+    "purged": "Effacé : l’enregistrement ne garde que son état.",
+    "state": "État",
+    "buyer": "Adresse de l’acheteur",
+    "seller": "Adresse du vendeur",
+    "platform": "Siège SettlX",
+    "total": "Prix",
+    "released": "Versé",
+    "fund": "Fonds de garantie",
+    "fee": "Frais"
+  },
+  "reserves": {
+    "heading": "Réserves",
+    "subtitle": "Où se trouvent les réserves de chaque réseau : un portefeuille chaud pour les versements (5 % des réserves, au plus 500 000) et des coffres 2 sur 3 d’au plus 500 000 chacun, remplacés par des coffres neufs chaque mois.",
+    "covered": "Couvert : {{held}} détenus pour {{owed}} émis et dus",
+    "notCovered": "NON couvert : {{held}} détenus pour {{owed}} émis et dus",
+    "hot": "Portefeuille chaud : {{balance}} (cible {{target}})",
+    "inflow": "{{amount}} déposés, en cours de répartition dans les coffres",
+    "reservedPublic": "Réservé aux deals publics : {{amount}} (indisponible pour les retraits sécurisés)",
+    "vault": "Coffre",
+    "status": "État",
+    "balance": "Solde (plafond {{cap}})",
+    "age": "Âge",
+    "noVaults": "Pas encore de coffre : un coffre s’ouvre à l’arrivée des réserves.",
+    "retired": "{{n}} coffre(s) retiré(s), vidé(s) dans leurs remplaçants.",
+    "runsAt": "exécutable {{at}}",
+    "rotateNow": "Remplacer ces coffres maintenant",
+    "atRisk": "À risque : {{amount}} dans des coffres que SettlX ne peut pas déplacer.",
+    "toMakeGood": "À compenser : {{amount}}.",
+    "cannotMove": "SettlX ne peut pas le déplacer",
+    "unreadable": "clés illisibles",
+    "hours": "{{n}} h",
+    "days": "{{n}} j",
+    "state": {
+      "ANNOUNCED": "Annoncé (en attente)",
+      "ACTIVE": "Actif",
+      "ROTATING": "En remplacement",
+      "RETIRED": "Retiré",
+      "QUARANTINED": "En quarantaine"
+    },
+    "reason": {
+      "REFILL": "Réapprovisionnement du portefeuille chaud",
+      "ROTATION": "Rotation vers un coffre neuf",
+      "SPREAD": "Répartition vers un autre coffre"
+    }
+  },
+  "compliance": {
+    "tab": "Conformité",
+    "title": "Dossier de conformité",
+    "hint": "Ce que la loi nous oblige à conserver sur ce deal : les parties, les montants, la marchandise, les pays et chaque transaction. Gardé à part du deal sous sa propre clé, pendant la durée légale de conservation, puis détruit. L'ouvrir demande un motif et votre passkey, et chaque ouverture est journalisée.",
+    "reasonPlaceholder": "Pourquoi ouvrez-vous ce dossier ? (ex. réf. de la demande du régulateur…)",
+    "open": "Ouvrir le dossier",
+    "none": "Pas encore de dossier de conformité pour ce deal.",
+    "destroyed": "Ce dossier a été détruit à la fin de sa durée de conservation ({{at}}).",
+    "kept": "Version {{version}}. Conservé jusqu'au {{until}}.",
+    "untilOpen": "la clôture du deal, plus la durée de conservation",
+    "parties": "Parties et filtrage",
+    "amounts": "Montants",
+    "goods": "Marchandise et pays",
+    "transactions": "Transactions sur chaque chaîne",
+    "deal": "Deal",
+    "close": "Fermer le dossier",
+    "accessLog": "Qui a ouvert ce dossier",
+    "noAccess": "Personne ne l'a ouvert."
+  },
+  "account": {
+    "chainOption": "{{rail}} · jusqu'à {{amount}} USDC",
+    "chainOptionNow": "{{rail}} · jusqu'à {{amount}} USDC ({{now}} tout de suite)",
+    "title": "Compte SecureX",
+    "subtitle": "Le solde de votre société sur SecureX. Déposez des fonds depuis n'importe quelle chaîne une seule fois, financez vos deals avec, et retirez-les vers n'importe quelle chaîne.",
+    "balance": "Solde",
+    "bringIn": "Dépôt",
+    "takeOut": "Retrait",
+    "history": "Historique",
+    "bringInHint": "Choisissez la chaîne depuis laquelle vous payez. Vous payez une adresse de dépôt sur cette chaîne ; l'argent y reste en garantie et votre solde ici est crédité, moins {{fee}} %.",
+    "amountToSend": "Montant que vous envoyez ({{asset}})",
+    "from": {
+      "stellar-testnet": "Depuis Stellar",
+      "ethereum-sepolia": "Depuis Ethereum (Sepolia)"
+    },
+    "devnetTopup": "Argent de test (+10 000)",
+    "toppedUp": "{{amount}} USDC d'argent de test ajoutés à votre compte.",
+    "depositDone": "{{rail}} : {{credited}} USDC crédités sur votre compte.",
+    "feeNote": "0,2 % ({{fee}} {{asset}}) sont retenus en frais ; {{net}} {{asset}} sont crédités sur votre compte.",
+    "takeOutHint": "Répartissez le montant sur jusqu'à {{max}} portefeuilles, sur n'importe quelles chaînes, plusieurs sur la même si vous le souhaitez. Chacun est payé moins {{fee}} %. Vous confirmez avec votre passkey.",
+    "leftInAccount": "{{left}} {{asset}} restent sur votre compte",
+    "withdrawSent": "Envoyé. Chaque part est brûlée sur SecureX, puis payée sur sa chaîne.",
+    "withdrawNote": "Brûlé d'abord sur SecureX, puis payé sur chaque chaîne. Une part qui ne peut pas s'exécuter est recréditée sur votre compte.",
+    "nothingToTake": "Votre compte est vide.",
+    "noHistory": "Aucun mouvement pour l'instant.",
+    "kind": {
+      "DEPOSIT": "Dépôt",
+      "DEAL_FUND": "Deal financé",
+      "DEAL_TOPUP": "Ajouté au fonds de garantie d’une opération",
+      "DEAL_TOPUP_REVERSED": "Complément du fonds de garantie recrédité",
+      "DEAL_RETURN": "Reversé par un deal",
+      "WITHDRAW": "Retrait",
+      "WITHDRAW_REVERSED": "Retrait recrédité",
+      "DEVNET_TOPUP": "Argent de test"
+    },
+    "dealSubtitle": "Ce deal est financé depuis le compte SecureX de votre société, et ce qu'il verse y revient. L'argent entre et sort de SecureX depuis votre Portefeuille.",
+    "dealNeeds": "Le deal nécessite {{needed}} {{asset}} (le prix et le fonds de garantie de 10 %). Votre compte SecureX détient {{balance}} {{asset}}.",
+    "dealShort": "Déposez {{missing}} {{asset}} de plus sur votre compte depuis votre Portefeuille avant d'approuver la finalisation.",
+    "dealCovered": "Votre compte le couvre : le deal en est financé quand vous approuvez la finalisation.",
+    "returnsHeading": "Versements",
+    "returnsHint": "Ce que ce deal vous verse (chaque tranche, un remboursement, le fonds de garantie non utilisé) revient seul sur votre compte SecureX.",
+    "returnPermitNeeded": "Laissez les versements de ce deal revenir sur votre compte : signez une fois avec votre coffre de clés.",
+    "returnPermitSign": "Signer une fois",
+    "returnPermitDone": "C'est fait : les versements de ce deal reviendront sur votre compte.",
+    "chooseWalletApp": "Choisissez l'application de portefeuille pour payer :",
+    "payWith": "Payer avec {{name}}",
+    "lastUsed": "dernier utilisé",
+    "payWithWalletApp": "Payer avec une application de portefeuille",
+    "payFromExchange": "Envoyer depuis une plateforme d'échange ou tout portefeuille",
+    "legTooMuch": "{{rail}} peut verser au plus {{max}} USDC au total ; vos parts dessus demandent {{asked}}.",
+    "legLater": "{{rail}} verse {{now}} USDC tout de suite ; le reste suit après un réapprovisionnement depuis les coffres.",
+    "badDestination": {
+      "stellar-testnet": "Un compte Stellar commence par G et compte 56 caractères.",
+      "evm": "Une adresse sur {{chain}} commence par 0x et compte 42 caractères."
+    },
+    "blocked": {
+      "noLeg": "Ajoutez une destination.",
+      "amount": "Indiquez un montant pour chaque part.",
+      "balance": "Plus que votre solde ({{balance}} USDC).",
+      "rail": "Une chaîne est sollicitée au-delà de ce qu'elle peut verser : réduisez cette part ou déplacez-en une partie vers une autre chaîne.",
+      "destination": "Renseignez chaque destination.",
+      "badDestination": "Une destination n'est pas une adresse valide."
+    }
+  },
+  "bridgeMap": {
+    "title": "Où est l'argent",
+    "hint": "La garantie sur chaque chaîne et ce que SecureX a émis en contrepartie, et où se trouve l'argent émis sur SecureX.",
+    "backed": "Tout ce qui est émis sur SecureX est couvert",
+    "accountsMatch": "Le portefeuille chaud de la plateforme détient exactement la somme des comptes des sociétés",
+    "difference": "écart {{diff}}",
+    "inDepositAddresses": "Sur les adresses de dépôt",
+    "hot": "Portefeuille chaud",
+    "vaults": "Coffres ({{count}})",
+    "held": "Détenu",
+    "atRisk": "À risque, non détenu (coffres que SettlX ne peut pas déplacer)",
+    "owed": "Dû aux retraits",
+    "reserved": "Réservé aux deals publics",
+    "minted": "Émis sur SecureX en contrepartie",
+    "covered": "Couvert",
+    "notCovered": "Non couvert",
+    "mintedTotal": "Émis au total",
+    "platformHot": "Portefeuille chaud de la plateforme",
+    "companyAccounts": "Comptes des sociétés",
+    "inEscrow": "En séquestre (deals en cours)",
+    "onDealAddresses": "Sur les adresses des deals",
+    "testMoney": "Argent de test",
+    "earlierOrigins": "Couvert par des déploiements antérieurs",
+    "mintedOutsideIssuer": "Émis hors de l'Issuer (robinet du devnet)",
+    "noStuck": "Aucun versement bloqué",
+    "someStuck": "{{count}} versement(s) bloqué(s) après leur brûlage",
+    "stuckTitle": "Versements bloqués",
+    "stuckHint": "Brûlés sur SecureX, toujours dus sur leur chaîne, et en échec. Réessayez une fois la cause corrigée, ou rendez le montant au compte d'origine : on vérifie d'abord sur sa chaîne qu'il n'a pas été payé, puis il est réémis sur la garantie qui n'a jamais bougé.",
+    "attempts": "{{count}} tentatives",
+    "retry": "Réessayer",
+    "returnToAccount": "Rendre au compte",
+    "retried": "Remis dans la file : nouvel essai au prochain passage.",
+    "returned": "Rendu au compte.",
+    "alreadyPaid": "Il avait en fait été payé : marqué payé, rien n'est rendu.",
+    "heldPublic": "{{count}} paiement(s) public(s) retenu(s) jusqu’à ce que le portefeuille puisse recevoir : nouvel essai automatique",
+    "heldTitle": "Paiements publics retenus",
+    "heldHint": "Paiement ou remboursement d’un deal public dont le portefeuille ne peut pas encore recevoir (sur Stellar : pas de compte, ou pas de trustline USDC). Il est retenté seul toutes les quelques minutes : il n’y a rien à relancer ni à restituer ici. L’argent attend, toujours à la partie, qui voit pourquoi sur le deal.",
+    "heldPayout": "Paiement",
+    "heldRefund": "Remboursement",
+    "unavailable": "Cette chaîne ne peut pas être lue pour l'instant : ses montants ne sont pas affichés et elle ne verse rien tant qu'elle ne peut pas être lue."
+  },
+  "depositProgress": {
+    "title": "Votre dépôt, en direct",
+    "done": "Dépôt crédité. Toutes les étapes sont faites.",
+    "sent": "Paiement envoyé",
+    "waitingForPayment": "En attente de votre paiement vers l'adresse de dépôt",
+    "onChain": {
+      "stellar-testnet": "Reçu sur Stellar",
+      "evm": "Inclus sur {{chain}}"
+    },
+    "inBlock": "dans le bloc {{block}}",
+    "final": "définitif immédiatement sur Stellar",
+    "waitingForBlock": "un nouveau bloc arrive environ toutes les {{seconds}} s",
+    "confirmations": "Confirmations {{have}} sur {{need}}",
+    "minted": "Émis sur SecureX",
+    "waitingForWatcher": "pris en compte au prochain passage (toutes les {{seconds}} s)",
+    "credited": "Crédité sur votre compte",
+    "elapsed": "Temps écoulé depuis le paiement",
+    "remaining": "Temps restant estimé",
+    "left": "≈ {{time}} restantes",
+    "anyMoment": "d'un instant à l'autre",
+    "receivedAtAddress": "Reçu sur votre adresse de dépôt",
+    "forwarded": "Transféré dans le contrat de dépôt de SettlX",
+    "forwardedIn": "dans le bloc {{block}}, {{have}} confirmations sur {{need}}",
+    "forwarding": "gaz, autorisation et dépôt, environ trois blocs, puis {{n}} confirmations",
+    "mintedDeal": "Émis sur SecureX vers l’adresse de votre deal",
+    "doneDeal": "Dépôt reçu. Il est sur l’adresse de votre deal."
+  },
+  "payModal": {
+    "title": "Payer {{amount}} USDC sur {{chain}}",
+    "subtitle": "Choisissez comment l'envoyer. Dans les deux cas, il est crédité sur votre compte SecureX moins 0,2 %.",
+    "tabWallet": "Application de portefeuille",
+    "tabExchange": "Plateforme d'échange ou tout portefeuille",
+    "walletHint": "Choisissez l'application de portefeuille de ce navigateur avec laquelle payer. Elle vous demandera d'autoriser, puis de déposer.",
+    "noWallet": "Aucune application de portefeuille dans ce navigateur. Utilisez l'autre onglet : envoyez depuis une plateforme d'échange ou tout portefeuille.",
+    "pay": "Payer",
+    "testUsdcHint": "Devnet : obtenez d'abord des USDC de test dans un portefeuille.",
+    "testUsdcInto": "USDC de test dans {{name}}",
+    "exchangeHint": "Depuis une plateforme d'échange, un portefeuille mobile ou matériel : faites un simple virement d'USDC vers l'adresse propre à ce dépôt. Rien à connecter.",
+    "sendExactly": "Envoyez exactement {{amount}} USDC à :",
+    "copyAddress": "Copier l'adresse",
+    "networkWarning": "Réseau {{chain}} uniquement. Des USDC envoyés sur un autre réseau ne peuvent pas être crédités.",
+    "tokenUnread": "Le jeton de cette chaîne n'a pas pu être lu à l'instant. Gardez cette fenêtre ouverte : les boutons de paiement reviennent d'eux-mêmes dès qu'il peut être lu.",
+    "tokenIs": "Contrat du jeton USDC :",
+    "detected": "Nous le détectons tout seuls : à {{n}} blocs de profondeur, nous le transférons dans le contrat de dépôt de SettlX et créditons votre compte.",
+    "iSent": "Je l'ai envoyé",
+    "watching": "Adresse surveillée : il est crédité dès son arrivée.",
+    "simulate": "Devnet : simuler le virement de la plateforme",
+    "simulated": "Virement de test envoyé à l'adresse, comme le ferait une plateforme d'échange.",
+    "noAddress": "Ce dépôt n'a pas d'adresse de réception sur ce déploiement.",
+    "chooseTitle": "Choisissez votre application de portefeuille",
+    "chooseSubtitle": "Elle vous demandera d'autoriser, puis de déposer {{amount}} USDC."
+  },
+  "bringIn": {
+    "step1": "Montant et chaîne",
+    "step2": "Payer",
+    "step3": "Suivre",
+    "more": "Nouveau dépôt",
+    "showDetails": "Détails du paiement",
+    "hideDetails": "Masquer les détails",
+    "sendWhat": "Envoyez {{amount}} USDC depuis {{chain}}",
+    "receiveAddress": "Adresse de réception :",
+    "cancel": "Annuler ce dépôt",
+    "walletWay": "MetaMask, Core, Phantom... dans ce navigateur : autoriser puis déposer.",
+    "exchangeWay": "Une plateforme d'échange, un portefeuille mobile ou matériel : un simple virement vers une adresse dédiée.",
+    "fromWhich": "Depuis quelle chaîne ?",
+    "continue": "Continuer"
+  },
+  "withdrawProgress": {
+    "title": "Votre retrait, en direct ({{count}} part(s))",
+    "done": "Retrait terminé. Chaque part est confirmée sur sa chaîne.",
+    "someStuck": "Une part est retardée ; SettlX s'en occupe.",
+    "elapsed": "Temps écoulé depuis la demande",
+    "asked": "Demandé",
+    "burned": "Brûlé sur SecureX",
+    "failed": "Refusé avant tout brûlage : le montant est revenu sur votre compte.",
+    "refill": "En attente du réapprovisionnement du portefeuille chaud de {{rail}} depuis les coffres",
+    "refillIn": "réapprovisionnement prêt dans {{time}}",
+    "refillDue": "réapprovisionnement en cours",
+    "refillPlanned": "réapprovisionnement en préparation",
+    "paid": "Versé sur {{rail}}",
+    "retrying": "nouvelle tentative ({{count}})",
+    "received": "Reçu : {{net}} USDC",
+    "newOne": "Nouveau retrait"
+  },
+  "kyb": {
+    "companyTitle": "Votre société",
+    "youTitle": "Vous",
+    "companyCountry": "Pays d'immatriculation (2 lettres)",
+    "lei": "LEI (facultatif)",
+    "documentsTitle": "Documents de la société",
+    "documentsHint": "PDF ou photo. L'extrait du registre et les statuts sont obligatoires.",
+    "doc": {
+      "REGISTRY_EXTRACT": "Extrait du registre du commerce (moins de 3 mois)",
+      "ARTICLES": "Statuts",
+      "OWNERSHIP": "Registre des actionnaires ou des bénéficiaires effectifs (facultatif)"
+    },
+    "peopleTitle": "Bénéficiaires effectifs et dirigeants",
+    "peopleHint": "Toute personne qui détient 25 % ou plus de la société, directement ou indirectement, et chaque dirigeant. Une pièce d'identité pour chacun.",
+    "owner": "Bénéficiaire effectif",
+    "director": "Dirigeant",
+    "share": "Part détenue (%)",
+    "sharePct": "{{pct}} %",
+    "nationality": "Nationalité (2 lettres)",
+    "addPerson": "Ajouter une personne",
+    "edit": "Modifier",
+    "remove": "Retirer",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "totalShares": "Parts déclarées : {{pct}} %",
+    "declaration": "Je déclare que les personnes ci-dessus sont toutes celles qui détiennent 25 % ou plus de la société, directement ou indirectement.",
+    "missingTitle": "Encore à fournir",
+    "missing": {
+      "company_details": "les informations de la société",
+      "registry_extract": "l'extrait du registre",
+      "articles": "les statuts",
+      "director": "au moins un dirigeant",
+      "owners_declaration": "la déclaration sur les bénéficiaires effectifs",
+      "person_document": "une pièce d'identité pour chaque bénéficiaire et dirigeant",
+      "shares_over_100": "des parts ne dépassant pas 100 % au total"
+    },
+    "saved": "Enregistré",
+    "uploaded": "Document envoyé"
+  },
+  "modes": {
+    "iDealIn": "Je traite en",
+    "rails": {
+      "FIAT": "Fiat",
+      "CRYPTO": "Crypto",
+      "BOTH": "Les deux"
+    },
+    "mode": {
+      "PUBLIC": "Public",
+      "SECURE": "Privé"
+    },
+    "secureCryptoOnly": "Les comptes privés traitent en crypto.",
+    "railNotAllowedSecure": "Un compte privé traite en crypto uniquement.",
+    "railsSaved": "Vos modes de règlement sont enregistrés.",
+    "pendingSecure": "En attente de SettlX pour activer les transactions privées sur votre compte.",
+    "accountSecureOnly": "Les comptes publics n'ont pas de solde : l'argent circule transaction par transaction.",
+    "railsRequired": "Choisissez fiat, crypto ou les deux pour continuer.",
+    "refusal": {
+      "MODE_MISMATCH": "Vous et ce vendeur n'êtes pas tous deux publics ou tous deux privés : choisissez un vendeur de votre mode.",
+      "MODE_MISMATCH_ACCEPT": "Le mode de votre compte a changé : contactez SettlX.",
+      "RAIL_NOT_SHARED": "Vous et ce vendeur n'avez aucun mode de règlement en commun (fiat ou crypto) : l'un de vous peut modifier le sien dans son profil.",
+      "RAIL_NOT_ALLOWED_SECURE": "Une transaction privée se règle en crypto uniquement.",
+      "CURRENCY_NOT_OFFERED": "Cette devise n'est pas proposée par la banque, ou ce vendeur n'a pas de compte dans cette devise : choisissez-en une autre.",
+      "BANK_ACCOUNT_REQUIRED": "Un compte bancaire dans cette devise est nécessaire : ajoutez-en un dans votre profil.",
+      "BANK_ACCOUNT_UNVERIFIED": "Ce compte bancaire n'est pas encore vérifié : SettlX doit le vérifier avant qu'il puisse servir.",
+      "WALLET_INVALID_FOR_CHAIN": "Cette adresse n'est pas valide sur le réseau choisi, ou ce réseau n'est pas disponible.",
+      "SECURE_PENDING_FOR_SELLER": "En attente de SettlX pour activer les transactions privées avec ce vendeur.",
+      "PUBLIC_FUNDING_NOT_READY": "Le financement des transactions publiques arrive bientôt.",
+      "WALLET_CANNOT_RECEIVE": "Ce portefeuille ne peut pas encore recevoir d’USDC sur la chaîne du deal : sur Stellar, le compte doit exister et avoir une trustline USDC.",
+      "DEPOSIT_WRONG_CHAIN": "Un deal public se finance sur sa propre chaîne uniquement : payez sur la chaîne du deal.",
+      "PAYOUT_PERMIT_REQUIRED": "Signez d’abord le permis de paiement avec votre coffre de clés : il permet à SettlX de verser ce que le deal vous libère sur votre portefeuille de paiement. Déverrouillez votre coffre de clés et réessayez.",
+      "REFUND_PERMIT_REQUIRED": "Signez d’abord le permis de remboursement avec votre coffre de clés : il permet à SettlX de verser un remboursement sur votre portefeuille de remboursement. Déverrouillez votre coffre de clés et réessayez."
+    }
+  },
+  "bankAccounts": {
+    "title": "Profil et banque",
+    "subtitle": "Vos modes de règlement et les comptes bancaires utilisés pour vos transactions en fiat.",
+    "railsTitle": "Je traite en",
+    "railsHint": "Fiat, crypto ou les deux : cela décide avec qui vous pouvez traiter, car les deux parties d'une transaction doivent partager un mode de règlement.",
+    "listTitle": "Comptes bancaires",
+    "listHint": "Un vendeur est payé sur l'un de ces comptes, un acheteur y est remboursé. SettlX vérifie que le titulaire correspond au nom de votre société : seul un compte vérifié peut être choisi pour une transaction.",
+    "none": "Aucun compte bancaire pour l'instant.",
+    "add": "Ajouter un compte",
+    "edit": "Modifier",
+    "verified": "Vérifié",
+    "awaiting": "En attente de vérification",
+    "removed": "Compte bancaire supprimé.",
+    "saved": "Compte bancaire enregistré.",
+    "inUse": "Une transaction en cours, ou un virement encore à envoyer, utilise ce compte : vous pourrez le supprimer une fois cette transaction terminée et ses virements envoyés.",
+    "inUseEdit": "Un deal en cours, ou un virement encore à envoyer, paie sur ce compte : sa devise ne peut pas changer. Ses autres informations le peuvent, et SettlX les vérifie à nouveau.",
+    "removeTitle": "Supprimer ce compte bancaire ?",
+    "removeBody": "Le compte « {{name}} » sera retiré de votre profil.",
+    "addTitle": "Ajouter un compte bancaire",
+    "editTitle": "Modifier le compte bancaire",
+    "editVerifiedWarning": "Ce compte est vérifié. Toute modification retire la vérification : SettlX doit le contrôler à nouveau. D’ici là, vous ne pouvez pas le choisir pour un deal, et les paiements et remboursements vers ce compte attendent.",
+    "holder": "Titulaire du compte",
+    "holderHint": "Tel qu’il figure à la banque : le nom de votre société.",
+    "accountNumber": "IBAN ou numéro de compte",
+    "bic": "BIC",
+    "bank": "Banque",
+    "currency": "Devise",
+    "pickCurrency": "Choisir une devise",
+    "label": "Libellé (facultatif)",
+    "currencyNotOffered": "La banque ne détient pas de comptes en {{currency}} : choisissez l'une des devises proposées."
+  },
+  "adminUser": {
+    "subtitle": "Identité, vérification, mode et comptes bancaires.",
+    "identity": "Identité",
+    "created": "Créé le",
+    "kyc": "Vérification KYC",
+    "modeTitle": "Mode et modes de règlement",
+    "mode": "Mode",
+    "rails": "Règlement",
+    "makeSecure": "Passer en privé",
+    "makePublic": "Passer en public",
+    "noCustomer": "Cette personne n'a pas de compte client : elle n'a pas de mode.",
+    "banksTitle": "Comptes bancaires",
+    "noBanks": "Aucun compte bancaire enregistré.",
+    "verify": "Vérifier",
+    "verifyHint": "Vérifiez que le titulaire correspond au nom de société du KYC avant de marquer un compte comme vérifié.",
+    "verifiedToast": "Compte bancaire vérifié.",
+    "verifyChanged": "Ce compte a été modifié après le chargement de la page. Elle affiche maintenant les coordonnées actuelles : vérifiez-les de nouveau avant de valider.",
+    "verifyKycNotApproved": "Le KYC du titulaire n’est pas encore approuvé : un compte ne peut être vérifié qu’au regard d’un KYC approuvé.",
+    "modeChanged": "Mode modifié.",
+    "makeSecureTitle": "Passer cet utilisateur en privé ?",
+    "makePublicTitle": "Passer cet utilisateur en public ?",
+    "confirmIntro": "Vous modifiez le mode de {{name}}. À savoir :",
+    "confirm": "Changer le mode",
+    "consequenceRunning": "Les transactions en cours gardent le mode dans lequel elles ont commencé.",
+    "consequenceShredded": "Passer de privé à public ne ramène rien de ce qui a déjà été détruit.",
+    "consequenceFiatGone": "La fiat n’est plus disponible : un utilisateur privé traite uniquement en crypto.",
+    "modeChangeBlocked": "Le changement de mode est refusé : {{reason}}",
+    "modeChangeFailed": "Le mode n’a pas pu être modifié : {{reason}}",
+    "kycCompany": "Société KYC :",
+    "kycLegal": "nom légal :"
+  },
+  "fiatDeal": {
+    "heading": "Argent entrant et sortant, par virement",
+    "fundedBy": "Financé et payé par virement bancaire ({{bank}}).",
+    "feesLabel": "Ce que cela coûte",
+    "dealFee": "Frais de deal : {{pct}} %",
+    "transferFee": "Frais de transfert : {{pct}} % sur chaque virement entrant et sortant.",
+    "unavailable": "Les virements du deal ne peuvent pas être affichés pour le moment. Réessayez dans un instant.",
+    "waitingMine": "En attente de votre compte bancaire",
+    "waitingOther": {
+      "SELLER": "En attente du compte bancaire du vendeur",
+      "BUYER": "En attente du compte bancaire de l’acheteur"
+    },
+    "problem": {
+      "MISSING": "Aucun compte bancaire n’est défini pour ce deal. L’argent attend qu’il le soit.",
+      "NOT_OWNER": "Le compte bancaire défini pour ce deal n’appartient plus à cette partie. L’argent attend.",
+      "UNVERIFIED": "Le compte bancaire a été modifié : SettlX doit le vérifier à nouveau. L’argent attend jusque-là.",
+      "WRONG_CURRENCY": "Le compte bancaire défini pour ce deal n’est pas dans la devise du deal. L’argent attend."
+    },
+    "openAccounts": "Ouvrir mes comptes bancaires",
+    "sellerWaiting": "L’acheteur paie ce deal par virement bancaire. Vous êtes payé par virement sur votre compte bancaire au fil des jalons libérés.",
+    "payHeading": "Payer par virement bancaire",
+    "openHint": "Vous obtenez le compte de la banque, le montant exact et une référence pour votre virement. Votre coffre de clés vous demande d’abord de signer le permis de remboursement, une seule fois : tout ce qui arrive peut alors toujours être reviré sur votre compte de remboursement.",
+    "open": "Payer par virement",
+    "sendExactly": "Virez exactement {{amount}} {{currency}} sur ce compte :",
+    "holder": "Titulaire du compte",
+    "accountNumber": "IBAN ou numéro de compte",
+    "bic": "BIC",
+    "bankName": "Banque",
+    "amount": "Montant ({{currency}})",
+    "reference": "Référence du virement",
+    "referenceHint": "Indiquez cette référence sur le virement exactement comme affichée : c’est ainsi que la banque rattache votre virement à ce deal.",
+    "feeHint": "Le montant inclut les frais de transfert de {{pct}} % prélevés à l’arrivée.",
+    "sentOn": "Vous avez indiqué l’avoir envoyé le {{date}}.",
+    "iSent": "Je l’ai envoyé",
+    "received": "Arrivé pour le deal : {{received}} sur {{needed}} {{currency}}, après les frais de transfert.",
+    "missing": "Reste à virer : {{amount}} {{currency}}.",
+    "arrived": "Tout est arrivé.",
+    "approvedWaiting": "Vous avez approuvé. En attente de la cosignature de SettlX.",
+    "approveWhenArrived": "Vous pourrez approuver le financement une fois {{amount}} {{currency}} de plus arrivés.",
+    "approveHint": "Approuver le financement demande à votre coffre de clés de signer, une seule fois : le démarrage du deal et son financement.",
+    "approve": "Approuver le financement",
+    "arrivalsHeading": "Virements reçus",
+    "valueDate": "Date de valeur {{date}}",
+    "bankRef": "Référence bancaire {{ref}}",
+    "credited": "{{amount}} {{currency}} crédités au deal, après les frais de transfert.",
+    "crediting": "En cours de crédit au deal.",
+    "ordersHeading": "Virements sortants",
+    "noOrders": "Rien n’a encore été viré.",
+    "purpose": {
+      "PAYOUT": "Paiement au vendeur"
+    },
+    "reason": {
+      "OVERPAYMENT": "Remboursement d’un trop-perçu",
+      "BUFFER": "Fonds de garantie inutilisé restitué",
+      "REFUND": "Remboursement à l’acheteur"
+    },
+    "milestone": "jalon {{seq}}",
+    "keptAsFee": "Conservé en frais",
+    "keptAsFeeHint": "{{amount}} {{currency}} fait moins d’un centime une fois les frais de transfert prélevés : ce n’est pas viré, c’est conservé en frais.",
+    "netToWire": "{{amount}} {{currency}} à virer",
+    "netWired": "{{amount}} {{currency}} virés",
+    "fee": "frais {{fee}} sur {{gross}}",
+    "sentRef": "Envoyé le {{date}}, référence bancaire {{ref}}",
+    "held": {
+      "ACCOUNT": "Retenu : le compte bancaire doit être vérifié à nouveau par SettlX. Il est envoyé dès que c’est fait.",
+      "RETURNED": "Retenu : le virement est revenu. Il est renvoyé une fois le compte vérifié à nouveau par SettlX."
+    },
+    "status": {
+      "QUEUED": "En file",
+      "SENT": "Envoyé",
+      "RETURNED": "Revenu",
+      "HELD": "Retenu"
+    }
+  },
+  "bankDesk": {
+    "title": "Guichet bancaire",
+    "subtitle": "Les virements de {{bank}} : confirmez ce qui arrive, envoyez ce qui est ordonné, déclarez le solde du compte de conservation.",
+    "readOnly": "Lecture seule : les opérateurs de la banque agissent ici.",
+    "pickCurrency": "Choisir une devise",
+    "bankRefHint": "La référence de la banque pour cette opération, comme sur le relevé.",
+    "note": "Note (facultatif)",
+    "col": {
+      "deal": "Deal",
+      "bank": "Banque",
+      "buyer": "Acheteur",
+      "wireReference": "Référence du virement",
+      "amount": "Montant",
+      "received": "Reçu",
+      "missing": "Manquant",
+      "buyerSent": "Envoyé selon l’acheteur",
+      "valueDate": "Date de valeur",
+      "bankRef": "Référence bancaire",
+      "status": "Statut",
+      "to": "Vers",
+      "net": "Montant à envoyer",
+      "sentDate": "Date d’envoi",
+      "currency": "Devise"
+    },
+    "expected": {
+      "title": "Virements entrants",
+      "hint": "L’acheteur de chaque deal vire le montant affiché avec sa référence. Confirmez chaque virement reçu, une seule fois, avec la référence de la banque.",
+      "none": "Aucun virement attendu.",
+      "complete": "Complet",
+      "confirm": "Confirmer l’arrivée",
+      "confirmTitle": "Confirmer un virement reçu",
+      "confirmBody": "Deal {{deal}}, référence {{reference}}, {{amount}} {{currency}} attendus. Indiquez ce que montre le relevé. Votre clé d’accès le confirme.",
+      "confirmedToast": "Arrivée confirmée."
+    },
+    "arrivals": {
+      "title": "Arrivées",
+      "none": "Aucun virement n’est encore arrivé.",
+      "noDeal": "Aucun deal : à renvoyer",
+      "issuing": "En cours de crédit",
+      "returned": "Renvoyé par la banque"
+    },
+    "arrivalStatus": {
+      "CONFIRMED": "Confirmé",
+      "UNMATCHED": "Non rattaché",
+      "RETURNED": "Renvoyé"
+    },
+    "unmatched": {
+      "record": "Enregistrer un virement non rattaché",
+      "title": "Enregistrer un virement non rattaché",
+      "body": "Un virement qui ne correspond à aucun virement attendu. Il est enregistré pour que le compte de conservation soit juste, rien n’est crédité, et la banque le renvoie.",
+      "recordedToast": "Virement non rattaché enregistré."
+    },
+    "orders": {
+      "title": "Virements sortants",
+      "hint": "Paiements et remboursements à envoyer, chacun vers le compte vérifié par SettlX. Indiquez la référence sur chaque virement, puis marquez-le envoyé avec la référence de votre banque.",
+      "none": "Rien à envoyer.",
+      "markSent": "Marquer envoyé",
+      "sentTitle": "Envoyés",
+      "sentTitleOne": "Marquer ce virement envoyé",
+      "sentBody": "{{amount}} {{currency}}, référence {{reference}}, vers :",
+      "sentToast": "Virement marqué envoyé.",
+      "heldTitle": "Retenus : ne pas envoyer",
+      "markReturned": "Marquer revenu",
+      "returnTitle": "Ce virement est-il revenu ?",
+      "returnBody": "{{amount}} {{currency}}, référence {{reference}}. Une fois marqué revenu, l’ordre est retenu jusqu’à ce que SettlX vérifie à nouveau le compte.",
+      "returnedToast": "{{reference}} marqué revenu."
+    },
+    "held": {
+      "ACCOUNT": "Le compte doit être vérifié à nouveau par SettlX : ne pas envoyer.",
+      "RETURNED": "Le virement est revenu : il attend que SettlX vérifie à nouveau le compte."
+    },
+    "custody": {
+      "title": "Conservation",
+      "hint": "Pour chaque devise : les jetons en circulation, ce que le compte de conservation doit détenir, et le dernier solde déclaré. Une différence non nulle apparaît en rouge.",
+      "none": "Aucune devise pour l’instant.",
+      "tokens": "Jetons en circulation",
+      "expectedNow": "Doit détenir",
+      "reported": "Dernier déclaré",
+      "expectedThen": "Devait détenir alors",
+      "difference": "Différence",
+      "unavailable": "SecureX illisible pour le moment",
+      "asOf": "au {{date}}",
+      "notReported": "Pas encore déclaré",
+      "reportTitle": "Déclarer le solde de conservation",
+      "balance": "Solde",
+      "asOfLabel": "Au",
+      "report": "Déclarer",
+      "reportedToast": "Solde {{currency}} déclaré.",
+      "unreachable": "SecureX est illisible pour le moment : rien n’a été enregistré. Déclarez-le de nouveau dans un instant."
+    },
+    "refusal": {
+      "NOT_THIS_BANK": "Seuls les opérateurs de la banque agissent sur ses virements.",
+      "ARRIVAL_ALREADY_CONFIRMED": "Un virement avec cette référence bancaire est déjà enregistré. Chaque virement est enregistré une seule fois.",
+      "WIRE_NOT_EXPECTED": "Aucun virement n’est plus attendu pour ce deal. Enregistrez-le comme non rattaché et renvoyez-le.",
+      "ARRIVAL_NOT_UNMATCHED": "Seul un virement non rattaché est renvoyé d’ici. Celui-ci est confirmé, ou déjà renvoyé.",
+      "WIRE_ORDER_NOT_QUEUED": "Ce virement n’attend pas d’être envoyé : il est déjà envoyé, ou retenu jusqu’à une nouvelle vérification du compte. Ne l’envoyez pas.",
+      "WIRE_ORDER_NOT_SENT": "Ce virement n’a pas été envoyé, ou est déjà marqué revenu.",
+      "CURRENCY_NOT_OFFERED": "Votre banque ne détient pas cette devise."
+    }
+  },
+  "inspections": {
+    "title": "Inspections",
+    "toggle": "Inspection",
+    "toggleHint": "Une société d’inspection contrôle la marchandise ; ce jalon n’est libéré que si le résultat le permet.",
+    "scopesLabel": "Ce qui est contrôlé",
+    "scope": { "quantity": "Quantité", "sampling": "Échantillonnage", "lab": "Analyse en laboratoire", "loading": "Supervision du chargement", "documents": "Documents", "condition": "État et qualité", "arrival": "Arrivée" },
+    "criteriaLabel": "Critères du contrat",
+    "criteriaHint": "Par exemple : Humidité, limite ≤ 10, unité %.",
+    "criterionName": "Critère",
+    "criterionTarget": "Cible",
+    "criterionLimit": "Limite",
+    "criterionUnit": "Unité",
+    "addCriterion": "Ajouter un critère",
+    "termsInvalid": "Indiquez la quantité, choisissez au moins un contrôle, et donnez à chaque critère un nom et une cible ou une limite.",
+    "inspected": "Inspecté",
+    "quantity": "Quantité",
+    "unit": "Unité",
+    "units": { "t": "t", "bags": "sacs", "containers": "conteneurs", "units": "unités" },
+    "packing": "Conditionnement",
+    "packingTypes": { "bulk": "Vrac", "bags": "Sacs", "containers": "Conteneurs" },
+    "packingDetail": "Précision sur le conditionnement (facultatif)",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
+    "noCriteria": "Aucun critère contractuel.",
+    "siteHint": "Où et quand la marchandise peut être inspectée. Le vendeur l’indique avant d’accepter l’opération.",
+    "country": "Pays",
+    "city": "Ville",
+    "siteType": "Type de site",
+    "siteTypes": { "port": "Port", "warehouse": "Entrepôt", "factory": "Usine", "yard": "Parc" },
+    "address": "Adresse",
+    "contactName": "Contact sur place",
+    "contactPhone": "Téléphone du contact",
+    "windowFrom": "Inspectable à partir du",
+    "windowTo": "Inspectable jusqu’au",
+    "saveSite": "Enregistrer le site d’inspection",
+    "siteSaved": "Site d’inspection enregistré.",
+    "siteIncomplete": "Remplissez chaque champ ; la période ne peut pas commencer dans le passé.",
+    "siteMissing": "Pas encore de site d’inspection.",
+    "siteMissingAccept": "Indiquez le site et la période d’inspection de chaque jalon inspecté avant d’accepter.",
+    "goToSites": "Indiquer les sites d’inspection",
+    "siteLine": "{{siteType}} · {{address}}, {{city}}, {{country}}",
+    "windowLine": "Inspectable du {{from}} au {{to}}",
+    "contactLine": "Contact : {{name}}, {{phone}}",
+    "milestoneLine": "Jalon {{seq}} : {{title}}",
+    "status": { "REQUESTED": "Demandée", "QUOTING": "Devis demandés", "QUOTED": "Offres reçues", "ACCEPTED": "Offre acceptée", "SCHEDULED": "Planifiée", "REPORTED": "Rapport publié", "CLOSED": "Clôturée", "CANCELLED": "Annulée" },
+    "verdict": { "PASS": "Conforme", "CONDITIONAL": "Sous réserve", "FAIL": "Non conforme" },
+    "offerStatus": { "OPEN": "Ouverte", "ACCEPTED": "Acceptée", "DECLINED": "Déclinée", "EXPIRED": "Expirée" },
+    "notOrderedYet": "L’inspection est commandée dès que l’opération est validée.",
+    "notOrderedActive": "L’inspection n’a pas encore été commandée.",
+    "chargeConfirming": "Le prélèvement des frais sur le fonds de garantie est en cours de confirmation.",
+    "createOrder": "Ouvrir la commande d’inspection",
+    "offers": "Offres",
+    "noOffers": "Pas encore d’offre : SettlX recueille les devis des sociétés d’inspection.",
+    "proposedDate": "Date proposée",
+    "accreditation": "Accréditation",
+    "rating": "Note",
+    "validUntil": "Valable jusqu’au",
+    "includes": "Comprend",
+    "excludes": "Exclut",
+    "acceptAndSign": "Accepter et signer les frais",
+    "feeCharged": "Frais de {{fee}} {{currency}} prélevés sur le fonds de garantie.",
+    "scheduledFor": "Inspection le {{date}}.",
+    "results": "Résultats",
+    "measured": "Mesuré",
+    "limit": "Limite",
+    "within": "Dans la limite",
+    "outside": "Hors limite",
+    "comment": "Commentaire",
+    "files": "Fichiers",
+    "fileKind": { "REPORT_PDF": "Rapport", "PHOTO": "Photo", "LAB_CERT": "Certificat de laboratoire", "OTHER": "Autre" },
+    "fileVersion": "{{kind}} v{{version}}",
+    "download": "Télécharger",
+    "pass": "La marchandise est conforme : ce jalon peut être libéré.",
+    "conditionalPrompt": "Le résultat est sous réserve. Acceptez-le avec réserve pour que ce jalon puisse être libéré, ou contestez-le.",
+    "reserveNote": "Votre réserve (facultatif)",
+    "acceptWithReserve": "Accepter avec réserve",
+    "conditionalAccepted": "Accepté avec réserve le {{date}}.",
+    "dispute": "Contester",
+    "disputeReason": "Pourquoi vous contestez le résultat",
+    "disputeNeedsClaim": "Vous pourrez contester une fois que le vendeur aura déclaré ce jalon livré.",
+    "failPrompt": "La marchandise n’est pas conforme : ce jalon ne peut pas être libéré. Contestez-le, demandez un remboursement ou commandez une nouvelle inspection.",
+    "reopen": "Commander une nouvelle inspection",
+    "waive": "Renoncer à l’inspection",
+    "waiveTitle": "Renoncer à l’inspection du jalon {{seq}} ?",
+    "waiveBody": "Ce jalon pourra alors être libéré sans résultat d’inspection. C’est définitif.",
+    "waived": "Inspection abandonnée par l’acheteur le {{date}}.",
+    "cancelledNote": "Cette commande a été annulée.",
+    "refundDue": "Remboursement dû à l’acheteur : {{amount}} {{currency}}, versé par SettlX.",
+    "refundPaid": "{{amount}} {{currency}} remboursés par SettlX le {{date}} (réf. {{reference}}).",
+    "refundPaidNoRef": "{{amount}} {{currency}} remboursés par SettlX le {{date}}.",
+    "topUpFund": "Compléter le fonds de garantie",
+    "inboxTitle": "Inspections en attente de votre part",
+    "inbox": {
+      "SITE_MISSING": "{{reference}} : indiquez le site d’inspection du jalon {{seq}}",
+      "OFFERS_READY": "{{reference}} : offres d’inspection à choisir pour le jalon {{seq}}",
+      "REPORT_PUBLISHED": "{{reference}} : rapport d’inspection publié pour le jalon {{seq}}"
+    },
+    "refusal": {
+      "INSPECTION_NEEDS_SECUREX": "Les inspections ne sont proposées que sur les opérations réglées sur SecureX.",
+      "INSPECTION_SITE_REQUIRED": "Indiquez le site et la période d’inspection de chaque jalon inspecté avant d’accepter.",
+      "INSPECTION_TERMS_FROZEN": "L’opération est acceptée : ses conditions d’inspection ne peuvent plus changer.",
+      "OFFER_EXPIRED": "Cette offre a expiré. SettlX demandera une nouvelle offre à la société.",
+      "FUND_SHORT": "Le fonds de garantie ne suffit pas pour cette offre : complétez-le, puis acceptez à nouveau. {{detail}}",
+      "INSPECTION_WRONG_STATUS": "Cette inspection a avancé entre-temps. Rechargez la page et réessayez.",
+      "INSPECTION_CHARGE_FAILED": "Les frais n’ont pas pu être prélevés sur le fonds de garantie ; rien n’a été accepté. {{detail}}",
+      "INSPECTION_CHARGE_UNCONFIRMED": "Le prélèvement des frais a été envoyé mais son résultat n’est pas encore connu. SettlX le vérifie ; n’acceptez pas cette offre à nouveau.",
+      "INSPECTION_CHARGE_SETTLING": "Un prélèvement pour cette inspection est encore en cours de règlement. Réessayez dans quelques minutes.",
+      "INSPECTION_NOT_FOREIGN_PAYEE": "La chaîne ne montre pas le prélèvement de cette commande payant quelqu’un d’autre que SettlX, ou n’a pas pu être lue pour l’instant. Rien n’a été modifié.",
+      "INSPECTION_CHARGE_TO_SETTLX": "Le prélèvement de cette commande a payé SettlX : ce sont des frais. Vérifiez le prélèvement, puis annulez la commande comme d’habitude.",
+      "INSPECTION_DEAL_NOT_ACTIVE": "Les offres d’inspection ne peuvent être acceptées que tant que l’opération est active.",
+      "INSPECTION_REOPEN_REFUSED": "Une nouvelle inspection ne peut être commandée qu’après une inspection non conforme ou annulée.",
+      "INSPECTION_MILESTONE_WAIVED": "L’acheteur a renoncé à l’inspection de ce jalon : ses offres ne peuvent plus être acceptées.",
+      "INSPECTION_OUTSTANDING": "Ce jalon attend le résultat de son inspection avant de pouvoir être libéré.",
+      "INSPECTION_CONDITIONAL_OPEN": "Le résultat d’inspection est sous réserve : l’acheteur l’accepte avec réserve ou le conteste avant que ce jalon soit libéré.",
+      "INSPECTION_CONDITIONAL_UNANSWERED": "L’acheteur n’a pas encore répondu à ce résultat sous réserve (en l’acceptant avec réserve ou en renonçant à l’inspection) : il ne peut pas encore être clôturé.",
+      "INSPECTION_FAILED": "Ce jalon n’a pas passé son inspection et ne peut pas être libéré. Contestez, remboursez ou commandez une nouvelle inspection ; l’acheteur peut aussi y renoncer."
+    },
+    "console": {
+      "title": "Commandes d’inspection",
+      "subtitle": "Commandes portées à la main sur outspection.com, en attendant une API d’Outspection.",
+      "empty": "Aucune commande d’inspection.",
+      "showEnded": "Afficher les commandes clôturées et annulées",
+      "deal": "Opération",
+      "openDeal": "Ouvrir l’opération",
+      "milestone": "Jalon",
+      "status": "Statut",
+      "next": "À qui",
+      "updated": "Mise à jour",
+      "actor": { "OPERATOR": "SettlX", "BUYER": "Acheteur" },
+      "back": "Retour à la file",
+      "summary": "Demande pour Outspection",
+      "copy": "Copier la demande",
+      "externalRef": "Référence de la demande Outspection",
+      "saveRef": "Enregistrer la référence",
+      "addOffer": "Ajouter une offre",
+      "company": "Société",
+      "providerRef": "Référence de l’offre Outspection",
+      "price": "Prix ({{currency}})",
+      "rating": "Note (0–5)",
+      "saveOffer": "Enregistrer l’offre",
+      "scheduleDate": "Date de l’inspection",
+      "markScheduled": "Payée / planifiée",
+      "fileKind": "Type de fichier",
+      "upload": "Téléverser",
+      "verdict": "Verdict global",
+      "publish": "Publier le rapport",
+      "close": "Clôturer la commande",
+      "cancel": "Annuler la commande",
+      "cancelTitle": "Annuler cette commande d’inspection ?",
+      "cancelBody": "Gratuit avant que l’acheteur accepte une offre. Après, indiquez ce qu’Outspection a retenu selon ses conditions d’annulation.",
+      "cancellationFee": "Frais d’annulation retenus ({{currency}})",
+      "refundDue": "Prélevé {{fee}} {{currency}}, frais d’annulation {{kept}} : {{due}} {{currency}} sont dus à l’acheteur.",
+      "refundTitle": "Remboursement dû à l’acheteur",
+      "refundReference": "Référence du paiement (référence bancaire ou transaction)",
+      "markRefundPaid": "Marquer le remboursement payé",
+      "refundPaidLine": "Payé le {{date}}, réf. {{reference}}",
+      "saved": "Enregistré.",
+      "reconcileCharge": "Vérifier à nouveau le prélèvement",
+      "foreignPayee": "L’acheteur et le vendeur ont utilisé le prélèvement de cette commande pour payer quelqu’un d’autre que SettlX. Aucuns frais n’ont été perçus et Outspection n’a pas été payé.",
+      "settleForeign": "Annuler sans rien devoir",
+      "settleForeignTitle": "Annuler cette commande sans rien devoir ?",
+      "settleForeignBody": "La chaîne est d’abord vérifiée à nouveau. La commande est ensuite annulée sans frais, sans frais d’annulation et sans remboursement dû à l’acheteur, qui peut commander l’inspection à nouveau ou y renoncer.",
+      "settleTopUps": "Régler les recharges en attente",
+      "topUpsSettled": "Recharges en attente vérifiées : {{count}}."
+    }
+  },
+  "topUp": {
+    "title": "Fonds de garantie",
+    "left": "Reste dans le fonds : {{amount}} {{currency}}",
+    "leftUnknown": "Le solde du fonds n’a pas pu être lu pour l’instant.",
+    "hint": "Complétez le fonds pour payer un coût supérieur à ce qui reste, une inspection par exemple. Ce que l’opération ne dépense pas vous revient à sa clôture.",
+    "amount": "Montant ({{currency}})",
+    "submit": "Compléter",
+    "done": "Le fonds a été complété.",
+    "history": "Compléments",
+    "status": {
+      "SIGNED": "En cours",
+      "DONE": "Ajouté",
+      "UNCONFIRMED": "Non confirmé",
+      "FAILED": "Échoué",
+      "VOID": "Annulé"
+    },
+    "voidNote": "N’est plus possible : ce qui a été prélevé est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage.",
+    "pending": "Un complément de {{amount}} {{currency}} a été envoyé mais n’est pas encore confirmé. Renvoyez-le : cela relance ce même complément sous son propre numéro, donc rien n’est prélevé deux fois.",
+    "listFailed": "Les compléments n’ont pas pu être chargés pour l’instant.",
+    "reload": "Réessayer",
+    "inFlight": "Un complément de {{amount}} {{currency}} est en cours d’envoi. Attendez-le avant d’en ajouter un autre.",
+    "amountRule": "14 chiffres au plus et 6 décimales ; la virgule fonctionne comme séparateur décimal.",
+    "retry": "Le renvoyer",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "Votre adresse d’opération ne détient pas ce montant. Une opération publique n’est complétée qu’à partir de ce que détient déjà son adresse. {{detail}}",
+      "TOPUP_STALE": "Un autre complément est passé avant : signez à nouveau.",
+      "TOPUP_PENDING": "Un autre complément de cette opération est en attente : réglez-le d’abord. {{detail}}",
+      "TOPUP_UNCONFIRMED": "Le complément a été envoyé mais n’est pas encore confirmé. Renvoyez-le avec le bouton « Le renvoyer » : cela relance ce même complément sous son propre numéro, donc rien n’est prélevé deux fois. {{detail}}",
+      "TOPUP_REFUSED": "Le séquestre n’accepte pas de complément pour cette opération maintenant : elle n’est pas active, ou la clé de l’opération n’est pas celle de l’acheteur du séquestre. Rien n’a été prélevé. {{detail}}",
+      "TOPUP_VOID": "Ce complément ne peut plus aboutir. Ce qui a été prélevé sans atteindre le fonds est revenu sur votre compte, et ce qui se trouve sur l’adresse de l’opération revient avec le balayage. {{detail}}"
+    }
+  },
+  "relay": {
+    "refusal": {
+      "RELAY_NONCE_REFUSED": "La plateforme ne relaie une signature qu’avec le numéro de l’étape pour laquelle elle a été donnée : l’activation, ou la libération d’un jalon. Celle-ci porte le numéro d’une autre étape : rien n’a été envoyé. {{detail}}",
+      "RELAY_RELEASE_MISMATCH": "Une libération relayée verse exactement ce que verse la libération de son jalon, au vendeur de l’opération. Celle-ci demande un autre montant ou un autre destinataire : rien n’a été envoyé. {{detail}}"
+    }
   }
 }

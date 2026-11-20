@@ -257,6 +257,16 @@ describe('buffer collection at funding (fundEscrow)', () => {
 });
 
 describe('paying an inspector out of the buffer (payFromBuffer)', () => {
+  it('pays nothing from the guaranty fund of a SecureX deal: only the inspection fund port charges it', async () => {
+    const deal = baseDeal({ settlementChain: 'securex' });
+    const orch = new ReleaseOrchestrator(fakeRepo(deal));
+
+    await expect(orch.payFromBuffer(deal.id, 'mission-1', INSPECTOR_WALLET, '50'))
+      .rejects.toThrow(/inspection fund/i);
+    expect(mockTransferToContract).not.toHaveBeenCalled();
+    expect(deal.bufferUsed).toBe('0');
+  });
+
   it('transfers from the pooled buffer account, not a fresh mint, when within budget', async () => {
     const deal = baseDeal({ bufferAmount: '100', bufferUsed: '30' }); // 70 remaining
     const orch = new ReleaseOrchestrator(fakeRepo(deal));
@@ -866,5 +876,33 @@ describe('the approvers who agreed are the ones who sign', () => {
     await new ReleaseOrchestrator(repo).releaseMilestone(deal.id, 'm1', ['DELUBAC', 'MYSTERY']);
 
     expect(addrs(mockReleaseTranche.mock.calls)).toEqual([BUYER_WALLET, SETTLX_KP.publicKey()]);
+  });
+});
+
+describe('the SecureX treasury overview', () => {
+  it('counts only the deals whose escrow is in the USDC mirror it sums: a fiat deal\'s is in its currency\'s token', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const service = require('./securex.service');
+    const spy = jest.spyOn(service, 'securex').mockReturnValue({
+      escrow: '0xESCROW',
+      sx: { tokenBalance: jest.fn(async () => 2_500_000n), tokenDecimals: jest.fn(async () => 6) },
+    } as never);
+    try {
+      const repo = {
+        list: jest.fn(async () => ({
+          items: [
+            { id: 'crypto', rail: 'CRYPTO', escrowContractId: '0x01' },
+            { id: 'private', rail: null, escrowContractId: '0x02' },
+            { id: 'fiat', rail: 'FIAT', currency: 'EUR', escrowContractId: '0x03' },
+            { id: 'unfunded', rail: 'CRYPTO', escrowContractId: null },
+          ],
+        })),
+      } as unknown as DealRepository;
+      const view = await (new ReleaseOrchestrator(repo) as any).securexTreasuryOverview();
+      expect(view.escrowTvl.USDC).toBe('2.5000000');
+      expect(view.activeDealCount).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

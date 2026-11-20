@@ -434,12 +434,13 @@ layers are required; only the second one does the work.
 ### 3c.2 Three key scopes
 
 The per-deal key from §R11 does not fit tables that are not deal-scoped (users,
-wallets, operators). Three scopes cover everything:
+wallets, operators). Four scopes cover everything:
 
 | Scope | Covers | Rationale |
 |---|---|---|
 | **Per-deal DEK** | Deal content, milestones, missions, documents, amendments, audit payloads, proposals | Reading deal X unwraps exactly deal X — one blast radius, one authorization, one audit entry |
 | **Per-user DEK** | Identity and PII: display names, contact details, country, inspector coverage | Survives a deal being closed; scoped to a data subject, which is also what a GDPR erasure request needs |
+| **Compliance record key** | Per deal: who, when, how much (parties' verified identities, screening, amounts, dates, tranches, HS code, countries, on-chain transactions) | Derived from its own root (`COMPLIANCE_ROOT_KEY`) and the record's own secret, never from the deal's key, so erasing a deal leaves it readable by compliance; opened only by SettlX operators with a reason and a passkey, every opening logged; destroyed at the end of the retention period by deleting its secret |
 | **Global HSM key** | Blind-index HMAC key; password-hash pepper | Never leaves the HSM; used for computation, never to recover a value |
 
 ### 3c.3 Column classification — complete
@@ -453,7 +454,11 @@ wallets, operators). Three scopes cover everything:
   `role`, `subject_kind`, `institution`, `fx_mode`, `currency`, `kind`.
   The state machine and every list query filter on these.
 - All timestamps — sorted, range-queried, and used for expiry checks.
-- All money and numeric columns: `total_amount`, `fee_amount`, `tranche_amount`,
+- All money and numeric columns *while a deal is live* (on a SecureX deal they are
+  overwritten when the deal is erased at close, after the amounts the law requires
+  have been copied into the deal's compliance record; see Technical Architecture,
+  "Erasing a closed deal" -- on SecureX the amounts are not public on-chain, so the
+  reasoning below does not hold for it): `total_amount`, `fee_amount`, `tranche_amount`,
   `buffer_amount`, `buffer_used`, `amount`, `pct`, `seq`, `fee_bps`,
   `max_slippage_bps`, `rating`, `trust_score`, `missions_completed`, rating
   counters. Arithmetic and aggregation depend on them — **and the corresponding
@@ -464,6 +469,12 @@ wallets, operators). Three scopes cover everything:
 - Transaction hashes (`tx_hash`, `mint_tx_hash`, `paid_tx_hash`) and the
   `sha256` integrity anchors — all already public on the ledger or meaningless
   without the plaintext.
+- Trade classification: `deals.hs_code`, `.origin_country`, `.destination_country`
+  — a customs category and two country codes, required to open a deal for
+  anti-money-laundering, and copied into the compliance record.
+- The compliance access log, `compliance_access` (`actor`, `reason`, `at`): who
+  opened which record and why. It names an operator and a stated reason, not the
+  record's content.
 
 **(B) Deterministic — blind index for lookup, ciphertext for the value**
 
@@ -498,6 +509,10 @@ Everything else that carries content:
   `.reviewed_by`.
 - `signing_keys.public_key_jwk` — public key material, low sensitivity, but it
   links a subject to a deal.
+- *Compliance record* (compliance record key, from `COMPLIANCE_ROOT_KEY` and the
+  record's own `secret`): `compliance_records.payload` — who, when and how much for
+  one deal. Deleting `secret` and `payload` at the end of the retention period is
+  the destruction.
 
 **(D) Neither encrypted nor stored — replace with a one-way hash**
 
@@ -689,9 +704,16 @@ enforcement stays in Postgres, encrypted at rest.
 **R10. Unlinkability — a fresh address per deal per party.**
 This is the practical answer to the confidentiality goal on-chain.
 
-Today user wallets are per-user and reused across every deal, so all of one
-trading house's deals are trivially linkable, and its total volume and
-counterparty graph are readable by anyone. If instead each party uses a
+*Status, October 2026: implemented.* On Stellar, `PER_DEAL_ADDRESSES=on` gives every
+party a fresh address for each deal provisioned after it was set; earlier deals keep
+the address their escrow was deployed with. On SecureX each party derives a per-deal
+key in the browser from their vault, and `DealEscrow` **refuses** any counterparty
+address it has seen before (`partyUsed`), so reuse is not merely avoided but
+impossible. The requirements below remain the specification it was built against.
+
+Before this shipped, user wallets were per-user and reused across every deal, so all
+of one trading house's deals were trivially linkable, and its total volume and
+counterparty graph were readable by anyone. If instead each party uses a
 **freshly generated address for each deal**, the ledger shows unattributable
 numbers: an observer sees *that* 4.4M USDC moved between two addresses under a
 milestone schedule, but not *who*, and cannot aggregate a company's deals or map
@@ -839,8 +861,9 @@ The requirement is met when all of the following hold and are demonstrated:
   storage, and closing the §R8 authorization hole.
 - **Phase 3 — key custody and unlinkability.** Move the root key out of the
   environment file into a KMS/HSM with per-deal wrapping keys, attributable
-  per-operation unwrap with audit logging and bulk-access alerting, plus
-  unlinkable per-deal addresses (§R10). Also add TDE and encrypted backups
+  per-operation unwrap with audit logging and bulk-access alerting. *(Unlinkable
+  per-deal addresses, §R10, were originally scheduled here and have since shipped.)*
+  Also add TDE and encrypted backups
   underneath (§3c.1).
 - **Phase 4 — verification.** Against §5, including the red-team exercise and
   the on-chain linkability analysis.

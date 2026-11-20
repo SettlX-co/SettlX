@@ -296,9 +296,30 @@ them is `PLATFORM_SIGNER`, not a key matching the buyer's own address.
 public key for the host to check against the account's signer set. That path has
 not yet been exercised against a live custodial wallet.
 
+## 6b. The same model on SecureX
+
+`DealEscrow.sol` in the private-blockchain repository now carries Option 3 as well
+(October 2026). Before it did, SecureX deals were created with **no fee at all**:
+that escrow could pay nobody but the buyer or the seller, so a fee recorded in the
+database would have been uncollectable. It now holds the same three numbers —
+price, guaranty fund, fee — and follows the same rules:
+
+- `fund` pulls the price **and** the fund in one transfer.
+- The platform fee is paid out of the fund at **activation**, once both
+  counterparties have signed.
+- Third-party costs go out through `chargeBuffer`, bounded so it cannot reach the
+  price, and requiring the **buyer's** signature as one of two — the same rule as
+  `pay_third_party` here. *(The first version of `chargeBuffer` accepted any two of
+  three, which would have let the platform and the seller spend the buyer's fund
+  together. It was caught in review against this repository's contract and fixed
+  before any real deal used it.)*
+- The unspent fund returns to the buyer on settlement or refund.
+
+There is no pooled buffer on SecureX and never was, so §4's risks do not apply to it.
+
 ## 7. Recommendation
 
-1. **Option 3 is built and switched on** (§6). What remains is to verify the
+1. **Option 3 is built and switched on** (§6), on Stellar and on SecureX (§6b). What remains is to verify the
    custodial buyer-auth path on testnet with a real deal — that is the one step
    no unit test can stand in for.
 2. **In-flight deals stay pooled**, so finish Option 1 for them: the reservation

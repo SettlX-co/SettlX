@@ -14,6 +14,8 @@
  * the escrow exists to prevent.
  */
 
+import { reportUnauthorized } from './api';
+
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -24,7 +26,22 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw Object.assign(new Error(body || `${res.status} from ${path}`), { status: res.status });
+    // Same reason as vault-client.ts: this module has its own fetch wrapper,
+    // so without this a dead session on a relay route never reached the
+    // handler that falls the app back to Login.
+    // Parsed once, for both purposes: the machine-readable code that decides
+    // whether this is a dead session, and the human-readable message. Without
+    // the second the screen printed the whole body -- `Could not load your
+    // vault: {"error":"prove it","code":"STEP_UP_REQUIRED"}` -- which is a
+    // developer's view of a failure shown to somebody who cannot act on it.
+    let parsed: { error?: string; message?: string; code?: string } | undefined;
+    try { parsed = JSON.parse(body); } catch { /* not JSON: use the body as-is */ }
+    if (res.status === 401) reportUnauthorized(path, parsed?.code);
+    const msg = parsed?.error ?? parsed?.message ?? body ?? '';
+    throw Object.assign(
+      new Error(msg || `${res.status} from ${path}`),
+      { status: res.status, code: parsed?.code },
+    );
   }
   return res.json() as Promise<T>;
 }
@@ -59,6 +76,16 @@ export interface CreatedDeal {
   dealId: string;
   /** The `deals` row, so the app's own screens can find it. */
   dealRowId: string;
+  /**
+   * The money, as the SERVER decided it, in token base units as strings.
+   * `toFund` is `total + buffer` -- what `fund` will pull -- and the client
+   * approves exactly that rather than recomputing ten per cent itself and
+   * drifting from the escrow by a unit.
+   */
+  total: string;
+  buffer: string;
+  fee: string;
+  toFund: string;
 }
 
 export function relayCreate(body: CreateDealBody): Promise<CreatedDeal> {

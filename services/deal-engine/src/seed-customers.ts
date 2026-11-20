@@ -19,8 +19,12 @@ async function main() {
     const contact = await repo.findContactByName(s.contactName);
     if (!contact) { console.log(`MISS  ${s.email}: contact "${s.contactName}" not found — run seed-contacts first`); continue; }
     const passwordHash = await hashPassword(keys(), s.password);
+    // The demo users are secure, crypto (platform modes): the simulation's
+    // scenarios make secure deals between them, and a new account would
+    // otherwise be public.
     const c = await repo.createCustomer({
       email: s.email, passwordHash, userId: contact.userId, party: s.party, displayName: s.displayName,
+      mode: 'SECURE', rails: 'CRYPTO',
     });
     console.log(`seed  ${s.email} -> ${s.party} · userId ${contact.userId}  ${c ? 'ok' : 'conflict-skip'}`);
   }

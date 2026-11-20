@@ -46,7 +46,9 @@
 import { ethers } from 'ethers';
 import {
   accountSalt, dealKeyFromVault, dealSalt, signPayload as signWith, toHex,
-  toRegisteredKey, type DealIdentity, type RegisteredKey,
+  toRegisteredKey, stellarSeedFromVault, ed25519PublicKeyFromSeed,
+  encodeEd25519PublicKey,
+  type DealIdentity, type Ed25519RegisteredKey, type RegisteredKey,
 } from '@settlx/shared';
 
 /**
@@ -141,6 +143,34 @@ export async function userIdentity(userId: string): Promise<DealIdentity> {
 export async function recoveryHolderKey(userId: string): Promise<{ publicKey: string; privateKey: string }> {
   const { wallet } = await identityFor(accountSalt(userId));
   return { publicKey: wallet.signingKey.compressedPublicKey, privateKey: wallet.privateKey };
+}
+
+/**
+ * The Stellar address for one deal, from the same vault.
+ *
+ * Deliberately separate from `dealIdentity` rather than a field on it. The
+ * curves are not interchangeable — DealEscrow recovers a secp256k1 signer with
+ * `ECDSA.recover`, Stellar verifies Ed25519 — and one "identity" carrying both
+ * is an invitation to register the wrong one for the chain being settled on,
+ * which is approvable in the app and unreleasable on chain.
+ *
+ * Not cached: a Stellar seed is cheap to derive and caching it would keep a
+ * second copy of signing material alive for the life of the tab, next to the
+ * vault it already has to hold.
+ */
+export async function stellarIdentity(dealId: string): Promise<Ed25519RegisteredKey> {
+  if (vault === null) throw new LockedError();
+  const seed = await stellarSeedFromVault(vault, dealSalt(dealId));
+  try {
+    const raw = await ed25519PublicKeyFromSeed(seed);
+    return {
+      crv: 'ed25519',
+      publicKey: toHex(raw).replace(/^0x/, ''),
+      address: encodeEd25519PublicKey(raw),
+    };
+  } finally {
+    seed.fill(0);
+  }
 }
 
 /** The body for `POST /v1/signing-keys`. */

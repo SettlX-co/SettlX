@@ -48,6 +48,81 @@ export const RELEASE_TYPES: TypedTypes = {
   ],
 };
 
+export const REFUND_TYPES: TypedTypes = {
+  Refund: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/** A holder saying they destroyed their share of a closed deal. Two of three, and the deal is shredded. */
+export const DESTROY_TYPES: TypedTypes = {
+  DestroyShare: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/** A cost paid out of the guaranty fund. The escrow requires the buyer among the signers. */
+export const CHARGE_BUFFER_TYPES: TypedTypes = {
+  ChargeBuffer: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'to', type: 'address' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/** The buyer adding to a live deal's guaranty fund. The buyer alone signs; the escrow adds it to the buffer only. */
+export const TOP_UP_BUFFER_TYPES: TypedTypes = {
+  TopUpBuffer: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/**
+ * The tag of each operation's nonce domain on DealEscrow: its struct's
+ * typehash, keccak256 of the type string, which the contract exposes as a
+ * public constant (ACTIVATE_TYPEHASH and so on).
+ *
+ * The escrow keeps the nonces each operation spent apart, per deal: a number
+ * a release spent is still unused for a charge. So a nonce read as used means
+ * "this operation happened" only when asked in that operation's domain.
+ *
+ * Literals rather than computed from the structs above, so the drift test
+ * (test/escrow.int.test.ts) can compute them from @securex/core and
+ * disagree. A wrong tag does not revert: nonceUsed reads false for a domain
+ * nothing ever spent, and a landed charge would read as never sent.
+ */
+export const ESCROW_OP = {
+  Activate: '0x6259cf1e90533503210ab95d2716c68528b591ca504ce3dc528a3ff4669ff9d8',
+  Release: '0xb10b06cbdf947a218354f5dc4720af5af6b9313208c08642c845a443dfef1b4d',
+  Refund: '0x495862d6d1d8a98b9254c8c02f76f4cc0fa39030c2723335e5f74f734b12c531',
+  ChargeBuffer: '0x08e4ff3be0480802e337c29bb52fb20a6ab32ef97b0c1d36262ca7acf833b945',
+  TopUpBuffer: '0x8015f852b1beb754b8b06ad4b2d8513fdf89ec3a8e52c49a50b362cede8d8703',
+  DestroyShare: '0x5a7649751dfe999bf14e85a0e9fb465639d918de0776153c451a709c81fb808c',
+} as const;
+
+/** An operation whose nonces the escrow keeps in a domain of their own, named by its struct. */
+export type EscrowOp = keyof typeof ESCROW_OP;
+
+/**
+ * EIP-2612, as OpenZeppelin's ERC20Permit hashes it. Not in @securex/core:
+ * it is the token standard's struct, not the escrow's, and the token's own
+ * domain (its name, version "1") is read from the token at signing time.
+ */
+export const PERMIT_TYPES: TypedTypes = {
+  Permit: [
+    { name: 'owner', type: 'address' },
+    { name: 'spender', type: 'address' },
+    { name: 'value', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+  ],
+};
+
 export interface TypedPayload {
   domain: ethers.TypedDataDomain;
   types: TypedTypes;
@@ -91,6 +166,37 @@ export function releasePayload(
   };
 }
 
+export function refundPayload(chainId: bigint | number, escrow: string, dealId: string, nonce: bigint): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: REFUND_TYPES, value: { dealId, nonce } };
+}
+
+export function destroyPayload(chainId: bigint | number, escrow: string, dealId: string, nonce: bigint): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: DESTROY_TYPES, value: { dealId, nonce } };
+}
+
+export function chargeBufferPayload(
+  chainId: bigint | number, escrow: string, dealId: string, to: string, amount: bigint, nonce: bigint,
+): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: CHARGE_BUFFER_TYPES, value: { dealId, to, amount, nonce } };
+}
+
+export function topUpBufferPayload(
+  chainId: bigint | number, escrow: string, dealId: string, amount: bigint, nonce: bigint,
+): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: TOP_UP_BUFFER_TYPES, value: { dealId, amount, nonce } };
+}
+
+export function permitPayload(
+  chainId: bigint | number, token: string, tokenName: string,
+  owner: string, spender: string, value: bigint, nonce: bigint, deadline: bigint,
+): TypedPayload {
+  return {
+    domain: { name: tokenName, version: '1', chainId, verifyingContract: token },
+    types: PERMIT_TYPES,
+    value: { owner, spender, value, nonce, deadline },
+  };
+}
+
 /**
  * Compare these literals against `@securex/core`, the source of truth.
  *
@@ -103,6 +209,10 @@ export function assertMatchesCore(core: {
   ESCROW_DOMAIN_VERSION: string;
   ACTIVATE_TYPES: unknown;
   RELEASE_TYPES: unknown;
+  REFUND_TYPES?: unknown;
+  CHARGE_BUFFER_TYPES?: unknown;
+  DESTROY_TYPES?: unknown;
+  TOP_UP_BUFFER_TYPES?: unknown;
 }): void {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   if (core.ESCROW_DOMAIN_NAME !== ESCROW_DOMAIN_NAME) {
@@ -120,5 +230,20 @@ export function assertMatchesCore(core: {
     throw new Error(
       `Release struct drifted from @securex/core: ${JSON.stringify(core.RELEASE_TYPES)}`,
     );
+  }
+  // Required, not optional: a core build too old to carry these is a link
+  // to the wrong commit, and signing a struct nobody checked is the failure
+  // this function exists to catch.
+  if (!same(core.REFUND_TYPES, REFUND_TYPES)) {
+    throw new Error(`Refund struct drifted from @securex/core: ${JSON.stringify(core.REFUND_TYPES)}`);
+  }
+  if (!same(core.CHARGE_BUFFER_TYPES, CHARGE_BUFFER_TYPES)) {
+    throw new Error(`ChargeBuffer struct drifted from @securex/core: ${JSON.stringify(core.CHARGE_BUFFER_TYPES)}`);
+  }
+  if (!same(core.DESTROY_TYPES, DESTROY_TYPES)) {
+    throw new Error(`DestroyShare struct drifted from @securex/core: ${JSON.stringify(core.DESTROY_TYPES)}`);
+  }
+  if (!same(core.TOP_UP_BUFFER_TYPES, TOP_UP_BUFFER_TYPES)) {
+    throw new Error(`TopUpBuffer struct drifted from @securex/core: ${JSON.stringify(core.TOP_UP_BUFFER_TYPES)}`);
   }
 }

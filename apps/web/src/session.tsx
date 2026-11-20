@@ -1,8 +1,10 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, isMfaChallenge, setSessionExpiredHandler, setWebauthnRequiredHandler, type MfaChallenge, type Session } from './api';
+import { api, isMfaChallenge, setSessionExpiredHandler, setWebauthnRequiredHandler, type MfaChallenge, type Rails, type Session } from './api';
 import { getAssertion } from './webauthn';
 import { useToast } from './toast';
+import { lock } from './signing';
+import { forgetPermits } from './securex-sign';
 import { useTranslation } from 'react-i18next';
 
 type Ctx = {
@@ -15,7 +17,7 @@ type Ctx = {
   verifyMfa: (mfaToken: string, codeOrRecovery: { code: string } | { recoveryCode: string }) => Promise<void>;
   /** The same step, satisfied by a passkey instead of a typed code. */
   verifyMfaWithPasskey: (mfaToken: string) => Promise<void>;
-  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => Promise<void>;
+  register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) => Promise<void>;
   logout: () => Promise<void>;
   /**
    * This session signed in with a password (and perhaps a code), and the
@@ -52,6 +54,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSessionExpiredHandler(() => {
       if (!sessionRef.current) return; // already signed out — nothing to announce
       sessionRef.current = null;
+      // An expired session ends the person's use of the tab as a sign-out does.
+      lock();
+      forgetPermits();
       setSession(null);
       toast.error(t('common.sessionExpired'));
     });
@@ -88,11 +93,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Signup returns a session, so the new account is signed in without a second
   // round trip — and without the caller having to hold the password to replay
   // it against /login.
-  const register = async (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER' }) => {
+  const register = async (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) => {
     setSession(await api.register(input));
   };
 
   const logout = async () => {
+    // The key vault is open for this tab, not for this person: whoever signs
+    // in next in the same tab must not find the previous user's vault open
+    // (and so sign with their keys). Locked before anything else, so a failed
+    // sign-out request leaves it locked too.
+    lock();
+    forgetPermits();
     // Clears the passkey requirement too: the only way out of it is to sign
     // in again, and leaving the flag set would show the same blocking screen
     // to whoever signs in next -- including the operator who just did it

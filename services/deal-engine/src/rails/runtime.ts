@@ -1,0 +1,326 @@
+import { complianceEnabled, recordCompliance } from '../compliance/record';
+import { horizonPaymentSource } from '@securex/core';
+import type { DealRepository } from '../deal.repository';
+import { securex } from '../securex.service';
+import { creditStellarDeposits } from './deposits';
+import { creditEvmDeposits } from './evm-deposits';
+import { eraseClosedDeals } from './eraser';
+import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
+import { accountsTick } from '../accounts/sweep';
+import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
+import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
+import { keyAddress } from '../securex/seats';
+import {
+  isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
+} from './public-payouts';
+import { forgetDeal } from '../accounts/ledger';
+import { fiatTick } from '../fiat/runtime';
+import { chainDealId } from '../securex/actions';
+import { NONCE } from '../securex/nonces';
+import { platformSigner } from '../securex/seats';
+import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
+import { stellarOriginId } from './fees';
+import {
+  assetBalance, depositKeypair, payWithdrawal, receivesAsset, stellarRail, sweepCredit, type StellarRail,
+} from './stellar';
+import {
+  depositEvent, evmOriginId, evmRail, evmRails, evmRedemptionRef, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
+  sweepEscrow, tokenUnitsOf, type EvmRail,
+} from './evm';
+import type { Network } from './rail-of';
+
+export type { Network };
+
+/** How often the rails look for deposits and run withdrawals. */
+export const RAILS_EVERY_MS = 15_000;
+
+export function stellarOrigin(rail: StellarRail): string {
+  return stellarOriginId(rail.passphrase);
+}
+
+export function evmOrigin(rail: EvmRail): string {
+  return evmOriginId(rail.chainId);
+}
+
+/** Sepolia's origin by its old name (the e2e scripts). */
+export const sepoliaOrigin = evmOrigin;
+
+/** The rails this deployment has, by network. */
+export function availableRails(): Network[] {
+  // The EVM chains in registry order, Ethereum Sepolia first: it is the default chain wherever one is picked.
+  return [
+    ...evmRails().map((r) => r.network),
+    ...(stellarRail() ? ['stellar-testnet' as const] : []),
+  ];
+}
+
+type Log = (msg: string, detail?: unknown) => void;
+type Sx = NonNullable<ReturnType<typeof securex>>['sx'];
+
+function pendingRows(repo: DealRepository, network: Network) {
+  return async () => (await repo.pendingWithdrawals(network)).map((w): WithdrawalRow => ({
+    id: w.id, status: w.status as WithdrawalStatus, holder: w.holder, destination: w.destination,
+    gross: BigInt(w.gross), net: BigInt(w.net), fee: BigInt(w.fee), redemptionRef: w.redemptionRef,
+    permitDeadline: BigInt(w.permitDeadline), permitSignature: w.permitSignature,
+    payoutNonce: w.payoutNonce ? BigInt(w.payoutNonce) : undefined,
+    permitValue: w.permitValue ? BigInt(w.permitValue) : undefined,
+    attempts: w.attempts, purpose: w.purpose, burnTx: w.burnTx, updatedAt: new Date(w.updatedAt).getTime(),
+  }));
+}
+
+/**
+ * Can a public payout's wallet receive now (rails/public-payouts.ts)? On
+ * Stellar the account must exist and trust the asset; only "no such
+ * account" reads as no, an outage as "cannot tell" (null).
+ */
+function publicReceives(chain: string, address: string): Promise<boolean | null> {
+  // No rail for the chain here: nothing could pay it, so nothing is collected.
+  if (!availableRails().includes(chain as Network)) return Promise.resolve(null);
+  const stellar = stellarRail();
+  return publicWalletReceives(chain, address, stellar ? (a) => receivesAsset(stellar, a) : null);
+}
+
+function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {
+  return {
+    pending: pendingRows(repo, network),
+    burn: async (w: WithdrawalRow) => {
+      // A public payout burns from the hot wallet with no permit ('0x'): the
+      // Issuer must be approved on it (the account route does the same).
+      const hw = hotWallet();
+      if (isPublicPurpose(w.purpose) && hw) await ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!);
+      return sx.redeemWithPermit(
+        w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature, w.permitValue ?? w.gross,
+      );
+    },
+    update: (id: string, patch: Parameters<WithdrawalDeps['update']>[1]) => repo.updateWithdrawal(id, patch),
+    log,
+  };
+}
+
+async function stellarTick(repo: DealRepository, sx: Sx, rail: StellarRail, decimals: number, log: Log) {
+  const deposits = await creditStellarDeposits({
+    open: async () => (await repo.watchedDealDeposits(rail.network)).map((d) => ({
+      id: d.id, account: d.accountRef, recipient: d.recipient!, origin: d.origin, cursor: d.cursor,
+    })),
+    saveCursor: (id, c) => repo.saveDepositCursor(id, c),
+    source: (account) => horizonPaymentSource({ baseUrl: rail.horizonUrl, account }),
+    issueDeposit: (to, amount, origin, ref) => sx.issueDeposit(to, amount, origin, ref),
+    recordCredit: (c) => repo.recordDepositCredit({
+      intentId: c.intentId, depositRef: c.depositRef,
+      gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
+    }),
+    unswept: async () => (await repo.unsweptDepositCredits(rail.network)).map(({ credit, account }) => ({
+      id: credit.id, intentId: credit.intentId, depositRef: credit.depositRef, account,
+      gross: BigInt(credit.gross), fee: BigInt(credit.fee), net: BigInt(credit.net), mintTx: credit.mintTx,
+    })),
+    sweep: (c) => sweepCredit(rail, depositKeypair(rail, c.intentId), c.net, c.fee, c.depositRef),
+    markSwept: (id, tx) => repo.markDepositSwept(id, tx),
+    asset: { code: rail.asset.code, issuer: rail.asset.issuer! },
+    networkId: rail.passphrase,
+    decimals,
+    log,
+  });
+  const withdrawals = await runWithdrawals({
+    ...withdrawalDeps(repo, sx, rail.network, stellarOrigin(rail), log),
+    pay: (w) => payWithdrawal(rail, w.destination, w.net, w.fee, w.redemptionRef),
+    treasuryBalance: () => assetBalance(rail, rail.treasury.publicKey(), decimals),
+    canReceive: (w) => publicReceives(rail.network, w.destination),
+  });
+  return { deposits, withdrawals };
+}
+
+async function evmTick(repo: DealRepository, sx: Sx, rail: EvmRail, log: Log) {
+  // Plain transfers to a deposit's own receiving address (from an exchange,
+  // any wallet): forwarded into the deposit contract once confirmed, so the
+  // watcher below credits them like any deposit.
+  if (rail.depositSeed) {
+    for (const i of await repo.watchedDealDeposits(rail.network)) {
+      try {
+        const tx = await forwardReceived(rail, i.id, i.accountRef);
+        if (tx) log(`${rail.network}: forwarded a transfer to a receiving address into the deposit contract`, { depositId: i.id, tx });
+      } catch (e) {
+        log(`${rail.network}: could not forward a received transfer, will retry`, { depositId: i.id, error: String(e) });
+      }
+    }
+  }
+  const cursorName = `${rail.network}:${await rail.escrow.getAddress()}`;
+  const toMirror = async (v: bigint) => (await tokenUnitsOf(rail)).toMirror(v);
+  const deposits = await creditEvmDeposits({
+    origin: rail.provider,
+    escrow: rail.escrow,
+    confirmations: rail.confirmations,
+    startBlock: rail.startBlock,
+    maxRange: rail.chain.maxRange,
+    originId: evmOrigin(rail),
+    cursor: { read: () => repo.railCursor(cursorName), write: (cp) => repo.saveRailCursor(cursorName, cp) },
+    intentFor: async (accountRef) => {
+      const i = await repo.findDepositIntentByAccountRef(accountRef.toLowerCase());
+      return i && i.network === rail.network && i.recipient ? { id: i.id, recipient: i.recipient } : null;
+    },
+    deposit: (ref) => depositEvent(rail, ref),
+    issueDeposit: (to, amount, origin, ref) => sx.issueDeposit(to, amount, origin, ref),
+    recordCredit: (c) => repo.recordDepositCredit({
+      intentId: c.intentId, depositRef: c.depositRef,
+      gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
+    }),
+    toMirror,
+    sweep: async () => {
+      // With vaults (factory and registry both set) the reserve planner spreads
+      // the escrow into them; it is not swept whole into one treasury.
+      if (evmVaultsOn(rail.chain)) {
+        // Less than one mirror unit left (a token with more decimals) counts as empty: nothing would ever sweep it.
+        if ((await toMirror((await rail.token.balanceOf(await rail.escrow.getAddress())) as bigint)) === 0n) {
+          await repo.markNetworkCreditsSwept(rail.network, 'swept-to-vaults');
+        }
+        return null;
+      }
+      // A deposit is credited only once it is confirmed, and by then an
+      // earlier sweep may already have moved its money. So with nothing left
+      // in the escrow, every credit is swept, whichever sweep took it.
+      const tx = await sweepEscrow(rail);
+      await repo.markNetworkCreditsSwept(rail.network, tx ?? 'swept-earlier');
+      return tx;
+    },
+    log,
+  });
+  const withdrawals = await runWithdrawals({
+    ...withdrawalDeps(repo, sx, rail.network, evmOrigin(rail), log),
+    pay: (w) => payEvmWithdrawal(rail, w.destination, w.gross, w.payoutNonce!),
+    treasuryBalance: () => payoutFloat(rail),
+    canReceive: (w) => publicReceives(rail.network, w.destination),
+  });
+  return { deposits, withdrawals };
+}
+
+/** How long a closed deal stays readable before it is erased. */
+const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 1000;
+
+/**
+ * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts).
+ *
+ * OFF unless SECUREX_ERASE=on and compliance records are kept. Anti-money-
+ * laundering rules require who, when and how much to be kept for the legal
+ * retention period: each deal's compliance record is brought up to date just
+ * before the deal goes, and a deal whose record cannot be kept is not erased.
+ */
+export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
+  if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
+  const r = await eraseClosedDeals({
+    candidates: async () => (await repo.closedUnerasedSecurexDeals())
+      .map((d) => ({ id: d.id, closedAt: d.updatedAt, privacy: d.privacy })),
+    readDeal: async (id) => sx.readDeal(chainDealId(id)),
+    balance: (address) => sx.tokenBalance(address),
+    pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
+    unissuedArrivals: (id) => repo.unissuedArrivalCount(id),
+    inspectionsAndTopUps: (id) => repo.inspectionsAndTopUpsOf(id),
+    partyAttestation: async (id) => {
+      const sigs = await repo.partySignatures(id, 'destroy');
+      const party = sigs.SELLER ? 'SELLER' : sigs.BUYER ? 'BUYER' : null;
+      return party ? { nonce: NONCE.destroy[party], signature: sigs[party]!.signature } : null;
+    },
+    platformAttestation: async (id) => {
+      const p = await sx.destroyDigest(chainDealId(id), NONCE.destroy.SETTLX);
+      return { nonce: NONCE.destroy.SETTLX, signature: await platformSigner().signTypedData(p.domain, p.types as any, p.value) };
+    },
+    attest: async (id, nonce, sig) => { await sx.attestShareDestroyed(chainDealId(id), nonce, sig); },
+    purge: async (id) => { await sx.purgeDeal(chainDealId(id)); },
+    // The compliance record is kept apart before anything about the deal goes.
+    erase: async (id) => {
+      if (!(await recordCompliance(repo, id))) throw new Error('compliance record could not be kept: not erasing');
+      await repo.eraseDeal(id);
+      await forgetDeal(id);
+    },
+    graceMs: ERASE_AFTER_MS,
+    log,
+  });
+  if (r.erased) log('erase pass', r);
+}
+
+/** The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails. */
+export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): PublicPayoutDeps {
+  const hw = hotWallet();
+  return {
+    repo,
+    sx: { tokenBalance: (a) => sx.tokenBalance(a), readDeal: (id) => sx.readDeal(id) },
+    hotWallet: hw && {
+      address: hw.address,
+      ensureIssuerApproval: () => ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!),
+      canCollect: (owner) => canCollect(hw, owner),
+      collect: (from, amount) => collect(hw, from, amount),
+      collectedFrom: (from) => collectedFrom(hw, from),
+    },
+    addressOf: (jwk) => keyAddress(jwk as any),
+    canReceive: publicReceives,
+    // Deterministic in the collecting transfer: a payout recorded twice
+    // (it cannot be: collect_ref is unique) would still burn and pay once.
+    redemption: async (network, destination, gross, collectRef) => {
+      if (network === 'stellar-testnet') return stellarRail() ? { redemptionRef: publicRedemptionSeed(collectRef), payoutNonce: null } : null;
+      const rail = evmRail(network);
+      if (!rail) return null;
+      const nonce = publicPayoutNonce(collectRef);
+      return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
+    },
+    log,
+  };
+}
+
+/** One pass over every rail: credit and sweep deposits, then burn and pay withdrawals. */
+export async function railsTick(repo: DealRepository, log: Log) {
+  const sx = securex()?.sx;
+  if (!sx) return;
+  try { await eraseTick(repo, sx, log); } catch (e) { log('erase pass failed', String(e)); }
+  const decimals = await sx.tokenDecimals();
+  const stellar = stellarRail();
+  const runs = [
+    ['stellar-testnet', stellar ? () => stellarTick(repo, sx, stellar, decimals, log) : null] as const,
+    ...evmRails().map((rail) => [rail.network, () => evmTick(repo, sx, rail, log)] as const),
+  ];
+  for (const [name, run] of runs) {
+    if (!run) continue;
+    try {
+      const { deposits, withdrawals } = await run();
+      if (deposits.minted || deposits.swept || withdrawals.burned || withdrawals.paid || withdrawals.failed) {
+        log(`rails pass: ${name}`, { ...deposits, ...withdrawals });
+      }
+    } catch (e) {
+      // One network being down does not stop the other.
+      log(`rails pass failed: ${name}`, String(e));
+    }
+  }
+  // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
+  // A pending guaranty-fund top-up of a deal it finds closed is settled there, so its buyer's address is swept.
+  try {
+    await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)));
+  } catch (e) { log('accounts pass failed', String(e)); }
+  // Public deals: what they released or returned goes to the parties' own
+  // wallets on the deal's chain, queued for the payer above (next pass).
+  try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }
+  // Public fiat deals: issue what the banks confirmed, wire out what the deals
+  // released or returned, burn or re-issue what the banks sent or got back (fiat/runtime).
+  try { await fiatTick(repo, log); } catch (e) { log('fiat pass failed', String(e)); }
+  // Then where the reserves sit: spread, refilled, rotated (rails/reserves). The `running` flag
+  // below covers this process only; the pass takes each rail's advisory lock, so it also skips a
+  // rail while the rotate endpoint or another process runs a pass on it.
+  await reservesPass(repo, decimals, log);
+}
+
+/** Run the rails every RAILS_EVERY_MS, one pass at a time. */
+export function startRails(repo: DealRepository, log: Log): Network[] {
+  // Runs with or without a rail: erasing closed deals needs only SecureX.
+  const rails = availableRails();
+  if (!securex()) return [];
+  // A rail with vaults and no stamped pair to check them against would sweep and park into whatever vault the
+  // factory builds, keys the multisig chose included (final review I-1): refuse to start, naming the variables.
+  reserveNetworks();
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try { await railsTick(repo, log); }
+    catch (e) { log('rails pass failed', String(e)); }
+    finally { running = false; }
+  };
+  setInterval(() => { void tick(); }, RAILS_EVERY_MS).unref();
+  void tick();
+  return rails;
+}

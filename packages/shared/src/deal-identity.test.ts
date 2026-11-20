@@ -8,6 +8,7 @@ import {
   verifyPayload,
   type RegisteredKey,
 } from './deal-identity';
+import { encodeEd25519PublicKey } from './strkey';
 import { accountSalt, dealSalt } from './deal-key';
 
 const PASS = 'correct horse';
@@ -135,5 +136,41 @@ describe('sign and verify an application payload', () => {
 describe('canonical', () => {
   it('sorts nested keys and preserves array order', () => {
     expect(canonical({ b: [{ z: 1, a: 2 }], a: 1 })).toBe('{"a":1,"b":[{"a":2,"z":1}]}');
+  });
+});
+
+describe('Ed25519 registered keys', () => {
+  const raw = new Uint8Array(32).fill(7);
+  const address = encodeEd25519PublicKey(raw);
+  const publicKey = Buffer.from(raw).toString('hex');
+
+  it('accepts a well-formed Ed25519 record', () => {
+    expect(assertRegisteredKey({ crv: 'ed25519', publicKey, address }))
+      .toEqual({ crv: 'ed25519', publicKey, address });
+  });
+
+  // The property the validator exists for. The two halves CAN disagree because
+  // both are stored, so this is the one place that refuses it: an approval
+  // verifying against a key that is not the party on chain is unreleasable.
+  it('refuses a record whose address is not its public key', () => {
+    const other = encodeEd25519PublicKey(new Uint8Array(32).fill(8));
+    expect(() => assertRegisteredKey({ crv: 'ed25519', publicKey, address: other }))
+      .toThrow(/is not the address of its public key/);
+  });
+
+  it('refuses a malformed public key', () => {
+    expect(() => assertRegisteredKey({ crv: 'ed25519', publicKey: 'zz', address }))
+      .toThrow(/32 bytes of hex/);
+  });
+
+  it('refuses an address that is not a Stellar account', () => {
+    expect(() => assertRegisteredKey({ crv: 'ed25519', publicKey, address: '0xabc' }))
+      .toThrow(/Stellar account address/);
+  });
+
+  it('names both accepted curves when given neither', () => {
+    const e = (() => { try { assertRegisteredKey({ crv: 'p256', publicKey, address }); } catch (err) { return (err as Error).message; } })();
+    expect(e).toMatch(/secp256k1/);
+    expect(e).toMatch(/ed25519/);
   });
 });

@@ -202,6 +202,68 @@ async function main() {
     line(p === 'INVALID' ? BAD : OK, v, `${p}  (${role})`);
   }
 
+  // ---- 3b. the migration journal, as a FILE --------------------------------
+  //
+  // Checked before and independently of the database, because every failure
+  // here is a text-file failure and none of them needs a connection. The
+  // journal used to be parsed inside the database block, where a malformed one
+  // threw into that block's catch and was reported as "cannot reach the
+  // database" — sending whoever read it to look at Postgres over a byte order
+  // mark.
+  section('migration journal');
+  const journalPath = join(__dirname, '..', 'drizzle', 'meta', '_journal.json');
+  let journalEntries: Array<{ when: number; tag: string }> = [];
+  try {
+    const rawJournal = readFileSync(journalPath, 'utf8');
+
+    // A BOM makes JSON.parse throw, in drizzle-kit as much as here, so every
+    // migration stops — not just the newest. It arrives by being rewritten with
+    // PowerShell's Out-File or Set-Content, which add one unless told not to.
+    if (rawJournal.charCodeAt(0) === 0xfeff) {
+      line(BAD, 'encoding', 'starts with a UTF-8 BOM — drizzle-kit cannot parse it, so NO migration runs');
+      problems.push(
+        'the migration journal starts with a UTF-8 BOM. JSON.parse rejects it, so ' +
+          'drizzle-kit migrate fails on every migration. Rewrite the file without one ' +
+          '(PowerShell: -Encoding utf8NoBOM).',
+      );
+    }
+
+    journalEntries = (JSON.parse(rawJournal.replace(/^﻿/, '')) as {
+      entries: Array<{ when: number; tag: string }>;
+    }).entries;
+
+    // A .sql file with no journal entry is NEVER applied, and db:migrate still
+    // reports success. Nothing else notices: the order check only sees entries
+    // that exist, and the schema-drift check below compares columns of tables
+    // that exist — a table that was never created has none to compare.
+    const sqlFiles = readdirSync(join(__dirname, '..', 'drizzle'))
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => f.slice(0, -4))
+      .sort();
+    const tags = new Set(journalEntries.map((e) => e.tag));
+    const unjournalled = sqlFiles.filter((f) => !tags.has(f));
+    const orphaned = [...tags].filter((t) => !sqlFiles.includes(t));
+
+    line(unjournalled.length ? BAD : OK, 'files vs journal',
+      unjournalled.length
+        ? `${unjournalled.join(', ')} — on disk with no journal entry, so never applied`
+        : `${sqlFiles.length} file(s), all journalled`);
+    if (unjournalled.length) {
+      problems.push(
+        `migration(s) ${unjournalled.join(', ')} exist as .sql but have no journal entry, ` +
+          'so drizzle-kit skips them while reporting success. Add an entry whose "when" ' +
+          'is above every earlier one.',
+      );
+    }
+    if (orphaned.length) {
+      line(BAD, 'journal vs files', `${orphaned.join(', ')} — journalled with no .sql file`);
+      problems.push(`journal names ${orphaned.join(', ')}, which has no .sql file`);
+    }
+  } catch (e: any) {
+    line(BAD, 'journal', `unreadable: ${e.message}`);
+    problems.push(`the migration journal could not be read: ${e.message}`);
+  }
+
   // ---- 4. database ---------------------------------------------------------
   section('database');
   if (!process.env.DATABASE_URL) { line(BAD, 'connection', 'DATABASE_URL not set'); }
@@ -211,14 +273,13 @@ async function main() {
       const tables = await sql<{ tablename: string }[]>`
         select tablename from pg_tables where schemaname='public'`;
       const recorded = await sql`select 1 from drizzle.__drizzle_migrations`.catch(() => []);
-      const journal = JSON.parse(
-        readFileSync(join(__dirname, '..', 'drizzle', 'meta', '_journal.json'), 'utf8'),
-      ) as { entries: unknown[] };
-      const pending = journal.entries.length - (recorded as unknown[]).length;
+      // Parsed above, in its own section. Reading it here again is how a text
+      // problem came to be reported as a database one.
+      const pending = journalEntries.length - (recorded as unknown[]).length;
 
       line(OK, 'tables', String(tables.length));
       line(pending > 0 ? BAD : OK, 'migrations',
-        `${(recorded as unknown[]).length} applied of ${journal.entries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
+        `${(recorded as unknown[]).length} applied of ${journalEntries.length}${pending > 0 ? ` — ${pending} PENDING` : ''}`);
       if (pending > 0) problems.push(`${pending} migration(s) pending — run pnpm db:migrate`);
 
       // `drizzle-kit migrate` applies only entries NEWER than the last one it
@@ -227,7 +288,7 @@ async function main() {
       // "migrations applied successfully". Hand-written journal entries make
       // this easy to hit: pick a timestamp from a sequence rather than a clock
       // and one parallel branch is enough to put you behind.
-      const entries = journal.entries as Array<{ when: number; tag: string }>;
+      const entries = journalEntries;
       const outOfOrder = entries.filter((e, i) => i > 0 && e.when <= entries[i - 1].when);
       if (outOfOrder.length) {
         line(BAD, 'migration order', `${outOfOrder.map((e) => e.tag).join(', ')} — timestamp not after the previous entry`);
@@ -411,6 +472,72 @@ async function main() {
       : `${rp} — covers ${origins.length} origin(s)`);
     if (mismatched.length) {
       problems.push(`WEBAUTHN_RP_ID "${rp}" is not a suffix of ${mismatched.join(', ')} — assertions from those origins will be rejected`);
+    }
+  }
+
+  // ---- key vault -----------------------------------------------------------
+  section('key vault');
+
+  // Share splitting and vault recovery both route through @securex/core, which
+  // is a path link to a sibling repo rather than a published package. When it
+  // is missing nothing fails until a user tries to create a vault — in their
+  // browser, at the worst possible moment — and the failure reads like a bug
+  // in the app rather than a missing checkout on the host.
+  try {
+    require.resolve('@securex/core');
+    line(OK, '@securex/core', 'resolves');
+  } catch {
+    line(BAD, '@securex/core',
+      'does not resolve — it is a link: dependency on the private blockchain repo');
+    problems.push('@securex/core does not resolve: vault creation and recovery will fail at runtime');
+  }
+
+  // One share, not two. The platform used to hold two of the three, which meant
+  // two colluding admins could reconstruct any user's vault silently.
+  const platformHolder = process.env.VAULT_HOLDER_PLATFORM_PUBKEY;
+  if (platformHolder) {
+    line(OK, 'VAULT_HOLDER_PLATFORM_PUBKEY', `${platformHolder.slice(0, 12)}…`);
+  } else {
+    line(BAD, 'VAULT_HOLDER_PLATFORM_PUBKEY', 'NOT SET — /v1/vault/holders will answer 503');
+    problems.push('VAULT_HOLDER_PLATFORM_PUBKEY is not set: no user can create a vault');
+  }
+  // Which custody mode this host runs, said plainly. Under `platform` the
+  // escrow's 2-of-3 is a database rule rather than a chain rule, and that is
+  // worth seeing on every checkup rather than inferring from an unset variable.
+  const custody = (process.env.PARTY_CUSTODY ?? 'platform').trim().toLowerCase();
+  if (custody === 'platform') {
+    line(WARN, 'PARTY_CUSTODY', 'platform — PLATFORM_SIGNER signs for buyer and seller, '
+      + 'so the escrow 2-of-3 is enforced by this application and not by the chain');
+  } else if (custody === 'vault') {
+    // NOT "ok". `resolvePartyAddress` will hand the escrow an address the
+    // counterparty derived from their own vault -- and the signing path has
+    // not been inverted to match: release.orchestrator still passes
+    // PLATFORM_SIGNER to authorizeEntry for the party seats. The platform
+    // cannot produce a signature for an address it does not hold the key to,
+    // so a deal provisioned in this mode is funded and then unmovable.
+    //
+    // Reported BAD rather than WARN because the failure is silent at the
+    // moment it is caused and total at the moment it is discovered: the deal
+    // activates, takes the buyer's money, and cannot be released or refunded.
+    // A health check that says "ok" here is worse than no check at all.
+    line(BAD, 'PARTY_CUSTODY',
+      'vault — parties hold their own keys, but release.orchestrator still signs '
+      + 'party seats with PLATFORM_SIGNER. Deals created in this mode CANNOT BE '
+      + 'RELEASED OR REFUNDED. Do not run this until the signing path is inverted.');
+    problems.push(
+      'PARTY_CUSTODY is "vault" while the signing path still uses PLATFORM_SIGNER '
+      + 'for party seats: any deal created will be unreleasable',
+    );
+  } else {
+    line(BAD, 'PARTY_CUSTODY', `unrecognised value ${JSON.stringify(custody)} — the service refuses to start`);
+    problems.push(`PARTY_CUSTODY is ${JSON.stringify(custody)}, not "platform" or "vault"`);
+  }
+
+  for (const stale of ['VAULT_HOLDER_A_PUBKEY', 'VAULT_HOLDER_B_PUBKEY', 'VAULT_HOLDER_A_PRIVKEY', 'VAULT_HOLDER_B_PRIVKEY']) {
+    // Left set, these look like a configured deployment while nothing reads
+    // them. The A/B pair was the two platform shares.
+    if (process.env[stale]) {
+      line(WARN, stale, 'set but no longer read — the holders are user/device/platform now');
     }
   }
 

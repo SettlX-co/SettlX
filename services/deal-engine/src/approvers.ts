@@ -12,16 +12,22 @@
  * nothing, and executes the payment instructions SettlX sends it.
  *
  * FINALISE is the exception, and deliberately so. It is not an escrow operation
- * — it deploys the contract and, for a crypto-funded deal, mints the invoice
- * and buffer into it. The money being committed is the buyer's, so the buyer
- * has to be one of the two; seller plus SettlX must not be able to commit funds
- * the buyer has not agreed to put up.
+ * — it provisions the deal's escrow and funds it with the buyer's money: on
+ * SecureX from the buyer's deal address, under the buyer's own funding permit;
+ * on a Stellar deal by deploying the contract and minting the invoice and
+ * buffer into it. The money being committed is the buyer's, so the buyer has to
+ * be one of the two; seller plus SettlX must not be able to commit funds the
+ * buyer has not agreed to put up.
  *
- * The honest limit: buyer and seller wallets are custodial, so PLATFORM_SIGNER
- * signs for those addresses. The separation of the three signers is structural
- * rather than cryptographic until wallets become non-custodial. It is still
- * worth having — the approvals are recorded per party and the contract enforces
- * the threshold — but it should not be described as three independent keys.
+ * Where the separation of the three signers is cryptographic, and where it is
+ * not. On SecureX, where every new deal settles, the buyer and the seller sign
+ * in their own browser with the key their vault derives for that deal; SettlX
+ * cannot sign for them, and the contract checks every signature. On Stellar,
+ * party wallets are custodial unless PARTY_CUSTODY=vault, so PLATFORM_SIGNER
+ * signs for the buyer's and seller's addresses and the separation there is
+ * structural rather than cryptographic. It is still worth having — the
+ * approvals are recorded per party and the contract enforces the threshold —
+ * but on Stellar it should not be described as three independent keys.
  */
 export type ApproverIdentity = 'SETTLX' | 'BUYER' | 'SELLER';
 
@@ -89,9 +95,9 @@ export function permittedApprover(
 }
 
 /**
- * May Banque Delubac perform this request?
+ * May a partner bank (Banque Delubac first) perform this request?
  *
- * It is the fiat custodian: it sees everything an operator sees and changes
+ * It is a fiat custodian: it sees everything an operator sees and changes
  * nothing, except the fiat transfers it exists to execute. Expressed as one
  * predicate over method and route rather than a per-route allowlist, because
  * "read-only" has to hold for routes nobody has written yet — an allowlist is a
@@ -101,5 +107,10 @@ export function custodianMayPerform(method: string, routeUrl: string): boolean {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   // Confirming a wire it has seen land, or rejecting one it has not, IS the
   // custodian's job.
-  return /^\/v1\/transfers\/bank\/[^/]+\/(confirm|reject)$/.test(routeUrl);
+  if (/^\/v1\/transfers\/bank\/[^/]+\/(confirm|reject)$/.test(routeUrl)) return true;
+  // And its bank desk (public fiat deals): the arrivals it confirms, the
+  // unmatched wires it sends back, the wire orders it executes, the custody
+  // balance it reports. Each route checks again that the caller acts for
+  // the bank concerned (fiat/desk.ts).
+  return /^\/v1\/bank\/(expected\/[^/]+\/arrivals|arrivals\/unmatched|arrivals\/[^/]+\/returned|wire-orders\/[^/]+\/(sent|returned)|custody)$/.test(routeUrl);
 }

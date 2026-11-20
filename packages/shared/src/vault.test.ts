@@ -1,6 +1,7 @@
 import { webcrypto } from 'crypto';
 import {
-  dealKeyFromVault, newVaultSecret, rewrapVault, toHex, unwrapVault, wrapVault,
+  dealKeyFromVault, newPrfSalt, newVaultSecret, rewrapVault, toHex, unwrapVault,
+  stellarSeedFromVault, unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
   type WrappedVault,
 } from './vault';
 import { dealSalt } from './deal-key';
@@ -125,5 +126,72 @@ describe('deriving deal keys from the vault', () => {
 
   it('refuses a vault of the wrong length instead of deriving from it', async () => {
     await expect(dealKeyFromVault(new Uint8Array(31), dealSalt('d'))).rejects.toThrow(/32 bytes/);
+  });
+});
+
+describe('PRF-wrapped vault', () => {
+  const prfOf = (fill: number) => new Uint8Array(32).fill(fill);
+
+  it('round-trips under the same PRF output', async () => {
+    const vault = newVaultSecret();
+    const copy = Uint8Array.from(vault);
+    const blob = await wrapVaultWithPrf(vault, prfOf(3), newPrfSalt());
+    expect(blob.v).toBe(2);
+    expect(toHex(await unwrapVaultWithPrf(blob, prfOf(3)))).toBe(toHex(copy));
+  });
+
+  it('refuses a different PRF output', async () => {
+    const blob = await wrapVaultWithPrf(newVaultSecret(), prfOf(3), newPrfSalt());
+    await expect(unwrapVaultWithPrf(blob, prfOf(4))).rejects.toThrow();
+  });
+
+  it('carries the salt so the client can re-evaluate the PRF', async () => {
+    const salt = newPrfSalt();
+    const blob = await wrapVaultWithPrf(newVaultSecret(), prfOf(3), salt);
+    expect(Buffer.from(blob.salt, 'base64')).toEqual(Buffer.from(salt));
+  });
+
+  it('rejects a v1 blob rather than deriving a key for it', async () => {
+    const v1 = await wrapVault(newVaultSecret(), PASS);
+    await expect(unwrapVaultWithPrf(v1 as never, prfOf(3))).rejects.toThrow(/version/);
+  });
+
+  it('refuses a PRF output too short to be one', async () => {
+    await expect(
+      wrapVaultWithPrf(newVaultSecret(), new Uint8Array(8), newPrfSalt()),
+    ).rejects.toThrow(/at least 32 bytes/);
+  });
+});
+
+describe('stellarSeedFromVault', () => {
+  it('is deterministic for a vault and salt', async () => {
+    const vault = newVaultSecret();
+    const a = await stellarSeedFromVault(vault, 'deal:abc');
+    const b = await stellarSeedFromVault(vault, 'deal:abc');
+    expect(toHex(a)).toBe(toHex(b));
+    expect(a).toHaveLength(32);
+  });
+
+  it('differs per salt', async () => {
+    const vault = newVaultSecret();
+    expect(toHex(await stellarSeedFromVault(vault, 'deal:abc')))
+      .not.toBe(toHex(await stellarSeedFromVault(vault, 'deal:def')));
+  });
+
+  it('differs per vault', async () => {
+    expect(toHex(await stellarSeedFromVault(newVaultSecret(), 'deal:abc')))
+      .not.toBe(toHex(await stellarSeedFromVault(newVaultSecret(), 'deal:abc')));
+  });
+
+  // The separate info string is the whole point: a key leaked on one chain
+  // must not be the key on the other.
+  it('is independent of the secp256k1 derivation at the same salt', async () => {
+    const vault = newVaultSecret();
+    expect(toHex(await stellarSeedFromVault(vault, 'deal:abc')))
+      .not.toBe(toHex(await dealKeyFromVault(vault, 'deal:abc')));
+  });
+
+  it('rejects a wrong-sized vault', async () => {
+    await expect(stellarSeedFromVault(new Uint8Array(16), 'x')).rejects.toThrow(/32 bytes/);
   });
 });

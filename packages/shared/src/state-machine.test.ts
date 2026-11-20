@@ -44,4 +44,18 @@ describe('deal state machine', () => {
   it('allows timelock refund from FULLY_FUNDED', () => {
     expect(transition('FULLY_FUNDED', 'TIMELOCK_REFUND', fullCtx)).toBe('REFUNDED');
   });
+
+  it('cancels an accepted deal whose escrow is not funded, and only then', () => {
+    const unfunded = { ...fullCtx, escrowFunded: false } as DealContext;
+    const funded = { ...fullCtx, escrowFunded: true } as DealContext;
+    expect(transition('ACCEPTED', 'CANCEL', unfunded)).toBe('CANCELLED');
+    expect(() => transition('ACCEPTED', 'CANCEL', funded)).toThrow(IllegalTransitionError);
+    expect(() => transition('ACTIVE', 'CANCEL', unfunded)).toThrow(IllegalTransitionError);
+  });
+
+  it('keeps a cancelled deal terminal', () => {
+    for (const e of ['FINALISE', 'SELLER_ACCEPT', 'CANCEL', 'SUBMIT_PROPOSAL'] as const) {
+      expect(() => transition('CANCELLED', e, fullCtx)).toThrow(/terminal/);
+    }
+  });
 });

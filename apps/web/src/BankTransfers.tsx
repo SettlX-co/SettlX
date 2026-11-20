@@ -12,6 +12,13 @@ import { fmtMoney } from './format';
 
 type Row = BankTransferRequest & { requesterName: string };
 
+/**
+ * A secure account's top-up. Rows from the old deal path (a deal funded by a
+ * transfer request, a seller's PAYOUT wire) are no longer confirmed here: a
+ * public fiat deal's wires are on the bank desk.
+ */
+const isTopUp = (r: BankTransferRequest) => !r.dealId && r.direction !== 'PAYOUT';
+
 export function BankTransfers() {
   const { t, i18n } = useTranslation();
   const toast = useToast();
@@ -22,7 +29,8 @@ export function BankTransfers() {
   const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
   const [rejecting, setRejecting] = useState<Row | null>(null);
 
-  const load = () => api.listBankTransfers().then(setRows).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+  const load = () => api.listBankTransfers().then((all) => setRows(all.filter(isTopUp)))
+    .catch((e) => setErr(e.message)).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
 
   const confirm = async (r: Row) => {
@@ -96,33 +104,19 @@ export function BankTransfers() {
                       )}
                     </div>
                     <div className="text-cream text-sm mt-1">{r.requesterName}</div>
-                    <div className="text-cream-dim text-xs mt-0.5">
-                      {r.dealReference ? (
-                        <span className="inline-flex items-center gap-1">
-                          <span className="font-mono">{r.dealReference}</span>
-                          <StatusPill label={r.direction === 'PAYOUT' ? t('bankTransfers.payout') : t('bankTransfers.deposit')}
-                            tone={r.direction === 'PAYOUT' ? 'steel' : 'gold'} />
-                        </span>
-                      ) : (
-                        <span className="text-cream-dim/50">{t('bankTransfers.accountTopUp')}</span>
-                      )}
-                    </div>
+                    <div className="text-cream-dim/50 text-xs mt-0.5">{t('bankTransfers.accountTopUp')}</div>
                     {r.note && <div className="text-cream-dim text-xs mt-1">{r.note}</div>}
                   </div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0 sm:justify-end">
-                  {r.direction === 'PAYOUT' ? (
-                    <span className="text-cream text-sm font-medium">{fmtMoney(r.amount)} {r.currency}</span>
-                  ) : (
-                    <div className="flex items-center gap-1.5">
-                      <input className="field w-24 text-xs" value={amountDrafts[r.id] ?? r.amount}
-                        onChange={(e) => setAmountDrafts((d) => ({ ...d, [r.id]: e.target.value }))} />
-                      <span className="text-cream-dim text-xs">{r.currency}</span>
-                    </div>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    <input className="field w-24 text-xs" value={amountDrafts[r.id] ?? r.amount}
+                      onChange={(e) => setAmountDrafts((d) => ({ ...d, [r.id]: e.target.value }))} />
+                    <span className="text-cream-dim text-xs">{r.currency}</span>
+                  </div>
                   <button onClick={() => confirm(r)} disabled={!!busy} className="btn-gold !py-1.5 !px-3 text-xs inline-flex items-center gap-1 whitespace-nowrap">
                     {busy === r.id ? <Spinner size={12} /> : <CheckCircle2 size={12} />}
-                    {r.direction === 'PAYOUT' ? t('bankTransfers.markWired') : t('bankTransfers.confirm')}
+                    {t('bankTransfers.confirm')}
                   </button>
                   <button onClick={() => setRejecting(r)} disabled={!!busy}
                     className="btn !py-1.5 !px-3 text-xs border-red-500/40 hover:border-red-400 hover:text-red-300 inline-flex items-center gap-1">
@@ -149,7 +143,6 @@ export function BankTransfers() {
                     <StatusPill label={bankTransferStatusLabel(t, r.status)} tone={bankTransferStatusTone(r.status)} />
                   </div>
                   <div className="text-cream text-sm mt-1">{r.requesterName}</div>
-                  <div className="text-cream-dim text-xs mt-0.5 font-mono">{r.dealReference ?? '—'}</div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0 sm:justify-end">
                   <span className="text-cream text-sm">{fmtMoney(r.amount)} {r.currency}</span>

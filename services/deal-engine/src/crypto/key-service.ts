@@ -45,6 +45,38 @@ export function scopeLabel(scope: KeyScope): string {
 
 const KEY_LEN = 32;
 
+/**
+ * ERASABLE DEALS.
+ *
+ * A key derived from the root alone can never be forgotten: whoever holds the
+ * root can always derive it again. So each new deal gets a random secret of
+ * its own, stored beside it, and its key is derived from the root AND that
+ * secret. Deleting the secret is erasing the deal: everything encrypted under
+ * its key -- descriptions, documents, audit payloads, proposals -- becomes
+ * permanently unreadable, in the database and in every backup once the
+ * secret's own copies in those backups have rotated out.
+ *
+ * Deals created before this have no secret and keep the root-only key; they
+ * cannot be erased cryptographically, only by overwriting.
+ */
+export interface DealSecrets {
+  /** The deal's secret; 'erased' once it has been destroyed; null for an older deal that never had one. */
+  secretFor(dealId: string): Promise<Buffer | 'erased' | null>;
+}
+
+let dealSecrets: DealSecrets | null = null;
+
+/** Wired at startup by the repository, which owns the table the secrets live in. */
+export function setDealSecrets(store: DealSecrets | null): void {
+  dealSecrets = store;
+}
+
+/** The deal has been erased: its key no longer exists. */
+export class DealErasedError extends Error {
+  readonly code = 'DEAL_ERASED';
+  constructor(readonly dealId: string) { super(`deal ${dealId} has been erased`); }
+}
+
 export class LocalKeyService implements KeyService {
   private readonly root: Buffer;
 
@@ -84,13 +116,19 @@ export class LocalKeyService implements KeyService {
     return new LocalKeyService(key);
   }
 
-  private derive(info: string): Buffer {
+  private derive(info: string, salt: Buffer = Buffer.alloc(0)): Buffer {
     // Salt is fixed and non-secret; HKDF's security here rests on the root key.
     // `info` carries the scope, so distinct scopes yield independent keys.
-    return Buffer.from(hkdfSync('sha256', this.root, Buffer.alloc(0), info, KEY_LEN));
+    // A deal with an erasable secret passes it as the salt: see DealSecrets.
+    return Buffer.from(hkdfSync('sha256', this.root, salt, info, KEY_LEN));
   }
 
   async dataKey(scope: KeyScope): Promise<Buffer> {
+    if (scope.kind === 'deal' && dealSecrets) {
+      const secret = await dealSecrets.secretFor(scope.id);
+      if (secret === 'erased') throw new DealErasedError(scope.id);
+      if (secret) return this.derive(`settlx/data/${scopeLabel(scope)}`, secret);
+    }
     return this.derive(`settlx/data/${scopeLabel(scope)}`);
   }
 

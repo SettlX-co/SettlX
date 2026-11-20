@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { EVM_CHAINS } from '@settlx/shared';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -163,7 +164,7 @@ export function __resetSecretsForTest(): void {
  * Every secret the platform holds. Listed in one place so `initSecrets` and
  * `checkup` cannot disagree about what custody is supposed to cover.
  */
-export const PLATFORM_SECRETS = [
+export const PLATFORM_SECRETS: readonly string[] = [
   // money
   'SPONSOR_SECRET',
   'PLATFORM_SIGNER_SECRET',
@@ -173,10 +174,22 @@ export const PLATFORM_SECRETS = [
   'DELUBAC_SECRET',
   'ARBITRATION_SECRET',
   'BUFFER_ACCOUNT_SECRET',
+  'RAILS_STELLAR_SPONSOR_SECRET',
+  'RAILS_STELLAR_TREASURY_SECRET',
+  'RAILS_STELLAR_FEE_SECRET',
+  'RAILS_STELLAR_ISSUER_SECRET',
+  'RAILS_STELLAR_DEPOSIT_SEED',
+  // Each EVM chain's operator key and receiving-address seed; Sepolia's legacy governance key with them.
+  ...EVM_CHAINS.flatMap((c) => (c.network === 'ethereum-sepolia'
+    ? [`RAILS_${c.envPrefix}_KEY`, `RAILS_${c.envPrefix}_GOVERNANCE_KEY`, `RAILS_${c.envPrefix}_DEPOSIT_SEED`]
+    : [`RAILS_${c.envPrefix}_KEY`, `RAILS_${c.envPrefix}_DEPOSIT_SEED`])),
+  'RAILS_COSIGNER_HMAC_KEY',
   // data
   'DATA_ROOT_KEY',
+  'COMPLIANCE_ROOT_KEY',
+  'SECUREX_HOT_WALLET_KEY',
   'DOC_ENCRYPTION_KEY',
   'JWT_SECRET',
   // storage
   'S3_SECRET_ACCESS_KEY',
-] as const;
+];

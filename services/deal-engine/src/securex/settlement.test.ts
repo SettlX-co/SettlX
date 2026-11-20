@@ -1,0 +1,423 @@
+import { ethers } from 'ethers';
+import {
+  DepositPendingError, SecurexSettlement, TopUpFundingError, TopUpRefusedError, TopUpRelayError, TopUpSettlingError,
+  type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
+} from './settlement';
+import { payloadFor, chainDealId, type SecurexEnv } from './actions';
+import { NONCE } from './nonces';
+
+const buyerKey = ethers.Wallet.createRandom();
+const sellerKey = ethers.Wallet.createRandom();
+const platform = ethers.Wallet.createRandom();
+
+const env: SecurexEnv = {
+  chainId: 90210n, escrow: '0x' + 'ee'.repeat(20), decimals: 6, platform: platform.address,
+  permitPayload: async (owner, value, deadline) => ({
+    domain: { name: 'USDCs', version: '1', chainId: 90210n, verifyingContract: '0x' + 'cc'.repeat(20) },
+    types: { Permit: [{ name: 'owner', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'deadline', type: 'uint256' }] },
+    value: { owner, value, deadline },
+  }),
+};
+
+const deal: SettlementDeal = {
+  id: '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', totalAmount: '1000.00', feeBps: 200,
+  buyerId: 'b', sellerId: 's', rail: 'CRYPTO', timelockWindowSecs: 30 * 86400,
+  escrowContractId: null,
+};
+const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
+
+function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance = 0n) {
+  const calls: Array<[string, ...any[]]> = [];
+  const stored: Record<string, Record<string, { signature: string; meta: any }>> = {};
+  const sx = {
+    createDeal: async (a: any) => { calls.push(['createDeal', a]); return { txHash: '0xc' }; },
+    permitAndFund: async (...a: any[]) => { calls.push(['permitAndFund', ...a]); return { txHash: '0xf' }; },
+    activateDeal: async (...a: any[]) => { calls.push(['activateDeal', ...a]); return { txHash: '0xa' }; },
+    releaseTo: async (...a: any[]) => { calls.push(['releaseTo', ...a]); return { txHash: '0xr' }; },
+    chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
+    permitAndTopUp: async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt' }; },
+    nonceUsed: async () => false,
+    refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
+    devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
+    tokenBalance: async () => buyerBalance,
+    readDeal: async () => ({
+      buyer: buyerKey.address, state: chainState, total: 1_000_000_000n, released: 0n, buffer: 100_000_000n, bufferSpent: 20_000_000n,
+      deadline: BigInt(Math.floor(Date.now() / 1000) + 86400),
+    }),
+  };
+  const deps: SettlementDeps = {
+    sx: sx as any,
+    env: async () => env,
+    dealKey: async (u) => (u === 'b' ? buyerKey.address : u === 's' ? sellerKey.address : null),
+    signatures: async (_d, action) => stored[action] ?? {},
+    platform: () => platform,
+    milestones: async () => milestones,
+    ...over,
+  };
+  return { s: new SecurexSettlement(deps), calls, stored };
+}
+
+const parties = { buyer: buyerKey.address, seller: sellerKey.address };
+async function sig(w: ethers.Wallet, action: any, extra: any = {}) {
+  const p = await payloadFor(env, { ...deal, milestones, ...parties }, action, extra);
+  return w.signTypedData(p.domain, p.types as any, p.value);
+}
+
+describe('creating the escrow', () => {
+  it('waits for both parties to have registered a key for the deal', async () => {
+    const { s } = harness({ dealKey: async (u) => (u === 'b' ? buyerKey.address : null) });
+    await expect(s.provision(deal)).rejects.toThrow(/seller/);
+  });
+
+  it('creates it with the parties\' deal addresses, the SettlX seat and the base-unit money', async () => {
+    const { s, calls } = harness();
+    const r = await s.provision(deal);
+    const [, a] = calls.find((c) => c[0] === 'createDeal')!;
+    expect(a).toMatchObject({
+      dealId: chainDealId(deal.id), buyer: buyerKey.address, seller: sellerKey.address, platform: platform.address,
+      total: 1_000_000_000n, buffer: 100_000_000n, fee: 20_000_000n, contentHash: ethers.keccak256('0x'),
+    });
+    expect(r.contractId).toBe(chainDealId(deal.id));
+  });
+
+  it("creates a public fiat deal: its escrow is in its currency's mirror token", async () => {
+    const { s, calls } = harness();
+    await s.provision({ ...deal, rail: 'FIAT', privacy: 'PUBLIC' });
+    expect(calls.map((c) => c[0])).toContain('createDeal');
+  });
+
+  it('refuses a secure deal funded by bank transfer', async () => {
+    const { s, calls } = harness();
+    await expect(s.provision({ ...deal, rail: 'FIAT', privacy: 'SECURE' })).rejects.toThrow(/secure deals are in crypto/);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('funding and activating', () => {
+  it('issues devnet test funds, relays the buyer\'s permit, then activates with both signatures', async () => {
+    const { s, calls, stored } = harness();
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
+    stored.activate = {
+      BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
+      SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
+    };
+    await s.fund({ ...deal, escrowContractId: chainDealId(deal.id) });
+    expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
+    expect(calls[0][1]).toBe(buyerKey.address);
+    expect(calls[0][2]).toBe(1_100_000_000n);
+    expect(calls[1]).toEqual(['permitAndFund', chainDealId(deal.id), buyerKey.address, BigInt(deadline), stored.permit.BUYER.signature]);
+    expect(calls[2][2]).toBe(NONCE.activate);
+  });
+
+  async function signedFunding(stored: Record<string, any>) {
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
+    stored.activate = {
+      BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
+      SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
+    };
+  }
+
+  it('funds from what a deposit brought, with no test money', async () => {
+    const { s, calls, stored } = harness({ depositOpened: async () => true }, 'Active', 1_100_000_000n);
+    await signedFunding(stored);
+    await s.fund({ ...deal, escrowContractId: chainDealId(deal.id) });
+    expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+  });
+
+  it('waits for a deposit the buyer opened, rather than issuing test money', async () => {
+    const { s, calls, stored } = harness({ depositOpened: async () => true }, 'Active', 100_000_000n);
+    await signedFunding(stored);
+    await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) }))
+      .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 1_000_000_000n });
+    expect(calls).toEqual([]);
+  });
+
+  // Platform modes part B: a public deal is funded from its own deposit, on
+  // its own chain. No account pays for it and no test money tops it up.
+  it('a public deal that is short waits for its deposit: the account is never asked', async () => {
+    const fromAccount: any[] = [];
+    const { s, calls, stored } = harness({ fundFromAccount: async (...a) => { fromAccount.push(a); } }, 'Active', 100_000_000n);
+    await signedFunding(stored);
+    await expect(s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) }))
+      .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 1_000_000_000n });
+    expect(fromAccount).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('a public deal with no deposit opened is not given test money either', async () => {
+    const { s, calls, stored } = harness({ depositOpened: async () => false }, 'Active', 0n);
+    await signedFunding(stored);
+    await expect(s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) }))
+      .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 1_100_000_000n });
+    expect(calls).toEqual([]);
+  });
+
+  it('a public deal whose deposit has fully arrived is funded from it, with no top-up', async () => {
+    const fromAccount: any[] = [];
+    const { s, calls, stored } = harness({ fundFromAccount: async (...a) => { fromAccount.push(a); } }, 'Active', 1_100_000_000n);
+    await signedFunding(stored);
+    await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+    expect(fromAccount).toEqual([]);
+    expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+  });
+
+  it('a secure deal that is short is still topped up from the account', async () => {
+    const fromAccount: any[] = [];
+    const { s, stored } = harness({ fundFromAccount: async (_d, addr, missing) => { fromAccount.push([addr, missing]); } }, 'Active', 100_000_000n);
+    await signedFunding(stored);
+    await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+    expect(fromAccount).toEqual([[buyerKey.address, 1_000_000_000n]]);
+  });
+
+  it('refuses to fund before the buyer has signed the permit', async () => {
+    const { s } = harness();
+    await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/permit/);
+  });
+});
+
+describe('releasing a milestone', () => {
+  it('sends the seller\'s stored signature and a fresh SettlX signature, for the tranche', async () => {
+    const { s, calls, stored } = harness();
+    stored['release-1'] = { SELLER: { signature: await sig(sellerKey, { kind: 'release', seq: 1 }), meta: null } };
+    await s.releaseMilestone({ ...deal, escrowContractId: chainDealId(deal.id) }, 'm1', ['SELLER', 'SETTLX']);
+    const [, id, to, amount, nonce, sigs] = calls.find((c) => c[0] === 'releaseTo')!;
+    expect([id, to, amount, nonce]).toEqual([chainDealId(deal.id), sellerKey.address, 600_000_000n, NONCE.release(1)]);
+    const p = await payloadFor(env, { ...deal, milestones, ...parties }, { kind: 'release', seq: 1 });
+    const signers = sigs.map((x: string) => ethers.verifyTypedData(p.domain, p.types as any, p.value, x));
+    expect(signers.sort()).toEqual([sellerKey.address, platform.address].sort());
+  });
+
+  it('refuses when an approving party has not signed', async () => {
+    const { s } = harness();
+    await expect(s.releaseMilestone({ ...deal, escrowContractId: chainDealId(deal.id) }, 'm1', ['BUYER', 'SETTLX']))
+      .rejects.toThrow(/buyer/);
+  });
+});
+
+describe('charging the guaranty fund', () => {
+  it('pays the SettlX seat with the buyer\'s signature and SettlX\'s', async () => {
+    const { s, calls, stored } = harness();
+    stored['charge-2'] = { BUYER: { signature: await sig(buyerKey, { kind: 'charge', seq: 2 }, { chargeAmount: 150_000_000n }), meta: { amount: '150000000' } } };
+    await s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2);
+    const [, , to, amount, nonce] = calls.find((c) => c[0] === 'chargeBuffer')!;
+    expect([to, amount, nonce]).toEqual([platform.address, 150_000_000n, NONCE.charge(2)]);
+  });
+
+  it('charges a re-inspection with its own signature and nonce', async () => {
+    const { s, calls, stored } = harness();
+    stored['charge-2-1'] = { BUYER: { signature: await sig(buyerKey, { kind: 'charge', seq: 2, slot: 1 }, { chargeAmount: 90_000_000n }), meta: { amount: '90000000' } } };
+    await s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2, 1);
+    const [, , to, amount, nonce] = calls.find((c) => c[0] === 'chargeBuffer')!;
+    expect([to, amount, nonce]).toEqual([platform.address, 90_000_000n, NONCE.charge(2, 1)]);
+  });
+
+  it("does not take the first order's signature for a re-inspection", async () => {
+    const { s, stored } = harness();
+    stored['charge-2'] = { BUYER: { signature: await sig(buyerKey, { kind: 'charge', seq: 2 }, { chargeAmount: 150_000_000n }), meta: { amount: '150000000' } } };
+    await expect(s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2, 1)).rejects.toThrow(/buyer has not approved/);
+  });
+
+  it('refuses to charge before the buyer has agreed', async () => {
+    const { s } = harness();
+    await expect(s.charge({ ...deal, escrowContractId: chainDealId(deal.id) }, 2)).rejects.toThrow(/buyer has not approved/);
+  });
+});
+
+/** The caller's hold on the top-up row (securex/settlement.ts TopUpHold). */
+const hold = { id: 'row', claim: 'c1' };
+
+/** The buyer's account for a top-up, as a ledger entry and a list of hot-wallet transfers. */
+function account(o: { debited?: bigint; transfers?: Array<{ amount: bigint; standing: TransferStanding }> } = {}) {
+  const a = { debited: o.debited ?? 0n, sent: [...(o.transfers ?? [])], log: [] as unknown[][] };
+  const acct: TopUpAccount = {
+    debited: async () => a.debited,
+    debit: async (_d, seq, amount, hold) => { a.log.push(['debit', seq, amount, hold.claim]); a.debited = amount; },
+    transfers: async () => a.sent,
+    transfer: async (_d, seq, to, amount, hold) => {
+      a.log.push(['transfer', seq, to, amount, hold.claim]);
+      a.sent.push({ amount, standing: 'MINED' });
+    },
+    reverse: async (_d, seq, amount, hold) => { a.log.push(['reverse', seq, amount, hold.claim]); },
+  };
+  return { a, acct };
+}
+
+describe('topping the fund up', () => {
+  const t = { seq: 2, amount: 50_000_000n, permitDeadline: 9_999n, permitSignature: '0xp', topUpSignature: '0xs', hold };
+  const live = { ...deal, escrowContractId: chainDealId(deal.id) };
+
+  it('relays the permit and the top-up, paid from what the deal address holds', async () => {
+    const { s, calls } = harness({}, 'Active', 60_000_000n);
+    expect(await s.topUp(live, t)).toEqual({ txHash: '0xt', source: 'DEAL_ADDRESS' });
+    const [, dealId, owner, amount, deadline, permitSig, nonce, sig] = calls.find((c) => c[0] === 'permitAndTopUp')!;
+    expect([dealId, owner, amount, deadline, permitSig, nonce, sig])
+      .toEqual([live.escrowContractId, buyerKey.address, 50_000_000n, 9_999n, '0xp', NONCE.topUp(2), '0xs']);
+    expect(calls.some((c) => c[0] === 'devnetIssue')).toBe(false);
+  });
+
+  it("brings what is missing from the buyer's account on a secure deal, debited for this top-up", async () => {
+    const { a, acct } = account();
+    const { s } = harness({ topUpAccount: acct }, 'Active', 10_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
+    expect(a.log).toEqual([['debit', 2, 40_000_000n, 'c1'], ['transfer', 2, buyerKey.address, 40_000_000n, 'c1']]);
+  });
+
+  it('asks the escrow before any money moves, and moves none when it would refuse', async () => {
+    for (const state of ['Settled', 'Refunded']) {
+      const { a, acct } = account();
+      const { s, calls } = harness({ topUpAccount: acct }, state, 0n);
+      const e = await s.topUp(live, t).catch((x) => x);
+      expect(e).toBeInstanceOf(TopUpRefusedError);
+      expect(e.closed).toBe(true);
+      expect([a.log, calls.filter((c) => c[0] === 'permitAndTopUp')]).toEqual([[], []]);
+    }
+    const { a, acct } = account();
+    const { s } = harness({ topUpAccount: acct }, 'Active', 0n);
+    (s as any).d.sx.readDeal = async () => ({ buyer: sellerKey.address, state: 'Active' });
+    const e = await s.topUp(live, t).catch((x) => x);
+    expect(e).toBeInstanceOf(TopUpRefusedError);
+    expect(e.closed).toBe(false);
+    expect(a.log).toEqual([]);
+  });
+
+  it('sends nothing while an earlier transfer for the top-up may still land', async () => {
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [{ amount: 40_000_000n, standing: 'PENDING' }] });
+    const { s, calls } = harness({ topUpAccount: acct }, 'Active', 10_000_000n);
+    await expect(s.topUp(live, t)).rejects.toBeInstanceOf(TopUpSettlingError);
+    expect([a.log, calls.filter((c) => c[0] === 'permitAndTopUp')]).toEqual([[], []]);
+  });
+
+  it('sends again, under the one debit, only what an earlier transfer that failed did not bring', async () => {
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [{ amount: 40_000_000n, standing: 'FAILED' }] });
+    const { s } = harness({ topUpAccount: acct }, 'Active', 10_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
+    expect(a.log).toEqual([['transfer', 2, buyerKey.address, 40_000_000n, 'c1']]);
+  });
+
+  // N6: what a retry sends is measured on the ledger, never on the address balance.
+  it('delivers everything debited and not yet delivered, even when money reached the address between attempts', async () => {
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [
+      { amount: 15_000_000n, standing: 'MINED' }, { amount: 25_000_000n, standing: 'FAILED' },
+    ] });
+    // The address now holds 55: the top-up could land without the 25, but the 25 was debited for it.
+    const { s } = harness({ topUpAccount: acct }, 'Active', 55_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('ACCOUNT');
+    expect(a.log).toEqual([['transfer', 2, buyerKey.address, 25_000_000n, 'c1']]);
+  });
+
+  it('debits nothing and sends nothing when the address already holds the amount and nothing was debited', async () => {
+    const { a, acct } = account();
+    const { s } = harness({ topUpAccount: acct }, 'Active', 60_000_000n);
+    expect((await s.topUp(live, t)).source).toBe('DEAL_ADDRESS');
+    expect(a.log).toEqual([]);
+  });
+
+  it('never sends more for one top-up than was debited for it', async () => {
+    // 40 was debited and delivered, then left the address: sending it again would pay twice.
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [{ amount: 40_000_000n, standing: 'MINED' }] });
+    const { s, calls } = harness({ topUpAccount: acct }, 'Active', 10_000_000n);
+    await expect(s.topUp(live, t)).rejects.toBeInstanceOf(TopUpFundingError);
+    expect([a.log, calls.filter((c) => c[0] === 'permitAndTopUp')]).toEqual([[], []]);
+  });
+
+  it('uses test money on the devnet when there are no accounts', async () => {
+    const { s, calls } = harness({}, 'Active', 0n);
+    expect((await s.topUp(live, t)).source).toBe('TEST_MONEY');
+    const [, to, amount] = calls.find((c) => c[0] === 'devnetIssue')!;
+    expect([to, amount]).toEqual([buyerKey.address, 50_000_000n]);
+  });
+
+  it('tops a public deal up only from what its deal address holds', async () => {
+    const { s, calls } = harness({}, 'Active', 10_000_000n);
+    await expect(s.topUp({ ...live, privacy: 'PUBLIC' }, t)).rejects.toBeInstanceOf(DepositPendingError);
+    expect(calls.some((c) => c[0] === 'permitAndTopUp')).toBe(false);
+  });
+
+  // The confirmation of the first relay is lost: the escrow may or may not have
+  // taken it. The retry asks the escrow, and relays again only under the SAME
+  // nonce, so the nonce-once rule lets at most one of the two land.
+  it('retries a top-up whose confirmation was lost under the same nonce', async () => {
+    const { s, calls } = harness({}, 'Active', 60_000_000n);
+    const sx = (s as any).d.sx;
+    sx.permitAndTopUp = async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); throw new Error('no receipt within 40s'); };
+    await expect(s.topUp(live, t)).rejects.toBeInstanceOf(TopUpRelayError);
+    sx.permitAndTopUp = async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt2' }; };
+    expect(await s.topUp(live, t)).toEqual({ txHash: '0xt2', source: 'DEAL_ADDRESS' });
+    const nonces = calls.filter((c) => c[0] === 'permitAndTopUp').map((c) => c[6]);
+    expect(nonces).toEqual([NONCE.topUp(2), NONCE.topUp(2)]);
+  });
+
+  it('moves nothing and relays nothing when the escrow already took the nonce', async () => {
+    const { a, acct } = account();
+    const { s, calls } = harness({ topUpAccount: acct }, 'Active', 0n);
+    (s as any).d.sx.nonceUsed = async (_d: string, op: string, nonce: bigint) => op === 'TopUpBuffer' && nonce === NONCE.topUp(2);
+    expect(await s.topUp(live, t)).toEqual({ txHash: null, source: 'ALREADY_LANDED' });
+    expect(a.log).toEqual([]);
+    expect(calls.some((c) => c[0] === 'permitAndTopUp' || c[0] === 'devnetIssue')).toBe(false);
+  });
+
+  it('says a failure before anything was relayed is not a relay error', async () => {
+    const { s } = harness({}, 'Active', 0n);
+    await expect(s.topUp({ ...live, privacy: 'PUBLIC' }, t)).rejects.not.toBeInstanceOf(TopUpRelayError);
+  });
+});
+
+describe('what became of a pending top-up', () => {
+  const live = { ...deal, escrowContractId: chainDealId(deal.id) };
+
+  it('is landed when the escrow took its nonce, open while the escrow still takes top-ups', async () => {
+    const { s } = harness({ topUpAccount: account({ debited: 40_000_000n }).acct }, 'Active');
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'open' });
+    (s as any).d.sx.nonceUsed = async (_d: string, op: string) => op === 'TopUpBuffer';
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'landed' });
+  });
+
+  it('is void once the escrow closed with its nonce unused, and gives back what was debited and never delivered', async () => {
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [
+      { amount: 15_000_000n, standing: 'MINED' }, { amount: 25_000_000n, standing: 'FAILED' },
+    ] });
+    const { s } = harness({ topUpAccount: acct }, 'Settled');
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'void', returned: 25_000_000n, delivered: 15_000_000n });
+    // The 15 that reached the address is the sweep's to return once the top-up is no longer pending.
+    expect(a.log).toEqual([['reverse', 2, 25_000_000n, 'c1']]);
+  });
+
+  it('waits while a transfer for it may still land, even on a closed escrow', async () => {
+    const { a, acct } = account({ debited: 40_000_000n, transfers: [{ amount: 40_000_000n, standing: 'PENDING' }] });
+    const { s } = harness({ topUpAccount: acct }, 'Refunded');
+    expect(await s.resolveTopUp(live, 2, hold)).toEqual({ kind: 'settling' });
+    expect(a.log).toEqual([]);
+  });
+
+  it('proves it moved nothing only with no debit and the nonce unused, both read', async () => {
+    expect(await harness({ topUpAccount: account().acct }).s.topUpMovedNothing(live, 2)).toBe(true);
+    expect(await harness({ topUpAccount: account({ debited: 1n }).acct }).s.topUpMovedNothing(live, 2)).toBe(false);
+    const landed = harness({ topUpAccount: account().acct }).s;
+    (landed as any).d.sx.nonceUsed = async (_d: string, op: string) => op === 'TopUpBuffer';
+    expect(await landed.topUpMovedNothing(live, 2)).toBe(false);
+    const blind = harness({ topUpAccount: account().acct }).s;
+    (blind as any).d.sx.nonceUsed = async () => { throw new Error('rpc down'); };
+    await expect(blind.topUpMovedNothing(live, 2)).rejects.toThrow(/rpc down/);
+  });
+});
+
+describe('refunding and closing', () => {
+  it('refunds with the approvers\' signatures', async () => {
+    const { s, calls, stored } = harness();
+    stored.refund = { BUYER: { signature: await sig(buyerKey, { kind: 'refund' }), meta: null } };
+    await s.refund({ ...deal, escrowContractId: chainDealId(deal.id) }, ['BUYER', 'SETTLX']);
+    expect(calls.find((c) => c[0] === 'refundDeal')![2]).toBe(NONCE.refund);
+  });
+
+  it('reports what came back to the buyer once the deal has settled', async () => {
+    const { s } = harness({}, 'Settled');
+    expect(await s.close({ ...deal, escrowContractId: chainDealId(deal.id) })).toEqual({ txHash: '', amount: '80.0' });
+  });
+
+  it('refuses to close a deal the escrow has not settled', async () => {
+    const { s } = harness({}, 'Active');
+    await expect(s.close({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/Active/);
+  });
+});

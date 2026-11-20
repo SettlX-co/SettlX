@@ -86,6 +86,8 @@ export function securex(): SecurexConfigured | null {
     sx: connect({
       rpcUrl: rpcUrl!, escrow: escrow!, token: token!,
       registrarKey: registrarKey!, chainId,
+      // Devnet test money only (Securex.devnetIssue refuses other chains).
+      issuer: process.env.SECUREX_ISSUER || undefined,
     }),
     escrow: escrow!,
     token: token!,

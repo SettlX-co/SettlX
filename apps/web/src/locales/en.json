@@ -5,9 +5,9 @@
     "approvals": "Approvals",
     "disputes": "Disputes",
     "treasury": "Treasury",
-    "bankTransfers": "Bank Transfers",
+    "bankTransfers": "Account top-ups",
     "wallet": "Wallet",
-    "control": "Inspections",
+    "inspections": "Inspection orders",
     "templates": "Templates",
     "admin": "Users",
     "signOut": "Sign out",
@@ -18,7 +18,7 @@
     "menu": "Menu",
     "tagline": "Trade Escrow Platform",
     "securityTitle": "Non-custodial escrow",
-    "securityBody": "Funds are locked in a 2-of-3 multisig Soroban contract — SettlX never holds sole custody.",
+    "securityBody": "Money in a deal sits in an escrow contract that needs two of three signatures to move. Between deals, your account balance is held by SettlX.",
     "security": "Security",
     "options": "Options",
     "collapse": "Collapse sidebar",
@@ -26,7 +26,10 @@
     "verification": "Verification",
     "kyc": "Verification queue",
     "securex": "SecureX",
-    "vault": "Key vault"
+    "vault": "Key vault",
+    "howto": "How it works",
+    "profile": "Profile and bank",
+    "bankDesk": "Bank desk"
   },
   "common": {
     "loading": "Loading…",
@@ -181,17 +184,13 @@
     "none": "None",
     "funding": "Funding",
     "payout": "Payout",
-    "fundingMethod": "Funding method",
-    "payoutMethod": "Payout method",
-    "methodCrypto": "Crypto (automatic)",
-    "methodFiat": "Bank wire (manual)",
-    "fundingMethodHint": "Fiat: the buyer funds escrow via a tracked bank wire instead of an automatic deposit.",
-    "payoutMethodHint": "Fiat: the seller is still paid on-chain, plus a wire is queued for the operator to send manually.",
     "refundWindow": "Auto-refund window",
     "days14": "14 days",
     "days30": "30 days",
     "days60": "60 days",
     "days90": "90 days",
+    "days120": "120 days",
+    "days180": "180 days (6 months)",
     "onboardingTitle": "New here? Here's the fast path.",
     "onboardingBody": "Hit \"New deal\", pick your seller, describe the goods — or use \"Fill with AI\" to auto-complete the form. That's enough to send it to the seller; anything else (Incoterm, multiple milestones, supporting documents) can be added from the deal's page once they've accepted.",
     "onboardingTitleSeller": "New here? Here's how it works.",
@@ -229,7 +228,11 @@
       "awaitingActivation": "Awaiting activation",
       "inProgress": "In progress",
       "disputed": "Disputed",
-      "claimRefund": "Refund available — claim it"
+      "claimRefund": "Refund available — claim it",
+      "fundOnChain": "Fund this deal on its chain",
+      "awaitingFundingOnChain": "Waiting for the buyer to fund on the deal’s chain",
+      "payByWire": "Pay this deal by bank wire",
+      "awaitingWire": "Waiting for the buyer’s wire"
     },
     "lcMode": "Issue as Letter of Credit",
     "lcModeHint": "Generates a formal documentary credit for this deal.",
@@ -268,13 +271,48 @@
       "ENERGY": "Energy",
       "OTHER": "Other"
     },
-    "goVerify": "Verify my identity"
+    "goVerify": "Verify my identity",
+    "hsCode": "HS code of the goods",
+    "hsCodeInvalid": "An HS code is 6 digits (or 8 or 10 for a national tariff).",
+    "originCountry": "Goods leave from",
+    "destinationCountry": "Goods go to",
+    "complianceHint": "Required by anti-money-laundering rules. Kept in the deal's compliance record, which only compliance can open.",
+    "sortBy": "Sort by",
+    "sortNewest": "Newest first",
+    "sortBuyer": "Buyer A–Z",
+    "sortSeller": "Seller A–Z",
+    "rail": "Settlement rail",
+    "pickRail": "Pick a rail",
+    "railOnly": "Settled in {{rail}}: the one rail you both deal on.",
+    "railSecure": "Crypto, through your private account",
+    "railSecureHint": "A private deal is settled in crypto through your private account: there is nothing more to choose.",
+    "currency": "Currency",
+    "pickCurrency": "Pick a currency",
+    "refundAccount": "Refund account",
+    "pickAccount": "Pick a verified account",
+    "noVerifiedAccount": "You have no verified bank account in {{currency}}.",
+    "accountsAwaiting": "Your {{currency}} account is waiting for SettlX to verify it.",
+    "goToBankAccounts": "Open my bank accounts",
+    "chain": "Network",
+    "refundWallet": "Refund wallet",
+    "refundWalletHint": "If the deal is refunded, the money returns to this address on the network above.",
+    "walletInvalidFor": "This is not a valid address on {{chain}}.",
+    "sellerPendingSecure": "Waiting for SettlX to enable private dealing for this seller.",
+    "profileLoadFailed": "Your profile could not be loaded: close this window and try again.",
+    "noChainAvailable": "No blockchain is available for crypto deals right now.",
+    "currenciesLoadFailed": "The bank's currencies could not be loaded.",
+    "retry": "Try again",
+    "sellerUnavailable": "Not available: not in your mode",
+    "noSellersInMode": "No seller in your mode (public or private) yet: invite one.",
+    "feeApplies": "Deal fee {{pct}}%, set by SettlX, plus {{transfer}}% on each deposit and payout.",
+    "dealFee": "Deal fee"
   },
   "security": {
     "title": "Security",
     "subtitle": "Add a second factor so your password alone isn't enough to sign in.",
-    "statusEnabled": "Two-factor authentication is on — {{count}} factor(s) registered.",
-    "statusDisabled": "Two-factor authentication is off. Set up an authenticator app below.",
+    "statusEnabled_one": "Two-factor authentication is on — {{count}} factor registered.",
+    "statusEnabled_other": "Two-factor authentication is on — {{count}} factors registered.",
+    "statusDisabled": "Two-factor authentication is off.",
     "appsHeading": "Authenticator apps",
     "authenticatorApp": "Authenticator app",
     "addedOn": "added {{date}}",
@@ -297,7 +335,8 @@
     "download": "Download",
     "savedContinue": "I've saved these",
     "recoveryHeading": "Recovery codes",
-    "recoveryRemaining": "{{count}} unused code(s) remaining.",
+    "recoveryRemaining_one": "{{count}} unused code remaining.",
+    "recoveryRemaining_other": "{{count}} unused codes remaining.",
     "recoveryNone": "No recovery codes left — generate a new set so you're not locked out if you lose your authenticator.",
     "regenerate": "Generate new codes",
     "regenConfirmTitle": "Generate new recovery codes?",
@@ -320,7 +359,16 @@
     "passkeyEnrolledToast": "Passkey added.",
     "confirmWithPassword": "Enter your current password to confirm",
     "confirmWithPasskey": "Use your passkey instead",
-    "removedLastToast": "Factor removed. Two-factor authentication is now off for this account."
+    "removedLastToast": "Factor removed. Two-factor authentication is now off for this account.",
+    "twoFactorTitle": "Two-factor authentication",
+    "twoFactorChoose": "Choose one: a passkey or an authenticator app. You do not need both.",
+    "twoFactorChooseMore": "You can add the other method as a backup, in case you lose the device you set up first.",
+    "twoFactorOperator": "Operator accounts need a passkey. An authenticator app can be added as a backup, not instead.",
+    "recommended": "Recommended",
+    "required": "Required",
+    "backupOnly": "Backup only",
+    "passkeyVaultNote": "It is also what unlocks your key vault, which you need in order to trade.",
+    "or": "or"
   },
   "control": {
     "title": "Inspector workspace",
@@ -375,11 +423,21 @@
     "sellerAcceptedHint": "Seller accepted — finalise below to provision & fund escrow.",
     "timelockExpiredHint": "The refund window has passed with no release.",
     "claimTimelockRefund": "Claim refund",
+    "cancelDeal": "Cancel deal",
+    "cancel": {
+      "title": "Cancel this deal?",
+      "message": "The deal is called off for good: it cannot be reopened. Nothing has been funded into its escrow yet.",
+      "publicRefund": "Anything you already deposited for it is refunded to your refund wallet on {{chain}}, less the 0.2% transfer fee. Your key vault may ask you to sign the refund permit first.",
+      "secureRefund": "Anything you already deposited for it goes back to your SecureX account.",
+      "confirm": "Cancel the deal",
+      "keep": "Keep the deal",
+      "notCancellable": "This deal can no longer be cancelled: its escrow is funded, or being funded. Once it is funded, a refund ends it.",
+      "fiatRefund": "What arrived goes back to your refund account, less 0.2%. Your key vault may ask you to sign the refund permit first."
+    },
     "banner": {
       "buyerCanSubmit": "Ready to send — review the details below, then submit to the seller.",
       "sellerCanRespond": "This deal is waiting for you — accept it to move forward, or decline it.",
       "buyerCanClaimTimelock": "The refund window passed with no release — you can claim your funds back now.",
-      "buyerAwaitingFiatFunding": "Fund this deal by bank wire below to activate the escrow.",
       "operatorCanFinalise": "The seller has accepted — finalise in the Governance tab to provision and fund escrow.",
       "draft": "Draft — not visible to the seller yet.",
       "buyerAwaitingSeller": "Sent to the seller — waiting for them to accept or decline.",
@@ -392,14 +450,10 @@
       "completed": "Complete — all funds have been settled.",
       "cancelled": "This deal was cancelled.",
       "refunded": "This deal was refunded to the buyer.",
-      "default": "No action needed right now."
+      "default": "No action needed right now.",
+      "buyerFundsOnChain": "Fund this deal on {{chain}} below, then approve funding.",
+      "buyerPaysByWire": "Pay this deal by bank wire below, then approve funding once it has arrived."
     },
-    "fundByWireHeading": "Fund this deal by bank wire",
-    "fundByWireSubtitle": "This deal is set up for fiat funding — the escrow activates once your wire is confirmed.",
-    "amountDueHint": "Total due: {{amount}} {{currency}} (invoice + fee + 10% buffer)",
-    "requestTransfer": "Request bank transfer",
-    "transferRequested": "Bank transfer request created — see the wire details below.",
-    "myTransfersForDeal": "My transfers for this deal",
     "invoice": "Invoice",
     "fee": "Fee",
     "asset": "Asset",
@@ -476,7 +530,22 @@
     "controlDeliveryNote": "Delivery note",
     "controlContents": "Container contents",
     "controllerPaid": "Inspector paid {{amount}} USDC",
-    "thresholdMetNotExecuted": "Approvals are complete but the on-chain step has not executed. It needs to be retried by SettlX."
+    "thresholdMetNotExecuted": "Everyone needed has approved, but the step has not run yet. Anyone who approved can finish it.",
+    "securexBadge": "Settles on SecureX",
+    "securexHint": "Buyer and seller approve money steps by signing with their key vault; SettlX cannot sign for them.",
+    "finishNow": "Finish it now",
+    "securexTx": "SecureX tx {{hash}}",
+    "erasedTitle": "This deal has been erased",
+    "erasedBody": "It closed with nothing left to pay out, and on {{date}} its key was destroyed: its description, terms, documents and history can no longer be read by anyone, not you, not the other party, not SettlX. What the law requires (who traded, when, and the amounts moved) is kept by SettlX compliance alone, for the legal retention period, and then destroyed.",
+    "acceptModalTitle": "Accept this deal",
+    "acceptFiatHint": "Choose the verified bank account in {{currency}} you want to be paid into.",
+    "acceptCryptoHint": "Give the wallet address on {{chain}} you want to be paid at.",
+    "payoutAccount": "Pay me into",
+    "payoutWallet": "Payout wallet",
+    "fundedPaidOn": "Funded and paid on {{chain}}",
+    "acceptPermitHint": "Accepting asks your key vault to sign a payout permit, once: it lets SettlX pay what the deal releases to you on to this wallet on {{chain}}, and nowhere else.",
+    "fundedPaidByWire": "Funded and paid by bank wire",
+    "acceptFiatPermitHint": "Accepting asks your key vault to sign a payout permit, once: it lets SettlX wire what the deal releases to you to this account, and nowhere else."
   },
   "wallet": {
     "title": "Wallet",
@@ -510,6 +579,7 @@
     "tabCrypto": "Crypto deposit",
     "tabBank": "Bank transfer",
     "cryptoHint": "Send USDC or EURC (Stellar testnet) to this address from any external wallet. Funds appear automatically once the transaction settles.",
+    "cryptoHintSecurex": "Send the mirror asset to this address on SecureX. Do not send Stellar or any other chain's assets here — this address exists only on SecureX, and anything sent from another chain is lost.",
     "recentDeposits": "Recent deposits",
     "noDeposits": "No deposits yet.",
     "bankNote": "Note (optional)",
@@ -547,22 +617,17 @@
     "escrowTvlUsdc": "Escrow TVL (USDC)",
     "escrowTvlEurc": "Escrow TVL (EURC)",
     "tvlHint": "Sum of current SAC balances across active escrows, not the static funded amount.",
-    "activeDeals": "Active deals with funded escrow",
+    "activeDeals": "Active deals escrowed in USDC",
     "feeAccount": "Platform fee account"
   },
   "bankTransfers": {
-    "heading": "Bank transfers",
+    "heading": "Account top-ups by wire",
     "subtitle": "Manual reconciliation queue — match each request against the real bank statement before confirming.",
     "noPending": "No pending transfer requests.",
     "reference": "Reference",
     "requester": "Requester",
     "deal": "Deal",
-    "payout": "Payout",
-    "deposit": "Deposit",
     "accountTopUp": "Account top-up",
-    "markWired": "Mark wired",
-    "amount": "Amount",
-    "note": "Note",
     "submitted": "Submitted",
     "confirm": "Confirm",
     "reject": "Reject",
@@ -748,7 +813,7 @@
     "missionFee": "Mission fee (USDC)",
     "create": "Create account",
     "importCsv": "Import CSV",
-    "csvHint": "Columns: email,name,party,country,homePorts,zones,productTypes,missionFee — the last four are pipe-separated (e.g. SNDKR|INNML) and only used for party=INSPECTOR.",
+    "csvHint": "Columns: email,name,party,country,productTypes — party is BUYER or SELLER; productTypes is pipe-separated (e.g. AGRI|TEXTILE) and only used for a seller.",
     "directory": "Directory",
     "none": "No account created yet.",
     "rating": "Rating",
@@ -762,7 +827,41 @@
     "growthTitle": "User base growth",
     "growthRange": "{{from}} – {{to}}",
     "byRole": "By role",
-    "byCountry": "By country"
+    "byCountry": "By country",
+    "bankCurrenciesTitle": "Bank currencies",
+    "bankCurrenciesHint": "Each listed currency is held by one partner bank. A user can add a bank account in any of them. A new deal can be in a currency only once its mirror token is deployed.",
+    "bankCurrenciesNone": "No currency yet.",
+    "removeCurrency": "Remove {{code}}",
+    "currencyCode": "Currency code (3 letters)",
+    "addCurrency": "Add",
+    "fees": {
+      "title": "Fees",
+      "hint": "The deal fees SettlX charges. A change applies to deals created afterwards: each deal keeps the fee it was created with.",
+      "secure": "Deal fee, private deals",
+      "secureHint": "Charged on each private (secure) deal.",
+      "public": "Deal fee, public deals",
+      "publicHint": "Charged on each public deal.",
+      "transfer": "Transfer fee",
+      "transferHint": "Fixed by the Ethereum deposit and payout contracts: it applies to every deposit and every payout, for everyone, and cannot be changed here.",
+      "save": "Save",
+      "saved": "Fee saved.",
+      "invalid": "A percentage from {{min}} to {{max}}, with two decimals at most."
+    },
+    "currencies": {
+      "code": "Currency",
+      "bank": "Bank",
+      "token": "Mirror token",
+      "pickBank": "Pick a bank",
+      "bankFor": "Bank holding {{code}}",
+      "bankInactive": "inactive",
+      "moved": "{{code}} moved. Deals already made keep their bank.",
+      "offered": "Offered",
+      "notOffered": "Not offered",
+      "tokenMissing": "Token missing — not offered for new deals",
+      "tokenHint": "Deploy it with",
+      "inUseToken": "{{code}} has a mirror token: it stays listed.",
+      "inUseDeal": "A deal that is not over is in {{code}}: remove it once those deals are over."
+    }
   },
   "lc": {
     "tabTitle": "Letter of Credit",
@@ -796,7 +895,7 @@
     "documentType": "Document type",
     "documentNumber": "Document number",
     "documentTitle": "Identity document",
-    "documentHint": "A passport or national ID. Stored encrypted and readable only by SettlX.",
+    "documentHint": "The photo page of your passport, or both sides of your national ID card. A clear photo or scan, PDF, JPEG, PNG or WebP. Stored encrypted and readable only by SettlX.",
     "documentOnFile": "Document received",
     "chooseFile": "Choose file",
     "documentUploaded": "Document uploaded.",
@@ -819,7 +918,12 @@
       "APPROVED": "You are verified and can create deals.",
       "REJECTED": "Your submission was not accepted. Correct the details below and submit again.",
       "NOT_APPLICABLE": ""
-    }
+    },
+    "unsupportedType": "Upload a PDF, or a JPEG, PNG or WebP photo of the document.",
+    "sideFront": "Front of the card",
+    "sideBack": "Back of the card (with the lines of <<<)",
+    "sidePassport": "Passport photo page",
+    "replaceFile": "Replace"
   },
   "kycQueue": {
     "title": "Verification queue",
@@ -842,11 +946,1306 @@
       "passport": "Passport",
       "national_id": "National ID"
     },
-    "awaitingSettlx": "Awaiting review by SettlX."
+    "awaitingSettlx": "Awaiting review by SettlX.",
+    "viewDocument": "View ID",
+    "documentTitle": "Identity document — {{name}}",
+    "documentLogged": "Opening this document is recorded in the audit log.",
+    "documentFailed": "Could not open the document.",
+    "documentIntegrity": "The stored file does not match what was uploaded, so it is not shown. Ask the applicant to upload it again.",
+    "erase": "Erase identity data",
+    "eraseTitle": "Erase identity data — {{name}}",
+    "eraseBody": "This deletes the ID scan and every personal detail on this application. It cannot be undone. The audit log keeps that an application existed, when it was decided, and this erasure. The account cannot trade again until it is verified anew.",
+    "eraseReason": "Reason (recorded in the audit log)",
+    "eraseReasonRequired": "A reason is required.",
+    "eraseConfirm": "Erase permanently",
+    "cancel": "Cancel",
+    "erased": "Identity data erased.",
+    "eraseFailed": "Could not erase the data.",
+    "notDeletable": "This document was stored on a public network before storage moved, and cannot be deleted from here. Nothing was erased.",
+    "erasedNote": "Identity data erased. Only the record that an application existed is kept.",
+    "viewFront": "View front",
+    "viewBack": "View back",
+    "check": {
+      "title": "Document check",
+      "running": "Reading the document…",
+      "error": "The document check could not run. Open the scan and check it by eye.",
+      "rerun": "Check again",
+      "rerunStarted": "Checking the document again.",
+      "rerunFailed": "Could not start the check.",
+      "checkDigitsOk": "MRZ check digits correct",
+      "checkDigitsFailed": "MRZ check digits do not add up",
+      "readFrom": {
+        "front": "read from the front",
+        "back": "read from the back"
+      },
+      "readOnDocument": "On the document: {{name}}, born {{dob}}, expires {{expiry}}",
+      "unreadableHint": "No machine-readable zone was found. The photo may be blurred, cropped or of the wrong side. Check the scan by eye, or ask for a clearer one.",
+      "verdict": {
+        "consistent": "Matches the details",
+        "needs_attention": "Needs a closer look",
+        "unreadable": "Could not read it"
+      },
+      "field": {
+        "name": "Name",
+        "dateOfBirth": "Birth date",
+        "documentNumber": "Number",
+        "country": "Country",
+        "documentType": "Type",
+        "expiry": "Expiry"
+      },
+      "agreement": {
+        "match": "matches",
+        "partial": "partly",
+        "mismatch": "differs",
+        "not_given": "not typed",
+        "not_on_document": "not on document"
+      },
+      "expiry": {
+        "valid": "valid",
+        "expired": "expired",
+        "unknown": "unknown"
+      }
+    },
+    "sanctions": {
+      "title": "Sanctions screen",
+      "status": {
+        "clear": "No match",
+        "review": "Possible match",
+        "unavailable": "Lists not loaded"
+      },
+      "notScreened": "Not screened yet",
+      "rescreen": "Screen again",
+      "screenFailed": "Could not screen.",
+      "stale": "A list is more than three days old.",
+      "similarity": "{{pct}}% name similarity",
+      "birthYear": {
+        "match": "birth year matches",
+        "differs": "birth year differs",
+        "unknown": "no birth year to compare"
+      },
+      "nationality": {
+        "match": "nationality matches",
+        "differs": "nationality differs",
+        "unknown": "no nationality to compare"
+      },
+      "against": "matched on \"{{name}}\"",
+      "discounted": "discounted: different birth year",
+      "reviewHint": "Open each listed entry at its source and confirm the applicant is not that person or company. Approving needs a written reason, which is kept in the audit log.",
+      "reasonRequired": "This application has a possible sanctions match or has not been screened. Write in the reason box why you are approving.",
+      "listsAsOf": "Sanctions lists as of: {{lists}}",
+      "listsNotReady": "The sanctions lists have not loaded yet, so every application shows as not screened."
+    },
+    "viewSelfie": "View selfie",
+    "liveness": {
+      "title": "Selfie check",
+      "notDone": "Not done",
+      "verdict": {
+        "passed": "Live person",
+        "failed": "Not confirmed"
+      },
+      "document": {
+        "match": "Face matches document",
+        "uncertain": "Face may match document",
+        "no_match": "Face does not match document",
+        "no_document_face": "No face found on document"
+      },
+      "detail": "{{steps}} of {{total}} instructions seen · same face distance {{same}} · document distance {{doc}} (lower is closer)"
+    },
+    "kyb": {
+      "applicant": "Applicant: {{name}}",
+      "registry": "Company register",
+      "notChecked": "Not checked",
+      "checking": "Checking…",
+      "foundIn": "Found: {{source}}",
+      "source": {
+        "GLEIF": "GLEIF (LEI)",
+        "SIRENE": "French register (SIRENE)",
+        "COMPANIES_HOUSE": "Companies House",
+        "null": "—"
+      },
+      "companyStatus": {
+        "active": "Active",
+        "inactive": "No longer active",
+        "unknown": "Status unknown"
+      },
+      "name": "Name",
+      "number": "Number",
+      "agree": {
+        "match": "matches",
+        "partial": "close",
+        "mismatch": "differs",
+        "unknown": "not compared",
+        "undefined": "not compared"
+      },
+      "reason": {
+        "not_found": "Not found in a free registry",
+        "lookup_failed": "Registry could not be reached",
+        "no_identifier": "Nothing to look up"
+      },
+      "recheck": "Look up again",
+      "readExtract": "Check the company against the registry extract it uploaded.",
+      "noDocuments": "none yet",
+      "declared": "The applicant declared that the owners listed are everyone holding 25% or more.",
+      "notDeclared": "The applicant has not declared that the owners listed are complete.",
+      "noPeople": "No owner or director listed yet.",
+      "incomplete": "Company file incomplete: missing {{items}}.",
+      "registryReasonRequired": "No registry confirmed this company: write how you confirmed it from its registry extract before approving."
+    },
+    "pep": {
+      "title": "Politically exposed persons",
+      "status": {
+        "clear": "No match",
+        "review": "Possible PEP",
+        "unavailable": "Not screened"
+      },
+      "reviewHint": "A PEP is allowed, with more care: check who it is, where the money comes from, and record why you approve.",
+      "reasonRequired": "Someone here may be a politically exposed person, or was not screened: write who it is and why you approve.",
+      "dataAsOf": "PEP data (OpenSanctions) from {{date}} · {{count}} people",
+      "notReady": "PEP data not loaded yet",
+      "disabled": "PEP screening is switched off"
+    }
   },
   "auth": {
     "passkeyRequiredTitle": "Sign in with your passkey",
     "passkeyRequiredBody": "This deployment requires operators to sign in with a security key or biometrics. You signed in with a password, so operator actions are refused until you sign in again with your passkey.",
     "passkeyRequiredAction": "Sign out and use my passkey"
+  },
+  "howto": {
+    "title": "How SettlX works",
+    "subtitle": "Everything you need for your first trade, in the order you will need it.",
+    "glanceLabel": "At a glance",
+    "glance": [
+      {
+        "title": "Start here",
+        "body": "Register, verify your company, turn on two-factor authentication, and create your key vault."
+      },
+      {
+        "title": "Agree the deal",
+        "body": "The buyer proposes the terms and milestones. The seller accepts."
+      },
+      {
+        "title": "Fund it",
+        "body": "The buyer pays the price plus a 10% guaranty fund into the deal’s own escrow."
+      },
+      {
+        "title": "Get paid",
+        "body": "Each milestone is released on two of three approvals. Nobody moves the money alone."
+      }
+    ],
+    "sections": [
+      {
+        "id": "setup",
+        "eyebrow": "New here? Start here",
+        "title": "Your first steps",
+        "steps": [
+          {
+            "title": "Create your account",
+            "body": "Open the invitation link you were sent, or choose New to SettlX? on the sign-in page. Your account belongs to your company, and you sign in with your email and password."
+          },
+          {
+            "title": "Verify your company",
+            "body": "Open Verification and complete the checks. Trading opens once your company is verified, and your counterparty goes through the same checks."
+          },
+          {
+            "title": "Turn on two-factor authentication",
+            "body": "Open the account menu at the bottom of the sidebar and choose Security. Pick ONE method: a passkey — your fingerprint, face or PIN — or an authenticator app on your phone. You do not need both. A passkey is recommended, because it is also what unlocks your key vault in the next step."
+          },
+          {
+            "title": "Create your key vault",
+            "body": "Open Key vault and choose Create vault with passkey. The vault generates the keys you sign deals with: your passkey unlocks it, and SettlX cannot. You are shown a recovery share once — save it outside this browser, in a password manager or on paper."
+          }
+        ]
+      },
+      {
+        "id": "session",
+        "eyebrow": "Every session",
+        "title": "Each time you sign in",
+        "steps": [
+          {
+            "title": "Unlock your vault",
+            "body": "Open Key vault and choose Unlock with passkey. The vault opens for this browser tab only, so a new tab or a reload asks again. That is deliberate: the key is never left open longer than you are using it."
+          }
+        ]
+      },
+      {
+        "id": "agree",
+        "eyebrow": "Buyer and seller",
+        "title": "Agree a deal",
+        "steps": [
+          {
+            "title": "Buyer — create the deal",
+            "body": "In Deals, choose New deal. Describe the goods, the amount and currency, and the milestones: the stages at which money is released, for example on loading and on arrival."
+          },
+          {
+            "title": "Buyer — submit it to the seller",
+            "body": "Choose Submit to seller. The deal shows as Proposed until the seller responds."
+          },
+          {
+            "title": "Seller — accept or decline",
+            "body": "The seller reviews the terms and chooses Accept deal. Declining sends the deal back to the buyer to revise."
+          }
+        ]
+      },
+      {
+        "id": "fund",
+        "eyebrow": "Buyer",
+        "title": "Fund the deal",
+        "steps": [
+          {
+            "title": "What you pay",
+            "body": "The price plus a 10% guaranty fund; the deal shows the exact total due. The fund pays the 2% platform fee and the deal’s own costs, such as inspection or customs. Whatever it does not use comes back to you when the deal closes."
+          },
+          {
+            "title": "How you pay",
+            "body": "On SecureX, open a deposit from the deal page: pay with Stellar, or from an Ethereum wallet such as MetaMask, and send the amount shown (on the devnet, one click sends it for you). Once it has arrived, approve finalisation: you sign once in your browser and the deal is funded and activated, with no gas to pay on SecureX. Afterwards either party can withdraw what they hold to a Stellar account or an Ethereum address. Each way costs 0.2%. On Stellar deals, pay by crypto deposit to the deal’s escrow, or by bank wire for deals set up for fiat."
+          },
+          {
+            "title": "Where your money sits",
+            "body": "In an escrow that belongs to this one deal. Moving any of it takes two of three approvals — the buyer, the seller and SettlX."
+          }
+        ]
+      },
+      {
+        "id": "deliver",
+        "eyebrow": "Milestone by milestone",
+        "title": "Delivery and payment",
+        "steps": [
+          {
+            "title": "Seller — claim delivery",
+            "body": "When a milestone is done, the seller chooses Claim delivered on it. It then shows as Delivered — awaiting review."
+          },
+          {
+            "title": "Buyer — review",
+            "body": "The buyer checks the documents and approves the milestone, or disputes it and gives a reason."
+          },
+          {
+            "title": "Release",
+            "body": "An approved milestone is released on two of three approvals. The seller receives the full milestone amount: costs come out of the guaranty fund, never out of the price."
+          },
+          {
+            "title": "Completion",
+            "body": "When the last milestone is paid, the deal completes and the unused part of the guaranty fund returns to the buyer."
+          }
+        ]
+      },
+      {
+        "id": "problems",
+        "eyebrow": "Disputes and refunds",
+        "title": "If something goes wrong",
+        "steps": [
+          {
+            "title": "Dispute a milestone",
+            "body": "Either side can dispute a milestone and say why. SettlX reviews it and decides between releasing to the seller and refunding the buyer — and that decision still needs a second approval before any money moves."
+          },
+          {
+            "title": "The refund date",
+            "body": "Every deal has a refund date. If nothing has been released by then, the buyer can choose Claim refund on the deal and recover the money."
+          }
+        ]
+      }
+    ],
+    "feesTitle": "What it costs",
+    "fees": [
+      {
+        "label": "Platform fee",
+        "value": "2%",
+        "note": "Of the deal, paid by the buyer, out of the guaranty fund."
+      },
+      {
+        "label": "Guaranty fund",
+        "value": "10%",
+        "note": "On top of the price. Covers the fee and the deal’s costs; the rest is returned."
+      },
+      {
+        "label": "Bringing money onto SecureX from another chain",
+        "value": "0.2%",
+        "note": ""
+      },
+      {
+        "label": "Taking it back off",
+        "value": "0.2%",
+        "note": ""
+      }
+    ],
+    "feesNote": "Moving money between the parties inside a deal costs nothing extra.",
+    "privacyTitle": "Your privacy",
+    "privacy": [
+      "Your documents are encrypted, each with its own key.",
+      "The public ledger shows amounts and dates — never who you are, what you ship, or where it goes.",
+      "Every deal uses new addresses, so your deals cannot be linked to one another.",
+      "SettlX can open your documents, because it has to in order to settle a dispute. Every access is logged."
+    ],
+    "demoTitle": "See a settlement happen",
+    "demoBody": "Your real deals settle on SecureX too. This screen plays a whole settlement in one tab, showing the buyer, the seller and SettlX side by side — useful for seeing who signs what before your first deal.",
+    "helpTitle": "When something looks wrong",
+    "help": [
+      {
+        "q": "“Your key vault is locked”",
+        "a": "Open Key vault and choose Unlock with passkey. Each browser tab unlocks separately."
+      },
+      {
+        "q": "“Register a passkey in Security first”",
+        "a": "Your vault is opened by a passkey, so add one under Security before creating the vault."
+      },
+      {
+        "q": "“The passkey setup was cancelled or timed out”",
+        "a": "The device prompt closed before you answered it. Try again and respond straight away."
+      },
+      {
+        "q": "“Your session expired”",
+        "a": "Sign in again. Nothing in progress is lost: your deals are kept on the server and on the chain."
+      },
+      {
+        "q": "I have lost my passkey",
+        "a": "This browser and SettlX’s share can restore your vault together. If you have lost both your passkey and this browser, you need the recovery share you saved when you created the vault."
+      }
+    ]
+  },
+  "firstSteps": {
+    "title": "Your first steps",
+    "progress": "{{done}} of {{total}} done",
+    "hide": "Hide for now",
+    "done": "Done",
+    "inReview": "In review",
+    "needsAttention": "Needs attention",
+    "go": "Go",
+    "account": {
+      "title": "Create your account",
+      "body": "You are signed in — this one is done."
+    },
+    "verify": {
+      "title": "Verify your company",
+      "body": "Trading opens once your company is verified. It takes a few minutes to submit."
+    },
+    "twoFactor": {
+      "title": "Turn on two-factor authentication",
+      "body": "Choose a passkey or an authenticator app. A passkey is recommended: it also unlocks your key vault."
+    },
+    "vault": {
+      "title": "Create your key vault",
+      "body": "Your vault generates the keys you sign deals with. Only your passkey opens it — SettlX cannot.",
+      "needsPasskey": "Needs a passkey first — add one under two-factor authentication."
+    },
+    "firstDealBuyer": {
+      "title": "Create your first deal",
+      "body": "Choose New deal, set the terms and milestones, and submit it to your seller."
+    },
+    "firstDealSeller": {
+      "title": "Accept your first deal",
+      "body": "When a buyer sends you a deal, it appears here. Review the terms and accept it."
+    },
+    "guide": "How it works, step by step"
+  },
+  "selfie": {
+    "title": "Selfie check",
+    "hint": "A short check that you are the person on the document. The camera opens and asks you to look straight, then turn your head. Use good light and keep only your face in view. The photos are checked by SettlX and stored encrypted.",
+    "start": "Start the selfie check",
+    "tryAgain": "Try again",
+    "checking": "Checking…",
+    "done": "Selfie check done",
+    "progress": "Step {{step}} of {{total}}",
+    "step": {
+      "straight": "Look straight at the camera",
+      "turn_left": "Turn your head to your left",
+      "turn_right": "Turn your head to your right"
+    },
+    "retry": {
+      "no_face": "We could not see your face in every photo. Use better light, hold the camera at eye level, and try again.",
+      "several_faces": "Another face was in view. Make sure you are alone in the picture and try again.",
+      "not_confirmed": "We could not confirm the check. Follow each instruction while the countdown runs, and try again."
+    },
+    "expired": "The check took too long. Start it again.",
+    "noCamera": "The camera could not be opened. Allow camera access for this site in your browser, then try again.",
+    "documentFirst": "Upload your identity document first.",
+    "failed": "The selfie check could not be completed. Try again."
+  },
+  "rails": {
+    "heading": "Money in and out",
+    "fundHeading": "Fund this deal",
+    "position": "Your deal address holds {{balance}} of the {{needed}} {{asset}} this deal needs (the price plus the 10% guaranty fund).",
+    "openDeposit": "Fund it with a Stellar payment",
+    "sendExactly": "Send {{amount}} {{asset}} on the Stellar test network to this account:",
+    "toAccount": "Account:",
+    "assetIssuer": "{{asset}} issued by:",
+    "feeNote": "0.2% ({{fee}}) is kept as a fee; {{net}} {{asset}} reaches your deal address.",
+    "received": "Received so far: {{received}} {{asset}}.",
+    "devnetPay": "Send it from the devnet test wallet",
+    "depositCredited": "Deposit received: {{credited}} {{asset}} is on your deal address.",
+    "readyToFinalise": "Your deposit has arrived. Approve finalisation to fund and start the deal.",
+    "showBalance": "Show what I hold on this deal",
+    "youHold": "Your deal address holds {{balance}} {{asset}}.",
+    "amount": "Amount ({{asset}})",
+    "withdraw": "Withdraw",
+    "testAccount": "Create a test Stellar account to receive it",
+    "withdrawalLine": "{{amount}} {{asset}} ({{net}} paid out) to",
+    "status": {
+      "REQUESTED": "Waiting",
+      "BURNED": "Paying out",
+      "PAID": "Paid",
+      "FAILED": "Not done",
+      "STUCK": "Delayed, SettlX is on it",
+      "RETURNED": "Returned to your account"
+    },
+    "subtitleBoth": "This deal settles on SecureX. Money comes in from Stellar or Ethereum and goes back out to either, in USDC. Each way costs 0.2%.",
+    "open": {
+      "stellar-testnet": "Pay with Stellar",
+      "ethereum-sepolia": "Pay from an Ethereum wallet (Sepolia)"
+    },
+    "sepoliaDeposit": "Deposit {{amount}} {{asset}} on Sepolia from your Ethereum wallet. Your wallet asks you to approve, then to deposit.",
+    "payFromWallet": "Pay from my wallet",
+    "walletDeposited": "Deposit sent ({{tx}}). It is credited after a few confirmations.",
+    "noWallet": "No Ethereum wallet found in this browser. Install MetaMask, or use the devnet test wallet below.",
+    "getTestUsdc": "Get test USDC in my wallet",
+    "testUsdcSent": "{{amount}} test USDC is on its way to your wallet.",
+    "reference": "reference:",
+    "token": "USDC token:",
+    "withdrawHeadingAny": "Withdraw",
+    "destinationFor": {
+      "stellar-testnet": "Wallet address",
+      "evm": "Wallet address"
+    },
+    "useMyWallet": "Use my wallet’s address",
+    "devnetSent": "Payment sent. It is credited here once the network confirms it, usually within a minute or two.",
+    "chooseWallet": "You have more than one wallet in this browser. Which one should this use?",
+    "usingWallet": "Using {{name}}.",
+    "changeWallet": "Change wallet",
+    "eraseHeading": "Erase this deal",
+    "eraseBody": "The deal is closed and you hold nothing on it. Erasing it destroys your share of its key: once nothing is left for either party, its description, terms, documents and history are wiped for good, here and on SecureX. What the law requires (who, when and the amounts moved) stays with SettlX compliance alone for the legal retention period, then is destroyed. Nobody can undo this.",
+    "eraseNow": "Erase this deal now",
+    "eraseAsked": "Done. The deal will be erased within a few minutes once nothing is left on it for either party.",
+    "splitHint": "Still missing once the open deposit arrives: {{missing}} {{asset}}. You can bring it another way.",
+    "bringAmount": "Amount to bring this way ({{asset}})",
+    "railLabel": "Choose the blockchain",
+    "proposedSplit": "Proposed: your whole balance, through the rails that can pay it.",
+    "noProposal": "The rails cannot pay out your whole balance right now. Withdraw what they can and the rest later.",
+    "addLeg": "Add a destination",
+    "removeLeg": "Remove",
+    "useProposal": "Back to the proposed split",
+    "totalLine": "Total {{total}} {{asset}}, {{net}} paid out after 0.2%",
+    "withdrawNoteSplit": "You sign once with your key vault for every rail. 0.2% is kept as a fee on each. A Stellar account must accept USDC from this issuer.",
+    "leftToAllocate": "{{left}} {{asset}} not yet allocated",
+    "nowAndLater": "{{now}} payable now, the rest within 24 h",
+    "public": {
+      "heading": "Money in, money out",
+      "subtitle": "This deal is funded and paid out on {{chain}}. No account is involved: you pay in for this deal, and every payout and refund goes to the wallet agreed on the deal.",
+      "feesLabel": "What it costs",
+      "dealFee": "Deal fee: {{pct}}%",
+      "transferFee": "Transfer fee: {{pct}}% on every deposit and every payout, taken from the amount sent.",
+      "refundsGoTo": "Refunds go to",
+      "paidTo": "You are paid to",
+      "sellerWaiting": "Waiting for the buyer to fund this deal on {{chain}}. Every payout is made on {{chain}} only.",
+      "fundHeading": "Fund on {{chain}}",
+      "needs": "This deal needs {{needed}} USDC on its address: the price plus the 10% guaranty fund, which also pays the {{fee}}% deal fee (what is left of it comes back to you at the end). Your deal address holds {{balance}} USDC so far.",
+      "arrived": "Your deposit has arrived.",
+      "approveHint": "Approving funding asks your key vault to sign, once: the start of the deal, its funding, and a refund permit that lets SettlX pay a refund on to your refund wallet and nowhere else.",
+      "approve": "Approve funding",
+      "approvedWaiting": "You have approved. Waiting for SettlX to co-sign.",
+      "missing": "Still missing: {{missing}} USDC after the transfer fee. Further deposits to the same address add up.",
+      "openHint": "Opens a deposit address for this deal, on this chain only. The amount to send is a little more than what is missing: the {{pct}}% transfer fee is taken from it.",
+      "open": "Show me where to send it",
+      "noRail": "This deployment cannot take deposits on {{chain}} right now.",
+      "partly": "Received {{received}} of {{amount}} USDC so far: send the rest to the same address.",
+      "detected": "We detect it on our own: once it is confirmed it is minted to your deal address and the deal can be funded.",
+      "payoutsHeading": "Payouts and refunds",
+      "noPayouts": "Nothing has been paid out yet.",
+      "payoutTo": "Payout to the seller",
+      "refundReason": {
+        "OVERPAYMENT": "Refund of an overpayment",
+        "BUFFER": "Unused guaranty fund returned",
+        "REFUND": "Refund to the buyer"
+      },
+      "milestone": "milestone {{seq}}",
+      "sentNet": "{{net}} USDC sent",
+      "feeOf": "fee {{fee}} of {{gross}}",
+      "status": {
+        "REQUESTED": "Queued",
+        "BURNED": "Sent",
+        "PAID": "Paid",
+        "HELD": "Held"
+      },
+      "heldMine": "Your wallet cannot receive yet: {{reason}}. It is tried again every few minutes and goes out as soon as it can.",
+      "heldOther": "Held: that wallet cannot receive yet. It is tried again automatically.",
+      "reasonStellar": "the Stellar account must exist and hold a USDC trustline",
+      "reasonGeneric": "the address must be valid on this chain",
+      "waitingMine": "Waiting for your wallet",
+      "waitingMineBody": "{{amount}} USDC released to you cannot be paid yet: your wallet cannot receive on {{chain}} ({{reason}}). Make it able to receive and it is paid out by itself.",
+      "waitingOther": {
+        "SELLER": "Waiting for the seller's wallet",
+        "BUYER": "Waiting for the buyer's wallet"
+      },
+      "waitingOtherBody": "{{amount}} USDC released cannot be paid yet: that wallet cannot receive. It is paid out by itself once it can.",
+      "fundingUnavailable": "Could not read where the funding stands. It is tried again in a few seconds.",
+      "heldPayment": "Payout held: the payment did not go through. It is tried again every few minutes."
+    },
+    "wrongChain": "Your wallet is not on {{chain}}. Switch it to {{chain}} and try again."
+  },
+  "escrowLookup": {
+    "title": "Look up an escrow record",
+    "hint": "Paste a deal’s escrow id (shown on the deal page) to see its record exactly as SecureX holds it. A live record is shown only to its parties; an erased one, to anyone.",
+    "look": "Look up",
+    "purged": "Erased: the record keeps its state and nothing else.",
+    "state": "State",
+    "buyer": "Buyer address",
+    "seller": "Seller address",
+    "platform": "SettlX seat",
+    "total": "Price",
+    "released": "Released",
+    "fund": "Guaranty fund",
+    "fee": "Fee"
+  },
+  "reserves": {
+    "heading": "Reserves",
+    "subtitle": "Where each rail’s reserves sit: a hot wallet for payouts (5% of reserves, at most 500,000) and 2-of-3 vaults of at most 500,000 each, replaced by fresh vaults every month.",
+    "covered": "Covered: {{held}} held for {{owed}} minted and owed",
+    "notCovered": "NOT covered: {{held}} held for {{owed}} minted and owed",
+    "hot": "Hot wallet: {{balance}} (target {{target}})",
+    "inflow": "{{amount}} deposited, being spread into vaults",
+    "reservedPublic": "Set aside for public deals: {{amount}} (not available to secure withdrawals)",
+    "vault": "Vault",
+    "status": "Status",
+    "balance": "Balance (cap {{cap}})",
+    "age": "Age",
+    "noVaults": "No vault yet: one is opened as reserves arrive.",
+    "retired": "{{n}} retired vault(s), emptied into their replacements.",
+    "runsAt": "can run {{at}}",
+    "rotateNow": "Replace these vaults now",
+    "atRisk": "At risk: {{amount}} in vaults SettlX cannot move.",
+    "toMakeGood": "To make good: {{amount}}.",
+    "cannotMove": "SettlX cannot move it",
+    "unreadable": "could not read its keys",
+    "hours": "{{n}} h",
+    "days": "{{n}} d",
+    "state": {
+      "ANNOUNCED": "Announced (waiting)",
+      "ACTIVE": "Active",
+      "ROTATING": "Being replaced",
+      "RETIRED": "Retired",
+      "QUARANTINED": "Quarantined"
+    },
+    "reason": {
+      "REFILL": "Refill of the hot wallet",
+      "ROTATION": "Rotation to a fresh vault",
+      "SPREAD": "Spread to another vault"
+    }
+  },
+  "compliance": {
+    "tab": "Compliance",
+    "title": "Compliance record",
+    "hint": "What the law requires us to keep about this deal: the parties, amounts, goods, countries and every transaction. Kept apart from the deal under its own key, for the legal retention period, then destroyed. Opening it needs a reason and your passkey, and is logged.",
+    "reasonPlaceholder": "Why are you opening this record? (e.g. regulator request ref…)",
+    "open": "Open the record",
+    "none": "No compliance record yet for this deal.",
+    "destroyed": "This record was destroyed at the end of its retention period ({{at}}).",
+    "kept": "Version {{version}}. Kept until {{until}}.",
+    "untilOpen": "the deal closes, plus the retention period",
+    "parties": "Parties and screening",
+    "amounts": "Amounts",
+    "goods": "Goods and countries",
+    "transactions": "Transactions on every chain",
+    "deal": "Deal",
+    "close": "Close the record",
+    "accessLog": "Who opened this record",
+    "noAccess": "Nobody has opened it."
+  },
+  "account": {
+    "chainOption": "{{rail}} · up to {{amount}} USDC",
+    "chainOptionNow": "{{rail}} · up to {{amount}} USDC ({{now}} at once)",
+    "title": "SecureX account",
+    "subtitle": "Your company's balance on SecureX. Bring money in from any chain once, fund deals from it, and take it out to any chain.",
+    "balance": "Balance",
+    "bringIn": "Bring in",
+    "takeOut": "Take out",
+    "history": "History",
+    "bringInHint": "Choose the chain you pay from. You pay a deposit address on that chain; the money stays there as collateral and your balance here is credited, less {{fee}}%.",
+    "amountToSend": "Amount you will send ({{asset}})",
+    "from": {
+      "stellar-testnet": "From Stellar",
+      "ethereum-sepolia": "From Ethereum (Sepolia)"
+    },
+    "devnetTopup": "Test money (+10,000)",
+    "toppedUp": "{{amount}} USDC of test money added to your account.",
+    "depositDone": "{{rail}}: {{credited}} USDC credited to your account.",
+    "feeNote": "0.2% ({{fee}} {{asset}}) is kept as a fee; {{net}} {{asset}} is credited to your account.",
+    "takeOutHint": "Split the amount over up to {{max}} wallets, on any chains, several on the same chain if you want. Each one is paid less {{fee}}%. You confirm with your passkey.",
+    "leftInAccount": "{{left}} {{asset}} stays in your account",
+    "withdrawSent": "Sent. Each part is burned on SecureX, then paid on its chain.",
+    "withdrawNote": "Burned on SecureX first, then paid on each chain. A part that cannot run is credited back to your account.",
+    "nothingToTake": "Your account is empty.",
+    "noHistory": "Nothing has moved yet.",
+    "kind": {
+      "DEPOSIT": "Brought in",
+      "DEAL_FUND": "Deal funded",
+      "DEAL_TOPUP": "Added to a deal’s guaranty fund",
+      "DEAL_TOPUP_REVERSED": "Guaranty fund top-up returned",
+      "DEAL_RETURN": "Paid back from a deal",
+      "WITHDRAW": "Taken out",
+      "WITHDRAW_REVERSED": "Withdrawal returned",
+      "DEVNET_TOPUP": "Test money"
+    },
+    "dealSubtitle": "This deal is funded from your company's SecureX account, and what it pays out returns there. Money enters and leaves SecureX from your Wallet.",
+    "dealNeeds": "The deal needs {{needed}} {{asset}} (the price and the 10% guaranty fund). Your SecureX account holds {{balance}} {{asset}}.",
+    "dealShort": "Bring {{missing}} {{asset}} more into your account from your Wallet before you approve finalisation.",
+    "dealCovered": "Your account covers it: the deal is funded from it when you approve finalisation.",
+    "returnsHeading": "Payouts",
+    "returnsHint": "What this deal pays you (each tranche, a refund, the unused guaranty fund) comes back to your SecureX account by itself.",
+    "returnPermitNeeded": "Let this deal's payouts come back to your account: sign once with your key vault.",
+    "returnPermitSign": "Sign once",
+    "returnPermitDone": "Done: payouts from this deal will come back to your account.",
+    "chooseWalletApp": "Choose the wallet app to pay from:",
+    "payWith": "Pay with {{name}}",
+    "lastUsed": "last used",
+    "payWithWalletApp": "Pay with a wallet app",
+    "payFromExchange": "Send from an exchange or any wallet",
+    "legTooMuch": "{{rail}} can pay at most {{max}} USDC in all; your parts on it ask for {{asked}}.",
+    "legLater": "{{rail}} pays {{now}} USDC at once; the rest follows after a refill from the vaults.",
+    "badDestination": {
+      "stellar-testnet": "A Stellar account starts with G and has 56 characters.",
+      "evm": "An address on {{chain}} starts with 0x and has 42 characters."
+    },
+    "blocked": {
+      "noLeg": "Add a destination.",
+      "amount": "Give each part an amount.",
+      "balance": "More than your balance ({{balance}} USDC).",
+      "rail": "One chain is asked for more than it can pay: lower that part or move some to another chain.",
+      "destination": "Fill in every destination.",
+      "badDestination": "One destination is not a valid address."
+    }
+  },
+  "bridgeMap": {
+    "title": "Where the money is",
+    "hint": "Every chain's collateral and what SecureX minted against it, and where the minted money sits on SecureX.",
+    "backed": "Everything minted on SecureX is backed",
+    "accountsMatch": "The platform hot wallet holds exactly what company accounts add up to",
+    "difference": "difference {{diff}}",
+    "inDepositAddresses": "In deposit addresses",
+    "hot": "Hot wallet",
+    "vaults": "Vaults ({{count}})",
+    "held": "Held",
+    "atRisk": "At risk, not held (vaults SettlX cannot move)",
+    "owed": "Owed to withdrawals",
+    "reserved": "Set aside for public deals",
+    "minted": "Minted on SecureX against it",
+    "covered": "Covered",
+    "notCovered": "Not covered",
+    "mintedTotal": "Minted in all",
+    "platformHot": "Platform hot wallet",
+    "companyAccounts": "Company accounts",
+    "inEscrow": "In escrow (live deals)",
+    "onDealAddresses": "On deal addresses",
+    "testMoney": "Test money",
+    "earlierOrigins": "Backed by earlier deployments",
+    "mintedOutsideIssuer": "Minted outside the Issuer (devnet faucet)",
+    "noStuck": "No payout is stuck",
+    "someStuck": "{{count}} payout(s) stuck after their burn",
+    "stuckTitle": "Stuck payouts",
+    "stuckHint": "Burned on SecureX, still owed on their chain, and failing. Retry once the cause is fixed, or return the amount to the account it came from: it is checked unpaid on its chain first, then minted again against the collateral that never left.",
+    "attempts": "{{count}} attempts",
+    "retry": "Retry",
+    "returnToAccount": "Return to account",
+    "retried": "Back in the queue: it is tried again on the next pass.",
+    "returned": "Returned to the account.",
+    "alreadyPaid": "It was paid after all: marked paid, nothing returned.",
+    "heldPublic": "{{count}} public payout(s) held until the party’s wallet can receive: retried automatically",
+    "heldTitle": "Held public payouts",
+    "heldHint": "A public deal’s payout or refund whose wallet cannot receive yet (on Stellar: no account, or no USDC trustline). It is retried every few minutes by itself: there is nothing to retry or return here. The money waits, still the party’s, and the party sees why on the deal.",
+    "heldPayout": "Payout",
+    "heldRefund": "Refund",
+    "unavailable": "This chain cannot be read just now: its figures are not shown, and it pays nothing out until it can be read."
+  },
+  "depositProgress": {
+    "title": "Your deposit, live",
+    "done": "Deposit credited. Every step is done.",
+    "sent": "Payment sent",
+    "waitingForPayment": "Waiting for your payment to the deposit address",
+    "onChain": {
+      "stellar-testnet": "Received on Stellar",
+      "evm": "Included on {{chain}}"
+    },
+    "inBlock": "in block {{block}}",
+    "final": "final at once on Stellar",
+    "waitingForBlock": "a new block comes about every {{seconds}} s",
+    "confirmations": "Confirmations {{have}} of {{need}}",
+    "minted": "Minted on SecureX",
+    "waitingForWatcher": "picked up at the next pass (every {{seconds}} s)",
+    "credited": "Credited to your account",
+    "elapsed": "Time since the payment left",
+    "remaining": "Estimated time left",
+    "left": "≈ {{time}} left",
+    "anyMoment": "any moment now",
+    "receivedAtAddress": "Received at your deposit address",
+    "forwarded": "Forwarded into SettlX's deposit contract",
+    "forwardedIn": "in block {{block}}, {{have}} of {{need}} confirmations",
+    "forwarding": "gas, approval and deposit, about three blocks, then {{n}} confirmations",
+    "mintedDeal": "Minted on SecureX to your deal address",
+    "doneDeal": "Deposit received. It is on your deal address."
+  },
+  "payModal": {
+    "title": "Pay {{amount}} USDC on {{chain}}",
+    "subtitle": "Choose how you send it. Either way, it is credited to your SecureX account less 0.2%.",
+    "tabWallet": "Wallet app",
+    "tabExchange": "Exchange or any wallet",
+    "walletHint": "Choose the wallet app in this browser to pay from. It will ask you to approve, then to deposit.",
+    "noWallet": "No wallet app found in this browser. Use the other tab: send from an exchange or any wallet.",
+    "pay": "Pay",
+    "testUsdcHint": "Devnet: get test USDC into a wallet first.",
+    "testUsdcInto": "Test USDC into {{name}}",
+    "exchangeHint": "From an exchange, a mobile or hardware wallet: send a normal USDC transfer to this deposit's own address. Nothing to connect.",
+    "sendExactly": "Send exactly {{amount}} USDC to:",
+    "copyAddress": "Copy the address",
+    "networkWarning": "{{chain}} network only. USDC sent on another network cannot be credited.",
+    "tokenUnread": "This chain's token could not be read just now. Keep this window open: the pay buttons come back by themselves once it can be read.",
+    "tokenIs": "USDC token contract:",
+    "detected": "We detect it on its own: once it is {{n}} blocks deep we forward it into SettlX's deposit contract and credit your account.",
+    "iSent": "I have sent it",
+    "watching": "Watching the address: it is credited as soon as it arrives.",
+    "simulate": "Devnet: simulate the exchange transfer",
+    "simulated": "Test transfer sent to the address, as an exchange would.",
+    "noAddress": "This deposit has no receiving address on this deployment.",
+    "chooseTitle": "Choose your wallet app",
+    "chooseSubtitle": "It will ask you to approve, then to deposit {{amount}} USDC."
+  },
+  "bringIn": {
+    "step1": "Amount and chain",
+    "step2": "Pay",
+    "step3": "Follow",
+    "more": "Bring in more",
+    "showDetails": "Payment details",
+    "hideDetails": "Hide the details",
+    "sendWhat": "Send {{amount}} USDC from {{chain}}",
+    "receiveAddress": "Receiving address:",
+    "cancel": "Cancel this deposit",
+    "walletWay": "MetaMask, Core, Phantom... in this browser: approve and deposit.",
+    "exchangeWay": "An exchange, a mobile or hardware wallet: a plain transfer to an address of its own.",
+    "fromWhich": "From which chain?",
+    "continue": "Continue"
+  },
+  "withdrawProgress": {
+    "title": "Your withdrawal, live ({{count}} part(s))",
+    "done": "Withdrawal done. Every part is confirmed on its chain.",
+    "someStuck": "A part is delayed; SettlX is on it.",
+    "elapsed": "Time since you asked",
+    "asked": "Asked",
+    "burned": "Burned on SecureX",
+    "failed": "Refused before anything was burned: the amount is back in your account.",
+    "refill": "Waiting for {{rail}}'s hot wallet to be refilled from the vaults",
+    "refillIn": "refill ready in {{time}}",
+    "refillDue": "refill being executed",
+    "refillPlanned": "refill being planned",
+    "paid": "Paid on {{rail}}",
+    "retrying": "retrying ({{count}} attempt(s))",
+    "received": "Received: {{net}} USDC",
+    "newOne": "New withdrawal"
+  },
+  "kyb": {
+    "companyTitle": "Your company",
+    "youTitle": "You",
+    "companyCountry": "Country of registration (2 letters)",
+    "lei": "LEI (optional)",
+    "documentsTitle": "Company documents",
+    "documentsHint": "PDF or photo. The registry extract and the articles are required.",
+    "doc": {
+      "REGISTRY_EXTRACT": "Trade registry extract (under 3 months old)",
+      "ARTICLES": "Articles of association",
+      "OWNERSHIP": "Shareholder or beneficial owner register (optional)"
+    },
+    "peopleTitle": "Beneficial owners and directors",
+    "peopleHint": "Everyone who holds 25% or more of the company, directly or indirectly, and every director. An identity document for each.",
+    "owner": "Beneficial owner",
+    "director": "Director",
+    "share": "Share held (%)",
+    "sharePct": "{{pct}}%",
+    "nationality": "Nationality (2 letters)",
+    "addPerson": "Add a person",
+    "edit": "Edit",
+    "remove": "Remove",
+    "save": "Save",
+    "cancel": "Cancel",
+    "totalShares": "Shares listed: {{pct}}%",
+    "declaration": "I declare that the people above are everyone who holds 25% or more of the company, directly or indirectly.",
+    "missingTitle": "Still needed",
+    "missing": {
+      "company_details": "the company details",
+      "registry_extract": "the registry extract",
+      "articles": "the articles of association",
+      "director": "at least one director",
+      "owners_declaration": "the declaration about beneficial owners",
+      "person_document": "an identity document for each owner and director",
+      "shares_over_100": "shares adding up to 100% at most"
+    },
+    "saved": "Saved",
+    "uploaded": "Document uploaded"
+  },
+  "modes": {
+    "iDealIn": "I deal in",
+    "rails": {
+      "FIAT": "Fiat",
+      "CRYPTO": "Crypto",
+      "BOTH": "Both"
+    },
+    "mode": {
+      "PUBLIC": "Public",
+      "SECURE": "Private"
+    },
+    "secureCryptoOnly": "Private accounts deal in crypto.",
+    "railNotAllowedSecure": "A private account deals in crypto only.",
+    "railsSaved": "Your rails are saved.",
+    "pendingSecure": "Waiting for SettlX to enable private dealing on your account.",
+    "accountSecureOnly": "Public accounts have no balance: money moves deal by deal.",
+    "railsRequired": "Choose fiat, crypto or both to continue.",
+    "refusal": {
+      "MODE_MISMATCH": "You and this seller are not both public or both private: pick a seller in your mode.",
+      "MODE_MISMATCH_ACCEPT": "Your account mode changed: contact SettlX.",
+      "RAIL_NOT_SHARED": "You and this seller have no rail in common (fiat or crypto): either of you can change theirs in the profile.",
+      "RAIL_NOT_ALLOWED_SECURE": "A private deal is in crypto only.",
+      "CURRENCY_NOT_OFFERED": "That currency is not offered by the bank, or this seller has no account in it: pick another.",
+      "BANK_ACCOUNT_REQUIRED": "A bank account in this currency is needed: add one in your profile.",
+      "BANK_ACCOUNT_UNVERIFIED": "That bank account is not verified yet: SettlX has to verify it before it can be used.",
+      "WALLET_INVALID_FOR_CHAIN": "This address is not valid on the chosen network, or the network is not available.",
+      "SECURE_PENDING_FOR_SELLER": "Waiting for SettlX to enable private dealing for this seller.",
+      "PUBLIC_FUNDING_NOT_READY": "Funding for public deals is coming.",
+      "WALLET_CANNOT_RECEIVE": "This wallet cannot receive USDC on the deal’s chain yet: on Stellar the account must exist and hold a USDC trustline.",
+      "DEPOSIT_WRONG_CHAIN": "A public deal is funded on its own chain only: pay on the chain of the deal.",
+      "PAYOUT_PERMIT_REQUIRED": "Sign the payout permit with your key vault first: it lets SettlX pay what the deal releases to you on to your payout wallet. Unlock your key vault and try again.",
+      "REFUND_PERMIT_REQUIRED": "Sign the refund permit with your key vault first: it lets SettlX pay a refund on to your refund wallet. Unlock your key vault and try again."
+    }
+  },
+  "bankAccounts": {
+    "title": "Profile and bank",
+    "subtitle": "The rails you deal on, and the bank accounts your fiat deals use.",
+    "railsTitle": "I deal in",
+    "railsHint": "Fiat, crypto or both. This decides who you can deal with, because both sides of a deal must share a rail.",
+    "listTitle": "Bank accounts",
+    "listHint": "A seller is paid into one of these, a buyer is refunded into one. SettlX checks that the holder matches your company name: only a verified account can be chosen for a deal.",
+    "none": "No bank account yet.",
+    "add": "Add an account",
+    "edit": "Edit",
+    "verified": "Verified",
+    "awaiting": "Awaiting verification",
+    "removed": "Bank account removed.",
+    "saved": "Bank account saved.",
+    "inUse": "A deal that is not over, or a wire still to be sent, uses this account: you can remove it once that deal is over and its wires are sent.",
+    "inUseEdit": "A deal that is not over, or a wire still to be sent, pays to this account: its currency cannot change. Its other details can, and SettlX verifies them again.",
+    "removeTitle": "Remove this bank account?",
+    "removeBody": "The account \"{{name}}\" will be removed from your profile.",
+    "addTitle": "Add a bank account",
+    "editTitle": "Edit the bank account",
+    "editVerifiedWarning": "This account is verified. Any change removes the verification: SettlX must check it again. Until then you cannot choose it for a deal, and payouts and refunds to it wait.",
+    "holder": "Account holder",
+    "holderHint": "As it appears at the bank: your company name.",
+    "accountNumber": "IBAN or account number",
+    "bic": "BIC",
+    "bank": "Bank",
+    "currency": "Currency",
+    "pickCurrency": "Pick a currency",
+    "label": "Label (optional)",
+    "currencyNotOffered": "The bank does not hold {{currency}}: pick one of the currencies offered."
+  },
+  "adminUser": {
+    "subtitle": "Identity, verification, mode and bank accounts.",
+    "identity": "Identity",
+    "created": "Created",
+    "kyc": "KYC verification",
+    "modeTitle": "Mode and rails",
+    "mode": "Mode",
+    "rails": "Rails",
+    "makeSecure": "Make private",
+    "makePublic": "Make public",
+    "noCustomer": "This person has no customer account, so no mode.",
+    "banksTitle": "Bank accounts",
+    "noBanks": "No bank account on file.",
+    "verify": "Verify",
+    "verifyHint": "Check that the holder matches the KYC company name before marking an account verified.",
+    "verifiedToast": "Bank account verified.",
+    "verifyChanged": "This account changed after the page was loaded. It now shows the current details: check them again before verifying.",
+    "verifyKycNotApproved": "The owner's KYC is not approved yet: an account can be verified only against an approved KYC.",
+    "modeChanged": "Mode changed.",
+    "makeSecureTitle": "Make this user private?",
+    "makePublicTitle": "Make this user public?",
+    "confirmIntro": "You are changing the mode of {{name}}. Please note:",
+    "confirm": "Change mode",
+    "consequenceRunning": "Deals already running keep the mode they started with.",
+    "consequenceShredded": "Moving from private to public does not bring back anything already shredded.",
+    "consequenceFiatGone": "Fiat is no longer available: a private user deals in crypto only.",
+    "modeChangeBlocked": "The mode change is refused: {{reason}}",
+    "modeChangeFailed": "The mode could not be changed: {{reason}}",
+    "kycCompany": "KYC company:",
+    "kycLegal": "legal name:"
+  },
+  "fiatDeal": {
+    "heading": "Money in and out, by bank wire",
+    "fundedBy": "Funded and paid by bank wire ({{bank}}).",
+    "feesLabel": "What it costs",
+    "dealFee": "Deal fee: {{pct}}%",
+    "transferFee": "Transfer fee: {{pct}}% on every wire in and every wire out.",
+    "unavailable": "The deal’s wires cannot be shown right now. Try again shortly.",
+    "waitingMine": "Waiting for your bank account",
+    "waitingOther": {
+      "SELLER": "Waiting for the seller’s bank account",
+      "BUYER": "Waiting for the buyer’s bank account"
+    },
+    "problem": {
+      "MISSING": "No bank account is set for this deal. The money waits until one is.",
+      "NOT_OWNER": "The bank account set for this deal no longer belongs to this party. The money waits.",
+      "UNVERIFIED": "The bank account was changed: SettlX must verify it again. The money waits until then.",
+      "WRONG_CURRENCY": "The bank account set for this deal is not in the deal’s currency. The money waits."
+    },
+    "openAccounts": "Open my bank accounts",
+    "sellerWaiting": "The buyer pays this deal by bank wire. You are paid by wire to your bank account as milestones are released.",
+    "payHeading": "Pay by bank wire",
+    "openHint": "You get the bank’s account, the exact amount and a reference for your wire. Your key vault first asks you to sign the refund permit, once: whatever arrives can then always be wired back to your refund account.",
+    "open": "Pay by bank wire",
+    "sendExactly": "Wire exactly {{amount}} {{currency}} to this account:",
+    "holder": "Account holder",
+    "accountNumber": "IBAN or account number",
+    "bic": "BIC",
+    "bankName": "Bank",
+    "amount": "Amount ({{currency}})",
+    "reference": "Wire reference",
+    "referenceHint": "Write this reference on the wire exactly as shown: it is how the bank matches your wire to this deal.",
+    "feeHint": "The amount includes the {{pct}}% transfer fee taken on arrival.",
+    "sentOn": "You said you sent it on {{date}}.",
+    "iSent": "I’ve sent it",
+    "received": "Arrived for the deal: {{received}} of {{needed}} {{currency}}, after the transfer fee.",
+    "missing": "Still to wire: {{amount}} {{currency}}.",
+    "arrived": "Everything has arrived.",
+    "approvedWaiting": "You have approved. Waiting for SettlX to co-sign.",
+    "approveWhenArrived": "You can approve funding once {{amount}} {{currency}} more has arrived.",
+    "approveHint": "Approving funding asks your key vault to sign, once: the start of the deal and its funding.",
+    "approve": "Approve funding",
+    "arrivalsHeading": "Wires received",
+    "valueDate": "Value date {{date}}",
+    "bankRef": "Bank reference {{ref}}",
+    "credited": "{{amount}} {{currency}} credited to the deal, after the transfer fee.",
+    "crediting": "Being credited to the deal.",
+    "ordersHeading": "Wires out",
+    "noOrders": "Nothing has been wired out yet.",
+    "purpose": {
+      "PAYOUT": "Payout to the seller"
+    },
+    "reason": {
+      "OVERPAYMENT": "Refund of an over-payment",
+      "BUFFER": "Unused buffer returned",
+      "REFUND": "Refund to the buyer"
+    },
+    "milestone": "milestone {{seq}}",
+    "keptAsFee": "Kept as fee",
+    "keptAsFeeHint": "{{amount}} {{currency}} is under a cent once the transfer fee is taken: it is not wired, it is kept as the fee.",
+    "netToWire": "{{amount}} {{currency}} to wire",
+    "netWired": "{{amount}} {{currency}} wired",
+    "fee": "fee {{fee}} of {{gross}}",
+    "sentRef": "Sent on {{date}}, bank reference {{ref}}",
+    "held": {
+      "ACCOUNT": "Held: the bank account must be verified again by SettlX. It is sent once it is.",
+      "RETURNED": "Held: the wire came back. It is sent again once SettlX has verified the account again."
+    },
+    "status": {
+      "QUEUED": "Queued",
+      "SENT": "Sent",
+      "RETURNED": "Returned",
+      "HELD": "Held"
+    }
+  },
+  "bankDesk": {
+    "title": "Bank desk",
+    "subtitle": "Wires for {{bank}}: confirm what arrives, send what is ordered, report the custody balance.",
+    "readOnly": "Read-only: the bank’s operators act here.",
+    "pickCurrency": "Pick a currency",
+    "bankRefHint": "The bank’s own reference for this transaction, as on the statement.",
+    "note": "Note (optional)",
+    "col": {
+      "deal": "Deal",
+      "bank": "Bank",
+      "buyer": "Buyer",
+      "wireReference": "Wire reference",
+      "amount": "Amount",
+      "received": "Received",
+      "missing": "Missing",
+      "buyerSent": "Buyer says sent",
+      "valueDate": "Value date",
+      "bankRef": "Bank reference",
+      "status": "Status",
+      "to": "To",
+      "net": "Amount to send",
+      "sentDate": "Date sent",
+      "currency": "Currency"
+    },
+    "expected": {
+      "title": "Wires in",
+      "hint": "Each deal’s buyer wires the amount shown with its wire reference. Confirm each wire that lands, once, with the bank’s reference.",
+      "none": "No wire is expected.",
+      "complete": "Complete",
+      "confirm": "Confirm arrival",
+      "confirmTitle": "Confirm a wire that arrived",
+      "confirmBody": "Deal {{deal}}, reference {{reference}}, {{amount}} {{currency}} expected. Give what the statement shows. Your passkey confirms it.",
+      "confirmedToast": "Arrival confirmed."
+    },
+    "arrivals": {
+      "title": "Arrivals",
+      "none": "No wire has arrived yet.",
+      "noDeal": "No deal: to send back",
+      "issuing": "Being credited",
+      "returned": "Returned at the bank"
+    },
+    "arrivalStatus": {
+      "CONFIRMED": "Confirmed",
+      "UNMATCHED": "Unmatched",
+      "RETURNED": "Returned"
+    },
+    "unmatched": {
+      "record": "Record an unmatched wire",
+      "title": "Record an unmatched wire",
+      "body": "A wire that matches no expected wire. It is recorded so the custody account adds up, nothing is credited, and the bank sends it back.",
+      "recordedToast": "Unmatched wire recorded."
+    },
+    "orders": {
+      "title": "Wires out",
+      "hint": "Payouts and refunds to send, each to the account SettlX verified. Write the wire reference on each wire, then mark it sent with your bank’s reference.",
+      "none": "Nothing to send.",
+      "markSent": "Mark sent",
+      "sentTitle": "Sent",
+      "sentTitleOne": "Mark this wire sent",
+      "sentBody": "{{amount}} {{currency}}, reference {{reference}}, to:",
+      "sentToast": "Wire marked sent.",
+      "heldTitle": "Held: do not send",
+      "markReturned": "Mark returned",
+      "returnTitle": "Did this wire come back?",
+      "returnBody": "{{amount}} {{currency}}, reference {{reference}}. Once marked returned, the order is held until SettlX verifies the account again.",
+      "returnedToast": "{{reference}} marked returned."
+    },
+    "held": {
+      "ACCOUNT": "The account must be verified again by SettlX: do not send.",
+      "RETURNED": "The wire came back: it waits until SettlX has verified the account again."
+    },
+    "custody": {
+      "title": "Custody",
+      "hint": "For each currency: the tokens in circulation, what the custody account should hold, and the balance last reported. A difference other than zero shows in red.",
+      "none": "No currency yet.",
+      "tokens": "Tokens in circulation",
+      "expectedNow": "Should hold now",
+      "reported": "Last reported",
+      "expectedThen": "Should have held then",
+      "difference": "Difference",
+      "unavailable": "SecureX cannot be read now",
+      "asOf": "as of {{date}}",
+      "notReported": "Not reported yet",
+      "reportTitle": "Report the custody balance",
+      "balance": "Balance",
+      "asOfLabel": "As of",
+      "report": "Report",
+      "reportedToast": "{{currency}} balance reported.",
+      "unreachable": "SecureX cannot be read now, so nothing was recorded. Report it again shortly."
+    },
+    "refusal": {
+      "NOT_THIS_BANK": "Only the bank’s own operators act on its wires.",
+      "ARRIVAL_ALREADY_CONFIRMED": "A wire with this bank reference is already recorded. Each wire is recorded once.",
+      "WIRE_NOT_EXPECTED": "No wire is expected for this deal any more. Record it as an unmatched wire and send it back.",
+      "ARRIVAL_NOT_UNMATCHED": "Only an unmatched wire is sent back from here. This one is confirmed, or already returned.",
+      "WIRE_ORDER_NOT_QUEUED": "This wire is not waiting to be sent: it is already sent, or held for its account to be verified again. Do not send it.",
+      "WIRE_ORDER_NOT_SENT": "This wire was not sent, or is already marked returned.",
+      "CURRENCY_NOT_OFFERED": "Your bank does not hold this currency."
+    }
+  },
+  "inspections": {
+    "title": "Inspections",
+    "toggle": "Inspection",
+    "toggleHint": "An inspection company checks the goods; this milestone is released only once the result allows it.",
+    "scopesLabel": "What is checked",
+    "scope": { "quantity": "Quantity", "sampling": "Sampling", "lab": "Laboratory analysis", "loading": "Loading supervision", "documents": "Documents", "condition": "Condition and quality", "arrival": "Arrival" },
+    "criteriaLabel": "Contract criteria",
+    "criteriaHint": "For example: Moisture, limit ≤ 10, unit %.",
+    "criterionName": "Criterion",
+    "criterionTarget": "Target",
+    "criterionLimit": "Limit",
+    "criterionUnit": "Unit",
+    "addCriterion": "Add a criterion",
+    "termsInvalid": "Enter the quantity, pick at least one thing to check, and give each criterion a name and a target or a limit.",
+    "inspected": "Inspected",
+    "quantity": "Quantity",
+    "unit": "Unit",
+    "units": { "t": "t", "bags": "bags", "containers": "containers", "units": "units" },
+    "packing": "Packing",
+    "packingTypes": { "bulk": "Bulk", "bags": "Bags", "containers": "Containers" },
+    "packingDetail": "Packing detail (optional)",
+    "goodsLine": "{{quantity}} {{unit}} · {{packing}}",
+    "noCriteria": "No contract criteria listed.",
+    "siteHint": "Where and when the goods can be inspected. The seller gives this before accepting the deal.",
+    "country": "Country",
+    "city": "City",
+    "siteType": "Site type",
+    "siteTypes": { "port": "Port", "warehouse": "Warehouse", "factory": "Factory", "yard": "Yard" },
+    "address": "Address",
+    "contactName": "Contact on site",
+    "contactPhone": "Contact phone",
+    "windowFrom": "Inspectable from",
+    "windowTo": "Inspectable until",
+    "saveSite": "Save the inspection site",
+    "siteSaved": "Inspection site saved.",
+    "siteIncomplete": "Fill in every field; the window cannot start in the past.",
+    "siteMissing": "No inspection site yet.",
+    "siteMissingAccept": "Enter the inspection site and window for each inspected milestone before accepting.",
+    "goToSites": "Enter the inspection sites",
+    "siteLine": "{{siteType}} · {{address}}, {{city}}, {{country}}",
+    "windowLine": "Inspectable from {{from}} to {{to}}",
+    "contactLine": "Contact: {{name}}, {{phone}}",
+    "milestoneLine": "Milestone {{seq}}: {{title}}",
+    "status": { "REQUESTED": "Requested", "QUOTING": "Quotes requested", "QUOTED": "Offers received", "ACCEPTED": "Offer accepted", "SCHEDULED": "Scheduled", "REPORTED": "Report published", "CLOSED": "Closed", "CANCELLED": "Cancelled" },
+    "verdict": { "PASS": "Pass", "CONDITIONAL": "Conditional", "FAIL": "Fail" },
+    "offerStatus": { "OPEN": "Open", "ACCEPTED": "Accepted", "DECLINED": "Declined", "EXPIRED": "Expired" },
+    "notOrderedYet": "The inspection is ordered once the deal is validated.",
+    "notOrderedActive": "The inspection has not been ordered yet.",
+    "chargeConfirming": "The fee charge to the guaranty fund is being confirmed.",
+    "createOrder": "Open the inspection order",
+    "offers": "Offers",
+    "noOffers": "No offers yet: SettlX is collecting quotes from inspection companies.",
+    "proposedDate": "Proposed date",
+    "accreditation": "Accreditation",
+    "rating": "Rating",
+    "validUntil": "Valid until",
+    "includes": "Includes",
+    "excludes": "Excludes",
+    "acceptAndSign": "Accept and sign fee",
+    "feeCharged": "Fee of {{fee}} {{currency}} charged to the guaranty fund.",
+    "scheduledFor": "Inspection on {{date}}.",
+    "results": "Results",
+    "measured": "Measured",
+    "limit": "Limit",
+    "within": "Within limit",
+    "outside": "Out of limit",
+    "comment": "Comment",
+    "files": "Files",
+    "fileKind": { "REPORT_PDF": "Report", "PHOTO": "Photo", "LAB_CERT": "Lab certificate", "OTHER": "Other" },
+    "fileVersion": "{{kind}} v{{version}}",
+    "download": "Download",
+    "pass": "The goods passed: this milestone can be released.",
+    "conditionalPrompt": "The result is conditional. Accept it with reserve to let this milestone be released, or dispute it.",
+    "reserveNote": "Your reserve (optional)",
+    "acceptWithReserve": "Accept with reserve",
+    "conditionalAccepted": "Accepted with reserve on {{date}}.",
+    "dispute": "Dispute",
+    "disputeReason": "Why you dispute the result",
+    "disputeNeedsClaim": "You can dispute once the seller has claimed this milestone as delivered.",
+    "failPrompt": "The goods failed the inspection: this milestone cannot be released. Dispute it, ask for a refund, or order a new inspection.",
+    "reopen": "Order a new inspection",
+    "waive": "Waive inspection",
+    "waiveTitle": "Waive the inspection on milestone {{seq}}?",
+    "waiveBody": "This milestone can then be released without an inspection result. This cannot be undone.",
+    "waived": "Inspection waived by the buyer on {{date}}.",
+    "cancelledNote": "This order was cancelled.",
+    "refundDue": "Refund due to the buyer: {{amount}} {{currency}}, paid back by SettlX.",
+    "refundPaid": "{{amount}} {{currency}} refunded by SettlX on {{date}} (ref. {{reference}}).",
+    "refundPaidNoRef": "{{amount}} {{currency}} refunded by SettlX on {{date}}.",
+    "topUpFund": "Top up the guaranty fund",
+    "inboxTitle": "Inspections waiting for you",
+    "inbox": {
+      "SITE_MISSING": "{{reference}}: enter the inspection site for milestone {{seq}}",
+      "OFFERS_READY": "{{reference}}: inspection offers to choose for milestone {{seq}}",
+      "REPORT_PUBLISHED": "{{reference}}: inspection report published for milestone {{seq}}"
+    },
+    "refusal": {
+      "INSPECTION_NEEDS_SECUREX": "Inspections are available on deals that settle on SecureX only.",
+      "INSPECTION_SITE_REQUIRED": "Enter the inspection site and window for each inspected milestone before accepting.",
+      "INSPECTION_TERMS_FROZEN": "The deal has been accepted: its inspection terms can no longer change.",
+      "OFFER_EXPIRED": "This offer has expired. SettlX will ask the company for a new one.",
+      "FUND_SHORT": "The guaranty fund does not hold enough for this offer: top it up, then accept again. {{detail}}",
+      "INSPECTION_WRONG_STATUS": "This inspection has moved on meanwhile. Reload the page and try again.",
+      "INSPECTION_CHARGE_FAILED": "The fee could not be charged to the guaranty fund; nothing was accepted. {{detail}}",
+      "INSPECTION_CHARGE_UNCONFIRMED": "The fee charge was sent but its outcome is not known yet. SettlX is checking it; do not accept this offer again.",
+      "INSPECTION_CHARGE_SETTLING": "A charge for this inspection is still being settled. Try again in a few minutes.",
+      "INSPECTION_NOT_FOREIGN_PAYEE": "The chain does not show this order's charge paying anyone but SettlX, or could not be read just now. Nothing was changed.",
+      "INSPECTION_CHARGE_TO_SETTLX": "This order's charge paid SettlX, so it is a fee. Check the charge, then cancel the order the usual way.",
+      "INSPECTION_DEAL_NOT_ACTIVE": "Inspection offers can be accepted only while the deal is active.",
+      "INSPECTION_REOPEN_REFUSED": "A new inspection can be ordered only after a failed or cancelled one.",
+      "INSPECTION_MILESTONE_WAIVED": "The buyer waived the inspection on this milestone, so its offers can no longer be accepted.",
+      "INSPECTION_OUTSTANDING": "This milestone waits for its inspection result before it can be released.",
+      "INSPECTION_CONDITIONAL_OPEN": "The inspection result is conditional: the buyer accepts it with reserve or disputes it before this milestone is released.",
+      "INSPECTION_CONDITIONAL_UNANSWERED": "The buyer has not yet answered this conditional result (accepted it with reserve or waived the inspection), so it cannot be closed yet.",
+      "INSPECTION_FAILED": "This milestone failed its inspection and cannot be released. Dispute it, refund, or order a new inspection; the buyer may also waive it."
+    },
+    "console": {
+      "title": "Inspection orders",
+      "subtitle": "Orders carried to outspection.com by hand until Outspection offers an API.",
+      "empty": "No inspection orders.",
+      "showEnded": "Show closed and cancelled orders",
+      "deal": "Deal",
+      "openDeal": "Open the deal",
+      "milestone": "Milestone",
+      "status": "Status",
+      "next": "Next",
+      "updated": "Updated",
+      "actor": { "OPERATOR": "SettlX", "BUYER": "Buyer" },
+      "back": "Back to the queue",
+      "summary": "Request for Outspection",
+      "copy": "Copy the request",
+      "externalRef": "Outspection request reference",
+      "saveRef": "Save reference",
+      "addOffer": "Add an offer",
+      "company": "Company",
+      "providerRef": "Outspection offer reference",
+      "price": "Price ({{currency}})",
+      "rating": "Rating (0–5)",
+      "saveOffer": "Save the offer",
+      "scheduleDate": "Inspection date",
+      "markScheduled": "Paid / scheduled",
+      "fileKind": "File type",
+      "upload": "Upload",
+      "verdict": "Overall verdict",
+      "publish": "Publish report",
+      "close": "Close the order",
+      "cancel": "Cancel the order",
+      "cancelTitle": "Cancel this inspection order?",
+      "cancelBody": "Free before the buyer accepts an offer. After, enter what Outspection kept under its cancellation terms.",
+      "cancellationFee": "Cancellation fee kept ({{currency}})",
+      "refundDue": "Charged {{fee}} {{currency}}, cancellation fee {{kept}}: {{due}} {{currency}} is owed back to the buyer.",
+      "refundTitle": "Refund owed to the buyer",
+      "refundReference": "Payment reference (bank reference or transaction)",
+      "markRefundPaid": "Mark the refund paid",
+      "refundPaidLine": "Paid on {{date}}, ref. {{reference}}",
+      "saved": "Saved.",
+      "reconcileCharge": "Check the charge again",
+      "foreignPayee": "The buyer and the seller spent this order's charge paying someone other than SettlX. No fee was taken and Outspection was not paid.",
+      "settleForeign": "Cancel with nothing owed",
+      "settleForeignTitle": "Cancel this order with nothing owed?",
+      "settleForeignBody": "The chain is checked again first. The order is then cancelled with no fee, no cancellation fee and no refund owed to the buyer, who can order the inspection again or waive it.",
+      "settleTopUps": "Settle pending top-ups",
+      "topUpsSettled": "Pending top-ups checked: {{count}}."
+    }
+  },
+  "topUp": {
+    "title": "Guaranty fund",
+    "left": "Left in the fund: {{amount}} {{currency}}",
+    "leftUnknown": "What is left in the fund could not be read right now.",
+    "hint": "Add to the fund to pay a cost above what is left, an inspection for example. What the deal does not spend comes back to you when it closes.",
+    "amount": "Amount ({{currency}})",
+    "submit": "Top up",
+    "done": "The fund has been topped up.",
+    "history": "Top-ups",
+    "status": {
+      "SIGNED": "In progress",
+      "DONE": "Added",
+      "UNCONFIRMED": "Not confirmed",
+      "FAILED": "Failed",
+      "VOID": "Void"
+    },
+    "voidNote": "No longer possible: what was taken is back in your account, and anything on your deal address comes back to your account automatically.",
+    "pending": "A top-up of {{amount}} {{currency}} was sent but is not confirmed yet. Send it again: it retries this same top-up under its own number, so nothing is taken twice.",
+    "listFailed": "The top-ups could not be loaded right now.",
+    "reload": "Try again",
+    "inFlight": "A top-up of {{amount}} {{currency}} is being sent now. Wait for it before adding another.",
+    "amountRule": "Up to 14 digits and 6 decimals; a comma works as the decimal point.",
+    "retry": "Send it again",
+    "refusal": {
+      "TOPUP_FUNDS_MISSING": "Your deal address does not hold this amount. A public deal is topped up only from what its deal address already holds. {{detail}}",
+      "TOPUP_STALE": "Another top-up came first: sign again.",
+      "TOPUP_PENDING": "Another top-up of this deal is pending: settle that one first. {{detail}}",
+      "TOPUP_UNCONFIRMED": "The top-up was sent but is not confirmed yet. Send it again with the \"Send it again\" button: it retries this same top-up under its own number, so nothing is taken twice. {{detail}}",
+      "TOPUP_REFUSED": "The escrow does not accept a top-up for this deal now: it is not live, or the deal key is not the escrow's buyer. Nothing was taken. {{detail}}",
+      "TOPUP_VOID": "This top-up can no longer complete. What was taken and never reached the fund is back in your account, and anything on your deal address comes back to your account automatically. {{detail}}"
+    }
+  },
+  "relay": {
+    "refusal": {
+      "RELAY_NONCE_REFUSED": "The platform relays a signature only with the number of the step it was given for: the activation, or a milestone's release. This one carries another step's number, so nothing was sent. {{detail}}",
+      "RELAY_RELEASE_MISMATCH": "A relayed release pays exactly what its milestone's release pays, to the deal's seller. This one asks for another amount or another recipient, so nothing was sent. {{detail}}"
+    }
   }
 }

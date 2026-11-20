@@ -60,6 +60,30 @@ export interface WrappedVault {
   readonly sealed: string;
 }
 
+/**
+ * A vault wrapped under a key-encryption key from a passkey's PRF output.
+ *
+ * `salt` is the PRF *evaluation input*, not a KDF salt. The client must present
+ * exactly these bytes to the authenticator to get the same output back, so it
+ * is stored beside the ciphertext and is not secret. The PRF output itself
+ * never leaves the browser: the server sends the salt out in the WebAuthn
+ * options and never sees what comes back, which is what makes this vault one
+ * the platform cannot open.
+ *
+ * No PBKDF2 here, and that is not an oversight. The iteration count on the v1
+ * blob exists to make guessing a *passphrase* expensive. A PRF output is 32
+ * bytes from a hardware key and cannot be guessed, so stretching it buys
+ * nothing.
+ */
+export interface PrfWrappedVault {
+  readonly v: 2;
+  readonly salt: string;
+  readonly iv: string;
+  readonly sealed: string;
+}
+
+export type AnyWrappedVault = WrappedVault | PrfWrappedVault;
+
 function b64(bytes: Uint8Array): string {
   let s = '';
   for (const b of bytes) s += String.fromCharCode(b);
@@ -146,6 +170,83 @@ export async function unwrapVault(
   return out;
 }
 
+/** A fresh PRF evaluation input. Stored with the blob; never secret. */
+export function newPrfSalt(): Uint8Array {
+  const out = new Uint8Array(SALT_BYTES * 2);
+  globalThis.crypto.getRandomValues(out);
+  return out;
+}
+
+/**
+ * HKDF the PRF output into an AES key rather than using it as one.
+ *
+ * The info string is domain separation. A passkey's PRF can be evaluated for
+ * more than one purpose, and two purposes that happened to share an evaluation
+ * salt would otherwise share a key — the failure would be invisible until one
+ * of them was compromised and took the other with it.
+ */
+async function kekFromPrf(prfOutput: Uint8Array, usage: KeyUsage[]): Promise<CryptoKey> {
+  if (prfOutput.length < 32) {
+    throw new Error(`PRF output must be at least 32 bytes, got ${prfOutput.length}`);
+  }
+  const base = await subtle().importKey('raw', prfOutput as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await subtle().deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(0) as BufferSource,
+      info: new TextEncoder().encode('settlx:vault:prf:v2') as BufferSource,
+    },
+    base,
+    256,
+  );
+  return subtle().importKey('raw', bits, 'AES-GCM', false, usage);
+}
+
+/** Encrypt a vault secret under a passkey's PRF output. */
+export async function wrapVaultWithPrf(
+  vault: Uint8Array,
+  prfOutput: Uint8Array,
+  salt: Uint8Array,
+): Promise<PrfWrappedVault> {
+  if (vault.length !== VAULT_BYTES) {
+    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
+  }
+  const iv = new Uint8Array(IV_BYTES);
+  globalThis.crypto.getRandomValues(iv);
+  const key = await kekFromPrf(prfOutput, ['encrypt']);
+  const sealed = new Uint8Array(
+    await subtle().encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, vault as BufferSource),
+  );
+  return { v: 2, salt: b64(salt), iv: b64(iv), sealed: b64(sealed) };
+}
+
+/**
+ * Decrypt a vault secret from a passkey's PRF output.
+ *
+ * Rejects a v1 blob rather than attempting a key for it. The two wrappings use
+ * different key derivations, and silently deriving the wrong one would report
+ * a corrupt vault to a user whose vault is fine.
+ */
+export async function unwrapVaultWithPrf(
+  blob: PrfWrappedVault,
+  prfOutput: Uint8Array,
+): Promise<Uint8Array> {
+  if (blob?.v !== 2) throw new Error(`unknown wrapped-vault version ${JSON.stringify(blob?.v)}`);
+  const key = await kekFromPrf(prfOutput, ['decrypt']);
+  const out = new Uint8Array(
+    await subtle().decrypt(
+      { name: 'AES-GCM', iv: unb64(blob.iv) as BufferSource },
+      key,
+      unb64(blob.sealed) as BufferSource,
+    ),
+  );
+  if (out.length !== VAULT_BYTES) {
+    throw new Error(`decrypted vault is ${out.length} bytes, not ${VAULT_BYTES}`);
+  }
+  return out;
+}
+
 /**
  * Change the passphrase without touching a single deal key.
  *
@@ -202,6 +303,37 @@ export async function dealKeyFromVault(vault: Uint8Array, salt: string): Promise
     if (isValidScalar(candidate)) return candidate;
   }
   throw new Error('no valid secp256k1 scalar after 256 HKDF derivations');
+}
+
+/**
+ * A Stellar Ed25519 seed, from the vault secret.
+ *
+ * No scalar-validity loop, unlike `dealKeyFromVault`, and that is a property of
+ * the curve rather than an omission: every 32-byte string is a valid Ed25519
+ * seed, because the scalar is produced by hashing and clamping the seed inside
+ * the signature scheme instead of being the seed itself. secp256k1 has no such
+ * guarantee, which is why the other derivation has to retry.
+ *
+ * The `stellar:` info prefix is load-bearing. Deriving both curves from the
+ * same HKDF output at the same salt would mean a key leaked on one chain is the
+ * key on the other — the opposite of what per-deal derivation exists for.
+ */
+export async function stellarSeedFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
+  if (vault.length !== VAULT_BYTES) {
+    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
+  }
+  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await subtle().deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(0) as BufferSource,
+      info: new TextEncoder().encode(`stellar:${salt}`) as BufferSource,
+    },
+    base,
+    256,
+  );
+  return new Uint8Array(bits);
 }
 
 /**

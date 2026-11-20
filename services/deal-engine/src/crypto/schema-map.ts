@@ -85,6 +85,11 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // `claimedBy` is NOT here: it holds 'BUYER' | 'SELLER' | 'INSPECTOR'. See
     // the note on party/enum columns below.
     text: ['title', 'description', 'disputeReason'],
+    // The inspection criteria, quantity and packing are contract terms; the
+    // site names a facility, a person and their phone number. The scopes and
+    // the window are not here: a short enum list and two dates, which
+    // nothing reads in SQL.
+    json: ['inspectionCriteria', 'inspectionGoods', 'inspectionSite'],
   },
   inspection_missions: {
     idColumn: 'id',
@@ -95,6 +100,35 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // reveals routing and counterparty facilities. It is the most revealing
     // column in the schema and the least obvious.
     json: ['photos'],
+  },
+  // The order's own fields are structural (status, slot, amounts, dates)
+  // except the reference of SettlX's refund payment to the buyer: a bank
+  // reference names the buyer's account movements. `externalRef` (the
+  // Outspection request id) and `chargeTx` stay clear: an operator reads the
+  // one off outspection.com and the other is public on chain.
+  inspection_orders: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['refundRef'],
+  },
+  // What an inspection company offers is commercially sensitive; `price`,
+  // `currency`, dates and `status` stay structural (compared and sorted).
+  inspection_offers: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['company', 'includes', 'excludes', 'accreditation'],
+  },
+  // A result says what the goods measured against the contract.
+  inspection_results: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['criterion', 'measured', 'limit', 'comment'],
+  },
+  // As deal_documents: a trade filename carries vessel, commodity and port.
+  inspection_files: {
+    idColumn: 'id',
+    scope: { kind: 'deal', column: 'dealId' },
+    text: ['filename'],
   },
   deal_documents: {
     idColumn: 'id',
@@ -154,6 +188,15 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // column unusable for filtering or display grouping.
     text: ['note', 'reviewNote', 'reference'],
   },
+  fiat_arrivals: {
+    idColumn: 'id',
+    // A confirmed arrival belongs to its deal; an unmatched wire names none.
+    scope: { kind: 'dealOrGlobal', column: 'dealId' },
+    // An unmatched wire's note names who sent it. `bankRef` is NOT here: it
+    // carries the (bank, reference) uniqueness that stops an arrival being
+    // confirmed twice, and randomized ciphertext would never collide.
+    text: ['note'],
+  },
 
   // ---- identity / PII (per-user key) ----
   customers: {
@@ -178,6 +221,11 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     scope: { kind: 'user', column: 'userId' },
     text: ['label'],
   },
+  bank_accounts: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'userId' },
+    text: ['holderName', 'accountNumber', 'bic', 'bankName', 'label'],
+  },
   controller_profiles: {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },
@@ -193,6 +241,21 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     // randomized ciphertext would break each of those silently, exactly as it
     // did for deal_amendments.proposedBy.
     text: ['legalName', 'companyName', 'registrationNumber', 'dateOfBirth', 'documentNumber', 'reviewNote'],
+    // The document check carries the MRZ's name, birth date and number.
+    // The sanctions screen names the listed entries the applicant resembles.
+    // The selfie check records how alike the applicant's face and the
+    // document's are.
+    // What the company registry said: the company's official name and address.
+    json: ['documentCheck', 'sanctionsCheck', 'livenessCheck', 'registryCheck'],
+  },
+  // A company's owners and directors: the same treatment as the applicant.
+  // `nationality`, `documentType` and the roles stay readable -- screening and
+  // the completeness check compare them.
+  kyb_people: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'userId' },
+    text: ['legalName', 'dateOfBirth', 'documentNumber'],
+    json: ['documentCheck'],
   },
   seller_invites: {
     idColumn: 'id',

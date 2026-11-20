@@ -30,7 +30,7 @@ const chipsFor = (kind: string, signed: Set<string>) => {
 type Kind = 'RELEASE' | 'REFUND' | 'FINALISE';
 
 type Row = {
-  dealId: string; reference?: string; kind: Kind; state?: string;
+  dealId: string; reference?: string; kind: Kind; state?: string; privacy?: string;
   totalAmount?: string; fundingCurrency?: string; payoutCurrency?: string;
   approvals: Array<{ approver: string; at: string }>; threshold: number; signaturesCollected: number;
 };
@@ -114,6 +114,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs text-cream-dim">{row.reference ?? row.dealId.slice(0, 8)}</span>
                         <StatusPill label={proposalKindLabel(t, row.kind)} tone={proposalKindTone(row.kind)} />
+                        {row.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
                       </div>
                       <div className="text-cream text-sm mt-1">{row.totalAmount ? fmtMoney(row.totalAmount) : '—'} {row.fundingCurrency}→{row.payoutCurrency}</div>
                       <div className="flex gap-1.5 mt-1.5">

@@ -1,3 +1,4 @@
+import { AccountPanel } from './AccountPanel';
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import type { Currency, BankTransferRequest } from './api';
@@ -16,6 +17,7 @@ import { PageHeader } from './components/PageHeader';
 import { SelectModal } from './components/SelectModal';
 import { Skeleton } from './components/Loading';
 import QRCode from 'qrcode';
+import { isEd25519PublicKey } from '@settlx/shared';
 
 type Deposit = { txHash: string; amount: string; asset: string; from: string; at: string };
 type InfoTab = 'overview' | 'deposits' | 'transfers' | 'destinations';
@@ -46,8 +48,31 @@ export function Wallet() {
   const [mintBusy, setMintBusy] = useState('');
   const [mintUnavailable, setMintUnavailable] = useState(false);
 
+  /**
+   * Which chain this wallet is on, decided by the address itself.
+   *
+   * Not by a build flag or a config call: the address is the thing that is
+   * actually true, it is already in hand, and it cannot drift out of step
+   * with the deployment the way a flag can. A Stellar account is a `G…`
+   * strkey with a version byte and a CRC; anything else here is a SecureX
+   * (EVM) address.
+   */
+  const onStellar = !!wallet && isEd25519PublicKey(wallet);
+
   const refresh = async () => {
-    if (wallet) setBal(await api.balance(wallet));
+    if (wallet) {
+      // The SecureX reader is imported HERE rather than at the top of the
+      // file, and that is load-bearing rather than tidy. It pulls in ethers
+      // and `@settlx/securex`; a static import puts both in the eager main
+      // chunk, which every screen then pays for -- and a failure anywhere in
+      // that graph takes the whole app down before it renders, with an empty
+      // page and no console error to say why. Behind a dynamic import it is
+      // fetched only by a wallet that is actually on SecureX.
+      const read = onStellar
+        ? api.balance(wallet)
+        : import('./securex-chain').then((m) => m.securexBalance(wallet));
+      setBal(await read.catch(() => []));
+    }
     if (userId) setDests(await api.listDestinations(userId).catch(() => []));
   };
 
@@ -77,6 +102,14 @@ export function Wallet() {
 
   const loadDeposits = async () => {
     if (!wallet) return;
+    // Horizon lists payments into a STELLAR account. On SecureX there is no
+    // such endpoint to call and no Stellar address to call it about, so this
+    // stops rather than sending a request that can only ever be a 400.
+    //
+    // It leaves the deposits tab empty on SecureX, which is honest — the
+    // equivalent there is the mirror token's Transfer log, and reading that
+    // is a separate piece of work rather than something to fake here.
+    if (!onStellar) { setDeposits([]); setDepositsLoading(false); return; }
     setDepositsLoading(true);
     try {
       const res = await fetch(`https://horizon-testnet.stellar.org/accounts/${wallet}/payments?order=desc&limit=10`);
@@ -126,7 +159,12 @@ export function Wallet() {
     <div className="max-w-2xl mx-auto">
       <PageHeader title={t('wallet.title')} subtitle={t('wallet.pageSubtitle')} />
       <div className="space-y-4">
+      {/* On SecureX the company's money is its SecureX account: bring in, take
+          out, history. The cards below are the Stellar-era account wallet,
+          shown only on Stellar; on SecureX only the bank (cash) tab remains. */}
+      {wallet && !onStellar && <AccountPanel />}
       {/* --- account card: identity, balances, history — one card, switchable views --- */}
+      {(!wallet || onStellar) && (
       <section className="panel p-6">
         {!wallet ? (
           <div className="space-y-4">
@@ -249,6 +287,7 @@ export function Wallet() {
           </>
         )}
       </section>
+      )}
 
       {/* --- operations card: deposit / bank / withdraw — one card, switchable actions --- */}
       {wallet && (
@@ -256,16 +295,16 @@ export function Wallet() {
           <h3 className="text-lg mb-1 inline-flex items-center gap-2"><SlidersHorizontal size={18} className="text-gold" />{t('wallet.operationsTitle')}</h3>
           <p className="text-cream-dim text-sm mb-3">{t('wallet.operationsHint')}</p>
           <Tabs
-            tabs={[
+            tabs={onStellar ? [
               { key: 'crypto', label: t('wallet.tabCrypto') },
               { key: 'bank', label: t('wallet.tabBank') },
               { key: 'withdraw', label: t('wallet.withdraw') },
-            ]}
-            active={opTab}
+            ] : [{ key: 'bank', label: t('wallet.tabBank') }]}
+            active={onStellar ? opTab : 'bank'}
             onChange={(k) => setOpTab(k as OpTab)}
           />
 
-          {opTab === 'crypto' && (
+          {onStellar && opTab === 'crypto' && (
             <div className="space-y-3 mt-3">
               <div className="flex flex-col sm:flex-row gap-4 items-start">
                 {qrDataUrl && (
@@ -274,7 +313,17 @@ export function Wallet() {
                   </div>
                 )}
                 <div className="flex-1 min-w-0 space-y-2">
-                  <p className="text-cream-dim text-sm">{t('wallet.cryptoHint')}</p>
+                  {/*
+                    The deposit instruction has to name the right chain, and
+                    this is the one place on the screen where being wrong
+                    costs money rather than looking untidy: the Stellar copy
+                    invited the user to send Stellar USDC to what is, on this
+                    deployment, an EVM address. Assets sent to an address on a
+                    chain that does not have it are not recoverable.
+                  */}
+                  <p className="text-cream-dim text-sm">
+                    {t(onStellar ? 'wallet.cryptoHint' : 'wallet.cryptoHintSecurex')}
+                  </p>
                   <div className="flex items-center gap-2">
                     <input readOnly className="field flex-1 font-mono text-xs" value={wallet} />
                     <button onClick={() => copy(wallet)} className="btn !p-2" title={t('common.copy')} aria-label={t('common.copy')}><Copy size={14} /></button>
@@ -284,7 +333,7 @@ export function Wallet() {
             </div>
           )}
 
-          {opTab === 'bank' && (
+          {(opTab === 'bank' || !onStellar) && (
             <div className="space-y-3 mt-3">
               {!lastRequest ? (
                 <div className="flex flex-wrap gap-3 items-end">
@@ -332,7 +381,7 @@ export function Wallet() {
             </div>
           )}
 
-          {opTab === 'withdraw' && (
+          {onStellar && opTab === 'withdraw' && (
             <div className="mt-3">
               {dests.filter((d) => d.verified).length === 0 && (
                 <p className="text-cream-dim/60 text-sm mb-3">{t('wallet.noVerifiedDestinationsHint')}</p>

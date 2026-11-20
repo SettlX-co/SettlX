@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { decodeEd25519PublicKey, encodeEd25519PublicKey } from './strkey';
 import { derivePrivateKey, toHex, webcryptoPbkdf2, type Pbkdf2 } from './deal-key';
 
 /**
@@ -38,12 +39,32 @@ export interface DealIdentity {
   readonly salt: string;
 }
 
-/** What gets stored in `signing_keys.public_key_jwk`. */
-export interface RegisteredKey {
+/**
+ * What gets stored in `signing_keys.public_key_jwk`.
+ *
+ * Two curves, because two chains, and they are NOT interchangeable. The
+ * SecureX escrow recovers a signer with `ECDSA.recover`, which only works for
+ * secp256k1; Stellar verifies Ed25519. A record registered on the wrong curve
+ * is approvable in this application and unreleasable on chain, so the curve is
+ * part of the stored shape rather than inferred from context.
+ */
+export interface Secp256k1RegisteredKey {
   readonly crv: 'secp256k1';
+  /** Compressed SEC1, `0x02`/`0x03` + 32 bytes. */
   readonly publicKey: string;
+  /** Ethereum address, checksummed. */
   readonly address: string;
 }
+
+export interface Ed25519RegisteredKey {
+  readonly crv: 'ed25519';
+  /** 32 bytes of hex, no prefix. */
+  readonly publicKey: string;
+  /** Stellar strkey, `G...`. */
+  readonly address: string;
+}
+
+export type RegisteredKey = Secp256k1RegisteredKey | Ed25519RegisteredKey;
 
 /**
  * Derive the identity for one deal. The private key stays in the returned
@@ -85,13 +106,49 @@ export function toRegisteredKey(identity: DealIdentity): RegisteredKey {
 export function assertRegisteredKey(value: unknown): RegisteredKey {
   const k = value as Partial<RegisteredKey> | null;
   if (!k || typeof k !== 'object') throw new Error('signing key must be an object');
-  if (k.crv !== 'secp256k1') {
+  if (k.crv !== 'secp256k1' && k.crv !== 'ed25519') {
     throw new Error(
-      `signing key curve must be secp256k1, got ${JSON.stringify(k.crv)}. ` +
-        `Ed25519 keys cannot be recovered to an Ethereum address, so a deal ` +
-        `approved with one could never be released by DealEscrow.`,
+      `signing key curve must be secp256k1 or ed25519, got ${JSON.stringify(k.crv)}. ` +
+        `secp256k1 is a SecureX address, which DealEscrow recovers with ` +
+        `ECDSA.recover; ed25519 is a Stellar address. Neither chain can verify ` +
+        `the other's curve, so a deal registered on the wrong one is approvable ` +
+        `here and unreleasable on chain.`,
     );
   }
+
+  if (k.crv === 'ed25519') {
+    if (typeof k.publicKey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(k.publicKey)) {
+      throw new Error('an ed25519 signing key publicKey must be 32 bytes of hex');
+    }
+    if (typeof k.address !== 'string') {
+      throw new Error('an ed25519 signing key address must be a Stellar account address');
+    }
+    let derived: string;
+    try {
+      // Parsed by hand rather than with Buffer: this package is bundled for the
+      // browser, where Buffer exists only because something polyfilled it.
+      const raw = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) raw[i] = parseInt(k.publicKey.slice(i * 2, i * 2 + 2), 16);
+      derived = encodeEd25519PublicKey(raw);
+    } catch (e) {
+      throw new Error(`could not derive an address from the public key: ${(e as Error).message}`);
+    }
+    // Decoding the given address too, so a malformed one is named as such
+    // rather than surfacing as a mismatch against a value that was never an
+    // address in the first place.
+    try {
+      decodeEd25519PublicKey(k.address);
+    } catch (e) {
+      throw new Error(`signing key address is not a Stellar account address: ${(e as Error).message}`);
+    }
+    if (derived !== k.address) {
+      throw new Error(
+        `signing key address ${k.address} is not the address of its public key (${derived})`,
+      );
+    }
+    return { crv: 'ed25519', publicKey: k.publicKey.toLowerCase(), address: k.address };
+  }
+
   if (typeof k.publicKey !== 'string' || !/^0x0[23][0-9a-fA-F]{64}$/.test(k.publicKey)) {
     throw new Error('signing key publicKey must be a compressed SEC1 point (0x02/0x03 + 32 bytes)');
   }

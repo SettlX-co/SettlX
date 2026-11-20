@@ -54,7 +54,7 @@ describe('splitting and recovering a vault', () => {
     const record = await splitVault(core, Buffer.from(secret), pub);
 
     const pairs: Array<[VaultHolder, VaultHolder]> = [
-      ['user', 'admin-a'], ['user', 'admin-b'], ['admin-a', 'admin-b'],
+      ['user', 'device'], ['user', 'platform'], ['device', 'platform'],
     ];
     for (const [a, b] of pairs) {
       const out = await recoverVault(core, record, [
@@ -75,8 +75,8 @@ describe('splitting and recovering a vault', () => {
 
     const record = await splitVault(core, Buffer.from(secret), pub);
     const recovered = await recoverVault(core, record, [
-      { holder: 'admin-a', privateKeyHex: priv['admin-a'] },
-      { holder: 'admin-b', privateKeyHex: priv['admin-b'] },
+      { holder: 'device', privateKeyHex: priv['device'] },
+      { holder: 'platform', privateKeyHex: priv['platform'] },
     ]);
 
     expect(toHex(await dealKeyFromVault(new Uint8Array(recovered), dealSalt('deal-1')))).toBe(before);
@@ -98,8 +98,8 @@ describe('splitting and recovering a vault', () => {
     const record = await splitVault(core, Buffer.from(newVaultSecret()), pub);
     await expect(
       recoverVault(core, record, [
-        { holder: 'admin-a', privateKeyHex: priv['admin-a'] },
-        { holder: 'admin-a', privateKeyHex: priv['admin-a'] },
+        { holder: 'device', privateKeyHex: priv['device'] },
+        { holder: 'device', privateKeyHex: priv['device'] },
       ]),
     ).rejects.toThrow(/same holder/);
   });
@@ -110,7 +110,7 @@ describe('splitting and recovering a vault', () => {
     await expect(
       recoverVault(core, record, [
         { holder: 'user', privateKeyHex: priv.user },
-        { holder: 'admin-a', privateKeyHex: priv['admin-b'] },
+        { holder: 'device', privateKeyHex: priv['platform'] },
       ]),
     ).rejects.toThrow(/could not unwrap/);
   });
@@ -123,15 +123,15 @@ describe('splitting and recovering a vault', () => {
     const { pub, priv } = holders();
     const record = await splitVault(core, Buffer.from(newVaultSecret()), pub);
 
-    // Re-wrap a DIFFERENT share to admin-b's key: correctly encrypted, opens
+    // Re-wrap a DIFFERENT share to platform's key: correctly encrypted, opens
     // cleanly, and is simply not the share that was committed to.
     const other = await splitVault(core, Buffer.from(newVaultSecret()), pub);
-    const tampered = { ...record, shares: { ...record.shares, 'admin-b': other.shares['admin-b'] } };
+    const tampered = { ...record, shares: { ...record.shares, 'platform': other.shares['platform'] } };
 
     await expect(
       recoverVault(core, tampered, [
         { holder: 'user', privateKeyHex: priv.user },
-        { holder: 'admin-b', privateKeyHex: priv['admin-b'] },
+        { holder: 'platform', privateKeyHex: priv['platform'] },
       ]),
     ).rejects.toThrow(/does not match the commitment/);
   });
@@ -143,15 +143,49 @@ describe('splitting and recovering a vault', () => {
     const record = await splitVault(core, Buffer.from(secret), pub);
     const json = JSON.stringify(record);
     expect(json).not.toContain(hex);
-    expect(Object.keys(record.shares).sort()).toEqual(['admin-a', 'admin-b', 'user']);
+    expect(Object.keys(record.shares).sort()).toEqual(['device', 'platform', 'user']);
     expect(record.commitments).toHaveLength(3);
   });
 
   it('refuses to split without a key for every holder', async () => {
     const { pub } = holders();
-    const missing = { ...pub, 'admin-b': '' };
+    const missing = { ...pub, 'platform': '' };
     await expect(
       splitVault(core, Buffer.from(newVaultSecret()), missing),
-    ).rejects.toThrow(/no public key for vault holder admin-b/);
+    ).rejects.toThrow(/no public key for vault holder platform/);
+  });
+});
+
+describe('the holder set', () => {
+  it('is user, device, platform — one platform share, not two', () => {
+    expect(VAULT_HOLDERS).toEqual(['user', 'device', 'platform']);
+    // The point of the change. Two platform-held shares meant two colluding
+    // admins could assemble any user's vault silently and hold every deal key
+    // that user would ever have.
+    expect(VAULT_HOLDERS.filter((h) => h.startsWith('admin'))).toHaveLength(0);
+  });
+
+  it('recovers from device + platform when the user share is gone', async () => {
+    // The common case: passkey lost, laptop still in hand.
+    const { pub, priv } = holders();
+    const secret = Buffer.from(newVaultSecret());
+    const expected = secret.toString('hex');
+    const record = await splitVault(core, Buffer.from(secret), pub);
+
+    const out = await recoverVault(core, record, [
+      { holder: 'device', privateKeyHex: priv.device },
+      { holder: 'platform', privateKeyHex: priv.platform },
+    ]);
+    expect(out.toString('hex')).toBe(expected);
+  });
+
+  it('cannot be recovered by the platform alone', async () => {
+    // The property the split exists for. One share is not two, and the
+    // platform holds exactly one.
+    const { pub, priv } = holders();
+    const record = await splitVault(core, Buffer.from(newVaultSecret()), pub);
+    await expect(
+      recoverVault(core, record, [{ holder: 'platform', privateKeyHex: priv.platform }]),
+    ).rejects.toThrow(/two holders/);
   });
 });
