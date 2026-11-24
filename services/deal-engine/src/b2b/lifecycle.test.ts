@@ -47,6 +47,9 @@ describe('the pair before activation', () => {
     expect(saleAcceptRefusal({ state: 'LINKED' }, 'PROPOSED')?.code).toBe('B2B_PURCHASE_NOT_ACCEPTED');
     expect(saleAcceptRefusal({ state: 'LINKED' }, 'DRAFT')?.code).toBe('B2B_PURCHASE_NOT_ACCEPTED');
     expect(saleAcceptRefusal({ state: 'LINKED' }, 'ACCEPTED')).toBeNull();
+    // The locked re-check at accept: a purchase cancelled meanwhile, or gone, no longer lets the sale through.
+    expect(saleAcceptRefusal({ state: 'LINKED' }, 'CANCELLED')?.code).toBe('B2B_PURCHASE_NOT_ACCEPTED');
+    expect(saleAcceptRefusal({ state: 'LINKED' }, null)?.code).toBe('B2B_PURCHASE_NOT_ACCEPTED');
   });
 
   it('the purchase is cancelled on its own only while the sale is DRAFT or PROPOSED', () => {

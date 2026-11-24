@@ -1,6 +1,7 @@
 import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt } from 'drizzle-orm';
 import { db, schema } from './db/client';
 import type { PurchaseLine } from './b2b/purchase';
+import { purchaseCancelRefusal, saleAcceptRefusal } from './b2b/lifecycle';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
@@ -2340,6 +2341,7 @@ export class DealRepository {
   }
 
   /**
+   * Locks of a pair are taken in one order everywhere: the sale row, then its link, then the purchase row.
    * FINALISE on a sale and, if it is linked, its purchase to ACTIVE and the link to ACTIVE, in one transaction
    * (spec §2 "Activating the pair"). An unlinked deal is finalised exactly as repo.apply did.
    */
@@ -2352,9 +2354,9 @@ export class DealRepository {
         .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
       if (!link) return;
       const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
-      if (purchase?.state === 'ACCEPTED') {
-        await this.forceStateInTx(tx, purchase, 'ACTIVE', 'system', 'B2B_SALE_ACTIVATED', { activatedAt: new Date() });
-      }
+      // Backstop: the accept gate (saleAcceptRefusal) keeps a sale from getting here before its purchase is accepted.
+      if (purchase?.state !== 'ACCEPTED') throw new Error('B2B_PURCHASE_NOT_ACCEPTED');
+      await this.forceStateInTx(tx, purchase, 'ACTIVE', 'system', 'B2B_SALE_ACTIVATED', { activatedAt: new Date() });
       await tx.update(schema.dealLinks).set({ state: 'ACTIVE', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
     });
   }
@@ -2376,13 +2378,14 @@ export class DealRepository {
    */
   async cancelPurchase(purchaseId: string, actor: string): Promise<void> {
     await db.transaction(async (tx) => {
+      // Sale first (the order of every pair lock): the sale's accept holds the same row, so a cancel cannot slip in
+      // after the trader accepted a sale whose fee carries the back-to-back part. A link's sale never changes.
+      const [found] = await tx.select().from(schema.dealLinks).where(eq(schema.dealLinks.purchaseDealId, purchaseId)).limit(1);
+      const sale = found ? (await tx.select().from(schema.deals).where(eq(schema.deals.id, found.saleDealId)).for('update'))[0] : undefined;
+      const [link] = found ? await tx.select().from(schema.dealLinks).where(eq(schema.dealLinks.id, found.id)).for('update') : [];
       const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
       if (!purchase) throw new Error(`Deal ${purchaseId} not found`);
-      const [link] = await tx.select().from(schema.dealLinks).where(eq(schema.dealLinks.purchaseDealId, purchaseId)).for('update').limit(1);
-      if (link && link.state !== 'CANCELLED') {
-        const [sale] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, link.saleDealId));
-        if (sale && sale.state !== 'DRAFT' && sale.state !== 'PROPOSED') throw new Error('B2B_PAIR_LOCKED');
-      }
+      if (link && link.state !== 'CANCELLED' && sale && purchaseCancelRefusal(sale.state)) throw new Error('B2B_PAIR_LOCKED');
       if (!['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) throw new Error('DEAL_NOT_CANCELLABLE');
       await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
       if (link && link.state !== 'CANCELLED') await this.unlinkInTx(tx, link);
@@ -2395,15 +2398,36 @@ export class DealRepository {
    */
   async cancelPurchaseOfSale(saleId: string, actor: string): Promise<string | null> {
     return db.transaction(async (tx) => {
-      const [link] = await tx.select().from(schema.dealLinks)
-        .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
-      if (!link) return null;
-      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
-      if (purchase && ['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) {
-        await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
-      }
-      await this.unlinkInTx(tx, link);
-      return link.purchaseDealId;
+      await tx.select({ id: schema.deals.id }).from(schema.deals).where(eq(schema.deals.id, saleId)).for('update');
+      return this.cancelLinkedPurchaseInTx(tx, saleId, actor);
+    });
+  }
+
+  /** The body of cancelPurchaseOfSale, in a transaction that already holds the sale row. */
+  private async cancelLinkedPurchaseInTx(tx: any, saleId: string, actor: string): Promise<string | null> {
+    const [link] = await tx.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+    if (!link) return null;
+    const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+    if (purchase && ['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) {
+      await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
+    }
+    await this.unlinkInTx(tx, link);
+    return link.purchaseDealId;
+  }
+
+  /**
+   * The trader sends a sale back to the buyer (SELLER_REJECT) and, if it is linked, its purchase is cancelled and the
+   * link undone in the same transaction: a failure between the two cannot leave a DRAFT sale with a live link and the
+   * raised fee. Answers the purchase it cancelled, or null.
+   */
+  async rejectSale(saleId: string): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, saleId)).for('update');
+      if (!sale) throw new Error(`Deal ${saleId} not found`);
+      const context = { ...(sale.context as DealContext), sellerAccepted: false };
+      await this.transitionInTx(tx, sale, 'SELLER_REJECT', 'seller', { context, proposedAt: null });
+      return sale.b2bRole === 'SALE' ? this.cancelLinkedPurchaseInTx(tx, saleId, 'seller') : null;
     });
   }
 
@@ -2423,6 +2447,14 @@ export class DealRepository {
       const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
       if (!deal) throw new Error(`Deal ${dealId} not found`);
       if (deal.state !== 'PROPOSED') throw new Error('deal not in PROPOSED state');
+      // A linked sale: the purchase must still be accepted, checked here under the sale's lock (the route's read
+      // is outside any lock, and a purchase cancel locks the sale first, so one of the two wins whole).
+      if (deal.b2bRole === 'SALE') {
+        const [link] = await tx.select().from(schema.dealLinks)
+          .where(and(eq(schema.dealLinks.saleDealId, dealId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+        const [purchase] = link ? await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update') : [];
+        if (saleAcceptRefusal(link ?? null, purchase?.state ?? null)) throw new Error('B2B_PURCHASE_NOT_ACCEPTED');
+      }
       const context = { ...(deal.context as DealContext), sellerAccepted: true };
       return this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
         context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp),

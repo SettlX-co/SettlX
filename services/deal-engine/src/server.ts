@@ -90,7 +90,7 @@ import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
 import { partyAllows } from './b2b/trader';
 import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './b2b/lifecycle';
-import { sendRefusal } from './b2b/refusals';
+import { PURCHASE_NOT_ACCEPTED, sendRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -2435,6 +2435,7 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   try { await repo.sellerAccept(id, accepted.stamp); }
   catch (e: any) {
     if (String(e?.message) === 'deal not in PROPOSED state') return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+    if (String(e?.message) === 'B2B_PURCHASE_NOT_ACCEPTED') return sendRefusal(reply, PURCHASE_NOT_ACCEPTED);
     throw e;
   }
   return reply.send(await repo.get(id));
@@ -2445,9 +2446,8 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
-  await repo.sellerReject(id);
-  // The trader sent the sale back to the buyer: its purchase goes with the link (b2b/).
-  if (deal.b2bRole === 'SALE') await repo.cancelPurchaseOfSale(id, 'seller');
+  // A linked sale sent back to the buyer takes its purchase and the link with it, in the same transaction (b2b/).
+  await repo.rejectSale(id);
   return reply.send(await repo.get(id));
 });
 
@@ -2473,7 +2473,7 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   // A purchase deal: cancelled alone only before the trader accepted the sale; the link undone with it.
   if (deal.b2bRole === 'PURCHASE') {
     const link = await repo.linkOfPurchase(id);
-    const locked = link && link.state !== 'CANCELLED' ? purchaseCancelRefusal((await repo.get(link.saleDealId))?.state ?? 'DRAFT') : null;
+    const locked = link && link.state !== 'CANCELLED' ? purchaseCancelRefusal((await repo.get(link.saleDealId))!.state) : null;
     if (locked) return sendRefusal(reply, locked);
     const actor = cancelActor(u, deal)!;
     if (actor === 'SETTLX') {
