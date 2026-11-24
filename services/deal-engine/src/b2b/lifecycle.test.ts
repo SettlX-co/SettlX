@@ -1,0 +1,63 @@
+import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './lifecycle';
+
+const ACCOUNT = { id: 'acc-1', userId: 'supplier', currency: 'EUR', verified: true };
+const SECURE = { userId: 'supplier', mode: 'SECURE' as const };
+const PUBLIC = { userId: 'supplier', mode: 'PUBLIC' as const };
+const EVM = '0x52908400098527886E0F7030069857D2E4169EE7';
+
+describe("the supplier's payout channel at acceptance", () => {
+  it('fiat: a verified account of their own in the currency, paid by wire', () => {
+    const r = checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier: PUBLIC, requiredChain: null, availableChains: [], account: ACCOUNT });
+    expect(r).toEqual({ ok: true, channel: 'WIRE', stamp: { sellerBankAccountId: 'acc-1' } });
+    const code = (x: ReturnType<typeof checkPurchaseAccept>) => (x.ok ? null : x.refusal.code);
+    expect(code(checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier: PUBLIC, requiredChain: null, availableChains: [] }))).toBe('BANK_ACCOUNT_REQUIRED');
+    expect(code(checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier: PUBLIC, requiredChain: null, availableChains: [], account: { ...ACCOUNT, currency: 'USD' } }))).toBe('BANK_ACCOUNT_REQUIRED');
+    expect(code(checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier: PUBLIC, requiredChain: null, availableChains: [], account: { ...ACCOUNT, userId: 'other' } }))).toBe('BANK_ACCOUNT_REQUIRED');
+    expect(code(checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier: PUBLIC, requiredChain: null, availableChains: [], account: { ...ACCOUNT, verified: false } }))).toBe('BANK_ACCOUNT_UNVERIFIED');
+  });
+
+  it('crypto, secure supplier: their SecureX account, nothing more to give', () => {
+    expect(checkPurchaseAccept({ rail: 'CRYPTO', currency: null, supplier: SECURE, requiredChain: null, availableChains: [] }))
+      .toEqual({ ok: true, channel: 'ACCOUNT', stamp: {} });
+  });
+
+  it("crypto, public supplier of a public sale: a wallet on the sale's chain", () => {
+    const r = checkPurchaseAccept({ rail: 'CRYPTO', currency: null, supplier: PUBLIC, requiredChain: 'ethereum-sepolia', availableChains: ['ethereum-sepolia', 'bnb-testnet'], wallet: EVM.toLowerCase(), chain: 'bnb-testnet' });
+    expect(r).toEqual({ ok: true, channel: 'WALLET', stamp: { sellerPayoutWallet: EVM, chain: 'ethereum-sepolia' } });
+  });
+
+  it('crypto, public supplier of a secure sale: any available chain, and a wallet valid on it', () => {
+    expect(checkPurchaseAccept({ rail: 'CRYPTO', currency: null, supplier: PUBLIC, requiredChain: null, availableChains: ['bnb-testnet'], wallet: EVM, chain: 'bnb-testnet' }))
+      .toEqual({ ok: true, channel: 'WALLET', stamp: { sellerPayoutWallet: EVM, chain: 'bnb-testnet' } });
+    const bad = checkPurchaseAccept({ rail: 'CRYPTO', currency: null, supplier: PUBLIC, requiredChain: null, availableChains: ['bnb-testnet'], wallet: EVM, chain: 'polygon-amoy' });
+    expect(bad.ok ? null : bad.refusal.code).toBe('WALLET_INVALID_FOR_CHAIN');
+    const noWallet = checkPurchaseAccept({ rail: 'CRYPTO', currency: null, supplier: PUBLIC, requiredChain: null, availableChains: ['bnb-testnet'], chain: 'bnb-testnet' });
+    expect(noWallet.ok ? null : noWallet.refusal.code).toBe('WALLET_INVALID_FOR_CHAIN');
+  });
+
+  it("the chain a public supplier must use: the sale's own on a public crypto sale, else theirs to pick", () => {
+    expect(requiredChainOf({ privacy: 'PUBLIC', rail: 'CRYPTO', chain: 'stellar-testnet' })).toBe('stellar-testnet');
+    expect(requiredChainOf({ privacy: 'SECURE', rail: 'CRYPTO', chain: null })).toBeNull();
+  });
+});
+
+describe('the pair before activation', () => {
+  it('the trader accepts the sale only once the purchase is accepted', () => {
+    expect(saleAcceptRefusal(null, null)).toBeNull();
+    expect(saleAcceptRefusal({ state: 'LINKED' }, 'PROPOSED')?.code).toBe('B2B_PURCHASE_NOT_ACCEPTED');
+    expect(saleAcceptRefusal({ state: 'LINKED' }, 'DRAFT')?.code).toBe('B2B_PURCHASE_NOT_ACCEPTED');
+    expect(saleAcceptRefusal({ state: 'LINKED' }, 'ACCEPTED')).toBeNull();
+  });
+
+  it('the purchase is cancelled on its own only while the sale is DRAFT or PROPOSED', () => {
+    expect(purchaseCancelRefusal('PROPOSED')).toBeNull();
+    expect(purchaseCancelRefusal('DRAFT')).toBeNull();
+    for (const s of ['ACCEPTED', 'ACTIVE', 'COMPLETED']) expect(purchaseCancelRefusal(s)?.code).toBe('B2B_PAIR_LOCKED');
+  });
+
+  it('a purchase deal refuses the steps that need an escrow or its own milestones', () => {
+    expect(managedRefusal({ b2bRole: 'PURCHASE' })?.code).toBe('B2B_PURCHASE_MANAGED');
+    expect(managedRefusal({ b2bRole: 'SALE' })).toBeNull();
+    expect(managedRefusal({ b2bRole: null })).toBeNull();
+  });
+});

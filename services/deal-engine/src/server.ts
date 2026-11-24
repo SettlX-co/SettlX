@@ -89,6 +89,8 @@ import {
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
 import { partyAllows } from './b2b/trader';
+import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './b2b/lifecycle';
+import { sendRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -1764,6 +1766,8 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(deal);
+  if (managed) return sendRefusal(reply, managed);
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer can edit milestones' });
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'milestones editable only in DRAFT' });
   const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number; inspection?: unknown }>;
@@ -2310,6 +2314,8 @@ app.post('/v1/deals/:id/terms', { preHandler: requireAuth }, async (req, reply) 
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(deal);
+  if (managed) return sendRefusal(reply, managed);
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer' });
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'terms editable only in DRAFT' });
   const { timelockWindowSecs, inspectorId, governingLawCountry, incoterm } = (req.body as any) ?? {};
@@ -2346,6 +2352,37 @@ app.post('/v1/deals/:id/submit', { preHandler: requireAuth }, async (req, reply)
   return reply.send(await repo.get(id));
 });
 
+/**
+ * The supplier accepts a purchase deal (spec §2 "Supplier acceptance"): the payout channel, checked as a public
+ * seller's is (b2b/lifecycle.ts), stored on the deal and the link. A Stellar wallet must exist and trust USDC.
+ */
+async function answerPurchaseAccept(req: any, reply: any, deal: any) {
+  const u = req.user;
+  const body = (req.body as any) ?? {};
+  const [supplier, link] = await Promise.all([repo.customerByUserId(u.userId), repo.linkOfPurchase(deal.id)]);
+  if (!supplier || !link) return reply.code(404).send({ error: 'not_found' });
+  const sale = await repo.get(link.saleDealId);
+  const account = typeof body.sellerBankAccountId === 'string' && UUID_RE.test(body.sellerBankAccountId)
+    ? await repo.getBankAccount(body.sellerBankAccountId) : null;
+  const checked = checkPurchaseAccept({
+    rail: deal.rail, currency: deal.currency ?? null, supplier: { userId: u.userId, mode: supplier.mode },
+    requiredChain: requiredChainOf({ privacy: sale.privacy, rail: sale.rail, chain: sale.chain ?? null }),
+    availableChains: availableRails(),
+    account: account ? { id: account.id, userId: account.userId, currency: account.currency, verified: !!account.verifiedAt } : undefined,
+    wallet: typeof body.sellerPayoutWallet === 'string' ? body.sellerPayoutWallet : undefined,
+    chain: typeof body.chain === 'string' ? body.chain.trim() : undefined,
+  });
+  if (!checked.ok) return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
+  if (checked.stamp.chain && checked.stamp.sellerPayoutWallet
+    && await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.sellerPayoutWallet)) return;
+  try { await repo.acceptPurchase(deal.id, checked.channel, checked.stamp); }
+  catch (e: any) {
+    if (String(e?.message) === 'deal not in PROPOSED state') return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+    throw e;
+  }
+  return reply.send(await repo.get(deal.id));
+}
+
 app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id } = req.params as any;
@@ -2355,6 +2392,12 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // Once. Accepting again would rewrite what the seller is paid to after the
   // deal was agreed (repo.sellerAccept checks again, on the locked row).
   if (acceptRefusedInState(deal.state)) return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+  // A purchase deal (b2b/): no escrow to sign for and no mode match, only where the supplier is paid.
+  if (deal.b2bRole === 'PURCHASE') return answerPurchaseAccept(req, reply, deal);
+  // A linked sale: the trader accepts it only once the supplier accepted the purchase.
+  const link = await repo.liveLinkOfSale(id);
+  const noPurchase = saleAcceptRefusal(link, link ? (await repo.get(link.purchaseDealId))?.state ?? null : null);
+  if (noPurchase) return sendRefusal(reply, noPurchase);
   // The inspection site is a deal term: the seller names it for each inspected milestone before agreeing.
   const noSite = siteRefusal(await repo.listMilestones(id));
   if (noSite) return reply.code(noSite.status).send({ error: noSite.error, code: noSite.code });
@@ -2403,6 +2446,8 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
   await repo.sellerReject(id);
+  // The trader sent the sale back to the buyer: its purchase goes with the link (b2b/).
+  if (deal.b2bRole === 'SALE') await repo.cancelPurchaseOfSale(id, 'seller');
   return reply.send(await repo.get(id));
 });
 
@@ -2425,6 +2470,31 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   // Who may cancel is settled before anything is read off the chain.
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (!cancelActor(u, deal)) return reply.code(403).send({ error: 'only the buyer of this deal or SettlX can cancel it' });
+  // A purchase deal: cancelled alone only before the trader accepted the sale; the link undone with it.
+  if (deal.b2bRole === 'PURCHASE') {
+    const link = await repo.linkOfPurchase(id);
+    const locked = link && link.state !== 'CANCELLED' ? purchaseCancelRefusal((await repo.get(link.saleDealId))?.state ?? 'DRAFT') : null;
+    if (locked) return sendRefusal(reply, locked);
+    const actor = cancelActor(u, deal)!;
+    if (actor === 'SETTLX') {
+      if (MFA_ENFORCEMENT === 'on' && !sessionUsedWebAuthn(u)) {
+        return reply.code(403).send({
+          error: 'this session was not established with a security key; operator actions require WebAuthn',
+          code: 'WEBAUTHN_REQUIRED',
+        });
+      }
+      if (!(await requireStepUp(req, reply, { op: 'deal-cancel', dealId: id }))) return;
+    }
+    try { await repo.cancelPurchase(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
+    catch (e: any) {
+      const m = String(e?.message);
+      if (m === 'B2B_PAIR_LOCKED') return sendRefusal(reply, purchaseCancelRefusal('ACCEPTED')!);
+      if (m === 'DEAL_NOT_CANCELLABLE') return reply.code(409).send({ error: 'this purchase is active with its sale: it ends with the sale', code: 'DEAL_NOT_CANCELLABLE' });
+      throw e;
+    }
+    await repo.recordAudit(null, u.sub ?? u.userId, 'B2B_UNLINKED', { purchaseDealId: id, saleDealId: link?.saleDealId ?? null, by: actor });
+    return reply.send(await repo.get(id));
+  }
   const proposal = await repo.getProposal(id, 'FINALISE');
   let onChain: string | null = null;
   if (deal.escrowContractId && chainOf(deal) === 'securex') {
@@ -2468,6 +2538,10 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   await repo.recordAudit(id, u.sub ?? u.userId, 'DEAL_CANCELLED', {
     by: actor, from: deal!.state, privacy: deal!.privacy, rail: deal!.rail, chain: deal!.chain ?? null,
   });
+  if (deal.b2bRole === 'SALE') {
+    const purchaseId = await repo.cancelPurchaseOfSale(id, 'system');
+    if (purchaseId) await repo.recordAudit(null, 'system', 'B2B_UNLINKED', { purchaseDealId: purchaseId, saleDealId: id, by: 'SALE_CANCELLED' });
+  }
   // An escrow created on chain and never funded is cancelled there too, best
   // effort: it holds nothing, so a failure is logged and never undoes the cancel.
   if (onChain === 'Created' && deal.escrowContractId) {
@@ -2535,14 +2609,16 @@ function refusePublicFunding(reply: any, deal: { privacy: string; rail?: string 
 /**
  * State-transition half of activation: assumes the escrow is already funded
  * (by whichever path got it there — automatic mint or a confirmed bank wire)
- * and flips the deal to ACTIVE, then opens an inspection order for each
- * inspected milestone (inspections/order-machine.ts requestOrders): the deal
- * is validated, so the operator can ask Outspection for quotes.
+ * and flips the deal to ACTIVE (and a linked purchase with it), then opens
+ * an inspection order for each inspected milestone (inspections/order-machine.ts
+ * requestOrders): the deal is validated, so the operator can ask Outspection
+ * for quotes.
  */
 async function finalizeActivation(dealId: string): Promise<{ state: string; inspectionOrders: number }> {
   await repo.updateContext(dealId, { escrowFunded: true, fullyFunded: true });
   await repo.markActivated(dealId);
-  await repo.apply(dealId, 'FINALISE', 'settlx+delubac');
+  // A linked sale takes its purchase to ACTIVE in the same transaction (b2b/): the purchase has no escrow to fund.
+  await repo.finaliseWithLinkedPurchase(dealId, 'settlx+delubac');
   const inspectionOrders = await openInspectionOrders(dealId);
 
   const deal = await repo.get(dealId);
@@ -2620,6 +2696,8 @@ async function claimFundingOr409(reply: any, dealId: string): Promise<boolean> {
 app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const deal = await repo.get(id);
+  const managed = managedRefusal(deal);
+  if (managed) return sendRefusal(reply, managed);
   if (deal?.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
   // Finalisation funds the deal: refused for a public one before any approval is taken.
   if (refusePublicFunding(reply, deal)) return;
@@ -2651,6 +2729,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   // Only an accepted deal is finalised: not one cancelled meanwhile (whose
   // open finalisation the cancel closed, so addApproval would refuse too).
   if (dealForApproval.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
@@ -4020,6 +4100,8 @@ app.post('/v1/deals/:id/refund/propose', { preHandler: requireAuth }, async (req
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const { rationale } = (req.body as any) ?? {};
@@ -4037,6 +4119,8 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   const { id } = req.params as any;
   const dealForRefund = await repo.get(id);
   if (!dealForRefund) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(dealForRefund);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForRefund, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   if (!(await gateSecurexApproval(reply, dealForRefund, approver, { kind: 'refund' }, (req.body as any) ?? {}))) return;
@@ -4727,6 +4811,8 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
     return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
   const dealForApproval = await repo.get(id);
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   // After the approver: the gate's answer tells a milestone's inspection outcome, which only the deal's approvers may learn.
@@ -4744,6 +4830,8 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
 
   const dealForApproval = await repo.get(id);
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   // After the approver, as on propose: the gate's answer tells the inspection outcome.

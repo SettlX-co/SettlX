@@ -161,6 +161,6 @@ describe('the relay routes in server.ts', () => {
     const fn = server.slice(start, server.indexOf('\n}\n', start));
     order(fn, ["deal.state === 'ACCEPTED'", 'await finalizeActivation(deal.id)', "setSecurexDealState(chainDealId, 'ACTIVE')", 'await openInspectionOrders(deal.id)']);
     const finalize = server.slice(server.indexOf('async function finalizeActivation('), server.indexOf('async function activateDeal('));
-    order(finalize, ["repo.apply(dealId, 'FINALISE'", 'await openInspectionOrders(dealId)']);
+    order(finalize, ["repo.finaliseWithLinkedPurchase(dealId, 'settlx+delubac')", 'await openInspectionOrders(dealId)']);
   });
 });

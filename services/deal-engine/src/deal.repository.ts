@@ -319,6 +319,15 @@ export class DealRepository {
     await tx.insert(schema.auditEvents).values({ dealId, actor, eventType, payload: sealed.payload, prevHash, thisHash });
   }
 
+  /**
+   * A state written directly, outside the state machine, with its audit line: for a purchase deal, which has no
+   * escrow, so FINALISE (escrowFunded), COMPLETE and the refund events cannot apply. `why` names the reason.
+   */
+  private async forceStateInTx(tx: any, deal: { id: string; state: string }, to: DealState, actor: string, why: string, set: Record<string, unknown> = {}) {
+    await tx.update(schema.deals).set({ ...set, state: to, updatedAt: new Date() }).where(eq(schema.deals.id, deal.id));
+    await this.chainAuditInTx(tx, deal.id, actor, { event: why, from: deal.state, to });
+  }
+
   async recordFxSwap(id: string, fx: {
     swapTxHash: string;
     rate: number;
@@ -2309,6 +2318,92 @@ export class DealRepository {
       }
       await tx.update(schema.deals).set({ totalAmount: total, fundedAmount: total, updatedAt: new Date() }).where(eq(schema.deals.id, purchaseId));
       return true;
+    });
+  }
+
+  /**
+   * The supplier accepts a purchase (spec §2): the stamp of where they are paid, the acceptance and the transition,
+   * on the locked row, only from PROPOSED; the channel on the link in the same transaction.
+   */
+  async acceptPurchase(purchaseId: string, channel: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string; chain?: string }) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      if (!deal) throw new Error(`Deal ${purchaseId} not found`);
+      if (deal.state !== 'PROPOSED') throw new Error('deal not in PROPOSED state');
+      const context = { ...(deal.context as DealContext), sellerAccepted: true };
+      await this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
+        context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp), ...(stamp.chain ? { chain: stamp.chain } : {}),
+      });
+      await tx.update(schema.dealLinks).set({ supplierChannel: channel, updatedAt: new Date() })
+        .where(eq(schema.dealLinks.purchaseDealId, purchaseId));
+    });
+  }
+
+  /**
+   * FINALISE on a sale and, if it is linked, its purchase to ACTIVE and the link to ACTIVE, in one transaction
+   * (spec §2 "Activating the pair"). An unlinked deal is finalised exactly as repo.apply did.
+   */
+  async finaliseWithLinkedPurchase(saleId: string, actor: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, saleId)).for('update');
+      if (!sale) throw new Error(`Deal ${saleId} not found`);
+      await this.transitionInTx(tx, sale, 'FINALISE', actor, {});
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+      if (!link) return;
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+      if (purchase?.state === 'ACCEPTED') {
+        await this.forceStateInTx(tx, purchase, 'ACTIVE', 'system', 'B2B_SALE_ACTIVATED', { activatedAt: new Date() });
+      }
+      await tx.update(schema.dealLinks).set({ state: 'ACTIVE', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+    });
+  }
+
+  /** Undo a link before activation: the link CANCELLED, the sale an ordinary deal again with its base fee. */
+  private async unlinkInTx(tx: any, link: DealLink) {
+    await tx.update(schema.dealLinks).set({ state: 'CANCELLED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+    const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.saleDealId)).for('update');
+    if (sale) {
+      await tx.update(schema.deals).set({ feeBps: sale.feeBps - sale.b2bFeeBps, b2bFeeBps: 0, b2bRole: null, updatedAt: new Date() })
+        .where(eq(schema.deals.id, sale.id));
+      await this.chainAuditInTx(tx, sale.id, 'system', { b2bFeeBps: 0, feeBps: sale.feeBps - sale.b2bFeeBps }, 'B2B_FEE_REMOVED');
+    }
+  }
+
+  /**
+   * The trader (or SettlX) cancels a purchase on its own (spec §2 "Before activation"): only while the sale is DRAFT
+   * or PROPOSED, and the purchase cancellable. Throws 'B2B_PAIR_LOCKED' or 'DEAL_NOT_CANCELLABLE'.
+   */
+  async cancelPurchase(purchaseId: string, actor: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      if (!purchase) throw new Error(`Deal ${purchaseId} not found`);
+      const [link] = await tx.select().from(schema.dealLinks).where(eq(schema.dealLinks.purchaseDealId, purchaseId)).for('update').limit(1);
+      if (link && link.state !== 'CANCELLED') {
+        const [sale] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, link.saleDealId));
+        if (sale && sale.state !== 'DRAFT' && sale.state !== 'PROPOSED') throw new Error('B2B_PAIR_LOCKED');
+      }
+      if (!['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) throw new Error('DEAL_NOT_CANCELLABLE');
+      await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
+      if (link && link.state !== 'CANCELLED') await this.unlinkInTx(tx, link);
+    });
+  }
+
+  /**
+   * The sale went back to DRAFT (the trader rejected it) or was cancelled: its purchase is cancelled with it and the
+   * link undone. Answers the purchase it cancelled, or null when the sale had no live link. Idempotent.
+   */
+  async cancelPurchaseOfSale(saleId: string, actor: string): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+      if (!link) return null;
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+      if (purchase && ['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) {
+        await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
+      }
+      await this.unlinkInTx(tx, link);
+      return link.purchaseDealId;
     });
   }
 
