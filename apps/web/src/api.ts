@@ -51,6 +51,8 @@ export interface AdminPerson {
   /** Null when the person has no customer account (a directory entry only). */
   mode: Mode | null;
   rails: Rails | null;
+  /** A trader is seller on its sales and buyer on their purchases (set only by SettlX). */
+  trader: boolean;
   bankAccounts: BankAccount[];
   kycStatus: string | null;
   /** From the person's KYC submission: what a bank account's holder is compared with. */
@@ -1344,6 +1346,8 @@ export const api = {
   adminPerson: (userId: string) => req<AdminPerson>('GET', `/v1/admin/people/${encodeURIComponent(userId)}`),
   setPersonMode: (userId: string, mode: Mode) =>
     req<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/mode`, { mode }),
+  /** SettlX: grant or revoke the trader status (step-up). TRADER_KYC_REQUIRED, TRADER_HAS_OPEN_PAIRS: 409. */
+  setPersonTrader: (userId: string, trader: boolean) => withStepUp<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/trader`, { trader }),
   /**
    * Verify an account as the page showed it: `updatedAt` is the one the page
    * was given. Changed since: 409 BANK_ACCOUNT_CHANGED. Owner's KYC not

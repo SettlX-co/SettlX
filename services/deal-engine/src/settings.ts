@@ -1,6 +1,6 @@
-/** Platform fee settings: set by SettlX operators, read when a deal is created. */
-export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
-export const FEE_DEFAULTS: Record<FeeKey, number> = { dealFeeSecureBps: 200, dealFeePublicBps: 100 };
+/** Platform fee settings: set by SettlX operators, read when a deal is created (b2bFeeBps: when a purchase is linked to a sale). */
+export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps' | 'b2bFeeBps';
+export const FEE_DEFAULTS: Record<FeeKey, number> = { dealFeeSecureBps: 200, dealFeePublicBps: 100, b2bFeeBps: 100 };
 export const FEE_KEYS = Object.keys(FEE_DEFAULTS) as FeeKey[];
 /** The bounds of a deal fee, in basis points (the Fees panel shows them too). */
 export const FEE_BPS_MIN = 0;

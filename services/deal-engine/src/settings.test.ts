@@ -1,4 +1,4 @@
-import { dealFeeFor, FEE_DEFAULTS, relayFeeBps, validFeeBps } from './settings';
+import { dealFeeFor, FEE_DEFAULTS, FEE_KEYS, relayFeeBps, validFeeBps } from './settings';
 
 it('bounds', () => {
   for (const ok of [0, 1, 100, 1000]) expect(validFeeBps(ok)).toBe(true);
@@ -28,5 +28,12 @@ describe('relayFeeBps: the fee of a SecureX relay deal', () => {
     expect(relayFeeBps(0, customer, true, 200)).toBe(0);
     // Still checked by the route afterwards: a bad value passes through to be refused.
     expect(relayFeeBps('x', settlx, false, 200)).toBe('x');
+  });
+});
+
+describe('the back-to-back fee setting', () => {
+  it('defaults to 1% and is one of the fee keys the admin panel edits', () => {
+    expect(FEE_DEFAULTS.b2bFeeBps).toBe(100);
+    expect(FEE_KEYS).toContain('b2bFeeBps');
   });
 });

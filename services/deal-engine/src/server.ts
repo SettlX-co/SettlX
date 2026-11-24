@@ -87,6 +87,8 @@ import {
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
+import { registerB2bRoutes } from './b2b/routes';
+import { partyAllows } from './b2b/trader';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -1456,7 +1458,7 @@ function generateDealReference(): string {
 // Create a bare DRAFT deal (buyer only; milestones/docs/terms added after).
 app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+  if (!(await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only a buyer can create a deal' });
   }
   // KYC gate. A verified counterparty is the whole premise of an escrow that a
@@ -1632,6 +1634,10 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
       }).slice(offset, offset + limit);
     }
     return { items, total: page.total };
+  }
+  // A trader is buyer on its purchases and seller on its sales: both lists in one.
+  if (u.role === 'CUSTOMER' && u.userId && await repo.isTrader(u.userId)) {
+    return repo.list({ limit, offset, state, search, partyId: u.userId });
   }
   if (u.role === 'CUSTOMER' && u.party === 'BUYER') {
     return repo.list({ limit, offset, state, search, buyerId: u.userId });
@@ -2019,6 +2025,15 @@ function contentDisposition(disposition: 'attachment' | 'inline', filename: stri
 function isDealParty(u: any, deal: any): boolean {
   if (u.role === 'OPERATOR') return true;
   return u.role === 'CUSTOMER' && (u.userId === deal.buyerId || u.userId === deal.sellerId);
+}
+
+/**
+ * The caller is a customer acting as `want`: their own party, or a trader, who is both (b2b/trader.ts). The
+ * trader flag is read from the database rather than the session, so a grant or a revocation holds at once.
+ */
+async function actsAs(u: any, want: 'BUYER' | 'SELLER'): Promise<boolean> {
+  if (u?.role !== 'CUSTOMER' || !u.userId) return false;
+  return partyAllows(u, want, u.party === want ? false : await repo.isTrader(u.userId));
 }
 
 /**
@@ -4338,6 +4353,7 @@ async function adminPersonView(userId: string) {
     },
     mode: cust?.mode ?? null,
     rails: cust?.rails ?? null,
+    trader: !!cust?.trader,
     bankAccounts: cust ? await repo.listBankAccounts(userId) : [],
     kycStatus: (kyc as any)?.status ?? null,
     // What the operator compares a bank account's holder against before verifying it.
@@ -4643,7 +4659,7 @@ app.post('/v1/deals/:id/milestones/:seq/claim', { preHandler: requireAuth }, asy
   if (!deal) return reply.code(404).send({ error: 'deal not found' });
   if (deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'deal not active' });
 
-  const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  const isSeller = u.userId === deal.sellerId && await actsAs(u, 'SELLER');
   if (!isSeller) {
     return reply.code(403).send({ error: 'only the seller can claim a milestone as delivered' });
   }
@@ -4662,7 +4678,7 @@ app.post('/v1/deals/:id/milestones/:seq/accept', { preHandler: requireAuth }, as
   const { id, seq } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'deal not found' });
-  if (!(u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId)) {
+  if (!(u.userId === deal.buyerId && await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only the buyer can accept' });
   }
 
@@ -4681,7 +4697,7 @@ app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, a
   const { reason } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'deal not found' });
-  if (!(u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId)) {
+  if (!(u.userId === deal.buyerId && await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only the buyer can dispute' });
   }
 
@@ -4782,6 +4798,15 @@ registerInspectionRoutes(app, {
   fund: inspectionFund,
   isSecurex: (deal) => chainOf(deal) === 'securex',
   contentDisposition,
+});
+
+// ===========================================================================
+// BACK-TO-BACK — a trader's sale and its private purchase (b2b/routes.ts)
+// ===========================================================================
+
+registerB2bRoutes(app, {
+  repo, requireAuth, requireSettlx, requireStepUp,
+  personView: adminPersonView,
 });
 
 // ===========================================================================

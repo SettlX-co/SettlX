@@ -2247,5 +2247,20 @@
       "RELAY_NONCE_REFUSED": "La plateforme ne relaie une signature qu’avec le numéro de l’étape pour laquelle elle a été donnée : l’activation, ou la libération d’un jalon. Celle-ci porte le numéro d’une autre étape : rien n’a été envoyé. {{detail}}",
       "RELAY_RELEASE_MISMATCH": "Une libération relayée verse exactement ce que verse la libération de son jalon, au vendeur de l’opération. Celle-ci demande un autre montant ou un autre destinataire : rien n’a été envoyé. {{detail}}"
     }
+  },
+  "b2b": {
+    "refusal": {
+      "TRADER_KYC_REQUIRED": "La vérification d'identité de cette personne doit être approuvée avant qu'elle devienne trader.",
+      "TRADER_HAS_OPEN_PAIRS": "Ce trader a encore des deals adossés qui ne sont pas clos.",
+      "TRADER_REQUIRED": "Seul un trader peut acheter pour une vente. Demandez à SettlX.",
+      "B2B_SALE_NOT_LINKABLE": "Un achat ne peut être lié qu'à une vente SecureX qui vous est proposée et qui n'en a pas encore.",
+      "B2B_SUPPLIER_INVALID": "Choisissez un fournisseur autre que vous-même et votre acheteur.",
+      "B2B_MILESTONES_MISMATCH": "Indiquez un montant pour chaque jalon de la vente.",
+      "B2B_MARGIN_NEGATIVE": "Chaque montant doit être supérieur à zéro et au plus égal à ce que la vente paie pour ce jalon.",
+      "B2B_PURCHASE_NOT_ACCEPTED": "Votre fournisseur n'a pas encore accepté l'achat lié à cette vente.",
+      "B2B_PURCHASE_DISPUTED": "Le jalon d'achat correspondant est en litige : SettlX signe cette libération une fois le litige clos.",
+      "B2B_PURCHASE_MANAGED": "Un deal d'achat ne détient aucun fonds et suit sa vente : cette étape ne s'y applique pas.",
+      "B2B_PAIR_LOCKED": "Vous avez accepté la vente : son achat ne peut plus être annulé seul."
+    }
   }
 }

@@ -405,13 +405,15 @@ export class DealRepository {
 
   async list(opts: {
     limit?: number; offset?: number; state?: string; search?: string;
-    buyerId?: string; sellerId?: string;
+    buyerId?: string; sellerId?: string; partyId?: string;
   } = {}) {
-    const { limit = 50, offset = 0, state, search, buyerId, sellerId } = opts;
+    const { limit = 50, offset = 0, state, search, buyerId, sellerId, partyId } = opts;
     const conditions = [];
     if (state) conditions.push(eq(schema.deals.state, state));
     if (buyerId) conditions.push(eq(schema.deals.buyerId, buyerId));
     if (sellerId) conditions.push(eq(schema.deals.sellerId, sellerId));
+    // A trader is buyer on some deals and seller on others: both, in one list.
+    if (partyId) conditions.push(or(eq(schema.deals.buyerId, partyId), eq(schema.deals.sellerId, partyId))!);
     if (search) {
       // `assetDescription` is encrypted at rest, so it can no longer be reached
       // by a SQL substring match — see docs/Confidentiality-Spec.md §R12. This
@@ -1416,12 +1418,12 @@ export class DealRepository {
 
   // --- Platform modes, part A ---------------------------------------------
 
-  async customerByUserId(userId: string): Promise<{ userId: string; mode: Mode; rails: Rails; party: string } | null> {
+  async customerByUserId(userId: string): Promise<{ userId: string; mode: Mode; rails: Rails; party: string; trader: boolean } | null> {
     const [c] = await db.select({
       userId: schema.customers.userId, mode: schema.customers.mode,
-      rails: schema.customers.rails, party: schema.customers.party,
+      rails: schema.customers.rails, party: schema.customers.party, trader: schema.customers.trader,
     }).from(schema.customers).where(eq(schema.customers.userId, userId)).limit(1);
-    return c ? { userId: c.userId, mode: c.mode as Mode, rails: c.rails as Rails, party: c.party } : null;
+    return c ? { userId: c.userId, mode: c.mode as Mode, rails: c.rails as Rails, party: c.party, trader: !!c.trader } : null;
   }
 
   /** A secure user deals in crypto only, so going secure also sets the rails. */
@@ -1437,6 +1439,24 @@ export class DealRepository {
     if (!c) throw new Error('customer not found');
     if (!railsAllowed(c.mode, rails)) throw new Error('RAIL_NOT_ALLOWED_SECURE: a secure account deals in crypto only');
     await db.update(schema.customers).set({ rails }).where(eq(schema.customers.userId, userId));
+  }
+
+  /** Whether this customer is a trader (b2b/trader.ts): read on every check, so a grant or revocation holds at once. */
+  async isTrader(userId: string): Promise<boolean> {
+    const [c] = await db.select({ trader: schema.customers.trader }).from(schema.customers)
+      .where(eq(schema.customers.userId, userId)).limit(1);
+    return !!c?.trader;
+  }
+
+  async setCustomerTrader(userId: string, trader: boolean): Promise<void> {
+    await db.update(schema.customers).set({ trader }).where(eq(schema.customers.userId, userId));
+  }
+
+  /** The trader's pairs that are not closed: linked, or active. */
+  async openPairCountOfTrader(userId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.traderId, userId), inArray(schema.dealLinks.state, ['LINKED', 'ACTIVE'])));
+    return n;
   }
 
   async listBankAccounts(userId: string): Promise<BankAccount[]> {

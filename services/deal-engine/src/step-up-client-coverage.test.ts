@@ -24,6 +24,8 @@ import { join } from 'node:path';
 const SERVER = join(__dirname, 'server.ts');
 const API_CLIENT = join(__dirname, '..', '..', '..', 'apps', 'web', 'src', 'api.ts');
 
+const B2B_ROUTES = join(__dirname, 'b2b', 'routes.ts');
+
 /**
  * Every route whose handler calls `requireStepUp`, read out of the source.
  *
@@ -32,19 +34,23 @@ const API_CLIENT = join(__dirname, '..', '..', '..', 'apps', 'web', 'src', 'api.
  * worth having.
  */
 function stepUpRoutes(): string[] {
-  const src = readFileSync(SERVER, 'utf8');
   const routes: string[] = [];
-  let current: string | null = null;
-
-  for (const line of src.split('\n')) {
-    const declared = line.match(/^app\.(?:post|put|delete|patch)\('([^']+)'/);
-    if (declared) current = declared[1];
-    // The helper's own DEFINITION also reads `requireStepUp(req` -- and sits
-    // below a route it has nothing to do with, so a naive match hands this
-    // test a route that is not guarded and a failure that is not real. It
-    // did exactly that on the first run.
-    if (/^async function requireStepUp/.test(line)) continue;
-    if (/requireStepUp\(req/.test(line) && current) routes.push(current);
+  // server.ts declares its routes at the start of a line; b2b/routes.ts inside registerB2bRoutes, indented.
+  for (const [file, declares] of [
+    [SERVER, /^app\.(?:post|put|delete|patch)\('([^']+)'/],
+    [B2B_ROUTES, /^\s*app\.(?:post|put|delete|patch)\('([^']+)'/],
+  ] as const) {
+    let current: string | null = null;
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      const declared = line.match(declares);
+      if (declared) current = declared[1];
+      // The helper's own DEFINITION also reads `requireStepUp(req` -- and sits
+      // below a route it has nothing to do with, so a naive match hands this
+      // test a route that is not guarded and a failure that is not real. It
+      // did exactly that on the first run.
+      if (/^async function requireStepUp/.test(line)) continue;
+      if (/requireStepUp\(req/.test(line) && current) routes.push(current);
+    }
   }
   return [...new Set(routes)];
 }

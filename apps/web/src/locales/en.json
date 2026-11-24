@@ -2247,5 +2247,20 @@
       "RELAY_NONCE_REFUSED": "The platform relays a signature only with the number of the step it was given for: the activation, or a milestone's release. This one carries another step's number, so nothing was sent. {{detail}}",
       "RELAY_RELEASE_MISMATCH": "A relayed release pays exactly what its milestone's release pays, to the deal's seller. This one asks for another amount or another recipient, so nothing was sent. {{detail}}"
     }
+  },
+  "b2b": {
+    "refusal": {
+      "TRADER_KYC_REQUIRED": "This person's identity verification must be approved before they can be a trader.",
+      "TRADER_HAS_OPEN_PAIRS": "This trader still has back-to-back deals that are not closed.",
+      "TRADER_REQUIRED": "Only a trader can buy for a sale. Ask SettlX.",
+      "B2B_SALE_NOT_LINKABLE": "A purchase can be linked only to a SecureX sale proposed to you that has none yet.",
+      "B2B_SUPPLIER_INVALID": "Choose a supplier other than yourself and your buyer.",
+      "B2B_MILESTONES_MISMATCH": "Give one amount for each milestone of the sale.",
+      "B2B_MARGIN_NEGATIVE": "Each amount must be above zero and at most what the sale pays for that milestone.",
+      "B2B_PURCHASE_NOT_ACCEPTED": "Your supplier has not accepted the purchase for this sale yet.",
+      "B2B_PURCHASE_DISPUTED": "The matching purchase milestone is disputed: SettlX signs this release once the dispute is closed.",
+      "B2B_PURCHASE_MANAGED": "A purchase deal holds no money and follows its sale: this step does not apply to it.",
+      "B2B_PAIR_LOCKED": "You accepted the sale: its purchase can no longer be cancelled on its own."
+    }
   }
 }

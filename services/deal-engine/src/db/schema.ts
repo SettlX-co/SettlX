@@ -85,6 +85,10 @@ export const deals = pgTable('deals', {
   hsCode: text('hs_code'),
   originCountry: text('origin_country'),
   destinationCountry: text('destination_country'),
+  /** The back-to-back part of fee_bps on a linked sale (fee_bps = base fee + this); 0 on any other deal. */
+  b2bFeeBps: integer('b2b_fee_bps').notNull().default(0),
+  /** 'SALE' while a sale has a live back-to-back link, 'PURCHASE' on a purchase deal for good (b2b/), else null. */
+  b2bRole: text('b2b_role'),
 });
 
 // Line-item ledger for every debit against a deal's slice of the pooled
@@ -462,6 +466,8 @@ export const customers = pgTable('customers', {
   rails: text('rails').notNull().default('CRYPTO'),
   /** As on `operators`. A customer can be issued a temporary password too. */
   mustChangePassword: boolean('must_change_password').notNull().default(false),
+  /** A trader: seller on a sale, buyer on its purchase (b2b/). Set only by a SettlX operator. */
+  trader: boolean('trader').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -492,6 +498,8 @@ export const milestones = pgTable('milestones', {
   inspectionSite: jsonb('inspection_site'),             // sealed: crypto/schema-map.ts
   inspectionWindow: jsonb('inspection_window'),         // { from, to }, ISO dates
   inspectionWaivedAt: timestamp('inspection_waived_at', { withTimezone: true }),
+  /** A disputed purchase milestone's state before the dispute, set back when SettlX resolves it (b2b/). */
+  preDisputeState: text('pre_dispute_state'),
 });
 
 export const dealDocuments = pgTable('deal_documents', {
@@ -835,6 +843,48 @@ export const fundTopUps = pgTable('fund_top_ups', {
 }, (t) => ({
   seqUniq: unique('fund_top_ups_deal_seq_unique').on(t.dealId, t.seq),
   onePending: uniqueIndex('fund_top_ups_pending_uniq').on(t.dealId).where(sql`status in ('SIGNED', 'UNCONFIRMED')`),
+}));
+
+/**
+ * A back-to-back pair (b2b/): the trader's sale to an end buyer and purchase from a supplier. One live link per
+ * sale (any state but CANCELLED). supplierChannel: how the supplier is paid, fixed when they accept the purchase.
+ */
+export const dealLinks = pgTable('deal_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  saleDealId: uuid('sale_deal_id').notNull(),
+  purchaseDealId: uuid('purchase_deal_id').notNull().unique('deal_links_purchase_unique'),
+  traderId: uuid('trader_id').notNull(),
+  state: text('state').notNull().default('LINKED'),            // LINKED | ACTIVE | CLOSED | CANCELLED
+  supplierChannel: text('supplier_channel'),                    // ACCOUNT | WALLET | WIRE
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  liveSale: uniqueIndex('deal_links_live_sale_unique').on(t.saleDealId).where(sql`state <> 'CANCELLED'`),
+  byTrader: index('deal_links_trader_idx').on(t.traderId),
+}));
+
+/**
+ * What the supplier is owed for each released sale milestone of a pair (b2b/split.ts), in the deal token's base
+ * units. DUE when the sale milestone is released; PAID once its ledger entry, withdrawal or wire order is written,
+ * in the transaction that pays the trader the rest of the same collection (`collectRef`).
+ */
+export const b2bSupplierPayouts = pgTable('b2b_supplier_payouts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  linkId: uuid('link_id').notNull(),
+  saleDealId: uuid('sale_deal_id').notNull(),
+  purchaseDealId: uuid('purchase_deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  amount: text('amount').notNull(),
+  channel: text('channel').notNull(),                           // ACCOUNT | WALLET | WIRE
+  status: text('status').notNull().default('DUE'),              // DUE | PAID
+  ref: text('ref'),
+  collectRef: text('collect_ref'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  paidAt: timestamp('paid_at', { withTimezone: true }),
+}, (t) => ({
+  purchaseSeq: unique('b2b_supplier_payouts_purchase_seq_unique').on(t.purchaseDealId, t.seq),
+  bySale: index('b2b_supplier_payouts_sale_idx').on(t.saleDealId, t.status),
+  byCollect: index('b2b_supplier_payouts_collect_idx').on(t.collectRef),
 }));
 
 export const lcPresentedDocuments = pgTable('lc_presented_documents', {

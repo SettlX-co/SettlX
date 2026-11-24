@@ -84,7 +84,11 @@ export type StepUpOperation =
   /** A bank's operator saying a wire order went out: it burns the tokens behind it. */
   | { op: 'wire-sent'; orderId: string; bankRef: string }
   /** A bank's operator saying a wire order came back: it issues the tokens again. */
-  | { op: 'wire-returned'; orderId: string };
+  | { op: 'wire-returned'; orderId: string }
+  /** A SettlX operator granting or revoking the trader status: bound to the person and to which way it goes. */
+  | { op: 'admin-trader'; userId: string; trader: string }
+  /** A SettlX operator closing a dispute on a purchase deal's milestone (b2b/routes.ts). */
+  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number };
 
 /**
  * Canonical binding for an operation.
@@ -164,6 +168,14 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
     }
     case 'wire-returned':
       return raw.orderId ? { op: 'wire-returned', orderId: String(raw.orderId) } : null;
+    case 'admin-trader':
+      return raw.userId && (raw.trader === 'true' || raw.trader === 'false')
+        ? { op: 'admin-trader', userId: String(raw.userId), trader: String(raw.trader) }
+        : null;
+    case 'b2b-resolve':
+      return raw.dealId && raw.milestoneSeq != null && Number.isFinite(Number(raw.milestoneSeq))
+        ? { op: 'b2b-resolve', dealId: String(raw.dealId), milestoneSeq: Number(raw.milestoneSeq) }
+        : null;
     default:
       return null;
   }

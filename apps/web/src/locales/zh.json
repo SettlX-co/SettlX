@@ -2247,5 +2247,20 @@
       "RELAY_NONCE_REFUSED": "平台只按签名所对应步骤的编号转发签名：激活，或某个里程碑的释放。此签名带有另一步骤的编号，因此未发送任何内容。{{detail}}",
       "RELAY_RELEASE_MISMATCH": "转发的释放只支付其里程碑释放应付的确切金额，且只付给交易的卖方。此请求的金额或收款方不同，因此未发送任何内容。{{detail}}"
     }
+  },
+  "b2b": {
+    "refusal": {
+      "TRADER_KYC_REQUIRED": "此人的身份验证需先获批准，才能成为贸易商。",
+      "TRADER_HAS_OPEN_PAIRS": "该贸易商仍有未关闭的背对背交易。",
+      "TRADER_REQUIRED": "只有贸易商可以为销售进行采购。请联系 SettlX。",
+      "B2B_SALE_NOT_LINKABLE": "采购只能关联到向您提议、且尚未关联采购的 SecureX 销售。",
+      "B2B_SUPPLIER_INVALID": "请选择您本人和您的买方以外的供应商。",
+      "B2B_MILESTONES_MISMATCH": "请为销售的每个里程碑填写一个金额。",
+      "B2B_MARGIN_NEGATIVE": "每个金额必须大于零，且不超过销售为该里程碑支付的金额。",
+      "B2B_PURCHASE_NOT_ACCEPTED": "您的供应商尚未接受此销售的采购。",
+      "B2B_PURCHASE_DISPUTED": "对应的采购里程碑存在争议：争议关闭后 SettlX 才会签署此次放款。",
+      "B2B_PURCHASE_MANAGED": "采购交易不持有资金，跟随其销售：此步骤不适用。",
+      "B2B_PAIR_LOCKED": "您已接受销售：其采购不能再单独取消。"
+    }
   }
 }

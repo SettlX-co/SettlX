@@ -1,0 +1,59 @@
+/**
+ * The back-to-back refusals (docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md).
+ *
+ * Each code is written as `code: 'X'`: error-code-coverage.test.ts reads them from this file, and the app words
+ * each one (apps/web/src/mode-refusal.ts b2bRefusal). A refusal without a code is one whose sentence is enough.
+ */
+export type B2bRefusal = { status: number; code?: string; error: string };
+
+export const TRADER_KYC_REQUIRED: B2bRefusal = {
+  status: 409, code: 'TRADER_KYC_REQUIRED', error: 'a trader must have an approved identity verification',
+};
+export const TRADER_HAS_OPEN_PAIRS: B2bRefusal = {
+  status: 409, code: 'TRADER_HAS_OPEN_PAIRS', error: 'this trader has back-to-back deals that are not closed yet',
+};
+export const TRADER_REQUIRED: B2bRefusal = {
+  status: 403, code: 'TRADER_REQUIRED', error: 'only a trader can buy for a sale',
+};
+export const SALE_NOT_LINKABLE: B2bRefusal = {
+  status: 409, code: 'B2B_SALE_NOT_LINKABLE',
+  error: 'a purchase can be linked only to a SecureX sale proposed to you that has none yet',
+};
+export const SUPPLIER_INVALID: B2bRefusal = {
+  status: 409, code: 'B2B_SUPPLIER_INVALID', error: 'the supplier must be a customer other than you and your buyer',
+};
+export const MILESTONES_MISMATCH: B2bRefusal = {
+  status: 400, code: 'B2B_MILESTONES_MISMATCH', error: 'give one amount for each milestone of the sale, by its number',
+};
+export const MARGIN_NEGATIVE: B2bRefusal = {
+  status: 409, code: 'B2B_MARGIN_NEGATIVE',
+  error: 'each amount must be above zero and at most what the sale pays for that milestone',
+};
+export const AMOUNT_FORMAT: B2bRefusal = {
+  status: 400, error: 'each amount is money with at most two decimals, like 1250.50',
+};
+/** A fiat sale's supplier is paid by wire in the sale currency: they must deal in fiat and hold an account in it. */
+export const SUPPLIER_CURRENCY: B2bRefusal = {
+  status: 409, code: 'CURRENCY_NOT_OFFERED',
+  error: 'the supplier must deal in fiat and hold a bank account in the sale currency',
+};
+export const PURCHASE_NOT_ACCEPTED: B2bRefusal = {
+  status: 409, code: 'B2B_PURCHASE_NOT_ACCEPTED', error: 'your supplier has not accepted the purchase for this sale yet',
+};
+export const PURCHASE_DISPUTED: B2bRefusal = {
+  status: 409, code: 'B2B_PURCHASE_DISPUTED',
+  error: 'the matching purchase milestone is disputed: SettlX does not sign this release until the dispute is closed',
+};
+export const PURCHASE_MANAGED: B2bRefusal = {
+  status: 409, code: 'B2B_PURCHASE_MANAGED',
+  error: 'a purchase deal holds no money and follows its sale: this step does not apply to it',
+};
+export const PAIR_LOCKED: B2bRefusal = {
+  status: 409, code: 'B2B_PAIR_LOCKED', error: 'you accepted the sale: its purchase can no longer be cancelled on its own',
+};
+export const NOT_DISPUTED: B2bRefusal = { status: 409, error: 'this milestone is not disputed' };
+
+/** Sends a refusal as every route of this module does: `{ error, code? }`. */
+export function sendRefusal(reply: any, r: B2bRefusal) {
+  return reply.code(r.status).send({ error: r.error, ...(r.code ? { code: r.code } : {}) });
+}
