@@ -1,5 +1,6 @@
 import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt } from 'drizzle-orm';
 import { db, schema } from './db/client';
+import type { PurchaseLine } from './b2b/purchase';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
@@ -33,6 +34,8 @@ export class FundingClaimRefused extends Error {}
  * set — an existing contract's buyer and seller addresses are immutable.
  */
 const PER_DEAL_ADDRESSES = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase() === 'on';
+
+export type DealLink = typeof schema.dealLinks.$inferSelect;
 
 /**
  * The Postgres error code (e.g. '23505' for a unique violation) from a
@@ -195,6 +198,8 @@ export class DealRepository {
     buyerRefundWallet?: string;
     bufferAmount?: string;
     settlementChain?: 'stellar' | 'securex';
+    /** A back-to-back purchase deal (b2b/): no escrow, private, erased when it closes. */
+    b2bRole?: 'PURCHASE';
   }) {
     const fxMode = input.fundingCurrency === input.payoutCurrency ? 'NONE' : 'PATH_PAYMENT';
     // `deals` is scoped to its OWN id, and the id is bound into the AAD, so it
@@ -249,6 +254,7 @@ export class DealRepository {
       destinationCountry: input.destinationCountry,
       context: input.context,
       settlementChain: input.settlementChain ?? 'stellar',
+      b2bRole: input.b2bRole ?? null,
       refundDeadline: input.refundDeadline,
     }).returning();
     await this.writeAudit(deal.id, 'system', 'DEAL_CREATED', {
@@ -291,25 +297,26 @@ export class DealRepository {
       .set({ ...set, state: next, updatedAt: new Date() })
       .where(eq(schema.deals.id, id));
 
-    // chained audit, inside the same tx
-    const [last] = await tx.select().from(schema.auditEvents)
-      .where(eq(schema.auditEvents.dealId, id))
-      .orderBy(desc(schema.auditEvents.id)) 
-      .limit(1);
-    const prevHash = last?.thisHash ?? null;
-    const payload = { event, from: deal.state, to: next };
-    const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
     // Every deal's every state transition goes through here — by far the
     // highest-frequency audit write in the system — and it inserted
     // `payload` raw instead of sealing it like writeAudit() does. db:verify
     // flagged the result: audit_events.payload sitting unencrypted for most
     // of the table.
-    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
-    await tx.insert(schema.auditEvents).values({
-      dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
-    });
+    await this.chainAuditInTx(tx, id, actor, { event, from: deal.state, to: next });
 
     return { ...deal, ...set, state: next };
+  }
+
+  /** Append one event to a deal's audit chain inside the caller's transaction (sealed like writeAudit). */
+  private async chainAuditInTx(tx: any, dealId: string, actor: string, payload: unknown, eventType = 'STATE_TRANSITION') {
+    const [last] = await tx.select().from(schema.auditEvents)
+      .where(eq(schema.auditEvents.dealId, dealId))
+      .orderBy(desc(schema.auditEvents.id))
+      .limit(1);
+    const prevHash = last?.thisHash ?? null;
+    const thisHash = computeHash({ dealId, actor, eventType, payload, prevHash });
+    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId, payload });
+    await tx.insert(schema.auditEvents).values({ dealId, actor, eventType, payload: sealed.payload, prevHash, thisHash });
   }
 
   async recordFxSwap(id: string, fx: {
@@ -2242,6 +2249,67 @@ export class DealRepository {
       .where(eq(schema.dealDocuments.dealId, dealId))
       .orderBy(asc(schema.dealDocuments.uploadedAt));
     return openRows(keys(), 'deal_documents', rows);
+  }
+
+  // --- back-to-back (b2b/) ----------------------------------------------------
+
+  /** A purchase deal's milestones: the sale's seq and title, its own amount in tranche_amount, no inspection. */
+  async createPurchaseMilestones(purchaseId: string, lines: PurchaseLine[]): Promise<void> {
+    await db.transaction(async (tx) => {
+      await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, purchaseId));
+      for (const l of lines) {
+        await tx.insert(schema.milestones).values((await sealRow(keys(), 'milestones', {
+          dealId: purchaseId, seq: l.seq, title: l.title, pct: l.pct, trancheAmount: l.amount, inspectionRequired: false,
+        })) as any);
+      }
+    });
+  }
+
+  /**
+   * Link a purchase deal to its sale, on the locked sale row: only while the sale is PROPOSED with no live link.
+   * The sale's fee becomes its base fee plus the back-to-back fee, in the same transaction. False when the sale
+   * moved on or was linked meanwhile (the caller cancels the purchase it just made).
+   */
+  async linkPurchase(i: { saleId: string; purchaseId: string; traderId: string; b2bFeeBps: number }): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, i.saleId)).for('update');
+      if (!sale || sale.state !== 'PROPOSED') return false;
+      const [live] = await tx.select({ id: schema.dealLinks.id }).from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, i.saleId), sql`${schema.dealLinks.state} <> 'CANCELLED'`)).limit(1);
+      if (live) return false;
+      await tx.insert(schema.dealLinks).values({ saleDealId: i.saleId, purchaseDealId: i.purchaseId, traderId: i.traderId });
+      const baseFee = sale.feeBps - sale.b2bFeeBps;
+      await tx.update(schema.deals).set({ feeBps: baseFee + i.b2bFeeBps, b2bFeeBps: i.b2bFeeBps, b2bRole: 'SALE', updatedAt: new Date() })
+        .where(eq(schema.deals.id, i.saleId));
+      await this.chainAuditInTx(tx, i.saleId, 'system', { b2bFeeBps: i.b2bFeeBps, feeBps: baseFee + i.b2bFeeBps }, 'B2B_FEE_APPLIED');
+      return true;
+    });
+  }
+
+  /** The sale's link that is not cancelled, if any. */
+  async liveLinkOfSale(saleId: string): Promise<DealLink | null> {
+    const [l] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleId), sql`${schema.dealLinks.state} <> 'CANCELLED'`)).limit(1);
+    return l ?? null;
+  }
+
+  async linkOfPurchase(purchaseId: string): Promise<DealLink | null> {
+    const [l] = await db.select().from(schema.dealLinks).where(eq(schema.dealLinks.purchaseDealId, purchaseId)).limit(1);
+    return l ?? null;
+  }
+
+  /** New amounts for a purchase the supplier sent back (DRAFT only), and its total. False when it is not DRAFT. */
+  async replacePurchaseAmounts(purchaseId: string, lines: PurchaseLine[], total: string): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [p] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      if (!p || p.state !== 'DRAFT') return false;
+      for (const l of lines) {
+        await tx.update(schema.milestones).set({ trancheAmount: l.amount, pct: l.pct, updatedAt: new Date() })
+          .where(and(eq(schema.milestones.dealId, purchaseId), eq(schema.milestones.seq, l.seq)));
+      }
+      await tx.update(schema.deals).set({ totalAmount: total, fundedAmount: total, updatedAt: new Date() }).where(eq(schema.deals.id, purchaseId));
+      return true;
+    });
   }
 
   // --- handshake ---

@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import type { DealRepository } from '../deal.repository';
+import type { DealContext } from '@settlx/shared';
+import { pgErrorCode, type DealRepository } from '../deal.repository';
 import type { StepUpOperation } from '../step-up';
 import { UUID_RE } from '../modes-guards';
-import { sendRefusal } from './refusals';
+import { b2bFeeFor, checkAmounts, checkPurchase, type SaleForPurchase } from './purchase';
+import { SALE_NOT_LINKABLE, sendRefusal } from './refusals';
 import { traderChangeRefusal } from './trader';
 
 type Guard = (req: any, reply: any) => Promise<any>;
@@ -19,6 +21,34 @@ export interface B2bRouteDeps {
   requireStepUp: (req: any, reply: any, op: StepUpOperation) => Promise<boolean>;
   /** The admin person view (server.ts adminPersonView), what the person page shows after a change. */
   personView: (userId: string) => Promise<unknown>;
+  loadDealForCaller: (req: any, reply: any, dealId: string) => Promise<any | null>;
+  /** The deal token's decimals (mirror tokens share the USDC mirror's). */
+  decimals: (deal: any) => Promise<number>;
+  /** A new deal reference, as POST /v1/deals makes one. */
+  newReference: () => string;
+  emptyContext: DealContext;
+}
+
+const actorOf = (u: any): string => String(u?.userId ?? u?.sub);
+
+/** The sale as the purchase rules read it, with its milestones. */
+async function saleForPurchase(d: B2bRouteDeps, sale: any): Promise<SaleForPurchase> {
+  const ms = await d.repo.listMilestones(sale.id);
+  return {
+    state: sale.state, settlementChain: sale.settlementChain ?? null, buyerId: sale.buyerId, sellerId: sale.sellerId,
+    rail: sale.rail, currency: sale.currency ?? null, totalAmount: String(sale.totalAmount), feeBps: Number(sale.feeBps),
+    milestones: ms.map((m: any) => ({ seq: m.seq, pct: Number(m.pct), title: m.title })),
+  };
+}
+
+/** The sale, if the caller is its seller (404 otherwise: a deal id is not confirmed to anyone else). */
+async function saleOfCaller(d: B2bRouteDeps, req: any, reply: any): Promise<any | null> {
+  const { id } = req.params as any;
+  if (!UUID_RE.test(String(id))) { reply.code(404).send({ error: 'not_found' }); return null; }
+  const sale = await d.loadDealForCaller(req, reply, String(id));
+  if (!sale) return null;
+  if (req.user?.role !== 'CUSTOMER' || req.user.userId !== sale.sellerId) { reply.code(404).send({ error: 'not_found' }); return null; }
+  return sale;
 }
 
 export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
@@ -45,5 +75,85 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
       await d.repo.recordAudit(null, u.sub, 'CUSTOMER_TRADER_CHANGED', { userId: before.userId, from: before.trader, to: want });
     }
     return reply.send(await d.personView(before.userId));
+  });
+
+  /**
+   * The trader buys for a sale proposed to them (spec §2): a private purchase deal with the supplier, one amount per
+   * sale milestone, created DRAFT and linked to the sale, whose fee then carries the back-to-back part. The trader
+   * submits it with POST /v1/deals/:id/submit, as any deal.
+   */
+  app.post('/v1/deals/:id/purchase', { preHandler: d.requireAuth }, async (req, reply) => {
+    const u = (req as any).user;
+    const sale = await saleOfCaller(d, req, reply);
+    if (!sale) return;
+    const body = (req.body as any) ?? {};
+    // Not a uuid: no such supplier (and never a raw database error on the cast).
+    const supplierId: string | null = typeof body.supplierId === 'string' && UUID_RE.test(body.supplierId) ? body.supplierId : null;
+    const [shape, live, isTrader, supplierRow, invites, decimals] = await Promise.all([
+      saleForPurchase(d, sale), d.repo.liveLinkOfSale(sale.id), d.repo.isTrader(u.userId),
+      supplierId ? d.repo.customerByUserId(supplierId) : Promise.resolve(null),
+      supplierId ? d.repo.invitesFor([supplierId]) : Promise.resolve(new Map()),
+      d.decimals(sale),
+    ]);
+    // An invited supplier who has not registered yet deals as the account the invitation opens: public, crypto.
+    const invited = !!supplierId && invites.get(supplierId)?.status === 'PENDING';
+    const supplier = supplierRow
+      ? { userId: supplierRow.userId, rails: supplierRow.rails, currencies: (await d.repo.listBankAccounts(supplierRow.userId)).map((a: any) => a.currency) }
+      : invited ? { userId: supplierId!, rails: 'CRYPTO' as const, currencies: [] } : null;
+    const checked = checkPurchase({
+      sale: shape, hasLiveLink: !!live, callerIsTrader: isTrader, callerId: u.userId, supplier, amounts: body.amounts, decimals,
+    });
+    if (!checked.ok) return sendRefusal(reply, checked.refusal);
+
+    const contacts = await d.repo.listContacts();
+    const supplierCountry = contacts.find((c: any) => c.userId === supplierId)?.country ?? undefined;
+    let purchase: any;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        purchase = await d.repo.create({
+          reference: d.newReference(),
+          buyerId: u.userId, sellerId: supplierId!,
+          fundingCurrency: sale.fundingCurrency, payoutCurrency: sale.payoutCurrency,
+          totalAmount: checked.total, fundedAmount: checked.total,
+          // A purchase holds no money and pays no fee: only the sale's escrow moves anything.
+          feeBps: 0, feeAmount: '0', feePayer: 'BUYER',
+          context: d.emptyContext,
+          privacy: 'SECURE', rail: sale.rail, currency: sale.currency ?? undefined, bankId: sale.bankId ?? undefined,
+          settlementChain: 'securex', b2bRole: 'PURCHASE',
+          assetDescription: typeof body.assetDescription === 'string' ? body.assetDescription : sale.assetDescription ?? undefined,
+          productType: sale.productType ?? undefined,
+          // The trader buys: their country is the one the sale's seller was given.
+          buyerCountry: sale.sellerCountry ?? undefined, sellerCountry: supplierCountry, governingLawCountry: supplierCountry,
+          hsCode: sale.hsCode ?? undefined, originCountry: sale.originCountry ?? undefined, destinationCountry: sale.destinationCountry ?? undefined,
+        });
+        break;
+      } catch (e) {
+        if (pgErrorCode(e) !== '23505' || attempt >= 5) throw e;
+      }
+    }
+    await d.repo.createPurchaseMilestones(purchase.id, checked.lines);
+    const fees = await d.repo.getFeeSettings();
+    const b2bFeeBps = b2bFeeFor(fees.b2bFeeBps, Number(sale.feeBps) - Number(sale.b2bFeeBps ?? 0));
+    if (!(await d.repo.linkPurchase({ saleId: sale.id, purchaseId: purchase.id, traderId: u.userId, b2bFeeBps }))) {
+      await d.repo.cancelDeal(purchase.id, 'system');
+      return sendRefusal(reply, SALE_NOT_LINKABLE);
+    }
+    // Both deals in one line: the platform log only, never either deal's own history (each party reads theirs).
+    await d.repo.recordAudit(null, actorOf(u), 'B2B_LINKED', { saleDealId: sale.id, purchaseDealId: purchase.id, traderId: u.userId, b2bFeeBps });
+    return reply.code(201).send(await d.repo.get(purchase.id));
+  });
+
+  /** New amounts for a purchase the supplier sent back to DRAFT (spec §2 "Supplier rejects"), checked as at creation. */
+  app.put('/v1/deals/:id/purchase', { preHandler: d.requireAuth }, async (req, reply) => {
+    const sale = await saleOfCaller(d, req, reply);
+    if (!sale) return;
+    const link = await d.repo.liveLinkOfSale(sale.id);
+    if (!link || link.state !== 'LINKED') return sendRefusal(reply, SALE_NOT_LINKABLE);
+    const checked = checkAmounts(await saleForPurchase(d, sale), ((req.body as any) ?? {}).amounts, await d.decimals(sale));
+    if (!checked.ok) return sendRefusal(reply, checked.refusal);
+    if (!(await d.repo.replacePurchaseAmounts(link.purchaseDealId, checked.lines, checked.total))) {
+      return reply.code(409).send({ error: 'the purchase can be changed only while it is a draft: your supplier has it' });
+    }
+    return reply.send(await d.repo.get(link.purchaseDealId));
   });
 }

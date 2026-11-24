@@ -4807,6 +4807,11 @@ registerInspectionRoutes(app, {
 registerB2bRoutes(app, {
   repo, requireAuth, requireSettlx, requireStepUp,
   personView: adminPersonView,
+  loadDealForCaller,
+  // Mirror tokens are deployed with the USDC mirror's decimals (fiat/deploy-token.ts).
+  decimals: async () => (await securexEnv()).decimals,
+  newReference: generateDealReference,
+  emptyContext,
 });
 
 // ===========================================================================

@@ -74,3 +74,90 @@ describe('PUT /v1/admin/people/:userId/trader', () => {
     expect((await put(trader().deps, { trader: true }, '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91')).statusCode).toBe(404);
   });
 });
+
+describe('POST /v1/deals/:id/purchase', () => {
+  const SALE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+  const SALE = {
+    id: SALE_ID, state: 'PROPOSED', settlementChain: 'securex', buyerId: 'end-buyer', sellerId: 'trader',
+    rail: 'CRYPTO', currency: null, bankId: null, totalAmount: '1000.00', feeBps: 200, b2bFeeBps: 0,
+    fundingCurrency: 'USDC', payoutCurrency: 'USDC', timelockWindowSecs: 2592000, sellerCountry: 'FR',
+    hsCode: '080131', originCountry: 'CI', destinationCountry: 'FR', productType: 'AGRI', assetDescription: 'cashew',
+  };
+
+  const SUPPLIER = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92';
+
+  function world(over: { trader?: boolean; linkOk?: boolean } = {}) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const deps = {
+      repo: {
+        listMilestones: async () => [{ seq: 1, pct: 60, title: 'Loaded' }, { seq: 2, pct: 40, title: 'Delivered' }],
+        liveLinkOfSale: async () => null,
+        isTrader: async () => over.trader ?? true,
+        customerByUserId: async (id: string) => (id === SUPPLIER ? { userId: SUPPLIER, mode: 'SECURE', rails: 'CRYPTO', party: 'SELLER', trader: false } : null),
+        invitesFor: async () => new Map(),
+        listBankAccounts: async () => [],
+        listContacts: async () => [{ userId: SUPPLIER, country: 'CI' }],
+        getFeeSettings: async () => ({ dealFeeSecureBps: 200, dealFeePublicBps: 100, b2bFeeBps: 100 }),
+        create: async (input: any) => { calls.push(['create', input]); return { id: 'purchase-1', ...input }; },
+        createPurchaseMilestones: async (id: string, lines: any[]) => { calls.push(['milestones', id, lines.map((l) => [l.seq, l.amount, l.pct])]); },
+        linkPurchase: async (i: unknown) => { calls.push(['link', i]); return over.linkOk ?? true; },
+        cancelDeal: async (id: string) => { calls.push(['cancel', id]); },
+        recordAudit: async (dealId: string | null, _a: string, type: string) => { calls.push(['audit', dealId, type]); },
+        get: async () => ({ id: 'purchase-1', state: 'DRAFT' }),
+      },
+      requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'trader', party: 'SELLER', sub: 'c-1' }; },
+      requireSettlx: async () => {},
+      requireStepUp: async () => true,
+      personView: async () => ({}),
+      loadDealForCaller: async () => SALE,
+      decimals: async () => 6,
+      newReference: () => 'SX-261124-TEST',
+      emptyContext: {},
+    } as unknown as B2bRouteDeps;
+    return { deps, calls };
+  }
+
+  async function post(deps: B2bRouteDeps, body: unknown) {
+    const app = Fastify();
+    registerB2bRoutes(app, deps);
+    const res = await app.inject({ method: 'POST', url: `/v1/deals/${SALE_ID}/purchase`, payload: body as any });
+    await app.close();
+    return res;
+  }
+
+  const BODY = { supplierId: SUPPLIER, amounts: [{ seq: 1, amount: '500.00' }, { seq: 2, amount: '350.00' }] };
+
+  it('creates the private purchase in DRAFT, its milestones from the amounts, and links it with the 1% fee', async () => {
+    const w = world();
+    const res = await post(w.deps, BODY);
+    expect(res.statusCode).toBe(201);
+    const create = w.calls.find((c) => c[0] === 'create')![1] as any;
+    expect(create).toMatchObject({
+      buyerId: 'trader', sellerId: SUPPLIER, privacy: 'SECURE', rail: 'CRYPTO', feeBps: 0, totalAmount: '850.00',
+      settlementChain: 'securex', b2bRole: 'PURCHASE', fundingCurrency: 'USDC', payoutCurrency: 'USDC',
+    });
+    expect(create.chain).toBeUndefined();
+    expect(w.calls.find((c) => c[0] === 'milestones')).toEqual(['milestones', 'purchase-1', [[1, '500.00', 59], [2, '350.00', 41]]]);
+    expect(w.calls.find((c) => c[0] === 'link')![1]).toEqual({ saleId: SALE_ID, purchaseId: 'purchase-1', traderId: 'trader', b2bFeeBps: 100 });
+    expect(w.calls).toContainEqual(['audit', null, 'B2B_LINKED']);
+  });
+
+  it('refuses a caller who is not a trader with TRADER_REQUIRED and creates nothing', async () => {
+    const w = world({ trader: false });
+    const res = await post(w.deps, BODY);
+    expect(res.json().code).toBe('TRADER_REQUIRED');
+    expect(w.calls).toEqual([]);
+  });
+
+  it('refuses an amount above its tranche with B2B_MARGIN_NEGATIVE', async () => {
+    const res = await post(world().deps, { ...BODY, amounts: [{ seq: 1, amount: '700.00' }, { seq: 2, amount: '350.00' }] });
+    expect(res.json().code).toBe('B2B_MARGIN_NEGATIVE');
+  });
+
+  it('cancels the purchase it made when the sale was linked or moved on meanwhile', async () => {
+    const w = world({ linkOk: false });
+    const res = await post(w.deps, BODY);
+    expect(res.json().code).toBe('B2B_SALE_NOT_LINKABLE');
+    expect(w.calls).toContainEqual(['cancel', 'purchase-1']);
+  });
+});
