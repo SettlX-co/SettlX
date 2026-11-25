@@ -6,6 +6,7 @@ import { encryptJson, decryptJson, type KeyService } from '../crypto';
 import { secretOrUndefined } from '../secrets';
 import { ethers } from 'ethers';
 import { securex } from '../securex.service';
+import { feeLines } from '../b2b/purchase';
 
 /**
  * The compliance record of a deal: what anti-money-laundering rules require
@@ -90,6 +91,8 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
       bankName: a.bankName, currency: a.currency, verifiedAt: a.verifiedAt, verifiedBy: a.verifiedBy,
     } : { id };
   };
+  const b2bFeeBps = Number(deal.b2bFeeBps ?? 0);
+  const fees = b2bFeeBps > 0 ? feeLines(String(deal.totalAmount), Number(deal.feeBps ?? 0), b2bFeeBps) : null;
   // Rail amounts are kept in the SecureX token's base units; the record says them in money.
   const decimals = await securex()?.sx.tokenDecimals().catch(() => null);
   const money = (v: string | null | undefined) => (v == null || decimals == null ? v ?? null : ethers.formatUnits(BigInt(v), decimals));
@@ -112,7 +115,13 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
     },
     amounts: {
       currency: deal.fundingCurrency, payoutCurrency: deal.payoutCurrency, total: String(deal.totalAmount),
-      fee: deal.feeAmount, guarantyFund: deal.bufferAmount, funded: deal.fundedAmount,
+      // The escrow takes fee_bps from the guaranty fund; on a back-to-back sale that is the base fee plus the
+      // back-to-back fee (b2b_fee_bps, kept on the sale after its link is erased), while fee_amount was written at
+      // creation with the base fee alone. So both lines, from the rates.
+      feeBps: Number(deal.feeBps ?? 0), b2bFeeBps,
+      fee: fees ? fees.feeAmount : deal.feeAmount,
+      b2bFee: fees?.b2bFeeAmount ?? null,
+      guarantyFund: deal.bufferAmount, funded: deal.fundedAmount,
       // Each tranche paid out: how much and when, not what the milestone was.
       tranches: milestones.filter((m: any) => m.releasedAt || m.txHash)
         .map((m: any) => ({ seq: m.seq, amount: m.trancheAmount, releasedAt: m.releasedAt, txHash: m.txHash })),

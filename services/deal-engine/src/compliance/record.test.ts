@@ -90,3 +90,18 @@ describe('complianceSnapshot: a back-to-back pair', () => {
     expect(s.backToBack).toBeNull();
   });
 });
+
+describe("complianceSnapshot: a back-to-back sale's fee", () => {
+  // The escrow took fee_bps = base + back-to-back from the guaranty fund; fee_amount was written at creation (base only).
+  const sale = { ...deal, privacy: 'SECURE', rail: 'CRYPTO', currency: null, b2bRole: 'SALE', feeBps: 300, b2bFeeBps: 100, feeAmount: '20.0000000' };
+
+  it('records both fee lines from the stored rates, even after the link went with the purchase', async () => {
+    const s: any = await complianceSnapshot(repo(sale), 'd1');
+    expect(s.amounts).toMatchObject({ feeBps: 300, b2bFeeBps: 100, fee: '20.0', b2bFee: '10.0' });
+  });
+
+  it('an ordinary deal keeps its fee as stored, with no back-to-back line', async () => {
+    const s: any = await complianceSnapshot(repo({ ...deal, feeBps: 200, b2bFeeBps: 0, feeAmount: '20.0000000' }), 'd1');
+    expect(s.amounts).toMatchObject({ feeBps: 200, b2bFeeBps: 0, fee: '20.0000000', b2bFee: null });
+  });
+});

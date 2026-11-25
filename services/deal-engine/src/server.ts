@@ -2212,6 +2212,12 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
   // Country-specific overrides SettlX has configured for this docType — falls
   // back to a docType-wide default, then to nothing (generic document).
   const template = await repo.resolveTemplate(docType, deal.sellerCountry);
+  // A back-to-back sale: fee_amount holds the base fee written at creation, the escrow takes fee_bps (base plus the
+  // back-to-back fee). The document says the whole fee and the back-to-back part of it.
+  const b2bFeeBps = Number(deal.b2bFeeBps ?? 0);
+  const fee = b2bFeeBps > 0
+    ? { feeAmount: feeLines(String(deal.totalAmount), Number(deal.feeBps), 0).feeAmount, b2bFeeAmount: feeLines(String(deal.totalAmount), Number(deal.feeBps), b2bFeeBps).b2bFeeAmount }
+    : { feeAmount: deal.feeAmount ?? undefined };
 
   const { buffer, sha256 } = await generateDocumentPdf(docType as DocType, {
     lang: chosenLang,
@@ -2224,7 +2230,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     totalAmount: String(deal.totalAmount),
     fundingCurrency: deal.fundingCurrency,
     payoutCurrency: deal.payoutCurrency,
-    feeAmount: deal.feeAmount ?? undefined,
+    ...fee,
     milestones: milestones.map((m) => ({
       seq: m.seq, title: m.title, pct: m.pct,
       amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2),
