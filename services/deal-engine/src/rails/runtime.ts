@@ -10,7 +10,7 @@ import { accountsTick } from '../accounts/sweep';
 import type { AccountSplitDeps } from '../b2b/account-split';
 import { liveSaleChain, readSaleChainView, releasedToSellerCursor } from '../b2b/released';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
-import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
+import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletSendPending } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
 import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
@@ -304,6 +304,10 @@ export async function railsTick(repo: DealRepository, log: Log) {
       collectedFrom: (a) => collectedFrom(hw, a), canCollect: (a) => canCollect(hw, a), collect: (a, amount) => collect(hw, a, amount),
       balance: (a) => sx.tokenBalance(a),
       chainView: (a, dealId) => readSaleChainView(liveSaleChain(hw.provider), { escrow: cfg.escrow, token: cfg.token, dealId, seller: a }, releasedToSeller),
+      releasedToSellerAt: (a, dealId, block) => releasedToSeller(hw.provider, { escrow: cfg.escrow, token: cfg.token, dealId, seller: a }, block),
+      hotWalletSendPending: () => hotWalletSendPending(hw),
+      // On the platform log (dealId null): the end buyer reads the sale's own chain.
+      divertAlarm: (saleDealId, missing) => repo.recordAudit(null, 'system', 'B2B_TRANCHE_DIVERTED', { saleDealId, missing: missing.toString() }),
       dealReturnRefsAmong: (refs) => repo.dealReturnRefsAmong(refs),
       redemption: publicPayoutDeps(repo, sx, log).redemption,
       completePurchase: (id) => repo.completePurchaseOfSale(id),

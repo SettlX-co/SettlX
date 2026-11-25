@@ -18,8 +18,8 @@ import { sweptToAccount } from '../modes-guards';
  *    except a back-to-back sale's tranche, which is split with its supplier
  *    (b2b/account-split.ts). The credit is read from the chain -- every
  *    Transfer from the deal address into the hot wallet -- so a crash
- *    between collecting and crediting loses
- *    nothing: the next pass finds the transfer and credits it.
+ *    between collecting and crediting loses nothing: the next pass finds the
+ *    transfer and credits it.
  *
  * A buyer's deal address is only collected from once the escrow has pulled
  * what it needs (or the deal was cancelled before): before that, what is
@@ -76,8 +76,10 @@ export async function accountsTick(
     if (!address) continue;
     try {
       // A back-to-back sale (b2b/): the trader's tranches are split with the supplier, never credited whole. Its
-      // address never reaches the plain crediting below, with the split wired or not.
-      if (k.b2b_link_id && k.subject_id === k.seller_id) {
+      // address never reaches the plain crediting below, with the split wired or not, and by its role, not its
+      // link: the link row goes with the purchase's erasure, and the plain crediting would then pay every past
+      // split transfer to the trader again.
+      if (k.b2b_role === 'SALE' && k.subject_id === k.seller_id) {
         if (!b2b) {
           if (!warned.has(`b2b:${k.id}`)) {
             warned.add(`b2b:${k.id}`);

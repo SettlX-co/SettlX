@@ -3645,12 +3645,14 @@ export class DealRepository {
    * from (secure deals) and the public payout passes pay out of (public ones,
    * with the deal's chain, stamped wallets and latest released milestone; a
    * fiat one's currency, bank and stamped bank accounts). A back-to-back
-   * sale's active or closed link, which its passes split (b2b/split.ts).
+   * sale's active or closed link, which its passes split (b2b/split.ts), and
+   * its role, which outlives the link row: a sale is never paid out the plain
+   * way, even once its purchase's erasure has deleted the link.
    */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
       SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.seller_id, d.escrow_contract_id, d.privacy,
-        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
+        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet, d.b2b_role,
         d.currency, d.bank_id, d.seller_bank_account_id, d.buyer_bank_account_id,
         (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq,
         (SELECT l.id FROM deal_links l WHERE l.sale_deal_id = d.id AND l.state IN ('ACTIVE', 'CLOSED') LIMIT 1) AS b2b_link_id
@@ -3663,6 +3665,7 @@ export class DealRepository {
       rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
       currency: string | null; bank_id: string | null; seller_bank_account_id: string | null; buyer_bank_account_id: string | null;
       released_seq: number | null;
+      b2b_role: string | null;
       b2b_link_id: string | null;
     }>;
   }

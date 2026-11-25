@@ -117,8 +117,10 @@ describe('accountsTick', () => {
 });
 
 describe('a secure back-to-back sale in the sweep', () => {
-  const linked = () => ({ ...key('sale', 'SECURE', '0xTraderSale'), b2b_link_id: 'l1' });
-  async function splitWorld(chainView?: () => Promise<{ balance: bigint; releasedToSeller: bigint }>) {
+  // deals.b2b_role, set at link time, outlives the link row (the purchase's erasure deletes it).
+  const linked = () => ({ ...key('sale', 'SECURE', '0xTraderSale'), b2b_role: 'SALE', b2b_link_id: 'l1' });
+  const unlinked = () => ({ ...key('sale', 'SECURE', '0xTraderSale'), b2b_role: 'SALE', b2b_link_id: null });
+  async function splitWorld(chainView?: () => Promise<{ balance: bigint; releasedToSeller: bigint; block: number }>) {
     const f = fakeSplitPort({
       linkId: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', supplierId: 'supplier', channel: 'ACCOUNT',
       supplierWallet: null, supplierChain: null, supplierBankAccountId: null, currency: null, bankId: null,
@@ -127,7 +129,7 @@ describe('a secure back-to-back sale in the sweep', () => {
     });
     const deps: AccountSplitDeps = {
       port: f.port, sink: f.sink, decimals: 6, hotWalletAddress: '0xHot',
-      collectedFrom: async (a) => transfers.get(a) ?? [],
+      collectedFrom: async (a) => (transfers.get(a) ?? []).map((t) => ({ ...t, block: 1 })),
       canCollect: async () => true,
       collect: async (from, amount) => {
         collected.push({ from, amount });
@@ -135,7 +137,10 @@ describe('a secure back-to-back sale in the sweep', () => {
         transfers.set(from, [...(transfers.get(from) ?? []), { ref: '0xs:0', tx: '0xs', amount }]);
       },
       balance: async (a) => balances.get(a) ?? 0n,
-      chainView: chainView ?? (async (a) => ({ balance: balances.get(a) ?? 0n, releasedToSeller: 1_000n })),
+      chainView: chainView ?? (async (a) => ({ balance: balances.get(a) ?? 0n, releasedToSeller: 1_000n, block: 10 })),
+      releasedToSellerAt: async () => 1_000n,
+      hotWalletSendPending: async () => false,
+      divertAlarm: async () => {},
       dealReturnRefsAmong: async () => new Set(),
       redemption: async () => null,
       completePurchase: async () => {},
@@ -156,15 +161,26 @@ describe('a secure back-to-back sale in the sweep', () => {
   it('is never credited the plain way, even with no split wiring', async () => {
     balances.set('0xTraderSale', 1_000n);
     transfers.set('0xTraderSale', [{ ref: '0xold:0', tx: '0xold', amount: 5n }]);
-    await accountsTick(repo([linked()]), 6, () => {});
+    await accountsTick(repo([unlinked()]), 6, () => {});
     expect(collected).toEqual([]);
     expect(credits).toEqual([]);
+  });
+
+  it('a sale whose link row is gone is never credited the plain way: its past split transfers are not paid to the trader again', async () => {
+    const { f, deps } = await splitWorld();
+    f.port.context = async () => null;
+    balances.set('0xTraderSale', 0n);
+    transfers.set('0xTraderSale', [{ ref: '0xsplit:0', tx: '0xsplit', amount: 800n }]);
+    await accountsTick(repo([unlinked()]), 6, () => {}, undefined, deps);
+    expect(collected).toEqual([]);
+    expect(credits).toEqual([]);
+    expect(f.credits).toEqual([]);
   });
 
   it("the end buyer's address of the same sale is still swept as before", async () => {
     const { deps } = await splitWorld();
     balances.set('0xEndBuyer', 50n);
-    await accountsTick(repo([{ ...key('sale', 'SECURE', '0xEndBuyer', 'u-buyer'), b2b_link_id: 'l1', state: 'CANCELLED' }]), 6, () => {}, undefined, deps);
+    await accountsTick(repo([{ ...key('sale', 'SECURE', '0xEndBuyer', 'u-buyer'), b2b_role: 'SALE', b2b_link_id: 'l1', state: 'CANCELLED' }]), 6, () => {}, undefined, deps);
     expect(collected).toEqual([{ from: '0xEndBuyer', amount: 50n }]);
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-buyer', 'DEAL_RETURN']]);
   });

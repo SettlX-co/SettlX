@@ -77,7 +77,8 @@ export function releasedToSellerCursor(margin = REORG_MARGIN): ReleasedReader {
     const base = resume?.sum ?? 0n;
     const { transfers, releases } = from <= atBlock ? await readLogs(provider, i, from, atBlock) : { transfers: [], releases: [] };
     const settled = atBlock - margin;
-    if (settled >= from) {
+    // An older read (a transfer's own block, a node behind) never moves the kept sum back.
+    if (settled >= from && settled > (before?.block ?? -1)) {
       const upTo = <T extends { block: number }>(xs: T[]) => xs.filter((x) => x.block <= settled);
       kept.set(key, { block: settled, sum: base + releasedToSeller(upTo(transfers), upTo(releases)) });
     }
@@ -85,8 +86,8 @@ export function releasedToSellerCursor(margin = REORG_MARGIN): ReleasedReader {
   };
 }
 
-/** What the account sweep decides a sale's collection on (b2b/account-split.ts), read at one block. */
-export interface SaleChainView { balance: bigint; releasedToSeller: bigint }
+/** What the account sweep decides a sale's collection on (b2b/account-split.ts), read at one block, `block`. */
+export interface SaleChainView { balance: bigint; releasedToSeller: bigint; block: number }
 
 /** The chain as the view reads it, every read at a given block. */
 export interface SaleChain extends LogReader {
@@ -112,7 +113,7 @@ export async function readSaleChainView(chain: SaleChain, i: SaleOnChain, releas
   if (toSeller > deal.released) {
     throw new Error(`released to the seller (${toSeller}) reads above what the escrow released (${deal.released}) on ${i.dealId}`);
   }
-  return { balance, releasedToSeller: toSeller };
+  return { balance, releasedToSeller: toSeller, block };
 }
 
 /** The live chain for the view, over a provider of the SecureX chain (rails/runtime.ts). */

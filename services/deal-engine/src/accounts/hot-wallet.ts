@@ -199,8 +199,21 @@ export async function collect(hw: HotWallet, from: string, amount: bigint): Prom
   return sent(hw, () => hw.token.transferFrom(from, hw.address, amount, GAS));
 }
 
-/** Every transfer from `from` into the hot wallet: what the ledger must have credited. */
+/** Every transfer from `from` into the hot wallet, with its block: what the ledger must have credited. */
 export async function collectedFrom(hw: HotWallet, from: string) {
   const logs = await hw.token.queryFilter(hw.token.filters.Transfer(from, hw.address), 0, 'latest');
-  return logs.map((l) => ({ ref: `${l.transactionHash}:${l.index}`, tx: l.transactionHash, amount: (l as ethers.EventLog).args[2] as bigint }));
+  return logs.map((l) => ({
+    ref: `${l.transactionHash}:${l.index}`, tx: l.transactionHash, amount: (l as ethers.EventLog).args[2] as bigint, block: l.blockNumber,
+  }));
+}
+
+/**
+ * A hot-wallet transaction the node holds and has not mined (its pending nonce is above its latest): a send whose
+ * receipt timed out (sent) may still land, so a pass does not decide another collect on top of it.
+ */
+export async function hotWalletSendPending(hw: HotWallet): Promise<boolean> {
+  const [pending, latest] = await Promise.all([
+    hw.provider.getTransactionCount(hw.address, 'pending'), hw.provider.getTransactionCount(hw.address, 'latest'),
+  ]);
+  return pending > latest;
 }

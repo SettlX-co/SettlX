@@ -118,6 +118,9 @@ describe('reading it again every pass', () => {
     await read(c.provider, SALE_ON_CHAIN, 300);
     expect(await read(c.provider, SALE_ON_CHAIN, 100)).toBe(400n);
     expect(c.asked.slice(-1)[0]).toEqual({ fromBlock: 0, toBlock: 100 });
+    // The older read does not move the kept sum back: the next read resumes where it was.
+    expect(await read(c.provider, SALE_ON_CHAIN, 310)).toBe(500n);
+    expect(c.asked.slice(-1)[0]).toEqual({ fromBlock: 237, toBlock: 310 });
   });
 });
 
@@ -139,7 +142,7 @@ describe("the sale's chain view the account sweep decides on", () => {
 
   it("reads the balance and what the escrow released to the seller at one block", async () => {
     const s = sale();
-    expect(await readSaleChainView(s.chain, SALE_ON_CHAIN, releasedToSellerCursor())).toEqual({ balance: 600n, releasedToSeller: 400n });
+    expect(await readSaleChainView(s.chain, SALE_ON_CHAIN, releasedToSellerCursor())).toEqual({ balance: 600n, releasedToSeller: 400n, block: 42 });
     expect(new Set(s.pinned.map(([, b]) => b))).toEqual(new Set([42]));
     expect(s.pinned.map(([w]) => w).indexOf('balance')).toBeLessThan(s.pinned.map(([w]) => w).indexOf('logs'));
   });
