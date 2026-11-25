@@ -1,7 +1,9 @@
 import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt } from 'drizzle-orm';
+import { ethers } from 'ethers';
 import { db, schema } from './db/client';
 import type { PurchaseLine } from './b2b/purchase';
-import { purchaseCancelRefusal, saleAcceptRefusal } from './b2b/lifecycle';
+import { purchaseCancelRefusal, saleAcceptRefusal, type SupplierChannel } from './b2b/lifecycle';
+import { allocate, type CollectedTransfer, type SplitContext, type SplitOutcome, type SplitWriters } from './b2b/split';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
@@ -570,7 +572,9 @@ export class DealRepository {
     if (ms.length > 0 && ms.every((m) => m.state === 'RELEASED')) {
       await this.updateContext(dealId, { allMilestonesReleased: true } as any);
       await this.markCompleted(dealId);
-      return this.apply(dealId, 'COMPLETE', 'system');
+      const done = await this.apply(dealId, 'COMPLETE', 'system');
+      await this.completePurchaseOfSale(dealId);
+      return done;
     }
   }
 
@@ -2347,6 +2351,88 @@ export class DealRepository {
     });
   }
 
+  /** A linked sale as a collection pass splits it (b2b/split.ts); null when the sale has no active or closed link. */
+  async b2bSplitContext(saleDealId: string, decimals: number): Promise<SplitContext | null> {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).limit(1);
+    if (!link?.supplierChannel) return null;
+    const d = schema.deals;
+    const [sale] = await db.select({ totalAmount: d.totalAmount, currency: d.currency, bankId: d.bankId }).from(d).where(eq(d.id, saleDealId));
+    const [purchase] = await db.select({
+      sellerId: d.sellerId, sellerPayoutWallet: d.sellerPayoutWallet, chain: d.chain, sellerBankAccountId: d.sellerBankAccountId,
+    }).from(d).where(eq(d.id, link.purchaseDealId));
+    if (!sale || !purchase?.sellerId) return null;
+    const m = schema.milestones;
+    const ms = await db.select({ seq: m.seq, pct: m.pct, state: m.state }).from(m).where(eq(m.dealId, saleDealId));
+    const p = schema.b2bSupplierPayouts;
+    const rows = await db.select().from(p).where(eq(p.saleDealId, saleDealId));
+    return {
+      linkId: link.id, saleDealId, purchaseDealId: link.purchaseDealId, supplierId: purchase.sellerId,
+      channel: link.supplierChannel as SupplierChannel,
+      supplierWallet: purchase.sellerPayoutWallet ?? null, supplierChain: purchase.chain ?? null,
+      supplierBankAccountId: purchase.sellerBankAccountId ?? null, currency: sale.currency ?? null, bankId: sale.bankId ?? null,
+      sale: { total: ethers.parseUnits(String(sale.totalAmount), decimals), milestones: ms },
+      due: rows.filter((r) => r.status === 'DUE').sort((a, b) => a.seq - b.seq).map((r) => ({ id: r.id, seq: r.seq, amount: BigInt(r.amount) })),
+      splitRefs: [...new Set(rows.map((r) => r.collectRef).filter((x): x is string => !!x))],
+    };
+  }
+
+  /**
+   * Split one collected transfer of a linked sale (spec §4), in one transaction on the locked link: the supplier's
+   * DUE rows in seq order, each written by its channel and marked PAID with its ref, its purchase milestone PAID;
+   * then the trader's part; then, if the sale is COMPLETED and every purchase milestone PAID, the purchase COMPLETED
+   * and the link CLOSED. Null when this transfer was already split or credited: a crash between collecting and
+   * recording is repaired by the next pass reading the transfer back from the chain.
+   */
+  async splitCollection(saleDealId: string, t: CollectedTransfer, w: SplitWriters): Promise<SplitOutcome | null> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).for('update').limit(1);
+      if (!link) return null;
+      const p = schema.b2bSupplierPayouts;
+      const [usedBefore] = await tx.select({ id: p.id }).from(p).where(eq(p.collectRef, t.ref)).limit(1);
+      if (usedBefore || await w.recorded(tx)) return null;
+      const due = (await tx.select().from(p).where(and(eq(p.saleDealId, saleDealId), eq(p.status, 'DUE'))).orderBy(asc(p.seq)).for('update'))
+        .map((r) => ({ id: r.id, seq: r.seq, amount: BigInt(r.amount) }));
+      const plan = allocate(t.amount, due);
+      const now = new Date();
+      for (const row of plan.paid) {
+        const ref = await w.supplier(tx, row);
+        await tx.update(p).set({ status: 'PAID', ref, collectRef: t.ref, paidAt: now }).where(and(eq(p.id, row.id), eq(p.status, 'DUE')));
+        await tx.update(schema.milestones).set({ state: 'PAID', updatedAt: now })
+          .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, row.seq)));
+      }
+      if (plan.trader > 0n) await w.trader(tx, plan.trader);
+      await this.completePurchaseIfPaidInTx(tx, link);
+      return plan;
+    });
+  }
+
+  /**
+   * The sale just COMPLETED (maybeComplete): its purchase completes too if the supplier was already paid for every
+   * milestone, since a pass can split the last tranche between the release's bookkeeping and the sale's completion.
+   */
+  async completePurchaseOfSale(saleDealId: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleDealId), eq(schema.dealLinks.state, 'ACTIVE'))).for('update').limit(1);
+      if (link) await this.completePurchaseIfPaidInTx(tx, link);
+    });
+  }
+
+  /** The pair is over once the sale COMPLETED and the supplier was paid for every milestone (spec §4 "Completion"). */
+  private async completePurchaseIfPaidInTx(tx: any, link: DealLink) {
+    const [sale] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, link.saleDealId));
+    if (sale?.state !== 'COMPLETED') return;
+    const ms = await tx.select({ state: schema.milestones.state }).from(schema.milestones).where(eq(schema.milestones.dealId, link.purchaseDealId));
+    if (!ms.length || ms.some((m: { state: string }) => m.state !== 'PAID')) return;
+    const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+    if (purchase?.state === 'ACTIVE') {
+      await this.forceStateInTx(tx, purchase, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: new Date() });
+    }
+    await tx.update(schema.dealLinks).set({ state: 'CLOSED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+  }
+
   /** The state of the purchase milestone matching a sale milestone, or null when the sale has no live link. */
   async purchaseMilestoneStateOfSale(saleId: string, seq: number): Promise<string | null> {
     const link = await this.liveLinkOfSale(saleId);
@@ -3540,14 +3626,16 @@ export class DealRepository {
    * SecureX deal addresses not closed yet: what the account pass collects
    * from (secure deals) and the public payout passes pay out of (public ones,
    * with the deal's chain, stamped wallets and latest released milestone; a
-   * fiat one's currency, bank and stamped bank accounts).
+   * fiat one's currency, bank and stamped bank accounts). A back-to-back
+   * sale's active or closed link, which its passes split (b2b/split.ts).
    */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
       SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.seller_id, d.escrow_contract_id, d.privacy,
         d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
         d.currency, d.bank_id, d.seller_bank_account_id, d.buyer_bank_account_id,
-        (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq
+        (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq,
+        (SELECT l.id FROM deal_links l WHERE l.sale_deal_id = d.id AND l.state IN ('ACTIVE', 'CLOSED') LIMIT 1) AS b2b_link_id
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
       WHERE sk.deal_id IS NOT NULL AND sk.closed_at IS NULL AND sk.subject_kind = 'CUSTOMER'
         AND d.settlement_chain = 'securex'`);
@@ -3557,6 +3645,7 @@ export class DealRepository {
       rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
       currency: string | null; bank_id: string | null; seller_bank_account_id: string | null; buyer_bank_account_id: string | null;
       released_seq: number | null;
+      b2b_link_id: string | null;
     }>;
   }
 

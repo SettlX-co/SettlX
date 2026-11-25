@@ -152,7 +152,10 @@ export interface FiatDealKey extends PublicDealKey {
  * by SYSTEM_SENT; any other QUEUED or HELD, attempt 0, sent by nobody yet.
  */
 export interface WireOrderRow {
-  dealId: string; bankId: string; currency: string; party: 'SELLER' | 'BUYER'; userId: string; bankAccountId: string;
+  dealId: string; bankId: string; currency: string;
+  /** SUPPLIER: a back-to-back supplier's share of a sale's tranche, on the purchase deal (b2b/writers.ts). */
+  party: 'SELLER' | 'BUYER' | 'SUPPLIER';
+  userId: string; bankAccountId: string;
   purpose: WirePurpose; reason: RefundReason | null; milestoneSeq: number | null;
   gross: string; fee: string; net: string; status: 'QUEUED' | 'HELD' | 'SENT'; heldReason: HeldReason | null;
   attempt: number; sentBy: string | null; collectRef: string; collectTx: string;

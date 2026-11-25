@@ -339,7 +339,7 @@ export const fiatWireOrders = pgTable('fiat_wire_orders', {
   dealId: uuid('deal_id').notNull(),
   bankId: uuid('bank_id').notNull(),
   currency: text('currency').notNull(),
-  party: text('party').notNull(),              // SELLER | BUYER
+  party: text('party').notNull(),              // SELLER | BUYER | SUPPLIER (b2b/, on the purchase deal)
   userId: uuid('user_id').notNull(),
   bankAccountId: uuid('bank_account_id').notNull(),
   purpose: text('purpose').notNull(),          // PAYOUT | REFUND
@@ -1320,13 +1320,19 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   burnTx: text('burn_tx'),
   payTx: text('pay_tx'),
   error: text('error'),
-  /** ACCOUNT, or PUBLIC_PAYOUT / PUBLIC_REFUND: a public deal paying a party's stamped wallet (rails/public-payouts.ts). */
+  /**
+   * ACCOUNT, or PUBLIC_PAYOUT / PUBLIC_REFUND: a public deal paying a party's stamped wallet (rails/public-payouts.ts),
+   * or B2B_SUPPLIER: a back-to-back supplier's share of a sale's tranche, on the purchase deal (b2b/writers.ts).
+   */
   purpose: text('purpose').notNull().default('ACCOUNT'),
-  /** PUBLIC_PAYOUT: the latest milestone released when it was collected. */
+  /** PUBLIC_PAYOUT: the latest milestone released when it was collected; B2B_SUPPLIER: the milestone it pays for. */
   milestoneSeq: integer('milestone_seq'),
   /** PUBLIC_REFUND: OVERPAYMENT, BUFFER or REFUND, best effort from the escrow's state when collected; else null. */
   reason: text('reason'),
-  /** PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each. */
+  /**
+   * PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each; B2B_SUPPLIER: that
+   * transfer's reference with `#b2b:<payoutId>` (b2b/split.ts supplierCollectRef), one per supplier row.
+   */
   collectRef: text('collect_ref').unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1344,7 +1350,7 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
 export const accountEntries = pgTable('account_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull(),
-  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP, B2B_SUPPLIER. */
   kind: text('kind').notNull(),
   amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
   currency: text('currency').notNull().default('USDC'),
