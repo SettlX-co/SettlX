@@ -1,7 +1,7 @@
 import { LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps } from './disburse';
 import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
 import type { DealLoan } from './types';
-import { DealFundUnconfirmedError } from '../accounts/deal-fund';
+import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
 import { FundingPermitStaleError } from '../securex/settlement';
 
 describe('an error out of the funding at finalise/cosign', () => {
@@ -12,6 +12,21 @@ describe('an error out of the funding at finalise/cosign', () => {
 
   it('answers 502 while the account\'s transfer to the deal address is not confirmed', () => {
     expect(fundingErrorReply(new DealFundUnconfirmedError('on its way'))).toEqual({ status: 502, body: { error: 'on its way' } });
+  });
+
+  it('tells a SettlX operator whose approval met the quorum that the buyer must approve the funding again', () => {
+    const e = new FundingPermitStaleError('the buyer\'s funding permit has expired or is about to: the buyer approves the funding again');
+    const r = fundingErrorReply(e, 'SETTLX')!;
+    expect(r.status).toBe(409);
+    expect(r.body.code).toBe('SIGNATURE_INVALID');
+    expect(r.body.error).toMatch(/^the buyer must approve the funding again/);
+    expect(r.body.error).toContain('SettlX\'s approval is kept');
+    expect(fundingErrorReply(e, 'BUYER')).toEqual(fundingErrorReply(e));
+  });
+
+  it('refuses a deal the account was debited for at another amount with a code, not a 500', () => {
+    const e = new DealFundMismatchError(10n, 20n);
+    expect(fundingErrorReply(e)).toEqual({ status: 409, body: { error: e.message, code: 'DEAL_FUND_MISMATCH' } });
   });
 
   it('answers the loan errors as loanFundingReply does, and leaves any other error alone', () => {

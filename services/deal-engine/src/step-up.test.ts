@@ -129,3 +129,21 @@ describe('the bank desk operations', () => {
     expect(stepUpAction({ op: 'wire-returned', orderId: 'o1' })).not.toBe(stepUpAction({ op: 'wire-sent', orderId: 'o1', bankRef: '' }));
   });
 });
+
+describe('the loan operations', () => {
+  it('binds an offer and an acceptance to their terms, a repayment to its amount', () => {
+    expect(parseStepUpOperation({ op: 'loan-offer', loanId: 'l1', principal: '400.0', aprBps: '1200', termDays: 30, extra: 1 }))
+      .toEqual({ op: 'loan-offer', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 });
+    expect(parseStepUpOperation({ op: 'loan-accept', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 }))
+      .toEqual({ op: 'loan-accept', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 });
+    expect(parseStepUpOperation({ op: 'loan-repay', loanId: 'l1', amount: '10.5' })).toEqual({ op: 'loan-repay', loanId: 'l1', amount: '10.5' });
+    expect(parseStepUpOperation({ op: 'loan-decline', loanId: 'l1' })).toEqual({ op: 'loan-decline', loanId: 'l1' });
+    expect(parseStepUpOperation({ op: 'loan-write-off', loanId: 'l1' })).toEqual({ op: 'loan-write-off', loanId: 'l1' });
+    expect(stepUpAction({ op: 'loan-accept', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 }))
+      .not.toBe(stepUpAction({ op: 'loan-accept', loanId: 'l1', principal: '500.0', aprBps: 1200, termDays: 30 }));
+  });
+  it('refuses one missing its binding', () => {
+    expect(parseStepUpOperation({ op: 'loan-repay', loanId: 'l1' })).toBeNull();
+    expect(parseStepUpOperation({ op: 'loan-offer', loanId: 'l1', principal: '1' })).toBeNull();
+  });
+});

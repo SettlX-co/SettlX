@@ -25,6 +25,7 @@ const SERVER = join(__dirname, 'server.ts');
 const API_CLIENT = join(__dirname, '..', '..', '..', 'apps', 'web', 'src', 'api.ts');
 
 const B2B_ROUTES = join(__dirname, 'b2b', 'routes.ts');
+const LOAN_ROUTES = join(__dirname, 'loans', 'routes.ts');
 
 /**
  * Every route whose handler calls `requireStepUp`, read out of the source.
@@ -35,10 +36,12 @@ const B2B_ROUTES = join(__dirname, 'b2b', 'routes.ts');
  */
 function stepUpRoutes(): string[] {
   const routes: string[] = [];
-  // server.ts declares its routes at the start of a line; b2b/routes.ts inside registerB2bRoutes, indented.
+  // server.ts declares its routes at the start of a line; the route modules registered from it that take
+  // requireStepUp as a dependency (b2b/routes.ts, loans/routes.ts) inside their register function, indented.
   for (const [file, declares] of [
     [SERVER, /^app\.(?:post|put|delete|patch)\('([^']+)'/],
     [B2B_ROUTES, /^\s*app\.(?:post|put|delete|patch)\('([^']+)'/],
+    [LOAN_ROUTES, /^\s*app\.(?:post|put|delete|patch)\('([^']+)'/],
   ] as const) {
     let current: string | null = null;
     for (const line of readFileSync(file, 'utf8').split('\n')) {
@@ -75,6 +78,7 @@ describe('step-up routes and the client that has to satisfy them', () => {
     expect(routes.length).toBeGreaterThanOrEqual(7);
     expect(routes).toContain('/v1/deals/:id/release/cosign');
     expect(routes).toContain('/v1/wallets/:userId/withdraw');
+    expect(routes).toContain('/v1/deals/:id/loan/accept');
   });
 
   it.each(stepUpRoutes())('the web client calls %s through withStepUp', (route) => {

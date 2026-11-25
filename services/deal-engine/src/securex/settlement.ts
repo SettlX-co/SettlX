@@ -1,6 +1,8 @@
 import { ethers } from 'ethers';
 import type { Securex } from '@settlx/securex';
-import { amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
+import {
+  FUNDING_PERMIT_MARGIN_SECS, amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv,
+} from './actions';
 import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
 import { AccountShortError } from '../accounts/ledger';
@@ -139,11 +141,11 @@ export class DepositPendingError extends Error {
 }
 
 /**
- * How long the buyer's funding permit must still run when a funding starts:
- * long enough for the buyer's part, a SettlX loan and the escrow pull to land
- * under it. A permit lives at most 2 hours (approvals.ts PERMIT_MAX_SECS).
+ * How long the buyer's funding permit must still run when a funding starts
+ * (actions.ts, shared with the approval that stores it). A permit lives at most
+ * 2 hours (approvals.ts PERMIT_MAX_SECS).
  */
-export const FUNDING_PERMIT_MARGIN_SECS = 600;
+export { FUNDING_PERMIT_MARGIN_SECS };
 
 /**
  * The buyer's stored funding permit would not carry the escrow pull: it runs

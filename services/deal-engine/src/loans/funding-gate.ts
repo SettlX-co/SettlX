@@ -2,7 +2,7 @@ import { shortfallWithLoan } from './interest';
 import {
   lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps,
 } from './disburse';
-import { DealFundUnconfirmedError } from '../accounts/deal-fund';
+import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
 import { FundingPermitStaleError } from '../securex/settlement';
 
 /**
@@ -17,12 +17,20 @@ type Reply = { status: number; body: { error: string; code?: string } };
 /**
  * The reply for an error out of the funding at finalise/cosign (activateDeal):
  * a stale funding permit asks the buyer to approve again (SIGNATURE_INVALID,
- * on which the app has them sign again, storing a new permit); a transfer from
- * the account not confirmed yet is 502; the loan errors as loanFundingReply.
- * Null for any other error.
+ * on which the app has them sign again, storing a new permit), and tells a
+ * SettlX operator whose approval met the quorum that it is the buyer's to do;
+ * a deal the account was debited for at another amount is DEAL_FUND_MISMATCH,
+ * SettlX's to settle; a transfer from the account not confirmed yet is 502;
+ * the loan errors as loanFundingReply. Null for any other error.
  */
-export function fundingErrorReply(e: unknown): Reply | null {
-  if (e instanceof FundingPermitStaleError) return { status: 409, body: { error: e.message, code: 'SIGNATURE_INVALID' } };
+export function fundingErrorReply(e: unknown, approver?: string): Reply | null {
+  if (e instanceof FundingPermitStaleError) {
+    const error = approver === 'SETTLX'
+      ? `the buyer must approve the funding again (${e.message}); SettlX's approval is kept, and the funding runs once they have`
+      : e.message;
+    return { status: 409, body: { error, code: 'SIGNATURE_INVALID' } };
+  }
+  if (e instanceof DealFundMismatchError) return { status: 409, body: { error: e.message, code: 'DEAL_FUND_MISMATCH' } };
   if (e instanceof DealFundUnconfirmedError) return { status: 502, body: { error: e.message } };
   return loanFundingReply(e);
 }

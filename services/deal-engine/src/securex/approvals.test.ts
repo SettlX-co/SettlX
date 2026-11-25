@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
-import { checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from './approvals';
-import { payloadFor, type SecurexEnv } from './actions';
+import { APPROVAL_PERMIT_MIN_SECS, checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from './approvals';
+import { FUNDING_PERMIT_MARGIN_SECS, payloadFor, type SecurexEnv } from './actions';
 
 const buyerKey = ethers.Wallet.createRandom();
 const sellerKey = ethers.Wallet.createRandom();
@@ -87,6 +87,18 @@ describe('approvals on a SecureX deal', () => {
     const s2 = await sign(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(stale) });
     const no = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'permit' }, { signature: s2, permitDeadline: stale });
     expect(no).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+  });
+
+  it('refuse a permit the funding would refuse: it must outlive the funding\'s own floor, with time to spare', async () => {
+    const atApproval = async (secsLeft: number) => {
+      const deadline = Math.floor(NOW / 1000) + secsLeft;
+      const signature = await sign(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) });
+      return checkApprovalSignature(deps, deal, 'BUYER', { kind: 'permit' }, { signature, permitDeadline: deadline });
+    };
+    expect(APPROVAL_PERMIT_MIN_SECS).toBeGreaterThan(FUNDING_PERMIT_MARGIN_SECS);
+    expect(await atApproval(FUNDING_PERMIT_MARGIN_SECS + 60)).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+    expect(await atApproval(APPROVAL_PERMIT_MIN_SECS - 1)).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+    expect(await atApproval(APPROVAL_PERMIT_MIN_SECS)).toMatchObject({ ok: true });
   });
 });
 

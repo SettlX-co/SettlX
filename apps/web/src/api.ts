@@ -86,7 +86,12 @@ export type StepUpOperation =
   | { op: 'wire-returned'; orderId: string }
   | { op: 'admin-trader'; userId: string; trader: string }
   | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number }
-  | { op: 'b2b-record-release'; dealId: string; milestoneSeq: number };
+  | { op: 'b2b-record-release'; dealId: string; milestoneSeq: number }
+  | { op: 'loan-offer'; loanId: string; principal: string; aprBps: number; termDays: number }
+  | { op: 'loan-decline'; loanId: string }
+  | { op: 'loan-accept'; loanId: string; principal: string; aprBps: number; termDays: number }
+  | { op: 'loan-repay'; loanId: string; amount: string }
+  | { op: 'loan-write-off'; loanId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -601,6 +606,9 @@ export interface Deal {
   b2b?: B2bSaleView | B2bPurchaseView;
   fundedAmount?: string;
   buyerTotalDue?: string;
+  /** Deal loans: shown to the buyer and SettlX only. buyerTotalDue is then what the buyer brings. */
+  dealTotalDue?: string;
+  loanFinanced?: string;
   /**
    * Where the platform fee comes from, which decides what `buyerTotalDue` is
    * made of. `BUFFER_AT_COMPLETION`: the fee is paid out of the 10% guaranty
@@ -929,6 +937,29 @@ export interface FundTopUp {
   source: string | null; txHash: string | null; createdAt: string;
 }
 export interface FundTopUps { left: string | null; topUps: FundTopUp[] }
+
+export type LoanStatus = 'REQUESTED' | 'OFFERED' | 'DECLINED' | 'ACCEPTED' | 'DISBURSED' | 'REPAID' | 'OVERDUE' | 'WRITTEN_OFF' | 'CANCELLED';
+export interface LoanRepaymentView {
+  id: string; amount: string; interestPart: string; principalPart: string; excess: string;
+  source: 'ACCOUNT' | 'DEAL_RETURN' | 'DEPOSIT' | 'PUBLIC_RETURN'; transfer: string; tx: string | null; createdAt: string;
+}
+/** A SettlX loan on a deal (deal loans): amounts in the token's units. */
+export interface LoanView {
+  id: string; dealId: string; borrowerId: string; status: LoanStatus; currency: string;
+  requestedAmount: string; principal: string | null; aprBps: number | null; termDays: number; interestAtTerm: string | null;
+  requestedAt: string; offeredAt: string | null; acceptedAt: string | null; disbursedAt: string | null; dueAt: string | null;
+  closedAt: string | null; disburseTx: string | null;
+  principalUnpaid: string; interestUnpaid: string; owed: string; interestPaid: string;
+  repayments: LoanRepaymentView[]; note: string | null;
+}
+export interface LoanDeposit {
+  id: string; network: string | null; address: string; amount: string; fee: string; net: string; status: string;
+  receiveAddress?: string | null; escrow?: string; credited?: string;
+}
+export interface DealFinancing {
+  enabled: boolean; canRequest: boolean; maxAmount: string; maxPct: number; maxTermDays: number;
+  networks: string[]; devnet: boolean; loan: LoanView | null; deposits: LoanDeposit[];
+}
 type SignablePayload = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
 export interface TopUpSignPayload {
   seq: number; retry: boolean; amount: string; decimals: number; permitDeadline: string | number; permit: SignablePayload; topUp: SignablePayload;
@@ -1527,6 +1558,18 @@ export const api = {
     req<TopUpSignPayload>('GET', `/v1/deals/${dealId}/securex/top-ups/sign?amount=${encodeURIComponent(amount)}`),
   topUpFund: (dealId: string, body: { amount: string; seq: number; permitDeadline: number; permitSignature: string; topUpSignature: string }) =>
     req<{ txHash: string; seq: number; left: string | null }>('POST', `/v1/deals/${dealId}/securex/top-ups`, body),
+  // ---- Deal loans: the buyer's Financing panel (repayLoan stays ABOVE repayLoanDeposit: the step-up coverage test takes the first line holding a route's segments)
+  dealFinancing: (dealId: string) => req<DealFinancing>('GET', `/v1/deals/${dealId}/loan`),
+  requestLoan: (dealId: string, amount: string, termDays: number) => req<LoanView>('POST', `/v1/deals/${dealId}/loan`, { amount, termDays }),
+  acceptLoan: (dealId: string, terms: { principal: string; aprBps: number; termDays: number }) => withStepUp<LoanView>('POST', `/v1/deals/${dealId}/loan/accept`, terms),
+  cancelLoan: (dealId: string) => req<LoanView>('POST', `/v1/deals/${dealId}/loan/cancel`, {}),
+  repayLoan: (loanId: string, amount: string) => withStepUp<LoanView>('POST', `/v1/loans/${loanId}/repay`, { amount }),
+  repayLoanDeposit: (loanId: string, network: string) => req<LoanDeposit>('POST', `/v1/loans/${loanId}/repay/deposit`, { network }),
+  devnetPayLoanDeposit: (loanId: string, depositId: string) => req<{ txHash: string }>('POST', `/v1/loans/${loanId}/repay/deposit/${depositId}/devnet-pay`, {}),
+  // ---- Deal loans: SettlX's decisions, with a passkey (the rest of the Lending page's calls come with it)
+  offerLoan: (loanId: string, b: { principal: string; aprBps: number; termDays: number }) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/offer`, b),
+  declineLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/decline`, { note }),
+  writeOffLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/write-off`, { note }),
 
   // operator treasury overview: live escrow TVL + platform fee account balances
   treasuryOverview: () => req<{

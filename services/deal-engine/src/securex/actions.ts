@@ -120,6 +120,15 @@ export function displayToBase(value: string, decimals: number): bigint {
 /** How long a buyer's permit stays good: the funding happens moments later. */
 const PERMIT_TTL_SECS = 3600n;
 
+/**
+ * How long the buyer's funding permit must still run when a funding starts:
+ * long enough for the buyer's part, a SettlX loan and the escrow pull to land
+ * under it (settlement.ts). The approval that stores the permit asks for more
+ * (approvals.ts APPROVAL_PERMIT_MIN_SECS), so a permit taken is one the funding
+ * takes. Here, the one module both read, so the two floors cannot drift apart.
+ */
+export const FUNDING_PERMIT_MARGIN_SECS = 600;
+
 export async function payloadFor(
   env: SecurexEnv,
   deal: DealForSigning,

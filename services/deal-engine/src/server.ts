@@ -118,8 +118,11 @@ import { returnsWaitingOnLoans } from './loans/waiting';
 import { lenderWallet } from './loans/lender-wallet';
 import { LoanLenderShortError } from './loans/disburse';
 import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
-import { liveDisburseDeps } from './loans/live';
-import { isStatus, OUTSTANDING } from './loans/types';
+import { liveDisburseDeps, loanAudit } from './loans/live';
+import { isStatus, OUTSTANDING, type DealLoan } from './loans/types';
+import { registerLoanRoutes } from './loans/routes';
+import { repayFromAccount } from './loans/repay';
+import { markOverdueLoans } from './loans/tick';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -479,7 +482,9 @@ async function accountStillShort(reply: any, deal: any): Promise<boolean> {
  * (loans/funding-gate.ts, which builds the reply).
  */
 async function loanFundingRefused(reply: any, deal: any): Promise<boolean> {
-  const refused = await loanFundingRefusal(liveDisburseDeps(repo), deal.id, (ctx, msg) => app.log.warn(ctx, msg));
+  const refused = await loanFundingRefusal(
+    liveDisburseDeps(repo, (m, x) => app.log.warn({ detail: x }, m)), deal.id, (ctx, msg) => app.log.warn(ctx, msg),
+  );
   const r = refused && loanFundingReply(refused);
   if (!r) return false;
   reply.code(r.status).send(r.body);
@@ -1746,6 +1751,20 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
   // A back-to-back deal: the fee on two lines, and what this viewer sees of the pair (b2b/view.ts).
   const pair = deal.b2bRole ? await b2bDealExtras(deal, viewerOf((req as any).user, deal)) : null;
+  // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
+  const caller = (req as any).user;
+  const seesLoan = caller?.role === 'OPERATOR' ? caller.institution === 'SETTLX' : caller?.userId === deal.buyerId;
+  const financed = seesLoan ? await loanStore.financedPrincipal(deal.id) : 0n;
+  let loanFields: Record<string, string> = {};
+  if (financed > 0n) {
+    const { decimals } = await securexEnv();
+    const due = displayToBase(buyerTotalDue.toFixed(7), decimals);
+    loanFields = {
+      dealTotalDue: ethers.formatUnits(due, decimals),
+      loanFinanced: ethers.formatUnits(financed, decimals),
+      buyerTotalDue: ethers.formatUnits(due > financed ? due - financed : 0n, decimals),
+    };
+  }
   return {
     ...deal,
     feeAmount: pair ? pair.fee.feeAmount : feeAmount,
@@ -1757,6 +1776,7 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     buyerTotalDue: buyerTotalDue.toFixed(7),
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
+    ...loanFields,
   };
 });
 
@@ -2877,7 +2897,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     // A short lender was audited where it was found (loans/disburse.ts); it is logged here, as at approval.
     if (e instanceof LoanLenderShortError) app.log.warn({ dealId: id, needed: e.needed.toString(), balance: e.balance.toString() }, 'the lender wallet cannot pay an accepted loan in');
     // A stale funding permit: the buyer approves again (a new permit is stored), and the quorum met runs the funding.
-    const r = fundingErrorReply(e);
+    // An operator whose approval met the quorum is told it is the buyer's to do.
+    const r = fundingErrorReply(e, approver);
     if (r) return reply.code(r.status).send(r.body);
     throw e;
   }
@@ -5066,6 +5087,76 @@ registerB2bRoutes(app, {
     const allReleased = (await securex()!.sx.readDeal(sale.escrowContractId)).state === 'Settled';
     await recordMilestoneReleased(milestoneReleasedDeps, sale.id, m, txHash, allReleased);
   },
+});
+
+// ===========================================================================
+// DEAL LOANS — SettlX finances part of a crypto deal's price (loans/routes.ts)
+// ===========================================================================
+
+/**
+ * A deposit that repays a loan: minted, less 0.2%, to the lender wallet, never to an account. It names the loan
+ * and no deal, so neither the account crediting nor a deal's funding ever counts it (deal.repository.ts
+ * accountDeposits and uncreditedAccountDeposits read only intents with no loan).
+ */
+async function openLoanRepayDeposit(loan: DealLoan, userId: string, asked: unknown, amount: bigint) {
+  const network = railNetwork(asked);
+  if (!network) return { status: 409, body: { error: 'deposits are not available on that rail here', code: 'RAIL_UNAVAILABLE' } };
+  const lw = lenderWallet();
+  if (!lw) return { status: 503, body: { error: 'lending is not available on this deployment', code: 'LENDING_DISABLED' } };
+  const { decimals } = await securexEnv();
+  const units = await railUnitsOf(network);
+  const gross = depositGrossOn(amount, units);
+  const depositId = randomUUID();
+  let opened: { account: string; origin: string };
+  try { opened = await openRailDeposit(network, depositId); } catch (e: any) {
+    app.log.error({ err: e?.message }, 'could not open a loan repayment deposit');
+    return { status: 502, body: { error: 'the network did not accept the new deposit address; try again', code: 'RAIL_UNAVAILABLE' } };
+  }
+  await repo.createDealDeposit({
+    id: depositId, userId, dealId: null, loanId: loan.id, recipient: lw.address, network,
+    account: opened.account, origin: opened.origin,
+    gross: ethers.formatUnits(gross, decimals),
+    fee: ethers.formatUnits(gross - depositNetOn(gross, units), decimals),
+    net: ethers.formatUnits(depositNetOn(gross, units), decimals),
+    expiresAt: new Date(Date.now() + 7 * 86_400_000),
+  });
+  await repo.recordAudit(null, userId, 'LOAN_REPAY_DEPOSIT_OPENED', { loanId: loan.id, network, amount: ethers.formatUnits(gross, decimals) });
+  return { status: 201, body: (await depositsOf(await repo.loanDeposits(loan.id), decimals)).find((x) => x.id === depositId) };
+}
+
+/** DEVNET: make the loan's repayment deposit with SettlX's own test USDC. */
+async function devnetPayLoanDeposit(loan: DealLoan, depositId: string) {
+  const dep = (await repo.loanDeposits(loan.id)).find((x) => x.id === depositId);
+  if (!dep) return { status: 404, body: { error: 'no such deposit on this loan' } };
+  const env = await securexEnv();
+  const rail = await describeRail(dep.network as Network).catch(() => null);
+  if (!rail?.devnet) return { status: 409, body: { error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' } };
+  const amount = displayToBase(String(dep.declaredAmount), env.decimals);
+  const r = railOf(dep.network as Network);
+  const txHash = r.kind === 'stellar' ? await devnetPay(r.rail, dep.accountRef, amount) : await devnetDeposit(r.rail, amount, dep.accountRef);
+  return { status: 200, body: { txHash } };
+}
+
+registerLoanRoutes(app, {
+  store: loanStore, repo, requireAuth, requireSettlx, requireStepUp, loadDealForCaller, refusePublicAccount,
+  decimals: async () => (await securexEnv()).decimals,
+  enabled: () => lenderWallet() !== null,
+  settings: { get: () => repo.getLendingSettings(), set: (k, v, op) => repo.setLendingSetting(k, v, op) },
+  repayFromAccount: (i) => repayFromAccount(i),
+  markOverdue: () => markOverdueLoans({
+    markOverdue: (n) => loanStore.markOverdue(n), audit: loanAudit(repo), now: () => new Date(),
+    log: (m, x) => app.log.warn({ detail: x }, m),
+  }),
+  lender: {
+    address: () => lenderWallet()?.address ?? null,
+    balance: async () => { const lw = lenderWallet(); return lw ? hotBalance(lw) : 0n; },
+    devnetFund: async (amount) => (await securex()!.sx.devnetIssue(lenderWallet()!.address, amount, ethers.id(`lender-devnet:${randomUUID()}`))).txHash,
+  },
+  isDevnet: async () => (await securexEnv()).chainId === DEVNET_CHAIN_ID,
+  networks: () => availableRails(),
+  openRepayDeposit: openLoanRepayDeposit,
+  devnetPayRepayDeposit: devnetPayLoanDeposit,
+  loanDeposits: async (loanId) => depositsOf(await repo.loanDeposits(loanId), (await securexEnv()).decimals),
 });
 
 // ===========================================================================
