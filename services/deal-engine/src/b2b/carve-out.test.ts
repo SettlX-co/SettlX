@@ -1,5 +1,11 @@
 import { ethers } from 'ethers';
-import { carveOutRef, carveOutVerdict, riderTable, sameRider } from './carve-out';
+import { RiderTableError, riderTableHash } from '@settlx/securex';
+import {
+  NoCollectionAddressError, carveOutDecimals, carveOutRef, carveOutVerdict, riderAcceptGate, riderSignGate, riderTable, sameRider,
+} from './carve-out';
+import { RIDER_SIGNATURE_REQUIRED } from './refusals';
+import { payloadFor, type RiderTable, type SecurexEnv } from '../securex/actions';
+import { checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from '../securex/approvals';
 
 const PAYEE = '0x' + 'ab'.repeat(20);
 
@@ -42,5 +48,126 @@ describe('a carve-out on chain', () => {
   });
   it('is referenced by the escrow deal and the release nonce', () => {
     expect(carveOutRef('0xABCD', 2)).toBe('carveout:0xabcd:102');
+  });
+});
+
+describe('the decimals a carve-out is converted with', () => {
+  it("are the DUE rows', once they agree with the sale token's", () => {
+    expect(carveOutDecimals({ saleToken: 6, dueRows: 6 })).toBe(6);
+  });
+  // A DUE row converted with other decimals than its carve-out could never be paid (carveOutVerdict MISMATCH).
+  it('refuse to build a table when the two differ', () => {
+    expect(() => carveOutDecimals({ saleToken: 18, dueRows: 6 })).toThrow(RiderTableError);
+  });
+});
+
+describe("the rider table's own refusals", () => {
+  it('are RiderTableErrors, which a route may show the trader', () => {
+    expect(() => riderTable([{ seq: 1, trancheAmount: null }], 6, PAYEE)).toThrow(RiderTableError);
+    expect(() => riderTable([], 6, PAYEE)).toThrow(RiderTableError);
+    expect(() => riderTable([{ seq: 1, trancheAmount: '1' }], 6, ethers.ZeroAddress)).toThrow(RiderTableError);
+    expect(() => riderTable([{ seq: 100, trancheAmount: '1' }], 6, PAYEE)).toThrow(RiderTableError);
+    expect(() => riderTable([{ seq: 1, trancheAmount: '1' }, { seq: 1, trancheAmount: '2' }], 6, PAYEE)).toThrow(RiderTableError);
+  });
+});
+
+const TABLE = { payee: ethers.getAddress(PAYEE), nonces: [101n, 102n], amounts: [600_000_000n, 300_000_000n] };
+const quiet = () => {};
+
+describe("the rider's sign route", () => {
+  it('refuses the end buyer as on any other deal, without reading anything', async () => {
+    const readTable = jest.fn(async () => TABLE);
+    const g = await riderSignGate('BUYER', readTable, quiet);
+    expect(g).toEqual({ ok: false, refusal: { status: 403, error: "only the sale's seller signs its supplier's carve-out" } });
+    expect(readTable).not.toHaveBeenCalled();
+  });
+
+  it('hands the trader the table rebuilt from the purchase', async () => {
+    expect(await riderSignGate('SELLER', async () => TABLE, quiet)).toEqual({ ok: true, rider: TABLE });
+  });
+
+  it('answers 404 on a sale with no purchase linked', async () => {
+    expect(await riderSignGate('SELLER', async () => null, quiet)).toMatchObject({ ok: false, refusal: { status: 404 } });
+  });
+
+  it('answers 409 with the reason without a hot wallet, or for a table the escrow would refuse', async () => {
+    const noHot = await riderSignGate('SELLER', async () => { throw new NoCollectionAddressError(); }, quiet);
+    expect(noHot).toEqual({ ok: false, refusal: { status: 409, error: new NoCollectionAddressError().message } });
+    const bad = await riderSignGate('SELLER', async () => { throw new RiderTableError('purchase milestone 2 has no amount'); }, quiet);
+    expect(bad).toEqual({ ok: false, refusal: { status: 409, error: 'purchase milestone 2 has no amount' } });
+  });
+
+  it('keeps any other failure to itself: a generic 502, the detail in the log', async () => {
+    const warn = jest.fn();
+    const g = await riderSignGate('SELLER', async () => { throw new Error('could not reach http://10.0.0.5:8545'); }, warn);
+    expect(g).toMatchObject({ ok: false, refusal: { status: 502 } });
+    expect(JSON.stringify(g)).not.toMatch(/10\.0\.0\.5/);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: 'could not reach http://10.0.0.5:8545' }), expect.any(String));
+  });
+});
+
+describe("the rider's acceptance gate", () => {
+  const sellerKey = ethers.Wallet.createRandom();
+  const env: SecurexEnv = {
+    chainId: 90210n, escrow: '0x' + 'ee'.repeat(20), decimals: 6, platform: '0x' + 'aa'.repeat(20),
+    permitPayload: async () => { throw new Error('no permit here'); },
+  };
+  const sale: ApprovalDeal = {
+    id: '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', settlementChain: 'securex',
+    totalAmount: '1000.00', feeBps: 200, milestones: [{ seq: 1, pct: 60 }, { seq: 2, pct: 40 }],
+    buyerId: 'buyer-user', sellerId: 'seller-user',
+  };
+  const deps: ApprovalDeps = { env: async () => env, dealKey: async (u) => (u === 'seller-user' ? sellerKey.address : null) };
+  const verify = (rider: RiderTable, signature: string) =>
+    checkApprovalSignature(deps, sale, 'SELLER', { kind: 'rider' }, { signature }, { rider });
+  const signOver = async (rider: RiderTable) => {
+    const p = await payloadFor(env, { ...sale, buyer: null, seller: sellerKey.address }, { kind: 'rider' }, { rider });
+    return sellerKey.signTypedData(p.domain, p.types as any, p.value);
+  };
+
+  it('leaves a sale without a linked purchase alone', async () => {
+    const readTable = jest.fn(async () => TABLE);
+    expect(await riderAcceptGate(null, undefined, { readTable, verify, warn: quiet })).toEqual({ ok: true });
+    expect(await riderAcceptGate('ACTIVE', undefined, { readTable, verify, warn: quiet })).toEqual({ ok: true });
+    expect(readTable).not.toHaveBeenCalled();
+  });
+
+  it('refuses a linked sale accepted without the rider signature', async () => {
+    const g = await riderAcceptGate('LINKED', undefined, { readTable: async () => TABLE, verify, warn: quiet });
+    expect(g).toEqual({ ok: false, refusal: RIDER_SIGNATURE_REQUIRED });
+  });
+
+  it("keeps the trader's signature over the table rebuilt now, with that table's hash", async () => {
+    const signature = await signOver(TABLE);
+    const g = await riderAcceptGate('LINKED', signature, { readTable: async () => TABLE, verify, warn: quiet });
+    expect(g).toEqual({
+      ok: true, save: { party: 'SELLER', signature, meta: { tableHash: riderTableHash(TABLE.nonces, TABLE.amounts) } },
+    });
+  });
+
+  it('refuses a signature over another or a stale table', async () => {
+    const signature = await signOver({ ...TABLE, amounts: [600_000_000n, 300_000_001n] });
+    const g = await riderAcceptGate('LINKED', signature, { readTable: async () => TABLE, verify, warn: quiet });
+    expect(g).toMatchObject({ ok: false, refusal: { status: 400, code: 'SIGNATURE_INVALID' } });
+  });
+
+  // A linked sale whose table cannot be built is not accepted unchecked.
+  it('fails closed when a linked sale has no table', async () => {
+    const signature = await signOver(TABLE);
+    const g = await riderAcceptGate('LINKED', signature, { readTable: async () => null, verify, warn: quiet });
+    expect(g).toMatchObject({ ok: false, refusal: { status: 409 } });
+  });
+
+  it('answers 409 without a hot wallet, and a generic 502 for anything else', async () => {
+    const signature = await signOver(TABLE);
+    const noHot = await riderAcceptGate('LINKED', signature, {
+      readTable: async () => { throw new NoCollectionAddressError(); }, verify, warn: quiet,
+    });
+    expect(noHot).toMatchObject({ ok: false, refusal: { status: 409, error: new NoCollectionAddressError().message } });
+    const rpc = await riderAcceptGate('LINKED', signature, {
+      readTable: async () => { throw new Error('missing revert data, rpc http://10.0.0.5'); }, verify, warn: quiet,
+    });
+    expect(rpc).toMatchObject({ ok: false, refusal: { status: 502 } });
+    expect(JSON.stringify(rpc)).not.toMatch(/10\.0\.0\.5/);
   });
 });

@@ -101,9 +101,10 @@ import {
   checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
   settlxReleaseRefusal,
 } from './b2b/lifecycle';
-import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, RIDER_SIGNATURE_REQUIRED, sendRefusal, type B2bRefusal } from './b2b/refusals';
-import { riderTable, type RiderTable } from './b2b/carve-out';
-import { riderTableHash } from '@settlx/securex';
+import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } from './b2b/refusals';
+import {
+  NoCollectionAddressError, carveOutDecimals, riderAcceptGate, riderSignGate, riderTable, type RiderTable,
+} from './b2b/carve-out';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -414,8 +415,15 @@ async function approvalDeal(deal: any) {
   };
 }
 
-class NoCollectionAddressError extends Error {
-  constructor() { super('this deployment has no SecureX hot wallet to collect a back-to-back supplier\'s share'); }
+/**
+ * The decimals a back-to-back supplier's DUE row is converted with (markMilestoneReleased), and so its carve-out
+ * (riderTableOf): one read for both. Mirror tokens share the USDC mirror's decimals (fiat/deploy-token.ts), so one
+ * read serves every deal token; the escrow client's cached read, warmed at start-up, with no RPC.
+ */
+async function supplierRowDecimals(): Promise<number> {
+  const sx = securex();
+  if (!sx) throw new Error('this deployment has no SecureX configuration');
+  return sx.sx.tokenDecimals();
 }
 
 /**
@@ -429,7 +437,8 @@ async function riderTableOf(deal: any): Promise<RiderTable | null> {
   const hw = hotWallet();
   if (!hw) throw new NoCollectionAddressError();
   const { env } = await dealChain(deal);
-  return riderTable(await repo.listMilestones(link.purchaseDealId), env.decimals, hw.address);
+  const decimals = carveOutDecimals({ saleToken: env.decimals, dueRows: await supplierRowDecimals() });
+  return riderTable(await repo.listMilestones(link.purchaseDealId), decimals, hw.address);
 }
 
 function actionName(a: SecurexAction): string {
@@ -516,8 +525,7 @@ async function gateSecurexApproval(
   reply: any, deal: any, approver: string, action: SecurexAction,
   body: { signature?: unknown; permitDeadline?: unknown },
   // A charge signed as an offer is accepted names its own amount, the offer's price (inspections/routes.ts); otherwise the order's fee is read.
-  // A rider names its table, rebuilt from the linked purchase (riderTableOf).
-  extra: { chargeAmount?: bigint; rider?: RiderTable } = {},
+  extra: { chargeAmount?: bigint } = {},
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
   // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
@@ -533,7 +541,7 @@ async function gateSecurexApproval(
   }
   const verdict = await checkApprovalSignature(
     { env: () => securexEnv(token), dealKey: dealKeyAddress },
-    await approvalDeal(deal), approver as Approver, action, body, { chargeAmount, rider: extra.rider },
+    await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
   );
   if (!verdict.ok) {
     reply.code(verdict.status).send({ error: verdict.error, code: verdict.code });
@@ -544,12 +552,8 @@ async function gateSecurexApproval(
       dealId: deal.id, action: actionName(action), party: verdict.party,
       signature: verdict.signature,
       // A charge's amount is part of what was signed; keep it with the
-      // signature so paying it later rebuilds the same message. A rider's
-      // table is rebuilt from the purchase when it is set; its hash is kept
-      // to tell which table this signature was over.
-      meta: chargeAmount ? { ...verdict.meta, amount: chargeAmount.toString() }
-        : extra.rider ? { ...verdict.meta, tableHash: riderTableHash(extra.rider.nonces, extra.rider.amounts) }
-        : verdict.meta,
+      // signature so paying it later rebuilds the same message.
+      meta: chargeAmount ? { ...verdict.meta, amount: chargeAmount.toString() } : verdict.meta,
     });
   }
   return true;
@@ -634,13 +638,8 @@ async function closeInspectionOnRelease(dealId: string, seq: number): Promise<vo
 /** What a released milestone leaves in the database (milestone-released.ts), for every route that releases one. */
 const milestoneReleasedDeps: MilestoneReleasedDeps = {
   repo: {
-    // Mirror tokens share the USDC mirror's decimals (fiat/deploy-token.ts): one read serves every deal token.
-    markMilestoneReleased: (dealId, m, patch) => repo.markMilestoneReleased(dealId, m, patch, async () => {
-      // The escrow client's cached read, warmed at start-up: no RPC here, the chain has already released.
-      const sx = securex();
-      if (!sx) throw new Error('this deployment has no SecureX configuration');
-      return sx.sx.tokenDecimals();
-    }),
+    // The same decimals the sale's rider was built with (riderTableOf): a DUE row's amount is its carve-out exactly.
+    markMilestoneReleased: (dealId, m, patch) => repo.markMilestoneReleased(dealId, m, patch, supplierRowDecimals),
     markMilestoneProposalExecuted: (dealId, id, txHash) => repo.markMilestoneProposalExecuted(dealId, id, txHash),
     recordSettlement: (dealId, txHash) => repo.recordSettlement(dealId, txHash),
     maybeComplete: (dealId) => repo.maybeComplete(dealId),
@@ -2545,13 +2544,18 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
   // A linked sale: the trader's approval of the supplier's carve-out, which the escrow is given before funding
   // (DealEscrow.setRider, securex/settlement.ts ensureRider). Checked and kept now, as the activate signature is.
-  if (link && link.state === 'LINKED') {
-    if (typeof body.riderSignature !== 'string' || !body.riderSignature) return sendRefusal(reply, RIDER_SIGNATURE_REQUIRED);
-    let rider: RiderTable | null;
-    try { rider = await riderTableOf(deal); }
-    catch (e) { return reply.code(409).send({ error: (e as Error).message }); }
-    if (rider && !(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'rider' }, { signature: body.riderSignature }, { rider }))) return;
-  }
+  const riderGate = await riderAcceptGate(link?.state ?? null, body.riderSignature, {
+    readTable: () => riderTableOf(deal),
+    verify: async (rider, signature) => {
+      const token = await dealToken(repo, deal);
+      return checkApprovalSignature(
+        { env: () => securexEnv(token), dealKey: dealKeyAddress }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
+      );
+    },
+    warn: (detail, message) => req.log.warn({ dealId: id, ...detail }, message),
+  });
+  if (!riderGate.ok) return sendRefusal(reply, riderGate.refusal);
+  if (riderGate.save) await repo.savePartySignature({ dealId: id, action: actionName({ kind: 'rider' }), ...riderGate.save });
   // A public deal: the seller's payout permit, given once, now. A back-to-back sale, secure too: the trader's
   // return permit, without which the split could never collect a tranche and pay the supplier (modes-guards.ts).
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
@@ -7326,11 +7330,9 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   // The supplier's carve-out: the trader's alone to see and sign (spec 2026-11-26 D19); the table comes with it so the
   // browser checks every figure before signing.
   if (action.kind === 'rider') {
-    if (party !== 'SELLER') return reply.code(403).send({ error: "only the sale's seller signs its supplier's carve-out" });
-    let rider: RiderTable | null;
-    try { rider = await riderTableOf(deal); }
-    catch (e) { return reply.code(409).send({ error: (e as Error).message }); }
-    if (!rider) return reply.code(404).send({ error: 'this sale has no purchase linked to it' });
+    const g = await riderSignGate(party, () => riderTableOf(deal), (detail, message) => req.log.warn({ dealId: id, ...detail }, message));
+    if (!g.ok) return sendRefusal(reply, g.refusal);
+    const { rider } = g;
     const own = await dealKeyAddress(u.userId, id);
     if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
     const { env } = await dealChain(deal);
