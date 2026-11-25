@@ -3451,9 +3451,10 @@ export class DealRepository {
 
   /**
    * Whether the platform log (dealId null) already holds an `eventType` event whose payload has every field of
-   * `match`. The payload is sealed, so the rows of that type are opened and compared here: an alarm type is rare.
+   * `match`, compared strictly (a number matches a number only). The payload is sealed, so the rows of that type are
+   * opened and compared here: an alarm type is rare.
    */
-  async platformAuditHas(eventType: string, match: Record<string, string>): Promise<boolean> {
+  async platformAuditHas(eventType: string, match: Record<string, string | number>): Promise<boolean> {
     const rows = await db.select().from(schema.auditEvents)
       .where(and(isNull(schema.auditEvents.dealId), eq(schema.auditEvents.eventType, eventType)));
     for (const row of rows) {

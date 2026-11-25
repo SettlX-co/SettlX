@@ -1,6 +1,9 @@
 import {
-  cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases, type PurchaseEraserDeps,
+  cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases,
+  PURCHASE_ERASE_FAILED_PASSES, resetPurchaseEraser, type PurchaseEraserDeps,
 } from './eraser';
+
+beforeEach(() => resetPurchaseEraser());
 
 type Over = Partial<{
   closedAgoMs: number; due: boolean; unrecorded: boolean | 'throws'; pending: number; unsent: number; eraseFails: boolean;
@@ -59,6 +62,21 @@ describe('erasing a closed purchase deal (no escrow of its own: only its sale\'s
     const w = world({ eraseFails: true });
     expect(await eraseClosedPurchases(w.d)).toEqual({ erased: 0 });
     expect(w.logs.some((l) => l.includes('erase failed'))).toBe(true);
+  });
+  it(`says a failure once, then once as an error after ${PURCHASE_ERASE_FAILED_PASSES} failed passes in a row, not every pass`, async () => {
+    const w = world({ unrecorded: 'throws' });
+    for (let i = 0; i < PURCHASE_ERASE_FAILED_PASSES; i++) await eraseClosedPurchases(w.d);
+    expect(w.logs).toEqual(['purchase purchase: erase failed, will retry']);
+    for (let i = 0; i < 5; i++) await eraseClosedPurchases(w.d);
+    expect(w.logs).toHaveLength(2);
+    expect(w.logs[1]).toMatch(/^ERROR: purchase purchase: erase failed on \d+ passes in a row/);
+  });
+  it('says a failure again once the purchase stopped failing in between', async () => {
+    const failing = world({ unrecorded: 'throws' });
+    await eraseClosedPurchases(failing.d);
+    await eraseClosedPurchases(world({ unrecorded: true }).d);
+    await eraseClosedPurchases(failing.d);
+    expect(failing.logs).toEqual(['purchase purchase: erase failed, will retry', 'purchase purchase: erase failed, will retry']);
   });
 });
 

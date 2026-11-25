@@ -143,6 +143,22 @@ describe('erasing a back-to-back pair (eraseTick)', () => {
     expect(w.erased).toEqual(['p1']);
   });
 
+  it('gives up on a release nonce read that hangs: the purchase waits and the pass ends', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const hung = { ...sx, nonceUsed: () => new Promise(() => {}) };
+      const w = pair();
+      let done = false;
+      const pass = eraseTick(w.repo, hung, log).then(() => { done = true; });
+      for (let i = 0; i < 30 && !done; i++) await jest.advanceTimersByTimeAsync(1_000);
+      expect(done).toBe(true);
+      await pass;
+      expect(w.erased).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not erase the purchase when its compliance record cannot be kept', async () => {
     complianceKept = false;
     const w = pair();

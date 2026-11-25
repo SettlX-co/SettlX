@@ -10,9 +10,9 @@ import { accountsTick } from '../accounts/sweep';
 import {
   cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases,
 } from '../b2b/eraser';
-import { payDueSuppliers } from '../b2b/supplier-pay';
+import { payDueSuppliers, withTimeout } from '../b2b/supplier-pay';
 import { liveSupplierPayDeps, liveUnrecordedDeps } from '../b2b/supplier-pay-live';
-import { unrecordedReleases, watchUnrecordedReleases } from '../b2b/unrecorded';
+import { RELEASE_READ_TIMEOUT_MS, unrecordedReleases, watchUnrecordedReleases } from '../b2b/unrecorded';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -275,10 +275,13 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   const p = await eraseClosedPurchases({
     candidates: async () => (await repo.closedUnerasedPurchaseDeals()).map((x) => ({ id: x.id, closedAt: x.updatedAt })),
     owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),
-    // Its sale's release nonces, read here, outside any transaction: a chain read that fails throws, and the purchase waits.
+    // Its sale's release nonces, read here, outside any transaction, each bounded: a chain read that fails or hangs
+    // throws, and the purchase waits.
     saleReleaseUnrecorded: async (id) => {
       const s = await repo.saleReleasesOfPurchase(id);
-      return !!s && (await unrecordedReleases({ releaseNonceUsed: (e, seq) => sx.nonceUsed(e, 'Release', NONCE.release(seq)) }, s.escrowDealId, s.seqs)).length > 0;
+      const releaseNonceUsed = (e: string, seq: number) =>
+        withTimeout(sx.nonceUsed(e, 'Release', NONCE.release(seq)), RELEASE_READ_TIMEOUT_MS, 'nonceUsed');
+      return !!s && (await unrecordedReleases({ releaseNonceUsed }, s.escrowDealId, s.seqs)).length > 0;
     },
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
     unsentWireOrders: (id) => repo.unsentWireOrderCount(id),

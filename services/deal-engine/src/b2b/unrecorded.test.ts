@@ -1,4 +1,7 @@
-import { RELEASE_UNRECORDED_PASSES, unrecordedReleases, watchUnrecordedReleases, type UnrecordedDeps } from './unrecorded';
+import {
+  RELEASE_READ_CONCURRENCY, RELEASE_UNRECORDED_PASSES, resetUnrecordedWatch, unrecordedReleases, watchUnrecordedReleases,
+  type UnrecordedDeps,
+} from './unrecorded';
 
 function deps(used: Set<string>, over: Partial<UnrecordedDeps> = {}) {
   const alarms: Array<[string, number]> = [];
@@ -12,6 +15,8 @@ function deps(used: Set<string>, over: Partial<UnrecordedDeps> = {}) {
   };
   return { d, alarms, logs };
 }
+
+beforeEach(() => resetUnrecordedWatch());
 
 describe('a sale release on chain that the database never recorded', () => {
   it('is the milestones not recorded as released whose release nonce the escrow spent', async () => {
@@ -40,9 +45,81 @@ describe('a sale release on chain that the database never recorded', () => {
     expect(ok.alarms).toEqual([['sale', 2]]);
   });
 
-  it('reads nothing on a chain read that fails, and says so', async () => {
-    const w = deps(new Set(), { releaseNonceUsed: async () => { throw new Error('rpc'); } });
-    await expect(watchUnrecordedReleases(w.d)).resolves.toEqual({ unrecorded: 0 });
-    expect(w.logs.some((l) => l.includes('could not be read'))).toBe(true);
+  it('starts counting again once the release is recorded', async () => {
+    const w = deps(new Set(['1']));
+    for (let i = 0; i < RELEASE_UNRECORDED_PASSES; i++) await watchUnrecordedReleases(w.d);
+    const recorded = { ...w.d, salesToWatch: async () => [{ saleDealId: 'sale', escrowDealId: '0xe', seqs: [2] }] };
+    await watchUnrecordedReleases(recorded);
+    await watchUnrecordedReleases(w.d);
+    expect(w.alarms).toEqual([]);
+  });
+
+  it('reads nothing on a chain read that fails, and says so once, as an error, after as many failed passes', async () => {
+    let down = true;
+    const w = deps(new Set(['1']), {
+      releaseNonceUsed: async (_e, seq) => { if (down) throw new Error('rpc'); return seq === 1; },
+    });
+    for (let i = 0; i < RELEASE_UNRECORDED_PASSES; i++) {
+      await expect(watchUnrecordedReleases(w.d)).resolves.toEqual({ unrecorded: 0 });
+    }
+    // A node down for a few passes is not a line every 15 s.
+    expect(w.logs).toEqual([]);
+    for (let i = 0; i < 5; i++) await watchUnrecordedReleases(w.d);
+    expect(w.logs).toHaveLength(1);
+    expect(w.logs[0]).toMatch(/^ERROR: .*could not be read/);
+    // Back, then down again: told again only after as many failed passes.
+    down = false;
+    await watchUnrecordedReleases(w.d);
+    down = true;
+    w.logs.length = 0;
+    for (let i = 0; i < RELEASE_UNRECORDED_PASSES; i++) await watchUnrecordedReleases(w.d);
+    expect(w.logs.filter((l) => l.includes('could not be read'))).toEqual([]);
+    await watchUnrecordedReleases(w.d);
+    expect(w.logs.filter((l) => l.includes('could not be read'))).toHaveLength(1);
+    expect(w.alarms).toEqual([]);
+  });
+
+  it('goes on with the other sales when one cannot be read', async () => {
+    const w = deps(new Set(), {
+      salesToWatch: async () => [
+        { saleDealId: 'broken', escrowDealId: '0xb', seqs: [1] },
+        { saleDealId: 'fine', escrowDealId: '0xf', seqs: [1, 2] },
+      ],
+      releaseNonceUsed: async (e, seq) => { if (e === '0xb') throw new Error('rpc'); return seq === 2; },
+    });
+    for (let i = 0; i <= RELEASE_UNRECORDED_PASSES; i++) await watchUnrecordedReleases(w.d);
+    expect(w.alarms).toEqual([['fine', 2]]);
+  });
+
+  it(`reads one sale's nonces ${RELEASE_READ_CONCURRENCY} at a time, and stops that sale at the first failed batch`, async () => {
+    let running = 0;
+    let most = 0;
+    const read: number[] = [];
+    const seqs = Array.from({ length: RELEASE_READ_CONCURRENCY * 2 + 1 }, (_, i) => i + 1);
+    const d = {
+      releaseNonceUsed: async (_e: string, seq: number) => {
+        read.push(seq);
+        running++; most = Math.max(most, running);
+        await new Promise((r) => setImmediate(r));
+        running--;
+        if (seq === 2) throw new Error('rpc');
+        return false;
+      },
+    };
+    await expect(unrecordedReleases(d, '0xe', seqs)).rejects.toThrow('rpc');
+    expect(most).toBe(RELEASE_READ_CONCURRENCY);
+    expect(read).toHaveLength(RELEASE_READ_CONCURRENCY);
+    const all = { releaseNonceUsed: async (_e: string, seq: number) => seq % 5 === 0 };
+    await expect(unrecordedReleases(all, '0xe', seqs)).resolves.toEqual([5, 10, 15]);
+  });
+
+  it('skips a milestone number outside 1-99, says so once, and still reads the others', async () => {
+    const w = deps(new Set(['1', '100']), {
+      salesToWatch: async () => [{ saleDealId: 'sale', escrowDealId: '0xe', seqs: [0, 1, 100] }],
+    });
+    for (let i = 0; i <= RELEASE_UNRECORDED_PASSES; i++) await watchUnrecordedReleases(w.d);
+    expect(w.alarms).toEqual([['sale', 1]]);
+    expect(w.logs.filter((l) => l.includes('outside'))).toHaveLength(2);
+    expect(await unrecordedReleases(w.d, '0xe', [0, 1, 100])).toEqual([1]);
   });
 });

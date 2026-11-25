@@ -4,7 +4,7 @@ import { accountProblem } from '../fiat/payouts';
 import { securex } from '../securex.service';
 import { NONCE } from '../securex/nonces';
 import { withTimeout, type SupplierPayDeps } from './supplier-pay';
-import type { UnrecordedDeps } from './unrecorded';
+import { RELEASE_READ_TIMEOUT_MS, type UnrecordedDeps } from './unrecorded';
 import type { RedemptionOf } from './writers';
 
 /**
@@ -61,7 +61,7 @@ export function liveSupplierPayDeps(
 
 /** The release-unrecorded watch on the live escrow (b2b/unrecorded.ts). Null without SecureX. */
 export function liveUnrecordedDeps(
-  repo: DealRepository, log: (m: string, x?: unknown) => void, readTimeoutMs = 10_000,
+  repo: DealRepository, log: (m: string, x?: unknown) => void, readTimeoutMs = RELEASE_READ_TIMEOUT_MS,
 ): UnrecordedDeps | null {
   const sx = securex()?.sx;
   if (!sx) return null;
@@ -70,10 +70,11 @@ export function liveUnrecordedDeps(
     // Bounded as the supplier payments' reads are: a hung node must not hold the rails pass behind it.
     releaseNonceUsed: (escrowDealId, seq) =>
       withTimeout(sx.nonceUsed(escrowDealId, 'Release', NONCE.release(seq)), readTimeoutMs, 'nonceUsed'),
-    // The platform log, never the sale's own history, and no amount. The count is in memory, so a restart counts again:
-    // an alarm already logged for this release (platformAuditHas compares strings, hence the seq's) is not written twice.
+    // The platform log, never the sale's own history, and no amount; the seq a number, as the operator's answer
+    // (B2B_RELEASE_RECORDED_BY_OPERATOR) writes it. The count is in memory, so a restart counts again: an alarm already
+    // logged for this release is not written twice.
     alarm: async (saleDealId, seq) => {
-      const payload = { saleDealId, seq: String(seq) };
+      const payload = { saleDealId, seq };
       if (await repo.platformAuditHas('B2B_RELEASE_UNRECORDED', payload)) return;
       await repo.recordAudit(null, 'system', 'B2B_RELEASE_UNRECORDED', payload);
     },

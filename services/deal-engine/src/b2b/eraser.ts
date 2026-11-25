@@ -30,6 +30,18 @@ export interface PurchaseEraserDeps {
 /** The last reason logged for each purchase, so a waiting deal is told once per reason, not every pass. */
 const told = new Map<string, string>();
 
+/**
+ * Passes in a row each purchase's erase failed (a chain read down, a compliance record not kept). The first failure is
+ * said, then nothing more until this many in a row, said once as an error; a pass that does not fail starts again.
+ */
+export const PURCHASE_ERASE_FAILED_PASSES = 20;
+const failures = new Map<string, number>();
+
+/** Forgets what was told and counted: a test's own start. */
+export function resetPurchaseEraser(): void {
+  told.clear(); failures.clear();
+}
+
 export async function eraseClosedPurchases(d: PurchaseEraserDeps): Promise<{ erased: number }> {
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
@@ -40,6 +52,7 @@ export async function eraseClosedPurchases(d: PurchaseEraserDeps): Promise<{ era
     log(`purchase ${id}: not erased yet: ${why}`);
   };
   for (const c of await d.candidates()) {
+    let failed = false;
     try {
       if (now() - c.closedAt.getTime() < d.graceMs) { waits(c.id, 'within the grace period'); continue; }
       const owed = owedBeforeErase(await d.owedBeforeErase(c.id));
@@ -52,7 +65,15 @@ export async function eraseClosedPurchases(d: PurchaseEraserDeps): Promise<{ era
       erased++;
       log(`purchase ${c.id}: erased`);
     } catch (e) {
-      log(`purchase ${c.id}: erase failed, will retry`, String(e));
+      failed = true;
+      const n = (failures.get(c.id) ?? 0) + 1;
+      failures.set(c.id, n);
+      if (n === 1) log(`purchase ${c.id}: erase failed, will retry`, String(e));
+      else if (n === PURCHASE_ERASE_FAILED_PASSES + 1) {
+        log(`ERROR: purchase ${c.id}: erase failed on ${n} passes in a row; still retrying`, String(e));
+      }
+    } finally {
+      if (!failed) failures.delete(c.id);
     }
   }
   return { erased };
