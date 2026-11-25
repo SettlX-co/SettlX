@@ -59,6 +59,10 @@ function request(rpcUrl: string): ethers.FetchRequest {
 export const ZERO_GAS = { gasPrice: 0 } as const;
 export const GAS_CREATE = { ...ZERO_GAS, gasLimit: 900_000 };
 export const GAS_CALL = { ...ZERO_GAS, gasLimit: 250_000 };
+/** `purge` also erases a rider: up to 2 x 99 storage slots cleared (DealEscrow MAX_RIDER_ENTRIES). */
+export const GAS_PURGE = { ...ZERO_GAS, gasLimit: 2_000_000 };
+/** `setRider` writes two storage slots per entry (about 46k gas each); the contract test bounds it at this. */
+export const gasForRider = (entries: number) => ({ ...ZERO_GAS, gasLimit: 200_000 + 60_000 * entries });
 
 
 /**

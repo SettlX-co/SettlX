@@ -1,9 +1,9 @@
 import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { findCharge, type FoundCharge } from './charges';
-import { GAS_CALL, GAS_CREATE, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
+import { GAS_CALL, GAS_CREATE, GAS_PURGE, gasForRider, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
-  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, ESCROW_OP, type EscrowOp,
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, riderPayload, ESCROW_OP, type EscrowOp,
   type TypedPayload,
 } from './typed-data';
 
@@ -210,6 +210,13 @@ export interface Securex {
   refundDigest(dealId: string, nonce: bigint): Promise<TypedPayload>;
   chargeBufferDigest(dealId: string, to: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
   topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
+  /** Commit a deal's rider (registrar), on the seller's ApproveRider signature. */
+  setRider(dealId: string, payee: string, nonces: bigint[], amounts: bigint[], nonce: bigint, sig: string): Promise<{ txHash: string }>;
+  /** The deal's rider: payee zero when none was set. */
+  riderOf(dealId: string): Promise<{ payee: string; outstanding: bigint; nonces: bigint[]; amounts: bigint[] }>;
+  /** The carve-out committed under a release nonce (0 when none); still readable once paid, until the purge. */
+  carveOut(dealId: string, nonce: bigint): Promise<bigint>;
+  riderDigest(dealId: string, payee: string, tableHash: string, nonce: bigint): Promise<TypedPayload>;
   /**
    * Has the escrow taken this nonce for this operation on this deal? What
    * tells a landed step from one that never ran. Asked of the operation's own
@@ -513,7 +520,7 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
       send(() => escrow.attestShareDestroyed(dealId, nonce, signature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
 
     purgeDeal: (dealId) =>
-      send(() => escrow.purge(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+      send(() => escrow.purge(dealId, GAS_PURGE) as Promise<ethers.ContractTransactionResponse>),
 
     devnetIssue: async (to, amount, depositRef) => {
       if ((await chainId()) !== DEVNET_CHAIN_ID) {
@@ -586,6 +593,18 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
 
     topUpBufferDigest: async (dealId, amount, nonce) =>
       topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
+
+    setRider: (dealId, payee, nonces, amounts, nonce, sig) =>
+      send(() => escrow.setRider(dealId, payee, nonces, amounts, nonce, sig, gasForRider(nonces.length)) as Promise<ethers.ContractTransactionResponse>),
+
+    riderOf: async (dealId) => {
+      const r = await escrow.riderOf(dealId);
+      return { payee: r[0] as string, outstanding: r[1] as bigint, nonces: [...r[2]].map((x) => BigInt(x)), amounts: [...r[3]].map((x) => BigInt(x)) };
+    },
+
+    carveOut: async (dealId, nonce) => (await escrow.carveOut(dealId, nonce)) as bigint,
+
+    riderDigest: async (dealId, payee, tableHash, nonce) => riderPayload(await chainId(), cfg.escrow, dealId, payee, tableHash, nonce),
 
     nonceUsed: async (dealId, op, nonce) => {
       // Thrown on, not asked: an unknown tag would read false for a step that landed.
