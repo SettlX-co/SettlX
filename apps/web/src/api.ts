@@ -33,15 +33,17 @@ export interface MyProfile {
   pendingSecure?: boolean;
   /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
   dealFeeBps?: number; transferFeeBps?: number;
+  /** SettlX made this account a trader: it can buy for the sales proposed to it. */
+  trader?: boolean;
 }
 /** The platform's fees (SettlX operators): the deal fees are settings, the transfer fee is fixed in the Ethereum contracts. */
 export interface AdminFees {
-  dealFeeSecureBps: number; dealFeePublicBps: number;
+  dealFeeSecureBps: number; dealFeePublicBps: number; b2bFeeBps: number;
   /** The server's bounds for a deal fee, in basis points. */
   minBps: number; maxBps: number;
   transferFeeBps: number; transferFeeFixed: boolean;
 }
-export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
+export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps' | 'b2bFeeBps';
 /** One person as a SettlX operator sees them. */
 export interface AdminPerson {
   person: {
@@ -81,7 +83,9 @@ export type StepUpOperation =
   | { op: 'withdrawal-return'; withdrawalId: string }
   | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
   | { op: 'wire-sent'; orderId: string; bankRef: string }
-  | { op: 'wire-returned'; orderId: string };
+  | { op: 'wire-returned'; orderId: string }
+  | { op: 'admin-trader'; userId: string; trader: string }
+  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -412,7 +416,7 @@ export interface WithdrawalLeg { network: RailNetwork; destination: string; amou
 /** A company's SecureX account: a balance on the platform's books, the money in its SecureX hot wallet. */
 export interface AccountEntry {
   id: string;
-  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP' | 'B2B_SUPPLIER';
   amount: string; network: RailNetwork | null; tx: string | null; at: string;
   deal: { id: string; reference: string | null } | null;
 }
@@ -538,6 +542,25 @@ export interface WithdrawalTerms {
   destroy?: TypedMessage | null;
 }
 
+// ---- Back-to-back deals (services/deal-engine/src/b2b/view.ts)
+export type SaleStatus = 'WAITING' | 'RELEASED' | 'PAID' | 'REFUNDED';
+export type B2bChannel = 'ACCOUNT' | 'WALLET' | 'WIRE';
+/** Per milestone, money as the server prints it: what the sale pays, what the trader pays, the difference. */
+export interface B2bMargin { seq: number; sale: string; purchase: string; margin: string }
+export interface B2bPayout { seq: number; amount: string; status: 'DUE' | 'PAID'; channel: B2bChannel }
+/** The trader's (and SettlX's) view of a sale's purchase. `margins` is null when the sale's percentages do not add up to 100. */
+export interface B2bSaleView {
+  side: 'SALE'; purchaseDealId: string; purchaseState: string; linkState: string;
+  supplierChannel: B2bChannel | null; margins: B2bMargin[] | null; payouts: B2bPayout[];
+}
+/** A purchase as its supplier sees it; the trader and SettlX also get the sale's id, state and the margins. */
+export interface B2bPurchaseView {
+  side: 'PURCHASE'; covered: boolean; requiredChain: string | null; supplierChannel: B2bChannel | null;
+  milestones: Array<{ seq: number; saleStatus: SaleStatus; inspectionOutcome: 'PASS' | 'FAIL' | 'CONDITIONAL' | null }>;
+  payouts: B2bPayout[];
+  saleDealId?: string; saleState?: string; margins?: B2bMargin[] | null;
+}
+
 export interface Deal {
   /** Set once a closed deal has been erased for good: nothing else about it remains. */
   erasedAt?: string | null;
@@ -567,6 +590,14 @@ export interface Deal {
   bufferUsed?: string;
   feeBps: number;
   feeAmount?: string;
+  /** A back-to-back sale: the part of feeBps that is the back-to-back fee, and its amount (`feeAmount` is then the base fee only). */
+  b2bFeeBps?: number;
+  b2bFeeAmount?: string;
+  /** 'SALE' on a back-to-back sale, 'PURCHASE' on a purchase deal. */
+  b2bRole?: 'SALE' | 'PURCHASE' | null;
+  /** The end buyer is told their sale is back-to-back; the other side of the pair stays hidden from them. */
+  backToBack?: boolean;
+  b2b?: B2bSaleView | B2bPurchaseView;
   fundedAmount?: string;
   buyerTotalDue?: string;
   /**
@@ -1401,6 +1432,15 @@ export const api = {
   // handshake
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
   acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
+  /** A trader buys for a sale proposed to them: B2B_* refusals, TRADER_REQUIRED, CURRENCY_NOT_OFFERED (mode-refusal.ts b2bRefusal). */
+  createPurchase: (saleId: string, b: { supplierId: string; assetDescription?: string; amounts: Array<{ seq: number; amount: string }> }) =>
+    req<Deal>('POST', `/v1/deals/${saleId}/purchase`, b),
+  /** New amounts for a purchase the supplier sent back to draft. */
+  updatePurchase: (saleId: string, amounts: Array<{ seq: number; amount: string }>) => req<Deal>('PUT', `/v1/deals/${saleId}/purchase`, { amounts }),
+  forwardDocument: (purchaseId: string, docId: string) => req<DealDocument>('POST', `/v1/deals/${purchaseId}/documents/${docId}/forward`, {}),
+  /** The supplier accepts a purchase: no signature, only where they are paid. */
+  acceptPurchase: (id: string, b: { sellerBankAccountId?: string; sellerPayoutWallet?: string; chain?: string }) =>
+    req<Deal>('POST', `/v1/deals/${id}/accept`, b),
   rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
   /**
    * Cancel a deal whose escrow is not funded yet: its buyer, or SettlX (with

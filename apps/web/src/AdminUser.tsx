@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Landmark, CheckCircle2 } from 'lucide-react';
 import { api, COUNTRIES } from './api';
+import { b2bRefusal } from './mode-refusal';
 import type { AdminPerson, BankAccount, Mode } from './api';
 import { PageHeader } from './components/PageHeader';
 import { StatusPill } from './components/StatusPill';
@@ -30,6 +31,10 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
   const [verifying, setVerifying] = useState('');
   // Why the last verification was refused, in the bank accounts section.
   const [verifyErr, setVerifyErr] = useState('');
+  // The trader status (b2b/): which way the operator is switching it, and the server's refusal if any.
+  const [traderTo, setTraderTo] = useState<boolean | null>(null);
+  const [traderBusy, setTraderBusy] = useState(false);
+  const [traderErr, setTraderErr] = useState('');
 
   useEffect(() => {
     setView(null); setLoadErr(''); setVerifyErr('');
@@ -67,6 +72,19 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
         ? t('adminUser.modeChangeBlocked', { reason: e.message })
         : t('adminUser.modeChangeFailed', { reason: e.message }));
     } finally { setSwitchBusy(false); }
+  };
+
+  const confirmTrader = async () => {
+    if (traderTo === null) return;
+    setTraderBusy(true); setTraderErr('');
+    try {
+      setView(await api.setPersonTrader(userId, traderTo));
+      setTraderTo(null);
+      toast.success(t('adminUser.traderChanged'));
+    } catch (e: any) {
+      // TRADER_KYC_REQUIRED, TRADER_HAS_OPEN_PAIRS: the app's own words for them.
+      setTraderErr(b2bRefusal(e, t) ?? e.message);
+    } finally { setTraderBusy(false); }
   };
 
   const verify = async (a: BankAccount) => {
@@ -129,6 +147,15 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
                     {targetMode === 'SECURE' ? t('adminUser.makeSecure') : t('adminUser.makePublic')}
                   </button>
                 )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+                <div>
+                  <span className="label block mb-1">{t('adminUser.traderTitle')}</span>
+                  <StatusPill label={view.trader ? t('adminUser.traderOn') : t('adminUser.traderOff')} tone={view.trader ? 'gold' : 'neutral'} />
+                </div>
+                <button className="btn text-sm ml-auto" onClick={() => { setTraderTo(!view.trader); setTraderErr(''); }}>
+                  {view.trader ? t('adminUser.removeTrader') : t('adminUser.makeTrader')}
+                </button>
               </div>
             </>
           ) : (
@@ -199,6 +226,19 @@ export function AdminUser({ userId, onBack }: { userId: string; onBack: () => vo
               : <li>{t('adminUser.consequenceShredded')}</li>}
           </ul>
           {switchErr && <p className="text-red-600 dark:text-red-400 text-sm">{switchErr}</p>}
+        </ConfirmDialog>
+      )}
+      {traderTo !== null && (
+        <ConfirmDialog
+          title={traderTo ? t('adminUser.makeTraderTitle') : t('adminUser.removeTraderTitle')}
+          message={t(traderTo ? 'adminUser.traderIntro' : 'adminUser.traderRemoveIntro', { name: person.name ?? person.email ?? '' })}
+          confirmLabel={t('adminUser.traderConfirm')}
+          cancelLabel={t('common.cancel')}
+          busy={traderBusy}
+          onConfirm={confirmTrader}
+          onCancel={() => { setTraderTo(null); setTraderErr(''); }}
+        >
+          {traderErr && <p className="text-red-600 dark:text-red-400 text-sm">{traderErr}</p>}
         </ConfirmDialog>
       )}
     </div>

@@ -253,11 +253,11 @@ function Fees() {
   const { t } = useTranslation();
   const toast = useToast();
   const [fees, setFees] = useState<AdminFees | null>(null);
-  const [draft, setDraft] = useState<Record<FeeKey, string>>({ dealFeeSecureBps: '', dealFeePublicBps: '' });
+  const [draft, setDraft] = useState<Record<FeeKey, string>>({ dealFeeSecureBps: '', dealFeePublicBps: '', b2bFeeBps: '' });
   const [busy, setBusy] = useState<FeeKey | ''>('');
   const adopt = (f: AdminFees) => {
     setFees(f);
-    setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100) });
+    setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100), b2bFeeBps: String(f.b2bFeeBps / 100) });
   };
   useEffect(() => { api.adminFees().then(adopt).catch((e) => toast.error(e.message)); }, []);
 
@@ -306,6 +306,7 @@ function Fees() {
         <div className="space-y-4">
           {row('dealFeeSecureBps', t('admin.fees.secure'), t('admin.fees.secureHint'))}
           {row('dealFeePublicBps', t('admin.fees.public'), t('admin.fees.publicHint'))}
+          {row('b2bFeeBps', t('admin.fees.b2b'), t('admin.fees.b2bHint'))}
           <div>
             <span className="label block mb-1.5">{t('admin.fees.transfer')}</span>
             <p className="text-cream">{fees.transferFeeBps / 100}%</p>

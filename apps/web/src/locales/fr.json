@@ -81,7 +81,9 @@
     "CLAIMED": "Livré — en attente de validation",
     "ACCEPTED": "Validé",
     "DISPUTED": "En litige",
-    "RELEASED": "Payé"
+    "RELEASED": "Payé",
+    "PAID": "Versé",
+    "REFUNDED": "Remboursé"
   },
   "missionStatus": {
     "ASSIGNED": "Assignée",
@@ -841,6 +843,7 @@
       "secureHint": "Prélevés sur chaque deal privé (sécurisé).",
       "public": "Frais de deal, deals publics",
       "publicHint": "Prélevés sur chaque deal public.",
+      "b2b": "Frais adossés", "b2bHint": "Ajoutés aux frais de deal d’une vente pour laquelle son trader achète. L’acheteur final les paie, sur une ligne à part.",
       "transfer": "Frais de transfert",
       "transferHint": "Fixés par les contrats de dépôt et de paiement Ethereum : ils s’appliquent à chaque dépôt et chaque paiement, pour tout le monde, et ne se changent pas ici.",
       "save": "Enregistrer",
@@ -1580,7 +1583,8 @@
       "DEAL_RETURN": "Reversé par un deal",
       "WITHDRAW": "Retrait",
       "WITHDRAW_REVERSED": "Retrait recrédité",
-      "DEVNET_TOPUP": "Argent de test"
+      "DEVNET_TOPUP": "Argent de test",
+      "B2B_SUPPLIER": "Payé pour des marchandises fournies"
     },
     "dealSubtitle": "Ce deal est financé depuis le compte SecureX de votre société, et ce qu'il verse y revient. L'argent entre et sort de SecureX depuis votre Portefeuille.",
     "dealNeeds": "Le deal nécessite {{needed}} {{asset}} (le prix et le fonds de garantie de 10 %). Votre compte SecureX détient {{balance}} {{asset}}.",
@@ -1859,6 +1863,7 @@
     "verifyChanged": "Ce compte a été modifié après le chargement de la page. Elle affiche maintenant les coordonnées actuelles : vérifiez-les de nouveau avant de valider.",
     "verifyKycNotApproved": "Le KYC du titulaire n’est pas encore approuvé : un compte ne peut être vérifié qu’au regard d’un KYC approuvé.",
     "modeChanged": "Mode modifié.",
+    "traderTitle": "Trader", "traderOn": "Trader", "traderOff": "Pas trader", "makeTrader": "Rendre trader", "removeTrader": "Retirer le statut de trader", "makeTraderTitle": "Faire de cette personne un trader ?", "removeTraderTitle": "Retirer le statut de trader ?", "traderIntro": "{{name}} pourra acheter pour les ventes qui lui sont proposées, au moyen de deals d’achat privés payés par l’escrow de chaque vente.", "traderRemoveIntro": "{{name}} ne pourra plus acheter pour une vente. Les paires non closes doivent d’abord être closes.", "traderChanged": "Statut de trader enregistré.", "traderConfirm": "Confirmer",
     "makeSecureTitle": "Passer cet utilisateur en privé ?",
     "makePublicTitle": "Passer cet utilisateur en public ?",
     "confirmIntro": "Vous modifiez le mode de {{name}}. À savoir :",
@@ -2249,6 +2254,58 @@
     }
   },
   "b2b": {
+    "pill": "Adossé",
+    "feeLine": "Frais adossés",
+    "sale": {
+      "title": "Adossé",
+      "buy": "Acheter pour cette vente",
+      "buyHint": "Créez un achat privé auprès de votre fournisseur, avec un montant par jalon. Votre fournisseur est payé par l’escrow de cette vente à la libération de chaque jalon ; votre acheteur ne sait jamais qui il est.",
+      "supplier": "Fournisseur",
+      "pickSupplier": "Choisir un fournisseur",
+      "assetDescription": "Ce que vous achetez (facultatif)",
+      "milestone": "Jalon",
+      "salePays": "La vente paie",
+      "amount": "Vous payez",
+      "margin": "Votre marge",
+      "create": "Créer l’achat",
+      "created": "Achat créé. Soumettez-le à votre fournisseur depuis sa page.",
+      "purchase": "Achat",
+      "open": "Ouvrir l’achat",
+      "edit": "Modifier les montants",
+      "save": "Enregistrer les montants",
+      "payouts": "Paiements au fournisseur",
+      "noPayouts": "Rien n’a encore été payé au fournisseur.",
+      "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat."
+    },
+    "purchase": {
+      "title": "Achat pour une vente",
+      "covered": "Couvert en escrow",
+      "notCovered": "Pas encore couvert",
+      "paidWhen": "Vous êtes payé à la libération du jalon de vente correspondant.",
+      "saleStatus": "Vente",
+      "inspection": "Inspection",
+      "paidTo": "Vous êtes payé",
+      "channel": { "ACCOUNT": "sur votre compte SecureX", "WALLET": "sur votre wallet", "WIRE": "par virement sur votre compte bancaire" },
+      "status": { "WAITING": "En attente", "RELEASED": "Libéré, paiement dû", "PAID": "Payé", "REFUNDED": "Remboursé" },
+      "outcome": { "PASS": "Conforme", "FAIL": "Non conforme", "CONDITIONAL": "Sous réserve" },
+      "openSale": "Ouvrir la vente",
+      "resolve": "Clore le litige",
+      "resolved": "Litige clos."
+    },
+    "accept": {
+      "title": "Accepter l’achat",
+      "secure": "Vous serez payé sur votre compte SecureX.",
+      "chain": "Chaîne",
+      "wallet": "Votre wallet sur cette chaîne",
+      "account": "Votre compte bancaire en {{currency}}",
+      "confirm": "Accepter"
+    },
+    "forward": {
+      "button": "Transmettre à la vente",
+      "title": "Transmettre ce document à la vente ?",
+      "warning": "Ce document peut nommer votre fournisseur. Votre acheteur le verra sur la vente.",
+      "done": "Document transmis à la vente."
+    },
     "refusal": {
       "TRADER_KYC_REQUIRED": "La vérification d'identité de cette personne doit être approuvée avant qu'elle devienne trader.",
       "TRADER_HAS_OPEN_PAIRS": "Ce trader a encore des deals adossés qui ne sont pas clos.",

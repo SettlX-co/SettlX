@@ -81,7 +81,9 @@
     "CLAIMED": "Delivered — awaiting review",
     "ACCEPTED": "Approved",
     "DISPUTED": "Disputed",
-    "RELEASED": "Paid"
+    "RELEASED": "Paid",
+    "PAID": "Paid out",
+    "REFUNDED": "Refunded"
   },
   "missionStatus": {
     "ASSIGNED": "Assigned",
@@ -841,6 +843,7 @@
       "secureHint": "Charged on each private (secure) deal.",
       "public": "Deal fee, public deals",
       "publicHint": "Charged on each public deal.",
+      "b2b": "Back-to-back fee", "b2bHint": "Added to the deal fee of a sale its trader buys for. The end buyer pays it, on its own line.",
       "transfer": "Transfer fee",
       "transferHint": "Fixed by the Ethereum deposit and payout contracts: it applies to every deposit and every payout, for everyone, and cannot be changed here.",
       "save": "Save",
@@ -1580,7 +1583,8 @@
       "DEAL_RETURN": "Paid back from a deal",
       "WITHDRAW": "Taken out",
       "WITHDRAW_REVERSED": "Withdrawal returned",
-      "DEVNET_TOPUP": "Test money"
+      "DEVNET_TOPUP": "Test money",
+      "B2B_SUPPLIER": "Paid for goods you supplied"
     },
     "dealSubtitle": "This deal is funded from your company's SecureX account, and what it pays out returns there. Money enters and leaves SecureX from your Wallet.",
     "dealNeeds": "The deal needs {{needed}} {{asset}} (the price and the 10% guaranty fund). Your SecureX account holds {{balance}} {{asset}}.",
@@ -1859,6 +1863,7 @@
     "verifyChanged": "This account changed after the page was loaded. It now shows the current details: check them again before verifying.",
     "verifyKycNotApproved": "The owner's KYC is not approved yet: an account can be verified only against an approved KYC.",
     "modeChanged": "Mode changed.",
+    "traderTitle": "Trader", "traderOn": "Trader", "traderOff": "Not a trader", "makeTrader": "Make trader", "removeTrader": "Remove trader status", "makeTraderTitle": "Make this person a trader?", "removeTraderTitle": "Remove the trader status?", "traderIntro": "{{name}} will be able to buy for the sales proposed to them through private purchase deals, paid from each sale's escrow.", "traderRemoveIntro": "{{name}} will no longer be able to buy for a sale. Pairs that are not closed must be closed first.", "traderChanged": "Trader status saved.", "traderConfirm": "Confirm",
     "makeSecureTitle": "Make this user private?",
     "makePublicTitle": "Make this user public?",
     "confirmIntro": "You are changing the mode of {{name}}. Please note:",
@@ -2249,6 +2254,58 @@
     }
   },
   "b2b": {
+    "pill": "Back-to-back",
+    "feeLine": "Back-to-back fee",
+    "sale": {
+      "title": "Back-to-back",
+      "buy": "Buy for this sale",
+      "buyHint": "Create a private purchase from your supplier, with one amount per milestone. Your supplier is paid from this sale's escrow as each milestone is released; your buyer never learns who they are.",
+      "supplier": "Supplier",
+      "pickSupplier": "Choose a supplier",
+      "assetDescription": "What you buy (optional)",
+      "milestone": "Milestone",
+      "salePays": "Sale pays",
+      "amount": "You pay",
+      "margin": "Your margin",
+      "create": "Create the purchase",
+      "created": "Purchase created. Submit it to your supplier from its page.",
+      "purchase": "Purchase",
+      "open": "Open the purchase",
+      "edit": "Change the amounts",
+      "save": "Save the amounts",
+      "payouts": "Supplier payouts",
+      "noPayouts": "Nothing paid to the supplier yet.",
+      "acceptAfter": "You can accept this sale once your supplier has accepted the purchase."
+    },
+    "purchase": {
+      "title": "Purchase for a sale",
+      "covered": "Covered in escrow",
+      "notCovered": "Not covered yet",
+      "paidWhen": "You are paid when the matching sale milestone is released.",
+      "saleStatus": "Sale",
+      "inspection": "Inspection",
+      "paidTo": "You are paid",
+      "channel": { "ACCOUNT": "to your SecureX account", "WALLET": "to your wallet", "WIRE": "by wire to your bank account" },
+      "status": { "WAITING": "Waiting", "RELEASED": "Released, payment due", "PAID": "Paid", "REFUNDED": "Refunded" },
+      "outcome": { "PASS": "Passed", "FAIL": "Failed", "CONDITIONAL": "Conditional" },
+      "openSale": "Open the sale",
+      "resolve": "Close the dispute",
+      "resolved": "Dispute closed."
+    },
+    "accept": {
+      "title": "Accept the purchase",
+      "secure": "You will be paid to your SecureX account.",
+      "chain": "Chain",
+      "wallet": "Your wallet on this chain",
+      "account": "Your bank account in {{currency}}",
+      "confirm": "Accept"
+    },
+    "forward": {
+      "button": "Forward to the sale",
+      "title": "Forward this document to the sale?",
+      "warning": "This document may name your supplier. Your buyer will see it on the sale.",
+      "done": "Document forwarded to the sale."
+    },
     "refusal": {
       "TRADER_KYC_REQUIRED": "This person's identity verification must be approved before they can be a trader.",
       "TRADER_HAS_OPEN_PAIRS": "This trader still has back-to-back deals that are not closed.",

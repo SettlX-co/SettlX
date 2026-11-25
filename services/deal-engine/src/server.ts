@@ -4372,6 +4372,8 @@ async function profileOf(userId: string) {
   const fees = await repo.getFeeSettings();
   return {
     mode: c.mode, rails: c.rails, bankAccounts,
+    // A trader buys for the sales proposed to them (b2b/): the sale page offers "Buy for this sale".
+    trader: c.trader,
     // What a deal I propose will cost: the deal fee for my mode (a deal is in
     // the shared mode of its parties) and the transfer fee on every deposit and payout.
     dealFeeBps: dealFeeFor(c.mode === 'PUBLIC' ? 'PUBLIC' : 'SECURE', fees),

@@ -81,7 +81,9 @@
     "CLAIMED": "已交付，等待审核",
     "ACCEPTED": "已批准",
     "DISPUTED": "争议中",
-    "RELEASED": "已付款"
+    "RELEASED": "已付款",
+    "PAID": "已付出",
+    "REFUNDED": "已退款"
   },
   "missionStatus": {
     "ASSIGNED": "已分配",
@@ -841,6 +843,7 @@
       "secureHint": "对每笔私密（安全）交易收取。",
       "public": "交易费，公开交易",
       "publicHint": "对每笔公开交易收取。",
+      "b2b": "背对背费用", "b2bHint": "加在贸易商为其采购的销售的交易费上，由最终买方支付，单独列示。",
       "transfer": "转账费",
       "transferHint": "由以太坊存款和付款合约固定：对所有人的每笔存款和每笔付款生效，无法在此修改。",
       "save": "保存",
@@ -1580,7 +1583,8 @@
       "DEAL_RETURN": "交易返还",
       "WITHDRAW": "提取",
       "WITHDRAW_REVERSED": "提取已退回",
-      "DEVNET_TOPUP": "测试资金"
+      "DEVNET_TOPUP": "测试资金",
+      "B2B_SUPPLIER": "您所供货物的付款"
     },
     "dealSubtitle": "此交易由贵公司的 SecureX 账户出资，交易支付的款项也返回该账户。资金通过“钱包”转入和转出 SecureX。",
     "dealNeeds": "此交易需要 {{needed}} {{asset}}（价格加 10% 保证金）。您的 SecureX 账户持有 {{balance}} {{asset}}。",
@@ -1859,6 +1863,7 @@
     "verifyChanged": "此账户在页面加载后已被更改。页面现已显示最新信息：请在验证前重新核对。",
     "verifyKycNotApproved": "账户所有者的 KYC 尚未批准：只能依据已批准的 KYC 验证账户。",
     "modeChanged": "模式已更改。",
+    "traderTitle": "贸易商", "traderOn": "贸易商", "traderOff": "非贸易商", "makeTrader": "设为贸易商", "removeTrader": "取消贸易商身份", "makeTraderTitle": "将此人设为贸易商？", "removeTraderTitle": "取消贸易商身份？", "traderIntro": "{{name}} 将可以通过私密采购交易为向其提议的销售进行采购，款项由每笔销售的托管支付。", "traderRemoveIntro": "{{name}} 将不能再为销售进行采购。未关闭的交易对须先关闭。", "traderChanged": "贸易商身份已保存。", "traderConfirm": "确认",
     "makeSecureTitle": "将此用户设为私密？",
     "makePublicTitle": "将此用户设为公开？",
     "confirmIntro": "您正在更改 {{name}} 的模式。请注意：",
@@ -2249,6 +2254,58 @@
     }
   },
   "b2b": {
+    "pill": "背对背",
+    "feeLine": "背对背费用",
+    "sale": {
+      "title": "背对背",
+      "buy": "为此销售采购",
+      "buyHint": "向您的供应商创建一笔私密采购，每个里程碑一个金额。每个里程碑放款时，您的供应商从此销售的托管中获得付款；您的买方永远不会知道供应商是谁。",
+      "supplier": "供应商",
+      "pickSupplier": "选择供应商",
+      "assetDescription": "采购内容（可选）",
+      "milestone": "里程碑",
+      "salePays": "销售支付",
+      "amount": "您支付",
+      "margin": "您的利润",
+      "create": "创建采购",
+      "created": "采购已创建。请在其页面提交给您的供应商。",
+      "purchase": "采购",
+      "open": "打开采购",
+      "edit": "修改金额",
+      "save": "保存金额",
+      "payouts": "供应商付款",
+      "noPayouts": "尚未向供应商付款。",
+      "acceptAfter": "供应商接受采购后，您才能接受此销售。"
+    },
+    "purchase": {
+      "title": "销售对应的采购",
+      "covered": "已由托管覆盖",
+      "notCovered": "尚未覆盖",
+      "paidWhen": "对应的销售里程碑放款时，您将获得付款。",
+      "saleStatus": "销售",
+      "inspection": "检验",
+      "paidTo": "付款方式",
+      "channel": { "ACCOUNT": "付至您的 SecureX 账户", "WALLET": "付至您的钱包", "WIRE": "电汇至您的银行账户" },
+      "status": { "WAITING": "等待中", "RELEASED": "已放款，待付款", "PAID": "已付款", "REFUNDED": "已退款" },
+      "outcome": { "PASS": "合格", "FAIL": "不合格", "CONDITIONAL": "有条件" },
+      "openSale": "打开销售",
+      "resolve": "关闭争议",
+      "resolved": "争议已关闭。"
+    },
+    "accept": {
+      "title": "接受采购",
+      "secure": "您将收款至您的 SecureX 账户。",
+      "chain": "链",
+      "wallet": "您在此链上的钱包",
+      "account": "您的 {{currency}} 银行账户",
+      "confirm": "接受"
+    },
+    "forward": {
+      "button": "转发至销售",
+      "title": "将此文件转发至销售？",
+      "warning": "此文件可能包含您供应商的名称。您的买方将在销售中看到它。",
+      "done": "文件已转发至销售。"
+    },
     "refusal": {
       "TRADER_KYC_REQUIRED": "此人的身份验证需先获批准，才能成为贸易商。",
       "TRADER_HAS_OPEN_PAIRS": "该贸易商仍有未关闭的背对背交易。",
