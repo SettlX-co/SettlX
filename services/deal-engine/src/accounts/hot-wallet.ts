@@ -9,7 +9,8 @@ import { securex } from '../securex.service';
  * Bridge-in mints land here, deals are funded from here, payouts are swept
  * back here, and account withdrawals burn from here. Each company's share of
  * it is a ledger in the database (accounts/ledger.ts), so the ledger's total
- * must always equal this wallet's balance (the global map checks it).
+ * must always equal this wallet's balance, less what passes through it as no
+ * account's money (the global map checks it: accounts/hot-wallet-check.ts).
  *
  * Its own key (SECUREX_HOT_WALLET_KEY), never the registrar's: the registrar
  * relays signatures and cannot spend; this one holds company balances. Gas is

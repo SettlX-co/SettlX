@@ -8,6 +8,7 @@ import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registrati
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
+import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
@@ -584,6 +585,7 @@ const milestoneReleasedDeps: MilestoneReleasedDeps = {
     markMilestoneProposalExecuted: (dealId, id, txHash) => repo.markMilestoneProposalExecuted(dealId, id, txHash),
     recordSettlement: (dealId, txHash) => repo.recordSettlement(dealId, txHash),
     maybeComplete: (dealId) => repo.maybeComplete(dealId),
+    completePurchaseOfSale: (dealId) => repo.completePurchaseOfSale(dealId),
     recordBufferRefund: (dealId, amount, txHash) => repo.recordBufferRefund(dealId, amount, txHash),
     setRefundDeadline: (dealId, at) => repo.setRefundDeadline(dealId, at),
   },
@@ -6899,6 +6901,9 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // A public deal's payout passes through the hot wallet between its
   // collection and its burn (rails/public-payouts.ts): no account's money.
   const publicInFlight = await repo.publicPayoutsInHotWallet();
+  // So is a back-to-back sale's money a split held on its link (b2b/split.ts).
+  const b2bHeld = await repo.b2bHeldInHotWallet();
+  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bHeld });
   let onDealAddresses = 0n;
   for (const k of await repo.openSecurexDealKeys()) {
     const a = keyAddress(k.public_key_jwk as any);
@@ -6929,6 +6934,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
       inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
       publicPayoutsInHotWallet: f(publicInFlight),
+      b2bHeldInHotWallet: f(b2bHeld),
       earlierOrigins: f(earlierOrigins),
       // Minted without going through the Issuer (the devnet faucet): backed by nothing.
       mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),
@@ -6938,8 +6944,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       noStuckPayouts: stuckAll.length === 0,
       // Not a fault: public payouts held until the party's wallet can receive.
       heldPublicPayouts: heldAll.length,
-      hotWalletEqualsAccounts: inHot === accounts + publicInFlight,
-      hotWalletMinusAccounts: f(inHot - accounts - publicInFlight),
+      hotWalletEqualsAccounts: hotCheck.equal,
+      hotWalletMinusAccounts: f(hotCheck.difference),
     },
   });
 });

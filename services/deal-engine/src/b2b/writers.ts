@@ -119,7 +119,11 @@ export function accountTraderWriter(i: { traderId: string; saleDealId: string; t
   return {
     recorded: (tx) => sink.hasEntry(tx, 'DEAL_RETURN', i.t.ref),
     trader: async (tx, amount) => {
-      await sink.credit(tx, { userId: i.traderId, kind: 'DEAL_RETURN', amount: ethers.formatUnits(amount, i.decimals), ref: i.t.ref, dealId: i.saleDealId, tx: i.t.tx });
+      const credited = await sink.credit(tx, {
+        userId: i.traderId, kind: 'DEAL_RETURN', amount: ethers.formatUnits(amount, i.decimals), ref: i.t.ref, dealId: i.saleDealId, tx: i.t.tx,
+      });
+      // Another path credited this transfer meanwhile: rolling back keeps it from being paid twice.
+      if (!credited) throw new Error(`the trader's credit for ${i.t.ref} is already recorded`);
     },
   };
 }

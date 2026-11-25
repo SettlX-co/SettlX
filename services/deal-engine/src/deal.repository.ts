@@ -572,9 +572,7 @@ export class DealRepository {
     if (ms.length > 0 && ms.every((m) => m.state === 'RELEASED')) {
       await this.updateContext(dealId, { allMilestonesReleased: true } as any);
       await this.markCompleted(dealId);
-      const done = await this.apply(dealId, 'COMPLETE', 'system');
-      await this.completePurchaseOfSale(dealId);
-      return done;
+      return this.apply(dealId, 'COMPLETE', 'system');
     }
   }
 
@@ -2373,44 +2371,51 @@ export class DealRepository {
       supplierBankAccountId: purchase.sellerBankAccountId ?? null, currency: sale.currency ?? null, bankId: sale.bankId ?? null,
       sale: { total: ethers.parseUnits(String(sale.totalAmount), decimals), milestones: ms },
       due: rows.filter((r) => r.status === 'DUE').sort((a, b) => a.seq - b.seq).map((r) => ({ id: r.id, seq: r.seq, amount: BigInt(r.amount) })),
-      splitRefs: [...new Set(rows.map((r) => r.collectRef).filter((x): x is string => !!x))],
+      held: BigInt(link.b2bHeld),
+      splitRefs: [...new Set([...link.b2bSplitRefs, ...rows.map((r) => r.collectRef).filter((x): x is string => !!x)])],
     };
   }
 
   /**
-   * Split one collected transfer of a linked sale (spec §4), in one transaction on the locked link: the supplier's
-   * DUE rows in seq order, each written by its channel and marked PAID with its ref, its purchase milestone PAID;
-   * then the trader's part; then, if the sale is COMPLETED and every purchase milestone PAID, the purchase COMPLETED
-   * and the link CLOSED. Null when this transfer was already split or credited: a crash between collecting and
-   * recording is repaired by the next pass reading the transfer back from the chain.
+   * Split one collected transfer of a linked sale (spec §4), in one transaction on the locked link. The transfer and
+   * what the link held go to the supplier's DUE rows in seq order, each written by its channel and marked PAID with
+   * its ref, its purchase milestone PAID; then to the trader only if no DUE row is left unpaid, else they stay held
+   * on the link (b2b/split.ts allocate). Then, if the sale is COMPLETED and every purchase milestone PAID, the
+   * purchase COMPLETED and the link CLOSED. Null when this transfer was already split or credited: a crash between
+   * collecting and recording is repaired by the next pass reading the transfer back from the chain.
    */
   async splitCollection(saleDealId: string, t: CollectedTransfer, w: SplitWriters): Promise<SplitOutcome | null> {
     return db.transaction(async (tx) => {
       const [link] = await tx.select().from(schema.dealLinks)
         .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).for('update').limit(1);
-      if (!link) return null;
+      if (!link || link.b2bSplitRefs.includes(t.ref)) return null;
       const p = schema.b2bSupplierPayouts;
       const [usedBefore] = await tx.select({ id: p.id }).from(p).where(eq(p.collectRef, t.ref)).limit(1);
       if (usedBefore || await w.recorded(tx)) return null;
       const due = (await tx.select().from(p).where(and(eq(p.saleDealId, saleDealId), eq(p.status, 'DUE'))).orderBy(asc(p.seq)).for('update'))
         .map((r) => ({ id: r.id, seq: r.seq, amount: BigInt(r.amount) }));
-      const plan = allocate(t.amount, due);
+      const plan = allocate(t.amount + BigInt(link.b2bHeld), due);
       const now = new Date();
       for (const row of plan.paid) {
         const ref = await w.supplier(tx, row);
         await tx.update(p).set({ status: 'PAID', ref, collectRef: t.ref, paidAt: now }).where(and(eq(p.id, row.id), eq(p.status, 'DUE')));
+        // markMilestoneReleased set it RELEASED with the row DUE, in one step: nothing else moves it meanwhile.
         await tx.update(schema.milestones).set({ state: 'PAID', updatedAt: now })
-          .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, row.seq)));
+          .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, row.seq), eq(schema.milestones.state, 'RELEASED')));
       }
       if (plan.trader > 0n) await w.trader(tx, plan.trader);
+      // The transfer is marked used here even when it all went to the held money, which no other row records.
+      await tx.update(schema.dealLinks).set({ b2bHeld: plan.held.toString(), b2bSplitRefs: [...link.b2bSplitRefs, t.ref], updatedAt: now })
+        .where(eq(schema.dealLinks.id, link.id));
       await this.completePurchaseIfPaidInTx(tx, link);
       return plan;
     });
   }
 
   /**
-   * The sale just COMPLETED (maybeComplete): its purchase completes too if the supplier was already paid for every
-   * milestone, since a pass can split the last tranche between the release's bookkeeping and the sale's completion.
+   * The sale just COMPLETED (milestone-released.ts, after maybeComplete): its purchase completes too if the supplier
+   * was already paid for every milestone, since a pass can split the last tranche between the release's bookkeeping
+   * and the sale's completion.
    */
   async completePurchaseOfSale(saleDealId: string): Promise<void> {
     await db.transaction(async (tx) => {
@@ -2427,10 +2432,23 @@ export class DealRepository {
     const ms = await tx.select({ state: schema.milestones.state }).from(schema.milestones).where(eq(schema.milestones.dealId, link.purchaseDealId));
     if (!ms.length || ms.some((m: { state: string }) => m.state !== 'PAID')) return;
     const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
-    if (purchase?.state === 'ACTIVE') {
-      await this.forceStateInTx(tx, purchase, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: new Date() });
-    }
+    // The link closes with its purchase's completion only: a purchase in any other state keeps its link as it is.
+    if (purchase?.state !== 'ACTIVE') return;
+    await this.forceStateInTx(tx, purchase, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: new Date() });
     await tx.update(schema.dealLinks).set({ state: 'CLOSED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+  }
+
+  /**
+   * Sale money collected into the hot wallet and held on a link (deal_links.b2b_held): there, but in no account's
+   * ledger. A public fiat sale's is in its own mirror token's hot wallet, not the USDC mirror's, so it is left out.
+   */
+  async b2bHeldInHotWallet(): Promise<bigint> {
+    const rows = await db.execute(sql`
+      SELECT coalesce(sum(l.b2b_held::numeric), 0)::text AS held
+      FROM deal_links l JOIN deals d ON d.id = l.sale_deal_id
+      WHERE l.b2b_held <> '0' AND d.rail <> 'FIAT'`);
+    const [row] = rows as unknown as Array<{ held: string | null }>;
+    return BigInt(row?.held ?? '0');
   }
 
   /** The state of the purchase milestone matching a sale milestone, or null when the sale has no live link. */

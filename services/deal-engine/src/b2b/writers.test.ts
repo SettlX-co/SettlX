@@ -17,7 +17,7 @@ function sink() {
 const CTX: SplitContext = {
   linkId: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', supplierId: 'supplier', channel: 'ACCOUNT',
   supplierWallet: null, supplierChain: null, supplierBankAccountId: null, currency: null, bankId: null,
-  sale: { total: 1_000_000_000n, milestones: [] }, due: [], splitRefs: [],
+  sale: { total: 1_000_000_000n, milestones: [] }, due: [], held: 0n, splitRefs: [],
 };
 const T = { ref: '0xc:1', tx: '0xc', amount: 600_000_000n };
 const ROW = { id: 'p1', seq: 1, amount: 500_000_000n };
@@ -68,6 +68,13 @@ describe("the trader's part, by the sale's mode", () => {
     const k = sink();
     await accountTraderWriter({ traderId: 'trader', saleDealId: 'sale', t: T, decimals: 6 }, k.s).trader(tx, 100_000_000n);
     expect(k.credits).toEqual([{ userId: 'trader', kind: 'DEAL_RETURN', amount: '100.0', ref: '0xc:1', dealId: 'sale', tx: '0xc' }]);
+  });
+
+  it('secure: a DEAL_RETURN already recorded under the transfer throws, so the split rolls back instead of paying it twice', async () => {
+    const k = sink();
+    const taken: TxSink = { ...k.s, credit: async () => false };
+    await expect(accountTraderWriter({ traderId: 'trader', saleDealId: 'sale', t: T, decimals: 6 }, taken).trader(tx, 100_000_000n))
+      .rejects.toThrow('already recorded');
   });
 
   it('public crypto: a PUBLIC_PAYOUT to the stamped wallet; refused if the amount moved since its redemption', async () => {

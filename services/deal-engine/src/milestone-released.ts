@@ -26,6 +26,11 @@ export interface MilestoneReleasedDeps {
     markMilestoneProposalExecuted(dealId: string, milestoneId: string, txHash: string): Promise<unknown>;
     recordSettlement(dealId: string, txHash: string): Promise<unknown>;
     maybeComplete(dealId: string): Promise<unknown>;
+    /**
+     * A back-to-back sale just completed: its purchase completes too if the supplier was already paid for every
+     * milestone (deal.repository.ts completePurchaseOfSale; nothing on any other deal).
+     */
+    completePurchaseOfSale(dealId: string): Promise<unknown>;
     recordBufferRefund(dealId: string, amount: string, txHash: string): Promise<unknown>;
     setRefundDeadline(dealId: string, deadline: Date): Promise<unknown>;
   };
@@ -48,6 +53,11 @@ export async function recordMilestoneReleased(
   await d.repo.recordSettlement(dealId, txHash);
   if (allReleased) {
     await d.repo.maybeComplete(dealId);
+    // Best effort: the money moved already and the escrow must still close. A pass splitting the sale's last
+    // tranche after this completes the purchase on its own (repo.splitCollection).
+    await d.repo.completePurchaseOfSale(dealId).catch((e: any) => {
+      d.warn({ dealId, err: e?.message }, 'back-to-back purchase completion skipped');
+    });
     // Every milestone is paid, so close the escrow: the platform fee is drawn
     // from the ancillary buffer and whatever is left (an unused buffer, e.g. no
     // inspector fee incurred) goes back to the buyer.

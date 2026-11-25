@@ -856,6 +856,13 @@ export const dealLinks = pgTable('deal_links', {
   traderId: uuid('trader_id').notNull(),
   state: text('state').notNull().default('LINKED'),            // LINKED | ACTIVE | CLOSED | CANCELLED
   supplierChannel: text('supplier_channel'),                    // ACCOUNT | WALLET | WIRE
+  /**
+   * Collected sale money a split could not pay out yet, in the deal token's base units (b2b/split.ts allocate): a
+   * DUE row was left unpaid, so the trader got nothing. In the hot wallet, in no ledger row; the next split adds it.
+   */
+  b2bHeld: text('b2b_held').notNull().default('0'),
+  /** Every collecting transfer (tx:logIndex) a split used, one held whole included: a second split of it is a no-op. */
+  b2bSplitRefs: text('b2b_split_refs').array().notNull().default(sql`'{}'`),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({

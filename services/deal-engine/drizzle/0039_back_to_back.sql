@@ -9,6 +9,8 @@
 -- deals.b2b_fee_bps: the back-to-back part of a sale's fee_bps (fee_bps = base fee + this), 0 on any other deal.
 -- milestones.pre_dispute_state: a disputed purchase milestone's state before the dispute, set back on resolve.
 -- deal_links: one live link per sale (state other than CANCELLED); supplier_channel set when the supplier accepts.
+-- deal_links.b2b_held: collected sale money a split could not pay out yet (a DUE row was left unpaid), base units;
+-- in the hot wallet, in no ledger row. b2b_split_refs: every collecting transfer a split used, for idempotency.
 -- b2b_supplier_payouts: one row per released sale milestone of a linked pair; amount in the deal token's base units;
 -- ref is the ledger ref, withdrawal id or wire order id once PAID; collect_ref the collecting transfer (tx:logIndex).
 -- Nothing here is sealed: ids, states, channels and amounts only, deleted when either deal is erased.
@@ -29,6 +31,8 @@ CREATE TABLE deal_links (
   trader_id uuid NOT NULL,
   state text NOT NULL DEFAULT 'LINKED',
   supplier_channel text,
+  b2b_held text NOT NULL DEFAULT '0',
+  b2b_split_refs text[] NOT NULL DEFAULT '{}',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT deal_links_purchase_unique UNIQUE (purchase_deal_id),

@@ -4,7 +4,10 @@ const DEAL = 'deal-1';
 const M = { id: 'm-2', seq: 2 };
 const DEADLINE = new Date('2027-03-01T00:00:00Z');
 
-function deps(over: { closeEscrow?: () => Promise<{ txHash: string; amount: string } | null>; refundDeadline?: () => Promise<Date | null> } = {}) {
+function deps(over: {
+  closeEscrow?: () => Promise<{ txHash: string; amount: string } | null>; refundDeadline?: () => Promise<Date | null>;
+  completePurchaseOfSale?: () => Promise<void>;
+} = {}) {
   const calls: Array<[string, ...unknown[]]> = [];
   const warned: string[] = [];
   const d: MilestoneReleasedDeps = {
@@ -13,6 +16,7 @@ function deps(over: { closeEscrow?: () => Promise<{ txHash: string; amount: stri
       markMilestoneProposalExecuted: async (dealId, id, txHash) => { calls.push(['markMilestoneProposalExecuted', dealId, id, txHash]); },
       recordSettlement: async (dealId, txHash) => { calls.push(['recordSettlement', dealId, txHash]); },
       maybeComplete: async (dealId) => { calls.push(['maybeComplete', dealId]); },
+      completePurchaseOfSale: async (dealId) => { calls.push(['completePurchaseOfSale', dealId]); if (over.completePurchaseOfSale) await over.completePurchaseOfSale(); },
       recordBufferRefund: async (dealId, amount, txHash) => { calls.push(['recordBufferRefund', dealId, amount, txHash]); },
       setRefundDeadline: async (dealId, at) => { calls.push(['setRefundDeadline', dealId, at]); },
     },
@@ -45,9 +49,19 @@ describe('what a released milestone leaves in the database', () => {
     await recordMilestoneReleased(w.d, DEAL, M, '0xlast', true);
     expect(w.names()).toEqual([
       'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
-      'maybeComplete', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline',
+      'maybeComplete', 'completePurchaseOfSale', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline',
     ]);
     expect(w.calls).toContainEqual(['recordBufferRefund', DEAL, '1240.00', '']);
+  });
+
+  it("the last tranche of a back-to-back sale: a purchase completion that fails is logged and the escrow still closes", async () => {
+    const w = deps({ completePurchaseOfSale: async () => { throw new Error('connection reset'); } });
+    await recordMilestoneReleased(w.d, DEAL, M, '0xlast', true);
+    expect(w.names()).toEqual([
+      'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
+      'maybeComplete', 'completePurchaseOfSale', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline',
+    ]);
+    expect(w.warned).toEqual(['back-to-back purchase completion skipped']);
   });
 
   it('records no refund when the fund was spent, and carries on when the escrow cannot be closed or its deadline read', async () => {
