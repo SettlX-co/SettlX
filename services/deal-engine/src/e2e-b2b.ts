@@ -1,0 +1,890 @@
+import 'dotenv/config';
+import { randomBytes } from 'node:crypto';
+import { ethers } from 'ethers';
+import { and, eq } from 'drizzle-orm';
+import { API, Session, dealWallet, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
+import { DealRepository } from './deal.repository';
+import { securex } from './securex.service';
+import { amountsOf, chainDealId, trancheOf } from './securex/actions';
+import { availableRails, type Network } from './rails/runtime';
+import { devnetReceiver, stellarRail } from './rails/stellar';
+import { withdrawNet } from './rails/fees';
+import { wireOrderAmounts } from './fiat/amounts';
+import { complianceEnabled, readCompliance } from './compliance/record';
+import { db, schema } from './db/client';
+
+/**
+ * Back-to-back deals end to end on the devnet (docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md §8),
+ * through the real routes (b2b/routes.ts and server.ts), with the running service's passes collecting and splitting
+ * the trader's tranches (b2b/sale-split.ts: the account sweep, the public payout pass, the fiat pass).
+ *
+ *   A  a secure pair with a secure supplier (60/40, purchase 500.00/350.00 of 1000.00): the purchase cannot be
+ *      cancelled once the trader accepted the sale (B2B_PAIR_LOCKED); the sale's fee is the base fee plus the
+ *      back-to-back fee, and the escrow took that at activation; what each party sees (the end buyer nothing of the
+ *      purchase, the supplier no sale amount or id); a purchase document forwarded to the sale; the steps a purchase
+ *      does not take (B2B_PURCHASE_MANAGED); two releases in order: after each, the supplier's account holds
+ *      B2B_SUPPLIER for it and the trader's DEAL_RETURN its margin, the trader never ahead of the margins released;
+ *      the purchase COMPLETED, the link CLOSED, nothing held.
+ *   H  a secure pair released out of order (milestone 2 first), its purchase milestone 1 disputed by the trader on
+ *      the way: SettlX's seat refuses (B2B_PURCHASE_DISPUTED to the trader and SettlX, B2B_RELEASE_HELD to the end
+ *      buyer), SettlX resolves, the release goes through; whatever was held on the link is paid out, the trader
+ *      never ahead.
+ *   E  a secure sale refunded after its first release: the supplier is paid for milestone 1 only, milestone 2 and
+ *      the purchase REFUNDED, the link CLOSED (by the refund route, or the repair pass).
+ *   F  refusals: TRADER_KYC_REQUIRED, TRADER_REQUIRED, B2B_SUPPLIER_INVALID, B2B_MILESTONES_MISMATCH,
+ *      B2B_MARGIN_NEGATIVE, B2B_PURCHASE_NOT_ACCEPTED, TRADER_HAS_OPEN_PAIRS, B2B_SALE_NOT_LINKABLE; the trader
+ *      cancels the purchase alone and the sale is an ordinary deal again; the trader status is then revoked.
+ *   B  a secure sale with a public supplier paid to a wallet on a public chain: B2B_SUPPLIER withdrawals, PAID.
+ *   C  a public crypto pair on that chain: the trader's PUBLIC_PAYOUT rows are tranche minus purchase, the end
+ *      buyer's payout view shows none of them, the supplier's B2B_SUPPLIER rows go to their wallet, all PAID.
+ *   D  a public fiat pair in EUR, one milestone: Delubac confirms the buyer's wire; the release makes two wire
+ *      orders, the trader's (SELLER, on the sale) and the supplier's (SUPPLIER, on the purchase); the end buyer's
+ *      wire view shows neither; both sent.
+ *   G  the erasure of A's pair: the purchase first, its compliance record holding the pair and the supplier's
+ *      payouts, its link and payout rows gone with it, then the sale.
+ *
+ * B and C pay out on a public chain from its hot wallet, so their pairs are a tenth of A's (100.00), as
+ * e2e-public-crypto keeps its deals small. Whatever this deployment cannot drive is reported as SKIP with its reason,
+ * never as a failure: no public chain rail (B, C), no DELUBAC operator, no EUR mirror token or a bank operator holding
+ * a passkey (D), erasing switched off (G).
+ *
+ * Step-up: the trader switch, the dispute's resolve, the bank's routes and the parties' executing approvals take a
+ * passkey ceremony from whoever holds one. As the other scripts, this one relies on the service's `grace` step-up for
+ * subjects without a passkey: the SETTLX and DELUBAC operators operatorSession() picks must have none (checked first).
+ *
+ * Run ON THE HOST, against the running service, with the service's .env (it reads the database, approves KYC, mints
+ * operator sessions and reads compliance records, as the other e2e scripts do):
+ *
+ *   node_modules/.bin/dotenv -e .env -- node_modules/.bin/tsx src/e2e-b2b.ts
+ *
+ * Fresh users and deals each run. Exits non-zero on any failed check.
+ */
+
+const minutes = (v: string | undefined, d: number) => (v ? Number(v) : d * 60_000);
+const ROW_WAIT_MS = minutes(process.env.E2E_ROW_WAIT_MS, 10);
+const CREDIT_WAIT_MS = minutes(process.env.E2E_CREDIT_WAIT_MS, 15);
+const PAYOUT_WAIT_MS = minutes(process.env.E2E_PAYOUT_WAIT_MS, 30);
+const ERASE_WAIT_MS = minutes(process.env.E2E_ERASE_WAIT_MS, 15);
+/** How long a refunded sale is watched for a second supplier payment that must never come. */
+const QUIET_MS = minutes(process.env.E2E_QUIET_MS, 1);
+/** account_entries.amount is numeric(38,6): ledger sums are compared in these units. */
+const LEDGER = 6;
+const repo = new DealRepository();
+
+let checks = 0;
+let failures = 0;
+const skips: string[] = [];
+const check = (what: string, ok: boolean, detail = '') => {
+  const n = String(++checks).padStart(3);
+  if (ok) console.log(`  ${n} ok   ${what}`);
+  else { failures++; console.error(`  ${n} FAIL ${what}${detail ? ` -- ${detail}` : ''}`); }
+};
+const skip = (what: string) => { skips.push(what); console.log(`  SKIP ${what}`); };
+const note = (what: string) => console.log(`  --   ${what}`);
+
+type Answer = { status: number; body: any; method: string; path: string };
+const shown = (r: Answer) => `${r.method} ${r.path} -> ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`;
+
+/** The raw answer, for checking refusals by status and code rather than by message. */
+async function answer(s: Session, method: string, path: string, body?: unknown): Promise<Answer> {
+  if (s instanceof Renewing) await s.fresh();
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: { cookie: `settlx_session=${s.cookie}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let parsed: any;
+  try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = text; }
+  return { status: res.status, body: parsed, method, path };
+}
+
+/** A step that must succeed for the scenario to go on: checked, and thrown on when it did not. */
+async function must(what: string, p: Promise<Answer>, ok: (r: Answer) => boolean = (r) => r.status === 200 || r.status === 201) {
+  const r = await p;
+  check(what, ok(r), shown(r));
+  if (!ok(r)) throw new Error(`${what}: ${shown(r)}`);
+  return r.body;
+}
+
+/** Refused with `status` (null: any 4xx) and machine code `code` (null: any). */
+async function refusedWith(what: string, status: number | null, code: string | null, p: Promise<Answer>) {
+  const r = await p;
+  const statusOk = status === null ? r.status >= 400 && r.status < 500 : r.status === status;
+  check(what, statusOk && (code === null || r.body?.code === code), shown(r));
+  return r;
+}
+
+/** Poll `fn` every 5 s until `ok`, or until `ms` has passed: then the last value, and `timedOut`. */
+async function waitFor<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms: number): Promise<{ value: T; timedOut: boolean }> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await fn();
+    if (ok(value)) return { value, timedOut: false };
+    if (Date.now() > end) return { value, timedOut: true };
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+
+/** A session renewed before it can expire: a run is far longer than an operator session (15 min). */
+const RENEW_MS = 8 * 60_000;
+class Renewing extends Session {
+  private at = Date.now();
+  constructor(s: Session, private renew: () => Promise<Session>) { super(s.cookie, s.userId); }
+  async fresh(): Promise<void> {
+    if (Date.now() - this.at < RENEW_MS) return;
+    this.cookie = (await this.renew()).cookie;
+    this.at = Date.now();
+  }
+  async call(method: string, path: string, body?: unknown): Promise<any> {
+    await this.fresh();
+    return super.call(method, path, body);
+  }
+}
+
+async function login(email: string, password: string, userId: string): Promise<Session> {
+  const res = await fetch(`${API}/v1/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }),
+  });
+  const cookie = /settlx_session=([^;]+)/.exec(res.headers.get('set-cookie') ?? '')?.[1];
+  const body = await res.json();
+  if (!res.ok || !cookie || body.mfaRequired) throw new Error(`login ${email}: ${res.status} ${JSON.stringify(body)}`);
+  return new Session(cookie, userId);
+}
+
+/**
+ * A customer made by SettlX, signed in, in `mode`, KYC approved unless `kyc` is false. A fiat user gets a verified
+ * EUR account of their own. `vault` is the secret their deal keys derive from, as the browser's.
+ */
+async function person(op: Session, party: 'BUYER' | 'SELLER', tag: string, mode: 'SECURE' | 'PUBLIC', opts: { fiat?: boolean; kyc?: boolean } = {}) {
+  const suffix = `${Date.now()}-${randomBytes(3).toString('hex')}`;
+  const email = `e2e-b2b-${tag}-${suffix}@example.test`;
+  const made = await op.call('POST', '/v1/admin/people', { email, name: `E2E b2b ${tag} ${suffix}`, party, country: 'FR' });
+  const s = new Renewing(await login(email, made.password, made.userId), () => login(email, made.password, made.userId));
+  if (opts.kyc !== false) {
+    const k = await repo.upsertKyc({ userId: s.userId!, legalName: `E2E B2B ${tag}`, countryCode: 'FR', documentType: 'passport' });
+    await repo.decideKyc(k!.id, { status: 'APPROVED', reviewedBy: 'SETTLX_CLI', note: 'e2e-b2b.ts' });
+  }
+  const profile = await s.call('GET', '/v1/me/profile');
+  if (profile.mode !== mode) await op.call('PUT', `/v1/admin/people/${s.userId}/mode`, { mode: mode.toLowerCase() });
+  let accountId: string | null = null;
+  if (opts.fiat) {
+    await s.call('PUT', '/v1/me/rails', { rails: 'FIAT' });
+    const acc = await s.call('POST', '/v1/me/bank-accounts', {
+      holderName: `E2E B2B ${tag} ${randomBytes(3).toString('hex')}`, accountNumber: `FR76${Date.now()}${randomBytes(4).toString('hex').toUpperCase()}`, currency: 'EUR',
+    });
+    await op.call('POST', `/v1/admin/bank-accounts/${acc.id}/verify`, { updatedAt: acc.updatedAt });
+    accountId = acc.id;
+  }
+  return { s, vault: randomBytes(32), accountId };
+}
+type Person = Awaited<ReturnType<typeof person>>;
+
+const makeTrader = (op: Session, trader: Person) =>
+  must('SettlX makes the seller a trader', answer(op, 'PUT', `/v1/admin/people/${trader.s.userId}/trader`, { trader: true }));
+
+// ---- the terms of a pair -------------------------------------------------------------------------------------------
+
+interface Terms {
+  total: string;
+  milestones: Array<{ seq: number; title: string; pct: number }>;
+  /** What the trader pays the supplier, per sale milestone. */
+  amounts: Array<{ seq: number; amount: string }>;
+}
+const TWO = [{ seq: 1, title: 'Loaded', pct: 60 }, { seq: 2, title: 'Delivered', pct: 40 }];
+/** Secure pairs move SecureX money only: the spec's figures. Margins 100.00 and 50.00. */
+const SECURE_TERMS: Terms = { total: '1000.00', milestones: TWO, amounts: [{ seq: 1, amount: '500.00' }, { seq: 2, amount: '350.00' }] };
+/** A pair paid out on a public chain draws on that chain's hot wallet: a tenth. Margins 10.00 and 5.00. */
+const CHAIN_TERMS: Terms = { total: '100.00', milestones: TWO, amounts: [{ seq: 1, amount: '50.00' }, { seq: 2, amount: '35.00' }] };
+/** Paid by wire through Delubac: one milestone. Margin 150.00. */
+const FIAT_TERMS: Terms = { total: '1000.00', milestones: [{ seq: 1, title: 'Delivered', pct: 100 }], amounts: [{ seq: 1, amount: '850.00' }] };
+
+type Split = Map<number, { tranche: bigint; supplier: bigint; margin: bigint }>;
+/** Per milestone, in `decimals` base units: the sale tranche (as the escrow cuts it), the supplier's amount, the margin. */
+function splitOf(terms: Terms, decimals: number): Split {
+  const total = ethers.parseUnits(terms.total, decimals);
+  return new Map(terms.milestones.map((m) => {
+    const tranche = trancheOf({ milestones: terms.milestones }, total, m.seq);
+    const supplier = ethers.parseUnits(terms.amounts.find((a) => a.seq === m.seq)!.amount, decimals);
+    return [m.seq, { tranche, supplier, margin: tranche - supplier }] as const;
+  }));
+}
+/** The supplier's and the trader's money once `seqs` are released and split. */
+function owedFor(sp: Split, seqs: number[]) {
+  return seqs.reduce((o, s) => ({ supplier: o.supplier + sp.get(s)!.supplier, trader: o.trader + sp.get(s)!.margin }), { supplier: 0n, trader: 0n });
+}
+
+// ---- the steps every pair takes ---------------------------------------------------------------------------------------
+
+/** The end buyer creates the sale with the trader as seller, its milestones, and submits it. */
+async function proposedSale(buyer: Person, trader: Person, extra: Record<string, unknown>, terms: Terms): Promise<string> {
+  const sale = await must('the end buyer creates the sale with the trader as seller', answer(buyer.s, 'POST', '/v1/deals', {
+    sellerId: trader.s.userId, totalAmount: terms.total, buyerCountry: 'FR', hsCode: '080131', originCountry: 'CI',
+    destinationCountry: 'FR', assetDescription: 'E2E b2b cashew, 2 t', ...extra,
+  }));
+  await must('the sale milestones', answer(buyer.s, 'PUT', `/v1/deals/${sale.id}/milestones`, { milestones: terms.milestones }));
+  await must('the sale is submitted to the trader', answer(buyer.s, 'POST', `/v1/deals/${sale.id}/submit`, {}));
+  const d = await repo.get(sale.id);
+  // A purchase links only to a SecureX sale (B2B_SALE_NOT_LINKABLE): a deployment settling elsewhere cannot run this.
+  if (d?.settlementChain !== 'securex') throw new Error(`the sale does not settle on SecureX (${d?.settlementChain})`);
+  return sale.id as string;
+}
+
+/** The trader buys for the sale and submits the purchase; the supplier accepts it with `acceptBody` (their payout channel). */
+async function linkedPair(trader: Person, supplier: Person, saleId: string, acceptBody: Record<string, unknown>, terms: Terms): Promise<string> {
+  const purchase = await must('the trader buys for the sale', answer(trader.s, 'POST', `/v1/deals/${saleId}/purchase`, {
+    supplierId: supplier.s.userId, amounts: terms.amounts,
+  }), (r) => r.status === 201 && r.body?.b2bRole === 'PURCHASE' && r.body?.state === 'DRAFT');
+  await must('the trader submits the purchase', answer(trader.s, 'POST', `/v1/deals/${purchase.id}/submit`, {}));
+  await must('the supplier accepts the purchase with their payout channel', answer(supplier.s, 'POST', `/v1/deals/${purchase.id}/accept`, acceptBody),
+    (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
+  return purchase.id as string;
+}
+
+/** The return permit of a party's deal address (payout or refund), signed with their deal key; undefined when none is needed. */
+async function permit(p: Person, dealId: string) {
+  const r = await p.s.call('GET', `/v1/deals/${dealId}/securex/return-permit`);
+  if (!r.needed) return undefined;
+  const w = await dealWallet(p.vault, dealId);
+  return { signature: await w.signTypedData(r.payload.domain, r.payload.types, r.payload.value), deadline: r.deadline };
+}
+
+/** The trader accepts the sale: the activation signature, and on a public sale the payout channel (`extra`) and the payout permit. */
+async function traderAccepts(trader: Person, saleId: string, extra: Record<string, unknown> = {}, publicSale = false) {
+  await registerKey(trader.s, trader.vault, saleId);
+  const { signature } = await signStep(trader.s, trader.vault, saleId, 'activate');
+  const payoutPermit = publicSale ? await permit(trader, saleId) : undefined;
+  return answer(trader.s, 'POST', `/v1/deals/${saleId}/accept`, { signature, ...extra, ...(payoutPermit ? { payoutPermit } : {}) });
+}
+
+/** SettlX proposes finalisation; the end buyer co-signs (activation and the funding permit) and the sale is ACTIVE. */
+async function finalise(op: Session, buyer: Person, saleId: string) {
+  await must('SettlX proposes finalisation', answer(op, 'POST', `/v1/deals/${saleId}/finalise/propose`, {}));
+  const act = await signStep(buyer.s, buyer.vault, saleId, 'activate');
+  const fundingPermit = await signStep(buyer.s, buyer.vault, saleId, 'permit');
+  return must('the end buyer co-signs: the sale is ACTIVE', answer(buyer.s, 'POST', `/v1/deals/${saleId}/finalise/cosign`, {
+    activateSignature: act.signature, permitSignature: fundingPermit.signature, permitDeadline: fundingPermit.deadline,
+  }), (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+}
+
+interface Pair {
+  buyer: Person; trader: Person; supplier: Person;
+  saleId: string; purchaseId: string;
+  /** The sale's fee before the purchase was linked: the base deal fee. */
+  baseFeeBps: number;
+  /** A public supplier's wallet, or null. */
+  wallet: string | null;
+}
+
+/** The trader claims, the end buyer accepts, SettlX proposes and the end buyer co-signs the release of `seq`. */
+async function release(op: Session, p: Pick<Pair, 'buyer' | 'trader' | 'saleId'>, seq: number) {
+  await must(`the trader claims milestone ${seq}`, answer(p.trader.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/claim`, {}));
+  await must(`the end buyer accepts milestone ${seq}`, answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/accept`, {}));
+  await must(`SettlX proposes releasing milestone ${seq}`, answer(op, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/release/propose`, {}));
+  const sig = await signStep(p.buyer.s, p.buyer.vault, p.saleId, `release-${seq}`);
+  await must(`the end buyer co-signs: milestone ${seq} released`, answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/release/cosign`, { signature: sig.signature }),
+    (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+}
+
+/** A wallet on `chain` that can be paid: on Stellar an account that exists and trusts USDC, on an EVM chain any fresh address. */
+const walletOn = async (chain: string) => (chain.startsWith('stellar-') ? devnetReceiver(stellarRail()!) : ethers.Wallet.createRandom().address);
+/** EVM addresses compare whatever their checksum case; Stellar keys as they are. */
+const sameWallet = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && (a.startsWith('0x') ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * A secure sale linked to a purchase, accepted and activated. The supplier is secure (ACCOUNT) or public, paid to a
+ * wallet on `chain` (WALLET). `beforeFinalise` runs once the trader accepted the sale, before the end buyer funds it.
+ */
+async function securePair(op: Session, tag: string, supplierMode: 'SECURE' | 'PUBLIC', terms: Terms, chain: Network | null = null,
+  beforeFinalise?: (p: Pair) => Promise<void>): Promise<Pair> {
+  const buyer = await person(op, 'BUYER', `${tag}-buyer`, 'SECURE');
+  const trader = await person(op, 'SELLER', `${tag}-trader`, 'SECURE');
+  const supplier = await person(op, 'SELLER', `${tag}-supplier`, supplierMode);
+  await makeTrader(op, trader);
+  await must('test money for the end buyer', answer(buyer.s, 'POST', '/v1/account/devnet-topup', {}));
+  const saleId = await proposedSale(buyer, trader, { rail: 'CRYPTO' }, terms);
+  const baseFeeBps = Number((await repo.get(saleId))!.feeBps);
+  const wallet = supplierMode === 'PUBLIC' ? await walletOn(chain!) : null;
+  const purchaseId = await linkedPair(trader, supplier, saleId, wallet ? { sellerPayoutWallet: wallet, chain } : {}, terms);
+  const channel = (await repo.linkOfPurchase(purchaseId))?.supplierChannel;
+  check(`the supplier is paid ${wallet ? 'to their wallet (WALLET)' : 'into their SecureX account (ACCOUNT)'}`, channel === (wallet ? 'WALLET' : 'ACCOUNT'), String(channel));
+  const p: Pair = { buyer, trader, supplier, saleId, purchaseId, baseFeeBps, wallet };
+  await must('the trader accepts the sale', traderAccepts(trader, saleId), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
+  // The account sweep collects the trader's deal address with their return permit, given once.
+  const rp = await permit(trader, saleId);
+  if (rp) await trader.s.call('POST', `/v1/deals/${saleId}/securex/return-permit`, rp);
+  if (beforeFinalise) await beforeFinalise(p);
+  await registerKey(buyer.s, buyer.vault, saleId);
+  await finalise(op, buyer, saleId);
+  const [purchase, link] = [await repo.get(purchaseId), await repo.linkOfPurchase(purchaseId)];
+  check('the purchase went ACTIVE with its sale, the link too', purchase?.state === 'ACTIVE' && link?.state === 'ACTIVE', `${purchase?.state} ${link?.state}`);
+  return p;
+}
+
+// ---- money, as the ledger and the link hold it ------------------------------------------------------------------------
+
+const entriesOf = (userId: string) => db.select().from(schema.accountEntries).where(eq(schema.accountEntries.userId, userId));
+/** Ledger amounts summed in base units: no float ever adds money here. */
+const sumOf = (rows: Array<{ amount: string | number }>) => rows.reduce((s, r) => s + ethers.parseUnits(String(r.amount), LEDGER), 0n);
+const ledger = (v: bigint) => ethers.formatUnits(v, LEDGER);
+
+/** A secure pair's money: the supplier's B2B_SUPPLIER credits, the trader's DEAL_RETURN on the sale, what the link holds. */
+async function pairMoney(p: Pair) {
+  const [s, t, link] = await Promise.all([entriesOf(p.supplier.s.userId!), entriesOf(p.trader.s.userId!), repo.linkOfPurchase(p.purchaseId)]);
+  const sup = s.filter((r) => r.kind === 'B2B_SUPPLIER');
+  return {
+    supplier: sumOf(sup), supplierRows: sup.length, supplierDeals: [...new Set(sup.map((r) => r.dealId))],
+    trader: sumOf(t.filter((r) => r.kind === 'DEAL_RETURN' && r.dealId === p.saleId)),
+    held: link ? BigInt(link.b2bHeld) : null, linkState: link?.state ?? null,
+  };
+}
+type PairMoney = Awaited<ReturnType<typeof pairMoney>>;
+const showMoney = (m: PairMoney) => `supplier ${ledger(m.supplier)} in ${m.supplierRows} row(s), trader ${ledger(m.trader)}, held ${m.held ?? 'no link'}, link ${m.linkState}`;
+
+/**
+ * Samples a secure pair's money every 3 s while it runs: the trader is never credited more than the margins of the
+ * milestones released (spec §4: the supplier is paid first, so the trader is never paid the supplier's money),
+ * and the most money the link held. `allow(seq)` is called before a release is sent: the sweep may credit the trader
+ * as soon as the tranche is on chain, before the call returns.
+ */
+class PairWatch {
+  private allowed = 0n;
+  breach: string | null = null;
+  maxHeld = 0n;
+  private timer: ReturnType<typeof setInterval>;
+  constructor(private p: Pair, private sp: Split) { this.timer = setInterval(() => { void this.sample(); }, 3000); }
+  allow(seq: number) { this.allowed += this.sp.get(seq)!.margin; }
+  private async sample() {
+    try {
+      const m = await pairMoney(this.p);
+      // Read after the money: the bound only grows, so a later bound never wrongs an earlier balance.
+      const bound = this.allowed;
+      if (m.trader > bound && !this.breach) this.breach = `trader ${ledger(m.trader)} with only ${ledger(bound)} of margins released (${showMoney(m)})`;
+      if (m.held !== null && m.held > this.maxHeld) this.maxHeld = m.held;
+    } catch { /* a failed sample says nothing either way */ }
+  }
+  stop() { clearInterval(this.timer); }
+}
+
+/** The purchase COMPLETED and its link CLOSED with nothing held: spec §4 "Completion". */
+async function completed(p: Pair) {
+  const done = await waitFor(async () => ({ deal: await repo.get(p.purchaseId), link: await repo.linkOfPurchase(p.purchaseId) }),
+    (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
+  check('the purchase is COMPLETED, its link CLOSED', !done.timedOut, `${done.value.deal?.state} / ${done.value.link?.state}`);
+  check('nothing is left held on the link', done.value.link?.b2bHeld === '0', String(done.value.link?.b2bHeld));
+}
+
+// ===========================================================================
+
+/** What each party reads of a pair (spec §3): the end buyer nothing of the purchase, the supplier no sale amount or id. */
+async function visibility(p: Pair, decimals: number) {
+  const { buyer, trader, supplier, saleId, purchaseId } = p;
+  const has = (x: unknown, id: string | null) => !!id && JSON.stringify(x ?? null).includes(id);
+  const listed = async (s: Session) => ((await s.call('GET', '/v1/deals?limit=200')).items ?? []).map((d: any) => d.id) as string[];
+  const audit = async (s: Session, id: string) => (await must('the audit trail is read', answer(s, 'GET', `/v1/deals/${id}/audit`))).events ?? [];
+
+  // ---- the end buyer -------------------------------------------------------------------------------------------
+  const bView = await must('the end buyer reads the sale', answer(buyer.s, 'GET', `/v1/deals/${saleId}`));
+  check('the end buyer sees a back-to-back sale and no pair details', bView.backToBack === true && bView.b2b === undefined,
+    JSON.stringify({ backToBack: bView.backToBack, b2b: bView.b2b }));
+  check("nothing in the end buyer's sale names the purchase or the supplier", !has(bView, purchaseId) && !has(bView, supplier.s.userId));
+  await refusedWith('the purchase is not found for the end buyer', 404, null, answer(buyer.s, 'GET', `/v1/deals/${purchaseId}`));
+  check("the end buyer's deal list holds the sale and not the purchase", (await listed(buyer.s)).includes(saleId) && !(await listed(buyer.s)).includes(purchaseId));
+  const saleTrail = await audit(buyer.s, saleId);
+  check("the sale's history names neither the purchase nor the supplier", saleTrail.length > 0 && !has(saleTrail, purchaseId) && !has(saleTrail, supplier.s.userId));
+
+  // ---- the supplier ------------------------------------------------------------------------------------------------
+  const sView = await must('the supplier reads the purchase', answer(supplier.s, 'GET', `/v1/deals/${purchaseId}`));
+  const b = sView.b2b ?? {};
+  const allowed = new Set(['side', 'covered', 'requiredChain', 'supplierChannel', 'milestones', 'payouts']);
+  check('the supplier sees their side of the pair only: no sale id, sale state or margins',
+    b.side === 'PURCHASE' && Object.keys(b).every((k) => allowed.has(k)), JSON.stringify(Object.keys(b)));
+  check('the purchase is covered in escrow once the sale is active', b.covered === true, String(b.covered));
+  check('per milestone, the sale status and inspection outcome only, all WAITING',
+    Array.isArray(b.milestones) && b.milestones.length === 2
+      && b.milestones.every((m: any) => Object.keys(m).sort().join() === 'inspectionOutcome,saleStatus,seq' && m.saleStatus === 'WAITING'),
+    JSON.stringify(b.milestones));
+  check("nothing in the supplier's purchase names the sale or the end buyer", !has(sView, saleId) && !has(sView, buyer.s.userId));
+  await refusedWith('the sale is not found for the supplier', 404, null, answer(supplier.s, 'GET', `/v1/deals/${saleId}`));
+  check("the supplier's deal list holds the purchase and not the sale", (await listed(supplier.s)).includes(purchaseId) && !(await listed(supplier.s)).includes(saleId));
+  const purchaseTrail = await audit(supplier.s, purchaseId);
+  check("the purchase's history names neither the sale nor the end buyer", purchaseTrail.length > 0 && !has(purchaseTrail, saleId) && !has(purchaseTrail, buyer.s.userId));
+
+  // ---- the trader --------------------------------------------------------------------------------------------------
+  const sp = splitOf(SECURE_TERMS, decimals);
+  const tSale = await must('the trader reads the sale', answer(trader.s, 'GET', `/v1/deals/${saleId}`));
+  const margins = (tSale.b2b?.margins ?? []) as Array<{ seq: number; margin: string }>;
+  check('the trader sees the purchase and the margin of each milestone (100.00 and 50.00)',
+    tSale.b2b?.side === 'SALE' && tSale.b2b?.purchaseDealId === purchaseId && margins.length === 2
+      && margins.every((m) => ethers.parseUnits(String(m.margin), decimals) === sp.get(m.seq)?.margin),
+    JSON.stringify(tSale.b2b));
+  const tPurchase = await must('the trader reads the purchase', answer(trader.s, 'GET', `/v1/deals/${purchaseId}`));
+  check('and from the purchase, its sale', tPurchase.b2b?.saleDealId === saleId, JSON.stringify(tPurchase.b2b?.saleDealId));
+  const tList = await listed(trader.s);
+  check("the trader's deal list holds both deals", tList.includes(saleId) && tList.includes(purchaseId));
+}
+
+/** The trader forwards a purchase document to the sale (spec §3 "Documents"): a new row on the sale, the same SHA-256. */
+async function forwardDocument(p: Pair) {
+  const sha256 = randomBytes(32).toString('hex');
+  const doc = await must('the supplier anchors an invoice on the purchase', answer(p.supplier.s, 'POST', `/v1/deals/${p.purchaseId}/documents`, {
+    filename: `supplier-invoice-${sha256.slice(0, 8)}.pdf`, sha256,
+  }), (r) => r.status === 201 && !!r.body?.id);
+  const forward = (s: Session) => answer(s, 'POST', `/v1/deals/${p.purchaseId}/documents/${doc.id}/forward`, {});
+  await refusedWith('the supplier cannot forward it to the sale', 404, null, forward(p.supplier.s));
+  await refusedWith('nor can the end buyer', 404, null, forward(p.buyer.s));
+  const copy = await must('the trader forwards it to the sale', forward(p.trader.s), (r) => r.status === 201);
+  check('a new document on the sale, same SHA-256, anchored by the trader',
+    copy.dealId === p.saleId && copy.id !== doc.id && copy.sha256 === sha256 && copy.uploadedBy === p.trader.s.userId,
+    JSON.stringify({ dealId: copy.dealId, sha256: copy.sha256, uploadedBy: copy.uploadedBy }));
+  const docs = await must("the end buyer lists the sale's documents", answer(p.buyer.s, 'GET', `/v1/deals/${p.saleId}/documents`));
+  check('the end buyer sees the forwarded document', (docs ?? []).some((d: any) => d.sha256 === sha256 && d.id === copy.id));
+  const trail = await repo.getAudit(p.purchaseId);
+  check('B2B_DOCUMENT_FORWARDED is on the purchase', trail.some((e: any) => e.eventType === 'B2B_DOCUMENT_FORWARDED' && e.payload?.documentId === doc.id));
+}
+
+/** The steps that need an escrow, or edit milestones, do not apply to a purchase (B2B_PURCHASE_MANAGED). */
+async function managedRefusals(op: Session, p: Pair) {
+  await refusedWith('SettlX cannot propose finalising a purchase', 409, 'B2B_PURCHASE_MANAGED',
+    answer(op, 'POST', `/v1/deals/${p.purchaseId}/finalise/propose`, {}));
+  await refusedWith('nor refunding it', 409, 'B2B_PURCHASE_MANAGED', answer(op, 'POST', `/v1/deals/${p.purchaseId}/refund/propose`, {}));
+  await refusedWith("the trader cannot edit the purchase's milestones", 409, 'B2B_PURCHASE_MANAGED',
+    answer(p.trader.s, 'PUT', `/v1/deals/${p.purchaseId}/milestones`, { milestones: TWO }));
+}
+
+async function scenarioA(op: Session, fees: any, decimals: number): Promise<Pair> {
+  console.log('\n== A: a secure pair, secure supplier, released in order ==');
+  const p = await securePair(op, 'A', 'SECURE', SECURE_TERMS, null, async (q) => {
+    await refusedWith('once the trader accepted the sale, the purchase cannot be cancelled alone', 409, 'B2B_PAIR_LOCKED',
+      answer(q.trader.s, 'POST', `/v1/deals/${q.purchaseId}/cancel`, {}));
+  });
+  note(`sale ${p.saleId}, purchase ${p.purchaseId}`);
+
+  // ---- the fee: base + back-to-back, taken by the escrow --------------------------------------------------------
+  const sale = (await repo.get(p.saleId))!;
+  const b2bBps = Math.max(0, Math.min(Number(fees.b2bFeeBps), 1000 - p.baseFeeBps));
+  check(`the sale fee is the base fee plus the back-to-back fee (${p.baseFeeBps} + ${b2bBps} bps)`,
+    Number(sale.feeBps) === p.baseFeeBps + b2bBps && Number(sale.b2bFeeBps) === b2bBps,
+    `${sale.feeBps} (b2b ${sale.b2bFeeBps}), setting ${fees.b2bFeeBps}`);
+  const onChain = await securex()!.sx.readDeal(chainDealId(p.saleId));
+  const fee = amountsOf({ totalAmount: sale.totalAmount, feeBps: p.baseFeeBps + b2bBps }, decimals).fee;
+  check('the escrow took that fee at activation', onChain.fee === fee, `${ethers.formatUnits(onChain.fee, decimals)} vs ${ethers.formatUnits(fee, decimals)}`);
+  const view = await p.buyer.s.call('GET', `/v1/deals/${p.saleId}`);
+  // Two fee lines in seven-decimal units, as the deal page shows them, rounded down.
+  const line = (bps: number) => (ethers.parseUnits(SECURE_TERMS.total, 7) * BigInt(bps)) / 10_000n;
+  check('the end buyer sees two fee lines: the deal fee and the back-to-back fee',
+    ethers.parseUnits(String(view.feeAmount), 7) === line(p.baseFeeBps) && ethers.parseUnits(String(view.b2bFeeAmount), 7) === line(b2bBps),
+    `${view.feeAmount} + ${view.b2bFeeAmount}`);
+
+  await visibility(p, decimals);
+  await forwardDocument(p);
+  await managedRefusals(op, p);
+
+  // ---- two releases in order: the supplier first, the trader the rest -------------------------------------------------
+  const sp = splitOf(SECURE_TERMS, LEDGER);
+  const watch = new PairWatch(p, sp);
+  try {
+    for (const seq of [1, 2]) {
+      watch.allow(seq);
+      await release(op, p, seq);
+      const want = owedFor(sp, [1, 2].filter((s) => s <= seq));
+      const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader, ROW_WAIT_MS);
+      check(`after milestone ${seq}: the supplier's account holds ${ledger(want.supplier)} (B2B_SUPPLIER), the trader's ${ledger(want.trader)} (DEAL_RETURN)`,
+        !got.timedOut, showMoney(got.value));
+    }
+  } finally { watch.stop(); }
+  check('the trader was never paid ahead of the margins released', !watch.breach, watch.breach ?? '');
+  const m = await pairMoney(p);
+  check("the supplier's two credits are on the purchase, never on the sale", m.supplierRows === 2 && m.supplierDeals.length === 1 && m.supplierDeals[0] === p.purchaseId,
+    JSON.stringify(m.supplierDeals));
+  check('the escrow settled the sale', (await securex()!.sx.readDeal(chainDealId(p.saleId))).state === 'Settled');
+  await completed(p);
+  const sView = await p.supplier.s.call('GET', `/v1/deals/${p.purchaseId}`);
+  check("the supplier's view: both milestones PAID, both payouts PAID",
+    (sView.b2b?.milestones ?? []).every((x: any) => x.saleStatus === 'PAID') && (sView.b2b?.payouts ?? []).length === 2
+      && (sView.b2b?.payouts ?? []).every((x: any) => x.status === 'PAID' && x.channel === 'ACCOUNT'),
+    JSON.stringify(sView.b2b));
+  return p;
+}
+
+async function scenarioH(op: Session) {
+  console.log('\n== H: released out of order, the purchase disputed on the way ==');
+  const p = await securePair(op, 'H', 'SECURE', SECURE_TERMS);
+  const sp = splitOf(SECURE_TERMS, LEDGER);
+  const watch = new PairWatch(p, sp);
+  try {
+    // Milestone 2 first: the escrow keeps no milestone order, so the split must not either.
+    watch.allow(2);
+    await release(op, p, 2);
+    // Milestone 1 is then released at once, while milestone 2's tranche may still sit uncollected or unsplit.
+    await must('the trader claims milestone 1', answer(p.trader.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/claim`, {}));
+    await must('the end buyer accepts milestone 1', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/accept`, {}));
+    await must('SettlX proposes releasing milestone 1, before any dispute', answer(op, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/propose`, {}));
+    await must('the trader disputes purchase milestone 1', answer(p.trader.s, 'POST', `/v1/deals/${p.purchaseId}/milestones/1/dispute`, {
+      reason: 'E2E: the supplier documents do not comply',
+    }), (r) => r.status === 200 && r.body?.state === 'DISPUTED');
+    // Co-signs carry no signature: a refusal that did not hold would then still release nothing.
+    const cosign = (s: Session) => answer(s, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/cosign`, {});
+    await refusedWith('the end buyer co-signing is told only that SettlX cannot sign yet', 409, 'B2B_RELEASE_HELD', cosign(p.buyer.s));
+    await refusedWith('the trader co-signing is told the purchase milestone is disputed', 409, 'B2B_PURCHASE_DISPUTED', cosign(p.trader.s));
+    await refusedWith("SettlX's own new proposal is refused", 409, 'B2B_PURCHASE_DISPUTED',
+      answer(op, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/propose`, {}));
+    const bMs = await p.buyer.s.call('GET', `/v1/deals/${p.saleId}/milestones`);
+    check('the sale milestone itself is not disputed: the dispute is on the purchase', bMs.find((x: any) => x.seq === 1)?.state === 'ACCEPTED',
+      JSON.stringify(bMs.map((x: any) => [x.seq, x.state])));
+    await refusedWith('the trader cannot close the dispute (SettlX only)', null, null, answer(p.trader.s, 'POST', `/v1/deals/${p.purchaseId}/milestones/1/resolve`, {}));
+    await must('SettlX closes the dispute: purchase milestone 1 back to PENDING', answer(op, 'POST', `/v1/deals/${p.purchaseId}/milestones/1/resolve`, {}),
+      (r) => r.status === 200 && r.body?.state === 'PENDING');
+    watch.allow(1);
+    const sig = await signStep(p.buyer.s, p.buyer.vault, p.saleId, 'release-1');
+    await must('the end buyer co-signs: milestone 1 released', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/cosign`, { signature: sig.signature }),
+      (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+    const want = owedFor(sp, [1, 2]);
+    const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader && m.held === 0n, ROW_WAIT_MS);
+    check(`the supplier's account holds ${ledger(want.supplier)}, the trader's ${ledger(want.trader)}, nothing held`, !got.timedOut, showMoney(got.value));
+  } finally { watch.stop(); }
+  check('the trader was never paid ahead of the margins released', !watch.breach, watch.breach ?? '');
+  // Held money comes only from a release landing between a collection and its split: a race this script cannot force.
+  if (watch.maxHeld > 0n) note(`money was held on the link on the way (up to ${watch.maxHeld} base units) and then paid out`);
+  else note('no money was held on the link this run: each tranche was split before the other landed');
+  await completed(p);
+}
+
+async function scenarioE(op: Session) {
+  console.log('\n== E: a secure sale refunded after its first release ==');
+  const p = await securePair(op, 'E', 'SECURE', SECURE_TERMS);
+  const sp = splitOf(SECURE_TERMS, LEDGER);
+  await release(op, p, 1);
+  await must('SettlX proposes a refund', answer(op, 'POST', `/v1/deals/${p.saleId}/refund/propose`, {}));
+  const sig = await signStep(p.buyer.s, p.buyer.vault, p.saleId, 'refund');
+  await must('the end buyer co-signs: the sale is REFUNDED', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/refund/cosign`, { signature: sig.signature }),
+    (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+  // The refund route closes the purchase; if that failed, the rails pass's repair closes it (b2b/eraser.ts).
+  const closed = await waitFor(async () => ({
+    deal: await repo.get(p.purchaseId), link: await repo.linkOfPurchase(p.purchaseId), ms: await repo.listMilestones(p.purchaseId),
+  }), (x) => x.deal?.state === 'REFUNDED' && x.link?.state === 'CLOSED' && x.ms.find((m) => m.seq === 1)?.state === 'PAID', ROW_WAIT_MS);
+  const ms = closed.value.ms.map((m) => `${m.seq}:${m.state}`).join(' ');
+  check('the purchase is REFUNDED, its link CLOSED', closed.value.deal?.state === 'REFUNDED' && closed.value.link?.state === 'CLOSED',
+    `${closed.value.deal?.state} / ${closed.value.link?.state}`);
+  check('purchase milestone 2 REFUNDED, milestone 1 PAID (released before the refund)',
+    closed.value.ms.find((m) => m.seq === 2)?.state === 'REFUNDED' && closed.value.ms.find((m) => m.seq === 1)?.state === 'PAID', ms);
+  const want = owedFor(sp, [1]);
+  const paid = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader, ROW_WAIT_MS);
+  check(`the supplier was paid for milestone 1 (${ledger(want.supplier)}), the trader its margin (${ledger(want.trader)})`, !paid.timedOut, showMoney(paid.value));
+  await new Promise((r) => setTimeout(r, QUIET_MS));
+  const after = await pairMoney(p);
+  check('and nothing more: one supplier payment, nothing held', after.supplierRows === 1 && after.supplier === want.supplier && after.held === 0n, showMoney(after));
+}
+
+async function scenarioF(op: Session) {
+  console.log('\n== F: refusals ==');
+  const buyer = await person(op, 'BUYER', 'F-buyer', 'SECURE');
+  const trader = await person(op, 'SELLER', 'F-trader', 'SECURE');
+  const supplier = await person(op, 'SELLER', 'F-supplier', 'SECURE');
+  // Public, as SettlX makes people: no mode switch for someone whose identity was never checked.
+  const noKyc = await person(op, 'SELLER', 'F-nokyc', 'PUBLIC', { kyc: false });
+  await refusedWith('SettlX cannot make a trader of someone without approved KYC', 409, 'TRADER_KYC_REQUIRED',
+    answer(op, 'PUT', `/v1/admin/people/${noKyc.s.userId}/trader`, { trader: true }));
+  const saleId = await proposedSale(buyer, trader, { rail: 'CRYPTO' }, SECURE_TERMS);
+  const sale0 = (await repo.get(saleId))!;
+  const buy = (body: Record<string, unknown>) => answer(trader.s, 'POST', `/v1/deals/${saleId}/purchase`, body);
+  await refusedWith('a seller who is not a trader cannot buy for the sale', 403, 'TRADER_REQUIRED', buy({ supplierId: supplier.s.userId, amounts: SECURE_TERMS.amounts }));
+  await makeTrader(op, trader);
+  await refusedWith('the end buyer cannot be the supplier', 409, 'B2B_SUPPLIER_INVALID', buy({ supplierId: buyer.s.userId, amounts: SECURE_TERMS.amounts }));
+  await refusedWith('one amount for a two-milestone sale is refused', 400, 'B2B_MILESTONES_MISMATCH',
+    buy({ supplierId: supplier.s.userId, amounts: [{ seq: 1, amount: '500.00' }] }));
+  await refusedWith('an amount above its sale tranche (600.01 of 600.00) is refused', 409, 'B2B_MARGIN_NEGATIVE',
+    buy({ supplierId: supplier.s.userId, amounts: [{ seq: 1, amount: '600.01' }, { seq: 2, amount: '1.00' }] }));
+  const purchase = await must('the trader buys for the sale', buy({ supplierId: supplier.s.userId, amounts: SECURE_TERMS.amounts }), (r) => r.status === 201);
+  await refusedWith('a second purchase for the same sale is refused', 409, 'B2B_SALE_NOT_LINKABLE', buy({ supplierId: supplier.s.userId, amounts: SECURE_TERMS.amounts }));
+  await must('the trader submits the purchase', answer(trader.s, 'POST', `/v1/deals/${purchase.id}/submit`, {}));
+  await refusedWith('the trader cannot accept the sale before the supplier accepted the purchase', 409, 'B2B_PURCHASE_NOT_ACCEPTED', traderAccepts(trader, saleId));
+  await refusedWith('SettlX cannot revoke a trader with an open pair', 409, 'TRADER_HAS_OPEN_PAIRS',
+    answer(op, 'PUT', `/v1/admin/people/${trader.s.userId}/trader`, { trader: false }));
+  await must('the trader cancels the purchase alone, the sale still proposed', answer(trader.s, 'POST', `/v1/deals/${purchase.id}/cancel`, {}),
+    (r) => r.status === 200 && r.body?.state === 'CANCELLED');
+  const [sale, link] = [(await repo.get(saleId))!, await repo.linkOfPurchase(purchase.id)];
+  check('the link is CANCELLED and the sale is an ordinary deal again: its base fee, no back-to-back part, no role',
+    link?.state === 'CANCELLED' && Number(sale.b2bFeeBps) === 0 && Number(sale.feeBps) === Number(sale0.feeBps) && sale.b2bRole === null && sale.state === 'PROPOSED',
+    JSON.stringify({ link: link?.state, feeBps: sale.feeBps, b2bFeeBps: sale.b2bFeeBps, role: sale.b2bRole, state: sale.state }));
+  await must('with no pair open, SettlX revokes the trader status', answer(op, 'PUT', `/v1/admin/people/${trader.s.userId}/trader`, { trader: false }));
+  check('the seller is no longer a trader', (await repo.customerByUserId(trader.s.userId!))?.trader === false);
+}
+
+/** A public chain's withdrawals (securex_withdrawals) of one deal and purpose. */
+const withdrawalsOf = (dealId: string, purpose: string) => db.select().from(schema.securexWithdrawals)
+  .where(and(eq(schema.securexWithdrawals.dealId, dealId), eq(schema.securexWithdrawals.purpose, purpose)));
+type Withdrawal = Awaited<ReturnType<typeof withdrawalsOf>>[number];
+const showRows = (rows: Withdrawal[]) => rows.map((r) => `${r.purpose} m${r.milestoneSeq} ${r.gross} -> ${r.status}${r.error ? ` [${r.error}]` : ''}`).join('; ') || 'no rows';
+/** Why a wait for payouts ended without them PAID, said plainly. */
+function explainUnpaid(chain: string, rows: Withdrawal[]) {
+  for (const r of rows.filter((x) => x.status !== 'PAID')) {
+    if (r.status === 'REQUESTED' || r.status === 'BURNED') console.error(`       QUEUED ${r.purpose} m${r.milestoneSeq}: ${r.status}; the ${chain} hot wallet is probably waiting for a vault refill (see /v1/rails/reserves)`);
+    else console.error(`       ${r.status} ${r.purpose} m${r.milestoneSeq}: ${r.error ?? ''}`);
+  }
+}
+
+/** The supplier's B2B_SUPPLIER withdrawals of a purchase: one per milestone, to their wallet, less 0.2%, then PAID. */
+async function supplierWithdrawals(p: Pick<Pair, 'purchaseId'>, wallet: string, chain: string, sp: Split) {
+  const rows = await waitFor(() => withdrawalsOf(p.purchaseId, 'B2B_SUPPLIER'), (r) => r.length === sp.size, ROW_WAIT_MS);
+  check(`a B2B_SUPPLIER withdrawal per milestone on the purchase, to the supplier's wallet on ${chain}, for their amount less 0.2%`,
+    !rows.timedOut && rows.value.every((r) => r.party === 'SUPPLIER' && r.network === chain && sameWallet(r.destination, wallet)
+      && BigInt(r.gross) === sp.get(r.milestoneSeq!)?.supplier && BigInt(r.net) === withdrawNet(BigInt(r.gross))),
+    showRows(rows.value));
+  const paid = await waitFor(() => withdrawalsOf(p.purchaseId, 'B2B_SUPPLIER'), (r) => r.length === sp.size && r.every((x) => x.status === 'PAID' && !!x.payTx), PAYOUT_WAIT_MS);
+  check('every supplier withdrawal is PAID, with its transaction', !paid.timedOut, showRows(paid.value));
+  if (paid.timedOut) explainUnpaid(chain, paid.value);
+}
+
+async function scenarioB(op: Session, chain: Network, decimals: number) {
+  console.log(`\n== B: a secure sale, a public supplier paid on ${chain} ==`);
+  const p = await securePair(op, 'B', 'PUBLIC', CHAIN_TERMS, chain);
+  const purchase = await repo.get(p.purchaseId);
+  check("the supplier's wallet and chain are stamped on the purchase", sameWallet(purchase?.sellerPayoutWallet, p.wallet) && purchase?.chain === chain,
+    `${purchase?.sellerPayoutWallet} on ${purchase?.chain}`);
+  await release(op, p, 1);
+  await release(op, p, 2);
+  await supplierWithdrawals(p, p.wallet!, chain, splitOf(CHAIN_TERMS, decimals));
+  const want = owedFor(splitOf(CHAIN_TERMS, LEDGER), [1, 2]);
+  const tr = await waitFor(() => pairMoney(p), (m) => m.trader === want.trader, ROW_WAIT_MS);
+  check(`the trader's account holds the margins (${ledger(want.trader)}), the supplier's nothing (paid to the wallet)`,
+    !tr.timedOut && tr.value.supplier === 0n, showMoney(tr.value));
+  await completed(p);
+}
+
+async function scenarioC(op: Session, chain: Network, decimals: number) {
+  console.log(`\n== C: a public crypto pair on ${chain} ==`);
+  const buyer = await person(op, 'BUYER', 'C-buyer', 'PUBLIC');
+  const trader = await person(op, 'SELLER', 'C-trader', 'PUBLIC');
+  const supplier = await person(op, 'SELLER', 'C-supplier', 'PUBLIC');
+  await makeTrader(op, trader);
+  const saleId = await proposedSale(buyer, trader, { rail: 'CRYPTO', chain, buyerRefundWallet: await walletOn(chain) }, CHAIN_TERMS);
+  const supplierWallet = await walletOn(chain);
+  const traderWallet = await walletOn(chain);
+  // A public sale pays out on its own chain only: the supplier gives a wallet there and no chain of their choosing.
+  const purchaseId = await linkedPair(trader, supplier, saleId, { sellerPayoutWallet: supplierWallet }, CHAIN_TERMS);
+  const purchase = await repo.get(purchaseId);
+  check("the supplier's wallet is on the sale's chain", purchase?.chain === chain && sameWallet(purchase?.sellerPayoutWallet, supplierWallet), `${purchase?.chain}`);
+  await must('the trader accepts the sale with a payout wallet and the payout permit',
+    traderAccepts(trader, saleId, { sellerPayoutWallet: traderWallet }, true), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
+
+  // ---- the end buyer funds the sale from a deposit on its chain -------------------------------------------------
+  await registerKey(buyer.s, buyer.vault, saleId);
+  await must('SettlX proposes finalisation', answer(op, 'POST', `/v1/deals/${saleId}/finalise/propose`, {}));
+  const dep = await buyer.s.call('POST', `/v1/deals/${saleId}/securex/deposits`, {});
+  const paidIn = await buyer.s.call('POST', `/v1/deals/${saleId}/securex/deposits/${dep.id}/devnet-pay`, {});
+  note(`deposit of ${dep.amount} paid on ${chain}: ${paidIn.txHash}`);
+  const credited = await waitFor(() => buyer.s.call('GET', `/v1/deals/${saleId}/securex/deposits`),
+    (f: any) => (f.deposits ?? []).some((x: any) => x.id === dep.id && x.status === 'CREDITED'), CREDIT_WAIT_MS);
+  check("the deposit is credited to the end buyer's deal address", !credited.timedOut, JSON.stringify((credited.value.deposits ?? []).map((x: any) => x.status)));
+  if (credited.timedOut) throw new Error('the deposit was not credited');
+  // The refund permit first, as the app gives it: it takes the address's permit nonce, the funding permit the next.
+  const refundPermit = await permit(buyer, saleId);
+  if (refundPermit) await buyer.s.call('POST', `/v1/deals/${saleId}/securex/return-permit`, refundPermit);
+  const act = await signStep(buyer.s, buyer.vault, saleId, 'activate');
+  const fp = await signStep(buyer.s, buyer.vault, saleId, 'permit');
+  await must('the end buyer co-signs: the public sale is ACTIVE', answer(buyer.s, 'POST', `/v1/deals/${saleId}/finalise/cosign`, {
+    activateSignature: act.signature, refundPermit, permitSignature: fp.signature, permitDeadline: fp.deadline,
+  }), (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+  check('the purchase went ACTIVE with its sale', (await repo.get(purchaseId))?.state === 'ACTIVE');
+
+  // ---- two releases: the supplier's wallet first, the trader's the rest -------------------------------------------
+  const p = { buyer, trader, saleId, purchaseId };
+  await release(op, p, 1);
+  await release(op, p, 2);
+  const sp = splitOf(CHAIN_TERMS, decimals);
+  await supplierWithdrawals(p, supplierWallet, chain, sp);
+  const margin = owedFor(sp, [1, 2]).trader;
+  const traderRows = async () => ((await trader.s.call('GET', `/v1/deals/${saleId}/payouts`)).payouts ?? []).filter((r: any) => r.purpose === 'PUBLIC_PAYOUT');
+  const sum = (rows: any[]) => rows.reduce((s: bigint, r: any) => s + ethers.parseUnits(String(r.gross), decimals), 0n);
+  const tr = await waitFor(traderRows, (rows) => sum(rows) === margin, ROW_WAIT_MS);
+  check(`the trader's PUBLIC_PAYOUT rows are tranche minus purchase: ${ethers.formatUnits(margin, decimals)} in all, to their wallet`,
+    !tr.timedOut && tr.value.every((r: any) => sameWallet(r.destination, traderWallet) && r.network === chain), JSON.stringify(tr.value.map((r: any) => [r.gross, r.status])));
+  const trPaid = await waitFor(traderRows, (rows) => sum(rows) === margin && rows.every((r: any) => r.status === 'PAID'), PAYOUT_WAIT_MS);
+  check("the trader's payouts are PAID", !trPaid.timedOut, JSON.stringify(trPaid.value.map((r: any) => [r.gross, r.status, r.error])));
+  const buyerView = await buyer.s.call('GET', `/v1/deals/${saleId}/payouts`);
+  check("the end buyer's payout view shows their own refunds only, none of the trader's payouts",
+    (buyerView.payouts ?? []).every((r: any) => r.party === 'BUYER') && (buyerView.waitingForWallet ?? []).every((w: any) => w.party === 'BUYER'),
+    JSON.stringify((buyerView.payouts ?? []).map((r: any) => [r.party, r.purpose])));
+  await refusedWith("the supplier cannot read the sale's payouts", 404, null, answer(supplier.s, 'GET', `/v1/deals/${saleId}/payouts`));
+  const done = await waitFor(async () => ({ deal: await repo.get(purchaseId), link: await repo.linkOfPurchase(purchaseId) }),
+    (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
+  check('the purchase is COMPLETED, its link CLOSED, nothing held', !done.timedOut && done.value.link?.b2bHeld === '0',
+    `${done.value.deal?.state} / ${done.value.link?.state} / held ${done.value.link?.b2bHeld}`);
+}
+
+async function scenarioD(op: Session, delubac: Session, token: string) {
+  console.log('\n== D: a public fiat pair in EUR, one milestone ==');
+  const decimals = await securex()!.sx.withToken(token).tokenDecimals();
+  const today = () => new Date().toISOString().slice(0, 10);
+  const buyer = await person(op, 'BUYER', 'D-buyer', 'PUBLIC', { fiat: true });
+  const trader = await person(op, 'SELLER', 'D-trader', 'PUBLIC', { fiat: true });
+  const supplier = await person(op, 'SELLER', 'D-supplier', 'PUBLIC', { fiat: true });
+  await makeTrader(op, trader);
+  const saleId = await proposedSale(buyer, trader, { rail: 'FIAT', currency: 'EUR', buyerBankAccountId: buyer.accountId }, FIAT_TERMS);
+  const purchaseId = await linkedPair(trader, supplier, saleId, { sellerBankAccountId: supplier.accountId }, FIAT_TERMS);
+  check('the supplier is paid by wire to their verified account (WIRE)', (await repo.linkOfPurchase(purchaseId))?.supplierChannel === 'WIRE'
+    && (await repo.get(purchaseId))?.sellerBankAccountId === supplier.accountId);
+  await must('the trader accepts the sale to their verified account', traderAccepts(trader, saleId, { sellerBankAccountId: trader.accountId }, true),
+    (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
+
+  // ---- the wire: opened by the end buyer, confirmed by Delubac, issued to their deal address ------------------------
+  await registerKey(buyer.s, buyer.vault, saleId);
+  const refundPermit = await permit(buyer, saleId);
+  const wire = await must('the end buyer opens the wire with the refund permit', answer(buyer.s, 'POST', `/v1/deals/${saleId}/wire`, { refundPermit }),
+    (r) => r.status === 200 && !!r.body?.expected?.id);
+  const arrival = await must(`Delubac confirms the wire of ${wire.expected.amount} EUR`, answer(delubac, 'POST', `/v1/bank/expected/${wire.expected.id}/arrivals`, {
+    amount: wire.expected.amount, valueDate: today(), bankRef: `E2E-B2B-${Date.now().toString(36).toUpperCase()}`,
+  }), (r) => r.status === 201);
+  const issued = await waitFor(() => repo.getArrival(arrival.id), (a) => !!a?.issuedAt, ROW_WAIT_MS);
+  check("the arrival is issued to the end buyer's deal address", !issued.timedOut, JSON.stringify(issued.value && { status: issued.value.status }));
+  await finalise(op, buyer, saleId);
+  check('the purchase went ACTIVE with its sale', (await repo.get(purchaseId))?.state === 'ACTIVE');
+
+  // ---- the release: two wire orders --------------------------------------------------------------------------------
+  await release(op, { buyer, trader, saleId }, 1);
+  const sp = splitOf(FIAT_TERMS, decimals).get(1)!;
+  const orders = await waitFor(async () => [
+    ...(await repo.wireOrdersForDeal(saleId)).filter((o) => o.party === 'SELLER' && o.purpose === 'PAYOUT'),
+    ...(await repo.wireOrdersForDeal(purchaseId)).filter((o) => o.party === 'SUPPLIER' && o.purpose === 'PAYOUT'),
+  ], (o) => o.length === 2, ROW_WAIT_MS);
+  const show = JSON.stringify(orders.value.map((o) => [o.party, o.gross, o.status, o.heldReason]));
+  const sellerOrder = orders.value.find((o) => o.party === 'SELLER');
+  const supplierOrder = orders.value.find((o) => o.party === 'SUPPLIER');
+  check("two wire orders: the trader's on the sale, the supplier's on the purchase", !orders.timedOut && !!sellerOrder && !!supplierOrder, show);
+  check(`the supplier's: ${FIAT_TERMS.amounts[0].amount} EUR less 0.2% to their account, QUEUED`,
+    !!supplierOrder && BigInt(supplierOrder.gross) === sp.supplier && BigInt(supplierOrder.net) === wireOrderAmounts(sp.supplier, decimals).net
+      && supplierOrder.bankAccountId === supplier.accountId && supplierOrder.status === 'QUEUED', show);
+  check(`the trader's: the margin (${ethers.formatUnits(sp.margin, decimals)} EUR) less 0.2% to their account, QUEUED`,
+    !!sellerOrder && BigInt(sellerOrder.gross) === sp.margin && BigInt(sellerOrder.net) === wireOrderAmounts(sp.margin, decimals).net
+      && sellerOrder.bankAccountId === trader.accountId && sellerOrder.status === 'QUEUED', show);
+  const bWire = await buyer.s.call('GET', `/v1/deals/${saleId}/wire`);
+  check("the end buyer's wire view lists their own orders only", (bWire.orders ?? []).every((o: any) => o.party === 'BUYER'),
+    JSON.stringify((bWire.orders ?? []).map((o: any) => [o.party, o.purpose])));
+  for (const o of [supplierOrder, sellerOrder]) {
+    if (!o) continue;
+    await must(`Delubac sends the ${o.party} wire`, answer(delubac, 'POST', `/v1/bank/wire-orders/${o.id}/sent`, {
+      bankRef: `E2E-B2B-W-${o.id.slice(0, 8)}`, sentDate: today(),
+    }), (r) => r.status === 200 && r.body?.status === 'SENT');
+  }
+  const done = await waitFor(async () => ({ deal: await repo.get(purchaseId), link: await repo.linkOfPurchase(purchaseId) }),
+    (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
+  check('the purchase is COMPLETED, its link CLOSED', !done.timedOut, `${done.value.deal?.state} / ${done.value.link?.state}`);
+}
+
+/**
+ * A's pair erased (spec §5): the purchase first, its compliance record taken while the link was there, its link and
+ * payout rows gone with it, the supplier's ledger entries kept; then the sale, once its end buyer attested the share
+ * destroyed.
+ */
+async function scenarioG(a: Pair) {
+  console.log("\n== G: A's pair erased, the purchase first ==");
+  const w = await dealWallet(a.buyer.vault, a.saleId);
+  const r = await must('the end buyer reads the share-destroyed message of the settled sale', answer(a.buyer.s, 'GET', `/v1/deals/${a.saleId}/securex/erase`));
+  await must('and attests it', answer(a.buyer.s, 'POST', `/v1/deals/${a.saleId}/securex/erase`, {
+    signature: await w.signTypedData(r.payload.domain, r.payload.types, r.payload.value),
+  }));
+  const gone = await waitFor(() => repo.get(a.purchaseId), (d) => !!d?.erasedAt, ERASE_WAIT_MS);
+  check('the purchase is erased', !gone.timedOut, `${gone.value?.state}, erasedAt ${gone.value?.erasedAt}`);
+  if (gone.timedOut) return;
+  const purchaseAt = new Date(gone.value!.erasedAt!).getTime();
+  const saleNow = await repo.get(a.saleId);
+  check('the sale was not erased before it', !saleNow?.erasedAt || new Date(saleNow.erasedAt).getTime() >= purchaseAt, String(saleNow?.erasedAt));
+  const kept = await readCompliance(a.purchaseId, 'e2e-b2b.ts', 'end-to-end check that the erased purchase keeps its pair');
+  const pair = kept.state === 'kept' ? (kept.record as any)?.backToBack : null;
+  check("the purchase's compliance record holds the pair and both supplier payouts, PAID to the account",
+    pair?.role === 'PURCHASE' && pair?.saleDealId === a.saleId && pair?.supplierChannel === 'ACCOUNT' && (pair?.supplierPayouts ?? []).length === 2
+      && pair.supplierPayouts.every((x: any) => x.status === 'PAID' && x.channel === 'ACCOUNT' && String(x.ref ?? '').startsWith('b2b:')),
+    JSON.stringify(pair));
+  const [links, payouts] = await Promise.all([
+    db.select().from(schema.dealLinks).where(eq(schema.dealLinks.saleDealId, a.saleId)),
+    db.select().from(schema.b2bSupplierPayouts).where(eq(schema.b2bSupplierPayouts.saleDealId, a.saleId)),
+  ]);
+  check('its link and supplier payout rows went with it', links.length === 0 && payouts.length === 0, `${links.length} link(s), ${payouts.length} payout row(s)`);
+  const sView = await a.supplier.s.call('GET', `/v1/deals/${a.purchaseId}`);
+  check('the supplier learns only that the purchase was erased', !!sView.erasedAt && sView.b2b === undefined && sView.totalAmount === undefined,
+    JSON.stringify(Object.keys(sView)));
+  const money = await pairMoney(a);
+  check("the supplier's ledger entries are kept", money.supplier === owedFor(splitOf(SECURE_TERMS, LEDGER), [1, 2]).supplier, showMoney(money));
+  const sale = await waitFor(() => repo.get(a.saleId), (d) => !!d?.erasedAt, ERASE_WAIT_MS);
+  check('then the sale is erased, after its purchase', !sale.timedOut && new Date(sale.value!.erasedAt!).getTime() >= purchaseAt,
+    `purchase ${gone.value!.erasedAt}, sale ${sale.value?.erasedAt}`);
+}
+
+// ===========================================================================
+
+/** Whether `s`'s step-up routes pass without a ceremony: enforcement off, or grace and no passkey (requireStepUp). */
+async function stepUpWithoutKey(s: Session): Promise<{ ok: boolean; why: string }> {
+  const enforcement = process.env.STEP_UP_ENFORCEMENT ?? 'grace';
+  const sub = JSON.parse(Buffer.from(s.cookie.split('.')[1], 'base64url').toString()).sub as string;
+  const [passkey] = await db.select({ id: schema.authenticators.id }).from(schema.authenticators)
+    .where(and(eq(schema.authenticators.subjectId, sub), eq(schema.authenticators.kind, 'WEBAUTHN'))).limit(1);
+  return {
+    ok: enforcement === 'off' || (enforcement !== 'on' && !passkey),
+    why: `STEP_UP_ENFORCEMENT=${enforcement}, operator ${sub} ${passkey ? 'holds a passkey' : 'has no passkey'}`,
+  };
+}
+
+/** The public chain B and C pay out on: Sepolia when it runs here, else another EVM chain, else Stellar. */
+function publicChain(): Network | null {
+  const rails = availableRails();
+  return rails.find((n) => n === 'ethereum-sepolia') ?? rails.find((n) => n !== 'stellar-testnet')
+    ?? (rails.includes('stellar-testnet') && stellarRail() ? 'stellar-testnet' : null);
+}
+
+async function main() {
+  const cfg = securex();
+  if (!cfg) throw new Error('this host has no SecureX configuration');
+  console.log(`Back-to-back deals, end to end (escrow ${cfg.escrow})`);
+  const op = new Renewing(await operatorSession(), () => operatorSession());
+  const settlxStepUp = await stepUpWithoutKey(op);
+  check("SettlX's step-up routes (the trader switch, a dispute's resolve) run without a passkey at the keyboard", settlxStepUp.ok, settlxStepUp.why);
+  if (!settlxStepUp.ok) return;
+  const delubac = await operatorSession('DELUBAC').then((s) => new Renewing(s, () => operatorSession('DELUBAC'))).catch(() => null);
+  const decimals = await cfg.sx.tokenDecimals();
+  const fees = await op.call('GET', '/v1/admin/fees');
+  const chain = publicChain();
+  const run = async <T>(name: string, f: () => Promise<T>): Promise<T | null> => {
+    try { return await f(); } catch (e) { check(`${name}: went to the end`, false, String((e as Error).message ?? e)); return null; }
+  };
+
+  const a = await run('A', () => scenarioA(op, fees, decimals));
+  await run('H', () => scenarioH(op));
+  await run('E', () => scenarioE(op));
+  await run('F', () => scenarioF(op));
+  if (chain) {
+    await run('B', () => scenarioB(op, chain, decimals));
+    await run('C', () => scenarioC(op, chain, decimals));
+  } else {
+    console.log('\n== B, C ==');
+    skip('B and C: this deployment runs no public chain rail to pay a supplier or a public sale on');
+  }
+  const eur = await repo.fiatCurrency('EUR');
+  const bankStepUp = delubac ? await stepUpWithoutKey(delubac) : null;
+  if (!delubac) { console.log('\n== D =='); skip('D: no DELUBAC operator on this deployment to confirm the wire'); }
+  else if (!bankStepUp!.ok) { console.log('\n== D =='); skip(`D: the bank's step-up routes need a passkey ceremony here (${bankStepUp!.why})`); }
+  else if (!eur?.token) { console.log('\n== D =='); skip('D: EUR has no mirror token here (npm run fiat:token -- EUR)'); }
+  else await run('D', () => scenarioD(op, delubac, eur.token!));
+  // Last: the erasure waits out its grace period while the other scenarios run.
+  if (!a) { console.log('\n== G =='); skip('G: scenario A left no closed pair to erase'); }
+  else if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) {
+    console.log('\n== G ==');
+    skip(`G: erasing is off here (SECUREX_ERASE=${process.env.SECUREX_ERASE ?? 'unset'}, compliance records ${complianceEnabled() ? 'kept' : 'not kept'})`);
+  } else await run('G', () => scenarioG(a));
+
+  console.log('\n== not driven here ==');
+  console.log('  held money on a link, deterministically: it comes only from a release landing between a collection and its split (H notes whether it happened)');
+  console.log("  the refund repair pass on its own: it closes a purchase only when the refund route's own close failed (E accepts either)");
+  console.log('  the concurrent interleavings the repository locks against (a sale accepted while its purchase is cancelled, a split racing an erasure)');
+  console.log('  B2B_TRANCHE_DIVERTED: needs the trader to move a released tranche off their sale address with their own key');
+  console.log('  the screens: the trader switch, the back-to-back panel, the forward warning');
+  if (skips.length) {
+    console.log('\n== skipped ==');
+    for (const s of skips) console.log(`  SKIP ${s}`);
+  }
+  console.log(`\n${checks - failures} ok, ${failures} failed, ${skips.length} skipped`);
+}
+
+main()
+  .then(() => { console.log(failures === 0 ? '\nPASS' : `\nFAIL: ${failures} check(s)`); process.exit(failures === 0 ? 0 : 1); })
+  .catch((e) => { console.error('\nERROR', e); process.exit(1); });
