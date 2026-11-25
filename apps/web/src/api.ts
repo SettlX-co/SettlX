@@ -85,7 +85,8 @@ export type StepUpOperation =
   | { op: 'wire-sent'; orderId: string; bankRef: string }
   | { op: 'wire-returned'; orderId: string }
   | { op: 'admin-trader'; userId: string; trader: string }
-  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number };
+  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number }
+  | { op: 'b2b-record-release'; dealId: string; milestoneSeq: number };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -1381,6 +1382,9 @@ export const api = {
   setPersonTrader: (userId: string, trader: boolean) => withStepUp<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/trader`, { trader }),
   /** SettlX: close a dispute on a purchase milestone (step-up); it goes back to its earlier state. */
   resolvePurchaseDispute: (dealId: string, seq: number) => withStepUp<{ seq: number; state: string }>('POST', `/v1/deals/${dealId}/milestones/${seq}/resolve`, {}),
+  /** SettlX: record a sale release the escrow made whose bookkeeping failed (step-up), checked against the chain. */
+  recordSaleRelease: (dealId: string, seq: number, txHash: string) =>
+    withStepUp<{ seq: number; state: string }>('POST', `/v1/admin/deals/${dealId}/milestones/${seq}/record-release`, { txHash }),
   /**
    * Verify an account as the page showed it: `updatedAt` is the one the page
    * was given. Changed since: 409 BANK_ACCOUNT_CHANGED. Owner's KYC not

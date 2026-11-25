@@ -9,7 +9,7 @@ import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
 import type { AccountSplitDeps } from '../b2b/account-split';
 import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
-import { closePurchasesOfRefundedSales, eraseClosedPurchases } from '../b2b/eraser';
+import { cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, eraseClosedPurchases } from '../b2b/eraser';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -202,7 +202,9 @@ const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 100
  * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts),
  * then closed back-to-back purchases, which have no escrow (b2b/eraser.ts).
  * First, whether erasing is on or not, the purchase of a refunded sale the
- * refund route left open is closed (b2b/eraser.ts closePurchasesOfRefundedSales).
+ * refund route left open is closed (b2b/eraser.ts closePurchasesOfRefundedSales),
+ * and the purchase of a sale cancelled or sent back that its route left live is
+ * cancelled and unlinked (cancelPurchasesOfEndedSales).
  *
  * OFF unless SECUREX_ERASE=on and compliance records are kept. Anti-money-
  * laundering rules require who, when and how much to be kept for the legal
@@ -216,6 +218,14 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     log,
   });
   if (repaired.closed) log('refunded sales: purchases closed', repaired);
+  const undone = await cancelPurchasesOfEndedSales({
+    endedSales: () => repo.endedSalesWithLivePurchase(),
+    cancelPurchase: (id) => repo.cancelPurchaseOfSale(id, 'system'),
+    // As the cancel route records it: the platform log, which alone may name both deals.
+    unlinked: (saleDealId, purchaseDealId) => repo.recordAudit(null, 'system', 'B2B_UNLINKED', { purchaseDealId, saleDealId, by: 'REPAIR' }),
+    log,
+  });
+  if (undone.cancelled) log('cancelled sales: purchases cancelled', undone);
   if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
   const r = await eraseClosedDeals({
     candidates: async () => (await repo.closedUnerasedSecurexDeals())

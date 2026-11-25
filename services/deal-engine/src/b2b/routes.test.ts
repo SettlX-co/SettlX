@@ -267,3 +267,108 @@ describe('POST /v1/deals/:id/milestones/:seq/resolve', () => {
     expect((await resolve(world().deps, '0')).statusCode).toBe(400);
   });
 });
+
+describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
+  // The escrow released milestone 2 (400 of 1000) to the trader, and its bookkeeping failed afterwards: the sale is held
+  // (chain ahead of the database) until SettlX records it, as the release routes would have.
+  const SALE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+  const TX = '0x' + 'ab'.repeat(32);
+  const MS = [
+    { id: 'm1', seq: 1, pct: 60, state: 'RELEASED' },
+    { id: 'm2', seq: 2, pct: 40, state: 'ACCEPTED' },
+  ];
+  function world(over: { role?: string | null; ms?: typeof MS; chain?: bigint | Error; stepUp?: boolean; record?: Error } = {}) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const ms = over.ms ?? MS;
+    const deps = {
+      repo: {
+        get: async () => ({ id: SALE_ID, b2bRole: over.role === undefined ? 'SALE' : over.role, totalAmount: '1000.00', escrowContractId: '0xchainsale', settlementChain: 'securex' }),
+        listMilestones: async () => ms,
+        getMilestone: async (_id: string, seq: number) => ms.find((m) => m.seq === seq) ?? null,
+        recordAudit: async (dealId: string | null, actor: string, type: string, payload: unknown) => { calls.push(['audit', dealId, actor, type, payload]); },
+      },
+      requireAuth: async () => {},
+      requireSettlx: async (req: any) => { req.user = { role: 'OPERATOR', institution: 'SETTLX', sub: 'op-1' }; },
+      requireStepUp: async (_q: any, r: any, op: unknown) => {
+        calls.push(['stepUp', op]);
+        if (over.stepUp === false) { r.code(403).send({ error: 'step-up required' }); return false; }
+        return true;
+      },
+      personView: async () => ({}), loadDealForCaller: async () => null, decimals: async () => 6, newReference: () => 'r', emptyContext: {},
+      releasedToSeller: async () => {
+        calls.push(['chain']);
+        const c = over.chain ?? 1_000_000_000n;
+        if (c instanceof Error) throw c;
+        return c;
+      },
+      recordRelease: async (deal: any, m: any, txHash: string) => {
+        calls.push(['record', deal.id, { id: m.id, seq: m.seq }, txHash]);
+        if (over.record) throw over.record;
+      },
+    } as unknown as B2bRouteDeps;
+    return { deps, calls };
+  }
+  async function post(deps: B2bRouteDeps, seq = '2', body: unknown = { txHash: TX }) {
+    const app = Fastify();
+    registerB2bRoutes(app, deps);
+    const res = await app.inject({ method: 'POST', url: `/v1/admin/deals/${SALE_ID}/milestones/${seq}/record-release`, payload: body as any });
+    await app.close();
+    return res;
+  }
+
+  it('records the release the escrow made, with a step-up, as the release routes do, and logs it on the platform', async () => {
+    const w = world();
+    const res = await post(w.deps);
+    expect(res.statusCode).toBe(200);
+    expect(w.calls).toEqual([
+      ['chain'],
+      ['stepUp', { op: 'b2b-record-release', dealId: SALE_ID, milestoneSeq: 2 }],
+      ['record', SALE_ID, { id: 'm2', seq: 2 }, TX],
+      ['audit', null, 'op-1', 'B2B_RELEASE_RECORDED_BY_OPERATOR', {
+        saleDealId: SALE_ID, seq: 2, txHash: TX, chainReleased: '1000000000', dbReleased: '600000000',
+      }],
+    ]);
+  });
+
+  it('refuses a milestone already recorded as released, before reading the chain', async () => {
+    const w = world();
+    expect((await post(w.deps, '1')).statusCode).toBe(409);
+    expect(w.calls).toEqual([]);
+  });
+
+  it("refuses when the escrow has not released this milestone's tranche beyond what is recorded", async () => {
+    // 600 recorded, 400 for milestone 2: the escrow must have released at least 1000 to the seller.
+    const w = world({ chain: 999_999_999n });
+    const res = await post(w.deps);
+    expect(res.statusCode).toBe(409);
+    expect(w.calls).toEqual([['chain']]);
+  });
+
+  it('fails closed: an escrow that cannot be read records nothing', async () => {
+    const w = world({ chain: new Error('rpc down') });
+    const res = await post(w.deps);
+    expect(res.statusCode).toBe(502);
+    expect(w.calls).toEqual([['chain']]);
+  });
+
+  it('records nothing when the step-up is declined', async () => {
+    const w = world({ stepUp: false });
+    expect((await post(w.deps)).statusCode).toBe(403);
+    expect(w.calls.map((c) => c[0])).toEqual(['chain', 'stepUp']);
+  });
+
+  it('answers 502 and writes no audit when the bookkeeping fails again', async () => {
+    const w = world({ record: new Error('db down') });
+    expect((await post(w.deps)).statusCode).toBe(502);
+    expect(w.calls.map((c) => c[0])).toEqual(['chain', 'stepUp', 'record']);
+  });
+
+  it('is not found on a deal that is not a back-to-back sale, or for an unknown milestone; 400 for a bad number or hash', async () => {
+    expect((await post(world({ role: null }).deps)).statusCode).toBe(404);
+    expect((await post(world({ role: 'PURCHASE' }).deps)).statusCode).toBe(404);
+    expect((await post(world().deps, '3')).statusCode).toBe(404);
+    expect((await post(world().deps, '0')).statusCode).toBe(400);
+    expect((await post(world().deps, '2', { txHash: '0x12' })).statusCode).toBe(400);
+    expect((await post(world().deps, '2', {})).statusCode).toBe(400);
+  });
+});

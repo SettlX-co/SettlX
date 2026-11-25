@@ -2275,7 +2275,14 @@
       "save": "保存金额",
       "payouts": "供应商付款",
       "noPayouts": "尚未向供应商付款。",
-      "acceptAfter": "供应商接受采购后，您才能接受此销售。", "estimate": "此处的利润仅为估算，以服务器的计算为准。"
+      "acceptAfter": "供应商接受采购后，您才能接受此销售。", "estimate": "此处的利润仅为估算，以服务器的计算为准。",
+      "record": {
+        "title": "登记链上已完成的放款",
+        "hint": "仅用于托管已放款但记账失败的情况（平台警报 B2B_RELEASE_UNRECORDED）。SettlX 会先在链上核实托管已放出该里程碑的分期款，再予登记。",
+        "txHash": "放款交易哈希",
+        "button": "登记放款",
+        "done": "放款已登记。"
+      }
     },
     "purchase": {
       "title": "销售对应的采购",

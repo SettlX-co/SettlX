@@ -27,6 +27,11 @@ export interface SaleSplitRepo {
   port: B2bSplitPort;
   /** Released money left the address other than into the hot wallet: the platform audit event (B2B_TRANCHE_DIVERTED). */
   divertAlarm(saleDealId: string, missing: bigint): Promise<unknown>;
+  /**
+   * The escrow has released more to the seller than the database recorded for `RELEASE_UNRECORDED_PASSES` passes: the
+   * platform audit event (B2B_RELEASE_UNRECORDED), for an operator to record the release (b2b/routes.ts record-release).
+   */
+  releaseUnrecordedAlarm(saleDealId: string, chainReleased: bigint, dbReleased: bigint): Promise<unknown>;
   /** The purchase of a COMPLETED sale completes if its supplier was paid for every milestone (repo.completePurchaseOfSale). */
   completePurchase(saleDealId: string): Promise<unknown>;
   /** The database by default; the tests' recorder (b2b/fake-port.ts). */
@@ -71,9 +76,17 @@ export interface TraderSide {
 
 /**
  * What a pass did for the sale. `balance` is null when it was not read (the address is then kept open); `waiting`
- * counts the collected transfers not split yet (kept open too).
+ * counts what the next pass must still do there (kept open too): the collected transfers not split yet, and a divert
+ * alarm whose write failed (an address closed now would never be read again, and the alarm would be lost).
  */
 export interface LinkedSaleOutcome { credited: number; collected: number; balance: bigint | null; waiting: number }
+
+/**
+ * Passes (about 15 s apart) a sale stays held because the escrow released more to the seller than the database
+ * recorded before the release-unrecorded alarm is raised: a release's bookkeeping lags that long only when it failed
+ * after the release on chain, and nothing retries it (milestone-released.ts).
+ */
+export const RELEASE_UNRECORDED_PASSES = 20;
 
 /** What each condition last said, by key: said again only once it cleared, or when what it says changed. */
 const said = new Map<string, string>();
@@ -81,6 +94,12 @@ const sayOnce = (key: string, value: string, say: () => void) => { if (said.get(
 const clear = (key: string) => { said.delete(key); };
 /** The shortfall each sale's divert alarm was last written for. */
 const diverted = new Map<string, bigint>();
+/** Consecutive passes each sale was read with the chain ahead of the database, and the sales already alarmed for it. */
+const aheadPasses = new Map<string, number>();
+const unrecordedAlarmed = new Set<string>();
+
+/** The pass states in which a sale's link may lack its supplier's channel: before its pair is activated, or undone. */
+const NOT_ACTIVATED = new Set(['DRAFT', 'PROPOSED', 'ACCEPTED', 'CANCELLED']);
 
 /**
  * A sale of a pair (spec §4), in whichever pass collects its seller address (accounts/sweep.ts for a secure sale,
@@ -133,6 +152,8 @@ export async function splitLinkedSale(
   const all = (await d.collectedFrom(address)).filter((t) => t.amount > 0n);
   const collectedByView = all.filter((t) => t.block <= view.block).reduce((s, t) => s + t.amount, 0n);
   const missing = view.releasedToSeller - view.balance - collectedByView;
+  /** A divert alarm not written yet: the address stays open, so the next pass reads it again and writes it. */
+  let alarmPending = 0;
   if (missing > 0n) {
     if (diverted.get(id) !== missing) {
       d.log('ALARM: released money left a back-to-back sale address other than into the hot wallet', { dealId: id, missing: missing.toString() });
@@ -140,6 +161,7 @@ export async function splitLinkedSale(
         await d.divertAlarm(id, missing);
         diverted.set(id, missing);
       } catch (e) {
+        alarmPending = 1;
         d.log('back-to-back: the divert alarm was not recorded; tried again next pass', { dealId: id, error: String(e) });
       }
     }
@@ -149,11 +171,15 @@ export async function splitLinkedSale(
 
   let ctx = await d.port.context(id, d.decimals);
   if (!ctx) {
-    sayOnce(`context:${id}`, '', () => d.log('back-to-back: the sale has no split context (link, its channel or supplier missing); nothing collected or split', { dealId: id }));
-    return { credited: 0, collected: 0, balance: view.balance, waiting: 0 };
+    // Before the pair is activated a link has no channel until the supplier accepts, and a cancelled sale none at all.
+    if (!NOT_ACTIVATED.has(sale.state)) {
+      sayOnce(`context:${id}`, '', () => d.log('back-to-back: the sale has no split context (link, its channel or supplier missing); nothing collected or split', { dealId: id }));
+    }
+    return { credited: 0, collected: 0, balance: view.balance, waiting: alarmPending };
   }
   clear(`context:${id}`);
   await completeIfPaid(ctx);
+  await watchUnrecorded(d, id, view.releasedToSeller, releasedInDb(ctx.sale));
 
   const done = new Set(ctx.splitRefs);
   /** Splits the collected transfers not split yet whose own guard holds; answers how many records it wrote. */
@@ -212,7 +238,7 @@ export async function splitLinkedSale(
   const before = await record(ctx, all);
   let credited = before.n;
   let collected = 0;
-  const outcome = (balance: bigint | null, waiting = before.waiting): LinkedSaleOutcome => ({ credited, collected, balance, waiting });
+  const outcome = (balance: bigint | null, waiting = before.waiting): LinkedSaleOutcome => ({ credited, collected, balance, waiting: waiting + alarmPending });
   // A split moved DUE rows or held money: the decision reads them again.
   if (before.splits) ctx = (await d.port.context(id, d.decimals)) ?? ctx;
   if (view.balance === 0n) return outcome(0n);
@@ -246,4 +272,29 @@ export async function splitLinkedSale(
   const after = await record(ctx, (await d.collectedFrom(address)).filter((t) => t.amount > 0n));
   credited += after.n;
   return outcome(await d.balance(address), after.waiting);
+}
+
+/**
+ * A sale held because the escrow released more to its seller than the database recorded (collectDecision CHAIN_AHEAD)
+ * waits for the release's bookkeeping, which only the release itself runs. Past RELEASE_UNRECORDED_PASSES passes it
+ * failed after the release on chain: the operators are told once, by the platform alarm and an error in the log, to
+ * record it (POST /v1/admin/deals/:id/milestones/:seq/record-release). A failed alarm write is tried again next pass.
+ */
+async function watchUnrecorded(d: LinkedSaleDeps, id: string, chainReleased: bigint, dbReleased: bigint): Promise<void> {
+  if (chainReleased <= dbReleased) {
+    aheadPasses.delete(id);
+    unrecordedAlarmed.delete(id);
+    return;
+  }
+  const n = (aheadPasses.get(id) ?? 0) + 1;
+  aheadPasses.set(id, n);
+  if (n <= RELEASE_UNRECORDED_PASSES || unrecordedAlarmed.has(id)) return;
+  const detail = { dealId: id, chainReleased: chainReleased.toString(), dbReleased: dbReleased.toString(), passes: n };
+  d.log('ERROR: a back-to-back sale release made on chain is not recorded in the database; the sale is held until an operator records it', detail);
+  try {
+    await d.releaseUnrecordedAlarm(id, chainReleased, dbReleased);
+    unrecordedAlarmed.add(id);
+  } catch (e) {
+    d.log('back-to-back: the release-unrecorded alarm was not recorded; tried again next pass', { dealId: id, error: String(e) });
+  }
 }

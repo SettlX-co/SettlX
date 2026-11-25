@@ -567,6 +567,19 @@ export class DealRepository {
       .where(eq(schema.milestones.id, milestoneId));
   }
 
+  /**
+   * A milestone DISPUTED, only while it is still in one of `from` (b2b/lifecycle.ts disputableFrom). The route read
+   * its state first: a release recorded in between (markMilestoneReleased) must not be overwritten, which would leave a
+   * purchase milestone DISPUTED that its sale released and paid, and the pair never closed. False when it moved on.
+   */
+  async disputeMilestone(milestoneId: string, from: string[], patch: { disputeReason: string; disputedAt: Date; preDisputeState?: string }): Promise<boolean> {
+    const rows = await db.update(schema.milestones)
+      .set({ state: 'DISPUTED', ...patch, updatedAt: new Date() })
+      .where(and(eq(schema.milestones.id, milestoneId), inArray(schema.milestones.state, from)))
+      .returning({ id: schema.milestones.id });
+    return rows.length > 0;
+  }
+
   async maybeComplete(dealId: string) {
     const ms = await this.listMilestones(dealId);
     if (ms.length > 0 && ms.every((m) => m.state === 'RELEASED')) {
@@ -4335,6 +4348,17 @@ export class DealRepository {
     const rows = await db.select({ saleDealId: schema.dealLinks.saleDealId }).from(schema.dealLinks)
       .innerJoin(schema.deals, eq(schema.deals.id, schema.dealLinks.saleDealId))
       .where(and(eq(schema.dealLinks.state, 'ACTIVE'), eq(schema.deals.state, 'REFUNDED')));
+    return rows.map((r) => r.saleDealId);
+  }
+
+  /**
+   * Sales CANCELLED or back in DRAFT whose link is still LINKED: the cancel route cancels the sale, then its purchase,
+   * and a crash between the two leaves it live (b2b/eraser.ts cancelPurchasesOfEndedSales cancels it again).
+   */
+  async endedSalesWithLivePurchase(): Promise<string[]> {
+    const rows = await db.select({ saleDealId: schema.dealLinks.saleDealId }).from(schema.dealLinks)
+      .innerJoin(schema.deals, eq(schema.deals.id, schema.dealLinks.saleDealId))
+      .where(and(eq(schema.dealLinks.state, 'LINKED'), inArray(schema.deals.state, ['CANCELLED', 'DRAFT'])));
     return rows.map((r) => r.saleDealId);
   }
 

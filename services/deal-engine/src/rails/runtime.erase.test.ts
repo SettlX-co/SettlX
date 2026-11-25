@@ -34,8 +34,11 @@ const log = () => {};
 // Already purged on chain: the escrow eraser goes straight to the erase.
 const sx: any = { readDeal: async () => ({ state: 'Shredded', buyer: ZERO, seller: ZERO }) };
 
-/** A closed sale s1 and its closed purchase p1, the supplier paid by wallet; `refunded` is a sale the refund left open. */
-function pair(over: { refunded?: string[] } = {}) {
+/**
+ * A closed sale s1 and its closed purchase p1, the supplier paid by wallet; `refunded` is a sale the refund left open,
+ * `ended` a sale cancelled whose purchase its route left live.
+ */
+function pair(over: { refunded?: string[]; ended?: string[] } = {}) {
   const links = [{ id: 'l1', sale: 's1', purchase: 'p1', state: 'CLOSED' }];
   const erased: string[] = [];
   const deals: Record<string, any> = {
@@ -44,7 +47,16 @@ function pair(over: { refunded?: string[] } = {}) {
   };
   const linkOf = (id: string) => links.find((l) => l.sale === id || l.purchase === id);
   const refunded = [...(over.refunded ?? [])];
+  const ended = [...(over.ended ?? [])];
   const repo = {
+    endedSalesWithLivePurchase: async () => [...ended],
+    cancelPurchaseOfSale: async (id: string, actor: string) => {
+      calls.push(`cancel purchase of ${id} by ${actor}`);
+      if (!ended.includes(id)) return null;
+      ended.splice(ended.indexOf(id), 1);
+      return `p-of-${id}`;
+    },
+    recordAudit: async (dealId: string | null, _actor: string, type: string, payload: any) => { calls.push(`audit ${dealId} ${type} ${payload.saleDealId}->${payload.purchaseDealId}`); },
     refundedSalesWithActivePurchase: async () => [...refunded],
     closePurchaseOnSaleRefund: async (id: string) => { calls.push(`close purchase of ${id}`); refunded.splice(refunded.indexOf(id), 1); return `p-of-${id}`; },
     closedUnerasedSecurexDeals: async () => (erased.includes('s1') ? [] : [{ id: 's1', state: 'COMPLETED', updatedAt: LONG_AGO, privacy: 'SECURE' }]),
@@ -123,5 +135,13 @@ describe('erasing a back-to-back pair (eraseTick)', () => {
     const w = pair({ refunded: ['s9'] });
     await eraseTick(w.repo, sx, log);
     expect(calls).toEqual(['close purchase of s9']);
+  });
+
+  it('cancels and unlinks the live purchase of a cancelled sale, records it on the platform log, and only once', async () => {
+    process.env.SECUREX_ERASE = 'off';
+    const w = pair({ ended: ['s8'] });
+    await eraseTick(w.repo, sx, log);
+    await eraseTick(w.repo, sx, log);
+    expect(calls).toEqual(['cancel purchase of s8 by system', 'audit null B2B_UNLINKED s8->p-of-s8']);
   });
 });

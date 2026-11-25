@@ -89,6 +89,7 @@ import {
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
+import { liveSaleSplitChain } from './b2b/live';
 import { registerDealDocumentRoutes } from './deal-documents';
 import { partyAllows, sidesOnDeal } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
@@ -4848,9 +4849,11 @@ app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, a
   if (purchase && deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'a purchase milestone is disputed while its pair is active' });
 
   const disputedAt = new Date();
-  await repo.setMilestoneState(m.id, {
-    state: 'DISPUTED', disputeReason: reason ?? '', disputedAt, ...(purchase ? { preDisputeState: m.state } : {}),
+  // Only from the state just read: a release recorded meanwhile stays RELEASED (repo.disputeMilestone).
+  const disputed = await repo.disputeMilestone(m.id, [m.state], {
+    disputeReason: reason ?? '', disputedAt, ...(purchase ? { preDisputeState: m.state } : {}),
   });
+  if (!disputed) return reply.code(409).send({ error: 'this milestone moved on meanwhile: read it again' });
   await repo.recordAudit(id, u.userId, 'MILESTONE_DISPUTED', { seq: m.seq, title: m.title, reason: reason ?? '' });
   return reply.send({ ok: true, seq: m.seq, state: 'DISPUTED' });
 });
@@ -4979,6 +4982,22 @@ registerB2bRoutes(app, {
   decimals: async () => (await securexEnv()).decimals,
   newReference: generateDealReference,
   emptyContext,
+  // The split's own read (b2b/live.ts): the seller address's released-to-seller, at one block, failing closed.
+  releasedToSeller: async (sale) => {
+    const hw = hotWallet();
+    const cfg = securex();
+    if (!hw || !cfg) throw new Error('this deployment has no SecureX hot wallet');
+    if (!sale.escrowContractId) throw new Error('the sale has no escrow on chain');
+    const seller = await dealKeyAddress(sale.sellerId, sale.id);
+    if (!seller) throw new Error('the trader has no key on the sale');
+    const token = (await dealToken(repo, sale)) ?? cfg.token;
+    return (await liveSaleSplitChain(hw, cfg.escrow, token).chainView(seller, sale.escrowContractId)).releasedToSeller;
+  },
+  // As the relay route records a release: whether the escrow is Settled is read back, not assumed.
+  recordRelease: async (sale, m, txHash) => {
+    const allReleased = (await securex()!.sx.readDeal(sale.escrowContractId)).state === 'Settled';
+    await recordMilestoneReleased(milestoneReleasedDeps, sale.id, m, txHash, allReleased);
+  },
 });
 
 // ===========================================================================

@@ -2275,7 +2275,14 @@
       "save": "Save the amounts",
       "payouts": "Supplier payouts",
       "noPayouts": "Nothing paid to the supplier yet.",
-      "acceptAfter": "You can accept this sale once your supplier has accepted the purchase.", "estimate": "The margin shown is an estimate; the server's calculation decides."
+      "acceptAfter": "You can accept this sale once your supplier has accepted the purchase.", "estimate": "The margin shown is an estimate; the server's calculation decides.",
+      "record": {
+        "title": "Record a release made on chain",
+        "hint": "Only for a release the escrow made whose bookkeeping failed (platform alarm B2B_RELEASE_UNRECORDED). SettlX checks on chain that the escrow released this milestone's tranche before recording it.",
+        "txHash": "Release transaction hash",
+        "button": "Record the release",
+        "done": "Release recorded."
+      }
     },
     "purchase": {
       "title": "Purchase for a sale",

@@ -13,10 +13,12 @@ import { useToast } from '../toast';
 /**
  * A sale as its trader sees it (spec §6): while it is proposed with no purchase, "Buy for this sale" with the
  * margin per milestone as they type; once linked, the purchase's state, margins and the supplier's payouts.
- * Shown to nobody else: the end buyer only gets the "Back-to-back" pill and fee line (DealDetail.tsx).
+ * Shown to nobody else: the end buyer only gets the "Back-to-back" pill and fee line (DealDetail.tsx). SettlX also
+ * sees it, and on an active sale can record a release the escrow made whose bookkeeping failed (the platform alarm
+ * B2B_RELEASE_UNRECORDED says which sale).
  */
-export function B2bSalePanel({ deal, milestones, me, onReload, onOpenDeal }: {
-  deal: Deal; milestones: Milestone[]; me?: string; onReload: () => unknown; onOpenDeal?: (id: string) => void;
+export function B2bSalePanel({ deal, milestones, me, isSettlx, onReload, onOpenDeal }: {
+  deal: Deal; milestones: Milestone[]; me?: string; isSettlx?: boolean; onReload: () => unknown; onOpenDeal?: (id: string) => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -32,6 +34,24 @@ export function B2bSalePanel({ deal, milestones, me, onReload, onOpenDeal }: {
   const [amounts, setAmounts] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  // SettlX: a release recorded on chain but not in the database.
+  const unreleased = milestones.filter((m) => m.state !== 'RELEASED').sort((a, b) => a.seq - b.seq);
+  const canRecord = !!isSettlx && !!view && deal.state === 'ACTIVE' && unreleased.length > 0;
+  const [recordSeq, setRecordSeq] = useState('');
+  const [recordTx, setRecordTx] = useState('');
+  const [recordBusy, setRecordBusy] = useState(false);
+  const [recordErr, setRecordErr] = useState('');
+  const recordRelease = async () => {
+    setRecordBusy(true); setRecordErr('');
+    try {
+      await api.recordSaleRelease(deal.id, Number(recordSeq), recordTx.trim());
+      toast.success(t('b2b.sale.record.done'));
+      setRecordSeq(''); setRecordTx('');
+      await onReload();
+    } catch (e: any) {
+      setRecordErr(b2bRefusal(e, t) ?? e?.body?.error ?? e.message);
+    } finally { setRecordBusy(false); }
+  };
 
   useEffect(() => {
     if (!canBuy) return;
@@ -105,6 +125,29 @@ export function B2bSalePanel({ deal, milestones, me, onReload, onOpenDeal }: {
               ))}</ul>
             )}
           </div>
+          {canRecord && (
+            <div className="space-y-2 border-t border-ink-600/60 pt-4">
+              <span className="label block">{t('b2b.sale.record.title')}</span>
+              <p className="text-cream-dim text-sm">{t('b2b.sale.record.hint')}</p>
+              <div className="flex flex-wrap gap-3 items-end">
+                <label className="block">
+                  <span className="label block mb-1.5">{t('b2b.sale.milestone')}</span>
+                  <select className="field" value={recordSeq} onChange={(e) => setRecordSeq(e.target.value)}>
+                    <option value="">—</option>
+                    {unreleased.map((m) => <option key={m.seq} value={String(m.seq)}>{m.seq} · {m.title}</option>)}
+                  </select>
+                </label>
+                <label className="block flex-1 min-w-[16rem]">
+                  <span className="label block mb-1.5">{t('b2b.sale.record.txHash')}</span>
+                  <input className="field w-full font-mono text-xs" value={recordTx} placeholder="0x…" onChange={(e) => setRecordTx(e.target.value)} />
+                </label>
+                <button className="btn-gold" disabled={recordBusy || !recordSeq || !/^0x[0-9a-fA-F]{64}$/.test(recordTx.trim())} onClick={recordRelease}>
+                  {recordBusy ? <Spinner size={13} /> : t('b2b.sale.record.button')}
+                </button>
+              </div>
+              {recordErr && <p className="text-red-600 dark:text-red-400 text-sm" role="alert">{recordErr}</p>}
+            </div>
+          )}
         </>
       ) : !open ? (
         <>

@@ -75,3 +75,35 @@ export async function closePurchasesOfRefundedSales(d: RefundRepairDeps): Promis
   }
   return { closed };
 }
+
+/**
+ * The cancel route cancels a sale, then its purchase in a second transaction (repo.cancelPurchaseOfSale). A crash
+ * between the two leaves the purchase live and its link LINKED: the supplier sees a live purchase, and the trader can
+ * never be revoked. The same pass cancels and unlinks the purchase of every sale CANCELLED, or back in DRAFT, whose
+ * link is still LINKED; cancelling twice is a no-op (only a LINKED link is undone).
+ */
+export interface EndedSaleRepairDeps {
+  endedSales(): Promise<string[]>;
+  /** The purchase it cancelled and unlinked, or null when nothing was left to cancel. */
+  cancelPurchase(saleId: string): Promise<string | null>;
+  /** The platform log's B2B_UNLINKED, as the cancel route writes it. */
+  unlinked(saleId: string, purchaseId: string): Promise<unknown>;
+  log?: (msg: string, detail?: unknown) => void;
+}
+
+export async function cancelPurchasesOfEndedSales(d: EndedSaleRepairDeps): Promise<{ cancelled: number }> {
+  const log = d.log ?? (() => {});
+  let cancelled = 0;
+  for (const saleId of await d.endedSales()) {
+    try {
+      const purchase = await d.cancelPurchase(saleId);
+      if (!purchase) continue;
+      cancelled++;
+      log(`sale ${saleId}: cancelled or sent back, its purchase ${purchase} cancelled and unlinked`);
+      await d.unlinked(saleId, purchase).catch((e) => log(`sale ${saleId}: the unlink of ${purchase} was not recorded`, String(e)));
+    } catch (e) {
+      log(`sale ${saleId}: its purchase could not be cancelled, will retry`, String(e));
+    }
+  }
+  return { cancelled };
+}

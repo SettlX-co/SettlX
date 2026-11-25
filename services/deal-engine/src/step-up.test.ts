@@ -71,6 +71,14 @@ describe('reconstructing an operation from request input', () => {
       .toBe(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 2 }));
   });
 
+  it('reads an operator recording a back-to-back release, bound to the sale and the milestone, apart from resolving a dispute', () => {
+    const op = parseStepUpOperation({ op: 'b2b-record-release', dealId: 'a', milestoneSeq: '2', txHash: '0x1' });
+    expect(op).toEqual({ op: 'b2b-record-release', dealId: 'a', milestoneSeq: 2 });
+    expect(parseStepUpOperation({ op: 'b2b-record-release', dealId: 'a' })).toBeNull();
+    expect(stepUpAction(op!)).not.toBe(stepUpAction({ op: 'b2b-resolve', dealId: 'a', milestoneSeq: 2 }));
+    expect(stepUpAction(op!)).not.toBe(stepUpAction({ op: 'b2b-record-release', dealId: 'a', milestoneSeq: 1 }));
+  });
+
   it('reads a deal cancel, bound to its deal, and tells it apart from a refund of the same deal', () => {
     expect(parseStepUpOperation({ op: 'deal-cancel', dealId: 'a', extra: 1 })).toEqual({ op: 'deal-cancel', dealId: 'a' });
     expect(parseStepUpOperation({ op: 'deal-cancel' })).toBeNull();

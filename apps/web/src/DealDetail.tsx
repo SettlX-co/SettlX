@@ -861,7 +861,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         : <RailsPanel deal={deal} me={me} />)}
 
       {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED' && !purchase)) && (
-        <B2bSalePanel deal={deal} milestones={milestones} me={me} onReload={reload} onOpenDeal={onOpenDeal} />
+        <B2bSalePanel deal={deal} milestones={milestones} me={me} isSettlx={isOperator && session?.institution === 'SETTLX'}
+          onReload={reload} onOpenDeal={onOpenDeal} />
       )}
       {purchase && (
         <B2bPurchasePanel deal={deal} milestones={milestones} me={me} isSettlx={isOperator && session?.institution === 'SETTLX'}

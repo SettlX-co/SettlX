@@ -2275,7 +2275,14 @@
       "save": "Enregistrer les montants",
       "payouts": "Paiements au fournisseur",
       "noPayouts": "Rien n’a encore été payé au fournisseur.",
-      "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat.", "estimate": "La marge affichée est une estimation : c’est le calcul du serveur qui fait foi."
+      "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat.", "estimate": "La marge affichée est une estimation : c’est le calcul du serveur qui fait foi.",
+      "record": {
+        "title": "Enregistrer une libération faite on-chain",
+        "hint": "Seulement pour une libération faite par l’entiercement dont l’enregistrement a échoué (alerte plateforme B2B_RELEASE_UNRECORDED). SettlX vérifie on-chain que l’entiercement a libéré la tranche de ce jalon avant de l’enregistrer.",
+        "txHash": "Hash de la transaction de libération",
+        "button": "Enregistrer la libération",
+        "done": "Libération enregistrée."
+      }
     },
     "purchase": {
       "title": "Achat pour une vente",

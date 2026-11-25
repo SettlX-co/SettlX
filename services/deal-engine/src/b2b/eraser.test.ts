@@ -1,4 +1,4 @@
-import { closePurchasesOfRefundedSales, eraseClosedPurchases, type PurchaseEraserDeps } from './eraser';
+import { cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, eraseClosedPurchases, type PurchaseEraserDeps } from './eraser';
 
 type Over = Partial<{ closedAgoMs: number; due: boolean; held: string; saleOpen: boolean; pending: number; unsent: number; eraseFails: boolean }>;
 
@@ -68,5 +68,41 @@ describe('closing the purchase of a refunded sale the refund left open', () => {
     // s3 was closed meanwhile (closePurchaseOnSaleRefund finds no ACTIVE link): nothing to count.
     expect(r).toEqual({ closed: 1 });
     expect(logs.some((l) => l.includes('s2'))).toBe(true);
+  });
+});
+
+describe('cancelling the live purchase of a sale that was cancelled or sent back', () => {
+  // The sale's cancel cancels its purchase in a second transaction: a crash between the two leaves the purchase live and
+  // its link LINKED, so the supplier sees a live purchase and the trader can never be revoked.
+  it('cancels and unlinks each one, records it, and goes on past one that fails', async () => {
+    const cancelled: string[] = [];
+    const audits: unknown[] = [];
+    const logs: string[] = [];
+    const r = await cancelPurchasesOfEndedSales({
+      endedSales: async () => ['s1', 's2', 's3'],
+      cancelPurchase: async (id) => {
+        if (id === 's2') throw new Error('lock timeout');
+        cancelled.push(id);
+        // s3: cancelled meanwhile (cancelPurchaseOfSale finds no LINKED link): nothing to do.
+        return id === 's3' ? null : `p-${id}`;
+      },
+      unlinked: async (saleId, purchaseId) => { audits.push([saleId, purchaseId]); },
+      log: (m) => { logs.push(m); },
+    });
+    expect(cancelled).toEqual(['s1', 's3']);
+    expect(audits).toEqual([['s1', 'p-s1']]);
+    expect(r).toEqual({ cancelled: 1 });
+    expect(logs.some((l) => l.includes('s2'))).toBe(true);
+  });
+
+  it('does nothing a second time: the repository cancels only a LINKED link', async () => {
+    let live = true;
+    const d = {
+      endedSales: async () => (live ? ['s1'] : []),
+      cancelPurchase: async () => { if (!live) return null; live = false; return 'p1'; },
+      unlinked: async () => {},
+    };
+    expect(await cancelPurchasesOfEndedSales(d)).toEqual({ cancelled: 1 });
+    expect(await cancelPurchasesOfEndedSales(d)).toEqual({ cancelled: 0 });
   });
 });

@@ -1,5 +1,6 @@
 import { splitLinkedSaleAccount, type AccountSplitDeps } from './account-split';
 import { fakeSplitPort } from './fake-port';
+import { RELEASE_UNRECORDED_PASSES } from './sale-split';
 import type { SplitContext } from './split';
 
 const P1 = { id: 'p1', seq: 1, amount: 500_000_000n };
@@ -28,6 +29,9 @@ function world(ctx: SplitContext, balance: bigint, releasedToSeller: bigint, ear
   const logs: string[] = [];
   const completed: string[] = [];
   const alarms: Array<[string, bigint]> = [];
+  const unrecorded: Array<[string, bigint, bigint]> = [];
+  /** What the next alarm writes do: fail, or record. */
+  const writes = { failDivert: false, failUnrecorded: false };
   const chain = {
     block: 100, releasedToSeller, releasedAt: null as ((block: number) => bigint) | null,
     fail: null as string | null, arrives: 0n, sendPending: false,
@@ -56,14 +60,21 @@ function world(ctx: SplitContext, balance: bigint, releasedToSeller: bigint, ear
       return chain.releasedAt ? chain.releasedAt(block) : chain.releasedToSeller;
     },
     hotWalletSendPending: async () => chain.sendPending,
-    divertAlarm: async (id, missing) => { alarms.push([id, missing]); },
+    divertAlarm: async (id, missing) => {
+      if (writes.failDivert) throw new Error('db down');
+      alarms.push([id, missing]);
+    },
+    releaseUnrecordedAlarm: async (id, chainReleased, dbReleased) => {
+      if (writes.failUnrecorded) throw new Error('db down');
+      unrecorded.push([id, chainReleased, dbReleased]);
+    },
     dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => f.credits.some((c) => c.kind === 'DEAL_RETURN' && c.ref === r))),
     redemption: async () => ({ redemptionRef: '0xred', payoutNonce: null }),
     completePurchase: async (id) => { completed.push(id); },
     log: (m) => { logs.push(m); },
     now: () => 1_800_000_000_000,
   };
-  return { deps, f, collects, calls, logs, completed, alarms, chain, transfers, bal: () => bal };
+  return { deps, f, collects, calls, logs, completed, alarms, unrecorded, writes, chain, transfers, bal: () => bal };
 }
 
 describe('the account sweep of a secure back-to-back sale', () => {
@@ -264,5 +275,75 @@ describe('the account sweep of a secure back-to-back sale', () => {
     const v = world({ ...CTX, due: [] }, 0n, 0n);
     await splitLinkedSaleAccount(v.deps, SALE, ADDR);
     expect([...w.completed, ...v.completed]).toEqual([]);
+  });
+});
+
+describe('a release the chain made and the database never recorded', () => {
+  // The escrow released 1000 to the seller, the database recorded 600: M2's bookkeeping failed after its release on
+  // chain, and nothing retries it, so the sale is held for good until an operator records it.
+  const ahead = (dealId: string) => ({ sale: { ...SALE, dealId }, w: world(CTX, 1_000_000_000n, 1_000_000_000n) });
+  const passes = async (w: ReturnType<typeof world>, sale: typeof SALE, n: number) => {
+    for (let i = 0; i < n; i++) await splitLinkedSaleAccount(w.deps, sale, ADDR);
+  };
+
+  it(`raises the platform alarm once after ${RELEASE_UNRECORDED_PASSES} passes held, and logs an error`, async () => {
+    const { sale, w } = ahead('sale-unrecorded-1');
+    await passes(w, sale, RELEASE_UNRECORDED_PASSES);
+    expect(w.unrecorded).toEqual([]);
+    await passes(w, sale, 1);
+    expect(w.unrecorded).toEqual([['sale-unrecorded-1', 1_000_000_000n, 600_000_000n]]);
+    expect(w.logs.filter((m) => /^ERROR: .*not recorded/.test(m))).toHaveLength(1);
+    await passes(w, sale, 5);
+    expect(w.unrecorded).toHaveLength(1);
+    expect(w.collects).toEqual([]);
+  });
+
+  it('writes the alarm again next pass when its write failed', async () => {
+    const { sale, w } = ahead('sale-unrecorded-2');
+    w.writes.failUnrecorded = true;
+    await passes(w, sale, RELEASE_UNRECORDED_PASSES + 1);
+    expect(w.unrecorded).toEqual([]);
+    w.writes.failUnrecorded = false;
+    await passes(w, sale, 1);
+    expect(w.unrecorded).toHaveLength(1);
+  });
+
+  it('counts again from nothing once the database caught up', async () => {
+    const { sale, w } = ahead('sale-unrecorded-3');
+    await passes(w, sale, RELEASE_UNRECORDED_PASSES);
+    // Recorded meanwhile (the operator's repair, or a late bookkeeping): the chain and the database agree.
+    w.chain.releasedToSeller = 600_000_000n;
+    w.chain.sendPending = true;
+    await passes(w, sale, 1);
+    w.chain.releasedToSeller = 1_000_000_000n;
+    await passes(w, sale, RELEASE_UNRECORDED_PASSES);
+    expect(w.unrecorded).toEqual([]);
+  });
+});
+
+describe('the divert alarm', () => {
+  it("keeps the sale's address open while its write fails, so that the next pass writes it", async () => {
+    // 600 released, 0 on the address, nothing collected: 600 went elsewhere. A closed address would never be read again.
+    const w = world({ ...CTX, splitRefs: [] }, 0n, 600_000_000n);
+    w.writes.failDivert = true;
+    const sale = { ...SALE, dealId: 'sale-divert-open' };
+    const r = await splitLinkedSaleAccount(w.deps, sale, ADDR);
+    expect(r.balance).toBe(0n);
+    expect(r.waiting).toBeGreaterThan(0);
+    w.writes.failDivert = false;
+    const again = await splitLinkedSaleAccount(w.deps, sale, ADDR);
+    expect(w.alarms).toEqual([['sale-divert-open', 600_000_000n]]);
+    expect(again.waiting).toBe(0);
+  });
+});
+
+describe('a sale with no split context', () => {
+  it('says nothing before its pair is activated: a link without a channel yet is normal then', async () => {
+    for (const state of ['PROPOSED', 'ACCEPTED', 'CANCELLED']) {
+      const w = world(CTX, 0n, 0n);
+      w.f.port.context = async () => null;
+      await splitLinkedSaleAccount(w.deps, { ...SALE, dealId: `sale-ctx-${state}`, state }, ADDR);
+      expect(w.logs.filter((m) => /no split context/.test(m))).toEqual([]);
+    }
   });
 });

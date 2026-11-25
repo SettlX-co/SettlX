@@ -405,6 +405,7 @@ describe('a public back-to-back sale in the public payout pass', () => {
       releasedToSellerAt: async (_a, _id, block) => (chain.releasedAt ? chain.releasedAt(block) : chain.released),
       hotWalletSendPending: async () => chain.pending,
       divertAlarm: async (id, missing) => { alarms.push([id, missing]); },
+      releaseUnrecordedAlarm: async () => {},
       completePurchase: async (id) => { completed.push(id); },
     };
     return { ...w, f, chain, alarms, completed, logs };

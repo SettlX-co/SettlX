@@ -1,11 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import type { DealContext } from '@settlx/shared';
+import { ethers } from 'ethers';
 import { pgErrorCode, type DealRepository } from '../deal.repository';
 import type { StepUpOperation } from '../step-up';
 import { UUID_RE } from '../modes-guards';
 import { seqParam } from '../inspections/routes';
+import { trancheOf } from '../securex/actions';
 import { b2bFeeFor, checkAmounts, checkPurchase, type SaleForPurchase } from './purchase';
 import { NOT_DISPUTED, SALE_NOT_LINKABLE, sendRefusal } from './refusals';
+import { releasedInDb } from './split';
 import { traderChangeRefusal } from './trader';
 
 type Guard = (req: any, reply: any) => Promise<any>;
@@ -28,6 +31,13 @@ export interface B2bRouteDeps {
   /** A new deal reference, as POST /v1/deals makes one. */
   newReference: () => string;
   emptyContext: DealContext;
+  /**
+   * What the sale's escrow released to its seller, in base units (b2b/released.ts, the split's own read). Throws when
+   * the chain cannot be read or does not add up: the caller records nothing then.
+   */
+  releasedToSeller: (sale: any) => Promise<bigint>;
+  /** What the release routes record after a release on chain (milestone-released.ts recordMilestoneReleased). */
+  recordRelease: (sale: any, m: { id: string; seq: number }, txHash: string) => Promise<void>;
 }
 
 const actorOf = (u: any): string => String(u?.userId ?? u?.sub);
@@ -195,5 +205,57 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
     if (!to) return sendRefusal(reply, NOT_DISPUTED);
     await d.repo.recordAudit(deal.id, u.sub, 'B2B_DISPUTE_RESOLVED', { seq: n, to });
     return reply.send({ seq: n, state: to });
+  });
+
+  /**
+   * SettlX records a sale release the escrow made whose bookkeeping failed afterwards (the platform alarm
+   * B2B_RELEASE_UNRECORDED, b2b/sale-split.ts). Nothing else ever records it: the release nonce is spent, so the release
+   * routes cannot run again, and the split holds the sale (chain ahead of the database) until it is recorded. The
+   * bookkeeping is the release routes' own (recordMilestoneReleased: the milestone RELEASED and the supplier's payout
+   * DUE), run only for a milestone not recorded as released, and only when what the escrow released to the seller,
+   * read from the chain and failing closed, covers every recorded release and this milestone's tranche.
+   */
+  app.post('/v1/admin/deals/:id/milestones/:seq/record-release', { preHandler: d.requireSettlx }, async (req, reply) => {
+    const u = (req as any).user;
+    const { id, seq } = req.params as any;
+    const n = seqParam(seq);
+    if (n === null) return reply.code(400).send({ error: 'the milestone number is a whole number from 1 to 99' });
+    const txHash = (req.body as any)?.txHash;
+    if (typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+      return reply.code(400).send({ error: "txHash is the release's transaction hash on the SecureX chain (0x and 64 hex digits)" });
+    }
+    const sale = UUID_RE.test(String(id)) ? await d.repo.get(String(id)) : null;
+    if (!sale || sale.b2bRole !== 'SALE') return reply.code(404).send({ error: 'not_found' });
+    const m = await d.repo.getMilestone(sale.id, n);
+    if (!m) return reply.code(404).send({ error: 'milestone not found' });
+    if (m.state === 'RELEASED') return reply.code(409).send({ error: 'this milestone is already recorded as released' });
+    const ms = await d.repo.listMilestones(sale.id);
+    const shape = {
+      total: ethers.parseUnits(String(sale.totalAmount), await d.decimals(sale)),
+      milestones: ms.map((x: any) => ({ seq: x.seq, pct: Number(x.pct), state: x.state })),
+    };
+    const dbReleased = releasedInDb(shape);
+    let chainReleased: bigint;
+    try {
+      chainReleased = await d.releasedToSeller(sale);
+    } catch (e) {
+      (req as any).log?.warn?.({ dealId: sale.id, err: (e as Error).message }, 'record-release: the escrow could not be read');
+      return reply.code(502).send({ error: 'the escrow could not be read to check this release: nothing was recorded, try again' });
+    }
+    if (chainReleased < dbReleased + trancheOf(shape, shape.total, n)) {
+      return reply.code(409).send({ error: "the escrow has not released this milestone's tranche to the seller: there is no release to record" });
+    }
+    if (!(await d.requireStepUp(req, reply, { op: 'b2b-record-release', dealId: sale.id, milestoneSeq: n }))) return;
+    try {
+      await d.recordRelease(sale, { id: m.id, seq: m.seq }, txHash);
+    } catch (e) {
+      (req as any).log?.warn?.({ dealId: sale.id, seq: n, err: (e as Error).message }, 'record-release: the bookkeeping failed');
+      return reply.code(502).send({ error: `the release could not be recorded: ${(e as Error).message}` });
+    }
+    // The platform log, beside the alarm it answers.
+    await d.repo.recordAudit(null, actorOf(u), 'B2B_RELEASE_RECORDED_BY_OPERATOR', {
+      saleDealId: sale.id, seq: n, txHash, chainReleased: chainReleased.toString(), dbReleased: dbReleased.toString(),
+    });
+    return reply.send({ seq: n, state: 'RELEASED' });
   });
 }

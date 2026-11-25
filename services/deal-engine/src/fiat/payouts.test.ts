@@ -474,6 +474,7 @@ describe('a public fiat back-to-back sale in the fiat payout pass', () => {
     w.deps.b2b = {
       port: f.port, sink: f.sink,
       divertAlarm: async (id, missing) => { alarms.push([id, missing]); },
+      releaseUnrecordedAlarm: async () => {},
       completePurchase: async (id) => { completed.push(id); },
     };
     return { ...w, f, chain, alarms, completed };

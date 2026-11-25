@@ -88,7 +88,9 @@ export type StepUpOperation =
   /** A SettlX operator granting or revoking the trader status: bound to the person and to which way it goes. */
   | { op: 'admin-trader'; userId: string; trader: string }
   /** A SettlX operator closing a dispute on a purchase deal's milestone (b2b/routes.ts). */
-  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number };
+  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number }
+  /** A SettlX operator recording a sale release the escrow made and its bookkeeping missed (b2b/routes.ts). */
+  | { op: 'b2b-record-release'; dealId: string; milestoneSeq: number };
 
 /**
  * Canonical binding for an operation.
@@ -175,6 +177,10 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
     case 'b2b-resolve':
       return raw.dealId && raw.milestoneSeq != null && Number.isFinite(Number(raw.milestoneSeq))
         ? { op: 'b2b-resolve', dealId: String(raw.dealId), milestoneSeq: Number(raw.milestoneSeq) }
+        : null;
+    case 'b2b-record-release':
+      return raw.dealId && raw.milestoneSeq != null && Number.isFinite(Number(raw.milestoneSeq))
+        ? { op: 'b2b-record-release', dealId: String(raw.dealId), milestoneSeq: Number(raw.milestoneSeq) }
         : null;
     default:
       return null;

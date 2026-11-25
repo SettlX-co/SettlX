@@ -345,3 +345,31 @@ describe('verifyBankAccount', () => {
     expect(updates[0].set).toMatchObject({ verifiedBy: 'op-1' });
   });
 });
+
+describe('disputing a milestone', () => {
+  // The route read the milestone's state, then writes DISPUTED: a release recorded in between must never be overwritten.
+  it('writes DISPUTED only on a milestone still in a state it may be disputed from', async () => {
+    updateResult = [{ id: 'm1' }];
+    const at = new Date();
+    expect(await repo.disputeMilestone('m1', ['PENDING', 'CLAIMED', 'ACCEPTED'], { disputeReason: 'docs', disputedAt: at, preDisputeState: 'PENDING' })).toBe(true);
+    expect(updates[0].set).toMatchObject({ state: 'DISPUTED', disputeReason: 'docs', disputedAt: at, preDisputeState: 'PENDING' });
+    expect(has(updates[0].where, 'eq', 'milestones.id', 'm1')).toBe(true);
+    expect(has(updates[0].where, 'inArray', 'milestones.state', ['PENDING', 'CLAIMED', 'ACCEPTED'])).toBe(true);
+  });
+
+  it('answers false when the milestone moved on meanwhile (no row written)', async () => {
+    updateResult = [];
+    expect(await repo.disputeMilestone('m1', ['CLAIMED'], { disputeReason: '', disputedAt: new Date() })).toBe(false);
+  });
+});
+
+describe('the repair of a sale cancelled or sent back with its purchase still live', () => {
+  it('finds the sales CANCELLED or back in DRAFT whose link is still LINKED', async () => {
+    selectResults.push([{ saleDealId: 's1' }]);
+    expect(await repo.endedSalesWithLivePurchase()).toEqual(['s1']);
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'dealLinks.state', 'LINKED')).toBe(true);
+    expect(has(w, 'inArray', 'deals.state', ['CANCELLED', 'DRAFT'])).toBe(true);
+    expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
+  });
+});

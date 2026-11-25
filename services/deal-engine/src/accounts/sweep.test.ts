@@ -141,6 +141,7 @@ describe('a secure back-to-back sale in the sweep', () => {
       releasedToSellerAt: async () => 1_000n,
       hotWalletSendPending: async () => false,
       divertAlarm: async () => {},
+      releaseUnrecordedAlarm: async () => {},
       dealReturnRefsAmong: async () => new Set(),
       redemption: async () => null,
       completePurchase: async () => {},
