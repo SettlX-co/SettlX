@@ -2259,6 +2259,7 @@
       "B2B_MARGIN_NEGATIVE": "Each amount must be above zero and at most what the sale pays for that milestone.",
       "B2B_PURCHASE_NOT_ACCEPTED": "Your supplier has not accepted the purchase for this sale yet.",
       "B2B_PURCHASE_DISPUTED": "The matching purchase milestone is disputed: SettlX signs this release once the dispute is closed.",
+      "B2B_RELEASE_HELD": "SettlX cannot sign this release yet: contact SettlX.",
       "B2B_PURCHASE_MANAGED": "A purchase deal holds no money and follows its sale: this step does not apply to it.",
       "B2B_PAIR_LOCKED": "You accepted the sale: its purchase can no longer be cancelled on its own."
     }

@@ -2259,6 +2259,7 @@
       "B2B_MARGIN_NEGATIVE": "每个金额必须大于零，且不超过销售为该里程碑支付的金额。",
       "B2B_PURCHASE_NOT_ACCEPTED": "您的供应商尚未接受此销售的采购。",
       "B2B_PURCHASE_DISPUTED": "对应的采购里程碑存在争议：争议关闭后 SettlX 才会签署此次放款。",
+      "B2B_RELEASE_HELD": "SettlX 暂时无法签署此次放款：请联系 SettlX。",
       "B2B_PURCHASE_MANAGED": "采购交易不持有资金，跟随其销售：此步骤不适用。",
       "B2B_PAIR_LOCKED": "您已接受销售：其采购不能再单独取消。"
     }

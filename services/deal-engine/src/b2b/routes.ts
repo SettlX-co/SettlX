@@ -177,7 +177,7 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
   });
 
   /**
-   * SettlX closes a dispute on a purchase milestone (spec ง4): the milestone goes back to its earlier state. No
+   * SettlX closes a dispute on a purchase milestone (spec ยง4): the milestone goes back to its earlier state. No
    * money moves: a purchase holds none.
    */
   app.post('/v1/deals/:id/milestones/:seq/resolve', { preHandler: d.requireSettlx }, async (req, reply) => {

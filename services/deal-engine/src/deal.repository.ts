@@ -2300,7 +2300,8 @@ export class DealRepository {
   /**
    * A sale milestone released on chain, recorded (milestone-released.ts). On a back-to-back sale, in the same
    * transaction: the supplier's payout for the matching purchase milestone DUE (its tranche_amount in base units,
-   * once: ON CONFLICT DO NOTHING) and that purchase milestone RELEASED. `decimals` is only read for a linked sale.
+   * once: ON CONFLICT DO NOTHING) and that purchase milestone RELEASED. `decimals` is only read for a linked sale and
+   * must not need the network (server.ts): the chain already released, so recording it cannot depend on an RPC.
    */
   async markMilestoneReleased(dealId: string, m: { id: string; seq: number }, patch: { txHash: string; releasedAt: Date }, decimals: () => Promise<number>) {
     const [link] = await db.select().from(schema.dealLinks)
@@ -2314,9 +2315,11 @@ export class DealRepository {
         .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, m.seq))).for('update');
       // Both sides were made with the same seqs (b2b/purchase.ts checkAmounts): a gap is a bug, not a state.
       if (!pm || pm.trancheAmount == null) throw new Error(`purchase ${link.purchaseDealId} has no milestone ${m.seq}`);
+      // An activated link always has the channel the supplier accepted with: a gap is a bug, not an ACCOUNT payout.
+      if (!link.supplierChannel) throw new Error(`link ${link.id} has no supplier channel`);
       await tx.insert(schema.b2bSupplierPayouts).values({
         linkId: link.id, saleDealId: dealId, purchaseDealId: link.purchaseDealId, seq: m.seq,
-        amount: displayToBase(String(pm.trancheAmount), dec).toString(), channel: link.supplierChannel ?? 'ACCOUNT',
+        amount: displayToBase(String(pm.trancheAmount), dec).toString(), channel: link.supplierChannel,
       }).onConflictDoNothing({ target: [schema.b2bSupplierPayouts.purchaseDealId, schema.b2bSupplierPayouts.seq] });
       await tx.update(schema.milestones).set({ state: 'RELEASED', releasedAt: patch.releasedAt, updatedAt: new Date() })
         .where(and(eq(schema.milestones.id, pm.id), notInArray(schema.milestones.state, ['PAID', 'REFUNDED'])));
@@ -2324,7 +2327,7 @@ export class DealRepository {
   }
 
   /**
-   * The sale was refunded (spec ง4): every purchase milestone not released yet REFUNDED, the purchase REFUNDED and
+   * The sale was refunded (spec ยง4): every purchase milestone not released yet REFUNDED, the purchase REFUNDED and
    * the link CLOSED. No money moves on the purchase; payouts already DUE are still paid (released before). Answers
    * the purchase it closed, or null.
    */

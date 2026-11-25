@@ -215,7 +215,11 @@ describe('POST /v1/deals/:id/milestones/:seq/resolve', () => {
       },
       requireAuth: async () => {},
       requireSettlx: async (req: any) => { req.user = { role: 'OPERATOR', institution: 'SETTLX', sub: 'op-1' }; },
-      requireStepUp: async (_q: any, _r: any, op: unknown) => { calls.push(['stepUp', op]); return over.stepUp ?? true; },
+      requireStepUp: async (_q: any, r: any, op: unknown) => {
+        calls.push(['stepUp', op]);
+        if (over.stepUp === false) { r.code(403).send({ error: 'step-up required' }); return false; }
+        return true;
+      },
       personView: async () => ({}), loadDealForCaller: async () => null, decimals: async () => 6, newReference: () => 'r', emptyContext: {},
     } as unknown as B2bRouteDeps;
     return { deps, calls };
@@ -238,6 +242,12 @@ describe('POST /v1/deals/:id/milestones/:seq/resolve', () => {
       ['resolve', PURCHASE_ID, 2],
       ['audit', PURCHASE_ID, 'B2B_DISPUTE_RESOLVED', { seq: 2, to: 'CLAIMED' }],
     ]);
+  });
+  it('does nothing when the step-up is declined', async () => {
+    const w = world({ stepUp: false });
+    const res = await resolve(w.deps);
+    expect(res.statusCode).toBe(403);
+    expect(w.calls).toEqual([['stepUp', { op: 'b2b-resolve', dealId: PURCHASE_ID, milestoneSeq: 2 }]]);
   });
   it('refuses a milestone that is not disputed, before any step-up', async () => {
     const w = world({ state: 'PENDING' });

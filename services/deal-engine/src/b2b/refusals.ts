@@ -44,6 +44,10 @@ export const PURCHASE_DISPUTED: B2bRefusal = {
   status: 409, code: 'B2B_PURCHASE_DISPUTED',
   error: 'the matching purchase milestone is disputed: SettlX does not sign this release until the dispute is closed',
 };
+/** What the end buyer is told instead of PURCHASE_DISPUTED: the supplier side of a pair is not theirs to learn (spec §3). */
+export const RELEASE_HELD: B2bRefusal = {
+  status: 409, code: 'B2B_RELEASE_HELD', error: 'SettlX cannot sign this release yet: contact SettlX',
+};
 export const PURCHASE_MANAGED: B2bRefusal = {
   status: 409, code: 'B2B_PURCHASE_MANAGED',
   error: 'a purchase deal holds no money and follows its sale: this step does not apply to it',

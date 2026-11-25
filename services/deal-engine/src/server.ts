@@ -92,7 +92,7 @@ import { partyAllows } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
 import { checkPurchaseAccept, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal, settlxReleaseRefusal } from './b2b/lifecycle';
-import { PURCHASE_NOT_ACCEPTED, sendRefusal } from './b2b/refusals';
+import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -575,7 +575,12 @@ async function closeInspectionOnRelease(dealId: string, seq: number): Promise<vo
 const milestoneReleasedDeps: MilestoneReleasedDeps = {
   repo: {
     // Mirror tokens share the USDC mirror's decimals (fiat/deploy-token.ts): one read serves every deal token.
-    markMilestoneReleased: (dealId, m, patch) => repo.markMilestoneReleased(dealId, m, patch, async () => (await securexEnv()).decimals),
+    markMilestoneReleased: (dealId, m, patch) => repo.markMilestoneReleased(dealId, m, patch, async () => {
+      // The escrow client's cached read, warmed at start-up: no RPC here, the chain has already released.
+      const sx = securex();
+      if (!sx) throw new Error('this deployment has no SecureX configuration');
+      return sx.sx.tokenDecimals();
+    }),
     markMilestoneProposalExecuted: (dealId, id, txHash) => repo.markMilestoneProposalExecuted(dealId, id, txHash),
     recordSettlement: (dealId, txHash) => repo.recordSettlement(dealId, txHash),
     maybeComplete: (dealId) => repo.maybeComplete(dealId),
@@ -4177,12 +4182,13 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   await repo.updateContext(id, { multisigThresholdMet: true });
   await repo.apply(id, 'RAISE_DISPUTE', 'system');
   await repo.apply(id, 'ARBITRATE_REFUND', approverActor(p));
-  // A refunded sale ends its purchase: nothing not released yet is owed to the supplier (b2b/, spec �4).
-  if (dealBefore?.b2bRole === 'SALE') await repo.closePurchaseOnSaleRefund(id);
   await repo.recordRefund(id, {
     txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
     mode: 'DISPUTE', recipient: 'BUYER',
   });
+  // A refunded sale ends its purchase: nothing not released yet is owed to the supplier (b2b/, spec §4). After the
+  // refund record, so a failure here cannot lose it.
+  if (dealBefore?.b2bRole === 'SALE') await repo.closePurchaseOnSaleRefund(id);
   const deal = await repo.get(id);
   return reply.send({
     status: 'EXECUTED', state: deal!.state, refundedAmount: refunded, refundRecipient: 'BUYER',
@@ -4845,6 +4851,14 @@ app.get('/v1/disputes', { preHandler: requireOperator }, async () => {
   return repo.listDisputes();
 });
 
+/**
+ * The refusal a held sale release gets: the trader (who disputed, the sale's seller) and SettlX are told why; the end buyer (BUYER) only that SettlX
+ * cannot sign yet, as the purchase dispute is the supplier side of the pair (spec §3).
+ */
+function heldFor(held: B2bRefusal, approver: string): B2bRefusal {
+  return approver === 'BUYER' ? RELEASE_HELD : held;
+}
+
 // validators propose release of an ACCEPTED (or DISPUTED, as arbitration
 // resolution in the seller's favor) milestone (2-of-3)
 app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireAuth }, async (req, reply) => {
@@ -4862,7 +4876,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
   if (!approver) return;
   if (dealForApproval?.b2bRole === 'SALE') {
     const held = settlxReleaseRefusal([approver], await repo.purchaseMilestoneStateOfSale(id, m.seq));
-    if (held) return sendRefusal(reply, held);
+    if (held) return sendRefusal(reply, heldFor(held, approver));
   }
   // After the approver: the gate's answer tells a milestone's inspection outcome, which only the deal's approvers may learn.
   if (await inspectionBlocksRelease(reply, id, m.seq)) return;
@@ -4888,7 +4902,7 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
     const before = await repo.getMilestoneProposal(id, m.id);
     const signers = [approver, ...(((before?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver))];
     const held = settlxReleaseRefusal(signers, await repo.purchaseMilestoneStateOfSale(id, m.seq));
-    if (held) return sendRefusal(reply, held);
+    if (held) return sendRefusal(reply, heldFor(held, approver));
   }
   // After the approver, as on propose: the gate's answer tells the inspection outcome.
   if (await inspectionBlocksRelease(reply, id, m.seq)) return;
@@ -7985,6 +7999,8 @@ async function start() {
     };
     await checkEvmTokens(startLog);
     if (securex() && evmRails().length) await checkMirrorDecimals(async () => (await securexEnv()).decimals, startLog);
+    // Warms the decimals cache the release bookkeeping reads (milestoneReleasedDeps); a failure here is retried on use.
+    await securex()?.sx.tokenDecimals().catch(() => null);
     await app.register(cors, {
       origin: ALLOWED_ORIGINS,
       credentials: true,

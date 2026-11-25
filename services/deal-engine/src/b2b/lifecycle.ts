@@ -67,7 +67,7 @@ export function disputableFrom(purchase: boolean): string[] {
 }
 
 /**
- * SettlX is not a signer of a sale release while the matching purchase milestone is disputed (spec ง4 "Refunds and
+ * SettlX is not a signer of a sale release while the matching purchase milestone is disputed (spec ยง4 "Refunds and
  * disputes"). `signers`: who has approved so far, this caller included. The end buyer and the trader still release
  * together: the trader's signature says they accept.
  */

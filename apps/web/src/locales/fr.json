@@ -2259,6 +2259,7 @@
       "B2B_MARGIN_NEGATIVE": "Chaque montant doit être supérieur à zéro et au plus égal à ce que la vente paie pour ce jalon.",
       "B2B_PURCHASE_NOT_ACCEPTED": "Votre fournisseur n'a pas encore accepté l'achat lié à cette vente.",
       "B2B_PURCHASE_DISPUTED": "Le jalon d'achat correspondant est en litige : SettlX signe cette libération une fois le litige clos.",
+      "B2B_RELEASE_HELD": "SettlX ne peut pas encore signer cette libération : contactez SettlX.",
       "B2B_PURCHASE_MANAGED": "Un deal d'achat ne détient aucun fonds et suit sa vente : cette étape ne s'y applique pas.",
       "B2B_PAIR_LOCKED": "Vous avez accepté la vente : son achat ne peut plus être annulé seul."
     }
