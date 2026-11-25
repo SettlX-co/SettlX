@@ -26,7 +26,7 @@ const deal: SettlementDeal = {
 };
 const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
 
-function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance = 0n) {
+function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance: bigint | (() => bigint) = 0n) {
   const calls: Array<[string, ...any[]]> = [];
   const stored: Record<string, Record<string, { signature: string; meta: any }>> = {};
   const sx = {
@@ -39,7 +39,7 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buye
     nonceUsed: async () => false,
     refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
     devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
-    tokenBalance: async () => buyerBalance,
+    tokenBalance: async () => (typeof buyerBalance === 'function' ? buyerBalance() : buyerBalance),
     readDeal: async () => ({
       buyer: buyerKey.address, state: chainState, total: 1_000_000_000n, released: 0n, buffer: 100_000_000n, bufferSpent: 20_000_000n,
       deadline: BigInt(Math.floor(Date.now() / 1000) + 86400),
@@ -118,6 +118,20 @@ describe('funding and activating', () => {
       SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
     };
   }
+
+  it('pays an accepted loan in before it reads the balance, so the account brings only the rest', async () => {
+    let balance = 0n;
+    const order: string[] = [];
+    const fromAccount: Array<[string, bigint]> = [];
+    const { s, stored } = harness({
+      disburseLoan: async (_d, addr) => { order.push(`disburse ${addr === buyerKey.address}`); balance += 500_000_000n; },
+      fundFromAccount: async (_d, addr, missing) => { order.push('account'); fromAccount.push([addr, missing]); balance += missing; },
+    }, 'Active', () => balance);
+    await signedFunding(stored);
+    await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+    expect(order).toEqual(['disburse true', 'account']);
+    expect(fromAccount).toEqual([[buyerKey.address, 600_000_000n]]);
+  });
 
   it('funds from what a deposit brought, with no test money', async () => {
     const { s, calls, stored } = harness({ depositOpened: async () => true }, 'Active', 1_100_000_000n);

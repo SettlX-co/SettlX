@@ -25,6 +25,8 @@ export interface SettlementDeal {
   rail?: string | null;
   /** PUBLIC or SECURE (platform modes). A public deal is funded from its own deposit only. */
   privacy?: string | null;
+  /** SALE or PURCHASE on a back-to-back pair: a purchase holds no money and is never financed. */
+  b2bRole?: string | null;
   timelockWindowSecs?: number | null;
   escrowContractId: string | null;
 }
@@ -102,6 +104,12 @@ export interface SettlementDeps {
    * waits for its own deposit (DepositPendingError).
    */
   fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
+  /**
+   * Pay the deal's accepted SettlX loan into the buyer's deal address
+   * (loans/disburse.ts), before the balance is read: the account or the
+   * deposit then brings only the rest. Throws when the lender cannot pay.
+   */
+  disburseLoan?: (deal: SettlementDeal, buyerAddress: string) => Promise<void>;
   /**
    * The buyer's account paying for a guaranty-fund top-up, step by step, so
    * a retry can tell what already moved. Set exactly when fundFromAccount is.
@@ -251,6 +259,8 @@ export class SecurexSettlement {
     if (!act.BUYER || !act.SELLER) throw new Error('activation needs both the buyer\'s and the seller\'s signatures');
     const { buyer } = await this.parties(deal);
     if (!buyer) throw new Error('the buyer has not registered a key for this deal');
+    // A loan SettlX finances this deal with is paid in first (deal loans, spec §2.5).
+    await this.d.disburseLoan?.(deal, buyer);
     const env = await this.d.env();
     const { toFund, total, fee } = amountsOf(deal, env.decimals);
 

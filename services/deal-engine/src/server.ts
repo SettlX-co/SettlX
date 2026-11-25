@@ -111,6 +111,10 @@ import { inspectionReleaseRefusal, siteRefusal } from './inspections/release-gat
 import { toMilestoneInspection } from './inspections/milestone-terms';
 import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
+import { shortfallWithLoan } from './loans/interest';
+import { loanStore } from './loans/store';
+import { lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError } from './loans/disburse';
+import { liveDisburseDeps } from './loans/live';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -461,6 +465,25 @@ async function accountStillShort(reply: any, deal: any): Promise<boolean> {
     error: `your SecureX account holds ${ethers.formatUnits(have, pos.env.decimals)}; this deal needs ${ethers.formatUnits(pos.shortfall, pos.env.decimals)}. Bring money in from your Wallet, then approve.`,
     code: 'ACCOUNT_SHORT',
   });
+  return true;
+}
+
+/**
+ * The buyer approving finalisation of a deal whose accepted loan the lender
+ * wallet cannot pay in now: refused, audited and logged, so SettlX refills it.
+ */
+async function loanFundingRefused(reply: any, deal: any): Promise<boolean> {
+  const short = await lenderShortfall(liveDisburseDeps(repo), deal.id);
+  if (!short) return false;
+  if (short === 'disabled') {
+    reply.code(503).send({ error: 'lending is not available on this deployment: the accepted loan cannot be paid in', code: 'LENDING_DISABLED' });
+    return true;
+  }
+  await repo.recordAudit(null, 'system', 'LOAN_LENDER_SHORT', {
+    loanId: short.loanId, dealId: deal.id, needed: short.needed.toString(), balance: short.balance.toString(),
+  });
+  app.log.warn({ loanId: short.loanId, dealId: deal.id }, 'the lender wallet cannot pay an accepted loan in');
+  reply.code(409).send({ error: 'SettlX cannot pay the loan in right now: its lender wallet is short. SettlX has been told.', code: 'LOAN_LENDER_SHORT' });
   return true;
 }
 
@@ -2775,6 +2798,7 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, deal)) return;
     if (await accountStillShort(reply, deal)) return;
+    if (await loanFundingRefused(reply, deal)) return;
   }
   const p = await repo.createProposal(id, 'FINALISE', approver);
   return reply.code(201).send({
@@ -2810,6 +2834,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, dealForApproval)) return;
     if (await accountStillShort(reply, dealForApproval)) return;
+    if (await loanFundingRefused(reply, dealForApproval)) return;
   }
   let p;
   try { p = await repo.addApproval(id, 'FINALISE', approver); }
@@ -2846,7 +2871,16 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // Every deal is funded here, a public fiat one too: from what its wires
   // issued to the buyer's deal address, as a public crypto deal is from its
   // deposit (depositStillComing refused the buyer's approval while short).
-  const { state, inspectionOrders, fundTxHash } = await activateDeal(id);
+  let activated: Awaited<ReturnType<typeof activateDeal>>;
+  try { activated = await activateDeal(id); }
+  catch (e) {
+    // activateDeal gave the funding claim back: the deal can be funded again once this is resolved.
+    if (e instanceof LoanLenderShortError) return reply.code(409).send({ error: e.message, code: 'LOAN_LENDER_SHORT' });
+    if (e instanceof LendingDisabledError) return reply.code(503).send({ error: e.message, code: 'LENDING_DISABLED' });
+    if (e instanceof LoanDisburseUnconfirmedError) return reply.code(502).send({ error: e.message });
+    throw e;
+  }
+  const { state, inspectionOrders, fundTxHash } = activated;
   await repo.markProposalExecuted(id, 'FINALISE', fundTxHash ?? '');
   return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, inspectionOrders });
 });
@@ -5250,13 +5284,20 @@ async function describeRail(network: Network) {
   };
 }
 
-/** What the buyer's deal address holds against what funding the deal takes. */
+/**
+ * What the buyer's deal address holds against what funding the deal takes,
+ * and what the buyer still brings: `shortfall`, less an accepted loan's
+ * principal not paid in yet. Once paid in it is part of `balance`, and
+ * `undisbursed` is 0n, so it is never counted twice.
+ */
 async function fundingPosition(deal: any) {
   const { env, sx } = await dealChain(deal);
   const { toFund } = amountsOf(deal, env.decimals);
   const buyer = deal.buyerId ? await dealKeyAddress(deal.buyerId, deal.id) : null;
   const balance = buyer ? await sx.tokenBalance(buyer) : 0n;
-  return { env, buyer, toFund, balance, shortfall: toFund > balance ? toFund - balance : 0n };
+  // An accepted SettlX loan pays in its principal at funding (loans/disburse.ts): the buyer brings the rest.
+  const undisbursed = await loanStore.undisbursedPrincipal(deal.id);
+  return { env, buyer, toFund, balance, undisbursed, shortfall: shortfallWithLoan(toFund, balance, undisbursed) };
 }
 
 async function depositsView(deal: any, decimals: number) {

@@ -39,16 +39,23 @@ export interface HotWallet {
 
 let cached: HotWallet | null | undefined;
 
-export function hotWallet(): HotWallet | null {
-  if (cached !== undefined) return cached;
-  const key = secretOrUndefined('SECUREX_HOT_WALLET_KEY');
+/**
+ * A SecureX wallet in the deployment's USDC mirror from a key: its own
+ * NonceManager, zero gas. The hot wallet (SECUREX_HOT_WALLET_KEY) and the
+ * lender wallet (SECUREX_LENDER_KEY, loans/lender-wallet.ts) are each one.
+ */
+export function securexWalletFromKey(key: string | undefined): HotWallet | null {
   const cfg = securex();
-  if (!key || !cfg || !process.env.SECUREX_RPC) return (cached = null);
+  if (!key || !cfg || !process.env.SECUREX_RPC) return null;
   const provider = makeProvider(process.env.SECUREX_RPC, cfg.chainId);
   const wallet = new ethers.Wallet(key, provider);
   const signer = new ethers.NonceManager(wallet);
-  cached = { address: wallet.address, token: new ethers.Contract(cfg.token, TOKEN_ABI, signer), provider, chainId: cfg.chainId };
-  return cached;
+  return { address: wallet.address, token: new ethers.Contract(cfg.token, TOKEN_ABI, signer), provider, chainId: cfg.chainId };
+}
+
+export function hotWallet(): HotWallet | null {
+  if (cached !== undefined) return cached;
+  return (cached = securexWalletFromKey(secretOrUndefined('SECUREX_HOT_WALLET_KEY')));
 }
 
 /**
@@ -122,14 +129,20 @@ export interface SentTransfer { tx: string; nonce: number }
  * sendTransaction does -- the nonce asked for and the counter moved on before
  * anything is awaited -- inside oneHotSendAtATime, and resets it on any
  * failure, as every send must.
+ *
+ * `at.nonce` sends a recorded transfer the node never got again AT ITS OWN
+ * NONCE (loans/disburse.ts): signing is deterministic, so it is the same
+ * transaction, and in any case one nonce is mined once, so only one copy can
+ * ever pay. The counter, which did not hand that nonce out, is read again
+ * after it.
  */
 export async function transferFromHotRecorded(
-  hw: HotWallet, to: string, amount: bigint, record: (s: SentTransfer) => Promise<void>,
+  hw: HotWallet, to: string, amount: bigint, record: (s: SentTransfer) => Promise<void>, at: { nonce?: number } = {},
 ): Promise<string> {
   const manager = hw.token.runner as ethers.NonceManager;
   const tx = await oneHotSendAtATime(async () => {
-    const asked = manager.getNonce('pending');
-    manager.increment();
+    const asked = at.nonce ?? manager.getNonce('pending');
+    if (at.nonce === undefined) manager.increment();
     try {
       const nonce = await asked;
       const populated = await manager.signer.populateTransaction({
@@ -139,6 +152,7 @@ export async function transferFromHotRecorded(
       const hash = ethers.Transaction.from(raw).hash!;
       await record({ tx: hash, nonce });
       await hw.provider.broadcastTransaction(raw);
+      if (at.nonce !== undefined) manager.reset();
       return hash;
     } catch (e) {
       manager.reset();

@@ -5,6 +5,8 @@ import { credit, debit, entryAmount, type LedgerGuard } from '../accounts/ledger
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
+import { disburseLoan } from '../loans/disburse';
+import { liveDisburseDeps } from '../loans/live';
 import { displayToBase, type SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
@@ -94,6 +96,12 @@ export function securexSettlement(
       await transferFromHot(hw, buyerAddress, missing);
     } : undefined,
     topUpAccount: !token && hotWallet() ? topUpAccount(repo) : undefined,
+    // A crypto deal's accepted loan is paid in from the lender wallet (loans/); a fiat deal is never financed,
+    // nor a back-to-back purchase, which holds no money.
+    disburseLoan: !token ? async (deal, buyer) => {
+      if (deal.b2bRole === 'PURCHASE') return;
+      await disburseLoan(liveDisburseDeps(repo), deal.id, buyer);
+    } : undefined,
     ...overrides,
   });
 }
