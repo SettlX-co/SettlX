@@ -1,11 +1,15 @@
 import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { ERC20_ABI, ESCROW_ABI, riderTableHash } from '@settlx/securex';
 import { API, Session, dealWallet, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
 import { amountsOf, chainDealId, trancheOf } from './securex/actions';
+import { NONCE } from './securex/nonces';
+import { hotWallet } from './accounts/hot-wallet';
+import { carveOutRef } from './b2b/carve-out';
 import { availableRails, type Network } from './rails/runtime';
 import { devnetReceiver, stellarRail } from './rails/stellar';
 import { withdrawNet } from './rails/fees';
@@ -14,37 +18,55 @@ import { complianceEnabled, readCompliance } from './compliance/record';
 import { db, schema } from './db/client';
 
 /**
- * Back-to-back deals end to end on the devnet (docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md §8),
- * through the real routes (b2b/routes.ts and server.ts), with the running service's passes collecting the trader's
- * share of each tranche (the account sweep, the public payout pass, the fiat pass).
+ * Back-to-back deals end to end on the devnet (docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md §8,
+ * docs/superpowers/specs/2026-11-26-escrow-supplier-carveout-design.md), through the real routes (b2b/routes.ts and
+ * server.ts) and the running service's passes. Every linked sale's escrow carries a rider the trader signs when
+ * accepting: the supplier's carve-out per release nonce, payable to SettlX's hot wallet. Each release then pays the
+ * carve-out to the hot wallet and the rest to the trader's deal address in one transaction, the service pays the
+ * supplier from the carve-out when it records the release, and the trader's address is collected like any seller's
+ * (the account sweep, the public payout pass, the fiat pass).
+ *
+ * In every pair: the trader cannot accept the sale without approving the carve-out (B2B_RIDER_SIGNATURE_REQUIRED)
+ * nor without the return permit SettlX collects their address with; the escrow holds the rider once the sale is
+ * funded, set before the funding; each release is read back from chain state (balances at its block, the carve-out
+ * committed under its nonce, the nonce spent, what the rider still reserves), never from its logs; and the supplier's
+ * row is PAID under the carve-out's reference, carveout:<escrow deal id>:<release nonce>.
  *
  *   A  a secure pair with a secure supplier (60/40, purchase 500.00/350.00 of 1000.00): the purchase cannot be
  *      cancelled once the trader accepted the sale (B2B_PAIR_LOCKED); the sale's fee is the base fee plus the
  *      back-to-back fee, and the escrow took that at activation; what each party sees (the end buyer nothing of the
  *      purchase, the supplier no sale amount or id); a purchase document forwarded to the sale; the steps a purchase
- *      does not take (B2B_PURCHASE_MANAGED); two releases in order: after each, the supplier's account holds
- *      B2B_SUPPLIER for it and the trader's DEAL_RETURN its margin, the trader never ahead of the margins released;
- *      the purchase COMPLETED, the link CLOSED.
- *   H  a secure pair released out of order (milestone 2 first), its purchase milestone 1 disputed by the trader on
- *      the way: SettlX's seat refuses (B2B_PURCHASE_DISPUTED to the trader and SettlX, B2B_RELEASE_HELD to the end
- *      buyer), SettlX resolves, the release goes through; the trader never ahead.
- *   E  a secure sale refunded after its first release: the supplier is paid for milestone 1 only, milestone 2 and
- *      the purchase REFUNDED, the link CLOSED (by the refund route, or the repair pass).
+ *      does not take (B2B_PURCHASE_MANAGED); two releases in order: each pays the carve-out to the hot wallet and the
+ *      margin to the trader, then the supplier's account holds B2B_SUPPLIER for it, credited once, and the trader's
+ *      DEAL_RETURN its margin, the trader never ahead of the margins released; the trader cannot withdraw from the
+ *      sale's deal address (B2B_SALE_WITHDRAWAL_REFUSED); the purchase COMPLETED, the link CLOSED; the end buyer's
+ *      history and payout view hold no supplier amount, margin, rider table hash or carve-out event.
+ *   H  a secure pair released out of order (milestone 2 first): the supplier is paid for milestone 2 at once, and
+ *      milestone 1 waits; a release under a nonce the rider does not know cannot dip into the carve-out still owed
+ *      (the escrow answers "exceeds total" one unit past what is free, read with an eth_call that sends nothing);
+ *      then purchase milestone 1 disputed by the trader: SettlX's seat refuses (B2B_PURCHASE_DISPUTED to the trader
+ *      and SettlX, B2B_RELEASE_HELD to the end buyer), SettlX resolves, the release goes through; the trader never
+ *      ahead.
+ *   E  a secure sale refunded after its first release: the supplier is paid for milestone 1 only, the rider reserves
+ *      nothing once refunded, milestone 2 and the purchase REFUNDED, the link CLOSED (by the refund route, or the
+ *      repair pass).
  *   F  refusals: TRADER_KYC_REQUIRED, TRADER_REQUIRED, B2B_SUPPLIER_INVALID, B2B_MILESTONES_MISMATCH,
  *      B2B_MARGIN_NEGATIVE, B2B_PURCHASE_NOT_ACCEPTED, TRADER_HAS_OPEN_PAIRS, B2B_SALE_NOT_LINKABLE; the trader
  *      cancels the purchase alone and the sale is an ordinary deal again; the trader status is then revoked.
- *   B  a secure sale with a public supplier paid to a wallet on a public chain: B2B_SUPPLIER withdrawals, PAID.
+ *   B  a secure sale with a public supplier paid to a wallet on a public chain: B2B_SUPPLIER withdrawals under the
+ *      carve-out's reference, PAID.
  *   C  a public crypto pair on that chain: the trader's PUBLIC_PAYOUT rows are tranche minus purchase, the end
  *      buyer's payout view shows none of them, the supplier's B2B_SUPPLIER rows go to their wallet, all PAID.
  *   D  a public fiat pair in EUR, one milestone: Delubac confirms the buyer's wire; the release makes two wire
- *      orders, the trader's (SELLER, on the sale) and the supplier's (SUPPLIER, on the purchase); the end buyer's
- *      wire view shows neither; both sent.
+ *      orders, the trader's (SELLER, on the sale) and the supplier's (SUPPLIER, on the purchase, under the
+ *      carve-out's reference); the end buyer's wire view shows neither; both sent.
  *   G  the erasure of A's pair: the purchase first, its compliance record holding the pair and the supplier's
  *      payouts, its link and payout rows gone with it, then the sale.
  *
  * B and C pay out on a public chain from its hot wallet, so their pairs are a tenth of A's (100.00), as
  * e2e-public-crypto keeps its deals small. Whatever this deployment cannot drive, or has run out of, is reported as
- * SKIP with its reason, never as a failure of the pair: no SecureX, no devnet test money or test payment, a sale not
+ * SKIP with its reason, never as a failure of the pair: no SecureX or no hot wallet to be the rider's payee, no
+ * devnet test money or test payment, a sale not
  * settling on SecureX, no public chain rail or too little held on it (B, C, from /v1/rails/reserves), a deposit never
  * credited, a chain payout still queued (REQUESTED, QUEUED, BURNED) after E2E_PAYOUT_WAIT_MS (10 min), no DELUBAC
  * operator, no EUR mirror token or a bank operator holding a passkey (D), erasing switched off (G). A payout HELD,
@@ -252,9 +274,12 @@ const CHAIN_TERMS: Terms = { total: '100.00', milestones: TWO, amounts: [{ seq: 
 /** Paid by wire through Delubac: one milestone. Margin 150.00. */
 const FIAT_TERMS: Terms = { total: '1000.00', milestones: [{ seq: 1, title: 'Delivered', pct: 100 }], amounts: [{ seq: 1, amount: '850.00' }] };
 
-type Split = Map<number, { tranche: bigint; supplier: bigint; margin: bigint }>;
-/** Per milestone, in `decimals` base units: the sale tranche (as the escrow cuts it), the supplier's amount, the margin. */
-function splitOf(terms: Terms, decimals: number): Split {
+type Shares = Map<number, { tranche: bigint; supplier: bigint; margin: bigint }>;
+/**
+ * Per milestone, in `decimals` base units: the sale tranche (as the escrow cuts it), the supplier's carve-out (their
+ * purchase amount, which the escrow pays the hot wallet in that release), the trader's margin (the rest).
+ */
+function sharesOf(terms: Terms, decimals: number): Shares {
   const total = ethers.parseUnits(terms.total, decimals);
   return new Map(terms.milestones.map((m) => {
     const tranche = trancheOf({ milestones: terms.milestones }, total, m.seq);
@@ -262,8 +287,8 @@ function splitOf(terms: Terms, decimals: number): Split {
     return [m.seq, { tranche, supplier, margin: tranche - supplier }] as const;
   }));
 }
-/** The supplier's and the trader's money once `seqs` are released and split. */
-function owedFor(sp: Split, seqs: number[]) {
+/** The supplier's and the trader's money once `seqs` are released and paid out. */
+function owedFor(sp: Shares, seqs: number[]) {
   return seqs.reduce((o, s) => ({ supplier: o.supplier + sp.get(s)!.supplier, trader: o.trader + sp.get(s)!.margin }), { supplier: 0n, trader: 0n });
 }
 
@@ -303,15 +328,20 @@ async function permit(p: Person, dealId: string) {
 }
 
 /**
- * The trader accepts the sale: the activation signature, on a public sale the payout channel (`extra`), and the
- * return permit the split collects their address with (a public sale's payout permit), without which the server
- * refuses the acceptance (B2B_RETURN_PERMIT_REQUIRED, PAYOUT_PERMIT_REQUIRED). `withPermit` false leaves it out.
+ * The trader accepts the sale: the activation signature; the rider, their approval of the supplier's carve-out per
+ * release nonce, payable to SettlX's hot wallet (the sign route's `rider` step), without which a linked sale is
+ * refused (B2B_RIDER_SIGNATURE_REQUIRED); on a public sale the payout channel (`extra`); and the return permit SettlX
+ * collects their address with (a public sale's payout permit), without which the acceptance is refused too
+ * (B2B_RETURN_PERMIT_REQUIRED, PAYOUT_PERMIT_REQUIRED). `withPermit` / `withRider` false leave either out.
  */
-async function traderAccepts(trader: Person, saleId: string, extra: Record<string, unknown> = {}, withPermit = true) {
+async function traderAccepts(trader: Person, saleId: string, extra: Record<string, unknown> = {}, withPermit = true, withRider = true) {
   await registerKey(trader.s, trader.vault, saleId);
   const { signature } = await signStep(trader.s, trader.vault, saleId, 'activate');
+  const rider = withRider ? (await signStep(trader.s, trader.vault, saleId, 'rider')).signature : undefined;
   const payoutPermit = withPermit ? await permit(trader, saleId) : undefined;
-  return answer(trader.s, 'POST', `/v1/deals/${saleId}/accept`, { signature, ...extra, ...(payoutPermit ? { payoutPermit } : {}) });
+  return answer(trader.s, 'POST', `/v1/deals/${saleId}/accept`, {
+    signature, ...extra, ...(rider ? { riderSignature: rider } : {}), ...(payoutPermit ? { payoutPermit } : {}),
+  });
 }
 
 /** SettlX proposes finalisation; the end buyer co-signs (activation and the funding permit) and the sale is ACTIVE. */
@@ -333,14 +363,26 @@ interface Pair {
   wallet: string | null;
 }
 
-/** The trader claims, the end buyer accepts, SettlX proposes and the end buyer co-signs the release of `seq`. */
-async function release(op: Session, p: Pick<Pair, 'buyer' | 'trader' | 'saleId'>, seq: number) {
+/**
+ * The trader claims, the end buyer accepts, SettlX proposes and the end buyer co-signs the release of `seq`: the
+ * release transaction's hash.
+ */
+async function release(op: Session, p: Pick<Pair, 'buyer' | 'trader' | 'saleId'>, seq: number): Promise<string> {
   await must(`the trader claims milestone ${seq}`, answer(p.trader.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/claim`, {}));
   await must(`the end buyer accepts milestone ${seq}`, answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/accept`, {}));
   await must(`SettlX proposes releasing milestone ${seq}`, answer(op, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/release/propose`, {}));
   const sig = await signStep(p.buyer.s, p.buyer.vault, p.saleId, `release-${seq}`);
-  await must(`the end buyer co-signs: milestone ${seq} released`, answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/release/cosign`, { signature: sig.signature }),
+  const done = await must(`the end buyer co-signs: milestone ${seq} released`, answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/${seq}/release/cosign`, { signature: sig.signature }),
     (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+  return releaseTx(p.saleId, seq, done);
+}
+
+/** The release transaction of `seq`: the co-sign's answer carries it; else the sale milestone's recorded one. */
+async function releaseTx(saleId: string, seq: number, cosigned: any): Promise<string> {
+  if (typeof cosigned?.txHash === 'string') return cosigned.txHash;
+  const m = (await repo.listMilestones(saleId)).find((x) => x.seq === seq);
+  if (!m?.txHash) throw new Error(`milestone ${seq} of ${saleId}: no release transaction in the answer or on the milestone`);
+  return m.txHash;
 }
 
 /** A wallet on `chain` that can be paid: on Stellar an account that exists and trusts USDC, on an EVM chain any fresh address. */
@@ -366,10 +408,14 @@ async function securePair(op: Session, tag: string, supplierMode: 'SECURE' | 'PU
   const channel = (await repo.linkOfPurchase(purchaseId))?.supplierChannel;
   check(`the supplier is paid ${wallet ? 'to their wallet (WALLET)' : 'into their SecureX account (ACCOUNT)'}`, channel === (wallet ? 'WALLET' : 'ACCOUNT'), String(channel));
   const p: Pair = { buyer, trader, supplier, saleId, purchaseId, baseFeeBps, wallet };
-  // The account sweep collects the trader's deal address with their return permit: the acceptance requires it.
-  await refusedWith('the trader cannot accept the sale without the return permit the split collects with', 409, 'B2B_RETURN_PERMIT_REQUIRED',
+  // The escrow is given the rider before it is funded, on the trader's approval: the acceptance requires it.
+  await refusedWith('the trader cannot accept the sale without approving the supplier\'s carve-out', 409, 'B2B_RIDER_SIGNATURE_REQUIRED',
+    traderAccepts(trader, saleId, {}, true, false));
+  // The account sweep collects the trader's deal address, as any seller's, with their return permit: required too.
+  await refusedWith('nor without the return permit SettlX collects their deal address with', 409, 'B2B_RETURN_PERMIT_REQUIRED',
     traderAccepts(trader, saleId, {}, false));
-  await must('the trader accepts the sale with their return permit', traderAccepts(trader, saleId), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
+  await must('the trader accepts the sale with the carve-out approved and their return permit', traderAccepts(trader, saleId),
+    (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
   if (beforeFinalise) await beforeFinalise(p);
   await registerKey(buyer.s, buyer.vault, saleId);
   // The end buyer's return permit too, before the funding permit takes the address's next permit nonce (as the web
@@ -382,7 +428,195 @@ async function securePair(op: Session, tag: string, supplierMode: 'SECURE' | 'PU
   await finalise(op, buyer, saleId);
   const [purchase, link] = [await repo.get(purchaseId), await repo.linkOfPurchase(purchaseId)];
   check('the purchase went ACTIVE with its sale, the link too', purchase?.state === 'ACTIVE' && link?.state === 'ACTIVE', `${purchase?.state} ${link?.state}`);
+  await riderOnChain(saleId, sharesOf(terms, (await saleToken(saleId)).decimals));
   return p;
+}
+
+// ---- the carve-out, as the escrow holds and pays it -------------------------------------------------------------------
+
+/** The sale's token as its escrow deal names it, read through the hot wallet's provider, and its decimals. */
+async function saleToken(saleId: string) {
+  const on = await securex()!.sx.readDeal(chainDealId(saleId));
+  const token = new ethers.Contract(on.token, ERC20_ABI, hotWallet()!.provider);
+  return { token, decimals: Number(await token.decimals()) };
+}
+
+/**
+ * The escrow holds the supplier's carve-out: the hot wallet as payee, each purchase amount under its release nonce,
+ * all still owed; and it was set before the escrow was funded: its transaction (the B2B_RIDER_SET entry of the
+ * platform log) lands ahead of the deal's Funded event.
+ */
+async function riderOnChain(saleId: string, sp: Shares) {
+  const cfg = securex()!;
+  const hw = hotWallet()!;
+  const id = chainDealId(saleId);
+  const r = await cfg.sx.riderOf(id);
+  const want = [...sp.entries()].sort(([a], [b]) => a - b);
+  check('the escrow holds the rider: the hot wallet, each purchase amount under its release nonce, all owed',
+    r.payee.toLowerCase() === hw.address.toLowerCase()
+      && r.nonces.join() === want.map(([seq]) => String(NONCE.release(seq))).join()
+      && r.amounts.join() === want.map(([, x]) => String(x.supplier)).join()
+      && r.outstanding === want.reduce((s, [, x]) => s + x.supplier, 0n),
+    JSON.stringify({ payee: r.payee, nonces: r.nonces.map(String), amounts: r.amounts.map(String), outstanding: String(r.outstanding) }));
+  const [set] = await db.select().from(schema.auditEvents).where(and(isNull(schema.auditEvents.dealId),
+    eq(schema.auditEvents.eventType, 'B2B_RIDER_SET'), sql`${schema.auditEvents.payload}->>'saleDealId' = ${saleId}`)).limit(1);
+  const txHash = (set?.payload as any)?.txHash as string | undefined;
+  const rc = txHash ? await hw.provider.getTransactionReceipt(txHash) : null;
+  const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI, hw.provider);
+  // The rider and the funding go out seconds apart, in the same finalisation: a thousand blocks back is ample.
+  const funded = rc ? await escrow.queryFilter(escrow.filters.Funded(id), Math.max(0, rc.blockNumber - 1000)) : [];
+  const after = (e: { blockNumber: number; transactionIndex: number }) =>
+    !!rc && (e.blockNumber > rc.blockNumber || (e.blockNumber === rc.blockNumber && e.transactionIndex > rc.index));
+  check('the rider was set before the escrow was funded: its transaction lands ahead of the Funded event',
+    !!rc && rc.status === 1 && funded.length === 1 && after(funded[0]),
+    JSON.stringify({ riderTx: txHash ?? null, riderAt: rc ? [rc.blockNumber, rc.index, rc.status] : null, fundedAt: funded.map((e) => [e.blockNumber, e.transactionIndex]) }));
+}
+
+/**
+ * The release of `seq` divided on chain, read from chain state and never from the transaction's logs: across its
+ * block the hot wallet gained the carve-out and the trader's deal address the rest of the tranche; the escrow keeps
+ * that carve-out under the release nonce, the nonce is spent, and the rider still reserves only the carve-outs of the
+ * milestones not yet released (`released`: every milestone released so far, this one included). A transfer of
+ * another transaction in the same block touching either address (the service's own sends) is taken out of its
+ * balance change first.
+ */
+async function carveOutPaid(p: Pick<Pair, 'trader' | 'saleId'>, seq: number, sp: Shares, released: number[], txHash: string) {
+  const { sx } = securex()!;
+  const hw = hotWallet()!;
+  const id = chainDealId(p.saleId);
+  const { token, decimals } = await saleToken(p.saleId);
+  const rc = await hw.provider.getTransactionReceipt(txHash);
+  if (!rc || rc.status !== 1) {
+    check(`milestone ${seq}: its release transaction is mined`, false, `${txHash}: ${rc ? `status ${rc.status}` : 'no receipt'}`);
+    return;
+  }
+  const trader = (await dealWallet(p.trader.vault, p.saleId)).address;
+  const others = (await hw.provider.getLogs({
+    address: await token.getAddress(), fromBlock: rc.blockNumber, toBlock: rc.blockNumber, topics: [ethers.id('Transfer(address,address,uint256)')],
+  })).filter((l) => l.transactionHash.toLowerCase() !== txHash.toLowerCase());
+  const gained = async (who: string) => {
+    const topic = ethers.zeroPadValue(who, 32).toLowerCase();
+    const [after, before] = await Promise.all([
+      token.balanceOf(who, { blockTag: rc.blockNumber }) as Promise<bigint>, token.balanceOf(who, { blockTag: rc.blockNumber - 1 }) as Promise<bigint>,
+    ]);
+    const elsewhere = others.reduce((s, l) => s + (l.topics[2]?.toLowerCase() === topic ? BigInt(l.data) : 0n)
+      - (l.topics[1]?.toLowerCase() === topic ? BigInt(l.data) : 0n), 0n);
+    return after - before - elsewhere;
+  };
+  const nonce = NONCE.release(seq);
+  const [hot, toTrader, carve, spent, rider] = await Promise.all([
+    gained(hw.address), gained(trader), sx.carveOut(id, nonce), sx.nonceUsed(id, 'Release', nonce), sx.riderOf(id),
+  ]);
+  const x = sp.get(seq)!;
+  const reserved = [...sp.entries()].filter(([s]) => !released.includes(s)).reduce((t, [, v]) => t + v.supplier, 0n);
+  const u = (v: bigint) => ethers.formatUnits(v, decimals);
+  check(`milestone ${seq}: the release paid ${u(x.supplier)} to the hot wallet and ${u(x.margin)} to the trader's deal address, `
+    + `the carve-out kept under nonce ${nonce}, the nonce spent, ${u(reserved)} still reserved`,
+    hot === x.supplier && toTrader === x.margin && carve === x.supplier && spent && rider.outstanding === reserved,
+    JSON.stringify({ hot: u(hot), trader: u(toTrader), carveOut: u(carve), nonceUsed: spent, outstanding: u(rider.outstanding), block: rc.blockNumber }));
+}
+
+/** The supplier's row for `seq` PAID, under the carve-out's reference: carveout:<escrow deal id>:<release nonce>. */
+async function supplierRowPaid(p: Pick<Pair, 'saleId' | 'purchaseId'>, seq: number) {
+  const ref = carveOutRef(chainDealId(p.saleId), seq);
+  const row = await waitFor(async () => (await db.select().from(schema.b2bSupplierPayouts)
+    .where(and(eq(schema.b2bSupplierPayouts.purchaseDealId, p.purchaseId), eq(schema.b2bSupplierPayouts.seq, seq))))[0],
+    (r) => r?.status === 'PAID', ROW_WAIT_MS);
+  check(`milestone ${seq}: the supplier's row is PAID under the carve-out's reference`,
+    !row.timedOut && row.value?.collectRef === ref, `want ${ref}: ${JSON.stringify(row.value ?? null)}`);
+}
+
+/** A release, then what it paid read back from the chain, and the supplier's row PAID from the carve-out. */
+async function releasePaid(op: Session, p: Pick<Pair, 'buyer' | 'trader' | 'saleId' | 'purchaseId'>, seq: number, sp: Shares, released: number[]) {
+  const tx = await release(op, p, seq);
+  await carveOutPaid(p, seq, sp, released, tx);
+  await supplierRowPaid(p, seq);
+}
+
+/**
+ * The rider's reserve: a release under a nonce the rider does not know may take only what the carve-outs still owed
+ * leave free. Asked with eth_call and signed by the end buyer's and the trader's deal keys (two parties, a quorum):
+ * one unit past what is free is refused "exceeds total", exactly what is free would go through, so the refusal is
+ * the reserve's and not a bad signature's. Nothing is sent.
+ */
+async function reserveHolds(p: Pick<Pair, 'buyer' | 'trader' | 'saleId'>, nonce: bigint) {
+  const cfg = securex()!;
+  const id = chainDealId(p.saleId);
+  const [on, rider, used, { decimals }] = await Promise.all([cfg.sx.readDeal(id), cfg.sx.riderOf(id), cfg.sx.nonceUsed(id, 'Release', nonce), saleToken(p.saleId)]);
+  const free = on.total - on.released - rider.outstanding;
+  const u = (v: bigint) => ethers.formatUnits(v, decimals);
+  const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI, hotWallet()!.provider);
+  const keys = await Promise.all([dealWallet(p.buyer.vault, p.saleId), dealWallet(p.trader.vault, p.saleId)]);
+  const attempt = async (amount: bigint) => {
+    const m = await cfg.sx.releaseDigest(id, on.seller, amount, nonce);
+    const sigs = await Promise.all(keys.map((k) => k.signTypedData(m.domain, m.types, m.value)));
+    try { await escrow.release.staticCall(id, on.seller, amount, nonce, sigs); return 'goes through'; }
+    catch (e: any) { return String(e?.reason ?? e?.shortMessage ?? e?.message ?? e); }
+  };
+  const [over, exact] = free > 0n && !used ? await Promise.all([attempt(free + 1n), attempt(free)]) : ['not tried', 'not tried'];
+  check(`a release under nonce ${nonce}, which the rider does not know, cannot dip into the ${u(rider.outstanding)} still owed to the supplier: `
+    + `one unit past the ${u(free)} free is refused, the ${u(free)} itself would go through`,
+    free > 0n && !used && over.includes('exceeds total') && exact === 'goes through',
+    JSON.stringify({ free: u(free), outstanding: u(rider.outstanding), nonceUsed: used, onePast: over, exact }));
+}
+
+/** The events a sale's history never shows its end buyer (spec D3, D16): the trader's payouts and the carve-out's. */
+const HIDDEN_FROM_END_BUYER = ['PUBLIC_PAYOUT_QUEUED', 'FIAT_PAYOUT_QUEUED', 'FIAT_WIRE_BURNED', 'FIAT_WIRE_SENT', 'B2B_RIDER_SET',
+  'B2B_CARVE_OUT_PAID', 'B2B_CARVEOUT_MISMATCH', 'B2B_SUPPLIER_UNPAID', 'B2B_RELEASE_UNRECORDED'];
+
+/** A figure as written with its trailing zeros dropped: "500.00" and "500.0" are both "500". */
+const plain = (s: string) => {
+  const [i, f = ''] = s.split('.');
+  const t = f.replace(/0+$/, '');
+  return t ? `${i}.${t}` : i;
+};
+
+/**
+ * What the end buyer reads of a sale's money (spec §1, D3, D16, D19): its history, its payout view and, on a fiat
+ * sale, its wire view name no carve-out or rider event, no trader payout event, no rider table hash and no supplier
+ * amount or margin, in display or in base units. A figure the end buyer has of their own (the total, a tranche, a
+ * fee line) is not looked for: finding it would say nothing.
+ */
+async function endBuyerSeesNoCarveOut(buyer: Person, saleId: string, sp: Shares, decimals: number, wire = false) {
+  const trail = ((await must("the end buyer reads the sale's history", answer(buyer.s, 'GET', `/v1/deals/${saleId}/audit`))).events ?? []) as any[];
+  const types = trail.map((e) => String(e.eventType));
+  check("the end buyer's history of the sale holds no trader payout or carve-out event",
+    !types.some((t) => HIDDEN_FROM_END_BUYER.includes(t)), types.join(', '));
+  const view = await must('the end buyer reads the sale', answer(buyer.s, 'GET', `/v1/deals/${saleId}`));
+  const own = new Set([view.totalAmount, view.feeAmount, view.b2bFeeAmount].filter((x) => x != null).map((x) => plain(String(x))));
+  const on = await securex()!.sx.readDeal(chainDealId(saleId));
+  // The guaranty fund is the end buyer's too: what they posted, what it paid, what came back, what they funded in all.
+  for (const v of [...[...sp.values()].map((x) => x.tranche), on.buffer, on.fee, on.bufferSpent, on.buffer - on.bufferSpent, on.total + on.buffer]) {
+    own.add(plain(ethers.formatUnits(v, decimals)));
+  }
+  const seqs = [...sp.keys()].sort((a, b) => a - b);
+  const all = seqs.flatMap((seq) => [
+    { label: `supplier amount m${seq}`, v: sp.get(seq)!.supplier }, { label: `margin m${seq}`, v: sp.get(seq)!.margin },
+  ]);
+  const secrets = all.filter((s) => !own.has(plain(ethers.formatUnits(s.v, decimals))));
+  const mine = all.filter((s) => !secrets.includes(s));
+  if (mine.length) note(`not looked for, the end buyer has the same figure of their own: ${mine.map((s) => s.label).join(', ')}`);
+  const tableHash = riderTableHash(seqs.map((s) => NONCE.release(s)), seqs.map((s) => sp.get(s)!.supplier)).toLowerCase();
+  const leaks = (x: unknown) => {
+    const text = JSON.stringify(x ?? null);
+    const found = /tableHash/i.test(text) || text.toLowerCase().includes(tableHash) ? ['the rider table hash'] : [];
+    for (const s of secrets) {
+      const fig = plain(ethers.formatUnits(s.v, decimals));
+      // With a decimal point only: a bare integer (a percentage, basis points) is not an amount.
+      const display = new RegExp(`(?<![0-9.])${fig.replace('.', '\\.')}${fig.includes('.') ? '' : '\\.'}0*(?![0-9])`);
+      const baseUnits = new RegExp(`(?<![0-9])${s.v}(?![0-9])`);
+      if (display.test(text) || baseUnits.test(text)) found.push(s.label);
+    }
+    return found;
+  };
+  check("the end buyer's history of the sale names no supplier amount, margin or rider table hash", leaks(trail).length === 0, leaks(trail).join(', '));
+  const payouts = await answer(buyer.s, 'GET', `/v1/deals/${saleId}/payouts`);
+  check("the end buyer's payout view names none either", payouts.status === 200 && leaks(payouts.body).length === 0,
+    payouts.status === 200 ? leaks(payouts.body).join(', ') : shown(payouts));
+  if (wire) {
+    const w = await answer(buyer.s, 'GET', `/v1/deals/${saleId}/wire`);
+    check("the end buyer's wire view names none either", w.status === 200 && leaks(w.body).length === 0, w.status === 200 ? leaks(w.body).join(', ') : shown(w));
+  }
 }
 
 // ---- money, as the ledger and the link hold it ------------------------------------------------------------------------
@@ -407,9 +641,9 @@ const showMoney = (m: PairMoney) => `supplier ${ledger(m.supplier)} in ${m.suppl
 
 /**
  * Samples a secure pair's money every 3 s while it runs: the trader is never credited more than the margins of the
- * milestones released (spec §4: the supplier is paid first, so the trader is never paid the supplier's money).
- * `allow(seq)` is called before a release is sent: the sweep may credit the trader
- * as soon as the tranche is on chain, before the call returns.
+ * milestones released: the escrow pays the supplier's carve-out to the hot wallet in the release itself, so the
+ * trader's deal address never holds the supplier's money. `allow(seq)` is called before a release is sent: the sweep
+ * may credit the trader as soon as the tranche is on chain, before the call returns.
  */
 class PairWatch {
   private allowed = 0n;
@@ -418,7 +652,7 @@ class PairWatch {
   samples = 0;
   failed = 0;
   private timer: ReturnType<typeof setInterval>;
-  constructor(private p: Pair, private sp: Split) { this.timer = setInterval(() => { void this.sample(); }, 3000); }
+  constructor(private p: Pair, private sp: Shares) { this.timer = setInterval(() => { void this.sample(); }, 3000); }
   allow(seq: number) { this.allowed += this.sp.get(seq)!.margin; }
   private async sample() {
     try {
@@ -481,7 +715,7 @@ async function visibility(p: Pair, decimals: number) {
   check("the purchase's history names neither the sale nor the end buyer", purchaseTrail.length > 0 && !has(purchaseTrail, saleId) && !has(purchaseTrail, buyer.s.userId));
 
   // ---- the trader --------------------------------------------------------------------------------------------------
-  const sp = splitOf(SECURE_TERMS, decimals);
+  const sp = sharesOf(SECURE_TERMS, decimals);
   const tSale = await must('the trader reads the sale', answer(trader.s, 'GET', `/v1/deals/${saleId}`));
   const margins = (tSale.b2b?.margins ?? []) as Array<{ seq: number; margin: string }>;
   check('the trader sees the purchase and the margin of each milestone (100.00 and 50.00)',
@@ -550,23 +784,32 @@ async function scenarioA(op: Session, fees: any, decimals: number): Promise<Pair
   await forwardDocument(p);
   await managedRefusals(op, p);
 
-  // ---- two releases in order: the supplier first, the trader the rest -------------------------------------------------
-  const sp = splitOf(SECURE_TERMS, LEDGER);
+  // ---- two releases in order: each pays the carve-out to the hot wallet, the margin to the trader ---------------------
+  const sp = sharesOf(SECURE_TERMS, LEDGER);
+  const chainShares = sharesOf(SECURE_TERMS, decimals);
   const watch = new PairWatch(p, sp);
   try {
     for (const seq of [1, 2]) {
       watch.allow(seq);
-      await release(op, p, seq);
+      await releasePaid(op, p, seq, chainShares, [1, 2].filter((s) => s <= seq));
       const want = owedFor(sp, [1, 2].filter((s) => s <= seq));
       const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader, ROW_WAIT_MS);
       check(`after milestone ${seq}: the supplier's account holds ${ledger(want.supplier)} (B2B_SUPPLIER), the trader's ${ledger(want.trader)} (DEAL_RETURN)`,
         !got.timedOut, showMoney(got.value));
+      if (seq === 1) {
+        // The trader's address holds their margin now, and SettlX collects it: the trader never withdraws it.
+        await refusedWith("the trader cannot withdraw from the sale's deal address", 403, 'B2B_SALE_WITHDRAWAL_REFUSED',
+          answer(p.trader.s, 'POST', `/v1/deals/${p.saleId}/securex/withdrawals/terms`, {}));
+      }
     }
   } finally { watch.stop(); }
   watch.verdict();
   const m = await pairMoney(p);
   check("the supplier's two credits are on the purchase, never on the sale", m.supplierRows === 2 && m.supplierDeals.length === 1 && m.supplierDeals[0] === p.purchaseId,
     JSON.stringify(m.supplierDeals));
+  await new Promise((r) => setTimeout(r, QUIET_MS));
+  const later = await pairMoney(p);
+  check('and credited once: no third credit after a quiet minute', later.supplierRows === 2 && later.supplier === owedFor(sp, [1, 2]).supplier, showMoney(later));
   check('the escrow settled the sale', (await securex()!.sx.readDeal(chainDealId(p.saleId))).state === 'Settled');
   await completed(p);
   const sView = await p.supplier.s.call('GET', `/v1/deals/${p.purchaseId}`);
@@ -574,19 +817,29 @@ async function scenarioA(op: Session, fees: any, decimals: number): Promise<Pair
     (sView.b2b?.milestones ?? []).every((x: any) => x.saleStatus === 'PAID') && (sView.b2b?.payouts ?? []).length === 2
       && (sView.b2b?.payouts ?? []).every((x: any) => x.status === 'PAID' && x.channel === 'ACCOUNT'),
     JSON.stringify(sView.b2b));
+  await endBuyerSeesNoCarveOut(p.buyer, p.saleId, chainShares, decimals);
   return p;
 }
 
-async function scenarioH(op: Session) {
+async function scenarioH(op: Session, decimals: number) {
   console.log('\n== H: released out of order, the purchase disputed on the way ==');
   const p = await securePair(op, 'H', 'SECURE', SECURE_TERMS);
-  const sp = splitOf(SECURE_TERMS, LEDGER);
+  const sp = sharesOf(SECURE_TERMS, LEDGER);
+  const chainShares = sharesOf(SECURE_TERMS, decimals);
   const watch = new PairWatch(p, sp);
   try {
-    // Milestone 2 first: the escrow keeps no milestone order, so the split must not either.
+    // Milestone 2 first: the escrow keeps no milestone order, and each carve-out is paid by its own release nonce.
     watch.allow(2);
-    await release(op, p, 2);
-    // Milestone 1 is then released at once, while milestone 2's tranche may still sit uncollected or unsplit.
+    await releasePaid(op, p, 2, chainShares, [2]);
+    const rows = await db.select().from(schema.b2bSupplierPayouts).where(eq(schema.b2bSupplierPayouts.purchaseDealId, p.purchaseId));
+    const sView = await p.supplier.s.call('GET', `/v1/deals/${p.purchaseId}`);
+    const saleStatus = (seq: number) => (sView.b2b?.milestones ?? []).find((x: any) => x.seq === seq)?.saleStatus;
+    check("milestone 2 released first: the supplier's row 2 is PAID at once, milestone 1 still WAITING with no row",
+      rows.find((r) => r.seq === 2)?.status === 'PAID' && !rows.some((r) => r.seq === 1) && saleStatus(1) === 'WAITING' && saleStatus(2) === 'PAID',
+      JSON.stringify({ rows: rows.map((r) => [r.seq, r.status]), milestones: sView.b2b?.milestones }));
+    // Milestone 1's carve-out is still owed: a nonce outside the rider cannot take it.
+    await reserveHolds(p, NONCE.release(99));
+    // Milestone 1 is then released, its purchase milestone disputed on the way.
     await must('the trader claims milestone 1', answer(p.trader.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/claim`, {}));
     await must('the end buyer accepts milestone 1', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/accept`, {}));
     await must('SettlX proposes releasing milestone 1, before any dispute', answer(op, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/propose`, {}));
@@ -607,8 +860,10 @@ async function scenarioH(op: Session) {
       (r) => r.status === 200 && r.body?.state === 'PENDING');
     watch.allow(1);
     const sig = await signStep(p.buyer.s, p.buyer.vault, p.saleId, 'release-1');
-    await must('the end buyer co-signs: milestone 1 released', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/cosign`, { signature: sig.signature }),
+    const done = await must('the end buyer co-signs: milestone 1 released', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/cosign`, { signature: sig.signature }),
       (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+    await carveOutPaid(p, 1, chainShares, [1, 2], await releaseTx(p.saleId, 1, done));
+    await supplierRowPaid(p, 1);
     const want = owedFor(sp, [1, 2]);
     const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader, ROW_WAIT_MS);
     check(`the supplier's account holds ${ledger(want.supplier)}, the trader's ${ledger(want.trader)}`, !got.timedOut, showMoney(got.value));
@@ -617,11 +872,12 @@ async function scenarioH(op: Session) {
   await completed(p);
 }
 
-async function scenarioE(op: Session) {
+async function scenarioE(op: Session, decimals: number) {
   console.log('\n== E: a secure sale refunded after its first release ==');
   const p = await securePair(op, 'E', 'SECURE', SECURE_TERMS);
-  const sp = splitOf(SECURE_TERMS, LEDGER);
-  await release(op, p, 1);
+  const sp = sharesOf(SECURE_TERMS, LEDGER);
+  const chainShares = sharesOf(SECURE_TERMS, decimals);
+  await releasePaid(op, p, 1, chainShares, [1]);
   await must('SettlX proposes a refund', answer(op, 'POST', `/v1/deals/${p.saleId}/refund/propose`, {}));
   const sig = await signStep(p.buyer.s, p.buyer.vault, p.saleId, 'refund');
   await must('the end buyer co-signs: the sale is REFUNDED', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/refund/cosign`, { signature: sig.signature }),
@@ -641,6 +897,13 @@ async function scenarioE(op: Session) {
   await new Promise((r) => setTimeout(r, QUIET_MS));
   const after = await pairMoney(p);
   check('and nothing more: one supplier payment', after.supplierRows === 1 && after.supplier === want.supplier, showMoney(after));
+  const id = chainDealId(p.saleId);
+  const [rider, spent2, rows] = await Promise.all([securex()!.sx.riderOf(id), securex()!.sx.nonceUsed(id, 'Release', NONCE.release(2)),
+    db.select().from(schema.b2bSupplierPayouts).where(eq(schema.b2bSupplierPayouts.purchaseDealId, p.purchaseId))]);
+  check("refunded, the rider reserves nothing, milestone 2's release nonce was never spent, and the supplier has a row for milestone 1 only",
+    rider.outstanding === 0n && !spent2 && rows.length === 1 && rows[0].seq === 1 && rows[0].status === 'PAID',
+    JSON.stringify({ outstanding: String(rider.outstanding), nonce102Used: spent2, rows: rows.map((r) => [r.seq, r.status]) }));
+  await endBuyerSeesNoCarveOut(p.buyer, p.saleId, chainShares, decimals);
 }
 
 async function scenarioF(op: Session) {
@@ -665,7 +928,9 @@ async function scenarioF(op: Session) {
   const purchase = await must('the trader buys for the sale', buy({ supplierId: supplier.s.userId, amounts: SECURE_TERMS.amounts }), (r) => r.status === 201);
   await refusedWith('a second purchase for the same sale is refused', 409, 'B2B_SALE_NOT_LINKABLE', buy({ supplierId: supplier.s.userId, amounts: SECURE_TERMS.amounts }));
   await must('the trader submits the purchase', answer(trader.s, 'POST', `/v1/deals/${purchase.id}/submit`, {}));
-  await refusedWith('the trader cannot accept the sale before the supplier accepted the purchase', 409, 'B2B_PURCHASE_NOT_ACCEPTED', traderAccepts(trader, saleId));
+  // Without the rider: this refusal comes before the carve-out is asked for, and no carve-out is agreed yet.
+  await refusedWith('the trader cannot accept the sale before the supplier accepted the purchase', 409, 'B2B_PURCHASE_NOT_ACCEPTED',
+    traderAccepts(trader, saleId, {}, true, false));
   await refusedWith('SettlX cannot revoke a trader with an open pair', 409, 'TRADER_HAS_OPEN_PAIRS',
     answer(op, 'PUT', `/v1/admin/people/${trader.s.userId}/trader`, { trader: false }));
   await must('the trader cancels the purchase alone, the sale still proposed', answer(trader.s, 'POST', `/v1/deals/${purchase.id}/cancel`, {}),
@@ -701,12 +966,16 @@ function payoutsSettled(what: string, chain: string, rows: Array<{ status: strin
   check(what, !timedOut, status);
 }
 
-/** The supplier's B2B_SUPPLIER withdrawals of a purchase: one per milestone, to their wallet, less 0.2%, then PAID. */
-async function supplierWithdrawals(p: Pick<Pair, 'purchaseId'>, wallet: string, chain: string, sp: Split) {
+/**
+ * The supplier's B2B_SUPPLIER withdrawals of a purchase: one per milestone, to their wallet, less 0.2%, each under its
+ * carve-out's reference, then PAID.
+ */
+async function supplierWithdrawals(p: Pick<Pair, 'purchaseId' | 'saleId'>, wallet: string, chain: string, sp: Shares) {
   const rows = await waitFor(() => withdrawalsOf(p.purchaseId, 'B2B_SUPPLIER'), (r) => r.length === sp.size, ROW_WAIT_MS);
-  check(`a B2B_SUPPLIER withdrawal per milestone on the purchase, to the supplier's wallet on ${chain}, for their amount less 0.2%`,
+  check(`a B2B_SUPPLIER withdrawal per milestone on the purchase, to the supplier's wallet on ${chain}, for their amount less 0.2%, under the carve-out's reference`,
     !rows.timedOut && rows.value.every((r) => r.party === 'SUPPLIER' && r.network === chain && sameWallet(r.destination, wallet)
-      && BigInt(r.gross) === sp.get(r.milestoneSeq!)?.supplier && BigInt(r.net) === withdrawNet(BigInt(r.gross))),
+      && BigInt(r.gross) === sp.get(r.milestoneSeq!)?.supplier && BigInt(r.net) === withdrawNet(BigInt(r.gross))
+      && r.collectRef === carveOutRef(chainDealId(p.saleId), r.milestoneSeq!)),
     showRows(rows.value));
   const paid = await waitFor(() => withdrawalsOf(p.purchaseId, 'B2B_SUPPLIER'), (r) => r.length === sp.size && r.every((x) => x.status === 'PAID' && !!x.payTx), PAYOUT_WAIT_MS);
   payoutsSettled('every supplier withdrawal is PAID, with its transaction', chain,
@@ -720,10 +989,11 @@ async function scenarioB(op: Session, chain: Network, decimals: number) {
   const purchase = await repo.get(p.purchaseId);
   check("the supplier's wallet and chain are stamped on the purchase", sameWallet(purchase?.sellerPayoutWallet, p.wallet) && purchase?.chain === chain,
     `${purchase?.sellerPayoutWallet} on ${purchase?.chain}`);
-  await release(op, p, 1);
-  await release(op, p, 2);
-  await supplierWithdrawals(p, p.wallet!, chain, splitOf(CHAIN_TERMS, decimals));
-  const want = owedFor(splitOf(CHAIN_TERMS, LEDGER), [1, 2]);
+  const chainShares = sharesOf(CHAIN_TERMS, decimals);
+  await releasePaid(op, p, 1, chainShares, [1]);
+  await releasePaid(op, p, 2, chainShares, [1, 2]);
+  await supplierWithdrawals(p, p.wallet!, chain, chainShares);
+  const want = owedFor(sharesOf(CHAIN_TERMS, LEDGER), [1, 2]);
   const tr = await waitFor(() => pairMoney(p), (m) => m.trader === want.trader, ROW_WAIT_MS);
   check(`the trader's account holds the margins (${ledger(want.trader)}), the supplier's nothing (paid to the wallet)`,
     !tr.timedOut && tr.value.supplier === 0n, showMoney(tr.value));
@@ -743,7 +1013,9 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
   const purchaseId = await linkedPair(trader, supplier, saleId, { sellerPayoutWallet: supplierWallet }, CHAIN_TERMS);
   const purchase = await repo.get(purchaseId);
   check("the supplier's wallet is on the sale's chain", purchase?.chain === chain && sameWallet(purchase?.sellerPayoutWallet, supplierWallet), `${purchase?.chain}`);
-  await must('the trader accepts the sale with a payout wallet and the payout permit',
+  await refusedWith('the trader cannot accept the public sale without approving the supplier\'s carve-out', 409, 'B2B_RIDER_SIGNATURE_REQUIRED',
+    traderAccepts(trader, saleId, { sellerPayoutWallet: traderWallet }, true, false));
+  await must('the trader accepts the sale with a payout wallet, the carve-out approved and the payout permit',
     traderAccepts(trader, saleId, { sellerPayoutWallet: traderWallet }, true), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
 
   // ---- the end buyer funds the sale from a deposit on its chain -------------------------------------------------
@@ -769,12 +1041,13 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
     activateSignature: act.signature, refundPermit, permitSignature: fp.signature, permitDeadline: fp.deadline,
   }), (r) => r.status === 200 && r.body?.status === 'EXECUTED');
   check('the purchase went ACTIVE with its sale', (await repo.get(purchaseId))?.state === 'ACTIVE');
+  const sp = sharesOf(CHAIN_TERMS, decimals);
+  await riderOnChain(saleId, sp);
 
-  // ---- two releases: the supplier's wallet first, the trader's the rest -------------------------------------------
+  // ---- two releases: the carve-out to the hot wallet, then the supplier's wallet; the rest to the trader's ----------
   const p = { buyer, trader, saleId, purchaseId };
-  await release(op, p, 1);
-  await release(op, p, 2);
-  const sp = splitOf(CHAIN_TERMS, decimals);
+  await releasePaid(op, p, 1, sp, [1]);
+  await releasePaid(op, p, 2, sp, [1, 2]);
   await supplierWithdrawals(p, supplierWallet, chain, sp);
   const margin = owedFor(sp, [1, 2]).trader;
   const traderRows = async () => ((await trader.s.call('GET', `/v1/deals/${saleId}/payouts`)).payouts ?? []).filter((r: any) => r.purpose === 'PUBLIC_PAYOUT');
@@ -790,6 +1063,8 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
     (buyerView.payouts ?? []).every((r: any) => r.party === 'BUYER') && (buyerView.waitingForWallet ?? []).every((w: any) => w.party === 'BUYER'),
     JSON.stringify((buyerView.payouts ?? []).map((r: any) => [r.party, r.purpose])));
   await refusedWith("the supplier cannot read the sale's payouts", 404, NOT_FOUND, answer(supplier.s, 'GET', `/v1/deals/${saleId}/payouts`));
+  // A public sale's payouts are queued and paid in the open: read once they have settled.
+  await endBuyerSeesNoCarveOut(buyer, saleId, sp, decimals);
   const done = await waitFor(async () => ({ deal: await repo.get(purchaseId), link: await repo.linkOfPurchase(purchaseId) }),
     (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
   check('the purchase is COMPLETED, its link CLOSED', !done.timedOut, `${done.value.deal?.state} / ${done.value.link?.state}`);
@@ -807,7 +1082,9 @@ async function scenarioD(op: Session, delubac: Session, token: string) {
   const purchaseId = await linkedPair(trader, supplier, saleId, { sellerBankAccountId: supplier.accountId }, FIAT_TERMS);
   check('the supplier is paid by wire to their verified account (WIRE)', (await repo.linkOfPurchase(purchaseId))?.supplierChannel === 'WIRE'
     && (await repo.get(purchaseId))?.sellerBankAccountId === supplier.accountId);
-  await must('the trader accepts the sale to their verified account', traderAccepts(trader, saleId, { sellerBankAccountId: trader.accountId }, true),
+  await refusedWith('the trader cannot accept the fiat sale without approving the supplier\'s carve-out', 409, 'B2B_RIDER_SIGNATURE_REQUIRED',
+    traderAccepts(trader, saleId, { sellerBankAccountId: trader.accountId }, true, false));
+  await must('the trader accepts the sale to their verified account, the carve-out approved', traderAccepts(trader, saleId, { sellerBankAccountId: trader.accountId }, true),
     (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
 
   // ---- the wire: opened by the end buyer, confirmed by Delubac, issued to their deal address ------------------------
@@ -822,10 +1099,12 @@ async function scenarioD(op: Session, delubac: Session, token: string) {
   check("the arrival is issued to the end buyer's deal address", !issued.timedOut, JSON.stringify(issued.value && { status: issued.value.status }));
   await finalise(op, buyer, saleId);
   check('the purchase went ACTIVE with its sale', (await repo.get(purchaseId))?.state === 'ACTIVE');
+  const shares = sharesOf(FIAT_TERMS, decimals);
+  await riderOnChain(saleId, shares);
 
-  // ---- the release: two wire orders --------------------------------------------------------------------------------
-  await release(op, { buyer, trader, saleId }, 1);
-  const sp = splitOf(FIAT_TERMS, decimals).get(1)!;
+  // ---- the release: the carve-out to the hot wallet, then two wire orders ------------------------------------------
+  await releasePaid(op, { buyer, trader, saleId, purchaseId }, 1, shares, [1]);
+  const sp = shares.get(1)!;
   const orders = await waitFor(async () => [
     ...(await repo.wireOrdersForDeal(saleId)).filter((o) => o.party === 'SELLER' && o.purpose === 'PAYOUT'),
     ...(await repo.wireOrdersForDeal(purchaseId)).filter((o) => o.party === 'SUPPLIER' && o.purpose === 'PAYOUT'),
@@ -834,9 +1113,10 @@ async function scenarioD(op: Session, delubac: Session, token: string) {
   const sellerOrder = orders.value.find((o) => o.party === 'SELLER');
   const supplierOrder = orders.value.find((o) => o.party === 'SUPPLIER');
   check("two wire orders: the trader's on the sale, the supplier's on the purchase", !orders.timedOut && !!sellerOrder && !!supplierOrder, show);
-  check(`the supplier's: ${FIAT_TERMS.amounts[0].amount} EUR less 0.2% to their account, QUEUED`,
+  check(`the supplier's: ${FIAT_TERMS.amounts[0].amount} EUR less 0.2% to their account, QUEUED, under the carve-out's reference`,
     !!supplierOrder && BigInt(supplierOrder.gross) === sp.supplier && BigInt(supplierOrder.net) === wireOrderAmounts(sp.supplier, decimals).net
-      && supplierOrder.bankAccountId === supplier.accountId && supplierOrder.status === 'QUEUED', show);
+      && supplierOrder.bankAccountId === supplier.accountId && supplierOrder.status === 'QUEUED'
+      && supplierOrder.collectRef === carveOutRef(chainDealId(saleId), 1), show);
   check(`the trader's: the margin (${ethers.formatUnits(sp.margin, decimals)} EUR) less 0.2% to their account, QUEUED`,
     !!sellerOrder && BigInt(sellerOrder.gross) === sp.margin && BigInt(sellerOrder.net) === wireOrderAmounts(sp.margin, decimals).net
       && sellerOrder.bankAccountId === trader.accountId && sellerOrder.status === 'QUEUED', show);
@@ -849,6 +1129,8 @@ async function scenarioD(op: Session, delubac: Session, token: string) {
       bankRef: `E2E-B2B-W-${o.id.slice(0, 8)}`, sentDate: today(),
     }), (r) => r.status === 200 && r.body?.status === 'SENT');
   }
+  // Read once both wires are sent: the wire events are the last a payout writes.
+  await endBuyerSeesNoCarveOut(buyer, saleId, shares, decimals, true);
   const done = await waitFor(async () => ({ deal: await repo.get(purchaseId), link: await repo.linkOfPurchase(purchaseId) }),
     (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
   check('the purchase is COMPLETED, its link CLOSED', !done.timedOut, `${done.value.deal?.state} / ${done.value.link?.state}`);
@@ -890,7 +1172,7 @@ async function scenarioG(a: Pair) {
   check('the supplier learns only that the purchase was erased', !!sView.erasedAt && sView.b2b === undefined && sView.totalAmount === undefined,
     JSON.stringify(Object.keys(sView)));
   const money = await pairMoney(a);
-  check("the supplier's ledger entries are kept", money.supplier === owedFor(splitOf(SECURE_TERMS, LEDGER), [1, 2]).supplier, showMoney(money));
+  check("the supplier's ledger entries are kept", money.supplier === owedFor(sharesOf(SECURE_TERMS, LEDGER), [1, 2]).supplier, showMoney(money));
   const sale = await waitFor(() => repo.get(a.saleId), (d) => !!d?.erasedAt, ERASE_WAIT_MS);
   check('then the sale is erased, after its purchase', !sale.timedOut && new Date(sale.value!.erasedAt!).getTime() >= purchaseAt,
     `purchase ${gone.value!.erasedAt}, sale ${sale.value?.erasedAt}`);
@@ -941,7 +1223,9 @@ function publicChain(): Network | null {
 async function main() {
   const cfg = securex();
   if (!cfg) { skip('every scenario: this host has no SecureX configuration, where every pair settles'); return; }
-  console.log(`Back-to-back deals, end to end (escrow ${cfg.escrow})`);
+  // A linked sale is funded only once its escrow holds the rider, whose payee is the hot wallet.
+  if (!hotWallet()) { skip("every scenario: this host has no SecureX hot wallet to be the rider's payee, so no linked sale can be funded"); return; }
+  console.log(`Back-to-back deals, end to end (escrow ${cfg.escrow}, carve-outs to the hot wallet ${hotWallet()!.address})`);
   const op = new Renewing(await operatorSession(), () => operatorSession());
   const settlxStepUp = await stepUpWithoutKey(op);
   if (!settlxStepUp.ok) {
@@ -970,8 +1254,8 @@ async function main() {
   };
 
   const a = await run('A', () => scenarioA(op, fees, decimals));
-  await run('H', () => scenarioH(op));
-  await run('E', () => scenarioE(op));
+  await run('H', () => scenarioH(op, decimals));
+  await run('E', () => scenarioE(op, decimals));
   await run('F', () => scenarioF(op));
   // B and C pay out two pairs of CHAIN_TERMS and C's unused fund (a tenth) from the chain's hot wallet.
   const chainNeed = (ethers.parseUnits(CHAIN_TERMS.total, decimals) * 21n) / 10n;
@@ -1001,7 +1285,9 @@ async function main() {
 
   console.log('\n== not driven here ==');
   console.log("  the refund repair pass on its own: it closes a purchase only when the refund route's own close failed (E accepts either)");
-  console.log('  the concurrent interleavings the repository locks against (a sale accepted while its purchase is cancelled, a split racing an erasure)');
+  console.log('  the concurrent interleavings the repository locks against (a sale accepted while its purchase is cancelled, a supplier payment racing an erasure)');
+  console.log('  a release unrecorded long enough to raise B2B_RELEASE_UNRECORDED (needs a crash between a release and its bookkeeping)');
+  console.log('  a rider on chain that differs from the one signed (B2B_CARVEOUT_MISMATCH) and a supplier row that cannot be paid (B2B_SUPPLIER_UNPAID)');
   console.log('  the screens: the trader switch, the back-to-back panel, the forward warning');
 }
 

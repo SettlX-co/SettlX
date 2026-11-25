@@ -6,7 +6,10 @@ import { makeProvider } from '@settlx/securex';
 import { API, Session, dealWallet, newDeal, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
-import { amountsOf } from './securex/actions';
+import { amountsOf, chainDealId } from './securex/actions';
+import { NONCE } from './securex/nonces';
+import { hotWallet } from './accounts/hot-wallet';
+import { carveOutRef } from './b2b/carve-out';
 import { availableRails, type Network } from './rails/runtime';
 import { devnetReceiver, stellarRail } from './rails/stellar';
 import { loanStore } from './loans/store';
@@ -32,8 +35,10 @@ import { db, schema } from './db/client';
  *      written down to 200.00 (LOAN_PRINCIPAL_REDUCED) and only that sent. Neither account is debited.
  *   C  funding started: with the deal's funding claimed (the first step of a finalisation that met its quorum), a
  *      loan is not asked for, offered, accepted, nor an accepted one withdrawn (LOAN_FUNDING_STARTED).
- *   D  a financed back-to-back sale (secure supplier): the trader's release is split to the supplier and the trader
- *      and never touches the loan; the refund repays it from the end buyer's money only.
+ *   D  a financed back-to-back sale (secure supplier): the trader cannot accept it without approving the supplier's
+ *      carve-out (B2B_RIDER_SIGNATURE_REQUIRED); the release pays the carve-out to SettlX's hot wallet, the supplier is
+ *      paid from it (their row PAID under the carve-out's reference) and the trader collected their margin, neither
+ *      touching the loan; the refund repays it from the end buyer's money only.
  *   E  a public crypto deal on an EVM rail (100.00, 50.00 financed): the deposit asks only for the buyer's part, the
  *      loan is paid in at funding, the account is closed to a public borrower, and a deposit opened to the lender
  *      wallet (deposit_intents.loan_id) repays the loan: REPAID by DEPOSIT.
@@ -591,8 +596,12 @@ async function scenarioD(c: Ctx) {
   await registerKey(trader.s, trader.vault, sale);
   const tAct = await signStep(trader.s, trader.vault, sale, 'activate');
   const tPermit = await permit(trader, sale);
-  await must('the trader accepts the sale with their return permit', answer(trader.s, 'POST', `/v1/deals/${sale}/accept`, {
-    signature: tAct.signature, ...(tPermit ? { payoutPermit: tPermit } : {}),
+  await refusedWith("the trader cannot accept the sale without approving the supplier's carve-out", 409, 'B2B_RIDER_SIGNATURE_REQUIRED',
+    answer(trader.s, 'POST', `/v1/deals/${sale}/accept`, { signature: tAct.signature, ...(tPermit ? { payoutPermit: tPermit } : {}) }));
+  // The carve-out per release nonce, payable to SettlX's hot wallet: the escrow is given it before it is funded.
+  const tRider = await signStep(trader.s, trader.vault, sale, 'rider');
+  await must('the trader accepts the sale with their return permit and the carve-out', answer(trader.s, 'POST', `/v1/deals/${sale}/accept`, {
+    signature: tAct.signature, riderSignature: tRider.signature, ...(tPermit ? { payoutPermit: tPermit } : {}),
   }), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
   await keyAndPermit(buyer, sale);
   await proposeFinalise(c, sale);
@@ -610,17 +619,33 @@ async function scenarioD(c: Ctx) {
   };
   const show = (m: Awaited<ReturnType<typeof money>>) =>
     `supplier ${ledger(m.supplier)}, trader ${ledger(m.trader)}, LOAN_REPAY outside the buyer ${m.loanRepayNotBuyer}, buyer return ${ledger(m.buyerReturn)} repaid ${ledger(m.buyerRepay)}`;
+  const { sx } = securex()!;
+  const escrowId = chainDealId(sale);
+  const rider = await sx.riderOf(escrowId);
+  const hot = hotWallet();
+  check("the sale's escrow holds the rider: the hot wallet, 500.00 and 350.00 under release nonces 101 and 102",
+    !!hot && rider.payee.toLowerCase() === hot.address.toLowerCase()
+      && rider.nonces.join() === [NONCE.release(1), NONCE.release(2)].join() && rider.amounts.join() === [base(c, '500'), base(c, '350')].join()
+      && rider.outstanding === base(c, '850'),
+    JSON.stringify({ payee: rider.payee, nonces: rider.nonces.map(String), amounts: rider.amounts.map((a) => units(c, a)), outstanding: units(c, rider.outstanding) }));
   await release(c, buyer, trader, sale, 1);
-  const split = await waitFor(money, (m) => m.supplier === ethers.parseUnits('500', LEDGER) && m.trader === ethers.parseUnits('100', LEDGER), ROW_WAIT_MS);
-  check("milestone 1 is split: the supplier's 500.00 (B2B_SUPPLIER), the trader's margin 100.00 (DEAL_RETURN)", !split.timedOut, show(split.value));
+  const paid = await waitFor(money, (m) => m.supplier === ethers.parseUnits('500', LEDGER) && m.trader === ethers.parseUnits('100', LEDGER), ROW_WAIT_MS);
+  check("milestone 1 pays the supplier from the carve-out and the trader their margin: the supplier's 500.00 (B2B_SUPPLIER), the trader's 100.00 (DEAL_RETURN)",
+    !paid.timedOut, show(paid.value));
+  const [row] = await db.select().from(schema.b2bSupplierPayouts)
+    .where(and(eq(schema.b2bSupplierPayouts.purchaseDealId, purchase.id), eq(schema.b2bSupplierPayouts.seq, 1)));
+  const [carve, spent] = await Promise.all([sx.carveOut(escrowId, NONCE.release(1)), sx.nonceUsed(escrowId, 'Release', NONCE.release(1))]);
+  check("the supplier's row is PAID under the carve-out's reference, the escrow's carve-out under release nonce 101 spent",
+    row?.status === 'PAID' && row.collectRef === carveOutRef(escrowId, 1) && carve === base(c, '500') && spent,
+    JSON.stringify({ row: row ? [row.status, row.collectRef] : null, carveOut: units(c, carve), nonceUsed: spent }));
   const untouched = await loanOf(buyer.s, sale);
-  check('the split never touched the loan: no repayment, nothing repaid by the trader or the supplier',
-    (untouched?.repayments ?? []).length === 0 && split.value.loanRepayNotBuyer === 0, JSON.stringify(untouched?.repayments));
+  check("the carve-out and the trader's collection never touched the loan: no repayment, nothing repaid by the trader or the supplier",
+    (untouched?.repayments ?? []).length === 0 && paid.value.loanRepayNotBuyer === 0, JSON.stringify(untouched?.repayments));
   await refund(c, buyer, sale);
   const back = await waitFor(money, (m) => m.buyerRepay > 0n, ROW_WAIT_MS);
   check("the refund repays the loan from the end buyer's money: LOAN_REPAY of all of it", !back.timedOut && back.value.buyerReturn > 0n
     && back.value.buyerRepay === back.value.buyerReturn, show(back.value));
-  check("and nothing of the trader's or the supplier's: their money as split, no LOAN_REPAY",
+  check("and nothing of the trader's or the supplier's: their money as paid at the release, no LOAN_REPAY",
     back.value.supplier === ethers.parseUnits('500', LEDGER) && back.value.trader === ethers.parseUnits('100', LEDGER) && back.value.loanRepayNotBuyer === 0, show(back.value));
   const l = await loanOf(buyer.s, sale);
   check('the loan was repaid only from the deal return', (l?.repayments ?? []).length > 0 && l.repayments.every((r: any) => r.source === 'DEAL_RETURN'),
