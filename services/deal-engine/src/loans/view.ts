@@ -1,6 +1,23 @@
 import { ethers } from 'ethers';
+import { displayToBase } from '../securex/actions';
 import { interestAtTerm, loanPosition } from './interest';
 import type { DealLoan, LoanRepayment } from './types';
+
+/**
+ * What the deal page (server.ts GET /v1/deals/:id) adds for a deal with a loan accepted or later, to its buyer and
+ * SettlX (routes.ts seesLoan): the deal total, what SettlX finances, and `buyerTotalDue` as what the buyer brings
+ * (interpretation 1), never below zero. Nothing without a loan. `buyerTotalDue` is the page's own figure, a decimal
+ * string, truncated to the token's units.
+ */
+export function loanDueFields(buyerTotalDue: string, financed: bigint, decimals: number): Record<string, string> {
+  if (financed <= 0n) return {};
+  const due = displayToBase(buyerTotalDue, decimals);
+  return {
+    dealTotalDue: ethers.formatUnits(due, decimals),
+    loanFinanced: ethers.formatUnits(financed, decimals),
+    buyerTotalDue: ethers.formatUnits(due > financed ? due - financed : 0n, decimals),
+  };
+}
 
 /** A loan as the buyer and SettlX see it: amounts in the token's display units, where it stands now. */
 export function loanView(loan: DealLoan, repayments: LoanRepayment[], now: Date, decimals: number, seesNote: boolean) {

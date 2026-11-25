@@ -114,7 +114,7 @@ export function securexSettlement(
     // A crypto deal's loan is paid in from the lender wallet (loans/); a fiat deal is never financed. A
     // back-to-back purchase with a loan on it is refused there (it holds no money).
     loanToPayIn: !token ? (deal, buyer) => loanStillToPayIn(liveDisburseDeps(repo), deal.id, buyer) : undefined,
-    disburseLoan: !token ? async (deal, buyer) => { await disburseLoan(liveDisburseDeps(repo), deal.id, buyer); } : undefined,
+    disburseLoan: !token ? async (deal, buyer, short) => { await disburseLoan(liveDisburseDeps(repo), deal.id, buyer, short); } : undefined,
     ...overrides,
   });
 }

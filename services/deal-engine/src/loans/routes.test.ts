@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { AccountShortError } from '../accounts/ledger';
-import { registerLoanRoutes, type LoanRouteDeps } from './routes';
+import { registerLoanRoutes, seesLoan, type LoanRouteDeps } from './routes';
+import { loanDueFields } from './view';
 import { LoanRefused } from './refusals';
 import type { LoanStore } from './store';
 import type { DealLoan, LoanStatus } from './types';
@@ -12,6 +13,10 @@ const DEAL = {
 const BUYER = { role: 'CUSTOMER', userId: 'buyer-1', sub: 'c-1' };
 const SELLER = { role: 'CUSTOMER', userId: 'seller-1', sub: 'c-2' };
 const OPERATOR = { role: 'OPERATOR', institution: 'SETTLX', sub: '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91' };
+const DELUBAC = { role: 'OPERATOR', institution: 'DELUBAC', sub: '1b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92' };
+
+/** Answers each value in turn, then the last one for ever: a funding claimed between two reads. */
+const inTurn = (...values: boolean[]) => { let i = 0; return async () => values[Math.min(i++, values.length - 1)]; };
 
 function fakeStore(over: Record<string, unknown> = {}) {
   const loans = new Map<string, DealLoan>();
@@ -41,6 +46,9 @@ function fakeStore(over: Record<string, unknown> = {}) {
       loans.set(id, next);
       return next;
     },
+    // As the database does it: under the deal row's lock, the funding read again, and the change only if it did not begin.
+    transitionBeforeFunding: async (id: string, dealId: string, from: readonly LoanStatus[], patch: any, same?: { principal: bigint; aprBps: number; termDays: number }) =>
+      ((await (store as any).fundingStarted(dealId)) ? 'started' : store.transition(id, from, patch, same)),
     repayments: async () => [],
     list: async () => [...loans.values()],
     totals: async () => ({ outstandingPrincipal: 0n, interestEarned: 0n, acceptedPrincipal: 0n, depositExcess: 0n }),
@@ -55,6 +63,7 @@ function app(user: Record<string, unknown>, over: Partial<LoanRouteDeps> = {}, s
   const stepUps: unknown[] = [];
   const audits: string[] = [];
   const opened: unknown[] = [];
+  const overdueRuns: number[] = [];
   registerLoanRoutes(a, {
     store,
     repo: {
@@ -75,16 +84,17 @@ function app(user: Record<string, unknown>, over: Partial<LoanRouteDeps> = {}, s
     enabled: () => true,
     settings: { get: async () => ({ loanMaxPct: 8000, loanMaxTermDays: 365 }), set: async (_k, v) => ({ from: 8000, to: v }) },
     repayFromAccount: async () => { throw new Error('not in this test'); },
-    markOverdue: async () => 0,
+    markOverdue: async () => { overdueRuns.push(1); return 0; },
     lender: { address: () => '0xLender', balance: async () => 0n, devnetFund: async () => '0xfund' },
     isDevnet: async () => true,
     networks: () => ['ethereum-sepolia'],
-    openRepayDeposit: async (_loan, _user, network, amount) => { opened.push({ network, amount }); return { status: 201, body: { id: 'dep-1' } }; },
+    screenBeforeMoney: async () => true,
+    openRepayDeposit: async (_loan, caller, network, amount) => { opened.push({ caller, network, amount }); return { status: 201, body: { id: 'dep-1' } }; },
     devnetPayRepayDeposit: async () => ({ status: 200, body: { txHash: '0xpay' } }),
     loanDeposits: async () => [],
     ...over,
   });
-  return { a, loans, stepUps, audits, opened };
+  return { a, loans, stepUps, audits, opened, overdueRuns };
 }
 
 const post = (a: ReturnType<typeof Fastify>, url: string, payload: unknown = {}) => a.inject({ method: 'POST', url, payload: payload as any });
@@ -284,7 +294,102 @@ describe('repaying by deposit', () => {
     expect(over.json().code).toBe('LOAN_OVERPAY');
     const ok = await post(b.a, `/v1/loans/${loan.id}/repay/deposit`, { network: 'ethereum-sepolia' });
     expect(ok.statusCode).toBe(201);
-    expect(b.opened).toEqual([{ network: 'ethereum-sepolia', amount: 500_000_000n }]);
+    // The deposit's audit is the session's: the caller goes with it.
+    expect(b.opened).toEqual([{ caller: { userId: 'buyer-1', sub: 'c-1' }, network: 'ethereum-sepolia', amount: 500_000_000n }]);
+  });
+  it('refuses an amount that is given and is not one, rather than opening one for the whole loan', async () => {
+    const b = app(BUYER);
+    const loan = seed(b.loans, { status: 'DISBURSED', principal: 500_000_000n, aprBps: 0, disbursedAt: new Date(), deliveredAt: new Date() });
+    for (const amount of ['abc', '-5', '1e3', '0']) {
+      const res = await post(b.a, `/v1/loans/${loan.id}/repay/deposit`, { network: 'ethereum-sepolia', amount });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe('LOAN_AMOUNT_INVALID');
+    }
+    expect(b.opened).toEqual([]);
+  });
+  it('screens the buyer against the sanctions lists before a deposit is opened, as an account deposit is', async () => {
+    const screened: string[] = [];
+    const b = app(BUYER, {
+      screenBeforeMoney: async (reply: any, userId: string) => {
+        screened.push(userId);
+        reply.code(409).send({ error: 'under review', code: 'SCREENING_REVIEW' });
+        return false;
+      },
+    });
+    const loan = seed(b.loans, { status: 'DISBURSED', principal: 500_000_000n, aprBps: 0, disbursedAt: new Date(), deliveredAt: new Date() });
+    const res = await post(b.a, `/v1/loans/${loan.id}/repay/deposit`, { network: 'ethereum-sepolia' });
+    expect(res.json().code).toBe('SCREENING_REVIEW');
+    expect(screened).toEqual(['buyer-1']);
+    expect(b.opened).toEqual([]);
+  });
+});
+
+describe('a funding claimed while the buyer acts on their loan', () => {
+  it('an acceptance whose passkey ceremony a funding claim overtook is refused, and the offer stays', async () => {
+    const buyer = app(BUYER, {}, { fundingStarted: inTurn(false, true) });
+    seed(buyer.loans, { status: 'OFFERED', principal: 400_000_000n, aprBps: 1200 });
+    const res = await post(buyer.a, `/v1/deals/${DEAL.id}/loan/accept`, { principal: '400.0', aprBps: 1200, termDays: 30 });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('LOAN_FUNDING_STARTED');
+    expect(buyer.stepUps).toHaveLength(1);
+    expect(buyer.loans.get('loan-1')!.status).toBe('OFFERED');
+    expect(buyer.audits).toEqual([]);
+  });
+  it('a withdrawal a funding claim overtook between its read and its write is refused, and the loan stays accepted', async () => {
+    const b = app(BUYER, {}, { fundingStarted: inTurn(false, true) });
+    seed(b.loans, { status: 'ACCEPTED', principal: 400_000_000n, aprBps: 1200 });
+    const res = await post(b.a, `/v1/deals/${DEAL.id}/loan/cancel`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('LOAN_FUNDING_STARTED');
+    expect(b.loans.get('loan-1')!.status).toBe('ACCEPTED');
+    expect(b.audits).toEqual([]);
+  });
+});
+
+describe("SettlX's side", () => {
+  it('a write-off needs a note and a loan with money out, and is bound to the loan', async () => {
+    const op = app(OPERATOR);
+    seed(op.loans, { status: 'OFFERED', principal: 400_000_000n, aprBps: 1200 });
+    expect((await post(op.a, '/v1/admin/loans/loan-1/write-off', { note: 'Gone.' })).statusCode).toBe(409);
+    op.loans.set('loan-1', { ...op.loans.get('loan-1')!, status: 'OVERDUE', disbursedAt: new Date(Date.now() - 86_400_000) });
+    expect((await post(op.a, '/v1/admin/loans/loan-1/write-off', { note: ' ' })).statusCode).toBe(400);
+    expect(op.stepUps).toEqual([]);
+    const res = await post(op.a, '/v1/admin/loans/loan-1/write-off', { note: 'The buyer is insolvent.' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'WRITTEN_OFF', note: 'The buyer is insolvent.' });
+    expect(op.stepUps).toEqual([{ op: 'loan-write-off', loanId: 'loan-1' }]);
+    expect(op.audits).toEqual(['LOAN_WRITTEN_OFF']);
+  });
+  it('the queue marks overdue loans first, and shows the operator the note the buyer does not read', async () => {
+    const op = app(OPERATOR);
+    seed(op.loans, { status: 'OFFERED', principal: 400_000_000n, aprBps: 1200, note: 'Rate reflects the corridor.' });
+    const res = await op.a.inject({ method: 'GET', url: '/v1/admin/loans?status=OFFERED,BOGUS' });
+    expect(op.overdueRuns).toHaveLength(1);
+    expect(res.json().loans).toEqual([expect.objectContaining({ id: 'loan-1', note: 'Rate reflects the corridor.', dealReference: null, borrowerName: null })]);
+    const buyer = app(BUYER);
+    seed(buyer.loans, { status: 'OFFERED', principal: 400_000_000n, aprBps: 1200, note: 'Rate reflects the corridor.' });
+    expect((await buyer.a.inject({ method: 'GET', url: `/v1/deals/${DEAL.id}/loan` })).json().loan.note).toBeNull();
+  });
+  it('a bank operator reads no loan, not even on a deal it can open', async () => {
+    const { a } = app(DELUBAC);
+    expect((await a.inject({ method: 'GET', url: `/v1/deals/${DEAL.id}/loan` })).statusCode).toBe(403);
+  });
+});
+
+describe("the deal page's loan fields", () => {
+  it("are seen by the deal's buyer and SettlX only", () => {
+    expect(seesLoan(BUYER, DEAL)).toBe(true);
+    expect(seesLoan(OPERATOR, DEAL)).toBe(true);
+    expect(seesLoan(SELLER, DEAL)).toBe(false);
+    expect(seesLoan(DELUBAC, DEAL)).toBe(false);
+    // A session with no user id never matches a deal with no buyer.
+    expect(seesLoan({ role: 'OPERATOR' }, { buyerId: undefined })).toBe(false);
+    expect(seesLoan({ role: 'CUSTOMER' }, { buyerId: undefined })).toBe(false);
+  });
+  it('tell the deal total, what SettlX finances, and what the buyer brings; nothing without a loan', () => {
+    expect(loanDueFields('1120.0000000', 400_000_000n, 6)).toEqual({ dealTotalDue: '1120.0', loanFinanced: '400.0', buyerTotalDue: '720.0' });
+    expect(loanDueFields('100.0000000', 400_000_000n, 6)).toMatchObject({ buyerTotalDue: '0.0' });
+    expect(loanDueFields('1120.0000000', 0n, 6)).toEqual({});
   });
 });
 

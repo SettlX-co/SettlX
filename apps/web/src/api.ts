@@ -1567,7 +1567,8 @@ export const api = {
   repayLoanDeposit: (loanId: string, network: string) => req<LoanDeposit>('POST', `/v1/loans/${loanId}/repay/deposit`, { network }),
   devnetPayLoanDeposit: (loanId: string, depositId: string) => req<{ txHash: string }>('POST', `/v1/loans/${loanId}/repay/deposit/${depositId}/devnet-pay`, {}),
   // ---- Deal loans: SettlX's decisions, with a passkey (the rest of the Lending page's calls come with it)
-  offerLoan: (loanId: string, b: { principal: string; aprBps: number; termDays: number }) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/offer`, b),
+  // `note`: SettlX's own, never shown to the buyer unless the loan is declined.
+  offerLoan: (loanId: string, b: { principal: string; aprBps: number; termDays: number; note?: string }) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/offer`, b),
   declineLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/decline`, { note }),
   writeOffLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/write-off`, { note }),
 

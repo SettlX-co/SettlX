@@ -178,18 +178,45 @@ describe('funding and activating', () => {
   describe('with an accepted SettlX loan of 500', () => {
     // The ruling on spec §2.5 (Decision 7): the buyer's own part is brought first, the loan is paid in last,
     // just before the escrow pulls the funding, and the balance is read again to cover all of it.
-    function financed(over: Partial<SettlementDeps> = {}, start = 0n, delivers = 500_000_000n) {
+    function financed(over: Partial<SettlementDeps> = {}, start = 0n, delivers?: bigint) {
       let balance = start;
       const order: string[] = [];
       const fromAccount: Array<[string, bigint]> = [];
+      /** What the funding told the loan the deal address still lacked. */
+      const shorts: bigint[] = [];
       const h = harness({
         loanToPayIn: async () => 500_000_000n,
-        disburseLoan: async (_d, addr) => { order.push(`disburse ${addr === buyerKey.address}`); balance += delivers; },
+        // The loan pays in what it is asked for (as loans/disburse.ts does), unless a test fixes what it delivers.
+        disburseLoan: async (_d, addr, short) => { order.push(`disburse ${addr === buyerKey.address}`); shorts.push(short); balance += delivers ?? short; },
         fundFromAccount: async (_d, addr, missing) => { order.push('account'); fromAccount.push([addr, missing]); balance += missing; },
         ...over,
       }, 'Active', () => balance);
-      return { ...h, order, fromAccount };
+      return { ...h, order, fromAccount, shorts };
     }
+
+    it('asks the loan for what the deal address lacks once the buyer\'s part is in: the principal', async () => {
+      const { s, stored, shorts } = financed();
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+      expect(shorts).toEqual([500_000_000n]);
+    });
+
+    it('asks the loan for nothing when a public buyer\'s deposit brought the whole funding before the loan was accepted', async () => {
+      const { s, stored, calls, order, shorts } = financed({}, 1_100_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['disburse true']);
+      expect(shorts).toEqual([0n]);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('asks the loan only for the rest when a deposit brought more than the buyer\'s part', async () => {
+      const { s, stored, calls, shorts } = financed({}, 800_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+      expect(shorts).toEqual([300_000_000n]);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
 
     it('brings the buyer\'s part from the account first, then pays the loan in, then funds', async () => {
       const { s, stored, calls, order, fromAccount } = financed();

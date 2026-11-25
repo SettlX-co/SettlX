@@ -115,9 +115,11 @@ export interface SettlementDeps {
   /**
    * Pay the deal's SettlX loan into the buyer's deal address (loans/disburse.ts),
    * after the buyer's own part has arrived and just before the escrow pulls
-   * the funding. Throws when the lender cannot pay.
+   * the funding. `short` is what the deal address still lacks of the funding
+   * then: the loan pays in no more than that, and is cancelled when nothing is
+   * short. Throws when the lender cannot pay.
    */
-  disburseLoan?: (deal: SettlementDeal, buyerAddress: string) => Promise<void>;
+  disburseLoan?: (deal: SettlementDeal, buyerAddress: string, short: bigint) => Promise<void>;
   /**
    * The buyer's account paying for a guaranty-fund top-up, step by step, so
    * a retry can tell what already moved. Set exactly when fundFromAccount is.
@@ -334,7 +336,10 @@ export class SecurexSettlement {
     }
     if (lent > 0n) {
       if (!this.d.disburseLoan) throw new Error('this deal\'s loan cannot be paid in here');
-      await this.d.disburseLoan(deal, buyer);
+      // Read once the buyer's part is in: SettlX's money never sits on the buyer's key beyond what the escrow pulls,
+      // so the loan is asked for what is still short (a deposit may have brought more than the buyer's part).
+      const held = await this.d.sx.tokenBalance(buyer);
+      await this.d.disburseLoan(deal, buyer, toFund > held ? toFund - held : 0n);
       const after = await this.d.sx.tokenBalance(buyer);
       if (after < toFund) {
         throw new Error(

@@ -1,7 +1,8 @@
 import { hotBalance, hotWallet, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
 import type { DealRepository } from '../deal.repository';
 import { keyAddress } from '../securex/seats';
-import type { DisburseDeps } from './disburse';
+import { LOAN_NOT_NEEDED, type DisburseDeps } from './disburse';
+import type { DealLoan } from './types';
 import { lenderPaidIn, lenderStanding, lenderWallet } from './lender-wallet';
 import { loanDeliveredTo, recordDepositRepayment } from './repay';
 import {
@@ -12,6 +13,9 @@ import type { LoansTickDeps } from './tick';
 import type { RepayTransferDeps } from './transfers';
 
 type Audit = Pick<DealRepository, 'recordAudit'>;
+
+/** An accepted loan's terms, for a compare-and-set that applies only while they are the ones read. */
+const termsOf = (l: DealLoan) => ({ principal: l.principal ?? 0n, aprBps: l.aprBps ?? 0, termDays: l.termDays });
 
 /** Loan audit events are platform-level (dealId null): the loan outlives the deal's erasure. */
 export const loanAudit = (repo: Audit) => async (type: string, payload: Record<string, unknown>) => {
@@ -28,6 +32,10 @@ export function liveDisburseDeps(
     isPurchase: (dealId) => loanStore.isPurchaseDeal(dealId),
     claim: (id, now) => loanStore.claimDisbursement(id, now),
     unclaim: (id) => loanStore.unclaimDisbursement(id),
+    cancelUnneeded: async (l, now) => !!(await loanStore.transition(
+      l.id, ['ACCEPTED'], { status: 'CANCELLED', closedAt: now, note: LOAN_NOT_NEEDED }, termsOf(l),
+    )),
+    reducePrincipal: async (l, to) => !!(await loanStore.transition(l.id, ['ACCEPTED'], { principal: to }, termsOf(l))),
     record: (id, s) => loanStore.recordDisburseTx(id, s),
     markDelivered: (id, tx) => markLoanDelivered(id, tx),
     warn,

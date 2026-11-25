@@ -38,6 +38,16 @@ export interface DisburseDeps {
   isPurchase(dealId: string): Promise<boolean>;
   claim(loanId: string, now: Date): Promise<DealLoan | null>;
   unclaim(loanId: string): Promise<void>;
+  /**
+   * The ACCEPTED loan, not needed by the funding (the buyer brought the whole amount): CANCELLED, closed `now`, noted
+   * LOAN_NOT_NEEDED, compare-and-set on its status and terms. False when it did not apply.
+   */
+  cancelUnneeded(loan: DealLoan, now: Date): Promise<boolean>;
+  /**
+   * The ACCEPTED loan's principal written down as `to`, what the funding still lacked and what is lent:
+   * compare-and-set on its status and terms. False when it did not apply.
+   */
+  reducePrincipal(loan: DealLoan, to: bigint): Promise<boolean>;
   record(loanId: string, s: Sent): Promise<void>;
   /**
    * The loan's transfer `tx` is read paying the buyer's deal address (loanStore.markLoanDelivered): written on the
@@ -83,6 +93,9 @@ export const DISBURSE_RECHECK_MS = 2000;
 
 const PAYABLE = ['ACCEPTED', 'DISBURSED', 'OVERDUE'];
 
+/** The note on a loan the funding cancelled because the deal address already held what the escrow pulls. */
+export const LOAN_NOT_NEEDED = 'not needed: the buyer brought the whole amount';
+
 /** The deal's loan when it has a principal to pay in or to check; throws on a purchase deal, which is never financed. */
 async function payableLoan(d: Pick<DisburseDeps, 'loan' | 'isPurchase'>, dealId: string): Promise<DealLoan & { principal: bigint } | null> {
   const loan = await d.loan(dealId);
@@ -117,6 +130,15 @@ export async function loanStillToPayIn(
  * funding, after the buyer's own part and just before the escrow pulls it
  * (SecurexSettlement.fund).
  *
+ * `short` is what the deal address still lacks of the funding then (omitted:
+ * the whole principal). SettlX's money never sits on the buyer's key beyond
+ * what the escrow pulls: an accepted loan pays in at most that much. Nothing
+ * short, the loan is cancelled, not needed (LOAN_CANCELLED); less than its
+ * principal short, the principal is written down as that before anything is
+ * sent (LOAN_PRINCIPAL_REDUCED), so the buyer owes only what was lent. A
+ * claimed loan with no transfer written down was never broadcast: it is given
+ * back and paid in the same way.
+ *
  * The loan is claimed ACCEPTED -> DISBURSED first, so it is paid in once
  * however many times funding runs. The transfer is written down before it is
  * broadcast: if sending fails before that, nothing left and the claim is
@@ -124,7 +146,9 @@ export async function loanStillToPayIn(
  * what that transfer paid the address, then how it stands. Every chain read
  * that fails throws: nothing is sent on a guess.
  */
-export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: string): Promise<'none' | 'sent' | 'already'> {
+export async function disburseLoan(
+  d: DisburseDeps, dealId: string, buyer: string, short?: bigint,
+): Promise<'none' | 'sent' | 'already' | 'not-needed'> {
   const loan = await payableLoan(d, dealId);
   if (!loan) return 'none';
   if (!d.lender) {
@@ -133,7 +157,9 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     throw uncheckable();
   }
   const lender = d.lender;
-  const principal = loan.principal;
+  // What is paid in: the principal, written down lower by fresh() when less is short.
+  let principal = loan.principal;
+  const changed = () => new Error('the loan changed while it was being paid in: try again');
 
   const lenderHolds = async (): Promise<void> => {
     const balance = await lender.balance();
@@ -222,9 +248,37 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     return null;
   };
 
+  /** An ACCEPTED loan paid in now: at most what is short, cancelled when nothing is, then claimed and sent. */
+  const fresh = async (l: DealLoan & { principal: bigint }): Promise<'sent' | 'not-needed'> => {
+    const need = short ?? l.principal;
+    if (need <= 0n) {
+      if (!(await d.cancelUnneeded(l, d.now()))) throw changed();
+      await d.audit('LOAN_CANCELLED', { loanId: l.id, dealId, from: 'ACCEPTED', reason: LOAN_NOT_NEEDED });
+      return 'not-needed';
+    }
+    if (need < l.principal) {
+      if (!(await d.reducePrincipal(l, need))) throw changed();
+      await d.audit('LOAN_PRINCIPAL_REDUCED', { loanId: l.id, dealId, from: l.principal.toString(), to: need.toString() });
+      principal = need;
+    }
+    await lenderHolds();
+    const claimed = await d.claim(l.id, d.now());
+    if (!claimed) throw changed();
+    return send(claimed);
+  };
+
   if (loan.status !== 'ACCEPTED') {
-    // Claimed by an earlier attempt. Nothing written down: nothing was ever broadcast, so it is sent afresh.
-    if (!loan.disburseTx || loan.disburseNonce == null) {
+    // Claimed by an earlier attempt, nothing written down: nothing was ever broadcast. Given back (unclaimDisbursement,
+    // only while no transfer is written down) and paid in afresh, as what is short now.
+    if (!loan.disburseTx) {
+      if (await stillUnsent()) return already();
+      await d.unclaim(loan.id);
+      const back = await d.loan(dealId);
+      if (!back || back.id !== loan.id || back.status !== 'ACCEPTED' || back.principal !== loan.principal) throw changed();
+      return fresh(back as DealLoan & { principal: bigint });
+    }
+    // A transfer written down with no nonce to read it by: sent afresh, as before.
+    if (loan.disburseNonce == null) {
       if (await stillUnsent()) return already();
       await lenderHolds();
       return send(loan);
@@ -254,10 +308,7 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     return send(loan);
   }
 
-  await lenderHolds();
-  const claimed = await d.claim(loan.id, d.now());
-  if (!claimed) throw new Error('the loan changed while it was being paid in: try again');
-  return send(claimed);
+  return fresh(loan);
 }
 
 /** At the buyer's approval of finalisation: is an accepted loan payable now? */

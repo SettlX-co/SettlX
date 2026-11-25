@@ -40,12 +40,29 @@ function world(loan: DealLoan | null, opts: {
     delivered: [] as Array<[string, string]>,
     warnings: [] as string[],
     payloads: [] as Array<Record<string, unknown>>,
+    /** What was written on the loan, in order: 'reduce <to>', 'claim', 'cancel <note>'. */
+    writes: [] as string[],
   };
   const d: DisburseDeps = {
     loan: async () => { state.reads++; return state.reads > 1 && opts.rereadAs ? opts.rereadAs : state.loan; },
     pause: async (ms) => { state.pauses.push(ms); if (opts.landsOnPause) opts.paid = { ...opts.paid, [opts.landsOnPause]: 500n }; },
     isPurchase: async () => opts.purchase ?? false,
-    claim: async (_id, now) => (state.loan?.status === 'ACCEPTED' ? (state.loan = { ...state.loan, status: 'DISBURSED', disbursedAt: now }) : null),
+    claim: async (_id, now) => {
+      state.writes.push('claim');
+      return state.loan?.status === 'ACCEPTED' ? (state.loan = { ...state.loan, status: 'DISBURSED', disbursedAt: now }) : null;
+    },
+    cancelUnneeded: async (l, now) => {
+      if (state.loan?.status !== 'ACCEPTED' || state.loan.principal !== l.principal) return false;
+      state.writes.push('cancel');
+      state.loan = { ...state.loan, status: 'CANCELLED', closedAt: now, note: 'not needed: the buyer brought the whole amount' };
+      return true;
+    },
+    reducePrincipal: async (l, to) => {
+      if (state.loan?.status !== 'ACCEPTED' || state.loan.principal !== l.principal) return false;
+      state.writes.push(`reduce ${to}`);
+      state.loan = { ...state.loan, principal: to };
+      return true;
+    },
     unclaim: async () => { state.unclaimed++; if (state.loan && !state.loan.disburseTx) state.loan = { ...state.loan, status: 'ACCEPTED' }; },
     record: async (_id, s) => { state.loan = { ...state.loan!, disburseTx: s.tx, disburseNonce: s.nonce }; },
     markDelivered: async (id, tx) => { state.delivered.push([id, tx]); },
@@ -86,6 +103,53 @@ describe('paying an accepted loan in at funding', () => {
     expect(w.state.audits).toEqual(['LOAN_DISBURSED']);
     // Its receipt is in: the loan is written down as delivered, so its buyer's returns never need the chain for it.
     expect(w.state.delivered).toEqual([['l1', '0xdis']]);
+  });
+
+  it('pays in the whole principal when that much is still short', async () => {
+    const w = world(base());
+    expect(await disburseLoan(w.d, 'd1', BUYER, 500n)).toBe('sent');
+    expect(w.state.sent).toEqual([[BUYER, 500n]]);
+    expect(w.state.writes).toEqual(['claim']);
+  });
+
+  it('pays in only what the deal address still lacks, written on the loan as its principal before anything is sent', async () => {
+    // The lender holds 400: enough for what is short (300), not for the principal accepted (500).
+    const w = world(base(), { balance: 400n });
+    expect(await disburseLoan(w.d, 'd1', BUYER, 300n)).toBe('sent');
+    expect(w.state.writes).toEqual(['reduce 300', 'claim']);
+    expect(w.state.sent).toEqual([[BUYER, 300n]]);
+    expect(w.state.loan).toMatchObject({ status: 'DISBURSED', principal: 300n });
+    expect(w.state.audits).toEqual(['LOAN_PRINCIPAL_REDUCED', 'LOAN_DISBURSED']);
+    expect(w.state.payloads[0]).toEqual({ loanId: 'l1', dealId: 'd1', from: '500', to: '300' });
+    expect(w.state.payloads[1]).toMatchObject({ principal: '300' });
+  });
+
+  it('cancels a loan the deal no longer needs, and sends nothing: the buyer brought the whole amount', async () => {
+    const w = world(base());
+    expect(await disburseLoan(w.d, 'd1', BUYER, 0n)).toBe('not-needed');
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.writes).toEqual(['cancel']);
+    expect(w.state.loan).toMatchObject({ status: 'CANCELLED', note: 'not needed: the buyer brought the whole amount' });
+    expect(w.state.audits).toEqual(['LOAN_CANCELLED']);
+    expect(w.state.payloads[0]).toEqual({ loanId: 'l1', dealId: 'd1', from: 'ACCEPTED', reason: 'not needed: the buyer brought the whole amount' });
+  });
+
+  it('stops when the loan changed before it could be cancelled or reduced', async () => {
+    const moved = world(base());
+    moved.d.cancelUnneeded = async () => false;
+    await expect(disburseLoan(moved.d, 'd1', BUYER, 0n)).rejects.toThrow(/changed/);
+    moved.d.reducePrincipal = async () => false;
+    await expect(disburseLoan(moved.d, 'd1', BUYER, 1n)).rejects.toThrow(/changed/);
+    expect(moved.state.sent).toEqual([]);
+    expect(moved.state.audits).toEqual([]);
+  });
+
+  it('gives a claimed loan with nothing written down back, and pays in what is short now', async () => {
+    const w = world(base({ status: 'DISBURSED', disbursedAt: NOW }));
+    expect(await disburseLoan(w.d, 'd1', BUYER, 200n)).toBe('sent');
+    expect(w.state.unclaimed).toBe(1);
+    expect(w.state.writes).toEqual(['reduce 200', 'claim']);
+    expect(w.state.sent).toEqual([[BUYER, 200n]]);
   });
 
   it('refuses when the lender wallet is short, before claiming', async () => {

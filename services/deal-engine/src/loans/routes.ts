@@ -40,7 +40,10 @@ export interface LoanRouteDeps {
   isDevnet: () => Promise<boolean>;
   /** The rails a repayment deposit can be made on. */
   networks: () => string[];
-  openRepayDeposit: (loan: DealLoan, userId: string, network: unknown, amount: bigint) => Promise<Answer>;
+  /** Sanctions screening before money comes in (server.ts screenUserBeforeMoney): answers the refusal and returns false. */
+  screenBeforeMoney: (reply: any, userId: string) => Promise<boolean>;
+  /** Opens a deposit repaying `loan`, audited as the caller's session. */
+  openRepayDeposit: (loan: DealLoan, caller: { userId: string; sub: string }, network: unknown, amount: bigint) => Promise<Answer>;
   devnetPayRepayDeposit: (loan: DealLoan, depositId: string) => Promise<Answer>;
   loanDeposits: (loanId: string) => Promise<unknown[]>;
   now?: () => Date;
@@ -48,12 +51,15 @@ export interface LoanRouteDeps {
 
 const isSettlx = (u: any): boolean => u?.role === 'OPERATOR' && u?.institution === 'SETTLX';
 const isBorrowerOf = (u: any, deal: { buyerId?: string | null }) => u?.role === 'CUSTOMER' && !!u.userId && u.userId === deal.buyerId;
+/** Who sees a deal's loan, here and on the deal page (server.ts GET /v1/deals/:id): its buyer and SettlX's operators. */
+export const seesLoan = (u: any, deal: { buyerId?: string | null }): boolean => isSettlx(u) || isBorrowerOf(u, deal);
 
 function sendRefusal(reply: any, e: unknown) {
   if (e instanceof LoanRefused) return reply.code(e.status).send(e.body);
   if (e instanceof AccountShortError) return reply.code(409).send({ error: e.message, code: 'ACCOUNT_SHORT' });
   throw e;
 }
+const amountInvalid = (reply: any) => reply.code(400).send({ error: 'the amount must be a number above zero', code: 'LOAN_AMOUNT_INVALID' });
 const disabled = (reply: any) => reply.code(503).send({ error: 'lending is not available on this deployment', code: 'LENDING_DISABLED' });
 const noteOf = (raw: unknown): string | null => {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -143,11 +149,11 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
       return reply.code(409).send(changed);
     }
     if (!(await d.requireStepUp(req, reply, { op: 'loan-accept', loanId: loan.id, ...terms }))) return;
-    // Read again after the passkey ceremony, which takes a while: the funding may have begun meanwhile.
-    const startedSince = fundingStartedRefusal(await d.store.fundingStarted(deal.id));
-    if (startedSince) return sendRefusal(reply, startedSince);
-    const accepted = await d.store.transition(loan.id, ['OFFERED'], { status: 'ACCEPTED', acceptedAt: now() },
+    // Read again, under the deal row's lock, with the write: the passkey ceremony takes a while, and a funding
+    // claimed meanwhile would never count a loan accepted after it read the deal's loan.
+    const accepted = await d.store.transitionBeforeFunding(loan.id, deal.id, ['OFFERED'], { status: 'ACCEPTED', acceptedAt: now() },
       { principal: loan.principal, aprBps: loan.aprBps, termDays: loan.termDays });
+    if (accepted === 'started') return sendRefusal(reply, fundingStartedRefusal(true));
     if (!accepted) return reply.code(409).send(changed);
     await d.repo.recordAudit(null, u.sub, 'LOAN_ACCEPTED', { loanId: loan.id, dealId: deal.id, ...terms });
     return reply.send(await view(accepted, decimals, false));
@@ -161,11 +167,16 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     const loan = await d.store.ofDeal(deal.id);
     if (!loan || !isStatus(loan.status, CANCELLABLE)) return reply.code(409).send({ error: 'this loan can no longer be withdrawn' });
     // An accepted loan is counted on by a funding that began: its account debit and the loan's disbursement were sized
-    // with it. Withdrawn now, the funding would find the buyer short of an amount already debited at another.
-    if (loan.status === 'ACCEPTED' && (await d.store.fundingStarted(deal.id))) {
-      return reply.code(409).send({ error: 'this deal\'s funding has begun with the loan: it can no longer be withdrawn', code: 'LOAN_FUNDING_STARTED' });
-    }
-    const cancelled = await d.store.transition(loan.id, CANCELLABLE, { status: 'CANCELLED', closedAt: now() });
+    // with it. Withdrawn now, the funding would find the buyer short of an amount already debited at another. Read
+    // first, and again under the deal row's lock with the write, so a claim cannot land in between.
+    const started = { error: 'this deal\'s funding has begun with the loan: it can no longer be withdrawn', code: 'LOAN_FUNDING_STARTED' };
+    if (loan.status === 'ACCEPTED' && (await d.store.fundingStarted(deal.id))) return reply.code(409).send(started);
+    const patch = { status: 'CANCELLED' as const, closedAt: now() };
+    // One asked for or offered is never counted by a funding: withdrawn at any time, and never from ACCEPTED this way.
+    const cancelled = loan.status === 'ACCEPTED'
+      ? await d.store.transitionBeforeFunding(loan.id, deal.id, ['ACCEPTED'], patch)
+      : await d.store.transition(loan.id, ['REQUESTED', 'OFFERED'], patch);
+    if (cancelled === 'started') return reply.code(409).send(started);
     if (!cancelled) return reply.code(409).send({ error: 'this loan can no longer be withdrawn' });
     await d.repo.recordAudit(null, u.sub, 'LOAN_CANCELLED', { loanId: loan.id, dealId: deal.id, from: loan.status });
     return reply.send(await view(cancelled, await d.decimals(), false));
@@ -197,7 +208,7 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     if (!loan) return;
     const decimals = await d.decimals();
     const amount = amountOf((req.body as any)?.amount, decimals);
-    if (!amount || amount <= 0n) return reply.code(400).send({ error: 'the amount must be a number above zero' });
+    if (!amount || amount <= 0n) return amountInvalid(reply);
     const u = (req as any).user;
     if (!(await d.requireStepUp(req, reply, { op: 'loan-repay', loanId: loan.id, amount: ethers.formatUnits(amount, decimals) }))) return;
     try {
@@ -214,11 +225,18 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     const decimals = await d.decimals();
     // What is owed a day from now: a deposit paid within the day closes the loan (interpretation 7).
     const cap = loanPosition(loan, await d.store.repayments(loan.id), new Date(now().getTime() + 86_400_000)).owed;
-    const asked = amountOf((req.body as any)?.amount, decimals);
+    // No amount: what is owed. One given that is not a number above zero is refused, never read as "all of it".
+    const raw = (req.body as any)?.amount;
+    const given = !(raw === undefined || raw === null || String(raw).trim() === '');
+    const asked = amountOf(raw, decimals);
+    if (given && (!asked || asked <= 0n)) return amountInvalid(reply);
     const want = asked ?? cap;
-    if (want <= 0n) return reply.code(400).send({ error: 'the amount must be more than zero' });
+    if (want <= 0n) return reply.code(409).send({ error: 'this loan has nothing left to repay' });
     if (want > cap) return reply.code(409).send({ error: `the loan owes at most ${ethers.formatUnits(cap, decimals)} by tomorrow`, code: 'LOAN_OVERPAY' });
-    const r = await d.openRepayDeposit(loan, (req as any).user.userId, (req.body as any)?.network, want);
+    const u = (req as any).user;
+    // Money coming in from outside is screened first, as an account deposit is.
+    if (!(await d.screenBeforeMoney(reply, u.userId))) return;
+    const r = await d.openRepayDeposit(loan, { userId: u.userId, sub: u.sub }, (req.body as any)?.network, want);
     return reply.code(r.status).send(r.body);
   });
 

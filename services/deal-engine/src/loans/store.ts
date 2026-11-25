@@ -79,6 +79,13 @@ export interface LoanStore {
   /** Compare-and-set from one of `from`; `sameTerms` also requires the offer's terms unchanged. Null when it did not apply. */
   transition(id: string, from: readonly LoanStatus[], patch: LoanPatch,
     sameTerms?: { principal: bigint; aprBps: number; termDays: number }): Promise<DealLoan | null>;
+  /**
+   * As transition, for a change the deal's funding counts on (an acceptance; the withdrawal of an accepted loan):
+   * in one transaction under the deal row's lock, the one claimFunding takes, the funding is read again, and
+   * 'started' is answered, nothing written, once it began. A claim can then never land between the read and the write.
+   */
+  transitionBeforeFunding(id: string, dealId: string, from: readonly LoanStatus[], patch: LoanPatch,
+    sameTerms?: { principal: bigint; aprBps: number; termDays: number }): Promise<DealLoan | null | 'started'>;
   /** ACCEPTED -> DISBURSED, disbursed now, due now + term; null when it was not ACCEPTED. */
   claimDisbursement(id: string, now: Date): Promise<DealLoan | null>;
   /** DISBURSED -> ACCEPTED, only while no transfer was written down for it. */
@@ -106,6 +113,39 @@ export interface LoanStore {
   /** The loan's repayment rows, whatever their source, and what they took. */
   repaid(loanId: string): Promise<{ count: number; amount: bigint }>;
   totals(): Promise<{ outstandingPrincipal: bigint; interestEarned: bigint; acceptedPrincipal: bigint; depositExcess: bigint }>;
+}
+
+/** The columns a patch writes, the note sealed under the borrower's key; null when the loan is gone. */
+async function patchSet(id: string, patch: LoanPatch): Promise<Partial<typeof schema.dealLoans.$inferInsert> | null> {
+  const set: Partial<typeof schema.dealLoans.$inferInsert> = { updatedAt: new Date() };
+  if (patch.status) set.status = patch.status;
+  if (patch.principal !== undefined) set.principal = patch.principal.toString();
+  if (patch.aprBps !== undefined) set.aprBps = patch.aprBps;
+  if (patch.termDays !== undefined) set.termDays = patch.termDays;
+  if (patch.offeredAt) set.offeredAt = patch.offeredAt;
+  if (patch.offeredBy) set.offeredBy = patch.offeredBy;
+  if (patch.acceptedAt) set.acceptedAt = patch.acceptedAt;
+  if (patch.closedAt) set.closedAt = patch.closedAt;
+  if (patch.note !== undefined) {
+    const current = await loanStore.byId(id);
+    if (!current) return null;
+    const sealed = await sealRow(keys(), 'deal_loans', { id, borrowerId: current.borrowerId, note: patch.note });
+    set.note = (sealed as unknown as { note: string | null }).note;
+  }
+  return set;
+}
+
+/** A transition's compare-and-set: the loan, in one of `from`, and with `sameTerms` its offer's terms unchanged. */
+function casWhere(id: string, from: readonly LoanStatus[], sameTerms?: { principal: bigint; aprBps: number; termDays: number }) {
+  const conds = [eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...from])];
+  if (sameTerms) {
+    conds.push(
+      eq(schema.dealLoans.principal, sameTerms.principal.toString()),
+      eq(schema.dealLoans.aprBps, sameTerms.aprBps),
+      eq(schema.dealLoans.termDays, sameTerms.termDays),
+    );
+  }
+  return and(...conds);
 }
 
 export const loanStore: LoanStore = {
@@ -163,31 +203,26 @@ export const loanStore: LoanStore = {
   },
 
   async transition(id, from, patch, sameTerms) {
-    const set: Partial<typeof schema.dealLoans.$inferInsert> = { updatedAt: new Date() };
-    if (patch.status) set.status = patch.status;
-    if (patch.principal !== undefined) set.principal = patch.principal.toString();
-    if (patch.aprBps !== undefined) set.aprBps = patch.aprBps;
-    if (patch.termDays !== undefined) set.termDays = patch.termDays;
-    if (patch.offeredAt) set.offeredAt = patch.offeredAt;
-    if (patch.offeredBy) set.offeredBy = patch.offeredBy;
-    if (patch.acceptedAt) set.acceptedAt = patch.acceptedAt;
-    if (patch.closedAt) set.closedAt = patch.closedAt;
-    if (patch.note !== undefined) {
-      const current = await loanStore.byId(id);
-      if (!current) return null;
-      const sealed = await sealRow(keys(), 'deal_loans', { id, borrowerId: current.borrowerId, note: patch.note });
-      set.note = (sealed as unknown as { note: string | null }).note;
-    }
-    const conds = [eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...from])];
-    if (sameTerms) {
-      conds.push(
-        eq(schema.dealLoans.principal, sameTerms.principal.toString()),
-        eq(schema.dealLoans.aprBps, sameTerms.aprBps),
-        eq(schema.dealLoans.termDays, sameTerms.termDays),
-      );
-    }
-    const [r] = await db.update(schema.dealLoans).set(set).where(and(...conds)).returning();
+    const set = await patchSet(id, patch);
+    if (!set) return null;
+    const [r] = await db.update(schema.dealLoans).set(set).where(casWhere(id, from, sameTerms)).returning();
     return opened(r);
+  },
+
+  async transitionBeforeFunding(id, dealId, from, patch, sameTerms) {
+    const set = await patchSet(id, patch);
+    if (!set) return null;
+    return db.transaction(async (q) => {
+      // The lock claimFunding takes on the deal row (deal.repository.ts): a claim waits for this transaction, and
+      // this one for a claim, so the funding read below is the one the write goes with.
+      const [deal] = await q.select({ context: schema.deals.context }).from(schema.deals)
+        .where(eq(schema.deals.id, dealId)).for('update');
+      const [debit] = await q.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
+        .where(and(eq(schema.accountEntries.kind, 'DEAL_FUND'), eq(schema.accountEntries.ref, dealId))).limit(1);
+      if (fundingStarted({ context: deal?.context as FundingContext | null | undefined, dealFundDebited: !!debit })) return 'started' as const;
+      const [r] = await q.update(schema.dealLoans).set(set).where(casWhere(id, from, sameTerms)).returning();
+      return opened(r);
+    });
   },
 
   async claimDisbursement(id, now) {
