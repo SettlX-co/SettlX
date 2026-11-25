@@ -339,6 +339,64 @@ describe('publicPayoutsTick', () => {
     w.deps.hotWallet = null;
     expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
   });
+
+  it("takes what a financed deal's buyer gets back for the loan first, and refunds only the rest", async () => {
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900n }, 'Funded');
+    const repaid: Array<[string, string, bigint, string]> = [];
+    w.deps.loans = {
+      repayFromReturn: async (dealId, ref, amount, address) => { repaid.push([dealId, ref, amount, address]); return 600n; },
+      collectRefsRepaid: async () => [],
+    };
+    await publicPayoutsTick(w.deps);
+    expect(repaid).toHaveLength(1);
+    expect(repaid[0][2]).toBe(900n);
+    // The loan is checked against the buyer's own deal address.
+    expect(repaid[0][3]).toBe('0xBuyerAddr');
+    expect(w.rows.map((r) => [r.purpose, r.gross, r.collectRef])).toEqual([['PUBLIC_REFUND', '300', repaid[0][1]]]);
+    expect(w.rows[0].fee).toBe((300n - withdrawNet(300n)).toString());
+    expect(w.rows[0].net).toBe(withdrawNet(300n).toString());
+    expect(w.audits.find((a) => a.type === 'PUBLIC_REFUND_QUEUED')?.payload.gross).toBe('300');
+  });
+
+  it('writes no refund row when the whole return went to the loan, and does not try again', async () => {
+    // 'Funded' keeps the deal's keys open, so the second pass reads the collection again.
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900n }, 'Funded');
+    const fully = new Set<string>();
+    let calls = 0;
+    w.deps.loans = {
+      repayFromReturn: async (_d, ref) => { calls++; fully.add(ref); return 900n; },
+      collectRefsRepaid: async () => [...fully],
+    };
+    await publicPayoutsTick(w.deps);
+    await publicPayoutsTick(w.deps);
+    expect(w.rows).toEqual([]);
+    expect(calls).toBe(1);
+  });
+
+  it("never sends a seller's payout to the loan", async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000n });
+    const repaid: string[] = [];
+    w.deps.loans = { repayFromReturn: async (_d, ref) => { repaid.push(ref); return 0n; }, collectRefsRepaid: async () => [] };
+    await publicPayoutsTick(w.deps);
+    expect(repaid).toEqual([]);
+    expect(w.rows.map((r) => r.purpose)).toEqual(['PUBLIC_PAYOUT']);
+  });
+
+  it("leaves a buyer's collection unrecorded, and the address open, while its loan cannot be repaid yet; the seller is still paid", async () => {
+    const w = world([key({ state: 'CANCELLED' }), buyerKey({ state: 'CANCELLED' })], { '0xBuyerAddr': 900n, '0xSellerAddr': 50n }, 'Refunded');
+    let wait = true;
+    w.deps.loans = {
+      repayFromReturn: async () => { if (wait) throw new Error('the loan is not seen on the deal address yet'); return 100n; },
+      collectRefsRepaid: async () => [],
+    };
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.purpose, r.gross])).toEqual([['PUBLIC_PAYOUT', '50']]);
+    expect(w.closed).toEqual(['k-seller']);
+    wait = false;
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.purpose, r.gross])).toEqual([['PUBLIC_PAYOUT', '50'], ['PUBLIC_REFUND', '800']]);
+    expect(w.closed).toEqual(['k-seller', 'k-buyer']);
+  });
 });
 
 describe('publicWalletReceives', () => {

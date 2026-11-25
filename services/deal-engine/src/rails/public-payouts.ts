@@ -31,6 +31,12 @@ import { withdrawNet } from './fees';
  * A back-to-back sale's seller address is the trader's (b2b/): what it
  * releases is split with the supplier (b2b/sale-split.ts) and never paid out
  * whole here, by the sale's role, which outlives its link.
+ *
+ * What comes back to the buyer of a deal SettlX financed repays the loan
+ * first (deps.loans, loans/repay.ts), once per collection; only the rest is
+ * refunded, and a collection that went to the loan in full has no row. While
+ * the loan is not seen on the buyer's deal address, the collection waits,
+ * unrecorded, and the address stays open.
  */
 
 export type PayoutPurpose = 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND';
@@ -193,6 +199,19 @@ export interface PublicPayoutDeps {
    * address is left as it is: never paid out whole.
    */
   b2b?: SaleSplitChain & SaleSplitRepo & { decimals: number };
+  /**
+   * Deal loans (loans/repay.ts): money returning to a financed deal's buyer
+   * repays SettlX first, the rest is refunded. Absent: no loans here.
+   */
+  loans?: {
+    /**
+     * Repay from one collection, once (loan:<collectRef>); what it took, 0n when nothing. `buyerAddress` is where the
+     * loan was paid in: it throws while the loan is not seen there, and the collection then waits, unrecorded.
+     */
+    repayFromReturn(dealId: string, collectRef: string, amount: bigint, buyerAddress: string): Promise<bigint>;
+    /** This deal's collections that went to the loan in full: they have no refund row. */
+    collectRefsRepaid(dealId: string): Promise<string[]>;
+  };
   log: (msg: string, detail?: unknown) => void;
   now?: () => number;
 }
@@ -268,7 +287,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
       // Answers how many it could not record (the address is then kept open).
       const recordCollected = async (p: (typeof parties)[number]): Promise<number> => {
         let unrecorded = 0;
-        const known = new Set(await repo.publicCollectRefs(dealId));
+        const known = new Set([...await repo.publicCollectRefs(dealId), ...(deps.loans ? await deps.loans.collectRefsRepaid(dealId) : [])]);
         const fresh = (await hw.collectedFrom(p.address)).filter((t) => !known.has(t.ref) && t.amount > 0n);
         // Already an account's money: never paid a second time.
         const credited = fresh.length ? await repo.dealReturnRefsAmong(fresh.map((t) => t.ref)) : new Set<string>();
@@ -278,13 +297,27 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             unrecorded++;
             continue;
           }
+          // A financed deal's buyer repays SettlX first from what comes back (spec §2.6); only the rest is refunded.
+          // Never a seller's payout, nor a back-to-back sale's split (it never reaches here).
+          let toLoan = 0n;
+          if (p.party === 'BUYER' && deps.loans) {
+            try {
+              toLoan = await deps.loans.repayFromReturn(dealId, t.ref, t.amount, p.address);
+            } catch (e) {
+              once(`loan:${t.ref}`, () => log("public payout: a financed deal's return waits on its loan; not refunded yet, retried every pass", { dealId, ref: t.ref, error: String(e) }));
+              unrecorded++;
+              continue;
+            }
+          }
+          const gross = t.amount - toLoan;
+          if (gross <= 0n) { known.add(t.ref); continue; }
           const destination = destinationOf(p.party);
           if (!destination || !chain) {
             once(`unrecorded:${t.ref}`, () => log('public payout: collected money has no stamped wallet to go to', { dealId, party: p.party, ref: t.ref }));
             unrecorded++;
             continue;
           }
-          const ref = await deps.redemption(chain, destination, t.amount, t.ref);
+          const ref = await deps.redemption(chain, destination, gross, t.ref);
           if (!ref) {
             once(`norail:${dealId}:${chain}`, () => log('public payout: this deployment has no rail for the deal chain', { dealId, chain }));
             unrecorded++;
@@ -292,7 +325,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           }
           const inserted = await repo.recordPublicPayout({
             dealId, userId: p.key.subject_id, party: p.party, holder: hw.address, network: chain, destination,
-            gross: t.amount.toString(), fee: (t.amount - withdrawNet(t.amount)).toString(), net: withdrawNet(t.amount).toString(),
+            gross: gross.toString(), fee: (gross - withdrawNet(gross)).toString(), net: withdrawNet(gross).toString(),
             redemptionRef: ref.redemptionRef, payoutNonce: ref.payoutNonce,
             permitDeadline: String(Math.floor(now() / 1000) + NO_PERMIT_DAYS * 86_400), permitSignature: '0x', intentSignature: '',
             purpose: p.party === 'SELLER' ? 'PUBLIC_PAYOUT' : 'PUBLIC_REFUND',
@@ -303,7 +336,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           if (!inserted) {
             const owner = await repo.collectRefOwner(t.ref);
             if (owner !== dealId) {
-              alarm(t.ref, p.party, { heldBy: 'PUBLIC_PAYOUT of another deal', otherDealId: owner, amount: t.amount.toString() });
+              alarm(t.ref, p.party, { heldBy: 'PUBLIC_PAYOUT of another deal', otherDealId: owner, amount: gross.toString() });
               unrecorded++;
             }
             continue;
@@ -311,7 +344,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           queued++;
           known.add(t.ref);
           await repo.recordAudit(dealId, 'system', p.party === 'SELLER' ? 'PUBLIC_PAYOUT_QUEUED' : 'PUBLIC_REFUND_QUEUED', {
-            network: chain, destination, gross: t.amount.toString(), collectTx: t.tx,
+            network: chain, destination, gross: gross.toString(), collectTx: t.tx,
           });
         }
         return unrecorded;

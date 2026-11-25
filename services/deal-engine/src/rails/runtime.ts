@@ -17,6 +17,8 @@ import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
 } from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
+import { loanDeliveredTo, repayFromPublicReturn } from '../loans/repay';
+import { collectRefsRepaid } from '../loans/store';
 import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
@@ -303,6 +305,20 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, decimal
     },
     // A public back-to-back sale's split (b2b/): the repository's context and transaction, the chain in the USDC mirror.
     b2b: hw && cfg ? { ...liveSaleSplitRepo(repo), ...liveSaleSplitChain(hw, cfg.escrow, cfg.token), decimals } : undefined,
+    // Deal loans (loans/repay.ts): a financed deal's buyer repays SettlX first from what comes back. Audited
+    // platform-level: the loan outlives the deal's erasure.
+    loans: {
+      repayFromReturn: async (dealId, collectRef, amount, buyerAddress) => {
+        const r = await repayFromPublicReturn(dealId, collectRef, amount, loanDeliveredTo(buyerAddress));
+        if (r.fresh) {
+          await repo.recordAudit(null, 'system', 'LOAN_REPAID', {
+            loanId: r.loanId, dealId, source: 'PUBLIC_RETURN', amount: r.amount.toString(), ref: `loan:${collectRef}`,
+          }).catch((e: unknown) => log('LOAN_REPAID audit not written', { loanId: r.loanId, error: String(e) }));
+        }
+        return r.amount;
+      },
+      collectRefsRepaid: (dealId) => collectRefsRepaid(dealId),
+    },
     log,
   };
 }

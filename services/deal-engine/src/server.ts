@@ -111,7 +111,8 @@ import { inspectionReleaseRefusal, siteRefusal } from './inspections/release-gat
 import { toMilestoneInspection } from './inspections/milestone-terms';
 import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
-import { loanStore } from './loans/store';
+import { loanStore, loanTransfersInFlight } from './loans/store';
+import { lenderWallet } from './loans/lender-wallet';
 import { LoanLenderShortError } from './loans/disburse';
 import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
 import { liveDisburseDeps } from './loans/live';
@@ -7019,7 +7020,10 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const publicInFlight = await repo.publicPayoutsInHotWallet();
   // So is a back-to-back sale's money a split held on its link (b2b/split.ts).
   const b2bHeld = await repo.b2bHeldInHotWallet();
-  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bHeld });
+  // And loan repayments taken from accounts or collections, not yet moved to the lender wallet (loans/transfers.ts).
+  const loansInFlight = await loanTransfersInFlight();
+  const lw = lenderWallet();
+  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bHeld, loansInFlight });
   let onDealAddresses = 0n;
   for (const k of await repo.openSecurexDealKeys()) {
     const a = keyAddress(k.public_key_jwk as any);
@@ -7051,6 +7055,9 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
       publicPayoutsInHotWallet: f(publicInFlight),
       b2bHeldInHotWallet: f(b2bHeld),
+      loanRepaymentsInHotWallet: f(loansInFlight),
+      // SettlX's own capital, lent to financed deals (loans/lender-wallet.ts): no account's money, never in the check.
+      ...(lw ? { lenderWallet: { address: lw.address, balance: f(await hotBalance(lw)) } } : {}),
       earlierOrigins: f(earlierOrigins),
       // Minted without going through the Issuer (the devnet faucet): backed by nothing.
       mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),

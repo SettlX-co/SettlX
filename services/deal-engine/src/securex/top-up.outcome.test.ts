@@ -122,6 +122,11 @@ jest.mock('../accounts/ledger', () => {
     entryAmount: async (kind: string, ref: string) => has(kind, ref)?.amount ?? null,
   };
 });
+// No deal here is financed: the sweep's loan path for a buyer's return (loans/repay.ts) is the plain credit above.
+jest.mock('../loans/repay', () => ({
+  creditReturnRepayingLoan: async (e: unknown) => ({ credited: await jest.requireMock('../accounts/ledger').credit(e) }),
+  loanDeliveredTo: () => async () => true,
+}));
 
 import { securexSettlement } from './runtime';
 import { AccountShortError } from '../accounts/ledger';

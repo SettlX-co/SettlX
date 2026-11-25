@@ -4026,6 +4026,10 @@ export class DealRepository {
    *   holds on the link (deal_links.b2b_held) is in no row yet: it stays
    *   reserved, as it is still owed out of this deal.
    *
+   * A SettlX loan paid into the deal counts as funding, and what its buyer's
+   * returns repaid to the lender as paid out (deal loans, loans/repay.ts):
+   * the chain keeps what the deal will pay out there.
+   *
    * A deal counts while it runs, and once it is over for as long as a party's
    * deal key is still open: money released or returned to a deal address and
    * not collected yet (a wallet that cannot receive) is still owed there.
@@ -4035,11 +4039,16 @@ export class DealRepository {
     const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
     const rows = await db.execute(sql`
       SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
-        COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
-          WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
+        (COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
+          WHERE i.deal_id = d.id AND i.network = d.chain), 0)
+         + COALESCE((SELECT SUM(l.principal::numeric) FROM deal_loans l
+          WHERE l.deal_id = d.id AND l.disburse_tx IS NOT NULL
+            AND l.status IN ('DISBURSED', 'OVERDUE', 'REPAID', 'WRITTEN_OFF')), 0))::text AS credited,
         (COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
           WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
             AND w.status <> 'FAILED'), 0)
+         + COALESCE((SELECT SUM(r.amount::numeric) FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
+          WHERE l.deal_id = d.id AND r.source = 'PUBLIC_RETURN'), 0)
          + COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
           JOIN b2b_supplier_payouts p ON p.ref = w.id::text
           WHERE p.sale_deal_id = d.id AND w.purpose = 'B2B_SUPPLIER' AND w.status <> 'FAILED'), 0)

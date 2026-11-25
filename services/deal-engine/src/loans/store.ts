@@ -328,14 +328,20 @@ export async function recordRepaymentTransfer(id: string, claim: string, s: { tx
   if (!rows.length) throw new Error('this repayment transfer was taken over: not sent');
 }
 
-export async function finishRepaymentTransfer(id: string): Promise<void> {
-  await db.update(schema.loanRepayments).set({ transfer: 'DONE' })
-    .where(and(eq(schema.loanRepayments.id, id), eq(schema.loanRepayments.transfer, 'SENDING')));
+/** The SENDING row still under `claim`: what a pass looked at, not a claim another pass took since. */
+const underClaim = (id: string, claim: string | null) => and(
+  eq(schema.loanRepayments.id, id), eq(schema.loanRepayments.transfer, 'SENDING'),
+  claim === null ? isNull(schema.loanRepayments.claim) : eq(schema.loanRepayments.claim, claim),
+);
+
+export async function finishRepaymentTransfer(id: string, claim: string | null): Promise<void> {
+  await db.update(schema.loanRepayments).set({ transfer: 'DONE' }).where(underClaim(id, claim));
 }
 
-export async function requeueRepaymentTransfer(id: string): Promise<void> {
+/** Back to QUEUED, its transfer forgotten: only once that transfer can never land, or none was written down. */
+export async function requeueRepaymentTransfer(id: string, claim: string | null): Promise<void> {
   await db.update(schema.loanRepayments).set({ transfer: 'QUEUED', claim: null, claimedAt: null, tx: null, txNonce: null })
-    .where(and(eq(schema.loanRepayments.id, id), eq(schema.loanRepayments.transfer, 'SENDING')));
+    .where(underClaim(id, claim));
 }
 
 /** Repaid out of accounts or collections, still in the hot wallet: the bridge map's check counts it. */

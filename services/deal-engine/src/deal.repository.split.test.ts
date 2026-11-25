@@ -248,6 +248,17 @@ describe("a public crypto deal's reserve rows", () => {
     expect(text).toContain("JOIN b2b_supplier_payouts p ON p.ref = w.id::text WHERE p.sale_deal_id = d.id AND w.purpose = 'B2B_SUPPLIER' AND w.status <> 'FAILED'");
     expect(text).toContain("FROM b2b_supplier_payouts p WHERE p.sale_deal_id = d.id AND p.channel = 'ACCOUNT' AND p.status = 'PAID'");
   });
+
+  it("count a SettlX loan paid in as the deal's funding, and what its buyer's returns repaid to the lender as paid out", async () => {
+    executed.push([]);
+    await repo.publicReserveRows(6);
+    const { PgDialect } = jest.requireActual('drizzle-orm/pg-core');
+    const text = (new PgDialect().sqlToQuery(queries[0]).sql as string).replace(/\s+/g, ' ');
+    expect(text).toContain("+ COALESCE((SELECT SUM(l.principal::numeric) FROM deal_loans l WHERE l.deal_id = d.id AND l.disburse_tx IS NOT NULL"
+      + " AND l.status IN ('DISBURSED', 'OVERDUE', 'REPAID', 'WRITTEN_OFF')), 0))::text AS credited");
+    expect(text).toContain("+ COALESCE((SELECT SUM(r.amount::numeric) FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id"
+      + " WHERE l.deal_id = d.id AND r.source = 'PUBLIC_RETURN'), 0)");
+  });
 });
 
 describe('linking a purchase to its sale', () => {

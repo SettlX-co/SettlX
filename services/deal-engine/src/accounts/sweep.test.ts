@@ -32,6 +32,21 @@ jest.mock('./hot-wallet', () => ({
 jest.mock('./ledger', () => ({
   credit: async (e: { userId: string; kind: string; ref: string }) => { credits.push(e); return true; },
 }));
+const viaLoan: Array<{ userId: string; kind: string; ref: string }> = [];
+/** Refs whose loan was not seen on the deal address yet (loans/repay.ts: they wait); refs that repaid a loan, and how much. */
+const loanWaits = new Set<string>();
+const loanRepays = new Map<string, bigint>();
+jest.mock('../loans/repay', () => ({
+  creditReturnRepayingLoan: async (e: { userId: string; kind: string; ref: string }, _decimals: number, seen: string) => {
+    viaLoan.push({ ...e, seen } as typeof e);
+    if (loanWaits.has(e.ref)) return { credited: false, waiting: true };
+    credits.push(e);
+    const amount = loanRepays.get(e.ref);
+    return amount ? { credited: true, repaid: { loanId: 'loan-1', amount, closes: false } } : { credited: true };
+  },
+  // The real one reads the loan's own transfer to this address; here, the address it was asked about.
+  loanDeliveredTo: (address: string) => address,
+}));
 
 import type { AccountSplitDeps } from '../b2b/account-split';
 import { fakeSplitPort } from '../b2b/fake-port.fixture';
@@ -44,7 +59,7 @@ function key(dealId: string, privacy: string, address: string, subject = 'u-sell
   };
 }
 
-const audits: Array<{ type: string; payload: any }> = [];
+const audits: Array<{ dealId: string | null; type: string; payload: any }> = [];
 const publicRefs = new Set<string>();
 const pendingTopUps = new Set<string>();
 function repo(keys: unknown[]) {
@@ -54,12 +69,15 @@ function repo(keys: unknown[]) {
     openSecurexDealKeys: async () => keys,
     closeDealKey: async () => {},
     publicCollectRefsAmong: async (refs: string[]) => new Set(refs.filter((r) => publicRefs.has(r))),
-    recordAudit: async (_d: string, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
+    recordAudit: async (dealId: string | null, _a: string, type: string, payload: unknown) => { audits.push({ dealId, type, payload }); },
     hasPendingTopUp: async (dealId: string) => pendingTopUps.has(dealId),
   } as any;
 }
 
-beforeEach(() => { collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); pendingTopUps.clear(); });
+beforeEach(() => {
+  collected.length = 0; credits.length = 0; transfers.clear(); balances.clear(); audits.length = 0; publicRefs.clear(); pendingTopUps.clear();
+  viaLoan.length = 0; loanWaits.clear(); loanRepays.clear();
+});
 
 describe('accountsTick', () => {
   it('never collects or credits a public deal address', async () => {
@@ -113,6 +131,39 @@ describe('accountsTick', () => {
     await accountsTick(repo([key('sec2', 'SECURE', '0xShared')]), 6, () => {});
     expect(credits.map((c) => c.ref)).toEqual(['0xq:1']);
     expect(audits.map((a) => [a.type, a.payload.ref])).toEqual([['DEAL_RETURN_CONFLICT', '0xp:0']]);
+  });
+
+  it("credits the buyer's returns through the loan path, so a financed deal repays SettlX first; the seller's never", async () => {
+    balances.set('0xSecureBuyer', 300n);
+    balances.set('0xSecureSeller', 700n);
+    await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer'), key('sec', 'SECURE', '0xSecureSeller')]), 6, () => {});
+    expect(viaLoan.map((c) => c.userId)).toEqual(['u-buyer']);
+    expect(credits.map((c) => c.userId).sort()).toEqual(['u-buyer', 'u-seller']);
+  });
+
+  it("checks the loan against the buyer's own deal address, and audits a repayment platform-level", async () => {
+    transfers.set('0xSecureBuyer', [{ ref: '0xb:0', tx: '0xb', amount: 300n }]);
+    loanRepays.set('0xb:0', 250n);
+    await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
+    expect(viaLoan).toEqual([expect.objectContaining({ ref: '0xb:0', seen: '0xSecureBuyer' })]);
+    expect(audits).toEqual([{ dealId: null, type: 'LOAN_REPAID', payload: { loanId: 'loan-1', dealId: 'sec', source: 'DEAL_RETURN', amount: '250', ref: 'loan:0xb:0' } }]);
+  });
+
+  it("leaves a buyer's return uncredited, and the address open, while the deal's loan is not seen on it; credits it once it is", async () => {
+    transfers.set('0xSecureBuyer', [{ ref: '0xw:0', tx: '0xw', amount: 300n }]);
+    loanWaits.add('0xw:0');
+    const closed: string[] = [];
+    const logs: string[] = [];
+    const r = repo([{ ...key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer'), state: 'CANCELLED' }]);
+    r.closeDealKey = async (id: string) => { closed.push(id); };
+    await accountsTick(r, 6, (m) => { logs.push(m); });
+    expect(credits).toEqual([]);
+    expect(closed).toEqual([]);
+    expect(logs.some((m) => /loan/.test(m))).toBe(true);
+    loanWaits.clear();
+    await accountsTick(r, 6, () => {});
+    expect(credits.map((c) => c.ref)).toEqual(['0xw:0']);
+    expect(closed).toEqual(['k-sec-u-buyer']);
   });
 });
 
