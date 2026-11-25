@@ -26,3 +26,20 @@ export function relayFeeBps(
   const settlx = caller.role === 'OPERATOR' && caller.institution === 'SETTLX';
   return settlx || devnet ? asked : setting;
 }
+
+/**
+ * Lending settings (deal loans): kept in platform_settings beside the fees,
+ * edited in the admin "Fees and lending" panel. loanMaxPct is basis points of
+ * the price SettlX finances at most; loanMaxTermDays the longest term.
+ */
+export type LendingKey = 'loanMaxPct' | 'loanMaxTermDays';
+export const LENDING_DEFAULTS: Record<LendingKey, number> = { loanMaxPct: 8000, loanMaxTermDays: 365 };
+export const LENDING_KEYS = Object.keys(LENDING_DEFAULTS) as LendingKey[];
+export const LENDING_BOUNDS: Record<LendingKey, { min: number; max: number }> = {
+  loanMaxPct: { min: 0, max: 10_000 },
+  loanMaxTermDays: { min: 1, max: 3650 },
+};
+export function validLendingSetting(key: LendingKey, n: unknown): n is number {
+  const b = LENDING_BOUNDS[key];
+  return typeof n === 'number' && Number.isInteger(n) && n >= b.min && n <= b.max;
+}
