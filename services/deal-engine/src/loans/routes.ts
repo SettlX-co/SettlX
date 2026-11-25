@@ -112,16 +112,19 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     if (!isBorrowerOf(u, deal)) return reply.code(403).send({ error: "only the deal's buyer can ask SettlX to finance it" });
     const b = (req.body as any) ?? {};
     const decimals = await d.decimals();
+    // Missing, not a plain number, or not above zero: refused with the code the app reads, as the repayments are.
+    const amount = amountOf(b.amount, decimals);
+    if (amount === null || amount <= 0n) return amountInvalid(reply);
     const settings = await d.settings.get();
     const refusal = requestRefusal({
       deal, isPurchase: await isPurchase(deal), kycApproved: await d.repo.isKycApproved(u.userId),
       fundingStarted: await d.store.fundingStarted(deal.id),
-      priceBase: amountsOf(deal, decimals).total, amount: amountOf(b.amount, decimals) ?? 0n, termDays: b.termDays,
+      priceBase: amountsOf(deal, decimals).total, amount, termDays: b.termDays,
       hasLiveLoan: !!(await d.store.ofDeal(deal.id)), hasOverdueLoan: await d.store.hasOverdue(u.userId), settings,
     });
     if (refusal) return sendRefusal(reply, refusal);
     try {
-      const loan = await d.store.request({ dealId: deal.id, borrowerId: u.userId, requestedAmount: amountOf(b.amount, decimals)!, termDays: b.termDays });
+      const loan = await d.store.request({ dealId: deal.id, borrowerId: u.userId, requestedAmount: amount, termDays: b.termDays });
       await d.repo.recordAudit(null, u.sub, 'LOAN_REQUESTED', { loanId: loan.id, dealId: deal.id, amount: loan.requestedAmount.toString(), termDays: loan.termDays });
       return reply.code(201).send(await view(loan, decimals, false));
     } catch (e) { return sendRefusal(reply, e); }
@@ -273,9 +276,12 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     const b = (req.body as any) ?? {};
     const decimals = await d.decimals();
     const principal = amountOf(b.principal, decimals) ?? 0n;
+    // The deal's price: the offer is held to the most SettlX finances as the setting reads now, not at the request.
+    const deal = await d.loadDealForCaller(req, reply, loan.dealId);
+    if (!deal) return;
     const refusal = offerRefusal({
       status: loan.status, requested: loan.requestedAmount, principal, aprBps: b.aprBps, termDays: b.termDays,
-      fundingStarted: await d.store.fundingStarted(loan.dealId), settings: await d.settings.get(),
+      fundingStarted: await d.store.fundingStarted(loan.dealId), priceBase: amountsOf(deal, decimals).total, settings: await d.settings.get(),
     });
     if (refusal) return sendRefusal(reply, refusal);
     const terms = { principal: ethers.formatUnits(principal, decimals), aprBps: b.aprBps as number, termDays: b.termDays as number };
@@ -310,6 +316,11 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     const note = noteOf((req.body as any)?.note);
     if (!note) return reply.code(400).send({ error: 'a write-off needs a note, in at most 1000 characters' });
     if (!isStatus(loan.status, OUTSTANDING)) return reply.code(409).send({ error: 'only a loan paid in and not repaid can be written off' });
+    // Claimed by a funding still under way (its deal not funded yet, its transfer not seen delivered): no money is out
+    // to write off yet, and the funding may still send it. It is resolved by that funding, or closed by the loans pass.
+    if (!loan.deliveredAt && (await d.store.dealState(loan.dealId)) === 'ACCEPTED') {
+      return reply.code(409).send({ error: 'this loan is still being paid in: it cannot be written off until its funding is settled' });
+    }
     if (!(await d.requireStepUp(req, reply, { op: 'loan-write-off', loanId: loan.id }))) return;
     const off = await d.store.transition(loan.id, OUTSTANDING, { status: 'WRITTEN_OFF', closedAt: now(), note });
     if (!off) return reply.code(409).send({ error: 'the loan changed meanwhile: read it again' });

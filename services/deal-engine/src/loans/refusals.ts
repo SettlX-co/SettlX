@@ -96,6 +96,8 @@ export interface OfferFacts {
   termDays: unknown;
   /** fundingStarted(...) for the loan's deal (loanStore.fundingStarted). */
   fundingStarted: boolean;
+  /** The deal's price in base units: the offer is held to loanMaxPct of it as the setting reads now. */
+  priceBase: bigint;
   settings: LendingSettings;
 }
 
@@ -106,6 +108,10 @@ export function offerRefusal(f: OfferFacts): LoanRefused | null {
   if (started) return started;
   if (f.principal <= 0n || f.principal > f.requested) {
     return new LoanRefused(400, { error: 'the amount offered is more than zero and at most what the buyer asked' });
+  }
+  // Read again at the offer: the most SettlX finances may have been lowered since the buyer asked.
+  if (f.principal > maxPrincipal(f.priceBase, f.settings.loanMaxPct)) {
+    return new LoanRefused(409, { error: `SettlX finances up to ${f.settings.loanMaxPct / 100}% of the price`, code: 'LOAN_TOO_LARGE' });
   }
   if (typeof f.aprBps !== 'number' || !Number.isInteger(f.aprBps) || f.aprBps < 0 || f.aprBps > 10_000) {
     return new LoanRefused(400, { error: 'the rate is a whole number of basis points from 0 to 10000' });

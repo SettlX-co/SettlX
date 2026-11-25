@@ -28,6 +28,7 @@ function fakeStore(over: Record<string, unknown> = {}) {
     hasOverdue: async () => false,
     isPurchaseDeal: async () => false,
     fundingStarted: async () => false,
+    dealState: async () => 'ACTIVE',
     request: async (i: { dealId: string; borrowerId: string; requestedAmount: bigint; termDays: number }) => {
       if (await store.ofDeal(i.dealId)) throw new LoanRefused(409, { error: 'this deal already has a loan', code: 'LOAN_EXISTS' });
       const l: DealLoan = {
@@ -140,6 +141,16 @@ describe('asking for a loan', () => {
     expect((await byLink.a.inject({ method: 'GET', url: `/v1/deals/${DEAL.id}/loan` })).json().canRequest).toBe(false);
     expect(byRole.loans.size + byLink.loans.size).toBe(0);
   });
+  // The final review's M13: an amount that is missing, not a number, or not above zero answers LOAN_AMOUNT_INVALID.
+  it('refuses a missing, unparseable or zero amount with LOAN_AMOUNT_INVALID', async () => {
+    const { a, loans } = app(BUYER);
+    for (const body of [{ termDays: 30 }, { amount: '', termDays: 30 }, { amount: 'abc', termDays: 30 }, { amount: '1e3', termDays: 30 }, { amount: '0', termDays: 30 }]) {
+      const res = await post(a, `/v1/deals/${DEAL.id}/loan`, body);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe('LOAN_AMOUNT_INVALID');
+    }
+    expect(loans.size).toBe(0);
+  });
 });
 
 describe('what the buyer reads of the deal\'s financing', () => {
@@ -187,6 +198,17 @@ describe('the offer and its acceptance', () => {
     seed(op.loans, {});
     expect((await post(op.a, '/v1/admin/loans/loan-1/offer', { principal: '600', aprBps: 1200, termDays: 30 })).statusCode).toBe(400);
     expect(op.stepUps).toEqual([]);
+  });
+
+  // The final review's M12: the most SettlX finances is read again at the offer, after a lowered setting.
+  it('refuses an offer above the most SettlX finances now, though the request was within it', async () => {
+    const op = app(OPERATOR, { settings: { get: async () => ({ loanMaxPct: 3000, loanMaxTermDays: 365 }), set: async (_k, v) => ({ from: 8000, to: v }) } });
+    seed(op.loans, {});
+    const res = await post(op.a, '/v1/admin/loans/loan-1/offer', { principal: '400', aprBps: 1200, termDays: 30 });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('LOAN_TOO_LARGE');
+    expect(op.stepUps).toEqual([]);
+    expect((await post(op.a, '/v1/admin/loans/loan-1/offer', { principal: '300', aprBps: 1200, termDays: 30 })).statusCode).toBe(200);
   });
 
   it('refuses an offer once the deal\'s funding has begun, before any passkey', async () => {
@@ -360,6 +382,27 @@ describe("SettlX's side", () => {
     expect(op.stepUps).toEqual([{ op: 'loan-write-off', loanId: 'loan-1' }]);
     expect(op.audits).toEqual(['LOAN_WRITTEN_OFF']);
   });
+  // The final review's M9: a loan claimed by a funding still under way (its deal not funded, its transfer not seen
+  // delivered) has no money out to write off yet.
+  it('refuses a write-off while the loan\'s disbursement is in flight, before any passkey', async () => {
+    const op = app(OPERATOR, {}, { dealState: async () => 'ACCEPTED' });
+    seed(op.loans, { status: 'DISBURSED', principal: 400_000_000n, aprBps: 1200, disbursedAt: new Date(), disburseTx: '0xdis', disburseNonce: 7 });
+    const res = await post(op.a, '/v1/admin/loans/loan-1/write-off', { note: 'Gone.' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatch(/being paid in/);
+    expect(op.stepUps).toEqual([]);
+    expect(op.loans.get('loan-1')?.status).toBe('DISBURSED');
+  });
+
+  it('writes off a delivered loan, or one on a funded deal whose delivery was not written down', async () => {
+    const delivered = app(OPERATOR, {}, { dealState: async () => 'ACCEPTED' });
+    seed(delivered.loans, { status: 'OVERDUE', principal: 400_000_000n, aprBps: 1200, disbursedAt: new Date(), deliveredAt: new Date() });
+    expect((await post(delivered.a, '/v1/admin/loans/loan-1/write-off', { note: 'Gone.' })).statusCode).toBe(200);
+    const funded = app(OPERATOR, {}, { dealState: async () => 'ACTIVE' });
+    seed(funded.loans, { status: 'OVERDUE', principal: 400_000_000n, aprBps: 1200, disbursedAt: new Date() });
+    expect((await post(funded.a, '/v1/admin/loans/loan-1/write-off', { note: 'Gone.' })).statusCode).toBe(200);
+  });
+
   it('the queue marks overdue loans first, and shows the operator the note the buyer does not read', async () => {
     const op = app(OPERATOR);
     seed(op.loans, { status: 'OFFERED', principal: 400_000_000n, aprBps: 1200, note: 'Rate reflects the corridor.' });

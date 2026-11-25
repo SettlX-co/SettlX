@@ -41,7 +41,15 @@ describe('asking SettlX to finance a deal', () => {
 });
 
 describe('an operator offering', () => {
-  const offer = { status: 'REQUESTED' as const, requested: 500_000_000n, principal: 400_000_000n, aprBps: 1200, termDays: 30, fundingStarted: false, settings };
+  const offer = {
+    status: 'REQUESTED' as const, requested: 500_000_000n, principal: 400_000_000n, aprBps: 1200, termDays: 30, fundingStarted: false,
+    priceBase: 1_000_000_000n, settings,
+  };
+  it('refuses LOAN_TOO_LARGE above the most SettlX finances now, as lowered since the request', () => {
+    const lowered = { ...settings, loanMaxPct: 3000 };
+    expect(offerRefusal({ ...offer, settings: lowered })?.body.code).toBe('LOAN_TOO_LARGE');
+    expect(offerRefusal({ ...offer, principal: 300_000_000n, settings: lowered })).toBeNull();
+  });
   it('refuses LOAN_FUNDING_STARTED once the deal\'s funding began', () => {
     expect(offerRefusal({ ...offer, fundingStarted: true })?.body.code).toBe('LOAN_FUNDING_STARTED');
   });
