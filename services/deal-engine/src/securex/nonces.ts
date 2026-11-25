@@ -43,6 +43,8 @@ function milestoneSeq(seq: number): bigint {
 
 export const NONCE = {
   activate: 1n,
+  // The seller's approval of a back-to-back sale's rider (DealEscrow.setRider): once per deal, its own domain.
+  rider: 1n,
   release: (seq: number): bigint => 100n + milestoneSeq(seq),
   dispute: 800n,
   refund: 900n,

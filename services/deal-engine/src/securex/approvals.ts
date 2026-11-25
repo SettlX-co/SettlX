@@ -1,5 +1,7 @@
 import { chainOf } from '../chain-wallets';
-import { FUNDING_PERMIT_MARGIN_SECS, payloadFor, type DealForSigning, type SecurexAction, type SecurexEnv } from './actions';
+import {
+  FUNDING_PERMIT_MARGIN_SECS, payloadFor, type DealForSigning, type RiderTable, type SecurexAction, type SecurexEnv,
+} from './actions';
 import { verifyPartySignature } from './seats';
 
 /**
@@ -51,7 +53,7 @@ export async function checkApprovalSignature(
   approver: Approver,
   action: SecurexAction,
   body: { signature?: unknown; permitDeadline?: unknown },
-  extra: { chargeAmount?: bigint } = {},
+  extra: { chargeAmount?: bigint; rider?: RiderTable } = {},
 ): Promise<SignatureVerdict> {
   if (chainOf(deal) !== 'securex') return { ok: true };
   if (approver === 'DELUBAC') {
@@ -61,6 +63,10 @@ export async function checkApprovalSignature(
     };
   }
   if (approver === 'SETTLX') return { ok: true };
+  // The rider divides the seller's own proceeds: the seller alone approves it, and the buyer never sees its table.
+  if (action.kind === 'rider' && approver !== 'SELLER') {
+    return { ok: false, status: 403, code: 'SIGNATURE_INVALID', error: "only the sale's seller approves its supplier's carve-out" };
+  }
 
   const party = approver;
   const userId = party === 'BUYER' ? deal.buyerId : deal.sellerId;
@@ -97,7 +103,7 @@ export async function checkApprovalSignature(
   let payload;
   try {
     payload = await payloadFor(await deps.env(), { ...deal, buyer, seller }, action, {
-      chargeAmount: extra.chargeAmount, permitDeadline,
+      chargeAmount: extra.chargeAmount, permitDeadline, rider: extra.rider,
     });
   } catch (e) {
     return { ok: false, status: 409, code: 'DEAL_KEY_REQUIRED', error: (e as Error).message };

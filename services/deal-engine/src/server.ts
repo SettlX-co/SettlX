@@ -101,7 +101,9 @@ import {
   checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
   settlxReleaseRefusal,
 } from './b2b/lifecycle';
-import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } from './b2b/refusals';
+import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, RIDER_SIGNATURE_REQUIRED, sendRefusal, type B2bRefusal } from './b2b/refusals';
+import { riderTable, type RiderTable } from './b2b/carve-out';
+import { riderTableHash } from '@settlx/securex';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -412,6 +414,24 @@ async function approvalDeal(deal: any) {
   };
 }
 
+class NoCollectionAddressError extends Error {
+  constructor() { super('this deployment has no SecureX hot wallet to collect a back-to-back supplier\'s share'); }
+}
+
+/**
+ * The supplier's carve-out of a linked sale (b2b/carve-out.ts): its purchase's amounts, paid to the hot wallet out of
+ * each release. Null when the sale has no live link.
+ */
+async function riderTableOf(deal: any): Promise<RiderTable | null> {
+  if (deal.b2bRole !== 'SALE') return null;
+  const link = await repo.liveLinkOfSale(deal.id);
+  if (!link || link.state === 'CANCELLED') return null;
+  const hw = hotWallet();
+  if (!hw) throw new NoCollectionAddressError();
+  const { env } = await dealChain(deal);
+  return riderTable(await repo.listMilestones(link.purchaseDealId), env.decimals, hw.address);
+}
+
 function actionName(a: SecurexAction): string {
   if (a.kind === 'charge') return chargeActionName(a.seq, a.slot ?? 0);
   return a.kind === 'release' ? `release-${a.seq}` : a.kind;
@@ -496,7 +516,8 @@ async function gateSecurexApproval(
   reply: any, deal: any, approver: string, action: SecurexAction,
   body: { signature?: unknown; permitDeadline?: unknown },
   // A charge signed as an offer is accepted names its own amount, the offer's price (inspections/routes.ts); otherwise the order's fee is read.
-  extra: { chargeAmount?: bigint } = {},
+  // A rider names its table, rebuilt from the linked purchase (riderTableOf).
+  extra: { chargeAmount?: bigint; rider?: RiderTable } = {},
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
   // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
@@ -512,7 +533,7 @@ async function gateSecurexApproval(
   }
   const verdict = await checkApprovalSignature(
     { env: () => securexEnv(token), dealKey: dealKeyAddress },
-    await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
+    await approvalDeal(deal), approver as Approver, action, body, { chargeAmount, rider: extra.rider },
   );
   if (!verdict.ok) {
     reply.code(verdict.status).send({ error: verdict.error, code: verdict.code });
@@ -523,8 +544,12 @@ async function gateSecurexApproval(
       dealId: deal.id, action: actionName(action), party: verdict.party,
       signature: verdict.signature,
       // A charge's amount is part of what was signed; keep it with the
-      // signature so paying it later rebuilds the same message.
-      meta: chargeAmount ? { ...verdict.meta, amount: chargeAmount.toString() } : verdict.meta,
+      // signature so paying it later rebuilds the same message. A rider's
+      // table is rebuilt from the purchase when it is set; its hash is kept
+      // to tell which table this signature was over.
+      meta: chargeAmount ? { ...verdict.meta, amount: chargeAmount.toString() }
+        : extra.rider ? { ...verdict.meta, tableHash: riderTableHash(extra.rider.nonces, extra.rider.amounts) }
+        : verdict.meta,
     });
   }
   return true;
@@ -2518,6 +2543,15 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // moment to give theirs. Accepting moves no money: funding comes at
   // finalisation.
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
+  // A linked sale: the trader's approval of the supplier's carve-out, which the escrow is given before funding
+  // (DealEscrow.setRider, securex/settlement.ts ensureRider). Checked and kept now, as the activate signature is.
+  if (link && link.state === 'LINKED') {
+    if (typeof body.riderSignature !== 'string' || !body.riderSignature) return sendRefusal(reply, RIDER_SIGNATURE_REQUIRED);
+    let rider: RiderTable | null;
+    try { rider = await riderTableOf(deal); }
+    catch (e) { return reply.code(409).send({ error: (e as Error).message }); }
+    if (rider && !(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'rider' }, { signature: body.riderSignature }, { rider }))) return;
+  }
   // A public deal: the seller's payout permit, given once, now. A back-to-back sale, secure too: the trader's
   // return permit, without which the split could never collect a tranche and pay the supplier (modes-guards.ts).
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
@@ -7289,6 +7323,22 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   if (!action) return reply.code(400).send({ error: `unknown step ${raw}` });
   // Nothing is signed for a release the milestone's inspection has not cleared.
   if (action.kind === 'release' && await inspectionBlocksRelease(reply, id, action.seq)) return;
+  // The supplier's carve-out: the trader's alone to see and sign (spec 2026-11-26 D19); the table comes with it so the
+  // browser checks every figure before signing.
+  if (action.kind === 'rider') {
+    if (party !== 'SELLER') return reply.code(403).send({ error: "only the sale's seller signs its supplier's carve-out" });
+    let rider: RiderTable | null;
+    try { rider = await riderTableOf(deal); }
+    catch (e) { return reply.code(409).send({ error: (e as Error).message }); }
+    if (!rider) return reply.code(404).send({ error: 'this sale has no purchase linked to it' });
+    const own = await dealKeyAddress(u.userId, id);
+    if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+    const { env } = await dealChain(deal);
+    const d = await approvalDeal(deal);
+    const payload = await payloadFor(env, { ...d, buyer: null, seller: own }, action, { rider });
+    const plain = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x)));
+    return reply.send(plain({ payload, address: own, party, rider: { ...rider, decimals: env.decimals } }));
+  }
 
   const own = await dealKeyAddress(u.userId, id);
   if (!own) {

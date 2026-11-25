@@ -102,6 +102,29 @@ describe('approvals on a SecureX deal', () => {
   });
 });
 
+describe("a back-to-back sale's rider approval", () => {
+  const rider = { payee: ethers.getAddress('0x' + 'ab'.repeat(20)), nonces: [101n, 102n], amounts: [500_000_000n, 300_000_000n] };
+
+  it("takes the seller's signature over the table, and hands it back", async () => {
+    const signature = await sign(sellerKey, { kind: 'rider' }, { rider });
+    const v = await checkApprovalSignature(deps, deal, 'SELLER', { kind: 'rider' }, { signature }, { rider });
+    expect(v).toEqual({ ok: true, party: 'SELLER', signature, meta: {} });
+  });
+
+  // The carve-out divides the seller's proceeds: the buyer neither signs it nor sees its table, even with a good signature.
+  it('refuses the buyer, whatever they sign', async () => {
+    const signature = await sign(buyerKey, { kind: 'rider' }, { rider });
+    const v = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'rider' }, { signature }, { rider });
+    expect(v).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it('refuses a signature over another table', async () => {
+    const signature = await sign(sellerKey, { kind: 'rider' }, { rider: { ...rider, amounts: [500_000_000n, 300_000_001n] } });
+    const v = await checkApprovalSignature(deps, deal, 'SELLER', { kind: 'rider' }, { signature }, { rider });
+    expect(v).toMatchObject({ ok: false, status: 400, code: 'SIGNATURE_INVALID' });
+  });
+});
+
 describe('approvals on a Stellar deal', () => {
   it('are untouched: no signature asked for', async () => {
     const v = await checkApprovalSignature(deps, { ...deal, settlementChain: 'stellar' }, 'BUYER', { kind: 'activate' }, {});

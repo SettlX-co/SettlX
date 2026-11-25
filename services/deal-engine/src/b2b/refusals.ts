@@ -55,6 +55,11 @@ export const PURCHASE_MANAGED: B2bRefusal = {
 export const PAIR_LOCKED: B2bRefusal = {
   status: 409, code: 'B2B_PAIR_LOCKED', error: 'you accepted the sale: its purchase can no longer be cancelled on its own',
 };
+/** A linked sale is accepted only with the trader's ApproveRider signature (DealEscrow.setRider, spec 2026-11-26 D20). */
+export const RIDER_SIGNATURE_REQUIRED: B2bRefusal = {
+  status: 409, code: 'B2B_RIDER_SIGNATURE_REQUIRED',
+  error: "sign your supplier's share of each tranche with your key vault before accepting: the escrow pays it to SettlX for your supplier and the rest to you",
+};
 /** The trader's sale address holds the supplier's money until the split collects it (b2b/sale-split.ts). */
 export const SALE_WITHDRAWAL_REFUSED: B2bRefusal = {
   status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED',

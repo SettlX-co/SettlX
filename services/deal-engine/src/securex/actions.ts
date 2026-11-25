@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import {
-  activatePayload, releasePayload, refundPayload, chargeBufferPayload, type TypedPayload,
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, riderPayload, riderTableHash, type TypedPayload,
 } from '@settlx/securex';
 import { isMilestoneSeq, MAX_CHARGE_SLOT, NONCE } from './nonces';
 
@@ -22,7 +22,11 @@ export type SecurexAction =
   | { kind: 'release'; seq: number }
   /** `slot`: which inspection order of the milestone this charge pays (securex/nonces.ts). Absent means 0. */
   | { kind: 'charge'; seq: number; slot?: number }
-  | { kind: 'refund' };
+  | { kind: 'refund' }
+  | { kind: 'rider' };
+
+/** A back-to-back sale's carve-outs (DealEscrow rider): paid to `payee` out of the seller's release under each nonce. */
+export interface RiderTable { payee: string; nonces: bigint[]; amounts: bigint[] }
 
 export interface SecurexEnv {
   chainId: bigint;
@@ -57,7 +61,7 @@ export function chainDealId(rowId: string): string {
  * `release-3`'s signatures.
  */
 export function parseAction(raw: string): SecurexAction | null {
-  if (raw === 'activate' || raw === 'permit' || raw === 'refund') return { kind: raw };
+  if (raw === 'activate' || raw === 'permit' || raw === 'refund' || raw === 'rider') return { kind: raw };
   const m = /^(release|charge)-([1-9]\d*)(?:-([1-9]\d*))?$/.exec(raw);
   if (!m) return null;
   const seq = Number(m[2]);
@@ -133,7 +137,7 @@ export async function payloadFor(
   env: SecurexEnv,
   deal: DealForSigning,
   action: SecurexAction,
-  extra: { chargeAmount?: bigint; permitDeadline?: bigint } = {},
+  extra: { chargeAmount?: bigint; permitDeadline?: bigint; rider?: RiderTable } = {},
 ): Promise<TypedPayload> {
   const id = chainDealId(deal.id);
   const need = (who: 'buyer' | 'seller'): string => {
@@ -153,6 +157,10 @@ export async function payloadFor(
     case 'charge': {
       if (!extra.chargeAmount || extra.chargeAmount <= 0n) throw new Error('a charge needs an amount');
       return chargeBufferPayload(env.chainId, env.escrow, id, env.platform, extra.chargeAmount, NONCE.charge(action.seq, action.slot ?? 0));
+    }
+    case 'rider': {
+      if (!extra.rider) throw new Error("the supplier's carve-out cannot be signed without its table");
+      return riderPayload(env.chainId, env.escrow, id, extra.rider.payee, riderTableHash(extra.rider.nonces, extra.rider.amounts), NONCE.rider);
     }
     case 'permit': {
       const { toFund } = amountsOf(deal, env.decimals);
