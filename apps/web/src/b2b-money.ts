@@ -17,8 +17,13 @@ export function centsText(c: bigint): string {
   return `${neg ? '-' : ''}${a / 100n}.${String(a % 100n).padStart(2, '0')}`;
 }
 
-/** Each sale milestone's tranche, as the escrow splits the total: its percentage rounded down, the last one the rest. */
-export function saleTranchesCents(total: string, ms: Array<{ seq: number; pct: number }>): Map<number, bigint> {
+/**
+ * Each sale milestone's tranche, as the escrow splits the total: its percentage rounded down, the last one the rest.
+ * Null when a percentage is not a whole number, so the preview is unavailable rather than a throw. It is an estimate:
+ * the server rounds in base units and decides.
+ */
+export function saleTranchesCents(total: string, ms: Array<{ seq: number; pct: number }>): Map<number, bigint> | null {
+  if (!ms.every((m) => Number.isInteger(m.pct))) return null;
   const t = cents(String(total).replace(/(\.\d{2})\d+$/, '$1')) ?? 0n;
   const sorted = [...ms].sort((a, b) => a.seq - b.seq);
   const out = new Map<number, bigint>();

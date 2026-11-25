@@ -41,6 +41,10 @@ const TX_ICON: Record<string, ComponentType<{ size?: number; className?: string 
 };
 import { DealHeaderSkeleton, Spinner } from './components/Loading';
 import { ConfirmDialog, Modal } from './components/Modal';
+import { B2bSalePanel } from './components/B2bSalePanel';
+import { B2bPurchasePanel } from './components/B2bPurchasePanel';
+import { PurchaseAcceptModal } from './components/PurchaseAcceptModal';
+import { b2bRefusal } from './mode-refusal';
 import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { RailsPanel } from './RailsPanel';
@@ -140,17 +144,25 @@ function auditEventLabel(eventType: string): string {
   return eventType.toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 }
 
-export function DealDetail({ id, onBack, onProfile }: {
+export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   id: string; onBack: () => void;
   /** Opens the profile, where bank accounts are added and their verification shows. */
   onProfile?: () => void;
+  /** Opens another deal: a sale's purchase, a purchase's sale (b2b/). */
+  onOpenDeal?: (id: string) => void;
 }) {
   const { session } = useSession();
   const { t, i18n } = useTranslation();
   const toast = useToast();
+
+  const [deal, setDeal] = useState<Deal | null>(null);
   const isOperator = session?.role === 'OPERATOR';
-  const isBuyer = session?.role === 'CUSTOMER' && session?.party === 'BUYER';
-  const isSeller = session?.role === 'CUSTOMER' && session?.party === 'SELLER';
+  // A customer's side of THIS deal: a trader is buyer on a purchase and seller on its sale (b2b/), so the
+  // session's one party is only the guess while the deal loads.
+  const myUserId = session?.role === 'CUSTOMER' ? session.userId : undefined;
+  const sideOf = deal && myUserId ? (deal.buyerId === myUserId ? 'BUYER' : deal.sellerId === myUserId ? 'SELLER' : null) : undefined;
+  const isBuyer = session?.role === 'CUSTOMER' && (sideOf === undefined ? session?.party === 'BUYER' : sideOf === 'BUYER');
+  const isSeller = session?.role === 'CUSTOMER' && (sideOf === undefined ? session?.party === 'SELLER' : sideOf === 'SELLER');
   const isInspector = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
   // The approval identity this session casts. The escrow is 2-of-3 between the
   // buyer, the seller and SettlX, and approvals are counted per identity — so
@@ -162,8 +174,6 @@ export function DealDetail({ id, onBack, onProfile }: {
   const isCustodian = isOperator && session?.institution === 'DELUBAC';
   const canApprove = (isOperator && !isCustodian) || isBuyer || isSeller;
   const canApproveSettlement = canApprove;
-
-  const [deal, setDeal] = useState<Deal | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
   // The deal's inspected milestones and their orders (components/InspectionsSection.tsx).
   const [inspections, setInspections] = useState<DealInspections | null>(null);
@@ -196,6 +206,9 @@ export function DealDetail({ id, onBack, onProfile }: {
   // The seller accepting a public deal says where they are paid first: a
   // verified account in the deal's currency, or a wallet on its chain.
   const [acceptOpen, setAcceptOpen] = useState(false);
+  const [purchaseAcceptOpen, setPurchaseAcceptOpen] = useState(false);
+  const [forwardDoc, setForwardDoc] = useState<DealDocument | null>(null);
+  const [forwardBusy, setForwardBusy] = useState(false);
   const [acceptProfile, setAcceptProfile] = useState<MyProfile | null>(null);
   const [acceptProfileFailed, setAcceptProfileFailed] = useState(false);
   const [acceptAccountId, setAcceptAccountId] = useState('');
@@ -435,6 +448,7 @@ export function DealDetail({ id, onBack, onProfile }: {
   // deployment cannot settle on SecureX is not funded yet.
   const publicCrypto = deal.privacy === 'PUBLIC' && deal.rail === 'CRYPTO' && deal.settlementChain === 'securex';
   const publicFiat = deal.privacy === 'PUBLIC' && deal.rail === 'FIAT' && deal.settlementChain === 'securex';
+  const purchase = deal.b2bRole === 'PURCHASE';
   const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !publicCrypto && !publicFiat;
   const buyerFundsOnChain = isBuyer && publicCrypto && state === 'ACCEPTED';
   const buyerPaysByWire = isBuyer && publicFiat && state === 'ACCEPTED';
@@ -494,7 +508,7 @@ export function DealDetail({ id, onBack, onProfile }: {
   const tabs: TabItem[] = [
     { key: 'documents', label: t('dealDetail.tabDocuments'), badge: genDocs.length || undefined },
     { key: 'milestones', label: t('dealDetail.tabMilestones'), dot: disputedCount > 0 },
-    ...(canApprove ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
+    ...(canApprove && !purchase ? [{ key: 'governance', label: t('dealDetail.tabGovernance'), dot: governanceNeedsMe }] : []),
     { key: 'history', label: t('dealDetail.tabHistory') },
     ...(isOperator && !isCustodian ? [{ key: 'compliance', label: t('compliance.tab') }] : []),
   ];
@@ -600,7 +614,7 @@ export function DealDetail({ id, onBack, onProfile }: {
     if (m.state === 'CLAIMED' && (isSeller || isInspector)) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingBuyer')}</span>;
     }
-    if (m.state === 'ACCEPTED' && canApproveSettlement) {
+    if (m.state === 'ACCEPTED' && canApproveSettlement && !purchase) {
       if (!proposed) {
         return (
           <button disabled={!!busy || !me} className="btn-gold !py-1 !px-3 text-xs" onClick={() => proposeMs(m)}>
@@ -626,6 +640,10 @@ export function DealDetail({ id, onBack, onProfile }: {
     // the branch above now — it holds one of the three escrow seats.
     if (m.state === 'ACCEPTED' && (isInspector || isCustodian)) {
       return <span className="text-cream-dim/60 text-xs">{t('dealDetail.awaitingValidators')}</span>;
+    }
+    // A purchase is closed by SettlX from its panel (b2b-resolve), never by a release or refund signature here.
+    if (m.state === 'DISPUTED' && purchase) {
+      return <span className="text-red-700/90 dark:text-red-300/80 text-xs">{m.disputeReason ?? t('dealDetail.disputedResolve')}</span>;
     }
     if (m.state === 'DISPUTED') {
       // Arbitration has two independent tracks — a milestone-scoped RELEASE
@@ -753,6 +771,7 @@ export function DealDetail({ id, onBack, onProfile }: {
               </span>
             )}
             {deal.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
+            {deal.backToBack && <StatusPill label={t('b2b.pill')} tone="steel" />}
             <StatusPill label={dealStateLabel(t, state)} tone={dealStateTone(state)} />
           </div>
         </div>
@@ -775,7 +794,7 @@ export function DealDetail({ id, onBack, onProfile }: {
                 <>
                   <button disabled={!!busy || sitesMissing} className="btn-gold"
                     title={sitesMissing ? t('inspections.siteMissingAccept') : undefined}
-                    onClick={() => deal.privacy === 'PUBLIC' ? openAccept()
+                    onClick={() => purchase ? setPurchaseAcceptOpen(true) : deal.privacy === 'PUBLIC' ? openAccept()
                       : run('accept deal', async () => api.acceptDeal(id, await signedBody(deal, 'SELLER', 'activate')), (r) => ({ detail: r.state }))}>
                     {busy === 'accept deal' ? <Spinner size={13} /> : t('dealDetail.acceptDeal')}
                   </button>
@@ -814,6 +833,9 @@ export function DealDetail({ id, onBack, onProfile }: {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${fmtMoney(deal.totalAmount)} ${deal.fundingCurrency}`} />
           <Meta icon={Coins} label={t('dealDetail.fee')} value={deal.feeAmount != null ? `${fmtMoney(deal.feeAmount)} ${deal.fundingCurrency}` : '—'} />
+          {Number(deal.b2bFeeBps ?? 0) > 0 && (
+            <Meta icon={Coins} label={t('b2b.feeLine')} value={`${fmtMoney(deal.b2bFeeAmount ?? '0')} ${deal.fundingCurrency}`} />
+          )}
           <Meta icon={Coins} label={t('dealDetail.buffer')}
             value={deal.bufferAmount != null
               ? `${fmtMoney(deal.bufferAmount)} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: fmtMoney(deal.bufferUsed!) })})` : ''}`
@@ -831,9 +853,36 @@ export function DealDetail({ id, onBack, onProfile }: {
         <PublicFiatPanel deal={deal} me={me === 'BUYER' || me === 'SELLER' ? me : null} finalise={finalise} busy={busy}
           onApprove={approveFunding} onProfile={onProfile} />
       )}
-      {deal.settlementChain === 'securex' && !publicFiat && (me === 'BUYER' || me === 'SELLER') && (publicCrypto
+      {deal.settlementChain === 'securex' && !publicFiat && !purchase && (me === 'BUYER' || me === 'SELLER') && (publicCrypto
         ? <PublicDealPanel deal={deal} me={me} finalise={finalise} busy={busy} onApprove={approveFunding} />
         : <RailsPanel deal={deal} me={me} />)}
+
+      {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED')) && (
+        <B2bSalePanel deal={deal} milestones={milestones} me={me} onReload={reload} onOpenDeal={onOpenDeal} />
+      )}
+      {purchase && (
+        <B2bPurchasePanel deal={deal} milestones={milestones} me={me} isSettlx={isOperator && session?.institution === 'SETTLX'}
+          onReload={reload} onOpenDeal={onOpenDeal} />
+      )}
+      {purchaseAcceptOpen && (
+        <PurchaseAcceptModal deal={deal} onClose={() => setPurchaseAcceptOpen(false)} onDone={reload} onProfile={onProfile} />
+      )}
+      {forwardDoc && (
+        <ConfirmDialog
+          title={t('b2b.forward.title')}
+          message={t('b2b.forward.warning')}
+          confirmLabel={t('b2b.forward.button')}
+          cancelLabel={t('common.cancel')}
+          busy={forwardBusy}
+          onConfirm={async () => {
+            setForwardBusy(true);
+            try { await api.forwardDocument(deal.id, forwardDoc.id); toast.success(t('b2b.forward.done')); setForwardDoc(null); }
+            catch (e: any) { toast.error(b2bRefusal(e, t) ?? e.message); }
+            finally { setForwardBusy(false); }
+          }}
+          onCancel={() => setForwardDoc(null)}
+        />
+      )}
 
       {cancelOpen && (
         <ConfirmDialog
@@ -958,6 +1007,9 @@ export function DealDetail({ id, onBack, onProfile }: {
                     <p className="font-mono text-[11px] text-cream-dim/60">{d.sha256.slice(0, 16)}…</p>
                   </div>
                   <p className="text-cream-dim/70 text-xs shrink-0">{new Date(d.uploadedAt).toLocaleString()}</p>
+                  {purchase && me === 'BUYER' && (
+                    <button className="btn text-xs shrink-0" onClick={() => setForwardDoc(d)}>{t('b2b.forward.button')}</button>
+                  )}
                 </div>
               ))}
             </div>
@@ -1383,7 +1435,7 @@ export function DealDetail({ id, onBack, onProfile }: {
         )}
       </section>
 
-      {deal.settlementChain === 'securex' && (state === 'ACTIVE' || state === 'DISPUTED') && (
+      {deal.settlementChain === 'securex' && !purchase && (state === 'ACTIVE' || state === 'DISPUTED') && (
         <TopUpPanel dealId={deal.id} currency={deal.rail === 'FIAT' && deal.currency ? deal.currency : deal.fundingCurrency}
           isBuyer={isBuyer} onChanged={reload} />
       )}
@@ -1471,7 +1523,7 @@ export function DealDetail({ id, onBack, onProfile }: {
       {/* Buyers reach this tab too: they cast the second approval on releases
           and finalisation now that Delubac only custodies fiat. Left as
           `isOperator`, the tab appeared in the tab bar and rendered nothing. */}
-      {activeTab === 'governance' && canApprove && (
+      {activeTab === 'governance' && canApprove && !purchase && (
       <>
       <p className="text-cream-dim/60 text-xs">{t('dealDetail.governanceHint')}</p>
       {!showFinaliseGov && !showReleaseGov && !showRefundGov && (

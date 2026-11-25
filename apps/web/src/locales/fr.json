@@ -1863,7 +1863,7 @@
     "verifyChanged": "Ce compte a été modifié après le chargement de la page. Elle affiche maintenant les coordonnées actuelles : vérifiez-les de nouveau avant de valider.",
     "verifyKycNotApproved": "Le KYC du titulaire n’est pas encore approuvé : un compte ne peut être vérifié qu’au regard d’un KYC approuvé.",
     "modeChanged": "Mode modifié.",
-    "traderTitle": "Trader", "traderOn": "Trader", "traderOff": "Pas trader", "makeTrader": "Rendre trader", "removeTrader": "Retirer le statut de trader", "makeTraderTitle": "Faire de cette personne un trader ?", "removeTraderTitle": "Retirer le statut de trader ?", "traderIntro": "{{name}} pourra acheter pour les ventes qui lui sont proposées, au moyen de deals d’achat privés payés par l’escrow de chaque vente.", "traderRemoveIntro": "{{name}} ne pourra plus acheter pour une vente. Les paires non closes doivent d’abord être closes.", "traderChanged": "Statut de trader enregistré.", "traderConfirm": "Confirmer",
+    "traderTitle": "Trader", "traderOn": "Trader", "traderOff": "Non trader", "makeTrader": "Rendre trader", "removeTrader": "Retirer le statut de trader", "makeTraderTitle": "Faire de cette personne un trader ?", "removeTraderTitle": "Retirer le statut de trader ?", "traderIntro": "{{name}} pourra acheter pour les ventes qui lui sont proposées, au moyen de deals d’achat privés payés par l’escrow de chaque vente.", "traderRemoveIntro": "{{name}} ne pourra plus acheter pour une vente. Les paires non closes doivent d’abord être closes.", "traderChanged": "Statut de trader enregistré.", "traderConfirm": "Confirmer",
     "makeSecureTitle": "Passer cet utilisateur en privé ?",
     "makePublicTitle": "Passer cet utilisateur en public ?",
     "confirmIntro": "Vous modifiez le mode de {{name}}. À savoir :",
@@ -2275,7 +2275,7 @@
       "save": "Enregistrer les montants",
       "payouts": "Paiements au fournisseur",
       "noPayouts": "Rien n’a encore été payé au fournisseur.",
-      "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat."
+      "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat.", "estimate": "La marge affichée est une estimation : c’est le calcul du serveur qui fait foi."
     },
     "purchase": {
       "title": "Achat pour une vente",

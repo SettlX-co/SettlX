@@ -2275,7 +2275,7 @@
       "save": "Save the amounts",
       "payouts": "Supplier payouts",
       "noPayouts": "Nothing paid to the supplier yet.",
-      "acceptAfter": "You can accept this sale once your supplier has accepted the purchase."
+      "acceptAfter": "You can accept this sale once your supplier has accepted the purchase.", "estimate": "The margin shown is an estimate; the server's calculation decides."
     },
     "purchase": {
       "title": "Purchase for a sale",
