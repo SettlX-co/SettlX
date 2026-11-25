@@ -1156,10 +1156,13 @@ export const depositIntents = pgTable('deposit_intents', {
   network: text('network'),
   /** How far the watcher has read this deposit account's payments. */
   cursor: text('cursor'),
+  /** The loan this deposit repays: minted to the lender wallet, never credited to an account (deal loans). */
+  loanId: uuid('loan_id'),
 }, (t) => ({
   byAccountRef: index('deposit_intents_account_ref_idx').on(t.accountRef),
   byUserStatus: index('deposit_intents_user_status_idx').on(t.userId, t.status),
   byDeal: index('deposit_intents_deal_idx').on(t.dealId),
+  byLoan: index('deposit_intents_loan_idx').on(t.loanId),
 }));
 
 /**
@@ -1360,7 +1363,7 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
 export const accountEntries = pgTable('account_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull(),
-  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP, B2B_SUPPLIER. */
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP, LOAN_REPAY (and B2B_SUPPLIER, back-to-back). */
   kind: text('kind').notNull(),
   amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
   currency: text('currency').notNull().default('USDC'),
@@ -1373,4 +1376,52 @@ export const accountEntries = pgTable('account_entries', {
   kindRef: uniqueIndex('account_entries_kind_ref_unique').on(t.kind, t.ref),
   byUser: index('account_entries_user_idx').on(t.userId),
   byDeal: index('account_entries_deal_idx').on(t.dealId),
+}));
+
+/** Deal loans: SettlX lends part of a crypto deal's price from its lender wallet (see drizzle/0040_deal_loans.sql). */
+export const dealLoans = pgTable('deal_loans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  borrowerId: uuid('borrower_id').notNull(),
+  requestedAmount: text('requested_amount').notNull(),
+  principal: text('principal'),
+  aprBps: integer('apr_bps'),
+  termDays: integer('term_days').notNull(),
+  status: text('status').notNull().default('REQUESTED'),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  offeredAt: timestamp('offered_at', { withTimezone: true }),
+  offeredBy: uuid('offered_by'),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  disbursedAt: timestamp('disbursed_at', { withTimezone: true }),
+  dueAt: timestamp('due_at', { withTimezone: true }),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  disburseTx: text('disburse_tx'),
+  disburseNonce: integer('disburse_nonce'),
+  note: text('note'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  oneLive: uniqueIndex('deal_loans_live_uniq').on(t.dealId).where(sql`status NOT IN ('DECLINED', 'CANCELLED')`),
+  byBorrower: index('deal_loans_borrower_idx').on(t.borrowerId),
+  byStatus: index('deal_loans_status_idx').on(t.status),
+}));
+
+/** Each repayment of a deal loan, interest first. */
+export const loanRepayments = pgTable('loan_repayments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  loanId: uuid('loan_id').notNull(),
+  amount: text('amount').notNull(),
+  interestPart: text('interest_part').notNull(),
+  principalPart: text('principal_part').notNull(),
+  excess: text('excess').notNull().default('0'),
+  source: text('source').notNull(),          // ACCOUNT | DEAL_RETURN | DEPOSIT | PUBLIC_RETURN
+  ref: text('ref').notNull(),
+  transfer: text('transfer').notNull().default('QUEUED'), // QUEUED | SENDING | DONE | NONE
+  tx: text('tx'),
+  txNonce: integer('tx_nonce'),
+  claim: uuid('claim'),
+  claimedAt: timestamp('claimed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  refUniq: unique('loan_repayments_ref_unique').on(t.ref),
+  byLoan: index('loan_repayments_loan_idx').on(t.loanId),
 }));

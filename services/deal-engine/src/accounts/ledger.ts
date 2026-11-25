@@ -12,7 +12,9 @@ import { db, schema } from '../db/client';
 export type EntryKind =
   | 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP'
   /** A supplier's share of a released back-to-back sale tranche (b2b/). */
-  | 'B2B_SUPPLIER';
+  | 'B2B_SUPPLIER'
+  /** A deal loan's repayment taken from the borrower's account (loans/). */
+  | 'LOAN_REPAY';
 
 export interface Entry {
   userId: string;
@@ -40,8 +42,8 @@ export type LedgerTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  */
 export type LedgerGuard = (tx: LedgerTx) => Promise<void>;
 
-/** Insert a credit in the caller's transaction (a back-to-back split writes several in one). False when already recorded. */
-export async function creditInTx(q: typeof db | LedgerTx, e: Entry): Promise<boolean> {
+/** A credit written with `q` (the database or a transaction): false when (kind, ref) is already recorded. A back-to-back split writes several in one. */
+export async function creditWithin(q: typeof db | LedgerTx, e: Entry): Promise<boolean> {
   const rows = await q.insert(schema.accountEntries).values({
     userId: e.userId, kind: e.kind, amount: e.amount, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
   }).onConflictDoNothing({ target: [schema.accountEntries.kind, schema.accountEntries.ref] }).returning({ id: schema.accountEntries.id });
@@ -57,28 +59,36 @@ export async function hasEntryInTx(q: typeof db | LedgerTx, kind: EntryKind, ref
 
 /** Record a credit. False when it was already recorded. */
 export async function credit(e: Entry, guard?: LedgerGuard): Promise<boolean> {
-  if (!guard) return creditInTx(db, e);
+  if (!guard) return creditWithin(db, e);
   return db.transaction(async (tx) => {
     await guard(tx);
-    return creditInTx(tx, e);
+    return creditWithin(tx, e);
   });
+}
+
+/**
+ * A debit written in `tx`, under the company's lock, if the balance covers it
+ * (AccountShortError otherwise). False when it was already recorded.
+ */
+export async function debitWithin(tx: LedgerTx, e: Entry): Promise<boolean> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'account:' + e.userId}))`);
+  const [done] = await tx.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
+    .where(and(eq(schema.accountEntries.kind, e.kind), eq(schema.accountEntries.ref, e.ref))).limit(1);
+  if (done) return false;
+  const [{ total }] = await tx.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` })
+    .from(schema.accountEntries).where(eq(schema.accountEntries.userId, e.userId));
+  if (Number(total) < Number(e.amount)) throw new AccountShortError(String(total), e.amount);
+  await tx.insert(schema.accountEntries).values({
+    userId: e.userId, kind: e.kind, amount: `-${e.amount}`, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
+  });
+  return true;
 }
 
 /** Record a debit if the balance covers it. False when it was already recorded. */
 export async function debit(e: Entry, guard?: LedgerGuard): Promise<boolean> {
   return db.transaction(async (tx) => {
     if (guard) await guard(tx);
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'account:' + e.userId}))`);
-    const [done] = await tx.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
-      .where(and(eq(schema.accountEntries.kind, e.kind), eq(schema.accountEntries.ref, e.ref))).limit(1);
-    if (done) return false;
-    const [{ total }] = await tx.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` })
-      .from(schema.accountEntries).where(eq(schema.accountEntries.userId, e.userId));
-    if (Number(total) < Number(e.amount)) throw new AccountShortError(String(total), e.amount);
-    await tx.insert(schema.accountEntries).values({
-      userId: e.userId, kind: e.kind, amount: `-${e.amount}`, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
-    });
-    return true;
+    return debitWithin(tx, e);
   });
 }
 

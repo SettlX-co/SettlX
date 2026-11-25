@@ -281,6 +281,13 @@
       "when": 1793696400000,
       "tag": "0039_back_to_back",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793782800000,
+      "tag": "0040_deal_loans",
+      "breakpoints": true
     }
   ]
 }

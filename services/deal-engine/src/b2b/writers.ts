@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { creditInTx, hasEntryInTx, type Entry, type EntryKind, type LedgerTx } from '../accounts/ledger';
+import { creditWithin, hasEntryInTx, type Entry, type EntryKind, type LedgerTx } from '../accounts/ledger';
 import { wireOrderAmounts } from '../fiat/amounts';
 import { SYSTEM_SENT, type AccountProblem, type WireOrderRow } from '../fiat/payouts';
 import { withdrawNet } from '../rails/fees';
@@ -25,7 +25,7 @@ export interface TxSink {
   wireOrderRecorded(tx: LedgerTx, collectRef: string): Promise<boolean>;
 }
 export const DB_SINK: TxSink = {
-  credit: creditInTx, hasEntry: hasEntryInTx,
+  credit: creditWithin, hasEntry: hasEntryInTx,
   insertWithdrawal: insertWithdrawalInTx, withdrawalRecorded: withdrawalRecordedInTx,
   insertWireOrder: insertWireOrderInTx, wireOrderRecorded: wireOrderRecordedInTx,
 };

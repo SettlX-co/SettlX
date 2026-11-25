@@ -12,7 +12,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
-import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
+import { FEE_DEFAULTS, FEE_KEYS, LENDING_DEFAULTS, LENDING_KEYS, type FeeKey, type LendingKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
@@ -2010,6 +2010,26 @@ export class DealRepository {
     });
   }
 
+  /** The lending settings SettlX has set; the default for any that has no row. */
+  async getLendingSettings(): Promise<Record<LendingKey, number>> {
+    const rows = await db.select().from(schema.platformSettings).where(inArray(schema.platformSettings.key, LENDING_KEYS));
+    const out = { ...LENDING_DEFAULTS };
+    for (const r of rows) out[r.key as LendingKey] = r.value;
+    return out;
+  }
+
+  /** Set one lending setting, reading the one it replaces in the same transaction. */
+  async setLendingSetting(key: LendingKey, value: number, operatorId: string): Promise<{ from: number; to: number }> {
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(schema.platformSettings)
+        .where(eq(schema.platformSettings.key, key)).for('update');
+      await tx.insert(schema.platformSettings)
+        .values({ key, value, updatedBy: operatorId })
+        .onConflictDoUpdate({ target: schema.platformSettings.key, set: { value, updatedAt: new Date(), updatedBy: operatorId } });
+      return { from: before?.value ?? LENDING_DEFAULTS[key], to: value };
+    });
+  }
+
   /** How many secure deals this user is a party to that are not over yet. */
   async openSecureDealCount(userId: string): Promise<number> {
     const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.deals)
@@ -3653,10 +3673,10 @@ export class DealRepository {
   /** Open a deposit for a deal. `id` is chosen by the caller: it names the deposit account's key. */
   async createDealDeposit(input: {
     id: string; userId: string; dealId: string | null; recipient: string; network: string;
-    account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date;
+    account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date; loanId?: string | null;
   }) {
     const [row] = await db.insert(schema.depositIntents).values({
-      id: input.id, userId: input.userId, dealId: input.dealId, recipient: input.recipient,
+      id: input.id, userId: input.userId, dealId: input.dealId, loanId: input.loanId ?? null, recipient: input.recipient,
       network: input.network, accountRef: input.account, origin: input.origin, currency: 'USDC',
       declaredAmount: input.gross, quotedFee: input.fee, quotedNet: input.net, expiresAt: input.expiresAt,
     }).returning();
@@ -3751,7 +3771,7 @@ export class DealRepository {
   async accountDeposits(userId: string) {
     return db.select().from(schema.depositIntents)
       .where(and(eq(schema.depositIntents.userId, userId), sql`${schema.depositIntents.dealId} IS NULL`,
-        sql`${schema.depositIntents.recipient} IS NOT NULL`))
+        sql`${schema.depositIntents.loanId} IS NULL`, sql`${schema.depositIntents.recipient} IS NOT NULL`))
       .orderBy(desc(schema.depositIntents.createdAt));
   }
 
@@ -3760,7 +3780,7 @@ export class DealRepository {
     const rows = await db.execute(sql`
       SELECT c.deposit_ref, c.net, c.mint_tx, i.user_id, i.network
       FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
-      WHERE i.deal_id IS NULL AND i.recipient IS NOT NULL
+      WHERE i.deal_id IS NULL AND i.loan_id IS NULL AND i.recipient IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM account_entries e WHERE e.kind = 'DEPOSIT' AND e.ref = c.deposit_ref)`);
     return rows as unknown as Array<{ deposit_ref: string; net: string; mint_tx: string | null; user_id: string; network: string }>;
   }
@@ -3791,6 +3811,13 @@ export class DealRepository {
   async dealDeposits(dealId: string) {
     return db.select().from(schema.depositIntents)
       .where(eq(schema.depositIntents.dealId, dealId))
+      .orderBy(desc(schema.depositIntents.createdAt));
+  }
+
+  /** Deposits opened to repay a loan (minted to the lender wallet). */
+  async loanDeposits(loanId: string) {
+    return db.select().from(schema.depositIntents)
+      .where(eq(schema.depositIntents.loanId, loanId))
       .orderBy(desc(schema.depositIntents.createdAt));
   }
 
