@@ -111,10 +111,11 @@ import { inspectionReleaseRefusal, siteRefusal } from './inspections/release-gat
 import { toMilestoneInspection } from './inspections/milestone-terms';
 import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
-import { shortfallWithLoan } from './loans/interest';
 import { loanStore } from './loans/store';
-import { lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError } from './loans/disburse';
+import { LoanLenderShortError } from './loans/disburse';
+import { fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
 import { liveDisburseDeps } from './loans/live';
+import { isStatus, OUTSTANDING } from './loans/types';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -470,20 +471,14 @@ async function accountStillShort(reply: any, deal: any): Promise<boolean> {
 
 /**
  * The buyer approving finalisation of a deal whose accepted loan the lender
- * wallet cannot pay in now: refused, audited and logged, so SettlX refills it.
+ * wallet cannot pay in now: refused, audited and logged, so SettlX refills it
+ * (loans/funding-gate.ts, which builds the reply).
  */
 async function loanFundingRefused(reply: any, deal: any): Promise<boolean> {
-  const short = await lenderShortfall(liveDisburseDeps(repo), deal.id);
-  if (!short) return false;
-  if (short === 'disabled') {
-    reply.code(503).send({ error: 'lending is not available on this deployment: the accepted loan cannot be paid in', code: 'LENDING_DISABLED' });
-    return true;
-  }
-  await repo.recordAudit(null, 'system', 'LOAN_LENDER_SHORT', {
-    loanId: short.loanId, dealId: deal.id, needed: short.needed.toString(), balance: short.balance.toString(),
-  });
-  app.log.warn({ loanId: short.loanId, dealId: deal.id }, 'the lender wallet cannot pay an accepted loan in');
-  reply.code(409).send({ error: 'SettlX cannot pay the loan in right now: its lender wallet is short. SettlX has been told.', code: 'LOAN_LENDER_SHORT' });
+  const refused = await loanFundingRefusal(liveDisburseDeps(repo), deal.id, (ctx, msg) => app.log.warn(ctx, msg));
+  const r = refused && loanFundingReply(refused);
+  if (!r) return false;
+  reply.code(r.status).send(r.body);
   return true;
 }
 
@@ -2874,10 +2869,11 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   let activated: Awaited<ReturnType<typeof activateDeal>>;
   try { activated = await activateDeal(id); }
   catch (e) {
-    // activateDeal gave the funding claim back: the deal can be funded again once this is resolved.
-    if (e instanceof LoanLenderShortError) return reply.code(409).send({ error: e.message, code: 'LOAN_LENDER_SHORT' });
-    if (e instanceof LendingDisabledError) return reply.code(503).send({ error: e.message, code: 'LENDING_DISABLED' });
-    if (e instanceof LoanDisburseUnconfirmedError) return reply.code(502).send({ error: e.message });
+    // activateDeal gave the funding claim back: the deal can be funded again once this is resolved, by finalising again.
+    // A short lender was audited where it was found (loans/disburse.ts); it is logged here, as at approval.
+    if (e instanceof LoanLenderShortError) app.log.warn({ dealId: id, needed: e.needed.toString(), balance: e.balance.toString() }, 'the lender wallet cannot pay an accepted loan in');
+    const r = loanFundingReply(e);
+    if (r) return reply.code(r.status).send(r.body);
     throw e;
   }
   const { state, inspectionOrders, fundTxHash } = activated;
@@ -4093,6 +4089,12 @@ app.post('/v1/deals/:id/inspection', { preHandler: requireOperator }, async (req
   const legacy = await repo.get(id);
   if (!legacy) return reply.code(404).send({ error: 'not_found' });
   if (refuseLegacyForPublic(reply, legacy)) return;
+  // It funds without the deal's funding claim: a deal SettlX finances is funded through finalisation only, under
+  // that claim, so its loan is never paid in twice at once (loans/disburse.ts).
+  const loan = await loanStore.ofDeal(id);
+  if (loan && isStatus(loan.status, ['ACCEPTED', ...OUTSTANDING])) {
+    return reply.code(409).send({ error: 'SettlX finances this deal: it is funded through its finalisation only' });
+  }
   await repo.apply(id, 'REQUEST_INSPECTION', 'system');
   await repo.updateContext(id, { inspectionPassed: true });
   await repo.apply(id, 'INSPECTION_PASS', 'inspection-gateway');
@@ -5288,7 +5290,7 @@ async function describeRail(network: Network) {
  * What the buyer's deal address holds against what funding the deal takes,
  * and what the buyer still brings: `shortfall`, less an accepted loan's
  * principal not paid in yet. Once paid in it is part of `balance`, and
- * `undisbursed` is 0n, so it is never counted twice.
+ * `undisbursed` is 0n, so it is never counted twice (loans/funding-gate.ts).
  */
 async function fundingPosition(deal: any) {
   const { env, sx } = await dealChain(deal);
@@ -5296,8 +5298,7 @@ async function fundingPosition(deal: any) {
   const buyer = deal.buyerId ? await dealKeyAddress(deal.buyerId, deal.id) : null;
   const balance = buyer ? await sx.tokenBalance(buyer) : 0n;
   // An accepted SettlX loan pays in its principal at funding (loans/disburse.ts): the buyer brings the rest.
-  const undisbursed = await loanStore.undisbursedPrincipal(deal.id);
-  return { env, buyer, toFund, balance, undisbursed, shortfall: shortfallWithLoan(toFund, balance, undisbursed) };
+  return { env, buyer, toFund, balance, ...fundingPositionOf(toFund, balance, await loanStore.undisbursedPrincipal(deal.id)) };
 }
 
 async function depositsView(deal: any, decimals: number) {

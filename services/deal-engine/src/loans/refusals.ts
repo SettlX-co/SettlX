@@ -26,10 +26,40 @@ export function termValid(n: unknown, s: LendingSettings): n is number {
 const termRefused = (s: LendingSettings) =>
   new LoanRefused(400, { error: `the term is a whole number of days from 1 to ${s.loanMaxTermDays}`, code: 'LOAN_TERM_INVALID' });
 
+/** What a deal's context says of its funding (deals.context), as far as a loan cares. */
+export interface FundingContext {
+  fundingClaimed?: boolean;
+  multisigThresholdMet?: boolean;
+  escrowProvisioned?: boolean;
+  escrowFunded?: boolean;
+}
+
+/**
+ * Whether the deal's funding ever began: its funding was claimed (a claim
+ * given back clears `fundingClaimed`, never the flags finalisation set after
+ * it), its escrow was provisioned or funded, or the buyer's account was
+ * debited for it (DEAL_FUND, ref = the deal). A loan then can no longer be
+ * asked for, offered or accepted: an earlier attempt may have brought the
+ * whole funding from the account already (loanStore.fundingStarted).
+ */
+export function fundingStarted(f: { context: FundingContext | null | undefined; dealFundDebited: boolean }): boolean {
+  const c = f.context ?? {};
+  return f.dealFundDebited || !!(c.fundingClaimed || c.multisigThresholdMet || c.escrowProvisioned || c.escrowFunded);
+}
+
+/** The refusal of a loan request, offer or acceptance once the deal's funding began; null before. */
+export function fundingStartedRefusal(started: boolean): LoanRefused | null {
+  return started
+    ? new LoanRefused(409, { error: 'this deal\'s funding has begun: it can no longer be financed', code: 'LOAN_FUNDING_STARTED' })
+    : null;
+}
+
 export interface RequestFacts {
   deal: { state: string; rail: string | null; settlementChain: string | null };
   isPurchase: boolean;
   kycApproved: boolean;
+  /** fundingStarted(...) for the deal (loanStore.fundingStarted). */
+  fundingStarted: boolean;
   /** The deal's price in base units (amountsOf(deal).total). */
   priceBase: bigint;
   amount: bigint;
@@ -45,6 +75,8 @@ export function requestRefusal(f: RequestFacts): LoanRefused | null {
   if (f.deal.rail === 'FIAT') return new LoanRefused(409, { error: 'SettlX finances crypto deals only for now', code: 'LOAN_FIAT_UNSUPPORTED' });
   if (f.deal.settlementChain !== 'securex') return new LoanRefused(409, { error: 'only a deal that settles on SecureX can be financed' });
   if (!FINANCEABLE_DEAL_STATES.includes(f.deal.state)) return new LoanRefused(409, { error: 'a deal can be financed until it is funded' });
+  const started = fundingStartedRefusal(f.fundingStarted);
+  if (started) return started;
   if (!f.kycApproved) return new LoanRefused(403, { error: 'verify your identity before asking for financing', code: 'KYC_REQUIRED' });
   if (f.amount <= 0n) return new LoanRefused(400, { error: 'the amount must be more than zero' });
   if (f.amount > maxPrincipal(f.priceBase, f.settings.loanMaxPct)) {
@@ -62,12 +94,16 @@ export interface OfferFacts {
   principal: bigint;
   aprBps: unknown;
   termDays: unknown;
+  /** fundingStarted(...) for the loan's deal (loanStore.fundingStarted). */
+  fundingStarted: boolean;
   settings: LendingSettings;
 }
 
 /** Why an operator may not make (or revise) this offer, or null. */
 export function offerRefusal(f: OfferFacts): LoanRefused | null {
   if (f.status !== 'REQUESTED' && f.status !== 'OFFERED') return new LoanRefused(409, { error: `a loan that is ${f.status} cannot be offered` });
+  const started = fundingStartedRefusal(f.fundingStarted);
+  if (started) return started;
   if (f.principal <= 0n || f.principal > f.requested) {
     return new LoanRefused(400, { error: 'the amount offered is more than zero and at most what the buyer asked' });
   }

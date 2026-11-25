@@ -5,6 +5,7 @@ import {
 } from './settlement';
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
+import { AccountShortError } from '../accounts/ledger';
 
 const buyerKey = ethers.Wallet.createRandom();
 const sellerKey = ethers.Wallet.createRandom();
@@ -119,18 +120,82 @@ describe('funding and activating', () => {
     };
   }
 
-  it('pays an accepted loan in before it reads the balance, so the account brings only the rest', async () => {
-    let balance = 0n;
-    const order: string[] = [];
-    const fromAccount: Array<[string, bigint]> = [];
-    const { s, stored } = harness({
-      disburseLoan: async (_d, addr) => { order.push(`disburse ${addr === buyerKey.address}`); balance += 500_000_000n; },
-      fundFromAccount: async (_d, addr, missing) => { order.push('account'); fromAccount.push([addr, missing]); balance += missing; },
-    }, 'Active', () => balance);
-    await signedFunding(stored);
-    await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
-    expect(order).toEqual(['disburse true', 'account']);
-    expect(fromAccount).toEqual([[buyerKey.address, 600_000_000n]]);
+  describe('with an accepted SettlX loan of 500', () => {
+    // The ruling on spec §2.5 (Decision 7): the buyer's own part is brought first, the loan is paid in last,
+    // just before the escrow pulls the funding, and the balance is read again to cover all of it.
+    function financed(over: Partial<SettlementDeps> = {}, start = 0n, delivers = 500_000_000n) {
+      let balance = start;
+      const order: string[] = [];
+      const fromAccount: Array<[string, bigint]> = [];
+      const h = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async (_d, addr) => { order.push(`disburse ${addr === buyerKey.address}`); balance += delivers; },
+        fundFromAccount: async (_d, addr, missing) => { order.push('account'); fromAccount.push([addr, missing]); balance += missing; },
+        ...over,
+      }, 'Active', () => balance);
+      return { ...h, order, fromAccount };
+    }
+
+    it('brings the buyer\'s part from the account first, then pays the loan in, then funds', async () => {
+      const { s, stored, calls, order, fromAccount } = financed();
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['account', 'disburse true']);
+      expect(fromAccount).toEqual([[buyerKey.address, 600_000_000n]]);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('pays nothing in when the account cannot bring the buyer\'s part', async () => {
+      const { s, stored, calls, order } = financed({
+        fundFromAccount: async () => { order.push('account'); throw new AccountShortError('100', '600'); },
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toBeInstanceOf(AccountShortError);
+      expect(order).toEqual(['account']);
+      expect(calls).toEqual([]);
+    });
+
+    it('pays nothing in while a public buyer\'s deposit has not brought their part', async () => {
+      const { s, stored, calls, order } = financed({}, 100_000_000n);
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) }))
+        .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 500_000_000n });
+      expect(order).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('funds a public deal whose deposit brought the buyer\'s part, paying the loan in last', async () => {
+      const { s, stored, calls, order } = financed({}, 600_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['disburse true']);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('does not fund when the loan cannot be paid in after the buyer\'s part', async () => {
+      const { s, stored, calls, order } = financed({
+        disburseLoan: async () => { order.push('disburse'); throw new Error('the lender wallet is short'); },
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/lender/);
+      expect(order).toEqual(['account', 'disburse']);
+      expect(calls).toEqual([]);
+    });
+
+    it('reads the balance again after the loan, and does not fund when it falls short', async () => {
+      const { s, stored, calls } = financed({}, 0n, 0n);
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/holds 600/);
+      expect(calls).toEqual([]);
+    });
+
+    it('asks nothing of the loan once it is on the deal address', async () => {
+      const { s, stored, order, fromAccount } = financed({ loanToPayIn: async () => 0n }, 500_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['account']);
+      expect(fromAccount).toEqual([[buyerKey.address, 600_000_000n]]);
+    });
   });
 
   it('funds from what a deposit brought, with no test money', async () => {

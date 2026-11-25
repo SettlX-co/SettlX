@@ -1,0 +1,76 @@
+import { LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps } from './disburse';
+import { fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
+import type { DealLoan } from './types';
+
+const NOW = new Date('2026-12-01T00:00:00Z');
+const loan = (over: Partial<DealLoan> = {}): DealLoan => ({
+  id: 'l1', dealId: 'd1', borrowerId: 'u1', requestedAmount: 500n, principal: 500n, aprBps: 1200, termDays: 30, status: 'ACCEPTED',
+  requestedAt: NOW, offeredAt: NOW, offeredBy: 'op', acceptedAt: NOW, disbursedAt: null, dueAt: null, closedAt: null,
+  disburseTx: null, disburseNonce: null, note: null, ...over,
+});
+
+function gate(l: DealLoan | null, balance: bigint | null) {
+  const told = { audits: [] as Array<[string, Record<string, unknown>]>, warnings: [] as string[] };
+  const d: Pick<DisburseDeps, 'loan' | 'lender' | 'audit'> = {
+    loan: async () => l,
+    lender: balance === null ? null : {
+      balance: async () => balance,
+      delivered: async () => 0n, standing: async () => 'PENDING', held: async () => true, pendingNonce: async () => 0,
+      send: async () => { throw new Error('the gate never sends'); },
+    },
+    audit: async (type, payload) => { told.audits.push([type, payload]); },
+  };
+  return { d, told, warn: (_o: object, msg: string) => { told.warnings.push(msg); } };
+}
+
+describe('the buyer approving finalisation of a financed deal', () => {
+  it('passes when the lender holds the principal, or there is no accepted loan', async () => {
+    const enough = gate(loan(), 500n);
+    expect(await loanFundingRefusal(enough.d, 'd1', enough.warn)).toBeNull();
+    expect(await loanFundingRefusal(gate(null, 0n).d, 'd1', () => undefined)).toBeNull();
+    expect(await loanFundingRefusal(gate(loan({ status: 'OFFERED' }), 0n).d, 'd1', () => undefined)).toBeNull();
+    expect(enough.told.audits).toEqual([]);
+  });
+
+  it('is refused LOAN_LENDER_SHORT when the lender is short: audited with the figures, and logged', async () => {
+    const g = gate(loan(), 100n);
+    const e = await loanFundingRefusal(g.d, 'd1', g.warn);
+    expect(e).toBeInstanceOf(LoanLenderShortError);
+    expect(g.told.audits).toEqual([['LOAN_LENDER_SHORT', { loanId: 'l1', dealId: 'd1', needed: '500', balance: '100' }]]);
+    expect(g.told.warnings).toHaveLength(1);
+    expect(loanFundingReply(e)).toEqual({ status: 409, body: { error: e!.message, code: 'LOAN_LENDER_SHORT' } });
+  });
+
+  it('is refused LENDING_DISABLED on a deployment with no lender wallet', async () => {
+    const g = gate(loan(), null);
+    const e = await loanFundingRefusal(g.d, 'd1', g.warn);
+    expect(e).toBeInstanceOf(LendingDisabledError);
+    expect(loanFundingReply(e)).toEqual({ status: 503, body: { error: e!.message, code: 'LENDING_DISABLED' } });
+  });
+});
+
+describe('a loan error out of the funding (finalise/cosign)', () => {
+  it('answers 409, 503 and 502, and leaves any other error alone', () => {
+    expect(loanFundingReply(new LoanLenderShortError(1n, 2n))?.status).toBe(409);
+    expect(loanFundingReply(new LendingDisabledError())?.body.code).toBe('LENDING_DISABLED');
+    const unconfirmed = loanFundingReply(new LoanDisburseUnconfirmedError('the loan is on its way'));
+    expect(unconfirmed).toEqual({ status: 502, body: { error: 'the loan is on its way' } });
+    expect(loanFundingReply(new Error('anything else'))).toBeNull();
+  });
+});
+
+describe('what the buyer still brings to fund the deal', () => {
+  it('is the funding less what the deal address holds and the accepted principal still to come', () => {
+    expect(fundingPositionOf(1100n, 0n, 500n)).toEqual({ undisbursed: 500n, shortfall: 600n });
+    expect(fundingPositionOf(1100n, 600n, 500n)).toEqual({ undisbursed: 500n, shortfall: 0n });
+  });
+
+  it('does not count the principal twice once it is on the deal address', () => {
+    // Paid in: the store no longer counts it as undisbursed, and the balance holds it.
+    expect(fundingPositionOf(1100n, 500n, 0n)).toEqual({ undisbursed: 0n, shortfall: 600n });
+  });
+
+  it('is never below zero', () => {
+    expect(fundingPositionOf(1100n, 2000n, 500n).shortfall).toBe(0n);
+  });
+});

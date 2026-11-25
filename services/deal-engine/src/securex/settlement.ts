@@ -25,8 +25,6 @@ export interface SettlementDeal {
   rail?: string | null;
   /** PUBLIC or SECURE (platform modes). A public deal is funded from its own deposit only. */
   privacy?: string | null;
-  /** SALE or PURCHASE on a back-to-back pair: a purchase holds no money and is never financed. */
-  b2bRole?: string | null;
   timelockWindowSecs?: number | null;
   escrowContractId: string | null;
 }
@@ -98,16 +96,23 @@ export interface SettlementDeps {
   /**
    * Fund the buyer's deal address from their SecureX account: debit the
    * account once for this deal, then pay `missing` from the platform's hot
-   * wallet. Throws AccountShortError when the account cannot cover it. When
-   * set, it is the only way a secure deal is topped up: no test money ever
-   * goes straight to its deal address. Never called for a public deal, which
-   * waits for its own deposit (DepositPendingError).
+   * wallet. Throws AccountShortError when the account cannot cover it, and
+   * refuses a debit already made for another amount (accounts/deal-fund.ts).
+   * When set, it is the only way a secure deal is topped up: no test money
+   * ever goes straight to its deal address. Never called for a public deal,
+   * which waits for its own deposit (DepositPendingError).
    */
   fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
   /**
-   * Pay the deal's accepted SettlX loan into the buyer's deal address
-   * (loans/disburse.ts), before the balance is read: the account or the
-   * deposit then brings only the rest. Throws when the lender cannot pay.
+   * What the deal's SettlX loan still has to pay into the buyer's deal
+   * address (loans/disburse.ts loanStillToPayIn): the buyer's own part is the
+   * funding less this and the balance. Set together with disburseLoan.
+   */
+  loanToPayIn?: (deal: SettlementDeal, buyerAddress: string) => Promise<bigint>;
+  /**
+   * Pay the deal's SettlX loan into the buyer's deal address (loans/disburse.ts),
+   * after the buyer's own part has arrived and just before the escrow pulls
+   * the funding. Throws when the lender cannot pay.
    */
   disburseLoan?: (deal: SettlementDeal, buyerAddress: string) => Promise<void>;
   /**
@@ -250,6 +255,12 @@ export class SecurexSettlement {
    * relayed and `fund` pulls the money, with the buyer sending nothing; then
    * both parties' activation signatures activate it, and the escrow pays
    * SettlX its fee out of the fund.
+   *
+   * A deal SettlX finances (deal loans): the buyer's own part is brought
+   * first, against the funding less the principal still to come; the loan is
+   * paid in last, just before the escrow pulls the funding (Decision 7: never
+   * sooner than it must sit on a key the buyer holds), and the balance is read
+   * again to cover all of it. If the buyer's part fails, nothing is lent.
    */
   async fund(deal: SettlementDeal): Promise<{ fundTxHash: string; activateTxHash: string; invoiceFunded: string; feeCollected: string }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
@@ -259,24 +270,35 @@ export class SecurexSettlement {
     if (!act.BUYER || !act.SELLER) throw new Error('activation needs both the buyer\'s and the seller\'s signatures');
     const { buyer } = await this.parties(deal);
     if (!buyer) throw new Error('the buyer has not registered a key for this deal');
-    // A loan SettlX finances this deal with is paid in first (deal loans, spec §2.5).
-    await this.d.disburseLoan?.(deal, buyer);
     const env = await this.d.env();
     const { toFund, total, fee } = amountsOf(deal, env.decimals);
 
     // The buyer's deal address pays. What a deposit brought is used first;
     // test money tops it up only on the devnet, and only for a buyer who
     // has not opened a real deposit -- one who has waits for it to arrive.
+    // A loan's principal still to come is not the buyer's to bring.
     const have = await this.d.sx.tokenBalance(buyer);
-    if (have < toFund) {
+    const lent = (await this.d.loanToPayIn?.(deal, buyer)) ?? 0n;
+    const own = toFund > have + lent ? toFund - have - lent : 0n;
+    if (own > 0n) {
       // A public deal: its deposit on its own chain is the only money that
       // funds it. No account (a public user has none) and no test money.
-      if (!accountMayFund(deal)) throw new DepositPendingError(toFund - have, env.decimals);
+      if (!accountMayFund(deal)) throw new DepositPendingError(own, env.decimals);
       if (this.d.fundFromAccount) {
-        await this.d.fundFromAccount(deal, buyer, toFund - have);
+        await this.d.fundFromAccount(deal, buyer, own);
       } else {
-        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(toFund - have, env.decimals);
-        await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(own, env.decimals);
+        await this.d.sx.devnetIssue(buyer, toFund - lent, ethers.id(`settlx-test-funds:${deal.id}`));
+      }
+    }
+    if (lent > 0n) {
+      if (!this.d.disburseLoan) throw new Error('this deal\'s loan cannot be paid in here');
+      await this.d.disburseLoan(deal, buyer);
+      const after = await this.d.sx.tokenBalance(buyer);
+      if (after < toFund) {
+        throw new Error(
+          `the deal address holds ${ethers.formatUnits(after, env.decimals)} of the ${ethers.formatUnits(toFund, env.decimals)} to fund: not funded`,
+        );
       }
     }
     const funded = await this.d.sx.permitAndFund(

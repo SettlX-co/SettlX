@@ -5,7 +5,8 @@ import { credit, debit, entryAmount, type LedgerGuard } from '../accounts/ledger
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
-import { disburseLoan } from '../loans/disburse';
+import { fundDealFromAccount } from '../accounts/deal-fund';
+import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
 import { liveDisburseDeps } from '../loans/live';
 import { displayToBase, type SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
@@ -90,18 +91,25 @@ export function securexSettlement(
     // deal is never funded from an account.
     fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
       const hw = hotWallet()!;
+      const { decimals } = await securexEnv();
       // Debited once per deal (the ref is the deal); a retry after a crash
-      // finds the debit done and only completes the transfer.
-      await debitBuyer(deal, 'DEAL_FUND', deal.id, missing);
-      await transferFromHot(hw, buyerAddress, missing);
+      // finds the debit done and only completes the transfer -- of that very
+      // amount, never of another (accounts/deal-fund.ts).
+      await fundDealFromAccount({
+        debited: async () => {
+          const stored = await entryAmount('DEAL_FUND', deal.id);
+          return stored === null ? null : displayToBase(stored.replace(/^-/, ''), decimals);
+        },
+        debit: (amount) => debitBuyer(deal, 'DEAL_FUND', deal.id, amount),
+        transfer: async (amount) => { await transferFromHot(hw, buyerAddress, amount); },
+        format: (amount) => ethers.formatUnits(amount, decimals),
+      }, missing);
     } : undefined,
     topUpAccount: !token && hotWallet() ? topUpAccount(repo) : undefined,
-    // A crypto deal's accepted loan is paid in from the lender wallet (loans/); a fiat deal is never financed,
-    // nor a back-to-back purchase, which holds no money.
-    disburseLoan: !token ? async (deal, buyer) => {
-      if (deal.b2bRole === 'PURCHASE') return;
-      await disburseLoan(liveDisburseDeps(repo), deal.id, buyer);
-    } : undefined,
+    // A crypto deal's loan is paid in from the lender wallet (loans/); a fiat deal is never financed. A
+    // back-to-back purchase with a loan on it is refused there (it holds no money).
+    loanToPayIn: !token ? (deal, buyer) => loanStillToPayIn(liveDisburseDeps(repo), deal.id, buyer) : undefined,
+    disburseLoan: !token ? async (deal, buyer) => { await disburseLoan(liveDisburseDeps(repo), deal.id, buyer); } : undefined,
     ...overrides,
   });
 }

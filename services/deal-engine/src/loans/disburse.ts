@@ -18,7 +18,10 @@ export class LendingDisabledError extends Error {
   }
 }
 
-/** The lender's transfer was written down and may still land: funding waits and is retried. */
+/**
+ * The lender's transfer was written down and may still land: the funding
+ * stops, and nothing retries it by itself; finalising again checks it first.
+ */
 export class LoanDisburseUnconfirmedError extends Error {
   constructor(message: string) {
     super(message);
@@ -31,17 +34,21 @@ type Sent = { tx: string; nonce: number };
 export interface DisburseDeps {
   /** The deal's loan (loanStore.ofDeal). */
   loan(dealId: string): Promise<DealLoan | null>;
+  /** A back-to-back purchase deal (loanStore.isPurchaseDeal): it holds no money and is never financed. */
+  isPurchase(dealId: string): Promise<boolean>;
   claim(loanId: string, now: Date): Promise<DealLoan | null>;
   unclaim(loanId: string): Promise<void>;
   record(loanId: string, s: Sent): Promise<void>;
   /** Null when lending is off. */
   lender: null | {
     balance(): Promise<bigint>;
-    /** What the lender ever sent to `to` (lenderTransfersTo). */
-    delivered(to: string): Promise<bigint>;
+    /** What lender transaction `tx` paid `to` (lenderPaidIn): this loan's own transfer, never another's. */
+    delivered(tx: string, to: string): Promise<bigint>;
     standing(s: Sent): Promise<'MINED' | 'PENDING' | 'FAILED'>;
     /** Does the node hold this transaction, waiting or mined? */
     held(tx: string): Promise<boolean>;
+    /** The lender's next nonce as the node counts it, its waiting transactions included. */
+    pendingNonce(): Promise<number>;
     /**
      * transferFromHotRecorded on the lender wallet: `record` runs before the broadcast. With `nonce`, at that
      * nonce (a written-down transfer the node never got), not the counter's next.
@@ -52,24 +59,56 @@ export interface DisburseDeps {
   now(): Date;
 }
 
+const PAYABLE = ['ACCEPTED', 'DISBURSED', 'OVERDUE'];
+
+/** The deal's loan when it has a principal to pay in or to check; throws on a purchase deal, which is never financed. */
+async function payableLoan(d: Pick<DisburseDeps, 'loan' | 'isPurchase'>, dealId: string): Promise<DealLoan & { principal: bigint } | null> {
+  const loan = await d.loan(dealId);
+  if (!loan || !loan.principal || !PAYABLE.includes(loan.status)) return null;
+  if (await d.isPurchase(dealId)) throw new Error('a back-to-back purchase holds no money: its loan is never paid in');
+  return loan as DealLoan & { principal: bigint };
+}
+
+const uncheckable = () =>
+  new LendingDisabledError('lending is not available on this deployment: whether the loan was paid in cannot be checked');
+
+/**
+ * What the deal's loan still has to bring to the buyer's deal address before
+ * the escrow pulls the funding (SecurexSettlement.fund): an accepted loan's
+ * principal; a claimed one's unless its own written-down transfer delivered
+ * it; 0n without a loan. The buyer's part is the funding less this and the
+ * balance. Every read that fails throws: the funding never runs on a guess.
+ */
+export async function loanStillToPayIn(
+  d: Pick<DisburseDeps, 'loan' | 'isPurchase' | 'lender'>, dealId: string, buyer: string,
+): Promise<bigint> {
+  const loan = await payableLoan(d, dealId);
+  if (!loan) return 0n;
+  if (loan.status === 'ACCEPTED') return loan.principal;
+  if (!d.lender) throw uncheckable();
+  if (!loan.disburseTx) return loan.principal;
+  return (await d.lender.delivered(loan.disburseTx, buyer)) >= loan.principal ? 0n : loan.principal;
+}
+
 /**
  * Pay the deal's accepted loan into the buyer's deal address, inside the
- * funding, just before the balance is read (SecurexSettlement.fund).
+ * funding, after the buyer's own part and just before the escrow pulls it
+ * (SecurexSettlement.fund).
  *
  * The loan is claimed ACCEPTED -> DISBURSED first, so it is paid in once
  * however many times funding runs. The transfer is written down before it is
  * broadcast: if sending fails before that, nothing left and the claim is
- * given back; after it, the outcome is unknown and the next attempt checks
- * the lender's transfers to the address, then the recorded transaction.
- * Every chain read that fails throws: nothing is sent on a guess.
+ * given back; after it, the outcome is unknown and the next attempt reads
+ * what that transfer paid the address, then how it stands. Every chain read
+ * that fails throws: nothing is sent on a guess.
  */
 export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: string): Promise<'none' | 'sent' | 'already'> {
-  const loan = await d.loan(dealId);
-  if (!loan || !loan.principal || !['ACCEPTED', 'DISBURSED', 'OVERDUE'].includes(loan.status)) return 'none';
+  const loan = await payableLoan(d, dealId);
+  if (!loan) return 'none';
   if (!d.lender) {
     if (loan.status === 'ACCEPTED') throw new LendingDisabledError();
     // Claimed by an earlier attempt, and nothing here can read whether it reached the deal address: never funded on a guess.
-    throw new LendingDisabledError('lending is not available on this deployment: whether the loan was paid in cannot be checked');
+    throw uncheckable();
   }
   const lender = d.lender;
   const principal = loan.principal;
@@ -83,8 +122,18 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
 
   const send = async (l: DealLoan, nonce?: number): Promise<'sent'> => {
     let recorded = false;
+    const record = async (s: Sent) => {
+      // A resend is the transaction written down, signed again: one that signs to any other hash is never broadcast.
+      if (nonce !== undefined && s.tx !== l.disburseTx) {
+        throw new LoanDisburseUnconfirmedError(
+          'the loan transfer written down could not be signed again as it was: nothing was sent; SettlX must look at it',
+        );
+      }
+      await d.record(l.id, s);
+      recorded = true;
+    };
     try {
-      const tx = await lender.send(buyer, principal, async (s) => { await d.record(l.id, s); recorded = true; }, nonce);
+      const tx = await lender.send(buyer, principal, record, nonce);
       await d.audit('LOAN_DISBURSED', { loanId: l.id, dealId, principal: principal.toString(), tx });
       return 'sent';
     } catch (e) {
@@ -93,26 +142,38 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
         await d.unclaim(l.id);
         throw e;
       }
-      throw new LoanDisburseUnconfirmedError(`the loan was sent and is not confirmed yet: funding is retried once it is (${String(e)})`);
+      throw new LoanDisburseUnconfirmedError(
+        `the loan was sent to the deal address and is not confirmed yet; nothing retries it by itself: finalise again once it has landed (${String(e)})`,
+      );
     }
   };
 
   if (loan.status !== 'ACCEPTED') {
-    // Claimed by an earlier attempt: did its money reach the buyer's deal address?
-    if ((await lender.delivered(buyer)) >= principal) return 'already';
-    if (loan.disburseTx && loan.disburseNonce != null) {
-      const standing = await lender.standing({ tx: loan.disburseTx, nonce: loan.disburseNonce });
-      if (standing === 'MINED') return 'already';
-      if (standing === 'PENDING') {
-        if (await lender.held(loan.disburseTx)) {
-          throw new LoanDisburseUnconfirmedError('the loan is on its way to the deal address: funding is retried once it lands');
-        }
-        // Written down, never reached the node, its nonce still free: sent again at that nonce, so it pays once.
-        await lenderHolds();
-        return send(loan, loan.disburseNonce);
-      }
+    // Claimed by an earlier attempt. Nothing written down: nothing was ever broadcast, so it is sent afresh.
+    if (!loan.disburseTx || loan.disburseNonce == null) {
+      await lenderHolds();
+      return send(loan);
     }
-    // Nothing written down (never broadcast), or a transfer that can never land: sent afresh.
+    const s = { tx: loan.disburseTx, nonce: loan.disburseNonce };
+    // Did its own transfer reach the buyer's deal address? Read first, so a copy mined meanwhile is never paid twice.
+    if ((await lender.delivered(s.tx, buyer)) >= principal) return 'already';
+    const standing = await lender.standing(s);
+    if (standing === 'MINED') {
+      if ((await lender.delivered(s.tx, buyer)) >= principal) return 'already';
+      throw new Error(`the loan transfer ${s.tx} was mined and did not pay the deal address: SettlX must look at it`);
+    }
+    if (standing === 'PENDING') {
+      const onItsWay = new LoanDisburseUnconfirmedError(
+        'the loan is on its way to the deal address; nothing retries it by itself: finalise again once it has landed',
+      );
+      if (await lender.held(s.tx)) throw onItsWay;
+      // Another lender transaction holds that nonce in the node: it settles the nonce first.
+      if ((await lender.pendingNonce()) > s.nonce) throw onItsWay;
+      // Written down, never reached the node, its nonce still free: sent again at that nonce, so it pays once.
+      await lenderHolds();
+      return send(loan, s.nonce);
+    }
+    // FAILED: it can never land (reverted, or its nonce went to another transaction): sent afresh.
     await lenderHolds();
     return send(loan);
   }

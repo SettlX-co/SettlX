@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db, schema } from '../db/client';
 import { keys, openRow, sealRow } from '../crypto';
 import type { LedgerTx } from '../accounts/ledger';
-import { LoanRefused } from './refusals';
+import { fundingStarted, LoanRefused, type FundingContext } from './refusals';
 import {
   FINANCED, HOLDS_DEAL, OUTSTANDING,
   type DealLoan, type LoanRepayment, type LoanStatus, type RepaymentSource, type TransferState,
@@ -72,6 +72,8 @@ export interface LoanStore {
   hasOverdue(borrowerId: string): Promise<boolean>;
   /** A back-to-back purchase deal (deal_links.purchase_deal_id): it holds no money. */
   isPurchaseDeal(dealId: string): Promise<boolean>;
+  /** The deal's funding began (refusals.ts fundingStarted): a loan is then refused LOAN_FUNDING_STARTED. */
+  fundingStarted(dealId: string): Promise<boolean>;
   /** A new REQUESTED loan; LoanRefused LOAN_EXISTS when the deal has one already. */
   request(i: { dealId: string; borrowerId: string; requestedAmount: bigint; termDays: number }): Promise<DealLoan>;
   /** Compare-and-set from one of `from`; `sameTerms` also requires the offer's terms unchanged. Null when it did not apply. */
@@ -128,6 +130,13 @@ export const loanStore: LoanStore = {
   async isPurchaseDeal(dealId) {
     const rows = await db.execute(sql`SELECT 1 FROM deal_links WHERE purchase_deal_id = ${dealId} LIMIT 1`);
     return (rows as unknown as unknown[]).length > 0;
+  },
+
+  async fundingStarted(dealId) {
+    const [deal] = await db.select({ context: schema.deals.context }).from(schema.deals).where(eq(schema.deals.id, dealId)).limit(1);
+    const [debit] = await db.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
+      .where(and(eq(schema.accountEntries.kind, 'DEAL_FUND'), eq(schema.accountEntries.ref, dealId))).limit(1);
+    return fundingStarted({ context: deal?.context as FundingContext | null | undefined, dealFundDebited: !!debit });
   },
 
   async request(i) {

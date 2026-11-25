@@ -1,7 +1,7 @@
 import { hotBalance, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
 import type { DealRepository } from '../deal.repository';
 import type { DisburseDeps } from './disburse';
-import { lenderTransfersTo, lenderWallet } from './lender-wallet';
+import { lenderPaidIn, lenderWallet } from './lender-wallet';
 import { loanStore } from './store';
 
 type Audit = Pick<DealRepository, 'recordAudit'>;
@@ -15,14 +15,16 @@ export function liveDisburseDeps(repo: Audit): DisburseDeps {
   const lw = lenderWallet();
   return {
     loan: (dealId) => loanStore.ofDeal(dealId),
+    isPurchase: (dealId) => loanStore.isPurchaseDeal(dealId),
     claim: (id, now) => loanStore.claimDisbursement(id, now),
     unclaim: (id) => loanStore.unclaimDisbursement(id),
     record: (id, s) => loanStore.recordDisburseTx(id, s),
     lender: lw && {
       balance: () => hotBalance(lw),
-      delivered: (to) => lenderTransfersTo(lw, to),
+      delivered: (tx, to) => lenderPaidIn(lw, tx, to),
       standing: (s) => transferStanding(lw, s),
       held: async (tx) => (await lw.provider.getTransaction(tx)) !== null,
+      pendingNonce: () => lw.provider.getTransactionCount(lw.address, 'pending'),
       send: (to, amount, record, nonce) => transferFromHotRecorded(lw, to, amount, record, { nonce }),
     },
     audit: loanAudit(repo),

@@ -1,4 +1,7 @@
-import { disburseLoan, lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps } from './disburse';
+import {
+  disburseLoan, lenderShortfall, loanStillToPayIn, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError,
+  type DisburseDeps,
+} from './disburse';
 import type { DealLoan } from './types';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
@@ -10,28 +13,42 @@ function base(over: Partial<DealLoan> = {}): DealLoan {
     disburseTx: null, disburseNonce: null, note: null, ...over,
   };
 }
+const claimed = (over: Partial<DealLoan> = {}) => base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7, ...over });
 
 function world(loan: DealLoan | null, opts: {
-  balance?: bigint; delivered?: bigint; standing?: 'MINED' | 'PENDING' | 'FAILED'; held?: boolean; sendFails?: 'before' | 'after';
+  balance?: bigint;
+  /** What each lender transaction paid the buyer's deal address. */
+  paid?: Record<string, bigint>;
+  standing?: 'MINED' | 'PENDING' | 'FAILED';
+  held?: boolean;
+  pendingNonce?: number;
+  purchase?: boolean;
+  sendFails?: 'before' | 'after';
+  signs?: string;
 } = {}) {
-  const state = { loan, sent: [] as Array<[string, bigint]>, nonces: [] as Array<number | undefined>, audits: [] as string[], unclaimed: 0 };
+  const state = {
+    loan, sent: [] as Array<[string, bigint]>, nonces: [] as Array<number | undefined>, audits: [] as string[], unclaimed: 0,
+    asked: [] as string[],
+  };
   const d: DisburseDeps = {
     loan: async () => state.loan,
+    isPurchase: async () => opts.purchase ?? false,
     claim: async (_id, now) => (state.loan?.status === 'ACCEPTED' ? (state.loan = { ...state.loan, status: 'DISBURSED', disbursedAt: now }) : null),
     unclaim: async () => { state.unclaimed++; if (state.loan && !state.loan.disburseTx) state.loan = { ...state.loan, status: 'ACCEPTED' }; },
     record: async (_id, s) => { state.loan = { ...state.loan!, disburseTx: s.tx, disburseNonce: s.nonce }; },
     lender: {
       balance: async () => opts.balance ?? 10_000n,
-      delivered: async () => opts.delivered ?? 0n,
-      standing: async () => opts.standing ?? 'MINED',
+      delivered: async (tx, to) => { state.asked.push(`delivered ${tx}`); return to === BUYER ? opts.paid?.[tx] ?? 0n : 0n; },
+      standing: async () => { state.asked.push('standing'); return opts.standing ?? 'MINED'; },
       held: async () => opts.held ?? true,
+      pendingNonce: async () => opts.pendingNonce ?? 7,
       send: async (to, amount, record, nonce) => {
         if (opts.sendFails === 'before') throw new Error('rpc refused the estimate');
-        await record({ tx: '0xdis', nonce: nonce ?? 7 });
+        await record({ tx: opts.signs ?? '0xdis', nonce: nonce ?? 8 });
         if (opts.sendFails === 'after') throw new Error('no receipt');
         state.sent.push([to, amount]);
         state.nonces.push(nonce);
-        return '0xdis';
+        return opts.signs ?? '0xdis';
       },
     },
     audit: async (type) => { state.audits.push(type); },
@@ -50,7 +67,7 @@ describe('paying an accepted loan in at funding', () => {
     const w = world(base());
     expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
     expect(w.state.sent).toEqual([[BUYER, 500n]]);
-    expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 });
+    expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 8 });
     expect(w.state.audits).toEqual(['LOAN_DISBURSED']);
   });
 
@@ -67,6 +84,14 @@ describe('paying an accepted loan in at funding', () => {
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LendingDisabledError);
   });
 
+  it('never pays a loan on a back-to-back purchase, which holds no money', async () => {
+    const w = world(base(), { purchase: true });
+    await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toThrow(/purchase/);
+    await expect(loanStillToPayIn(w.d, 'd1', BUYER)).rejects.toThrow(/purchase/);
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.loan?.status).toBe('ACCEPTED');
+  });
+
   it('gives the claim back when nothing was sent', async () => {
     const w = world(base(), { sendFails: 'before' });
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toThrow('rpc refused');
@@ -74,25 +99,46 @@ describe('paying an accepted loan in at funding', () => {
     expect(w.state.loan?.status).toBe('ACCEPTED');
   });
 
-  it('keeps the claim when the transfer was written down and its outcome is unknown', async () => {
+  it('keeps the claim when the transfer was written down and its outcome is unknown, and says nothing retries by itself', async () => {
     const w = world(base(), { sendFails: 'after' });
-    await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LoanDisburseUnconfirmedError);
+    const e = await disburseLoan(w.d, 'd1', BUYER).catch((x) => x);
+    expect(e).toBeInstanceOf(LoanDisburseUnconfirmedError);
+    expect(e.message).toMatch(/finalise again/);
+    expect(e.message).not.toMatch(/is retried/);
     expect(w.state.unclaimed).toBe(0);
     expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xdis' });
   });
 
-  it('on the next attempt, finds the money delivered and sends nothing more', async () => {
-    const w = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 }), { delivered: 500n });
+  it('on the next attempt, finds the money its own transfer delivered and sends nothing more', async () => {
+    const w = world(claimed(), { paid: { '0xdis': 500n } });
     expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('already');
     expect(w.state.sent).toEqual([]);
   });
 
+  it('reads what was delivered before it asks how the transfer stands', async () => {
+    const w = world(claimed(), { paid: { '0xdis': 500n }, standing: 'FAILED' });
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('already');
+    expect(w.state.asked).toEqual(['delivered 0xdis']);
+  });
+
+  it('counts only its own transfer: an earlier loan paid to the same address does not pay this one', async () => {
+    const w = world(claimed(), { paid: { '0xold': 500n }, standing: 'FAILED' });
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
+    expect(w.state.sent).toEqual([[BUYER, 500n]]);
+  });
+
   it('waits on a transfer that may still land, and sends again one that never will', async () => {
-    const pending = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 }), { standing: 'PENDING' });
+    const pending = world(claimed(), { standing: 'PENDING' });
     await expect(disburseLoan(pending.d, 'd1', BUYER)).rejects.toBeInstanceOf(LoanDisburseUnconfirmedError);
-    const failed = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 }), { standing: 'FAILED' });
+    const failed = world(claimed(), { standing: 'FAILED' });
     expect(await disburseLoan(failed.d, 'd1', BUYER)).toBe('sent');
     expect(failed.state.sent).toEqual([[BUYER, 500n]]);
+  });
+
+  it('fails closed on a transfer mined without paying the deal address', async () => {
+    const w = world(claimed(), { standing: 'MINED' });
+    await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toThrow(/did not pay/);
+    expect(w.state.sent).toEqual([]);
   });
 
   it('tells finalisation when the lender cannot pay an accepted loan', async () => {
@@ -104,11 +150,24 @@ describe('paying an accepted loan in at funding', () => {
   });
 
   it('sends a written-down transfer the node never got again at its own nonce, so only one of the two can be mined', async () => {
-    const w = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 3 }), { standing: 'PENDING', held: false });
+    const w = world(claimed({ disburseNonce: 3 }), { standing: 'PENDING', held: false, pendingNonce: 3 });
     expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
     expect(w.state.sent).toEqual([[BUYER, 500n]]);
     expect(w.state.nonces).toEqual([3]);
-    expect(w.state.loan).toMatchObject({ disburseNonce: 3 });
+    expect(w.state.loan).toMatchObject({ disburseNonce: 3, disburseTx: '0xdis' });
+  });
+
+  it('does not resend at its nonce while another lender transaction holds that nonce in the node', async () => {
+    const w = world(claimed({ disburseNonce: 3 }), { standing: 'PENDING', held: false, pendingNonce: 4 });
+    await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LoanDisburseUnconfirmedError);
+    expect(w.state.sent).toEqual([]);
+  });
+
+  it('never broadcasts a resend that signs to another transaction than the one written down', async () => {
+    const w = world(claimed({ disburseNonce: 3 }), { standing: 'PENDING', held: false, pendingNonce: 3, signs: '0xother' });
+    await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LoanDisburseUnconfirmedError);
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.loan).toMatchObject({ disburseTx: '0xdis', status: 'DISBURSED' });
   });
 
   it('sends a claimed loan with nothing written down, and a failed one, at a fresh nonce', async () => {
@@ -116,34 +175,50 @@ describe('paying an accepted loan in at funding', () => {
     unrecorded.d.lender!.standing = async () => { throw new Error('nothing to ask about'); };
     expect(await disburseLoan(unrecorded.d, 'd1', BUYER)).toBe('sent');
     expect(unrecorded.state.nonces).toEqual([undefined]);
-    const failed = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 3 }), { standing: 'FAILED' });
+    const failed = world(claimed({ disburseNonce: 3 }), { standing: 'FAILED' });
     await disburseLoan(failed.d, 'd1', BUYER);
     expect(failed.state.nonces).toEqual([undefined]);
   });
 
   it('does not send a claimed loan again when the lender is now short: refused and told', async () => {
-    const w = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 }), { standing: 'FAILED', balance: 10n });
+    const w = world(claimed(), { standing: 'FAILED', balance: 10n });
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LoanLenderShortError);
     expect(w.state.sent).toEqual([]);
     expect(w.state.audits).toEqual(['LOAN_LENDER_SHORT']);
   });
 
   it('fails closed on a claimed loan when lending is off: whether it was paid in cannot be checked', async () => {
-    const w = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 }));
+    const w = world(claimed());
     w.d.lender = null;
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LendingDisabledError);
+    await expect(loanStillToPayIn(w.d, 'd1', BUYER)).rejects.toBeInstanceOf(LendingDisabledError);
   });
 
-  it('fails closed when the lender transfers cannot be read', async () => {
-    const w = world(base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7 }));
+  it('fails closed when the lender transfer cannot be read', async () => {
+    const w = world(claimed());
     w.d.lender!.delivered = async () => { throw new Error('rpc down'); };
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toThrow('rpc down');
+    await expect(loanStillToPayIn(w.d, 'd1', BUYER)).rejects.toThrow('rpc down');
     expect(w.state.sent).toEqual([]);
   });
 
   it('keeps the claim when a resend fails before it is written down: the earlier transfer is still on the loan', async () => {
-    const w = world(base({ status: 'DISBURSED', disburseTx: '0xold', disburseNonce: 3 }), { standing: 'FAILED', sendFails: 'before' });
+    const w = world(claimed({ disburseTx: '0xold', disburseNonce: 3 }), { standing: 'FAILED', sendFails: 'before' });
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toThrow('rpc refused');
     expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xold' });
+  });
+});
+
+describe('what the loan still has to bring to the deal address', () => {
+  it('is the principal of an accepted loan, and nothing without one', async () => {
+    expect(await loanStillToPayIn(world(base()).d, 'd1', BUYER)).toBe(500n);
+    expect(await loanStillToPayIn(world(null).d, 'd1', BUYER)).toBe(0n);
+    expect(await loanStillToPayIn(world(base({ status: 'REQUESTED' })).d, 'd1', BUYER)).toBe(0n);
+  });
+
+  it('is nothing once its own transfer delivered it, and the principal while it has not', async () => {
+    expect(await loanStillToPayIn(world(claimed(), { paid: { '0xdis': 500n } }).d, 'd1', BUYER)).toBe(0n);
+    expect(await loanStillToPayIn(world(claimed(), { paid: { '0xold': 500n } }).d, 'd1', BUYER)).toBe(500n);
+    expect(await loanStillToPayIn(world(base({ status: 'DISBURSED' })).d, 'd1', BUYER)).toBe(500n);
   });
 });
