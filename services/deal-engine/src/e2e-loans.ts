@@ -273,12 +273,31 @@ async function sellerAccepts(seller: Person, dealId: string) {
   await must('the seller accepts the deal', answer(seller.s, 'POST', `/v1/deals/${dealId}/accept`, { signature }), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
 }
 /** The buyer co-signs SettlX's finalisation (activation and the funding permit): the deal is funded and ACTIVE. */
-async function buyerFinalises(buyer: Person, dealId: string, label: string) {
+async function buyerFinalises(buyer: Person, dealId: string, label: string, opts: { afterScriptIssue?: boolean } = {}) {
   const act = await signStep(buyer.s, buyer.vault, dealId, 'activate');
   const fp = await signStep(buyer.s, buyer.vault, dealId, 'permit');
-  return must(`${label}: the buyer co-signs, the deal is funded and ACTIVE`, answer(buyer.s, 'POST', `/v1/deals/${dealId}/finalise/cosign`, {
+  const cosign = () => answer(buyer.s, 'POST', `/v1/deals/${dealId}/finalise/cosign`, {
     activateSignature: act.signature, permitSignature: fp.signature, permitDeadline: fp.deadline,
-  }), (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+  });
+  return must(`${label}: the buyer co-signs, the deal is funded and ACTIVE`, opts.afterScriptIssue ? onceMoreOnStaleNonce(label, cosign) : cosign(),
+    (r) => r.status === 200 && r.body?.status === 'EXECUTED');
+}
+
+/**
+ * The registrar nonce a script-side `sx.devnetIssue` leaves stale in the service. The issue is sent from the SAME
+ * registrar key as the service's escrow transactions, by this process's own NonceManager: the service's cached
+ * nonce is then one behind, its next registrar send is refused once ("nonce has already been used", NONCE_EXPIRED,
+ * a 500) and its manager resyncs. A script artifact, not the product's: the engine call that follows a script-side
+ * issue is tried once more, 2 s later. The retry is safe for a finalisation: addApproval hands back a proposal whose
+ * quorum this approver already met, and the funding claim was given back when provisioning failed.
+ */
+const staleNonce = (r: Answer) => r.status === 500 && /NONCE_EXPIRED|nonce has already been used/i.test(JSON.stringify(r.body ?? ''));
+async function onceMoreOnStaleNonce(label: string, send: () => Promise<Answer>): Promise<Answer> {
+  const first = await send();
+  if (!staleNonce(first)) return first;
+  note(`${label}: the service's registrar nonce was stale after this script's own devnet issue; trying once more (${shown(first).slice(0, 200)})`);
+  await new Promise((r) => setTimeout(r, 2000));
+  return send();
 }
 const proposeFinalise = (c: Ctx, dealId: string) =>
   must('SettlX proposes finalisation', answer(c.op, 'POST', `/v1/deals/${dealId}/finalise/propose`, {}));
@@ -462,29 +481,41 @@ async function scenarioB(c: Ctx) {
   const seller = await person(c.op, 'SELLER', 'B-seller', 'SECURE');
   const sx = securex()!.sx;
 
-  /** A deal financed 500.00 whose buyer's deal address holds `held` before funding (SettlX's devnet issue, as a deposit mints). */
-  const fundedWith = async (label: string, held: (toFund: bigint) => bigint) => {
+  /** A deal financed 500.00, accepted, the buyer's key and return permit given: all the service sends before funding. */
+  const ready = async (label: string) => {
     const id = await secureDeal(buyer, seller);
     const loanId = await financed(c, label, buyer, id, '500');
     await sellerAccepts(seller, id);
     const addr = await keyAndPermit(buyer, id);
     const { toFund } = amountsOf((await repo.get(id))!, c.decimals);
-    const amount = held(toFund);
+    return { label, id, loanId, addr, toFund };
+  };
+  const whole = { ...(await ready('B whole')), amount: 0n };
+  const part = { ...(await ready('B part')), amount: 0n };
+  whole.amount = whole.toFund;
+  part.amount = part.toFund - base(c, '200');
+
+  // The money on both deal addresses (SettlX's devnet issue, as a deposit mints), issued in one batch from the
+  // registrar key the service shares, after the service's last registrar send of the setup and before its next:
+  // only the first finalisation below meets the stale nonce this leaves (onceMoreOnStaleNonce).
+  for (const d of [whole, part]) {
     try {
-      await sx.devnetIssue(addr, amount, ethers.id(`e2e-loans:${id}`));
+      await sx.devnetIssue(d.addr, d.amount, ethers.id(`e2e-loans:${d.id}`));
     } catch (e) {
       throw new SkipScenario(`no devnet test money for a deal address here: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
     }
-    const there = await waitFor(() => sx.tokenBalance(addr), (b) => b >= amount, 120_000);
-    check(`${label}: the buyer's deal address holds ${units(c, amount)} of the ${units(c, toFund)} to fund`, !there.timedOut, units(c, there.value));
-    await proposeFinalise(c, id);
-    await buyerFinalises(buyer, id, label);
-    const debit = ledgerSum(await entriesOf(buyer.s.userId!), 'DEAL_FUND', id);
-    check(`${label}: the buyer's account was not debited`, debit === 0n, ledger(debit));
-    return { id, loanId, addr, toFund, amount };
-  };
+  }
+  for (const d of [whole, part]) {
+    const there = await waitFor(() => sx.tokenBalance(d.addr), (b) => b >= d.amount, 120_000);
+    check(`${d.label}: the buyer's deal address holds ${units(c, d.amount)} of the ${units(c, d.toFund)} to fund`, !there.timedOut, units(c, there.value));
+  }
+  for (const d of [whole, part]) {
+    await proposeFinalise(c, d.id);
+    await buyerFinalises(buyer, d.id, d.label, { afterScriptIssue: true });
+    const debit = ledgerSum(await entriesOf(buyer.s.userId!), 'DEAL_FUND', d.id);
+    check(`${d.label}: the buyer's account was not debited`, debit === 0n, ledger(debit));
+  }
 
-  const whole = await fundedWith('B whole', (toFund) => toFund);
   const gone = await loanStore.byId(whole.loanId);
   check('the loan the buyer accepted is CANCELLED as not needed, nothing sent',
     gone?.status === 'CANCELLED' && !gone.disburseTx && gone.note === LOAN_NOT_NEEDED, JSON.stringify({ status: gone?.status, tx: gone?.disburseTx, note: gone?.note }));
@@ -493,7 +524,6 @@ async function scenarioB(c: Ctx) {
   const wView = await buyer.s.call('GET', `/v1/deals/${whole.id}`);
   check('the deal page no longer says any of it is financed', wView.loanFinanced === undefined, String(wView.loanFinanced));
 
-  const part = await fundedWith('B part', (toFund) => toFund - base(c, '200'));
   const reduced = await loanStore.byId(part.loanId);
   check('the principal is written down to what was short (200.00) and the loan DISBURSED',
     reduced?.status === 'DISBURSED' && reduced.principal === base(c, '200'), JSON.stringify({ status: reduced?.status, principal: String(reduced?.principal) }));
