@@ -1064,7 +1064,16 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
   await registerKey(buyer.s, buyer.vault, saleId);
   await must('SettlX proposes finalisation', answer(op, 'POST', `/v1/deals/${saleId}/finalise/propose`, {}));
   const dep = await buyer.s.call('POST', `/v1/deals/${saleId}/securex/deposits`, {});
-  const paidIn = await answer(buyer.s, 'POST', `/v1/deals/${saleId}/securex/deposits/${dep.id}/devnet-pay`, {});
+  // The devnet helper mints, approves and deposits from the rail operator, the SAME key this script's own devnet sends use: the
+  // service's cached nonce is then one behind and its next send fails once (NONCE_EXPIRED, or the approve lost and the deposit
+  // refused for allowance). A script artifact, not the product's. Both failures come before any deposit is broadcast, so one more try is safe.
+  const devnetPay = () => answer(buyer.s, 'POST', `/v1/deals/${saleId}/securex/deposits/${dep.id}/devnet-pay`, {});
+  let paidIn = await devnetPay();
+  if (paidIn.status === 500 && /NONCE_EXPIRED|nonce has already been used|0xfb8f41b2/i.test(JSON.stringify(paidIn.body ?? ''))) {
+    note('the devnet helper met a stale operator nonce; trying once more');
+    await new Promise((r) => setTimeout(r, 3000));
+    paidIn = await devnetPay();
+  }
   if (paidIn.status === 409 && paidIn.body?.code === 'RAIL_UNAVAILABLE') throw new SkipScenario(`no devnet test payment on ${chain} here (${paidIn.body?.error})`);
   await must(`the end buyer pays the deposit of ${dep.amount} on ${chain} with the devnet helper`, Promise.resolve(paidIn));
   note(`deposit paid: ${paidIn.body?.txHash}`);
