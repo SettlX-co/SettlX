@@ -18,7 +18,11 @@
 
 export interface MilestoneReleasedDeps {
   repo: {
-    setMilestoneState(milestoneId: string, patch: { state: string; txHash: string; releasedAt: Date }): Promise<unknown>;
+    /**
+     * The milestone RELEASED and, on a back-to-back sale, the supplier's payout for the matching purchase milestone
+     * DUE and that purchase milestone RELEASED, in one database step (deal.repository.ts markMilestoneReleased; b2b/).
+     */
+    markMilestoneReleased(dealId: string, m: { id: string; seq: number }, patch: { txHash: string; releasedAt: Date }): Promise<unknown>;
     markMilestoneProposalExecuted(dealId: string, milestoneId: string, txHash: string): Promise<unknown>;
     recordSettlement(dealId: string, txHash: string): Promise<unknown>;
     maybeComplete(dealId: string): Promise<unknown>;
@@ -38,7 +42,7 @@ export interface MilestoneReleasedDeps {
 export async function recordMilestoneReleased(
   d: MilestoneReleasedDeps, dealId: string, m: { id: string; seq: number }, txHash: string, allReleased: boolean,
 ): Promise<void> {
-  await d.repo.setMilestoneState(m.id, { state: 'RELEASED', txHash, releasedAt: new Date() });
+  await d.repo.markMilestoneReleased(dealId, m, { txHash, releasedAt: new Date() });
   await d.repo.markMilestoneProposalExecuted(dealId, m.id, txHash);
   await d.closeInspectionOnRelease(dealId, m.seq);
   await d.repo.recordSettlement(dealId, txHash);

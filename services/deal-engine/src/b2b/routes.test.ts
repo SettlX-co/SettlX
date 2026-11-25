@@ -201,3 +201,51 @@ describe('POST /v1/deals/:id/documents/:docId/forward', () => {
     expect((await forward(world({ copy: null }).deps)).statusCode).toBe(404);
   });
 });
+
+describe('POST /v1/deals/:id/milestones/:seq/resolve', () => {
+  const PURCHASE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+  function world(over: { role?: string; state?: string; stepUp?: boolean } = {}) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const deps = {
+      repo: {
+        get: async () => ({ id: PURCHASE_ID, b2bRole: over.role ?? 'PURCHASE' }),
+        getMilestone: async () => ({ seq: 2, state: over.state ?? 'DISPUTED' }),
+        resolvePurchaseDispute: async (id: string, seq: number) => { calls.push(['resolve', id, seq]); return 'CLAIMED'; },
+        recordAudit: async (dealId: string, _a: string, type: string, payload: unknown) => { calls.push(['audit', dealId, type, payload]); },
+      },
+      requireAuth: async () => {},
+      requireSettlx: async (req: any) => { req.user = { role: 'OPERATOR', institution: 'SETTLX', sub: 'op-1' }; },
+      requireStepUp: async (_q: any, _r: any, op: unknown) => { calls.push(['stepUp', op]); return over.stepUp ?? true; },
+      personView: async () => ({}), loadDealForCaller: async () => null, decimals: async () => 6, newReference: () => 'r', emptyContext: {},
+    } as unknown as B2bRouteDeps;
+    return { deps, calls };
+  }
+  async function resolve(deps: B2bRouteDeps, seq = '2') {
+    const app = Fastify();
+    registerB2bRoutes(app, deps);
+    const res = await app.inject({ method: 'POST', url: `/v1/deals/${PURCHASE_ID}/milestones/${seq}/resolve`, payload: {} });
+    await app.close();
+    return res;
+  }
+
+  it('sets a disputed purchase milestone back, with a step-up, and records it', async () => {
+    const w = world();
+    const res = await resolve(w.deps);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ seq: 2, state: 'CLAIMED' });
+    expect(w.calls).toEqual([
+      ['stepUp', { op: 'b2b-resolve', dealId: PURCHASE_ID, milestoneSeq: 2 }],
+      ['resolve', PURCHASE_ID, 2],
+      ['audit', PURCHASE_ID, 'B2B_DISPUTE_RESOLVED', { seq: 2, to: 'CLAIMED' }],
+    ]);
+  });
+  it('refuses a milestone that is not disputed, before any step-up', async () => {
+    const w = world({ state: 'PENDING' });
+    expect((await resolve(w.deps)).statusCode).toBe(409);
+    expect(w.calls).toEqual([]);
+  });
+  it('is not found on a deal that is not a purchase, or for a bad milestone number', async () => {
+    expect((await resolve(world({ role: 'SALE' }).deps)).statusCode).toBe(404);
+    expect((await resolve(world().deps, '0')).statusCode).toBe(400);
+  });
+});

@@ -9,7 +9,7 @@ function deps(over: { closeEscrow?: () => Promise<{ txHash: string; amount: stri
   const warned: string[] = [];
   const d: MilestoneReleasedDeps = {
     repo: {
-      setMilestoneState: async (id, patch) => { calls.push(['setMilestoneState', id, patch]); },
+      markMilestoneReleased: async (dealId, m, patch) => { calls.push(['markMilestoneReleased', dealId, m.id, patch]); },
       markMilestoneProposalExecuted: async (dealId, id, txHash) => { calls.push(['markMilestoneProposalExecuted', dealId, id, txHash]); },
       recordSettlement: async (dealId, txHash) => { calls.push(['recordSettlement', dealId, txHash]); },
       maybeComplete: async (dealId) => { calls.push(['maybeComplete', dealId]); },
@@ -31,9 +31,9 @@ describe('what a released milestone leaves in the database', () => {
     const w = deps();
     await recordMilestoneReleased(w.d, DEAL, M, '0xrelease', false);
     expect(w.names()).toEqual([
-      'setMilestoneState', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement', 'refundDeadline', 'setRefundDeadline',
+      'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement', 'refundDeadline', 'setRefundDeadline',
     ]);
-    expect(w.calls[0]).toEqual(['setMilestoneState', 'm-2', { state: 'RELEASED', txHash: '0xrelease', releasedAt: expect.any(Date) }]);
+    expect(w.calls[0]).toEqual(['markMilestoneReleased', DEAL, 'm-2', { txHash: '0xrelease', releasedAt: expect.any(Date) }]);
     expect(w.calls[1]).toEqual(['markMilestoneProposalExecuted', DEAL, 'm-2', '0xrelease']);
     expect(w.calls[2]).toEqual(['closeInspectionOnRelease', DEAL, 2]);
     expect(w.calls[3]).toEqual(['recordSettlement', DEAL, '0xrelease']);
@@ -44,7 +44,7 @@ describe('what a released milestone leaves in the database', () => {
     const w = deps();
     await recordMilestoneReleased(w.d, DEAL, M, '0xlast', true);
     expect(w.names()).toEqual([
-      'setMilestoneState', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
+      'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
       'maybeComplete', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline',
     ]);
     expect(w.calls).toContainEqual(['recordBufferRefund', DEAL, '1240.00', '']);

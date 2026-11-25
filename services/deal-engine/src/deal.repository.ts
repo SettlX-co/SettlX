@@ -20,6 +20,7 @@ import { moneyToBase } from './fiat/amounts';
 import type { InspectionSite, InspectionWindow } from '@settlx/shared';
 import { inspectionColumns } from './inspections/milestone-terms';
 import type { LedgerTx } from './accounts/ledger';
+import { displayToBase } from './securex/actions';
 import { TopUpClaimLostError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
 import { owedOnInspectionsOrTopUps } from './rails/eraser';
@@ -557,7 +558,7 @@ export class DealRepository {
   }
 
   async setMilestoneState(milestoneId: string, patch: {
-    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; releasedAt?: Date; txHash?: string;
+    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; releasedAt?: Date; txHash?: string; preDisputeState?: string | null;
   }) {
     await db.update(schema.milestones)
       .set({ ...patch, updatedAt: new Date() })
@@ -2293,6 +2294,74 @@ export class DealRepository {
         .where(eq(schema.deals.id, i.saleId));
       await this.chainAuditInTx(tx, i.saleId, 'system', { b2bFeeBps: i.b2bFeeBps, feeBps: baseFee + i.b2bFeeBps }, 'B2B_FEE_APPLIED');
       return true;
+    });
+  }
+
+  /**
+   * A sale milestone released on chain, recorded (milestone-released.ts). On a back-to-back sale, in the same
+   * transaction: the supplier's payout for the matching purchase milestone DUE (its tranche_amount in base units,
+   * once: ON CONFLICT DO NOTHING) and that purchase milestone RELEASED. `decimals` is only read for a linked sale.
+   */
+  async markMilestoneReleased(dealId: string, m: { id: string; seq: number }, patch: { txHash: string; releasedAt: Date }, decimals: () => Promise<number>) {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, dealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).limit(1);
+    const dec = link ? await decimals() : 0;
+    await db.transaction(async (tx) => {
+      await tx.update(schema.milestones).set({ state: 'RELEASED', txHash: patch.txHash, releasedAt: patch.releasedAt, updatedAt: new Date() })
+        .where(eq(schema.milestones.id, m.id));
+      if (!link) return;
+      const [pm] = await tx.select({ id: schema.milestones.id, trancheAmount: schema.milestones.trancheAmount }).from(schema.milestones)
+        .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, m.seq))).for('update');
+      // Both sides were made with the same seqs (b2b/purchase.ts checkAmounts): a gap is a bug, not a state.
+      if (!pm || pm.trancheAmount == null) throw new Error(`purchase ${link.purchaseDealId} has no milestone ${m.seq}`);
+      await tx.insert(schema.b2bSupplierPayouts).values({
+        linkId: link.id, saleDealId: dealId, purchaseDealId: link.purchaseDealId, seq: m.seq,
+        amount: displayToBase(String(pm.trancheAmount), dec).toString(), channel: link.supplierChannel ?? 'ACCOUNT',
+      }).onConflictDoNothing({ target: [schema.b2bSupplierPayouts.purchaseDealId, schema.b2bSupplierPayouts.seq] });
+      await tx.update(schema.milestones).set({ state: 'RELEASED', releasedAt: patch.releasedAt, updatedAt: new Date() })
+        .where(and(eq(schema.milestones.id, pm.id), notInArray(schema.milestones.state, ['PAID', 'REFUNDED'])));
+    });
+  }
+
+  /**
+   * The sale was refunded (spec §4): every purchase milestone not released yet REFUNDED, the purchase REFUNDED and
+   * the link CLOSED. No money moves on the purchase; payouts already DUE are still paid (released before). Answers
+   * the purchase it closed, or null.
+   */
+  async closePurchaseOnSaleRefund(saleId: string): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'ACTIVE'))).for('update').limit(1);
+      if (!link) return null;
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+      await tx.update(schema.milestones).set({ state: 'REFUNDED', updatedAt: new Date() })
+        .where(and(eq(schema.milestones.dealId, link.purchaseDealId), notInArray(schema.milestones.state, ['RELEASED', 'PAID', 'REFUNDED'])));
+      if (purchase && purchase.state === 'ACTIVE') {
+        await this.forceStateInTx(tx, purchase, 'REFUNDED', 'system', 'B2B_SALE_REFUNDED');
+      }
+      await tx.update(schema.dealLinks).set({ state: 'CLOSED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+      return link.purchaseDealId;
+    });
+  }
+
+  /** The state of the purchase milestone matching a sale milestone, or null when the sale has no live link. */
+  async purchaseMilestoneStateOfSale(saleId: string, seq: number): Promise<string | null> {
+    const link = await this.liveLinkOfSale(saleId);
+    if (!link) return null;
+    const [m] = await db.select({ state: schema.milestones.state }).from(schema.milestones)
+      .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, seq))).limit(1);
+    return m?.state ?? null;
+  }
+
+  /** SettlX closes a purchase milestone's dispute: back to the state it had before. Null when it is not DISPUTED. */
+  async resolvePurchaseDispute(purchaseId: string, seq: number): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [m] = await tx.select({ id: schema.milestones.id, state: schema.milestones.state, before: schema.milestones.preDisputeState })
+        .from(schema.milestones).where(and(eq(schema.milestones.dealId, purchaseId), eq(schema.milestones.seq, seq))).for('update');
+      if (!m || m.state !== 'DISPUTED') return null;
+      const to = m.before ?? 'PENDING';
+      await tx.update(schema.milestones).set({ state: to, preDisputeState: null, updatedAt: new Date() }).where(eq(schema.milestones.id, m.id));
+      return to;
     });
   }
 

@@ -1,4 +1,4 @@
-import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './lifecycle';
+import { checkPurchaseAccept, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal, settlxReleaseRefusal } from './lifecycle';
 
 const ACCOUNT = { id: 'acc-1', userId: 'supplier', currency: 'EUR', verified: true };
 const SECURE = { userId: 'supplier', mode: 'SECURE' as const };
@@ -62,5 +62,19 @@ describe('the pair before activation', () => {
     expect(managedRefusal({ b2bRole: 'PURCHASE' })?.code).toBe('B2B_PURCHASE_MANAGED');
     expect(managedRefusal({ b2bRole: 'SALE' })).toBeNull();
     expect(managedRefusal({ b2bRole: null })).toBeNull();
+  });
+});
+
+describe('disputes on a purchase', () => {
+  it('the trader disputes a purchase milestone before it is released, the supplier may never have claimed it', () => {
+    expect(disputableFrom(true)).toEqual(['PENDING', 'CLAIMED', 'ACCEPTED']);
+    expect(disputableFrom(false)).toEqual(['CLAIMED']);
+  });
+  it('SettlX does not sign a sale release while the matching purchase milestone is disputed; the parties still can', () => {
+    expect(settlxReleaseRefusal(['SETTLX'], 'DISPUTED')?.code).toBe('B2B_PURCHASE_DISPUTED');
+    expect(settlxReleaseRefusal(['BUYER', 'SETTLX'], 'DISPUTED')?.code).toBe('B2B_PURCHASE_DISPUTED');
+    expect(settlxReleaseRefusal(['BUYER', 'SELLER'], 'DISPUTED')).toBeNull();
+    expect(settlxReleaseRefusal(['SETTLX'], 'PENDING')).toBeNull();
+    expect(settlxReleaseRefusal(['SETTLX'], null)).toBeNull();
   });
 });

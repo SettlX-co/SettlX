@@ -1348,6 +1348,8 @@ export const api = {
     req<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/mode`, { mode }),
   /** SettlX: grant or revoke the trader status (step-up). TRADER_KYC_REQUIRED, TRADER_HAS_OPEN_PAIRS: 409. */
   setPersonTrader: (userId: string, trader: boolean) => withStepUp<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/trader`, { trader }),
+  /** SettlX: close a dispute on a purchase milestone (step-up); it goes back to its earlier state. */
+  resolvePurchaseDispute: (dealId: string, seq: number) => withStepUp<{ seq: number; state: string }>('POST', `/v1/deals/${dealId}/milestones/${seq}/resolve`, {}),
   /**
    * Verify an account as the page showed it: `updatedAt` is the one the page
    * was given. Changed since: 409 BANK_ACCOUNT_CHANGED. Owner's KYC not

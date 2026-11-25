@@ -3,8 +3,9 @@ import type { DealContext } from '@settlx/shared';
 import { pgErrorCode, type DealRepository } from '../deal.repository';
 import type { StepUpOperation } from '../step-up';
 import { UUID_RE } from '../modes-guards';
+import { seqParam } from '../inspections/routes';
 import { b2bFeeFor, checkAmounts, checkPurchase, type SaleForPurchase } from './purchase';
-import { SALE_NOT_LINKABLE, sendRefusal } from './refusals';
+import { NOT_DISPUTED, SALE_NOT_LINKABLE, sendRefusal } from './refusals';
 import { traderChangeRefusal } from './trader';
 
 type Guard = (req: any, reply: any) => Promise<any>;
@@ -173,5 +174,25 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
     const copy = await d.repo.forwardDocument(purchase.id, String(docId), link.saleDealId, u.userId);
     if (!copy) return reply.code(404).send({ error: 'document not found' });
     return reply.code(201).send(copy);
+  });
+
+  /**
+   * SettlX closes a dispute on a purchase milestone (spec §4): the milestone goes back to its earlier state. No
+   * money moves: a purchase holds none.
+   */
+  app.post('/v1/deals/:id/milestones/:seq/resolve', { preHandler: d.requireSettlx }, async (req, reply) => {
+    const u = (req as any).user;
+    const { id, seq } = req.params as any;
+    const n = seqParam(seq);
+    if (n === null) return reply.code(400).send({ error: 'the milestone number is a whole number from 1 to 99' });
+    const deal = UUID_RE.test(String(id)) ? await d.repo.get(String(id)) : null;
+    if (!deal || deal.b2bRole !== 'PURCHASE') return reply.code(404).send({ error: 'not_found' });
+    const m = await d.repo.getMilestone(deal.id, n);
+    if (!m || m.state !== 'DISPUTED') return sendRefusal(reply, NOT_DISPUTED);
+    if (!(await d.requireStepUp(req, reply, { op: 'b2b-resolve', dealId: deal.id, milestoneSeq: n }))) return;
+    const to = await d.repo.resolvePurchaseDispute(deal.id, n);
+    if (!to) return sendRefusal(reply, NOT_DISPUTED);
+    await d.repo.recordAudit(deal.id, u.sub, 'B2B_DISPUTE_RESOLVED', { seq: n, to });
+    return reply.send({ seq: n, state: to });
   });
 }

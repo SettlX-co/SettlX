@@ -91,7 +91,7 @@ import { registerB2bRoutes } from './b2b/routes';
 import { partyAllows } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
-import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './b2b/lifecycle';
+import { checkPurchaseAccept, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal, settlxReleaseRefusal } from './b2b/lifecycle';
 import { PURCHASE_NOT_ACCEPTED, sendRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
@@ -573,7 +573,16 @@ async function closeInspectionOnRelease(dealId: string, seq: number): Promise<vo
 
 /** What a released milestone leaves in the database (milestone-released.ts), for every route that releases one. */
 const milestoneReleasedDeps: MilestoneReleasedDeps = {
-  repo, orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
+  repo: {
+    // Mirror tokens share the USDC mirror's decimals (fiat/deploy-token.ts): one read serves every deal token.
+    markMilestoneReleased: (dealId, m, patch) => repo.markMilestoneReleased(dealId, m, patch, async () => (await securexEnv()).decimals),
+    markMilestoneProposalExecuted: (dealId, id, txHash) => repo.markMilestoneProposalExecuted(dealId, id, txHash),
+    recordSettlement: (dealId, txHash) => repo.recordSettlement(dealId, txHash),
+    maybeComplete: (dealId) => repo.maybeComplete(dealId),
+    recordBufferRefund: (dealId, amount, txHash) => repo.recordBufferRefund(dealId, amount, txHash),
+    setRefundDeadline: (dealId, at) => repo.setRefundDeadline(dealId, at),
+  },
+  orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
 };
 
 function approverActor(p: any): string {
@@ -4168,6 +4177,8 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   await repo.updateContext(id, { multisigThresholdMet: true });
   await repo.apply(id, 'RAISE_DISPUTE', 'system');
   await repo.apply(id, 'ARBITRATE_REFUND', approverActor(p));
+  // A refunded sale ends its purchase: nothing not released yet is owed to the supplier (b2b/, spec §4).
+  if (dealBefore?.b2bRole === 'SALE') await repo.closePurchaseOnSaleRefund(id);
   await repo.recordRefund(id, {
     txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
     mode: 'DISPUTE', recipient: 'BUYER',
@@ -4816,10 +4827,15 @@ app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, a
 
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
-  if (m.state !== 'CLAIMED') return reply.code(409).send({ error: `milestone is ${m.state}` });
+  // A purchase milestone is disputed by the trader whether or not the supplier claimed it (b2b/lifecycle.ts).
+  const purchase = deal.b2bRole === 'PURCHASE';
+  if (!disputableFrom(purchase).includes(m.state)) return reply.code(409).send({ error: `milestone is ${m.state}` });
+  if (purchase && deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'a purchase milestone is disputed while its pair is active' });
 
   const disputedAt = new Date();
-  await repo.setMilestoneState(m.id, { state: 'DISPUTED', disputeReason: reason ?? '', disputedAt });
+  await repo.setMilestoneState(m.id, {
+    state: 'DISPUTED', disputeReason: reason ?? '', disputedAt, ...(purchase ? { preDisputeState: m.state } : {}),
+  });
   await repo.recordAudit(id, u.userId, 'MILESTONE_DISPUTED', { seq: m.seq, title: m.title, reason: reason ?? '' });
   return reply.send({ ok: true, seq: m.seq, state: 'DISPUTED' });
 });
@@ -4844,6 +4860,10 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
   if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (dealForApproval?.b2bRole === 'SALE') {
+    const held = settlxReleaseRefusal([approver], await repo.purchaseMilestoneStateOfSale(id, m.seq));
+    if (held) return sendRefusal(reply, held);
+  }
   // After the approver: the gate's answer tells a milestone's inspection outcome, which only the deal's approvers may learn.
   if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
@@ -4863,6 +4883,13 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (dealForApproval?.b2bRole === 'SALE') {
+    // SettlX's seat signs in quorum() whenever SettlX approved, here or on the proposal.
+    const before = await repo.getMilestoneProposal(id, m.id);
+    const signers = [approver, ...(((before?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver))];
+    const held = settlxReleaseRefusal(signers, await repo.purchaseMilestoneStateOfSale(id, m.seq));
+    if (held) return sendRefusal(reply, held);
+  }
   // After the approver, as on propose: the gate's answer tells the inspection outcome.
   if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;

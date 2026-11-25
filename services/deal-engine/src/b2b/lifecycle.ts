@@ -1,5 +1,5 @@
 import { normaliseWallet, walletValidForChain, type BankAccountRef, type ModeCode } from '../modes';
-import { PAIR_LOCKED, PURCHASE_MANAGED, PURCHASE_NOT_ACCEPTED, type B2bRefusal } from './refusals';
+import { PAIR_LOCKED, PURCHASE_DISPUTED, PURCHASE_MANAGED, PURCHASE_NOT_ACCEPTED, type B2bRefusal } from './refusals';
 
 /** How the supplier is paid, fixed when they accept (spec ยง2 "Supplier acceptance"). */
 export type SupplierChannel = 'ACCOUNT' | 'WALLET' | 'WIRE';
@@ -55,4 +55,22 @@ export function purchaseCancelRefusal(saleState: string): B2bRefusal | null {
 /** A purchase deal has no escrow and follows its sale: the steps that need one, or edit its milestones, do not apply. */
 export function managedRefusal(deal: { b2bRole?: string | null } | null | undefined): B2bRefusal | null {
   return deal?.b2bRole === 'PURCHASE' ? PURCHASE_MANAGED : null;
+}
+
+/**
+ * Where a buyer may dispute a milestone from. On a purchase the trader disputes what the supplier owes, e.g.
+ * documents that do not comply, whether or not the supplier claimed the milestone; nothing is released on a
+ * purchase but through its sale, so a released or paid one cannot be.
+ */
+export function disputableFrom(purchase: boolean): string[] {
+  return purchase ? ['PENDING', 'CLAIMED', 'ACCEPTED'] : ['CLAIMED'];
+}
+
+/**
+ * SettlX is not a signer of a sale release while the matching purchase milestone is disputed (spec ง4 "Refunds and
+ * disputes"). `signers`: who has approved so far, this caller included. The end buyer and the trader still release
+ * together: the trader's signature says they accept.
+ */
+export function settlxReleaseRefusal(signers: string[], purchaseMilestoneState: string | null): B2bRefusal | null {
+  return signers.includes('SETTLX') && purchaseMilestoneState === 'DISPUTED' ? PURCHASE_DISPUTED : null;
 }
