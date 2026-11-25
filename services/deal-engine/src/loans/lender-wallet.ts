@@ -29,7 +29,15 @@ let cached: HotWallet | null | undefined;
 
 export function lenderWallet(): HotWallet | null {
   if (cached !== undefined) return cached;
-  const lw = securexWalletFromKey(secretOrUndefined('SECUREX_LENDER_KEY'));
+  let lw: HotWallet | null;
+  try {
+    lw = securexWalletFromKey(secretOrUndefined('SECUREX_LENDER_KEY'));
+  } catch {
+    // Every secure funding asks for the lender (loans/live.ts, loan or not): a key that is not one turns lending off,
+    // once and loudly, rather than failing them all. The error is not logged: ethers quotes the value it refused.
+    console.error('SECUREX_LENDER_KEY is not a usable key: lending is off');
+    return (cached = null);
+  }
   const hw = hotWallet();
   if (lw && hw && lw.address.toLowerCase() === hw.address.toLowerCase()) {
     console.error('SECUREX_LENDER_KEY is the hot wallet key: lending is off, client money is never lent');
@@ -37,8 +45,6 @@ export function lenderWallet(): HotWallet | null {
   }
   return (cached = lw);
 }
-
-export const lendingEnabled = (): boolean => lenderWallet() !== null;
 
 /**
  * What one lender transaction paid `to` (accounts/hot-wallet.ts walletPaidIn):

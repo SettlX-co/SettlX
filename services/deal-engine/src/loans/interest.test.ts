@@ -1,5 +1,5 @@
 import {
-  accruedInterest, allocateRepayment, autoRepayment, interestAtTerm, interestOn, loanPosition, maxPrincipal, shortfallWithLoan,
+  allocateRepayment, autoRepayment, interestAtTerm, interestOn, loanPosition, maxPrincipal, shortfallWithLoan,
 } from './interest';
 import { LoanRefused } from './refusals';
 
@@ -36,7 +36,6 @@ describe('what a loan owes', () => {
     const p = loanPosition(loan(), [], at(10));
     expect(p.interestUnpaid).toBe(3_287_671n);
     expect(p.owed).toBe(1_003_287_671n);
-    expect(accruedInterest(loan(), [], at(10))).toBe(3_287_671n);
   });
   it('a repayment pays interest first, then principal, and interest runs on past the due date', () => {
     // Day 10: 500 repaid = 3.287671 of interest + 496.712329 of principal. Due at day 30; read at day 45.

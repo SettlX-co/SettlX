@@ -67,6 +67,25 @@ export async function credit(e: Entry, guard?: LedgerGuard): Promise<boolean> {
 }
 
 /**
+ * Whether `balance` covers `amount`, both money as plain decimal text (a
+ * numeric sum from the database, an amount from formatUnits): compared as
+ * integers at their common scale, never as floats, which lose the last base
+ * unit on a ten-figure balance. Throws on anything else.
+ */
+export function balanceCovers(balance: string, amount: string): boolean {
+  const parse = (v: string) => {
+    const m = /^(-)?(\d+)(?:\.(\d+))?$/.exec(v.trim());
+    if (!m) throw new Error(`not an amount: ${v}`);
+    return { neg: !!m[1], int: m[2], frac: m[3] ?? '' };
+  };
+  const a = parse(balance);
+  const b = parse(amount);
+  const scale = Math.max(a.frac.length, b.frac.length);
+  const units = (p: { neg: boolean; int: string; frac: string }) => (p.neg ? -1n : 1n) * BigInt(p.int + p.frac.padEnd(scale, '0'));
+  return units(a) >= units(b);
+}
+
+/**
  * A debit written in `tx`, under the company's lock, if the balance covers it
  * (AccountShortError otherwise). False when it was already recorded.
  */
@@ -77,7 +96,7 @@ export async function debitWithin(tx: LedgerTx, e: Entry): Promise<boolean> {
   if (done) return false;
   const [{ total }] = await tx.select({ total: sql<string>`coalesce(sum(${schema.accountEntries.amount}), 0)` })
     .from(schema.accountEntries).where(eq(schema.accountEntries.userId, e.userId));
-  if (Number(total) < Number(e.amount)) throw new AccountShortError(String(total), e.amount);
+  if (!balanceCovers(String(total), e.amount)) throw new AccountShortError(String(total), e.amount);
   await tx.insert(schema.accountEntries).values({
     userId: e.userId, kind: e.kind, amount: `-${e.amount}`, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
   });

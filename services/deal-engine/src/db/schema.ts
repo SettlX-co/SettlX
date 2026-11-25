@@ -1412,7 +1412,7 @@ export const dealLoans = pgTable('deal_loans', {
 /** Each repayment of a deal loan, interest first. */
 export const loanRepayments = pgTable('loan_repayments', {
   id: uuid('id').primaryKey().defaultRandom(),
-  loanId: uuid('loan_id').notNull(),
+  loanId: uuid('loan_id').notNull().references(() => dealLoans.id),
   amount: text('amount').notNull(),
   interestPart: text('interest_part').notNull(),
   principalPart: text('principal_part').notNull(),
@@ -1428,4 +1428,6 @@ export const loanRepayments = pgTable('loan_repayments', {
 }, (t) => ({
   refUniq: unique('loan_repayments_ref_unique').on(t.ref),
   byLoan: index('loan_repayments_loan_idx').on(t.loanId),
+  // The transfers the loans pass still has to send (migration 0040).
+  toTransfer: index('loan_repayments_transfer_idx').on(t.transfer).where(sql`transfer IN ('QUEUED', 'SENDING')`),
 }));

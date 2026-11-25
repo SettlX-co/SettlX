@@ -62,10 +62,6 @@ export function loanPosition(loan: Terms, repayments: Paid[], now: Date): LoanPo
   return { principalUnpaid: p, interestUnpaid: i, owed: p + i, interestPaid: ip, principalPaid: pp };
 }
 
-export function accruedInterest(loan: Terms, repayments: Paid[], now: Date): bigint {
-  return loanPosition(loan, repayments, now).interestUnpaid;
-}
-
 /** A repayment of `amount`, interest first. Refused above what is owed (LOAN_OVERPAY), and at zero. */
 export function allocateRepayment(pos: LoanPosition, amount: bigint): { interestPart: bigint; principalPart: bigint; closes: boolean } {
   if (amount <= 0n) throw new LoanRefused(400, { error: 'a repayment is more than zero' });
