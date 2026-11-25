@@ -2327,7 +2327,9 @@
       "B2B_PURCHASE_MANAGED": "A purchase deal holds no money and follows its sale: this step does not apply to it.",
       "B2B_PAIR_LOCKED": "You accepted the sale: its purchase can no longer be cancelled on its own.",
       "B2B_SALE_WITHDRAWAL_REFUSED": "SettlX collects each tranche of a back-to-back sale, pays your supplier first and you the rest: nothing is withdrawn from the sale's deal address.",
-      "B2B_RETURN_PERMIT_REQUIRED": "Sign the return permit with your key vault before accepting: it lets SettlX collect each tranche of this sale to pay your supplier first and you the rest."
+      "B2B_RETURN_PERMIT_REQUIRED": "Sign the return permit with your key vault before accepting: it lets SettlX collect each tranche of this sale to pay your supplier first and you the rest.",
+      "B2B_RELEASE_NOT_ON_CHAIN": "The escrow has not released this milestone: there is no release of it to record. Check which milestone the chain released.",
+      "B2B_RELEASE_TX_MISMATCH": "This transaction is not this milestone's release of this sale: it is not mined, it reverted, it went elsewhere than the escrow, or it released another milestone or deal."
     }
   }
 }

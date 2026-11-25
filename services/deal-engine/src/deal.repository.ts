@@ -3417,6 +3417,20 @@ export class DealRepository {
     return this.writeAudit(dealId, actor, eventType, payload);
   }
 
+  /**
+   * Whether the platform log (dealId null) already holds an `eventType` event whose payload has every field of
+   * `match`. The payload is sealed, so the rows of that type are opened and compared here: an alarm type is rare.
+   */
+  async platformAuditHas(eventType: string, match: Record<string, string>): Promise<boolean> {
+    const rows = await db.select().from(schema.auditEvents)
+      .where(and(isNull(schema.auditEvents.dealId), eq(schema.auditEvents.eventType, eventType)));
+    for (const row of rows) {
+      const open: any = await openRow(keys(), 'audit_events', row);
+      if (Object.entries(match).every(([k, v]) => open?.payload?.[k] === v)) return true;
+    }
+    return false;
+  }
+
   // --- officially generated documents (contract, LC, deposit certificate) ---
   async addGeneratedDocument(input: {
     id: string; dealId: string; docType: string; lang: string; filename: string; sha256: string; generatedBy: string;

@@ -2327,7 +2327,9 @@
       "B2B_PURCHASE_MANAGED": "Un deal d'achat ne détient aucun fonds et suit sa vente : cette étape ne s'y applique pas.",
       "B2B_PAIR_LOCKED": "Vous avez accepté la vente : son achat ne peut plus être annulé seul.",
       "B2B_SALE_WITHDRAWAL_REFUSED": "SettlX encaisse chaque tranche d'une vente adossée, paie d'abord votre fournisseur puis vous le reste : rien n'est retiré de l'adresse de la vente.",
-      "B2B_RETURN_PERMIT_REQUIRED": "Signez l'autorisation de retour avec votre coffre de clés avant d'accepter : elle permet à SettlX d'encaisser chaque tranche de cette vente pour payer d'abord votre fournisseur, puis vous le reste."
+      "B2B_RETURN_PERMIT_REQUIRED": "Signez l'autorisation de retour avec votre coffre de clés avant d'accepter : elle permet à SettlX d'encaisser chaque tranche de cette vente pour payer d'abord votre fournisseur, puis vous le reste.",
+      "B2B_RELEASE_NOT_ON_CHAIN": "L'entiercement n'a pas libéré ce jalon : il n'y a pas de libération à enregistrer. Vérifiez quel jalon a été libéré on-chain.",
+      "B2B_RELEASE_TX_MISMATCH": "Cette transaction n'est pas la libération de ce jalon de cette vente : elle n'est pas minée, elle a échoué, elle n'a pas été envoyée à l'entiercement, ou elle a libéré un autre jalon ou un autre deal."
     }
   }
 }

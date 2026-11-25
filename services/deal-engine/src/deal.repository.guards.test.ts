@@ -373,3 +373,21 @@ describe('the repair of a sale cancelled or sent back with its purchase still li
     expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
   });
 });
+
+describe('whether the platform log already holds an event', () => {
+  it('reads the platform rows of that type and compares their opened payloads', async () => {
+    selectResults.push([
+      { id: 1, dealId: null, eventType: 'B2B_RELEASE_UNRECORDED', payload: { saleDealId: 's1', chainReleased: '900', dbReleased: '600' } },
+      { id: 2, dealId: null, eventType: 'B2B_RELEASE_UNRECORDED', payload: { saleDealId: 's1', chainReleased: '1000', dbReleased: '600' } },
+    ]);
+    expect(await repo.platformAuditHas('B2B_RELEASE_UNRECORDED', { saleDealId: 's1', chainReleased: '1000', dbReleased: '600' })).toBe(true);
+    const w = selects[0].where;
+    expect(has(w, 'isNull', 'auditEvents.dealId')).toBe(true);
+    expect(has(w, 'eq', 'auditEvents.eventType', 'B2B_RELEASE_UNRECORDED')).toBe(true);
+  });
+
+  it('answers false when no row matches every field', async () => {
+    selectResults.push([{ id: 1, dealId: null, eventType: 'B2B_RELEASE_UNRECORDED', payload: { saleDealId: 's1', chainReleased: '900', dbReleased: '600' } }]);
+    expect(await repo.platformAuditHas('B2B_RELEASE_UNRECORDED', { saleDealId: 's1', chainReleased: '1000', dbReleased: '600' })).toBe(false);
+  });
+});

@@ -90,6 +90,7 @@ import {
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
 import { liveSaleSplitChain } from './b2b/live';
+import { releaseTxRefusal } from './b2b/release-proof';
 import { registerDealDocumentRoutes } from './deal-documents';
 import { partyAllows, sidesOnDeal } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
@@ -4998,6 +4999,26 @@ registerB2bRoutes(app, {
     if (!seller) throw new Error('the trader has no key on the sale');
     const token = (await dealToken(repo, sale)) ?? cfg.token;
     return (await liveSaleSplitChain(hw, cfg.escrow, token).chainView(seller, sale.escrowContractId)).releasedToSeller;
+  },
+  // The escrow's own record of which milestone was released: its release nonce, in the Release domain (securex/nonces.ts).
+  releaseNonceUsed: async (sale, seq) => {
+    const cfg = securex();
+    if (!cfg) throw new Error('this deployment has no SecureX configuration');
+    if (!sale.escrowContractId) throw new Error('the sale has no escrow on chain');
+    return cfg.sx.nonceUsed(sale.escrowContractId, 'Release', NONCE.release(seq));
+  },
+  // The operator's hash, read from the SecureX chain: that milestone's release of this sale (b2b/release-proof.ts).
+  releaseTxRefusal: async (sale, seq, txHash) => {
+    const hw = hotWallet();
+    const cfg = securex();
+    if (!hw || !cfg) throw new Error('this deployment has no SecureX hot wallet');
+    if (!sale.escrowContractId) throw new Error('the sale has no escrow on chain');
+    const [tx, receipt] = await Promise.all([hw.provider.getTransaction(txHash), hw.provider.getTransactionReceipt(txHash)]);
+    return releaseTxRefusal(
+      tx ? { to: tx.to, data: tx.data } : null,
+      receipt ? { status: receipt.status, to: receipt.to, logs: receipt.logs.map((l) => ({ address: l.address, topics: l.topics })) } : null,
+      { escrow: cfg.escrow, dealId: sale.escrowContractId, nonce: NONCE.release(seq) },
+    );
   },
   // As the relay route records a release: whether the escrow is Settled is read back, not assumed.
   recordRelease: async (sale, m, txHash) => {

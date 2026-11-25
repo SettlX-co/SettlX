@@ -24,10 +24,13 @@ export function liveSaleSplitRepo(repo: DealRepository): SaleSplitRepo {
     port: { context: (id, dec) => repo.b2bSplitContext(id, dec), split: (id, t, w) => repo.splitCollection(id, t, w) },
     // On the platform log (dealId null): the end buyer reads the sale's own chain.
     divertAlarm: (saleDealId, missing) => repo.recordAudit(null, 'system', 'B2B_TRANCHE_DIVERTED', { saleDealId, missing: missing.toString() }),
-    // Base units of the deal token, as the divert alarm's.
-    releaseUnrecordedAlarm: (saleDealId, chainReleased, dbReleased) => repo.recordAudit(null, 'system', 'B2B_RELEASE_UNRECORDED', {
-      saleDealId, chainReleased: chainReleased.toString(), dbReleased: dbReleased.toString(),
-    }),
+    // Base units of the deal token, as the divert alarm's. The pass's count is in memory, so after a restart it raises
+    // the alarm again: one already logged for the same sale and amounts is not written twice.
+    releaseUnrecordedAlarm: async (saleDealId, chainReleased, dbReleased) => {
+      const payload = { saleDealId, chainReleased: chainReleased.toString(), dbReleased: dbReleased.toString() };
+      if (await repo.platformAuditHas('B2B_RELEASE_UNRECORDED', payload)) return;
+      await repo.recordAudit(null, 'system', 'B2B_RELEASE_UNRECORDED', payload);
+    },
     completePurchase: (id) => repo.completePurchaseOfSale(id),
   };
 }

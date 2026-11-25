@@ -60,6 +60,15 @@ export const SALE_WITHDRAWAL_REFUSED: B2bRefusal = {
   status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED',
   error: "a back-to-back sale's tranches are collected by SettlX, your supplier paid first and you the rest: they are not withdrawn from the deal address",
 };
+/** SettlX records a missed release only once the escrow shows that milestone released (b2b/routes.ts record-release). */
+export const RELEASE_NOT_ON_CHAIN: B2bRefusal = {
+  status: 409, code: 'B2B_RELEASE_NOT_ON_CHAIN',
+  error: 'the escrow has not released this milestone: there is no release of it to record',
+};
+/** The transaction named is not that milestone's release of this sale (b2b/release-proof.ts); `error` says why. */
+export const RELEASE_TX_MISMATCH: B2bRefusal = {
+  status: 409, code: 'B2B_RELEASE_TX_MISMATCH', error: "this transaction is not this milestone's release of this sale",
+};
 export const NOT_DISPUTED: B2bRefusal = { status: 409, error: 'this milestone is not disputed' };
 
 /** Sends a refusal as every route of this module does: `{ error, code? }`. */
