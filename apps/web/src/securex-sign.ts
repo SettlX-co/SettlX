@@ -2,6 +2,7 @@ import { ethers } from 'ethers';
 import { api } from './api';
 import type { RailNetwork, WithdrawalLeg } from './api';
 import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal } from './signing';
+import { checkRider } from './rider-check';
 
 /**
  * Sign one step of a SecureX deal in this browser.
@@ -88,6 +89,21 @@ export async function signOfferFee(dealId: string, orderId: string, offerId: str
   } catch { throw bad(); }
   if (shown !== said || signed !== shown) throw bad();
   return signTypedDataForDeal(dealId, payload.domain, payload.types, payload.value);
+}
+
+/**
+ * Accepting a back-to-back sale: approve the supplier's carve-out, the share of each tranche the escrow will pay
+ * straight to SettlX for the supplier (DealEscrow rider). The server sends the message and the table it hashes;
+ * checkRider refuses to sign unless the table hashes to the message, names exactly this sale's milestones, and carries
+ * the purchase amounts the trader sees on the page: the browser never signs a figure it was not shown. Not a
+ * SecurexStep: no other path may sign it unchecked.
+ */
+export async function signRider(dealId: string, purchase: Array<{ seq: number; purchase: string }>): Promise<string> {
+  if (!isUnlocked()) throw new LockedError();
+  await ensureReturnPermit(dealId);
+  const got = await withDealKey(dealId, () => api.securexSignPayload(dealId, 'rider'));
+  checkRider(got, purchase);
+  return signTypedDataForDeal(dealId, got.payload.domain, got.payload.types, got.payload.value);
 }
 
 /**

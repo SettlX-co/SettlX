@@ -1163,8 +1163,11 @@ export const api = {
     req<{ id: string }>('POST', '/v1/signing-keys', { dealId, publicKeyJwk }),
   /** The exact message to sign for one step of a SecureX deal. */
   securexSignPayload: (dealId: string, action: string) =>
-    req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; party: 'BUYER' | 'SELLER' }>(
-      'GET', `/v1/deals/${dealId}/securex/sign/${action}`),
+    req<{
+      payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; party: 'BUYER' | 'SELLER';
+      /** Only for `rider`: the carve-out table the message hashes (payee, a release nonce and a base-unit amount per milestone, the token's decimals). */
+      rider?: { payee: string; nonces: string[]; amounts: string[]; decimals: number };
+    }>('GET', `/v1/deals/${dealId}/securex/sign/${action}`),
   // ---- Rails: real money onto a SecureX deal and back off it (RailsPanel.tsx)
   securexDeposits: (dealId: string) => req<DealFunding>('GET', `/v1/deals/${dealId}/securex/deposits`),
   openSecurexDeposit: (dealId: string, network: RailNetwork, amount?: string) =>

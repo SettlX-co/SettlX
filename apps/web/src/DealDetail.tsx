@@ -1,8 +1,9 @@
-import { ensureReturnPermit, signedBody, securexRefusal } from './securex-sign';
+import { ensureReturnPermit, signedBody, signRider, securexRefusal } from './securex-sign';
+import { RiderMismatchError } from './rider-check';
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
-import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, MyProfile, DealInspections } from './api';
+import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, MyProfile, DealInspections, B2bSaleView } from './api';
 import { modeRefusal } from './mode-refusal';
 import type { ModeRefusal } from './mode-refusal';
 import { VerifiedAccountPicker, walletFormatOk } from './components/RailDetails';
@@ -90,6 +91,15 @@ const EXPECTED_APPROVERS: Record<'RELEASE' | 'REFUND' | 'FINALISE', readonly str
  * that list. Proposals raised before Delubac lost its vote carry a real DELUBAC
  * approval, and hiding it would misreport history — the signature happened.
  */
+/**
+ * A back-to-back sale still linked to its purchase, as its trader sees it: accepting it takes the trader's signature
+ * over the supplier's carve-out (server: B2B_RIDER_SIGNATURE_REQUIRED). Only the trader's view carries `b2b`; the end
+ * buyer never gets the purchase amounts (spec 2026-11-26 D19).
+ */
+function saleToApprove(deal: Deal): B2bSaleView | null {
+  return deal.backToBack && deal.b2b?.side === 'SALE' && deal.b2b.linkState === 'LINKED' ? (deal.b2b as B2bSaleView) : null;
+}
+
 function approverChips(kind: 'RELEASE' | 'REFUND' | 'FINALISE', signed: Set<string>): string[] {
   const expected = EXPECTED_APPROVERS[kind];
   return [...expected, ...[...signed].filter((a) => !expected.includes(a))];
@@ -329,8 +339,13 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     setAcceptBusy(true); setAcceptRefusal(null); setAcceptErr('');
     try {
       const signed = await signedBody(deal, 'SELLER', 'activate');
+      // A back-to-back sale: the trader approves the supplier's share of each tranche, paid by the escrow to SettlX.
+      // The amounts compared are the purchase amounts shown on this page (a null `margins` means no table matches).
+      const sale = saleToApprove(deal);
+      const riderSignature = sale ? await signRider(id, (sale.margins ?? []).map((m) => ({ seq: m.seq, purchase: m.purchase }))) : undefined;
       const r = await api.acceptDeal(id, {
         ...signed,
+        ...(riderSignature ? { riderSignature } : {}),
         ...(deal.rail === 'FIAT' ? { sellerBankAccountId: acceptAccountId } : { sellerPayoutWallet: acceptWallet.trim() }),
       });
       setLog((l) => [{ label: 'accept deal', ok: true, detail: r.state }, ...l]);
@@ -339,7 +354,9 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     } catch (e: any) {
       const r = modeRefusal(e, t, 'accept');
       // A linked sale's own refusals (its purchase not accepted yet, the trader's return permit) are back-to-back words.
-      if (r) setAcceptRefusal(r); else setAcceptErr(b2bRefusal(e, t) ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
+      if (r) setAcceptRefusal(r);
+      else if (e instanceof RiderMismatchError) setAcceptErr(t('b2b.sale.rider.mismatch'));
+      else setAcceptErr(b2bRefusal(e, t) ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
     } finally {
       setAcceptBusy(false);
     }
@@ -444,6 +461,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   const sitesMissing = !!inspections?.milestones.some((m) => m.siteMissing);
   // A purchase has no escrow, funding, finalise or refund of its own (the server refuses them: B2B_PURCHASE_MANAGED).
   const purchase = deal.b2bRole === 'PURCHASE';
+  const riderSale = saleToApprove(deal);
   const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED' && !purchase;
   const active = state === 'ACTIVE';
   const buyerCanClaimTimelock = isBuyer && active && !purchase && !!refundStatus?.pastDeadline;
@@ -957,6 +975,24 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               {/* The permit is signed with the key vault when accepting (signedBody applies it first). */}
               <p className="text-cream-dim text-xs">{t('dealDetail.acceptPermitHint', { chain: chainName })}</p>
             </>
+          )}
+          {/* A back-to-back sale: what the trader signs with the key vault, the supplier's share of each tranche. Only
+              the trader has these figures (deal.b2b); the browser signs no other. */}
+          {riderSale && (
+            <div className="rounded border border-ink-600 p-3">
+              <span className="label block mb-1">{t('b2b.sale.rider.title')}</span>
+              <p className="text-cream-dim text-xs mb-2">{t('b2b.sale.rider.hint')}</p>
+              {riderSale.margins ? (
+                <ul className="text-sm space-y-0.5">
+                  {riderSale.margins.map((m) => (
+                    <li key={m.seq} className="flex justify-between gap-4">
+                      <span>{t('b2b.sale.rider.line', { seq: m.seq })}</span>
+                      <span>{fmtMoney(m.purchase)} {deal.fundingCurrency}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-red-600 dark:text-red-400 text-xs">{t('b2b.sale.rider.mismatch')}</p>}
+            </div>
           )}
           {/* A refusal that is about neither field: the account mode changed. */}
           {acceptRefusal && acceptRefusal.field !== 'account' && acceptRefusal.field !== 'wallet' && (

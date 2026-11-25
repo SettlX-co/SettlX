@@ -13,6 +13,8 @@ import { useToast } from '../toast';
 /**
  * A sale as its trader sees it (spec §6): while it is proposed with no purchase, "Buy for this sale" with the
  * margin per milestone as they type; once linked, the purchase's state, margins and the supplier's payouts.
+ * The escrow pays the supplier's share of each released milestone straight to SettlX (the rider the trader signed at
+ * acceptance), and SettlX pays the supplier from it; the trader is paid the rest like any seller.
  * Shown to nobody else: the end buyer only gets the "Back-to-back" pill and fee line (DealDetail.tsx). SettlX also
  * sees it, and on an active sale can record a release the escrow made whose bookkeeping failed (the platform alarm
  * B2B_RELEASE_UNRECORDED says which sale).

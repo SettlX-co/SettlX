@@ -2277,6 +2277,12 @@
       "payouts": "Paiements au fournisseur",
       "noPayouts": "Rien n’a encore été payé au fournisseur.",
       "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat.", "estimate": "La marge affichée est une estimation : c’est le calcul du serveur qui fait foi.",
+      "rider": {
+        "title": "La part de votre fournisseur, signée avec votre coffre de clés",
+        "hint": "À chaque libération, l’escrow verse ces montants directement à SettlX pour votre fournisseur, et le reste à vous. Votre acheteur ne les voit jamais.",
+        "line": "Jalon {{seq}}",
+        "mismatch": "La part du fournisseur à signer ne correspond pas à l’achat affiché : rien n’a été signé. Rechargez la page et réessayez, ou contactez SettlX."
+      },
       "record": {
         "title": "Enregistrer une libération faite on-chain",
         "hint": "Seulement pour une libération faite par l’entiercement dont l’enregistrement a échoué (alerte plateforme B2B_RELEASE_UNRECORDED). SettlX vérifie on-chain que l’entiercement a libéré la tranche de ce jalon avant de l’enregistrer.",
@@ -2328,7 +2334,7 @@
       "B2B_PURCHASE_MANAGED": "Un deal d'achat ne détient aucun fonds et suit sa vente : cette étape ne s'y applique pas.",
       "B2B_PAIR_LOCKED": "Vous avez accepté la vente : son achat ne peut plus être annulé seul.",
       "B2B_RIDER_SIGNATURE_REQUIRED": "Signez la part de votre fournisseur avec votre coffre de clés avant d'accepter : à chaque libération, l'entiercement la verse directement à SettlX pour votre fournisseur, et le reste à vous.",
-      "B2B_SALE_WITHDRAWAL_REFUSED": "L'entiercement paie directement la part de votre fournisseur sur chaque tranche ; SettlX encaisse le reste et vous le verse : rien n'est retiré de l'adresse de la vente.",
+      "B2B_SALE_WITHDRAWAL_REFUSED": "L'entiercement paie directement la part de votre fournisseur sur chaque tranche ; SettlX encaisse le reste et vous le verse. Rien n'est retiré de l'adresse de la vente.",
       "B2B_RETURN_PERMIT_REQUIRED": "Signez l'autorisation de retour avec votre coffre de clés avant d'accepter : elle permet à SettlX d'encaisser votre part de chaque tranche de cette vente et de vous la verser.",
       "B2B_RELEASE_NOT_ON_CHAIN": "L'entiercement n'a pas libéré ce jalon : il n'y a pas de libération à enregistrer. Vérifiez quel jalon a été libéré on-chain.",
       "B2B_RELEASE_TX_MISMATCH": "Cette transaction n'est pas la libération de ce jalon de cette vente : elle n'est pas minée, elle a échoué, elle n'a pas été envoyée à l'entiercement, ou elle a libéré un autre jalon ou un autre deal."
