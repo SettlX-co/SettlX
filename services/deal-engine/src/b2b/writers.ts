@@ -84,6 +84,10 @@ const wireRow = (i: {
 /**
  * The supplier's money for one DUE row, by their channel, out of the carve-out the escrow paid into the hot wallet
  * (spec 2026-11-26 §5.3); answers the ref the payout row keeps.
+ *
+ * Nothing the supplier can read names the sale's release transaction: it is the hash the end buyer sees on their sale's
+ * milestone, and would tie the two deals together (final review M1). The carve-out reference (`env.collectRef`) names
+ * the release instead, on a wire order's collect_tx; the account credit carries no transaction.
  */
 export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: TxSink = DB_SINK): (tx: LedgerTx, row: DueRow) => Promise<string> {
   return async (tx, row) => {
@@ -91,7 +95,7 @@ export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: 
     if (ctx.channel === 'ACCOUNT') {
       const ref = `b2b:${row.id}`;
       await sink.credit(tx, {
-        userId: ctx.supplierId, kind: 'B2B_SUPPLIER', amount: ethers.formatUnits(row.amount, env.decimals), ref, dealId: ctx.purchaseDealId, tx: row.releaseTx,
+        userId: ctx.supplierId, kind: 'B2B_SUPPLIER', amount: ethers.formatUnits(row.amount, env.decimals), ref, dealId: ctx.purchaseDealId, tx: null,
       });
       return ref;
     }
@@ -114,7 +118,7 @@ export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: 
     const id = await sink.insertWireOrder(tx, wireRow({
       dealId: ctx.purchaseDealId, bankId: ctx.bankId, currency: ctx.currency, party: 'SUPPLIER', userId: ctx.supplierId,
       bankAccountId: ctx.supplierBankAccountId, gross: row.amount, decimals: env.decimals, problem: env.wireProblem,
-      milestoneSeq: row.seq, collectRef: env.collectRef, collectTx: row.releaseTx,
+      milestoneSeq: row.seq, collectRef: env.collectRef, collectTx: env.collectRef,
     }));
     if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
     return id;

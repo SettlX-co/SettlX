@@ -25,7 +25,7 @@ describe("the supplier's money, by channel", () => {
   it('ACCOUNT: a B2B_SUPPLIER credit to their account, on the purchase deal', async () => {
     const k = sink();
     expect(await supplierWriter(SUPPLIER, ENV, k.s)(tx, ROW)).toBe('b2b:p1');
-    expect(k.credits).toEqual([{ userId: 'supplier', kind: 'B2B_SUPPLIER', amount: '500.0', ref: 'b2b:p1', dealId: 'purchase', tx: '0xrel' }]);
+    expect(k.credits).toEqual([{ userId: 'supplier', kind: 'B2B_SUPPLIER', amount: '500.0', ref: 'b2b:p1', dealId: 'purchase', tx: null }]);
   });
 
   it("WALLET: a B2B_SUPPLIER withdrawal from the hot wallet to their wallet, less 0.2%, under the carve-out's reference", async () => {
@@ -52,11 +52,21 @@ describe("the supplier's money, by channel", () => {
     expect(k.wires[0]).toMatchObject({
       dealId: 'purchase', bankId: 'bank-1', currency: 'EUR', party: 'SUPPLIER', userId: 'supplier', bankAccountId: 'acc-s',
       purpose: 'PAYOUT', milestoneSeq: 1, gross: '500000000', fee: '1000000', net: '499000000', status: 'QUEUED', heldReason: null,
-      collectRef: REF, collectTx: '0xrel',
+      collectRef: REF, collectTx: REF,
     });
     const held = sink();
     await supplierWriter(ctx, { ...ENV, wireProblem: 'UNVERIFIED' }, held.s)(tx, ROW);
     expect(held.wires[0]).toMatchObject({ status: 'HELD', heldReason: 'ACCOUNT' });
+  });
+
+  // The sale's release transaction is the same hash the end buyer sees on their sale's milestone: on the supplier's
+  // statement or wire order it would tie the two deals together (final review M1). The carve-out reference names it.
+  it('names no sale transaction on what the supplier can read: the carve-out reference stands for it', async () => {
+    for (const ctx of [SUPPLIER, { ...SUPPLIER, channel: 'WIRE' as const, supplierBankAccountId: 'acc-s', currency: 'EUR', bankId: 'bank-1' }]) {
+      const k = sink();
+      await supplierWriter(ctx, ENV, k.s)(tx, ROW);
+      expect(JSON.stringify([k.credits, k.wires])).not.toContain('0xrel');
+    }
   });
 
   it('a row without its release transaction is refused: no payment is written against no release', async () => {

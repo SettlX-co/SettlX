@@ -64,7 +64,7 @@ describe("paying a supplier from the escrow's carve-out", () => {
   it('credits a secure supplier once the release paid the carve-out to the hot wallet', async () => {
     const w = world('ACCOUNT', [row('p1', 1, 500n)], { 1: { used: true, carve: 500n } });
     expect(await paySupplierRow(w.d, 'sale', 1)).toBe('PAID');
-    expect(w.credits).toEqual([expect.objectContaining({ userId: 'supplier', kind: 'B2B_SUPPLIER', ref: 'b2b:p1', dealId: 'purchase', tx: '0xrel1', amount: '0.0005' })]);
+    expect(w.credits).toEqual([expect.objectContaining({ userId: 'supplier', kind: 'B2B_SUPPLIER', ref: 'b2b:p1', dealId: 'purchase', tx: null, amount: '0.0005' })]);
     expect(w.paid).toEqual([{ id: 'p1', ref: 'b2b:p1', collectRef: `carveout:${ESCROW_DEAL}:101` }]);
     expect(w.audits).toEqual([['sale', 1, 'b2b:p1']]);
   });
@@ -79,7 +79,7 @@ describe("paying a supplier from the escrow's carve-out", () => {
     const wire = world('WIRE', [row('p1', 1, 5_000_000n)], { 1: { used: true, carve: 5_000_000n } });
     await paySupplierRow(wire.d, 'sale', 1);
     expect(wire.orders).toEqual([expect.objectContaining({
-      dealId: 'purchase', party: 'SUPPLIER', bankAccountId: 'ba1', currency: 'EUR', collectRef: `carveout:${ESCROW_DEAL}:101`, collectTx: '0xrel1', status: 'QUEUED',
+      dealId: 'purchase', party: 'SUPPLIER', bankAccountId: 'ba1', currency: 'EUR', collectRef: `carveout:${ESCROW_DEAL}:101`, collectTx: `carveout:${ESCROW_DEAL}:101`, status: 'QUEUED',
     })]);
   });
 
