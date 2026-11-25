@@ -1,4 +1,4 @@
-import { partyAllows, traderChangeRefusal } from './trader';
+import { partyAllows, sidesOnDeal, traderChangeRefusal } from './trader';
 
 describe('who passes a party check', () => {
   const buyer = { role: 'CUSTOMER', party: 'BUYER' };
@@ -29,5 +29,26 @@ describe('granting and revoking the trader status', () => {
   });
   it('setting what it already is refuses nothing', () => {
     expect(traderChangeRefusal({ from: true, to: true, kycApproved: false, openPairs: 3 })).toBeNull();
+  });
+});
+
+describe('which side of a deal a customer acts on (amendments, generated documents)', () => {
+  const sale = { buyerId: 'end-buyer', sellerId: 'trader' };
+  const purchase = { buyerId: 'trader', sellerId: 'supplier' };
+  it('the deal\'s own buyer or seller, whose session party is that side, as before', () => {
+    expect(sidesOnDeal({ role: 'CUSTOMER', party: 'BUYER', userId: 'end-buyer' }, sale, false)).toEqual({ buyer: true, seller: false });
+    expect(sidesOnDeal({ role: 'CUSTOMER', party: 'SELLER', userId: 'supplier' }, purchase, false)).toEqual({ buyer: false, seller: true });
+  });
+  it('a trader on the side the session party is not: buyer of the purchase while signed in as a seller', () => {
+    const t = { role: 'CUSTOMER', party: 'SELLER', userId: 'trader' };
+    expect(sidesOnDeal(t, purchase, true)).toEqual({ buyer: true, seller: false });
+    expect(sidesOnDeal(t, sale, true)).toEqual({ buyer: false, seller: true });
+    // The status revoked: the session party alone again.
+    expect(sidesOnDeal(t, purchase, false)).toEqual({ buyer: false, seller: false });
+  });
+  it('nobody who is not that deal\'s buyer or seller, trader or not, and never an operator', () => {
+    expect(sidesOnDeal({ role: 'CUSTOMER', party: 'BUYER', userId: 'end-buyer' }, purchase, true)).toEqual({ buyer: false, seller: false });
+    expect(sidesOnDeal({ role: 'OPERATOR', party: 'BUYER', userId: 'trader' }, purchase, true)).toEqual({ buyer: false, seller: false });
+    expect(sidesOnDeal(null, purchase, true)).toEqual({ buyer: false, seller: false });
   });
 });

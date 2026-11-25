@@ -12,6 +12,19 @@ export function partyAllows(
 }
 
 /**
+ * Which side of this deal a customer acts on: its own buyer or seller (by user id), passing the party check for that
+ * side. A trader is the buyer of a purchase and the seller of its sale whatever their session party; anyone else is
+ * the side their session party says, as before.
+ */
+export function sidesOnDeal(
+  u: { role?: string; party?: string; userId?: string } | null | undefined,
+  deal: { buyerId?: string | null; sellerId?: string | null }, trader: boolean,
+): { buyer: boolean; seller: boolean } {
+  const on = (id: string | null | undefined, want: 'BUYER' | 'SELLER') => !!u?.userId && u.userId === id && partyAllows(u, want, trader);
+  return { buyer: on(deal.buyerId, 'BUYER'), seller: on(deal.sellerId, 'SELLER') };
+}
+
+/**
  * Why SettlX may not grant or revoke the status now, or null. A trader deals on behalf of others, so the status
  * needs a verified identity; revoking it while a pair is not closed would leave a purchase no one can act on.
  */

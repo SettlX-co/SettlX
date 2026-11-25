@@ -89,7 +89,8 @@ import {
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
-import { partyAllows } from './b2b/trader';
+import { registerDealDocumentRoutes } from './deal-documents';
+import { partyAllows, sidesOnDeal } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
 import {
@@ -1839,19 +1840,8 @@ app.get('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   return repo.listMilestones(id);
 });
 
-// --- documents (hash-anchored) ---
-app.post('/v1/deals/:id/documents', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { id } = req.params as any;
-  const { filename, sha256 } = (req.body as any) ?? {};
-  if (!filename || !sha256) return reply.code(400).send({ error: 'filename and sha256 required' });
-  const row = await repo.addDocument(id, { filename, sha256, uploadedBy: u.userId ?? u.sub });
-  return reply.code(201).send(row);
-});
-app.get('/v1/deals/:id/documents', { preHandler: requireAuth }, async (req) => {
-  const { id } = req.params as any;
-  return repo.listDocuments(id);
-});
+// --- documents (hash-anchored): the deal's parties only (deal-documents.ts) ---
+registerDealDocumentRoutes(app, { repo, requireAuth, loadDealForCaller, isDealParty });
 
 // ===========================================================================
 // CONTRACT AMENDMENTS — bilateral, off-chain paper trail (no state-machine
@@ -1868,9 +1858,11 @@ app.post('/v1/deals/:id/amendments', { preHandler: requireAuth }, async (req, re
   if (deal.state === 'DRAFT' || deal.state === 'PROPOSED') {
     return reply.code(409).send({ error: 'edit the deal directly while it is still in DRAFT/PROPOSED; amendments apply once accepted' });
   }
+  // A trader is the buyer of their purchase and the seller of their sale, whatever their session party.
+  const sides = await sidesOf(u, deal);
   let party: 'BUYER' | 'SELLER';
-  if (u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId) party = 'BUYER';
-  else if (u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId) party = 'SELLER';
+  if (sides.buyer) party = 'BUYER';
+  else if (sides.seller) party = 'SELLER';
   else return reply.code(403).send({ error: 'only the buyer or seller of this deal can propose an amendment' });
 
   const row = await repo.proposeAmendment(id, party, String(description).trim(), u.userId);
@@ -1893,8 +1885,7 @@ async function respondToAmendment(id: string, amendmentId: string, status: 'ACCE
   if (!amendment) return reply.code(404).send({ error: 'amendment not found' });
   if (amendment.status !== 'PROPOSED') return reply.code(409).send({ error: `amendment already ${amendment.status}` });
 
-  const isBuyer = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId;
-  const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  const { buyer: isBuyer, seller: isSeller } = await sidesOf(u, deal);
   if (!isBuyer && !isSeller) return reply.code(403).send({ error: 'only the buyer or seller of this deal can respond' });
   const responderParty = isBuyer ? 'BUYER' : 'SELLER';
   if (responderParty === amendment.proposedBy) {
@@ -2089,6 +2080,16 @@ async function actsAs(u: any, want: 'BUYER' | 'SELLER'): Promise<boolean> {
 }
 
 /**
+ * Which side of `deal` the caller acts on (b2b/trader.ts sidesOnDeal), as actsAs decides it: the trader flag is read
+ * from the database only for a customer of this deal whose session party is not the side they are on.
+ */
+async function sidesOf(u: any, deal: any): Promise<{ buyer: boolean; seller: boolean }> {
+  const side = u?.role === 'CUSTOMER' && u.userId
+    ? (u.userId === deal.buyerId ? 'BUYER' : u.userId === deal.sellerId ? 'SELLER' : null) : null;
+  return sidesOnDeal(u, deal, !!side && u.party !== side && await repo.isTrader(u.userId));
+}
+
+/**
  * Resolve a deal and assert the caller may see it. Returns the deal, or null
  * after having already sent the response.
  *
@@ -2143,8 +2144,8 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
 
   const owner = DOC_TYPE_OWNER[docType];
   if (!owner) return reply.code(400).send({ error: 'invalid docType' });
-  const isBuyerUser = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId;
-  const isSellerUser = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  // A trader issues the buyer's documents of their purchase and the seller's of their sale (sidesOf).
+  const { buyer: isBuyerUser, seller: isSellerUser } = await sidesOf(u, deal);
   if (owner === 'BUYER' && !isBuyerUser) {
     return reply.code(403).send({ error: 'only the buyer can generate this document' });
   }
@@ -4306,10 +4307,10 @@ app.get('/v1/deals/:id/audit', { preHandler: requireAuth }, async (req, reply) =
 
 const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173';
 
-// buyer invites a new seller
+// buyer invites a new seller; a trader, a buyer on their purchases, invites their supplier
 app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+  if (!(await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only buyers can invite sellers' });
   }
   const { email, name, productTypes } = (req.body as any) ?? {};
