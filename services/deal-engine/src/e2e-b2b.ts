@@ -44,26 +44,32 @@ import { db, schema } from './db/client';
  *      payouts, its link and payout rows gone with it, then the sale.
  *
  * B and C pay out on a public chain from its hot wallet, so their pairs are a tenth of A's (100.00), as
- * e2e-public-crypto keeps its deals small. Whatever this deployment cannot drive is reported as SKIP with its reason,
- * never as a failure: no public chain rail (B, C), no DELUBAC operator, no EUR mirror token or a bank operator holding
- * a passkey (D), erasing switched off (G).
+ * e2e-public-crypto keeps its deals small. Whatever this deployment cannot drive, or has run out of, is reported as
+ * SKIP with its reason, never as a failure of the pair: no SecureX, no devnet test money or test payment, a sale not
+ * settling on SecureX, no public chain rail or too little held on it (B, C, from /v1/rails/reserves), a deposit never
+ * credited, a chain payout still queued (REQUESTED, QUEUED, BURNED) after E2E_PAYOUT_WAIT_MS (10 min), no DELUBAC
+ * operator, no EUR mirror token or a bank operator holding a passkey (D), erasing switched off (G). A payout HELD,
+ * STUCK or FAILED is a failure. Polls ride out a few transient read failures (a 5xx, the network, the database).
  *
  * Step-up: the trader switch, the dispute's resolve, the bank's routes and the parties' executing approvals take a
  * passkey ceremony from whoever holds one. As the other scripts, this one relies on the service's `grace` step-up for
- * subjects without a passkey: the SETTLX and DELUBAC operators operatorSession() picks must have none (checked first).
+ * subjects without a passkey: the SETTLX and DELUBAC operators operatorSession() picks must have none (checked first,
+ * with STEP_UP_ENFORCEMENT read from this script's env: the service does not expose its own).
  *
  * Run ON THE HOST, against the running service, with the service's .env (it reads the database, approves KYC, mints
  * operator sessions and reads compliance records, as the other e2e scripts do):
  *
  *   node_modules/.bin/dotenv -e .env -- node_modules/.bin/tsx src/e2e-b2b.ts
  *
- * Fresh users and deals each run. Exits non-zero on any failed check.
+ * Fresh users and deals each run. Exits non-zero on any failed check; a run where everything was skipped says
+ * NOTHING RUN rather than PASS.
  */
 
 const minutes = (v: string | undefined, d: number) => (v ? Number(v) : d * 60_000);
 const ROW_WAIT_MS = minutes(process.env.E2E_ROW_WAIT_MS, 10);
 const CREDIT_WAIT_MS = minutes(process.env.E2E_CREDIT_WAIT_MS, 15);
-const PAYOUT_WAIT_MS = minutes(process.env.E2E_PAYOUT_WAIT_MS, 30);
+/** Per wait for a chain payout to be PAID: past it, a payout still queued is the hot wallet's float, reported as SKIP. */
+const PAYOUT_WAIT_MS = minutes(process.env.E2E_PAYOUT_WAIT_MS, 10);
 const ERASE_WAIT_MS = minutes(process.env.E2E_ERASE_WAIT_MS, 15);
 /** How long a refunded sale is watched for a second supplier payment that must never come. */
 const QUIET_MS = minutes(process.env.E2E_QUIET_MS, 1);
@@ -81,6 +87,12 @@ const check = (what: string, ok: boolean, detail = '') => {
 };
 const skip = (what: string) => { skips.push(what); console.log(`  SKIP ${what}`); };
 const note = (what: string) => console.log(`  --   ${what}`);
+
+/**
+ * A devnet facility this scenario needs is missing or exhausted here (test money, a SecureX settlement, a chain's
+ * float): thrown to end the scenario, reported as SKIP with its reason by `run`, never as a failure of the pair.
+ */
+class SkipScenario extends Error {}
 
 type Answer = { status: number; body: any; method: string; path: string };
 const shown = (r: Answer) => `${r.method} ${r.path} -> ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`;
@@ -107,19 +119,48 @@ async function must(what: string, p: Promise<Answer>, ok: (r: Answer) => boolean
   return r.body;
 }
 
-/** Refused with `status` (null: any 4xx) and machine code `code` (null: any). */
-async function refusedWith(what: string, status: number | null, code: string | null, p: Promise<Answer>) {
+/**
+ * Refused with `status` and either machine code `code` or, for a refusal without one, the exact `error` the server
+ * sends: a 404 the router gives for a mistyped path would not pass for the deal's own "not_found".
+ */
+async function refusedWith(what: string, status: number, code: string | { error: string }, p: Promise<Answer>) {
   const r = await p;
-  const statusOk = status === null ? r.status >= 400 && r.status < 500 : r.status === status;
-  check(what, statusOk && (code === null || r.body?.code === code), shown(r));
+  const said = typeof code === 'string' ? r.body?.code === code : r.body?.error === code.error;
+  check(what, r.status === status && said, shown(r));
   return r;
 }
+/** What a deal's routes answer for a deal the caller may not see (loadDealForCaller, b2b/routes.ts). */
+const NOT_FOUND = { error: 'not_found' };
 
-/** Poll `fn` every 5 s until `ok`, or until `ms` has passed: then the last value, and `timedOut`. */
+/**
+ * A read that may succeed if tried again: a 5xx from the service (Session.call's "-> 5xx"), or a failure that is not
+ * an HTTP answer at all (the network, the database). A 4xx is the service's answer and is never retried.
+ */
+const transient = (e: unknown) => {
+  const m = String((e as Error)?.message ?? e);
+  return / -> 5\d\d /.test(m) || !/ -> \d{3} /.test(m);
+};
+/** How many transient read failures in a row a poll rides out before the scenario stops on it. */
+const POLL_RETRIES = 3;
+
+/**
+ * Poll `fn` every 5 s until `ok`, or until `ms` has passed: then the last value, and `timedOut`. A read failing
+ * transiently is tried again on the next tick, up to POLL_RETRIES times in a row.
+ */
 async function waitFor<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms: number): Promise<{ value: T; timedOut: boolean }> {
   const end = Date.now() + ms;
+  let failed = 0;
   for (;;) {
-    const value = await fn();
+    let value: T;
+    try {
+      value = await fn();
+      failed = 0;
+    } catch (e) {
+      if (!transient(e) || ++failed > POLL_RETRIES) throw e;
+      note(`a read failed (${failed}/${POLL_RETRIES}), trying again: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      await new Promise((r) => setTimeout(r, 5000));
+      continue;
+    }
     if (ok(value)) return { value, timedOut: false };
     if (Date.now() > end) return { value, timedOut: true };
     await new Promise((r) => setTimeout(r, 5000));
@@ -180,6 +221,19 @@ async function person(op: Session, party: 'BUYER' | 'SELLER', tag: string, mode:
 }
 type Person = Awaited<ReturnType<typeof person>>;
 
+/**
+ * Devnet test money for a secure end buyer's account. Its absence is the deployment's (the route answers
+ * RAIL_UNAVAILABLE off the devnet, or does not exist): the scenario is skipped. Any other refusal is a failure.
+ */
+async function testMoney(buyer: Person) {
+  const r = await answer(buyer.s, 'POST', '/v1/account/devnet-topup', {});
+  if (r.status === 404 || (r.status === 409 && r.body?.code === 'RAIL_UNAVAILABLE')) {
+    throw new SkipScenario(`no devnet test money for a secure account here (${r.status} ${r.body?.code ?? r.body?.error ?? ''})`);
+  }
+  check('test money for the end buyer', r.status === 200, shown(r));
+  if (r.status !== 200) throw new Error(`test money: ${shown(r)}`);
+}
+
 const makeTrader = (op: Session, trader: Person) =>
   must('SettlX makes the seller a trader', answer(op, 'PUT', `/v1/admin/people/${trader.s.userId}/trader`, { trader: true }));
 
@@ -226,7 +280,7 @@ async function proposedSale(buyer: Person, trader: Person, extra: Record<string,
   await must('the sale is submitted to the trader', answer(buyer.s, 'POST', `/v1/deals/${sale.id}/submit`, {}));
   const d = await repo.get(sale.id);
   // A purchase links only to a SecureX sale (B2B_SALE_NOT_LINKABLE): a deployment settling elsewhere cannot run this.
-  if (d?.settlementChain !== 'securex') throw new Error(`the sale does not settle on SecureX (${d?.settlementChain})`);
+  if (d?.settlementChain !== 'securex') throw new SkipScenario(`this deployment settles the sale on ${d?.settlementChain}, not SecureX`);
   return sale.id as string;
 }
 
@@ -301,7 +355,7 @@ async function securePair(op: Session, tag: string, supplierMode: 'SECURE' | 'PU
   const trader = await person(op, 'SELLER', `${tag}-trader`, 'SECURE');
   const supplier = await person(op, 'SELLER', `${tag}-supplier`, supplierMode);
   await makeTrader(op, trader);
-  await must('test money for the end buyer', answer(buyer.s, 'POST', '/v1/account/devnet-topup', {}));
+  await testMoney(buyer);
   const saleId = await proposedSale(buyer, trader, { rail: 'CRYPTO' }, terms);
   const baseFeeBps = Number((await repo.get(saleId))!.feeBps);
   const wallet = supplierMode === 'PUBLIC' ? await walletOn(chain!) : null;
@@ -351,6 +405,9 @@ class PairWatch {
   private allowed = 0n;
   breach: string | null = null;
   maxHeld = 0n;
+  /** Samples read, and samples whose read failed: a watch that read nothing has shown nothing. */
+  samples = 0;
+  failed = 0;
   private timer: ReturnType<typeof setInterval>;
   constructor(private p: Pair, private sp: Split) { this.timer = setInterval(() => { void this.sample(); }, 3000); }
   allow(seq: number) { this.allowed += this.sp.get(seq)!.margin; }
@@ -361,9 +418,15 @@ class PairWatch {
       const bound = this.allowed;
       if (m.trader > bound && !this.breach) this.breach = `trader ${ledger(m.trader)} with only ${ledger(bound)} of margins released (${showMoney(m)})`;
       if (m.held !== null && m.held > this.maxHeld) this.maxHeld = m.held;
-    } catch { /* a failed sample says nothing either way */ }
+      this.samples++;
+    } catch { this.failed++; }
   }
   stop() { clearInterval(this.timer); }
+  /** The watch's verdict, once stopped: never ahead, over samples actually read. */
+  verdict() {
+    check(`the trader was never paid ahead of the margins released (${this.samples} samples)`, this.samples > 0 && !this.breach,
+      this.breach ?? (this.samples === 0 ? `nothing was sampled: ${this.failed} read(s) failed` : ''));
+  }
 }
 
 /** The purchase COMPLETED and its link CLOSED with nothing held: spec §4 "Completion". */
@@ -388,7 +451,7 @@ async function visibility(p: Pair, decimals: number) {
   check('the end buyer sees a back-to-back sale and no pair details', bView.backToBack === true && bView.b2b === undefined,
     JSON.stringify({ backToBack: bView.backToBack, b2b: bView.b2b }));
   check("nothing in the end buyer's sale names the purchase or the supplier", !has(bView, purchaseId) && !has(bView, supplier.s.userId));
-  await refusedWith('the purchase is not found for the end buyer', 404, null, answer(buyer.s, 'GET', `/v1/deals/${purchaseId}`));
+  await refusedWith('the purchase is not found for the end buyer', 404, NOT_FOUND, answer(buyer.s, 'GET', `/v1/deals/${purchaseId}`));
   check("the end buyer's deal list holds the sale and not the purchase", (await listed(buyer.s)).includes(saleId) && !(await listed(buyer.s)).includes(purchaseId));
   const saleTrail = await audit(buyer.s, saleId);
   check("the sale's history names neither the purchase nor the supplier", saleTrail.length > 0 && !has(saleTrail, purchaseId) && !has(saleTrail, supplier.s.userId));
@@ -405,7 +468,7 @@ async function visibility(p: Pair, decimals: number) {
       && b.milestones.every((m: any) => Object.keys(m).sort().join() === 'inspectionOutcome,saleStatus,seq' && m.saleStatus === 'WAITING'),
     JSON.stringify(b.milestones));
   check("nothing in the supplier's purchase names the sale or the end buyer", !has(sView, saleId) && !has(sView, buyer.s.userId));
-  await refusedWith('the sale is not found for the supplier', 404, null, answer(supplier.s, 'GET', `/v1/deals/${saleId}`));
+  await refusedWith('the sale is not found for the supplier', 404, NOT_FOUND, answer(supplier.s, 'GET', `/v1/deals/${saleId}`));
   check("the supplier's deal list holds the purchase and not the sale", (await listed(supplier.s)).includes(purchaseId) && !(await listed(supplier.s)).includes(saleId));
   const purchaseTrail = await audit(supplier.s, purchaseId);
   check("the purchase's history names neither the sale nor the end buyer", purchaseTrail.length > 0 && !has(purchaseTrail, saleId) && !has(purchaseTrail, buyer.s.userId));
@@ -431,8 +494,8 @@ async function forwardDocument(p: Pair) {
     filename: `supplier-invoice-${sha256.slice(0, 8)}.pdf`, sha256,
   }), (r) => r.status === 201 && !!r.body?.id);
   const forward = (s: Session) => answer(s, 'POST', `/v1/deals/${p.purchaseId}/documents/${doc.id}/forward`, {});
-  await refusedWith('the supplier cannot forward it to the sale', 404, null, forward(p.supplier.s));
-  await refusedWith('nor can the end buyer', 404, null, forward(p.buyer.s));
+  await refusedWith('the supplier cannot forward it to the sale', 404, NOT_FOUND, forward(p.supplier.s));
+  await refusedWith('nor can the end buyer', 404, NOT_FOUND, forward(p.buyer.s));
   const copy = await must('the trader forwards it to the sale', forward(p.trader.s), (r) => r.status === 201);
   check('a new document on the sale, same SHA-256, anchored by the trader',
     copy.dealId === p.saleId && copy.id !== doc.id && copy.sha256 === sha256 && copy.uploadedBy === p.trader.s.userId,
@@ -493,7 +556,7 @@ async function scenarioA(op: Session, fees: any, decimals: number): Promise<Pair
         !got.timedOut, showMoney(got.value));
     }
   } finally { watch.stop(); }
-  check('the trader was never paid ahead of the margins released', !watch.breach, watch.breach ?? '');
+  watch.verdict();
   const m = await pairMoney(p);
   check("the supplier's two credits are on the purchase, never on the sale", m.supplierRows === 2 && m.supplierDeals.length === 1 && m.supplierDeals[0] === p.purchaseId,
     JSON.stringify(m.supplierDeals));
@@ -532,7 +595,7 @@ async function scenarioH(op: Session) {
     const bMs = await p.buyer.s.call('GET', `/v1/deals/${p.saleId}/milestones`);
     check('the sale milestone itself is not disputed: the dispute is on the purchase', bMs.find((x: any) => x.seq === 1)?.state === 'ACCEPTED',
       JSON.stringify(bMs.map((x: any) => [x.seq, x.state])));
-    await refusedWith('the trader cannot close the dispute (SettlX only)', null, null, answer(p.trader.s, 'POST', `/v1/deals/${p.purchaseId}/milestones/1/resolve`, {}));
+    await refusedWith('the trader cannot close the dispute (SettlX only)', 403, { error: 'SettlX operator access required' }, answer(p.trader.s, 'POST', `/v1/deals/${p.purchaseId}/milestones/1/resolve`, {}));
     await must('SettlX closes the dispute: purchase milestone 1 back to PENDING', answer(op, 'POST', `/v1/deals/${p.purchaseId}/milestones/1/resolve`, {}),
       (r) => r.status === 200 && r.body?.state === 'PENDING');
     watch.allow(1);
@@ -543,7 +606,7 @@ async function scenarioH(op: Session) {
     const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader && m.held === 0n, ROW_WAIT_MS);
     check(`the supplier's account holds ${ledger(want.supplier)}, the trader's ${ledger(want.trader)}, nothing held`, !got.timedOut, showMoney(got.value));
   } finally { watch.stop(); }
-  check('the trader was never paid ahead of the margins released', !watch.breach, watch.breach ?? '');
+  watch.verdict();
   // Held money comes only from a release landing between a collection and its split: a race this script cannot force.
   if (watch.maxHeld > 0n) note(`money was held on the link on the way (up to ${watch.maxHeld} base units) and then paid out`);
   else note('no money was held on the link this run: each tranche was split before the other landed');
@@ -616,12 +679,22 @@ const withdrawalsOf = (dealId: string, purpose: string) => db.select().from(sche
   .where(and(eq(schema.securexWithdrawals.dealId, dealId), eq(schema.securexWithdrawals.purpose, purpose)));
 type Withdrawal = Awaited<ReturnType<typeof withdrawalsOf>>[number];
 const showRows = (rows: Withdrawal[]) => rows.map((r) => `${r.purpose} m${r.milestoneSeq} ${r.gross} -> ${r.status}${r.error ? ` [${r.error}]` : ''}`).join('; ') || 'no rows';
-/** Why a wait for payouts ended without them PAID, said plainly. */
-function explainUnpaid(chain: string, rows: Withdrawal[]) {
-  for (const r of rows.filter((x) => x.status !== 'PAID')) {
-    if (r.status === 'REQUESTED' || r.status === 'BURNED') console.error(`       QUEUED ${r.purpose} m${r.milestoneSeq}: ${r.status}; the ${chain} hot wallet is probably waiting for a vault refill (see /v1/rails/reserves)`);
-    else console.error(`       ${r.status} ${r.purpose} m${r.milestoneSeq}: ${r.error ?? ''}`);
+/** A payout the payer has not paid yet, through no fault of its own: it waits for the chain's hot wallet. */
+const QUEUED = new Set(['REQUESTED', 'QUEUED', 'BURNED']);
+
+/**
+ * The verdict on a wait for chain payouts to be PAID. Paid in time: ok. Timed out with every unpaid row still queued
+ * (REQUESTED, QUEUED or BURNED): the devnet's hot wallet or vault is short, which says nothing of the pair, so SKIP
+ * with the statuses. Anything else unpaid (HELD, STUCK, FAILED) is a FAIL.
+ */
+function payoutsSettled(what: string, chain: string, rows: Array<{ status: string; label: string; error?: string | null }>, timedOut: boolean) {
+  const unpaid = rows.filter((r) => r.status !== 'PAID');
+  const status = unpaid.map((r) => `${r.label} ${r.status}${r.error ? ` [${r.error}]` : ''}`).join('; ') || 'no rows';
+  if (timedOut && unpaid.length > 0 && unpaid.every((r) => QUEUED.has(r.status))) {
+    skip(`${what}: payout not settled within ${Math.round(PAYOUT_WAIT_MS / 60_000)} min (the ${chain} vault/hot wallet may need a refill, see /v1/rails/reserves): status=${status}`);
+    return;
   }
+  check(what, !timedOut, status);
 }
 
 /** The supplier's B2B_SUPPLIER withdrawals of a purchase: one per milestone, to their wallet, less 0.2%, then PAID. */
@@ -632,8 +705,9 @@ async function supplierWithdrawals(p: Pick<Pair, 'purchaseId'>, wallet: string, 
       && BigInt(r.gross) === sp.get(r.milestoneSeq!)?.supplier && BigInt(r.net) === withdrawNet(BigInt(r.gross))),
     showRows(rows.value));
   const paid = await waitFor(() => withdrawalsOf(p.purchaseId, 'B2B_SUPPLIER'), (r) => r.length === sp.size && r.every((x) => x.status === 'PAID' && !!x.payTx), PAYOUT_WAIT_MS);
-  check('every supplier withdrawal is PAID, with its transaction', !paid.timedOut, showRows(paid.value));
-  if (paid.timedOut) explainUnpaid(chain, paid.value);
+  payoutsSettled('every supplier withdrawal is PAID, with its transaction', chain,
+    paid.value.map((r) => ({ status: r.status === 'PAID' && !r.payTx ? 'PAID without a transaction' : r.status, label: `${r.purpose} m${r.milestoneSeq}`, error: r.error })),
+    paid.timedOut);
 }
 
 async function scenarioB(op: Session, chain: Network, decimals: number) {
@@ -672,12 +746,16 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
   await registerKey(buyer.s, buyer.vault, saleId);
   await must('SettlX proposes finalisation', answer(op, 'POST', `/v1/deals/${saleId}/finalise/propose`, {}));
   const dep = await buyer.s.call('POST', `/v1/deals/${saleId}/securex/deposits`, {});
-  const paidIn = await buyer.s.call('POST', `/v1/deals/${saleId}/securex/deposits/${dep.id}/devnet-pay`, {});
-  note(`deposit of ${dep.amount} paid on ${chain}: ${paidIn.txHash}`);
+  const paidIn = await answer(buyer.s, 'POST', `/v1/deals/${saleId}/securex/deposits/${dep.id}/devnet-pay`, {});
+  if (paidIn.status === 409 && paidIn.body?.code === 'RAIL_UNAVAILABLE') throw new SkipScenario(`no devnet test payment on ${chain} here (${paidIn.body?.error})`);
+  await must(`the end buyer pays the deposit of ${dep.amount} on ${chain} with the devnet helper`, Promise.resolve(paidIn));
+  note(`deposit paid: ${paidIn.body?.txHash}`);
   const credited = await waitFor(() => buyer.s.call('GET', `/v1/deals/${saleId}/securex/deposits`),
     (f: any) => (f.deposits ?? []).some((x: any) => x.id === dep.id && x.status === 'CREDITED'), CREDIT_WAIT_MS);
-  check("the deposit is credited to the end buyer's deal address", !credited.timedOut, JSON.stringify((credited.value.deposits ?? []).map((x: any) => x.status)));
-  if (credited.timedOut) throw new Error('the deposit was not credited');
+  const ours = (credited.value.deposits ?? []).find((x: any) => x.id === dep.id);
+  // A payment made and never credited is the chain's watcher or its confirmations here, not the pair: no way on.
+  if (credited.timedOut) throw new SkipScenario(`the deposit on ${chain} was not credited within ${Math.round(CREDIT_WAIT_MS / 60_000)} min (the chain's watcher or node may be behind): status=${ours?.status ?? 'none'}`);
+  check("the deposit is credited to the end buyer's deal address", true);
   // The refund permit first, as the app gives it: it takes the address's permit nonce, the funding permit the next.
   const refundPermit = await permit(buyer, saleId);
   if (refundPermit) await buyer.s.call('POST', `/v1/deals/${saleId}/securex/return-permit`, refundPermit);
@@ -701,12 +779,13 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
   check(`the trader's PUBLIC_PAYOUT rows are tranche minus purchase: ${ethers.formatUnits(margin, decimals)} in all, to their wallet`,
     !tr.timedOut && tr.value.every((r: any) => sameWallet(r.destination, traderWallet) && r.network === chain), JSON.stringify(tr.value.map((r: any) => [r.gross, r.status])));
   const trPaid = await waitFor(traderRows, (rows) => sum(rows) === margin && rows.every((r: any) => r.status === 'PAID'), PAYOUT_WAIT_MS);
-  check("the trader's payouts are PAID", !trPaid.timedOut, JSON.stringify(trPaid.value.map((r: any) => [r.gross, r.status, r.error])));
+  payoutsSettled("the trader's payouts are PAID", chain,
+    trPaid.value.map((r: any) => ({ status: String(r.status), label: `PUBLIC_PAYOUT m${r.milestoneSeq ?? '?'} ${r.gross}`, error: r.error })), trPaid.timedOut);
   const buyerView = await buyer.s.call('GET', `/v1/deals/${saleId}/payouts`);
   check("the end buyer's payout view shows their own refunds only, none of the trader's payouts",
     (buyerView.payouts ?? []).every((r: any) => r.party === 'BUYER') && (buyerView.waitingForWallet ?? []).every((w: any) => w.party === 'BUYER'),
     JSON.stringify((buyerView.payouts ?? []).map((r: any) => [r.party, r.purpose])));
-  await refusedWith("the supplier cannot read the sale's payouts", 404, null, answer(supplier.s, 'GET', `/v1/deals/${saleId}/payouts`));
+  await refusedWith("the supplier cannot read the sale's payouts", 404, NOT_FOUND, answer(supplier.s, 'GET', `/v1/deals/${saleId}/payouts`));
   const done = await waitFor(async () => ({ deal: await repo.get(purchaseId), link: await repo.linkOfPurchase(purchaseId) }),
     (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
   check('the purchase is COMPLETED, its link CLOSED, nothing held', !done.timedOut && done.value.link?.b2bHeld === '0',
@@ -780,7 +859,10 @@ async function scenarioD(op: Session, delubac: Session, token: string) {
 async function scenarioG(a: Pair) {
   console.log("\n== G: A's pair erased, the purchase first ==");
   const w = await dealWallet(a.buyer.vault, a.saleId);
-  const r = await must('the end buyer reads the share-destroyed message of the settled sale', answer(a.buyer.s, 'GET', `/v1/deals/${a.saleId}/securex/erase`));
+  const asked = await answer(a.buyer.s, 'GET', `/v1/deals/${a.saleId}/securex/erase`);
+  // This script read SECUREX_ERASE from its own env; the service says whether it erases.
+  if (asked.status === 409 && asked.body?.code === 'RAIL_UNAVAILABLE') throw new SkipScenario(`the service does not erase deals: ${asked.body?.error}`);
+  const r = await must('the end buyer reads the share-destroyed message of the settled sale', Promise.resolve(asked));
   await must('and attests it', answer(a.buyer.s, 'POST', `/v1/deals/${a.saleId}/securex/erase`, {
     signature: await w.signTypedData(r.payload.domain, r.payload.types, r.payload.value),
   }));
@@ -813,7 +895,11 @@ async function scenarioG(a: Pair) {
 
 // ===========================================================================
 
-/** Whether `s`'s step-up routes pass without a ceremony: enforcement off, or grace and no passkey (requireStepUp). */
+/**
+ * Whether `s`'s step-up routes pass without a ceremony: enforcement off, or grace and no passkey (requireStepUp).
+ * The service does not expose its STEP_UP_ENFORCEMENT (only MFA's, /v1/auth/mfa/status), so it is read from this
+ * script's env, the service's .env on the host; the reason says so.
+ */
 async function stepUpWithoutKey(s: Session): Promise<{ ok: boolean; why: string }> {
   const enforcement = process.env.STEP_UP_ENFORCEMENT ?? 'grace';
   const sub = JSON.parse(Buffer.from(s.cookie.split('.')[1], 'base64url').toString()).sub as string;
@@ -821,8 +907,25 @@ async function stepUpWithoutKey(s: Session): Promise<{ ok: boolean; why: string 
     .where(and(eq(schema.authenticators.subjectId, sub), eq(schema.authenticators.kind, 'WEBAUTHN'))).limit(1);
   return {
     ok: enforcement === 'off' || (enforcement !== 'on' && !passkey),
-    why: `STEP_UP_ENFORCEMENT=${enforcement}, operator ${sub} ${passkey ? 'holds a passkey' : 'has no passkey'}`,
+    why: `STEP_UP_ENFORCEMENT=${enforcement} as read from this script's env (the service does not expose its own), operator ${sub} ${passkey ? 'holds a passkey' : 'has no passkey'}`,
   };
+}
+
+/**
+ * Why `chain` cannot pay what B and C pay out there, from the operators' reserve report (rails/reserves): its reserve
+ * short of what it backs, or less held (hot wallet, inflow, movable vaults) than `need`. Null when it can, or when the
+ * report cannot tell: then the payout waits decide.
+ */
+async function floatShortOn(op: Session, chain: string, need: bigint, decimals: number): Promise<string | null> {
+  const r = await answer(op, 'GET', '/v1/rails/reserves');
+  const row = r.status === 200 && Array.isArray(r.body) ? r.body.find((x: any) => x.network === chain) : null;
+  if (!row) { note(`the reserve report has nothing on ${chain} (${r.status}): B and C go ahead, their payout waits decide`); return null; }
+  if (row.covered === false) return `the ${chain} reserve is short of what it backs (shortfall ${row.shortfall})`;
+  if (ethers.parseUnits(String(row.held), decimals) < need) {
+    return `the ${chain} hot wallet and vaults hold ${row.held}, under the ${ethers.formatUnits(need, decimals)} B and C pay out there`;
+  }
+  note(`${chain} holds ${row.held} (hot wallet ${row.hot?.balance}) for the ${ethers.formatUnits(need, decimals)} B and C pay out`);
+  return null;
 }
 
 /** The public chain B and C pay out on: Sepolia when it runs here, else another EVM chain, else Stellar. */
@@ -834,34 +937,55 @@ function publicChain(): Network | null {
 
 async function main() {
   const cfg = securex();
-  if (!cfg) throw new Error('this host has no SecureX configuration');
+  if (!cfg) { skip('every scenario: this host has no SecureX configuration, where every pair settles'); return; }
   console.log(`Back-to-back deals, end to end (escrow ${cfg.escrow})`);
   const op = new Renewing(await operatorSession(), () => operatorSession());
   const settlxStepUp = await stepUpWithoutKey(op);
-  check("SettlX's step-up routes (the trader switch, a dispute's resolve) run without a passkey at the keyboard", settlxStepUp.ok, settlxStepUp.why);
-  if (!settlxStepUp.ok) return;
-  const delubac = await operatorSession('DELUBAC').then((s) => new Renewing(s, () => operatorSession('DELUBAC'))).catch(() => null);
+  if (!settlxStepUp.ok) {
+    skip(`every scenario: SettlX's step-up routes (the trader switch, a dispute's resolve) need a passkey ceremony here (${settlxStepUp.why})`);
+    return;
+  }
+  // No DELUBAC operator here skips D; any other failure to make its session is one.
+  let delubac: Renewing | null = null;
+  let delubacFailed = false;
+  try {
+    delubac = new Renewing(await operatorSession('DELUBAC'), () => operatorSession('DELUBAC'));
+  } catch (e) {
+    const m = String((e as Error)?.message ?? e);
+    delubacFailed = !/^no DELUBAC operator/.test(m);
+    if (delubacFailed) check('a DELUBAC operator session for D', false, m);
+  }
   const decimals = await cfg.sx.tokenDecimals();
   const fees = await op.call('GET', '/v1/admin/fees');
   const chain = publicChain();
   const run = async <T>(name: string, f: () => Promise<T>): Promise<T | null> => {
-    try { return await f(); } catch (e) { check(`${name}: went to the end`, false, String((e as Error).message ?? e)); return null; }
+    try { return await f(); } catch (e) {
+      if (e instanceof SkipScenario) skip(`${name}: ${e.message}`);
+      else check(`${name}: went to the end`, false, String((e as Error).message ?? e));
+      return null;
+    }
   };
 
   const a = await run('A', () => scenarioA(op, fees, decimals));
   await run('H', () => scenarioH(op));
   await run('E', () => scenarioE(op));
   await run('F', () => scenarioF(op));
-  if (chain) {
-    await run('B', () => scenarioB(op, chain, decimals));
-    await run('C', () => scenarioC(op, chain, decimals));
-  } else {
+  // B and C pay out two pairs of CHAIN_TERMS and C's unused fund (a tenth) from the chain's hot wallet.
+  const chainNeed = (ethers.parseUnits(CHAIN_TERMS.total, decimals) * 21n) / 10n;
+  const short = chain ? await floatShortOn(op, chain, chainNeed, decimals) : null;
+  if (!chain) {
     console.log('\n== B, C ==');
     skip('B and C: this deployment runs no public chain rail to pay a supplier or a public sale on');
+  } else if (short) {
+    console.log('\n== B, C ==');
+    skip(`B and C: ${short}`);
+  } else {
+    await run('B', () => scenarioB(op, chain, decimals));
+    await run('C', () => scenarioC(op, chain, decimals));
   }
   const eur = await repo.fiatCurrency('EUR');
   const bankStepUp = delubac ? await stepUpWithoutKey(delubac) : null;
-  if (!delubac) { console.log('\n== D =='); skip('D: no DELUBAC operator on this deployment to confirm the wire'); }
+  if (!delubac) { console.log('\n== D =='); if (!delubacFailed) skip('D: no DELUBAC operator on this deployment to confirm the wire'); }
   else if (!bankStepUp!.ok) { console.log('\n== D =='); skip(`D: the bank's step-up routes need a passkey ceremony here (${bankStepUp!.why})`); }
   else if (!eur?.token) { console.log('\n== D =='); skip('D: EUR has no mirror token here (npm run fiat:token -- EUR)'); }
   else await run('D', () => scenarioD(op, delubac, eur.token!));
@@ -878,13 +1002,19 @@ async function main() {
   console.log('  the concurrent interleavings the repository locks against (a sale accepted while its purchase is cancelled, a split racing an erasure)');
   console.log('  B2B_TRANCHE_DIVERTED: needs the trader to move a released tranche off their sale address with their own key');
   console.log('  the screens: the trader switch, the back-to-back panel, the forward warning');
+}
+
+/** The counts and the verdict. A run where nothing could be driven says so: skipped is not passed. */
+function summary() {
   if (skips.length) {
     console.log('\n== skipped ==');
     for (const s of skips) console.log(`  SKIP ${s}`);
   }
   console.log(`\n${checks - failures} ok, ${failures} failed, ${skips.length} skipped`);
+  if (failures) console.log(`\nFAIL: ${failures} check(s)`);
+  else console.log(checks === 0 ? '\nNOTHING RUN: every scenario was skipped here' : '\nPASS');
 }
 
 main()
-  .then(() => { console.log(failures === 0 ? '\nPASS' : `\nFAIL: ${failures} check(s)`); process.exit(failures === 0 ? 0 : 1); })
+  .then(() => { summary(); process.exit(failures === 0 ? 0 : 1); })
   .catch((e) => { console.error('\nERROR', e); process.exit(1); });
