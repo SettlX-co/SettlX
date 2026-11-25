@@ -7,7 +7,9 @@
  * owed on its inspections, guaranty-fund top-ups or back-to-back supplier
  * payouts, and a short grace period has passed so the parties see the end.
  * A back-to-back purchase has no escrow: b2b/eraser.ts erases it, on the
- * same guard.
+ * same guard. A deal loan does not block erasure once paid in: the loan and
+ * its repayments are SettlX's receivable and stay, pointing at the blanked
+ * deal row.
  *
  * On the chain first: SettlX's seat and one party attest they destroyed
  * their share -- two of three, so the escrow marks the deal Shredded -- and
@@ -31,7 +33,7 @@ const CLOSED = ['Settled', 'Refunded', 'Shredded'];
  */
 const toldWhy = new Map<string, Map<string, string>>();
 
-/** What the erasers read of a deal's inspection orders, guaranty-fund top-ups and back-to-back pair. */
+/** What the erasers read of a deal's inspection orders, guaranty-fund top-ups, back-to-back pair and loans. */
 export interface OwedBeforeErase {
   orders: Array<{ status: string; refundDue: string | null; refundPaidAt: Date | null }>;
   topUps: Array<{ status: string }>;
@@ -50,6 +52,8 @@ export interface OwedBeforeErase {
    * be collected and not yet split: the link, the payout rows and the trader's credit are still to come.
    */
   saleAddressOpen?: boolean;
+  /** The deal's loans, every status (loans/): one ACCEPTED may be claimed and paid in at any moment. */
+  loans?: Array<{ status: string }>;
 }
 
 /** Where a top-up stands once nothing more will happen to it. */
@@ -64,9 +68,13 @@ const ORDER_ENDED = ['CLOSED', 'CANCELLED'];
  * to be inspected or reported, a cancellation's refund SettlX has not paid, a
  * top-up whose account debit is not yet settled or reversed, a supplier
  * payout not paid, money a split holds, a pair whose sale could still be
- * collected, a sale whose purchase is not erased yet.
+ * collected, a sale whose purchase is not erased yet. A loan accepted and not
+ * paid in yet waits too: its disbursement needs the deal address erasing
+ * deletes.
  */
 export function owedBeforeErase(x: OwedBeforeErase): string | null {
+  // A disbursement claimed between the eraser's look and the erase would lose track of its deal address (deal loans §4).
+  if ((x.loans ?? []).some((l) => l.status === 'ACCEPTED')) return 'a loan on the deal is accepted and not paid in yet';
   if (x.supplierPayouts?.some((p) => p.status === 'DUE')) return 'a back-to-back supplier payout is still due';
   if (x.links?.some((l) => BigInt(l.held) > 0n)) return 'money is held on the back-to-back link for the supplier or the trader';
   if (x.saleAddressOpen) return "the back-to-back sale's trader address is still open";

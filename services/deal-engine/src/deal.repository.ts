@@ -4126,6 +4126,8 @@ export class DealRepository {
    * What stays: the deal's id, state and dates -- not who its parties were,
    * nor any amount. Its milestones and its audit chain are deleted (the chain
    * is per deal); the platform log records only that the deal id was erased.
+   * Also its loan (deal_loans, loan_repayments): SettlX's receivable, kept
+   * pointing at the blanked row (deal loans §4).
    *
    * Not reversible, by anyone. That is the point, and it is also why this
    * runs only on a deal that is closed and owes nobody anything.
@@ -4164,7 +4166,8 @@ export class DealRepository {
       const sp = schema.b2bSupplierPayouts;
       const supplierPayouts = await tx.select({ status: sp.status }).from(sp)
         .where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
-      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links, saleAddressOpen });
+      const loans = await tx.select({ status: schema.dealLoans.status }).from(schema.dealLoans).where(eq(schema.dealLoans.dealId, dealId));
+      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links, saleAddressOpen, loans });
       if (owed) throw new Error(`not erasing deal ${dealId}: ${owed}`);
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
@@ -4360,19 +4363,20 @@ export class DealRepository {
 
   /**
    * What the erasers wait on (rails/eraser.ts owedBeforeErase): inspection orders, top-ups, and the back-to-back
-   * pair seen from either side, its supplier payouts and its links. None is sealed.
+   * pair seen from either side, its supplier payouts and its links, and the deal's loans. None is sealed.
    */
   async owedBeforeEraseOf(dealId: string) {
     const o = schema.inspectionOrders;
     const p = schema.b2bSupplierPayouts;
-    const [orders, topUps, supplierPayouts, links, saleAddressOpen] = await Promise.all([
+    const [orders, topUps, supplierPayouts, links, saleAddressOpen, loans] = await Promise.all([
       db.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o).where(eq(o.dealId, dealId)),
       db.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)),
       db.select({ status: p.status }).from(p).where(or(eq(p.saleDealId, dealId), eq(p.purchaseDealId, dealId))),
       this.pairLinksForErase(db, dealId, false),
       this.saleAddressOpenForErase(db, dealId),
+      db.select({ status: schema.dealLoans.status }).from(schema.dealLoans).where(eq(schema.dealLoans.dealId, dealId)),
     ]);
-    return { orders, topUps, supplierPayouts, links, saleAddressOpen };
+    return { orders, topUps, supplierPayouts, links, saleAddressOpen, loans };
   }
 
   /**

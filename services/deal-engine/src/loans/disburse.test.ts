@@ -29,6 +29,8 @@ function world(loan: DealLoan | null, opts: {
   landsOnPause?: string;
   /** The loan as a second read finds it (another attempt wrote on it meanwhile). */
   rereadAs?: DealLoan;
+  /** The platform log holds the loan's LOAN_DISBURSED already (default true). */
+  disbursedAudited?: boolean;
 } = {}) {
   const standings = Array.isArray(opts.standing) ? [...opts.standing] : [opts.standing ?? 'MINED'];
   const state = {
@@ -37,6 +39,7 @@ function world(loan: DealLoan | null, opts: {
     /** Loans written down as delivered: [loan id, the transfer]. */
     delivered: [] as Array<[string, string]>,
     warnings: [] as string[],
+    payloads: [] as Array<Record<string, unknown>>,
   };
   const d: DisburseDeps = {
     loan: async () => { state.reads++; return state.reads > 1 && opts.rereadAs ? opts.rereadAs : state.loan; },
@@ -62,7 +65,8 @@ function world(loan: DealLoan | null, opts: {
         return opts.signs ?? '0xdis';
       },
     },
-    audit: async (type) => { state.audits.push(type); },
+    audit: async (type, payload) => { state.audits.push(type); state.payloads.push(payload); },
+    disbursedAudited: async () => opts.disbursedAudited ?? true,
     now: () => NOW,
   };
   return { d, state };
@@ -128,6 +132,27 @@ describe('paying an accepted loan in at funding', () => {
     expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('already');
     expect(w.state.sent).toEqual([]);
     expect(w.state.delivered).toEqual([['l1', '0xdis']]);
+  });
+
+  it('writes the LOAN_DISBURSED the attempt that paid it in never wrote, once', async () => {
+    const w = world(claimed(), { paid: { '0xdis': 500n }, disbursedAudited: false });
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('already');
+    expect(w.state.audits).toEqual(['LOAN_DISBURSED']);
+    expect(w.state.payloads).toEqual([{ loanId: 'l1', dealId: 'd1', principal: '500', tx: '0xdis' }]);
+    const again = world(claimed(), { paid: { '0xdis': 500n } });
+    expect(await disburseLoan(again.d, 'd1', BUYER)).toBe('already');
+    expect(again.state.audits).toEqual([]);
+  });
+
+  it('pays in all the same when the missing LOAN_DISBURSED cannot be looked for or written: it is said', async () => {
+    const w = world(claimed(), { paid: { '0xdis': 500n } });
+    w.d.disbursedAudited = async () => { throw new Error('db down'); };
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('already');
+    expect(w.state.warnings).toEqual([expect.stringMatching(/LOAN_DISBURSED/)]);
+    const v = world(claimed(), { paid: { '0xdis': 500n }, disbursedAudited: false });
+    v.d.audit = async () => { throw new Error('db down'); };
+    expect(await disburseLoan(v.d, 'd1', BUYER)).toBe('already');
+    expect(v.state.warnings).toEqual([expect.stringMatching(/LOAN_DISBURSED/)]);
   });
 
   it('pays in all the same when writing the delivery down fails: it is read from the chain again later', async () => {

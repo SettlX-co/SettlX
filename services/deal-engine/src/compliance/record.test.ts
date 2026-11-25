@@ -3,6 +3,14 @@
 // and goes to. Read from a stand-in repository; no database is touched.
 jest.mock('../db/client', () => ({ db: {}, schema: {} }));
 jest.mock('../securex.service', () => ({ securex: () => null }));
+/** The deal's loans and their repayments, as the loan store answers them (loans/store.ts). */
+const mockLoanRows: { loans: unknown[]; repayments: Record<string, unknown[]> } = { loans: [], repayments: {} };
+jest.mock('../loans/store', () => ({
+  loanStore: {
+    allOfDeal: async () => mockLoanRows.loans,
+    repayments: async (loanId: string) => mockLoanRows.repayments[loanId] ?? [],
+  },
+}));
 
 import { complianceSnapshot } from './record';
 import type { DealRepository } from '../deal.repository';
@@ -103,5 +111,39 @@ describe("complianceSnapshot: a back-to-back sale's fee", () => {
   it('an ordinary deal keeps its fee as stored, with no back-to-back line', async () => {
     const s: any = await complianceSnapshot(repo({ ...deal, feeBps: 200, b2bFeeBps: 0, feeAmount: '20.0000000' }), 'd1');
     expect(s.amounts).toMatchObject({ feeBps: 200, b2bFeeBps: 0, fee: '20.0000000', b2bFee: null });
+  });
+});
+
+describe('complianceSnapshot: a SettlX loan on the deal', () => {
+  // The loan and its repayments outlive the deal's erasure (deal loans §4); the record carries them while the deal is there.
+  const at = new Date('2026-12-01T00:00:00Z');
+  const secure = { ...deal, privacy: 'SECURE', rail: 'CRYPTO', currency: null };
+  afterEach(() => { mockLoanRows.loans = []; mockLoanRows.repayments = {}; });
+
+  it('keeps every loan the deal had, its terms, its dates, its transfer and each repayment', async () => {
+    mockLoanRows.loans = [
+      { id: 'l0', borrowerId: 'b1', status: 'DECLINED', requestedAmount: 300n, principal: null, aprBps: null, termDays: 30,
+        requestedAt: at, offeredAt: null, offeredBy: null, acceptedAt: null, disbursedAt: null, dueAt: null, closedAt: at,
+        disburseTx: null, note: 'sealed reason' },
+      { id: 'l1', borrowerId: 'b1', status: 'REPAID', requestedAmount: 500n, principal: 400n, aprBps: 1200, termDays: 30,
+        requestedAt: at, offeredAt: at, offeredBy: 'op', acceptedAt: at, disbursedAt: at, dueAt: at, closedAt: at,
+        disburseTx: '0xdis', note: null },
+    ];
+    mockLoanRows.repayments = { l1: [{ amount: 410n, interestPart: 10n, principalPart: 400n, excess: 0n, source: 'DEPOSIT', ref: 'deposit:dep1', tx: '0xm', createdAt: at }] };
+    const s: any = await complianceSnapshot(repo(secure), 'd1');
+    expect(s.loans).toEqual([
+      { id: 'l0', borrowerId: 'b1', status: 'DECLINED', requestedAmount: '300', principal: null, aprBps: null, termDays: 30,
+        requestedAt: at, offeredAt: null, offeredBy: null, acceptedAt: null, disbursedAt: null, dueAt: null, closedAt: at,
+        disburseTx: null, repayments: [] },
+      { id: 'l1', borrowerId: 'b1', status: 'REPAID', requestedAmount: '500', principal: '400', aprBps: 1200, termDays: 30,
+        requestedAt: at, offeredAt: at, offeredBy: 'op', acceptedAt: at, disbursedAt: at, dueAt: at, closedAt: at,
+        disburseTx: '0xdis',
+        repayments: [{ amount: '410', interestPart: '10', principalPart: '400', excess: '0', source: 'DEPOSIT', ref: 'deposit:dep1', tx: '0xm', at }] },
+    ]);
+  });
+
+  it('has none on a deal never financed', async () => {
+    const s: any = await complianceSnapshot(repo(secure), 'd1');
+    expect(s.loans).toEqual([]);
   });
 });

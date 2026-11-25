@@ -261,3 +261,15 @@ describe('a back-to-back pair not over', () => {
     }
   });
 });
+
+describe('a deal with a loan', () => {
+  const nothing = { orders: [], topUps: [] };
+  it('waits while a loan is accepted and not paid in yet', () => {
+    expect(owedBeforeErase({ ...nothing, loans: [{ status: 'ACCEPTED' }] } as any)).toBe('a loan on the deal is accepted and not paid in yet');
+  });
+  it('does not wait on a loan paid in, repaid, or never taken', () => {
+    for (const status of ['DISBURSED', 'OVERDUE', 'REPAID', 'WRITTEN_OFF', 'DECLINED', 'CANCELLED']) {
+      expect(owedBeforeErase({ ...nothing, loans: [{ status }] } as any)).toBeNull();
+    }
+  });
+});

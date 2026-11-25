@@ -63,6 +63,11 @@ export interface DisburseDeps {
     send(to: string, amount: bigint, record: (s: Sent) => Promise<void>, nonce?: number): Promise<string>;
   };
   audit(type: string, payload: Record<string, unknown>): Promise<void>;
+  /**
+   * Whether the platform log holds the loan's LOAN_DISBURSED (DealRepository.platformAuditHas): an attempt that paid
+   * it in and stopped before writing it leaves it to the attempt that finds the money delivered.
+   */
+  disbursedAudited(loanId: string): Promise<boolean>;
   now(): Date;
   /** Wait `ms` (DISBURSE_RECHECK_MS before a FAILED transfer is replaced). */
   pause(ms: number): Promise<void>;
@@ -146,8 +151,23 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
       loanId: id, dealId, tx, error: String(e),
     });
   });
+  // Found delivered by a later attempt: the LOAN_DISBURSED the attempt that sent it did not write (it stopped after
+  // the broadcast) is written now, once. Neither the look nor the write fails the funding: the money is there.
+  const disbursedAudit = async (tx: string) => {
+    try {
+      if (await d.disbursedAudited(loan.id)) return;
+      await d.audit('LOAN_DISBURSED', { loanId: loan.id, dealId, principal: principal.toString(), tx });
+    } catch (e) {
+      d.warn('the loan was found paid in and its LOAN_DISBURSED could not be looked for or written', {
+        loanId: loan.id, dealId, tx, error: String(e),
+      });
+    }
+  };
   const already = async (): Promise<'already'> => {
-    if (loan.disburseTx) await written(loan.id, loan.disburseTx);
+    if (loan.disburseTx) {
+      await written(loan.id, loan.disburseTx);
+      await disbursedAudit(loan.disburseTx);
+    }
     return 'already';
   };
 

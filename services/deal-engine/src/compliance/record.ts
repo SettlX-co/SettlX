@@ -7,6 +7,7 @@ import { secretOrUndefined } from '../secrets';
 import { ethers } from 'ethers';
 import { securex } from '../securex.service';
 import { feeLines } from '../b2b/purchase';
+import { loanStore } from '../loans/store';
 
 /**
  * The compliance record of a deal: what anti-money-laundering rules require
@@ -96,6 +97,17 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
   // Rail amounts are kept in the SecureX token's base units; the record says them in money.
   const decimals = await securex()?.sx.tokenDecimals().catch(() => null);
   const money = (v: string | null | undefined) => (v == null || decimals == null ? v ?? null : ethers.formatUnits(BigInt(v), decimals));
+  // A SettlX loan on the deal and every repayment (deal loans §4): the loan outlives the deal's erasure.
+  const loans = await Promise.all((await loanStore.allOfDeal(dealId)).map(async (l) => ({
+    id: l.id, borrowerId: l.borrowerId, status: l.status,
+    requestedAmount: money(l.requestedAmount.toString()), principal: l.principal == null ? null : money(l.principal.toString()),
+    aprBps: l.aprBps, termDays: l.termDays, requestedAt: l.requestedAt, offeredAt: l.offeredAt, offeredBy: l.offeredBy,
+    acceptedAt: l.acceptedAt, disbursedAt: l.disbursedAt, dueAt: l.dueAt, closedAt: l.closedAt, disburseTx: l.disburseTx,
+    repayments: (await loanStore.repayments(l.id)).map((r) => ({
+      amount: money(r.amount.toString()), interestPart: money(r.interestPart.toString()), principalPart: money(r.principalPart.toString()),
+      excess: money(r.excess.toString()), source: r.source, ref: r.ref, tx: r.tx, at: r.createdAt,
+    })),
+  })));
   return {
     deal: {
       id: deal.id, reference: deal.reference, state: deal.state, settlementChain: deal.settlementChain,
@@ -151,6 +163,7 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
         status: w.status, burnTx: w.burnTx, payTx: w.payTx, ref: w.redemptionRef, requestedAt: w.createdAt,
       })),
     },
+    loans,
     takenAt: new Date().toISOString(),
   };
 }
@@ -188,7 +201,10 @@ export async function staleComplianceDeals(limit = 50): Promise<string[]> {
         OR EXISTS (SELECT 1 FROM deposit_intents i WHERE i.deal_id = d.id AND i.created_at > c.updated_at)
         OR EXISTS (SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits r ON r.intent_id = i.id
                    WHERE i.deal_id = d.id AND r.created_at > c.updated_at)
-        OR EXISTS (SELECT 1 FROM securex_withdrawals w WHERE w.deal_id = d.id AND w.updated_at > c.updated_at))))
+        OR EXISTS (SELECT 1 FROM securex_withdrawals w WHERE w.deal_id = d.id AND w.updated_at > c.updated_at)
+        OR EXISTS (SELECT 1 FROM deal_loans l WHERE l.deal_id = d.id AND l.updated_at > c.updated_at)
+        OR EXISTS (SELECT 1 FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
+                   WHERE l.deal_id = d.id AND r.created_at > c.updated_at))))
     LIMIT ${limit}`);
   return (rows as any[]).map((r) => r.id);
 }

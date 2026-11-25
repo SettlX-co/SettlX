@@ -2,10 +2,12 @@ import { hotBalance, hotWallet, transferFromHotRecorded, transferStanding } from
 import type { DealRepository } from '../deal.repository';
 import type { DisburseDeps } from './disburse';
 import { lenderPaidIn, lenderWallet } from './lender-wallet';
+import { recordDepositRepayment } from './repay';
 import {
   claimRepaymentTransfer, finishRepaymentTransfer, loanStore, markLoanDelivered, recordRepaymentTransfer, repaymentsToTransfer,
-  requeueRepaymentTransfer,
+  requeueRepaymentTransfer, unrecordedLoanDeposits,
 } from './store';
+import type { LoansTickDeps } from './tick';
 import type { RepayTransferDeps } from './transfers';
 
 type Audit = Pick<DealRepository, 'recordAudit'>;
@@ -15,7 +17,10 @@ export const loanAudit = (repo: Audit) => async (type: string, payload: Record<s
   await repo.recordAudit(null, 'system', type, payload);
 };
 
-export function liveDisburseDeps(repo: Audit, warn: (msg: string, detail?: unknown) => void = (m, x) => console.warn(m, x)): DisburseDeps {
+export function liveDisburseDeps(
+  repo: Pick<DealRepository, 'recordAudit' | 'platformAuditHas'>,
+  warn: (msg: string, detail?: unknown) => void = (m, x) => console.warn(m, x),
+): DisburseDeps {
   const lw = lenderWallet();
   return {
     loan: (dealId) => loanStore.ofDeal(dealId),
@@ -34,8 +39,31 @@ export function liveDisburseDeps(repo: Audit, warn: (msg: string, detail?: unkno
       send: (to, amount, record, nonce) => transferFromHotRecorded(lw, to, amount, record, { nonce }),
     },
     audit: loanAudit(repo),
+    disbursedAudited: (loanId) => repo.platformAuditHas('LOAN_DISBURSED', { loanId }),
     now: () => new Date(),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
+/**
+ * The loans pass (loans/tick.ts), from railsTick. A loan paid out whose transfer never landed is read on the lender
+ * wallet; without one, nothing can be read and it is left as it is.
+ */
+export function liveLoansTickDeps(repo: Audit, log: (m: string, d?: unknown) => void): LoansTickDeps {
+  const lw = lenderWallet();
+  return {
+    markOverdue: (now) => loanStore.markOverdue(now),
+    cancelStale: () => loanStore.cancelStale(),
+    undelivered: () => loanStore.undelivered(),
+    standing: lw && ((s) => transferStanding(lw, s)),
+    closeUndelivered: (id, tx, note, now) => loanStore.closeUndelivered(id, tx, note, now),
+    pause: (ms) => new Promise((r) => setTimeout(r, ms)),
+    unrecordedDeposits: () => unrecordedLoanDeposits(),
+    recordDeposit: (c, now) => recordDepositRepayment(c, now),
+    transfers: liveTransferDeps(log),
+    audit: loanAudit(repo),
+    now: () => new Date(),
+    log,
   };
 }
 

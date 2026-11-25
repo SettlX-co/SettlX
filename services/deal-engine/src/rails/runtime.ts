@@ -19,6 +19,8 @@ import {
 import { forgetDeal } from '../accounts/ledger';
 import { loanDeliveredTo, LoanReturnWaitingError, repayFromPublicReturn } from '../loans/repay';
 import { collectRefsRepaid } from '../loans/store';
+import { liveLoansTickDeps } from '../loans/live';
+import { loansTick } from '../loans/tick';
 import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
@@ -371,6 +373,9 @@ export async function railsTick(repo: DealRepository, log: Log) {
   // Public deals: what they released or returned goes to the parties' own
   // wallets on the deal's chain, queued for the payer above (next pass).
   try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log, decimals)); } catch (e) { log('public payouts pass failed', String(e)); }
+  // Deal loans: overdue loans (hourly), loans their deal left behind or whose transfer never landed, deposits minted
+  // to the lender wallet, repayments moved from the hot wallet to it.
+  try { await loansTick(liveLoansTickDeps(repo, log)); } catch (e) { log('loans pass failed', String(e)); }
   // Public fiat deals: issue what the banks confirmed, wire out what the deals
   // released or returned, burn or re-issue what the banks sent or got back (fiat/runtime).
   try { await fiatTick(repo, log); } catch (e) { log('fiat pass failed', String(e)); }

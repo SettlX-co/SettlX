@@ -92,8 +92,16 @@ export interface LoanStore {
   financedPrincipal(dealId: string): Promise<bigint>;
   /** DISBURSED loans past their due date become OVERDUE; the ones that did. */
   markOverdue(now: Date): Promise<DealLoan[]>;
-  /** Loans their deal left behind (interpretation 9); the ones cancelled. */
+  /** Loans their deal left behind (interpretation 9); the ones cancelled. Never a loan paid out (closeUndelivered). */
   cancelStale(): Promise<DealLoan[]>;
+  /** Loans paid out (DISBURSED, OVERDUE) not seen delivered, each with its deal's state (null: no deal row). */
+  undelivered(): Promise<Array<{ loan: DealLoan; dealState: string | null }>>;
+  /**
+   * A loan paid out whose transfer never landed, on a deal that will not be funded with it (loans/tick.ts): CANCELLED,
+   * closed now, with `note`, compare-and-set on what the pass read: still paid out, not seen delivered, and its
+   * transfer still `tx` (null: still none written down). Null when it did not apply.
+   */
+  closeUndelivered(id: string, tx: string | null, note: string, now: Date): Promise<DealLoan | null>;
   totals(): Promise<{ outstandingPrincipal: bigint; interestEarned: bigint; acceptedPrincipal: bigint; depositExcess: bigint }>;
 }
 
@@ -231,6 +239,26 @@ export const loanStore: LoanStore = {
       RETURNING l.id`);
     const ids = (rows as unknown as Array<{ id: string }>).map((r) => r.id);
     return (await Promise.all(ids.map((id) => loanStore.byId(id)))).filter((l): l is DealLoan => !!l);
+  },
+
+  async undelivered() {
+    const rows = await db.select({ loan: schema.dealLoans, dealState: schema.deals.state }).from(schema.dealLoans)
+      .leftJoin(schema.deals, eq(schema.deals.id, schema.dealLoans.dealId))
+      .where(and(inArray(schema.dealLoans.status, [...OUTSTANDING]), isNull(schema.dealLoans.deliveredAt)));
+    return Promise.all(rows.map(async (r) => ({ loan: (await opened(r.loan))!, dealState: r.dealState ?? null })));
+  },
+
+  async closeUndelivered(id, tx, note, now) {
+    const current = await loanStore.byId(id);
+    if (!current) return null;
+    const sealed = await sealRow(keys(), 'deal_loans', { id, borrowerId: current.borrowerId, note });
+    const [r] = await db.update(schema.dealLoans).set({
+      status: 'CANCELLED', closedAt: now, updatedAt: now, note: (sealed as unknown as { note: string | null }).note,
+    }).where(and(
+      eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...OUTSTANDING]), isNull(schema.dealLoans.deliveredAt),
+      tx === null ? isNull(schema.dealLoans.disburseTx) : eq(schema.dealLoans.disburseTx, tx),
+    )).returning();
+    return opened(r);
   },
 
   async totals() {

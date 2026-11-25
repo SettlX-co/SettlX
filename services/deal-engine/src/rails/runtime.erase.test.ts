@@ -24,6 +24,11 @@ jest.mock('../accounts/ledger', () => ({
   forgetDeal: async (id: string) => { calls.push(`forget ${id}`); },
 }));
 jest.mock('../securex.service', () => ({ securex: () => null }));
+// The snapshot reads the deal's loans from the loan store: none on this pair.
+jest.mock('../loans/store', () => {
+  const actual = jest.requireActual('../loans/store');
+  return { ...actual, loanStore: { ...actual.loanStore, allOfDeal: async () => [], repayments: async () => [] } };
+});
 
 import { eraseTick } from './runtime';
 import type { DealRepository } from '../deal.repository';
