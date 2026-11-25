@@ -38,6 +38,7 @@ async function saleForPurchase(d: B2bRouteDeps, sale: any): Promise<SaleForPurch
   return {
     state: sale.state, settlementChain: sale.settlementChain ?? null, buyerId: sale.buyerId, sellerId: sale.sellerId,
     rail: sale.rail, currency: sale.currency ?? null, totalAmount: String(sale.totalAmount), feeBps: Number(sale.feeBps),
+    b2bRole: sale.b2bRole ?? null,
     milestones: ms.map((m: any) => ({ seq: m.seq, pct: Number(m.pct), title: m.title })),
   };
 }

@@ -1,5 +1,7 @@
 import { normaliseWallet, walletValidForChain, type BankAccountRef, type ModeCode } from '../modes';
-import { PAIR_LOCKED, PURCHASE_DISPUTED, PURCHASE_MANAGED, PURCHASE_NOT_ACCEPTED, type B2bRefusal } from './refusals';
+import {
+  PAIR_LOCKED, PURCHASE_DISPUTED, PURCHASE_MANAGED, PURCHASE_NOT_ACCEPTED, SALE_WITHDRAWAL_REFUSED, type B2bRefusal,
+} from './refusals';
 
 /** How the supplier is paid, fixed when they accept (spec §2 "Supplier acceptance"). */
 export type SupplierChannel = 'ACCOUNT' | 'WALLET' | 'WIRE';
@@ -55,6 +57,23 @@ export function purchaseCancelRefusal(saleState: string): B2bRefusal | null {
 /** A purchase deal has no escrow and follows its sale: the steps that need one, or edit its milestones, do not apply. */
 export function managedRefusal(deal: { b2bRole?: string | null } | null | undefined): B2bRefusal | null {
   return deal?.b2bRole === 'PURCHASE' ? PURCHASE_MANAGED : null;
+}
+
+/** What a party does with their deal address on SecureX: register its key, deposit, give the return permit, withdraw. */
+export type DealAddressStep = 'KEY' | 'DEPOSIT' | 'PERMIT' | 'WITHDRAW';
+
+/**
+ * The deal-address steps a pair refuses. A purchase holds no money and has no escrow: nothing is ever paid to its
+ * addresses, so none of them is opened, funded or permitted, and its eraser reads no balance there. On a sale, the
+ * trader's address holds the supplier's money until the split collects it: never withdrawn by the trader, whatever
+ * the sale's privacy. The trader's key and return permit are what that collection needs; the end buyer's side is an
+ * ordinary buyer's.
+ */
+export function dealAddressRefusal(
+  deal: { b2bRole?: string | null } | null | undefined, party: 'BUYER' | 'SELLER' | null, step: DealAddressStep,
+): B2bRefusal | null {
+  if (deal?.b2bRole === 'PURCHASE') return PURCHASE_MANAGED;
+  return step === 'WITHDRAW' && deal?.b2bRole === 'SALE' && party === 'SELLER' ? SALE_WITHDRAWAL_REFUSED : null;
 }
 
 /**

@@ -86,7 +86,7 @@ describe('POST /v1/deals/:id/purchase', () => {
 
   const SUPPLIER = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92';
 
-  function world(over: { trader?: boolean; linkOk?: boolean } = {}) {
+  function world(over: { trader?: boolean; linkOk?: boolean; sale?: Record<string, unknown> } = {}) {
     const calls: Array<[string, ...unknown[]]> = [];
     const deps = {
       repo: {
@@ -109,7 +109,7 @@ describe('POST /v1/deals/:id/purchase', () => {
       requireSettlx: async () => {},
       requireStepUp: async () => true,
       personView: async () => ({}),
-      loadDealForCaller: async () => SALE,
+      loadDealForCaller: async () => ({ ...SALE, ...over.sale }),
       decimals: async () => 6,
       newReference: () => 'SX-261124-TEST',
       emptyContext: {},
@@ -152,6 +152,14 @@ describe('POST /v1/deals/:id/purchase', () => {
   it('refuses an amount above its tranche with B2B_MARGIN_NEGATIVE', async () => {
     const res = await post(world().deps, { ...BODY, amounts: [{ seq: 1, amount: '700.00' }, { seq: 2, amount: '350.00' }] });
     expect(res.json().code).toBe('B2B_MARGIN_NEGATIVE');
+  });
+
+  it('refuses to buy for a purchase deal (its seller, the supplier, is a trader too) and creates nothing', async () => {
+    const w = world({ sale: { b2bRole: 'PURCHASE' } });
+    const res = await post(w.deps, BODY);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('B2B_SALE_NOT_LINKABLE');
+    expect(w.calls).toEqual([]);
   });
 
   it('cancels the purchase it made when the sale was linked or moved on meanwhile', async () => {

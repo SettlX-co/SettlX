@@ -1,4 +1,4 @@
-import { checkPurchaseAccept, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal, settlxReleaseRefusal } from './lifecycle';
+import { checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal,purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal, settlxReleaseRefusal } from './lifecycle';
 
 const ACCOUNT = { id: 'acc-1', userId: 'supplier', currency: 'EUR', verified: true };
 const SECURE = { userId: 'supplier', mode: 'SECURE' as const };
@@ -74,6 +74,30 @@ describe('the pair before activation', () => {
     expect(managedRefusal({ b2bRole: 'PURCHASE' })?.code).toBe('B2B_PURCHASE_MANAGED');
     expect(managedRefusal({ b2bRole: 'SALE' })).toBeNull();
     expect(managedRefusal({ b2bRole: null })).toBeNull();
+  });
+});
+
+describe('the deal addresses of a pair', () => {
+  it('a purchase holds no money: no deal key, deposit, return permit or withdrawal on it, for either party', () => {
+    for (const step of ['KEY', 'DEPOSIT', 'PERMIT', 'WITHDRAW'] as const) {
+      for (const party of ['BUYER', 'SELLER', null] as const) {
+        expect(dealAddressRefusal({ b2bRole: 'PURCHASE' }, party, step)?.code).toBe('B2B_PURCHASE_MANAGED');
+      }
+    }
+  });
+
+  it("the trader never withdraws from a sale's address: it holds the supplier's money until the split collects it", () => {
+    expect(dealAddressRefusal({ b2bRole: 'SALE' }, 'SELLER', 'WITHDRAW')).toEqual(expect.objectContaining({ status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED' }));
+    // Their key and their return permit are what the split needs; the end buyer is an ordinary buyer.
+    for (const step of ['KEY', 'PERMIT', 'DEPOSIT'] as const) expect(dealAddressRefusal({ b2bRole: 'SALE' }, 'SELLER', step)).toBeNull();
+    for (const step of ['KEY', 'PERMIT', 'DEPOSIT', 'WITHDRAW'] as const) expect(dealAddressRefusal({ b2bRole: 'SALE' }, 'BUYER', step)).toBeNull();
+  });
+
+  it('an ordinary deal is never refused here', () => {
+    for (const step of ['KEY', 'DEPOSIT', 'PERMIT', 'WITHDRAW'] as const) {
+      expect(dealAddressRefusal({ b2bRole: null }, 'SELLER', step)).toBeNull();
+      expect(dealAddressRefusal({}, 'BUYER', step)).toBeNull();
+    }
   });
 });
 

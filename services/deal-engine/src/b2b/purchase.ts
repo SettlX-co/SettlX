@@ -16,6 +16,8 @@ export const B2B_FEE_CAP_BPS = 1000;
 export interface SaleForPurchase {
   state: string; settlementChain: string | null; buyerId: string | null; sellerId: string | null;
   rail: string; currency: string | null; totalAmount: string; feeBps: number;
+  /** A purchase deal is never a sale: its seller may be a trader too (spec §1: SettlX's own account is one). */
+  b2bRole?: string | null;
   milestones: Array<{ seq: number; pct: number; title: string }>;
 }
 export interface SupplierForPurchase { userId: string; rails: 'FIAT' | 'CRYPTO' | 'BOTH'; currencies: string[] }
@@ -82,7 +84,9 @@ export function checkPurchase(i: {
   sale: SaleForPurchase; hasLiveLink: boolean; callerIsTrader: boolean; callerId: string;
   supplier: SupplierForPurchase | null; amounts: unknown; decimals: number;
 }): Lines {
-  if (i.sale.state !== 'PROPOSED' || i.sale.settlementChain !== 'securex' || i.hasLiveLink) return { ok: false, refusal: SALE_NOT_LINKABLE };
+  if (i.sale.state !== 'PROPOSED' || i.sale.settlementChain !== 'securex' || i.hasLiveLink || i.sale.b2bRole === 'PURCHASE') {
+    return { ok: false, refusal: SALE_NOT_LINKABLE };
+  }
   if (!i.callerIsTrader) return { ok: false, refusal: TRADER_REQUIRED };
   if (!i.supplier || i.supplier.userId === i.sale.buyerId || i.supplier.userId === i.callerId) return { ok: false, refusal: SUPPLIER_INVALID };
   const lines = checkAmounts(i.sale, i.amounts, i.decimals);

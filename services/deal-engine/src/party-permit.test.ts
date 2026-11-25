@@ -86,4 +86,18 @@ describe('the payout and refund permit gate', () => {
     if (!buyer.ok) expect(buyer.error).toMatch(/bank account/);
     expect(await checkPartyPermit(pubFiat, 'BUYER', { signature: '0xsig', deadline: '9999999999' }, fake().deps)).toEqual({ ok: true });
   });
+
+  it("the trader accepts a secure back-to-back sale only with the return permit the split's collection needs", async () => {
+    const secureSale = { privacy: 'SECURE', rail: 'CRYPTO', chain: null, b2bRole: 'SALE' };
+    const none = await checkPartyPermit(secureSale, 'SELLER', undefined, fake().deps);
+    expect(none).toEqual(expect.objectContaining({ ok: false, status: 409, code: 'B2B_RETURN_PERMIT_REQUIRED' }));
+    if (!none.ok) expect(none.error).toMatch(/return permit/);
+    const f = fake();
+    expect(await checkPartyPermit(secureSale, 'SELLER', { signature: '0xsig', deadline: '9' }, f.deps)).toEqual({ ok: true });
+    expect(f.applied).toHaveLength(1);
+    expect(await checkPartyPermit(secureSale, 'SELLER', undefined, fake({ collectable: true }).deps)).toEqual({ ok: true });
+    // Nothing on this deployment can collect it: refused, never accepted with the address left uncollectable.
+    expect(await checkPartyPermit(secureSale, 'SELLER', undefined, fake({ payoutReady: false }).deps))
+      .toEqual(expect.objectContaining({ ok: false, code: 'PUBLIC_FUNDING_NOT_READY' }));
+  });
 });

@@ -55,6 +55,11 @@ export const PURCHASE_MANAGED: B2bRefusal = {
 export const PAIR_LOCKED: B2bRefusal = {
   status: 409, code: 'B2B_PAIR_LOCKED', error: 'you accepted the sale: its purchase can no longer be cancelled on its own',
 };
+/** The trader's sale address holds the supplier's money until the split collects it (b2b/sale-split.ts). */
+export const SALE_WITHDRAWAL_REFUSED: B2bRefusal = {
+  status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED',
+  error: "a back-to-back sale's tranches are collected by SettlX, your supplier paid first and you the rest: they are not withdrawn from the deal address",
+};
 export const NOT_DISPUTED: B2bRefusal = { status: 409, error: 'this milestone is not disputed' };
 
 /** Sends a refusal as every route of this module does: `{ error, code? }`. */

@@ -92,7 +92,10 @@ import { registerB2bRoutes } from './b2b/routes';
 import { partyAllows } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
-import { checkPurchaseAccept, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal, settlxReleaseRefusal } from './b2b/lifecycle';
+import {
+  checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
+  settlxReleaseRefusal,
+} from './b2b/lifecycle';
 import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
@@ -2474,7 +2477,8 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // moment to give theirs. Accepting moves no money: funding comes at
   // finalisation.
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
-  // A public crypto deal: the seller's payout permit, given once, now.
+  // A public deal: the seller's payout permit, given once, now. A back-to-back sale, secure too: the trader's
+  // return permit, without which the split could never collect a tranche and pay the supplier (modes-guards.ts).
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
   // The payout stamp, the acceptance and the transition, in one transaction.
   try { await repo.sellerAccept(id, accepted.stamp); }
@@ -5123,6 +5127,10 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
       replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!), await wireExpected()),
     });
     if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
+    // After the party check: a purchase deal's existence is its parties' to learn. It has no escrow and holds no money,
+    // so it has no deal address (b2b/lifecycle.ts).
+    const managed = dealAddressRefusal(deal, null, 'KEY');
+    if (managed) return sendRefusal(reply, managed);
   }
   const row = await repo.registerSigningKey({
     // The validated, checksummed record -- never the caller's object. Storing
@@ -5291,6 +5299,9 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  // A purchase holds no money: its sale's escrow pays the supplier (b2b/lifecycle.ts).
+  const managed = dealAddressRefusal(deal, 'BUYER', 'DEPOSIT');
+  if (managed) return sendRefusal(reply, managed);
   if (deal.state === 'CANCELLED') return reply.code(409).send({ error: 'this deal is cancelled: nothing more can be paid into it' });
   // A fiat deal is funded by wire only, never by a crypto deposit.
   if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
@@ -6399,10 +6410,13 @@ app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asyn
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
   const party = partyOf(u, deal);
+  const managed = dealAddressRefusal(deal, party, 'PERMIT');
+  if (managed) return sendRefusal(reply, managed);
   if (chainOf(deal) !== 'securex' || !hotWallet() || !party) return reply.send({ needed: false });
   // The permit is in the deal's token: a fiat deal's address holds its currency's mirror.
   const hw = (await dealChain(deal)).hw!;
-  const kind = permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
+  // A secure back-to-back sale's trader is credited the rest of each split to their account: a return, as on any secure deal.
+  const kind = deal.privacy === 'PUBLIC' && permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   if (await canCollect(hw, holder)) return reply.send({ needed: false, kind, address: holder });
@@ -6414,6 +6428,8 @@ app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asy
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
+  const managed = dealAddressRefusal(deal, partyOf(u, deal), 'PERMIT');
+  if (managed) return sendRefusal(reply, managed);
   if (chainOf(deal) !== 'securex' || !hotWallet() || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
   const hw = (await dealChain(deal)).hw!;
   const holder = await dealKeyAddress(u.userId, deal.id);
@@ -6537,12 +6553,19 @@ app.get('/v1/securex/escrow/:escrowId', { preHandler: requireAuth }, async (req,
   });
 });
 
-/** What withdrawing from my deal address would take, for me to sign. */
-async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown) {
+/**
+ * What withdrawing from my deal address would take, for me to sign. `moving`: the terms, the signature and the
+ * withdrawal itself; the listing (my balance and withdrawals) moves nothing.
+ */
+async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown, moving = true) {
   const u = req.user;
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return null;
+  // A pair (b2b/lifecycle.ts): a purchase's addresses hold nothing; the trader's sale address holds the supplier's
+  // money until the split collects it, so it is never withdrawn by the trader.
+  const paired = dealAddressRefusal(deal, partyOf(u, deal), moving ? 'WITHDRAW' : 'KEY');
+  if (paired) { sendRefusal(reply, paired); return null; }
   // A public deal's money leaves only as its payouts and refunds, to the
   // stamped wallets on its own chain: never to a destination or rail chosen here.
   if (dealWithdrawalRefused(deal)) {
@@ -6633,7 +6656,8 @@ async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigi
 
 /** My balance on this deal, what each rail can take, the split to propose, and my withdrawals. */
 app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
-  const t = await withdrawalTerms(req, reply);
+  // A listing: the trader of a back-to-back sale still reads their address (its balance says when it may be erased).
+  const t = await withdrawalTerms(req, reply, undefined, false);
   if (!t) return;
   const rows = (await repo.dealWithdrawals(t.deal.id)).filter((w) => w.userId === t.u.userId);
   const f = (x: string | bigint) => ethers.formatUnits(BigInt(x), t.env.decimals);

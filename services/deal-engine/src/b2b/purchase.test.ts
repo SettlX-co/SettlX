@@ -27,6 +27,11 @@ describe('checking a purchase against its sale, in the spec order', () => {
     expect(code(checkPurchase({ ...base, hasLiveLink: true, amounts }))).toBe('B2B_SALE_NOT_LINKABLE');
   });
 
+  it('a purchase deal, whose seller may be a trader too, is never bought for as a sale: B2B_SALE_NOT_LINKABLE', () => {
+    expect(code(checkPurchase({ ...base, sale: { ...SALE, b2bRole: 'PURCHASE' }, amounts }))).toBe('B2B_SALE_NOT_LINKABLE');
+    expect(checkPurchase({ ...base, sale: { ...SALE, b2bRole: null }, amounts }).ok).toBe(true);
+  });
+
   it('a caller who is not a trader: TRADER_REQUIRED', () => {
     expect(code(checkPurchase({ ...base, callerIsTrader: false, amounts }))).toBe('TRADER_REQUIRED');
   });

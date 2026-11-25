@@ -334,7 +334,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       await reload();
     } catch (e: any) {
       const r = modeRefusal(e, t, 'accept');
-      if (r) setAcceptRefusal(r); else setAcceptErr(inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
+      // A linked sale's own refusals (its purchase not accepted yet, the trader's return permit) are back-to-back words.
+      if (r) setAcceptRefusal(r); else setAcceptErr(b2bRefusal(e, t) ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
     } finally {
       setAcceptBusy(false);
     }
@@ -859,7 +860,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         ? <PublicDealPanel deal={deal} me={me} finalise={finalise} busy={busy} onApprove={approveFunding} />
         : <RailsPanel deal={deal} me={me} />)}
 
-      {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED')) && (
+      {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED' && !purchase)) && (
         <B2bSalePanel deal={deal} milestones={milestones} me={me} onReload={reload} onOpenDeal={onOpenDeal} />
       )}
       {purchase && (

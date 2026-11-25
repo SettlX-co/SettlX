@@ -2286,7 +2286,8 @@ export class DealRepository {
   async linkPurchase(i: { saleId: string; purchaseId: string; traderId: string; b2bFeeBps: number }): Promise<boolean> {
     return db.transaction(async (tx) => {
       const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, i.saleId)).for('update');
-      if (!sale || sale.state !== 'PROPOSED') return false;
+      // A purchase deal is never made a sale: its supplier may be a trader too (b2b/purchase.ts checkPurchase).
+      if (!sale || sale.state !== 'PROPOSED' || sale.b2bRole === 'PURCHASE') return false;
       const [live] = await tx.select({ id: schema.dealLinks.id }).from(schema.dealLinks)
         .where(and(eq(schema.dealLinks.saleDealId, i.saleId), sql`${schema.dealLinks.state} <> 'CANCELLED'`)).limit(1);
       if (live) return false;

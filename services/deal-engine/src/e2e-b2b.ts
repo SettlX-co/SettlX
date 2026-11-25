@@ -303,11 +303,15 @@ async function permit(p: Person, dealId: string) {
   return { signature: await w.signTypedData(r.payload.domain, r.payload.types, r.payload.value), deadline: r.deadline };
 }
 
-/** The trader accepts the sale: the activation signature, and on a public sale the payout channel (`extra`) and the payout permit. */
-async function traderAccepts(trader: Person, saleId: string, extra: Record<string, unknown> = {}, publicSale = false) {
+/**
+ * The trader accepts the sale: the activation signature, on a public sale the payout channel (`extra`), and the
+ * return permit the split collects their address with (a public sale's payout permit), without which the server
+ * refuses the acceptance (B2B_RETURN_PERMIT_REQUIRED, PAYOUT_PERMIT_REQUIRED). `withPermit` false leaves it out.
+ */
+async function traderAccepts(trader: Person, saleId: string, extra: Record<string, unknown> = {}, withPermit = true) {
   await registerKey(trader.s, trader.vault, saleId);
   const { signature } = await signStep(trader.s, trader.vault, saleId, 'activate');
-  const payoutPermit = publicSale ? await permit(trader, saleId) : undefined;
+  const payoutPermit = withPermit ? await permit(trader, saleId) : undefined;
   return answer(trader.s, 'POST', `/v1/deals/${saleId}/accept`, { signature, ...extra, ...(payoutPermit ? { payoutPermit } : {}) });
 }
 
@@ -363,12 +367,19 @@ async function securePair(op: Session, tag: string, supplierMode: 'SECURE' | 'PU
   const channel = (await repo.linkOfPurchase(purchaseId))?.supplierChannel;
   check(`the supplier is paid ${wallet ? 'to their wallet (WALLET)' : 'into their SecureX account (ACCOUNT)'}`, channel === (wallet ? 'WALLET' : 'ACCOUNT'), String(channel));
   const p: Pair = { buyer, trader, supplier, saleId, purchaseId, baseFeeBps, wallet };
-  await must('the trader accepts the sale', traderAccepts(trader, saleId), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
-  // The account sweep collects the trader's deal address with their return permit, given once.
-  const rp = await permit(trader, saleId);
-  if (rp) await trader.s.call('POST', `/v1/deals/${saleId}/securex/return-permit`, rp);
+  // The account sweep collects the trader's deal address with their return permit: the acceptance requires it.
+  await refusedWith('the trader cannot accept the sale without the return permit the split collects with', 409, 'B2B_RETURN_PERMIT_REQUIRED',
+    traderAccepts(trader, saleId, {}, false));
+  await must('the trader accepts the sale with their return permit', traderAccepts(trader, saleId), (r) => r.status === 200 && r.body?.state === 'ACCEPTED');
   if (beforeFinalise) await beforeFinalise(p);
   await registerKey(buyer.s, buyer.vault, saleId);
+  // The end buyer's return permit too, before the funding permit takes the address's next permit nonce (as the web
+  // app signs it first): the unused guaranty fund comes back to their deal address at completion, and the sale is
+  // erased only once the sweep has collected it to their account.
+  const brp = await permit(buyer, saleId);
+  if (brp) {
+    await must("the end buyer gives their deal address's return permit", answer(buyer.s, 'POST', `/v1/deals/${saleId}/securex/return-permit`, brp));
+  }
   await finalise(op, buyer, saleId);
   const [purchase, link] = [await repo.get(purchaseId), await repo.linkOfPurchase(purchaseId)];
   check('the purchase went ACTIVE with its sale, the link too', purchase?.state === 'ACTIVE' && link?.state === 'ACTIVE', `${purchase?.state} ${link?.state}`);

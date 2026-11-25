@@ -2318,7 +2318,9 @@
       "B2B_PURCHASE_DISPUTED": "Le jalon d'achat correspondant est en litige : SettlX signe cette libération une fois le litige clos.",
       "B2B_RELEASE_HELD": "SettlX ne peut pas encore signer cette libération : contactez SettlX.",
       "B2B_PURCHASE_MANAGED": "Un deal d'achat ne détient aucun fonds et suit sa vente : cette étape ne s'y applique pas.",
-      "B2B_PAIR_LOCKED": "Vous avez accepté la vente : son achat ne peut plus être annulé seul."
+      "B2B_PAIR_LOCKED": "Vous avez accepté la vente : son achat ne peut plus être annulé seul.",
+      "B2B_SALE_WITHDRAWAL_REFUSED": "SettlX encaisse chaque tranche d'une vente adossée, paie d'abord votre fournisseur puis vous le reste : rien n'est retiré de l'adresse de la vente.",
+      "B2B_RETURN_PERMIT_REQUIRED": "Signez l'autorisation de retour avec votre coffre de clés avant d'accepter : elle permet à SettlX d'encaisser chaque tranche de cette vente pour payer d'abord votre fournisseur, puis vous le reste."
     }
   }
 }

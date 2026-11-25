@@ -118,6 +118,16 @@ describe('permitRequired', () => {
     expect(permitRequired(pubFiat, 'SELLER', true)).toBeNull();
     expect(permitRequired(pubFiat, 'BUYER', true)).toBeNull();
   });
+  it("the trader of a back-to-back sale needs a return permit, whatever the sale's privacy: the split collects that address", () => {
+    const secureSale = { privacy: 'SECURE', rail: 'CRYPTO', b2bRole: 'SALE' };
+    expect(permitRequired(secureSale, 'SELLER', false)).toBe('B2B_RETURN_PERMIT_REQUIRED');
+    expect(permitRequired(secureSale, 'SELLER', true)).toBeNull();
+    // The end buyer of a secure sale is an ordinary secure buyer.
+    expect(permitRequired(secureSale, 'BUYER', false)).toBeNull();
+    // A public sale's trader gives the payout permit every public seller gives.
+    expect(permitRequired({ privacy: 'PUBLIC', rail: 'CRYPTO', b2bRole: 'SALE' }, 'SELLER', false)).toBe('PAYOUT_PERMIT_REQUIRED');
+    expect(permitRequired({ privacy: 'SECURE', rail: 'CRYPTO', b2bRole: 'PURCHASE' }, 'SELLER', false)).toBeNull();
+  });
 });
 
 describe('dealWithdrawalRefused', () => {

@@ -249,3 +249,13 @@ describe("a public crypto deal's reserve rows", () => {
     expect(text).toContain("FROM b2b_supplier_payouts p WHERE p.sale_deal_id = d.id AND p.channel = 'ACCOUNT' AND p.status = 'PAID'");
   });
 });
+
+describe('linking a purchase to its sale', () => {
+  it('refuses a purchase deal as the sale, read on its locked row, and writes nothing', async () => {
+    // The route checked it too: a purchase whose supplier is a trader must never become a sale meanwhile.
+    queue.push([{ id: 'p0', state: 'PROPOSED', feeBps: 0, b2bFeeBps: 0, b2bRole: 'PURCHASE' }]);
+    expect(await repo.linkPurchase({ saleId: 'p0', purchaseId: 'p1', traderId: 't', b2bFeeBps: 100 })).toBe(false);
+    expect(reads[0]).toMatchObject({ table: 'deals', lock: 'update' });
+    expect(writes).toEqual([]);
+  });
+});

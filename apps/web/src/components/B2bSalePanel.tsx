@@ -21,7 +21,8 @@ export function B2bSalePanel({ deal, milestones, me, onReload, onOpenDeal }: {
   const { t } = useTranslation();
   const toast = useToast();
   const view = deal.b2b?.side === 'SALE' ? (deal.b2b as B2bSaleView) : null;
-  const canBuy = me === 'SELLER' && deal.state === 'PROPOSED' && deal.settlementChain === 'securex' && !view;
+  // A purchase is never bought for as a sale, even when its supplier is a trader (server: B2B_SALE_NOT_LINKABLE).
+  const canBuy = me === 'SELLER' && deal.state === 'PROPOSED' && deal.settlementChain === 'securex' && !view && deal.b2bRole !== 'PURCHASE';
   const canEdit = me === 'SELLER' && view?.linkState === 'LINKED' && view.purchaseState === 'DRAFT';
   const [trader, setTrader] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
