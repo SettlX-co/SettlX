@@ -776,7 +776,7 @@ pass in `loans/tick.ts`); migrations `0040_deal_loans.sql` and
 | KYB: company documents, beneficial owners and directors (each identified and screened), registry check (GLEIF, SIRENE, Companies House); PEP screening (OpenSanctions) | Built on devnet (October 2026) |
 | Inspections ordered through Outspection, carried by SettlX's operator; fees charged from the guaranty fund | Built on devnet; the API integration with Outspection is open |
 | Back-to-back deals: trader status, private purchase deal linked to the sale, supplier paid first at collection, 1% back-to-back fee | Built + verified end to end on devnet (November 2026) |
-| Deal loans from SettlX's lender wallet: crypto deals on SecureX only, operator's offer, paid in at funding, repaid first from the deal's returns | Built on devnet (November 2026); fiat loans out of scope |
+| Deal loans from SettlX's lender wallet: crypto deals on SecureX only, operator's offer, paid in at funding, repaid first from the deal's returns | Built + verified end to end on devnet (November 2026); fiat loans out of scope |
 | The bank's API or arrival notice, replacing manual confirmation of arrivals | To confirm with bank |
 | Fiat Escrow with Delubac as *tiers de confiance* | To confirm with bank |
 | Mainnet operation | Not started; see `docs/Mainnet-Readiness.md` |
