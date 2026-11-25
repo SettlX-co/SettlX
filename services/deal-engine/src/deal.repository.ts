@@ -3940,18 +3940,19 @@ export class DealRepository {
   }
 
   /**
-   * The deal whose public payout row holds this collect reference, if any; else the deal whose loan a public buyer's
-   * collection under it repaid (loan_repayments PUBLIC_RETURN, ref loan:<collect ref>; one repaid in full has no
-   * payout row): a collection is only ever one deal's (loans/repay.ts).
+   * Which deal holds this collect reference, and in what: its public payout row (PUBLIC_PAYOUT), else the repayment
+   * of its loan that a public buyer's collection under it made (LOAN_REPAYMENT: loan_repayments PUBLIC_RETURN, ref
+   * loan:<collect ref>; one repaid in full has no payout row). Null when none: a collection is only ever one deal's.
    */
-  async collectRefOwner(ref: string): Promise<string | null> {
+  async collectRefOwner(ref: string): Promise<{ dealId: string; heldBy: 'PUBLIC_PAYOUT' | 'LOAN_REPAYMENT' } | null> {
     const [row] = await db.select({ dealId: schema.securexWithdrawals.dealId }).from(schema.securexWithdrawals)
       .where(eq(schema.securexWithdrawals.collectRef, ref)).limit(1);
-    if (row?.dealId) return row.dealId;
+    if (row?.dealId) return { dealId: row.dealId, heldBy: 'PUBLIC_PAYOUT' };
     const loans = await db.execute(sql`
       SELECT l.deal_id FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
       WHERE r.ref = ${`loan:${ref}`} AND r.source = 'PUBLIC_RETURN' LIMIT 1`);
-    return (loans as unknown as Array<{ deal_id: string }>)[0]?.deal_id ?? null;
+    const dealId = (loans as unknown as Array<{ deal_id: string }>)[0]?.deal_id;
+    return dealId ? { dealId, heldBy: 'LOAN_REPAYMENT' } : null;
   }
 
   /**

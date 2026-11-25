@@ -275,7 +275,7 @@ describe('a collection held by a deal loan, for the cross-deal guards (one deal 
   it('names the deal whose loan a collection repaid, when no payout row holds it', async () => {
     queue.push([]);
     executed.push([{ deal_id: 'd-loan' }]);
-    expect(await repo.collectRefOwner('0xb:1')).toBe('d-loan');
+    expect(await repo.collectRefOwner('0xb:1')).toEqual({ dealId: 'd-loan', heldBy: 'LOAN_REPAYMENT' });
     const { PgDialect } = jest.requireActual('drizzle-orm/pg-core');
     const q = new PgDialect().sqlToQuery(queries[0]);
     expect((q.sql as string).replace(/\s+/g, ' ')).toContain("FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id WHERE r.ref = $1 AND r.source = 'PUBLIC_RETURN'");
@@ -284,7 +284,7 @@ describe('a collection held by a deal loan, for the cross-deal guards (one deal 
 
   it("names the payout row's deal first, without asking the loans", async () => {
     queue.push([{ dealId: 'd-pay' }]);
-    expect(await repo.collectRefOwner('0xa:0')).toBe('d-pay');
+    expect(await repo.collectRefOwner('0xa:0')).toEqual({ dealId: 'd-pay', heldBy: 'PUBLIC_PAYOUT' });
     expect(queries).toEqual([]);
   });
 });

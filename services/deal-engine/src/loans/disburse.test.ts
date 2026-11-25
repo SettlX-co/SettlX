@@ -36,6 +36,7 @@ function world(loan: DealLoan | null, opts: {
     asked: [] as string[], pauses: [] as number[], reads: 0,
     /** Loans written down as delivered: [loan id, the transfer]. */
     delivered: [] as Array<[string, string]>,
+    warnings: [] as string[],
   };
   const d: DisburseDeps = {
     loan: async () => { state.reads++; return state.reads > 1 && opts.rereadAs ? opts.rereadAs : state.loan; },
@@ -45,6 +46,7 @@ function world(loan: DealLoan | null, opts: {
     unclaim: async () => { state.unclaimed++; if (state.loan && !state.loan.disburseTx) state.loan = { ...state.loan, status: 'ACCEPTED' }; },
     record: async (_id, s) => { state.loan = { ...state.loan!, disburseTx: s.tx, disburseNonce: s.nonce }; },
     markDelivered: async (id, tx) => { state.delivered.push([id, tx]); },
+    warn: (msg) => { state.warnings.push(msg); },
     lender: {
       balance: async () => opts.balance ?? 10_000n,
       delivered: async (tx, to) => { state.asked.push(`delivered ${tx}`); return to === BUYER ? opts.paid?.[tx] ?? 0n : 0n; },
@@ -133,6 +135,8 @@ describe('paying an accepted loan in at funding', () => {
     w.d.markDelivered = async () => { throw new Error('db down'); };
     expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
     expect(w.state.sent).toEqual([[BUYER, 500n]]);
+    // Said, not swallowed: the loan stays in the undelivered set (the bridge map's waiting read) until a return proves it.
+    expect(w.state.warnings).toEqual([expect.stringMatching(/delivery was not written down/)]);
   });
 
   it('reads what was delivered before it asks how the transfer stands', async () => {

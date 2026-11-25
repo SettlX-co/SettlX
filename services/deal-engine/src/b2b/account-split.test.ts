@@ -113,6 +113,17 @@ describe('the account sweep of a secure back-to-back sale', () => {
     expect(w.f.credits).toHaveLength(2);
   });
 
+  it("never splits a transfer another deal already holds (a public deal's payout, or its loan's repayment): it waits, alarmed, and the address stays open", async () => {
+    const w = world(CTX, 0n, 600_000_000n, [{ ref: '0xheld:0', tx: '0xheld', amount: 600_000_000n, block: 50 }]);
+    const asked: string[][] = [];
+    w.deps.publicRefsAmong = async (refs) => { asked.push(refs); return new Set(refs.filter((r) => r === '0xheld:0')); };
+    const out = await splitLinkedSaleAccount(w.deps, SALE, ADDR);
+    expect(asked).toEqual([['0xheld:0']]);
+    expect(w.f.credits).toEqual([]);
+    expect(out.waiting).toBe(1);
+    expect(w.logs.filter((m) => /ALARM.*another deal/.test(m))).toHaveLength(1);
+  });
+
   it("leaves a collected transfer unsplit while the escrow had released more by its block than the database recorded, and splits it once the release's DUE row is there", async () => {
     // M1 (600) was collected and split earlier. A second collect, sent again after a receipt timeout, took M2's 400
     // at block 120, before M2's bookkeeping ran: by then the escrow had released 1000 to the seller, the database 600.

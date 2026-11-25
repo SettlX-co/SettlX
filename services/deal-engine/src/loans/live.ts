@@ -15,7 +15,7 @@ export const loanAudit = (repo: Audit) => async (type: string, payload: Record<s
   await repo.recordAudit(null, 'system', type, payload);
 };
 
-export function liveDisburseDeps(repo: Audit): DisburseDeps {
+export function liveDisburseDeps(repo: Audit, warn: (msg: string, detail?: unknown) => void = (m, x) => console.warn(m, x)): DisburseDeps {
   const lw = lenderWallet();
   return {
     loan: (dealId) => loanStore.ofDeal(dealId),
@@ -24,6 +24,7 @@ export function liveDisburseDeps(repo: Audit): DisburseDeps {
     unclaim: (id) => loanStore.unclaimDisbursement(id),
     record: (id, s) => loanStore.recordDisburseTx(id, s),
     markDelivered: (id, tx) => markLoanDelivered(id, tx),
+    warn,
     lender: lw && {
       balance: () => hotBalance(lw),
       delivered: (tx, to) => lenderPaidIn(lw, tx, to),

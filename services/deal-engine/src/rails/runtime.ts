@@ -361,6 +361,8 @@ export async function railsTick(repo: DealRepository, log: Log) {
       collectedFrom: (a) => collectedFrom(hw, a), canCollect: (a) => canCollect(hw, a), collect: (a, amount) => collect(hw, a, amount),
       balance: (a) => sx.tokenBalance(a),
       dealReturnRefsAmong: (refs) => repo.dealReturnRefsAmong(refs),
+      // A public deal's payout or its loan's repayment (an address shared by two deals): never split here.
+      publicRefsAmong: (refs) => repo.publicCollectRefsAmong(refs),
       redemption: publicPayoutDeps(repo, sx, log, decimals).redemption,
       log,
     } : undefined;

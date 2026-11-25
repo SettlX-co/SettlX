@@ -61,6 +61,12 @@ export interface TraderSide {
   /** Of these transfers, those whose trader money the pass already holds a record of: never split. */
   recordedAmong(refs: string[]): Promise<Set<string>>;
   /**
+   * Of these transfers, those another deal already holds (a public deal's payout, or its loan's repayment: one
+   * address shared by two deals): never split, kept waiting so the address stays open, and alarmed. The implementation
+   * may record its own alarm.
+   */
+  heldElsewhere?(refs: string[]): Promise<Set<string>>;
+  /**
    * The trader's writers for one transfer. `plan` is the split as the context foresees it, the transfer and what the
    * link held together; the transaction allocates again, so a writer that prepared an amount refuses another one.
    * Throws when the trader's part cannot be recorded now: the transfer waits for the next pass.
@@ -190,10 +196,16 @@ export async function splitLinkedSale(
     const open = transfers.filter((t) => !done.has(t.ref));
     if (!open.length) return { n, splits, waiting: 0 };
     const recorded = await trader.recordedAmong(open.map((t) => t.ref));
+    const unrecorded = open.filter((t) => !recorded.has(t.ref)).map((t) => t.ref);
+    const elsewhere = trader.heldElsewhere && unrecorded.length ? await trader.heldElsewhere(unrecorded) : new Set<string>();
     // A split moved DUE rows and held money: the next transfer's plan reads them again.
     let stale = false;
     for (const t of open) {
       if (recorded.has(t.ref)) { done.add(t.ref); continue; }
+      if (elsewhere.has(t.ref)) {
+        sayOnce(`elsewhere:${t.ref}`, '', () => d.log("ALARM: back-to-back: a collected transfer is already another deal's (a payout or a loan repayment); not split, the address kept open", { dealId: id, ref: t.ref }));
+        continue;
+      }
       if (stale) { c = (await d.port.context(id, d.decimals)) ?? c; stale = false; }
       const inDb = releasedInDb(c.sale);
       // Released to the seller only grows: the view vouches for every block up to its own.

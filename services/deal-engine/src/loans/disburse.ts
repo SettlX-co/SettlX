@@ -44,6 +44,8 @@ export interface DisburseDeps {
    * loan, so what its buyer gets back repays it without reading the chain again (loans/repay.ts loanDeliveredTo).
    */
   markDelivered(loanId: string, tx: string): Promise<void>;
+  /** A warning for the operators' log (a delivery that could not be written down). */
+  warn(msg: string, detail?: unknown): void;
   /** Null when lending is off. */
   lender: null | {
     balance(): Promise<bigint>;
@@ -135,9 +137,15 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     throw new LoanLenderShortError(balance, principal);
   };
 
-  // Delivered (its receipt read, or the send's own awaited): written on the loan. A failed write is not the funding's
-  // concern: the delivery is read from the chain again when the buyer's money comes back (loans/repay.ts).
-  const written = (id: string, tx: string) => d.markDelivered(id, tx).catch(() => undefined);
+  // Delivered (its receipt read, or the send's own awaited): written on the loan. A failed write does not fail the
+  // funding, and it is said: the loan stays in the undelivered set (loans/store.ts dealsWithUndeliveredLoans, which
+  // the bridge map reads) until a return proves it from the chain again (loans/repay.ts), and while it does, a
+  // lender key removed from this deployment holds its buyer's returns.
+  const written = (id: string, tx: string) => d.markDelivered(id, tx).catch((e: unknown) => {
+    d.warn('the loan was paid in and its delivery was not written down: it reads as undelivered until a return proves it', {
+      loanId: id, dealId, tx, error: String(e),
+    });
+  });
   const already = async (): Promise<'already'> => {
     if (loan.disburseTx) await written(loan.id, loan.disburseTx);
     return 'already';

@@ -232,6 +232,9 @@ describe('DE:M-3: one reserves pass at a time per rail (PoC A)', () => {
 
     for (let i = 0; i < 3; i++) { w.advance(DELAY + 1); await w.tick(); }
     expect(w.bal.get('X')).toBe(0n);
+    // X was drained once over the whole run, into its replacement R.
+    expect(drains[0].toVault).toBe('R');
+    expect(w.moves.filter((m) => m.fromVault === 'X')).toHaveLength(1);
     // Everything X held is in the hot wallet (refilled to its target) and the newest vault. The rotate endpoint's pass
     // replaces every vault active when it runs (rotateNow), R included, so the rest may sit in R's replacement.
     const inVaults = [...w.bal.entries()].filter(([k]) => k !== 'HOT' && k !== 'X').reduce((t, [, v]) => t + v, 0n);

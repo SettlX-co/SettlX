@@ -110,6 +110,8 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
   const permitted = new Set(['0xSellerAddr', '0xBuyerAddr']);
   /** account_entries refs of kind DEAL_RETURN. */
   const dealReturns = new Set<string>();
+  /** Collect refs another deal's loan repayment holds (loan_repayments PUBLIC_RETURN), with that deal. */
+  const loanHeld = new Map<string, { dealId: string; heldBy: 'LOAN_REPAYMENT' }>();
   const deps: PublicPayoutDeps = {
     repo: {
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
@@ -119,7 +121,10 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
         rows.push(row);
         return true;
       },
-      collectRefOwner: async (ref) => rows.find((r) => r.collectRef === ref)?.dealId ?? null,
+      collectRefOwner: async (ref) => {
+        const row = rows.find((r) => r.collectRef === ref);
+        return row ? { dealId: row.dealId, heldBy: 'PUBLIC_PAYOUT' as const } : loanHeld.get(ref) ?? null;
+      },
       dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
       recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
@@ -147,7 +152,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
     log: () => {},
     now: () => 1_000_000_000_000,
   };
-  return { deps, bal, transfers, rows, audits, closed, calls, permitted, dealReturns };
+  return { deps, bal, transfers, rows, audits, closed, calls, permitted, dealReturns, loanHeld };
 }
 const collects = (calls: string[]) => calls.filter((c) => c.startsWith('collect'));
 
@@ -423,6 +428,19 @@ describe('publicPayoutsTick', () => {
     expect(w.rows.filter((r) => r.dealId === 'd1')).toEqual([]);
     expect(w.audits.map((a) => [a.type, a.payload.ref, a.payload.heldBy])).toEqual([['PUBLIC_COLLECT_CONFLICT', '0xshared:0', 'PUBLIC_PAYOUT of another deal']]);
   });
+
+  it("never pays a seller out of a collection another deal's loan took in full: it has no payout row, and the alarm names the loan", async () => {
+    // Deal d1's seller address is shared with deal dA's financed buyer, whose loan took this collection whole.
+    const w = world([key({ state: 'CANCELLED' }), buyerKey({ state: 'CANCELLED' })], {}, 'Refunded');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xfull:0', tx: '0xfull', amount: 900n });
+    w.loanHeld.set('0xfull:0', { dealId: 'dA', heldBy: 'LOAN_REPAYMENT' });
+    await publicPayoutsTick(w.deps);
+    expect(w.rows).toEqual([]);
+    expect(w.audits.map((a) => [a.type, a.payload.ref, a.payload.party, a.payload.heldBy, a.payload.otherDealId]))
+      .toEqual([['PUBLIC_COLLECT_CONFLICT', '0xfull:0', 'SELLER', 'a loan repayment of another deal', 'dA']]);
+    // Kept open for an operator: the deal is over and the address empty, but a collection from it is unaccounted for.
+    expect(w.closed).toEqual(['k-buyer']);
+  });
 });
 
 describe('publicWalletReceives', () => {
@@ -619,5 +637,16 @@ describe('a public back-to-back sale in the public payout pass', () => {
     await publicPayoutsTick(blocked.deps);
     expect(collects(blocked.calls)).toEqual(['collect 0xSellerAddr 600000']);
     expect(blocked.f.withdrawals.map((r) => r.party)).toEqual(['SUPPLIER', 'SELLER']);
+  });
+  it("never splits a collection another deal already holds (its loan's repayment, or its payout): alarm, and the address stays open", async () => {
+    const w = splitWorld([sale({ deal_id: 'd-held', state: 'CANCELLED' })], {}, ctx({ saleDealId: 'd-held' }), 600_000n, 'Refunded');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xheld:0', tx: '0xheld', amount: 600_000n });
+    w.loanHeld.set('0xheld:0', { dealId: 'dA', heldBy: 'LOAN_REPAYMENT' });
+    await publicPayoutsTick(w.deps);
+    expect(w.f.withdrawals).toEqual([]);
+    expect(w.f.credits).toEqual([]);
+    expect(w.audits.map((a) => [a.type, a.payload.ref, a.payload.heldBy, a.payload.otherDealId]))
+      .toEqual([['PUBLIC_COLLECT_CONFLICT', '0xheld:0', 'a loan repayment of another deal', 'dA']]);
+    expect(w.closed).toEqual([]);
   });
 });

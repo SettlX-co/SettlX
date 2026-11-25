@@ -38,7 +38,8 @@ import { withdrawNet } from './fees';
  * the loan is not seen on the buyer's deal address, the collection waits,
  * unrecorded, and the address stays open. A collection another deal already
  * holds (a payout row, or its loan's repayment: collectRefOwner) is never
- * repaid from: the alarm above is raised before anything goes to the loan.
+ * paid out, split or repaid from, whichever party's address it left: the
+ * alarm above is raised before anything is recorded.
  */
 
 export type PayoutPurpose = 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND';
@@ -171,8 +172,11 @@ export interface PublicPayoutDeps {
     publicCollectRefs(dealId: string): Promise<string[]>;
     /** Insert, unless a row with the same collect reference exists; true when inserted. */
     recordPublicPayout(row: PublicPayoutRow): Promise<boolean>;
-    /** The deal whose payout row holds this collect reference, if any. */
-    collectRefOwner(ref: string): Promise<string | null>;
+    /**
+     * The deal that holds this collect reference, and in what: its payout row, or its loan's repayment (a public
+     * buyer's collection that repaid a deal loan, in full with no payout row); null when none.
+     */
+    collectRefOwner(ref: string): Promise<{ dealId: string; heldBy: 'PUBLIC_PAYOUT' | 'LOAN_REPAYMENT' } | null>;
     /** Which of these transfer refs the account ledger holds as DEAL_RETURN credits. */
     dealReturnRefsAmong(refs: string[]): Promise<Set<string>>;
     closeDealKey(id: string): Promise<void>;
@@ -222,6 +226,10 @@ export interface PublicPayoutDeps {
 const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
 /** A payout burns from the hot wallet, which has approved the Issuer: no permit expires. */
 const NO_PERMIT_DAYS = 365;
+/** What another deal holds a collection in, as the conflict alarm names it. */
+const heldByLabel = (heldBy: 'PUBLIC_PAYOUT' | 'LOAN_REPAYMENT') =>
+  heldBy === 'LOAN_REPAYMENT' ? 'a loan repayment of another deal' : 'PUBLIC_PAYOUT of another deal';
+
 /** Said once per process, not every pass. */
 const said = new Set<string>();
 function once(key: string, say: () => void) {
@@ -300,18 +308,19 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             unrecorded++;
             continue;
           }
+          // Never another deal's collection (one address shared by two deals), whichever party this is: checked before
+          // anything goes to the loan or a payout row, so no transfer another deal's payout or loan already holds is
+          // paid again. A collection repaid to a loan in full has no payout row: the insert alone would not see it.
+          const owner = await repo.collectRefOwner(t.ref);
+          if (owner !== null && owner.dealId !== dealId) {
+            alarm(t.ref, p.party, { heldBy: heldByLabel(owner.heldBy), otherDealId: owner.dealId, amount: t.amount.toString() });
+            unrecorded++;
+            continue;
+          }
           // A financed deal's buyer repays SettlX first from what comes back (spec §2.6); only the rest is refunded.
           // Never a seller's payout, nor a back-to-back sale's split (it never reaches here).
           let toLoan = 0n;
           if (p.party === 'BUYER' && deps.loans) {
-            // Never another deal's collection (one address shared by two deals): checked before anything goes to the
-            // loan, so the lender is never paid out of money another deal's payout or loan already holds.
-            const owner = await repo.collectRefOwner(t.ref);
-            if (owner !== null && owner !== dealId) {
-              alarm(t.ref, p.party, { heldBy: 'PUBLIC_PAYOUT of another deal', otherDealId: owner, amount: t.amount.toString() });
-              unrecorded++;
-              continue;
-            }
             let repaid: bigint | 'waiting';
             try {
               repaid = await deps.loans.repayFromReturn(dealId, t.ref, t.amount, p.address);
@@ -352,9 +361,11 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             collectRef: t.ref,
           });
           if (!inserted) {
-            const owner = await repo.collectRefOwner(t.ref);
-            if (owner !== dealId) {
-              alarm(t.ref, p.party, { heldBy: 'PUBLIC_PAYOUT of another deal', otherDealId: owner, amount: gross.toString() });
+            const holder = await repo.collectRefOwner(t.ref);
+            if (holder?.dealId !== dealId) {
+              alarm(t.ref, p.party, {
+                heldBy: holder ? heldByLabel(holder.heldBy) : 'PUBLIC_PAYOUT of another deal', otherDealId: holder?.dealId ?? null, amount: gross.toString(),
+              });
               unrecorded++;
             }
             continue;
@@ -386,6 +397,17 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           recordedAmong: async (refs) => {
             const known = new Set(await repo.publicCollectRefs(dealId));
             return new Set(refs.filter((r) => known.has(r)));
+          },
+          // Another deal's payout or loan repayment (one address shared by two deals): never split, alarmed, kept open.
+          heldElsewhere: async (refs) => {
+            const held = new Set<string>();
+            for (const ref of refs) {
+              const owner = await repo.collectRefOwner(ref);
+              if (owner === null || owner.dealId === dealId) continue;
+              alarm(ref, p.party, { heldBy: heldByLabel(owner.heldBy), otherDealId: owner.dealId });
+              held.add(ref);
+            }
+            return held;
           },
           // The trader's payout is planned on the split's own amount (the transfer and what the link held): its EVM
           // redemption depends on it.
