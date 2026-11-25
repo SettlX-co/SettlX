@@ -2335,7 +2335,7 @@
   },
   "loans": {
     "title": "融资",
-    "hint": "SettlX 最多可融资价格的 {{pct}}%（{{max}} {{currency}}），期限最长 {{days}} 天。保证金和其余价款由您支付。",
+    "hint": "SettlX 最多可融资价格的 {{pct}}%（{{max}} {{currency}}），期限最长 {{days}} 天。保证金和贷款未覆盖的那部分价款由您支付。",
     "amount": "融资金额（{{currency}}）",
     "term": "期限（天）",
     "request": "向 SettlX 申请",
@@ -2346,7 +2346,7 @@
     "decline": "拒绝报价",
     "withdraw": "撤回",
     "declinedNote": "SettlX 已拒绝：{{note}}",
-    "notNeeded": "无需放款：您已自行支付全部金额，SettlX 未放款。",
+    "loadFailed": "暂时无法加载融资信息。",
     "operatorStalePermit": "买方的注资许可已失效：买方须重新批准注资。您的批准已保留，买方批准后即执行注资。",
     "financedLine": "交易总额 {{total}} {{currency}}，其中 SettlX 融资 {{financed}} {{currency}}：您支付 {{own}} {{currency}}。",
     "due": "到期日 {{date}}",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import type { Deal, DealFinancing, LoanDeposit } from '../api';
@@ -22,8 +22,22 @@ export function FinancingPanel({ deal, isBuyer, onChanged }: { deal: Deal; isBuy
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [done, setDone] = useState('');
+  const [loadErr, setLoadErr] = useState('');
+  const shown = useRef(deal.id);
+  shown.current = deal.id;
   const currency = deal.fundingCurrency;
-  const load = () => api.dealFinancing(deal.id).then((d) => { setData(d); setNetwork((n) => n || d.networks[0] || ''); }).catch(() => setData(null));
+  // A response for a deal no longer shown is ignored. A refusal (403/404) means no panel; any other failure says so.
+  const load = () => {
+    const id = deal.id;
+    return api.dealFinancing(id).then((d) => {
+      if (shown.current !== id) return;
+      setData(d); setLoadErr(''); setNetwork((n) => n || d.networks[0] || '');
+    }).catch((e: any) => {
+      if (shown.current !== id) return;
+      setData(null);
+      setLoadErr(e?.status === 403 || e?.status === 404 ? '' : (e?.body?.error ?? e?.message ?? 'error'));
+    });
+  };
   useEffect(() => { void load(); }, [deal.id, deal.state]);
 
   const act = async (label: string, fn: () => Promise<unknown>, doneText: string) => {
@@ -33,6 +47,7 @@ export function FinancingPanel({ deal, isBuyer, onChanged }: { deal: Deal; isBuy
     finally { setBusy(''); }
   };
 
+  if (loadErr && !data) return <p className="text-red-600 dark:text-red-400 text-sm lc-noprint">{t('loans.loadFailed')}</p>;
   if (!data || !data.enabled) return null;
   const loan = data.loan;
   const amountText = positiveAmount(amount);
@@ -43,6 +58,8 @@ export function FinancingPanel({ deal, isBuyer, onChanged }: { deal: Deal; isBuy
   const lent = loan && (loan.status === 'DISBURSED' || loan.status === 'OVERDUE' || loan.status === 'REPAID' || loan.status === 'WRITTEN_OFF');
   const secure = deal.privacy !== 'PUBLIC';
   const showForm = data.canRequest && isBuyer && (!loan || loan.status === 'DECLINED');
+  // Nothing to show or do: an ordinary deal's page is unchanged.
+  if (!loan && !showForm) return null;
   const btn = (label: string, text: string, onClick: () => void, disabled = false, kind = 'btn-gold') => (
     <button className={`${kind} text-sm`} disabled={!!busy || disabled} onClick={onClick}>{busy === label ? <Spinner size={13} /> : text}</button>
   );
@@ -78,7 +95,6 @@ export function FinancingPanel({ deal, isBuyer, onChanged }: { deal: Deal; isBuy
             })}</p>
           )}
           {loan.status === 'DECLINED' && loan.note && <p>{t('loans.declinedNote', { note: loan.note })}</p>}
-          {loan.status === 'CANCELLED' && loan.note?.startsWith('not needed') && <p>{t('loans.notNeeded')}</p>}
           {isBuyer && loan.status === 'OFFERED' && (
             <div className="flex flex-wrap gap-3">
               {btn('accept', t('loans.accept'), () => act('accept',

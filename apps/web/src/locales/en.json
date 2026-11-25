@@ -2335,7 +2335,7 @@
   },
   "loans": {
     "title": "Financing",
-    "hint": "SettlX can finance up to {{pct}}% of the price ({{max}} {{currency}}), for up to {{days}} days. You fund the guaranty fund and the rest of the price.",
+    "hint": "SettlX can finance up to {{pct}}% of the price ({{max}} {{currency}}), for up to {{days}} days. You pay the guaranty fund and the part of the price the loan does not cover.",
     "amount": "Amount to finance ({{currency}})",
     "term": "Term (days)",
     "request": "Ask SettlX",
@@ -2346,7 +2346,7 @@
     "decline": "Decline the offer",
     "withdraw": "Withdraw",
     "declinedNote": "SettlX declined: {{note}}",
-    "notNeeded": "Not needed: you brought the whole amount, so SettlX lent nothing.",
+    "loadFailed": "Financing could not be loaded right now.",
     "operatorStalePermit": "The buyer's funding permit is no longer good: the buyer must approve the funding again. Your approval is kept, and the funding runs once they have.",
     "financedLine": "Deal total {{total}} {{currency}}, of which financed by SettlX {{financed}} {{currency}}: you bring {{own}} {{currency}}.",
     "due": "Due {{date}}",
