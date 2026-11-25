@@ -11,6 +11,9 @@ const selectResults: unknown[][] = [];
 const txSelectResults: unknown[][] = [];
 const txReads: string[] = [];
 const inserted: string[] = [];
+/** What eraseDeal's raw statement (the pair's links) answers, and the statements it ran. */
+const txExecuteResults: unknown[][] = [];
+const txExecuted: string[] = [];
 
 jest.mock('drizzle-orm', () => {
   const actual = jest.requireActual('drizzle-orm');
@@ -47,6 +50,7 @@ jest.mock('./db/client', () => {
   };
   const tx = {
     select: txSelect,
+    execute: async (q: unknown) => { txReads.push('execute'); txExecuted.push(JSON.stringify(q)); return txExecuteResults.shift() ?? []; },
     delete: (t: { __table: string }) => ({ where: async () => { deleted.push(t.__table); } }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
     insert: (t: { __table: string }) => ({
@@ -82,6 +86,7 @@ const DEAL = '11111111-1111-4111-8111-111111111111';
 
 beforeEach(() => {
   deleted.length = 0; blobs.length = 0; selectResults.length = 0; txSelectResults.length = 0; txReads.length = 0; inserted.length = 0;
+  txExecuteResults.length = 0; txExecuted.length = 0;
 });
 
 /** The reads eraseDeal makes before its transaction: privacy, deposit intents, LC documents, inspection files. */
@@ -131,6 +136,43 @@ describe('what the deal owes, read again inside the erase', () => {
     txSelectResults.push([], [], []);
     await expect(new DealRepository().eraseDeal(DEAL)).rejects.toThrow(/not found/);
     expect(deleted).toEqual([]);
+  });
+});
+
+describe('a back-to-back pair, read again inside the erase', () => {
+  // The erasers check before erasing (rails/eraser.ts, b2b/eraser.ts); a split can pay or hold money meanwhile. Its
+  // links are locked here, as a split locks them, before the payouts are read.
+  const link = { held: '0', purchase_closed: true, sale_address_open: false };
+
+  it("locks the deal row, then the pair's links, then reads its supplier payouts", async () => {
+    before();
+    txSelectResults.push([{ id: DEAL }], [], [], []);
+    txExecuteResults.push([link]);
+    await new DealRepository().eraseDeal(DEAL);
+    expect(txReads.slice(0, 6)).toEqual(['deals', 'lock update', 'inspectionOrders', 'fundTopUps', 'execute', 'b2bSupplierPayouts']);
+    expect(txExecuted[0]).toContain('FOR UPDATE OF l');
+  });
+
+  it.each([
+    ['a supplier payout due', [{ status: 'DUE' }], link, /supplier payout is still due/],
+    ['money held on the link', [], { ...link, held: '7' }, /money is held on the back-to-back link/],
+    ['its purchase not closed', [], { ...link, purchase_closed: false }, /purchase is not closed yet/],
+    ["the sale's trader address open", [], { ...link, sale_address_open: true }, /trader address is still open/],
+  ])('erases nothing while it has %s', async (_what, payouts, l, reason) => {
+    before();
+    txSelectResults.push([{ id: DEAL }], [], [], payouts);
+    txExecuteResults.push([l]);
+    await expect(new DealRepository().eraseDeal(DEAL)).rejects.toThrow(reason);
+    expect(deleted).toEqual([]);
+  });
+
+  it('takes the pair with it, whichever deal goes first', async () => {
+    before();
+    txSelectResults.push([{ id: DEAL }], [], [], [{ status: 'PAID' }]);
+    txExecuteResults.push([link]);
+    await new DealRepository().eraseDeal(DEAL);
+    expect(deleted).toEqual(expect.arrayContaining(['b2bSupplierPayouts', 'dealLinks']));
+    expect(deleted.indexOf('dealLinks')).toBeLessThan(deleted.indexOf('milestones'));
   });
 });
 

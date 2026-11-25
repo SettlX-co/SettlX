@@ -25,7 +25,7 @@ import type { LedgerTx } from './accounts/ledger';
 import { displayToBase } from './securex/actions';
 import { TopUpClaimLostError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
-import { owedOnInspectionsOrTopUps } from './rails/eraser';
+import { owedBeforeErase } from './rails/eraser';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -2506,7 +2506,7 @@ export class DealRepository {
       link: { id: link.id, saleDealId: link.saleDealId, purchaseDealId: link.purchaseDealId, traderId: link.traderId, state: link.state, supplierChannel: link.supplierChannel },
       sale: { id: sale.id, state: sale.state, totalAmount: String(sale.totalAmount), privacy: sale.privacy, rail: sale.rail, chain: sale.chain ?? null, milestones: saleMs },
       purchase: { id: purchase.id, state: purchase.state, milestones: purchaseMs.map((x) => ({ ...x, trancheAmount: x.trancheAmount == null ? null : String(x.trancheAmount) })) },
-      payouts: payouts.map((p) => ({ seq: p.seq, amount: p.amount, status: p.status, channel: p.channel })),
+      payouts: payouts.map((p) => ({ seq: p.seq, amount: p.amount, status: p.status, channel: p.channel, ref: p.ref, paidAt: p.paidAt })),
     };
   }
 
@@ -4035,7 +4035,8 @@ export class DealRepository {
    *   - every record that exists only because of the deal: deposits and
    *     their credits, withdrawals, signatures and the deal keys parties
    *     registered, proposals, amendments, documents (and stored files),
-   *     inspection missions, buffer movements, bank transfer requests;
+   *     inspection missions, buffer movements, bank transfer requests, and a
+   *     back-to-back pair's link and supplier payouts, from either side;
    *   - every amount and free-text field on the deal and its milestones,
    *     overwritten -- which is what erases a deal created before deals had
    *     their own secret;
@@ -4077,7 +4078,13 @@ export class DealRepository {
         .where(eq(o.dealId, dealId));
       const topUps = await tx.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps)
         .where(eq(schema.fundTopUps.dealId, dealId));
-      const owed = owedOnInspectionsOrTopUps({ orders, topUps });
+      // A back-to-back pair, from either side: its links locked as a split locks them (splitCollection), so a split that
+      // paid or held money meanwhile is seen in its payouts and in what the link holds.
+      const links = await this.pairLinksForErase(tx, dealId, true);
+      const sp = schema.b2bSupplierPayouts;
+      const supplierPayouts = await tx.select({ status: sp.status }).from(sp)
+        .where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
+      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links });
       if (owed) throw new Error(`not erasing deal ${dealId}: ${owed}`);
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
@@ -4103,6 +4110,10 @@ export class DealRepository {
       // The deal's own audit chain goes too: event names, actors and times
       // are history. The chain is per deal, so no other chain is broken.
       await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.dealId, dealId));
+      // The pair goes with whichever of its deals is erased first (spec §5): a kept public sale keeps its
+      // b2b_fee_bps and its role, and loses its link once the purchase is erased.
+      await tx.delete(sp).where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
+      await tx.delete(schema.dealLinks).where(or(eq(schema.dealLinks.saleDealId, dealId), eq(schema.dealLinks.purchaseDealId, dealId)));
       await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
       await tx.update(schema.deals).set({
         totalAmount: '0', feeAmount: null, fundedAmount: null, bufferAmount: null, bufferUsed: '0', partialPct: '0',
@@ -4266,14 +4277,41 @@ export class DealRepository {
     return rows.length;
   }
 
-  /** The status, refund owed and refund paid of a deal's inspection orders, and the status of its top-ups (rails/eraser.ts). None of these is sealed. */
-  async inspectionsAndTopUpsOf(dealId: string) {
+  /**
+   * What the erasers wait on (rails/eraser.ts owedBeforeErase): inspection orders, top-ups, and the back-to-back
+   * pair seen from either side, its supplier payouts and its links. None is sealed.
+   */
+  async owedBeforeEraseOf(dealId: string) {
     const o = schema.inspectionOrders;
-    const [orders, topUps] = await Promise.all([
+    const p = schema.b2bSupplierPayouts;
+    const [orders, topUps, supplierPayouts, links] = await Promise.all([
       db.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o).where(eq(o.dealId, dealId)),
       db.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)),
+      db.select({ status: p.status }).from(p).where(or(eq(p.saleDealId, dealId), eq(p.purchaseDealId, dealId))),
+      this.pairLinksForErase(db, dealId, false),
     ]);
-    return { orders, topUps };
+    return { orders, topUps, supplierPayouts, links };
+  }
+
+  /**
+   * A deal's back-to-back links not cancelled, from either side, as owedBeforeErase reads them: what each holds, whether
+   * its purchase is closed, and, from the purchase's side, whether the sale's trader address (its seller's deal key)
+   * is still open, which a collection of the sale would still split through the link. `lock` holds the links as a
+   * split does, for eraseDeal's transaction.
+   */
+  private async pairLinksForErase(q: any, dealId: string, lock: boolean) {
+    const rows = await q.execute(sql`
+      SELECT l.b2b_held AS held,
+        coalesce(p.state IN ('COMPLETED', 'REFUNDED', 'CANCELLED'), true) AS purchase_closed,
+        (l.purchase_deal_id = ${dealId} AND EXISTS (
+          SELECT 1 FROM deals s JOIN signing_keys sk ON sk.deal_id = s.id
+          WHERE s.id = l.sale_deal_id AND sk.subject_id = s.seller_id AND sk.subject_kind = 'CUSTOMER' AND sk.closed_at IS NULL
+        )) AS sale_address_open
+      FROM deal_links l LEFT JOIN deals p ON p.id = l.purchase_deal_id
+      WHERE (l.sale_deal_id = ${dealId} OR l.purchase_deal_id = ${dealId}) AND l.state <> 'CANCELLED'
+      ${lock ? sql`FOR UPDATE OF l` : sql``}`);
+    return (rows as unknown as Array<{ held: string; purchase_closed: boolean; sale_address_open: boolean }>)
+      .map((r) => ({ held: r.held, purchaseClosed: r.purchase_closed, saleAddressOpen: r.sale_address_open }));
   }
 
   /** Closed SecureX deals not yet erased: candidates for the eraser. */
@@ -4288,7 +4326,26 @@ export class DealRepository {
         eq(schema.deals.settlementChain, 'securex'),
         isNull(schema.deals.erasedAt),
         inArray(schema.deals.state, ['COMPLETED', 'RELEASED', 'REFUNDED']),
+        // A purchase deal has no escrow to read: b2b/eraser.ts erases it on its own path.
+        sql`${schema.deals.b2bRole} IS DISTINCT FROM 'PURCHASE'`,
       ));
+  }
+
+  /** Closed purchase deals not yet erased (b2b/eraser.ts): completed, refunded or cancelled. */
+  async closedUnerasedPurchaseDeals() {
+    return db.select({ id: schema.deals.id, updatedAt: schema.deals.updatedAt }).from(schema.deals)
+      .where(and(
+        eq(schema.deals.b2bRole, 'PURCHASE'),
+        isNull(schema.deals.erasedAt),
+        inArray(schema.deals.state, ['COMPLETED', 'REFUNDED', 'CANCELLED']),
+      ));
+  }
+
+  /** A deal's wire orders the bank has not sent yet (queued, held or returned). */
+  async unsentWireOrderCount(dealId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.fiatWireOrders)
+      .where(and(eq(schema.fiatWireOrders.dealId, dealId), sql`${schema.fiatWireOrders.status} <> 'SENT'`));
+    return n;
   }
 
 }

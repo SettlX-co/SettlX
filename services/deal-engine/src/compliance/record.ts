@@ -78,6 +78,7 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
   const credits = await repo.depositCredits(deposits.map((d) => d.id));
   const withdrawals = await repo.dealWithdrawals(dealId);
   const milestones = await repo.listMilestones(dealId);
+  const pair = deal.b2bRole ? await repo.b2bLinkRead(dealId) : null;
   // The accounts a public fiat deal pays out to and refunds to, as they stand
   // now: an account can be removed once its deal is over, so the record keeps
   // its details, not only its id.
@@ -121,13 +122,23 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
       destinationCountry: deal.destinationCountry,
       buyerCountry: deal.buyerCountry, sellerCountry: deal.sellerCountry,
     },
+    // A back-to-back pair (b2b/): which side this deal is, its other deal, how the supplier was paid, and each
+    // supplier payout. The purchase is erased when it closes, its link and payout rows with it, so this is where who
+    // was paid what is kept. A payout's ref is its ledger entry's (ACCOUNT), its wire order (WIRE, kept with the
+    // bank's records) or its withdrawal (WALLET, kept below under transactions, by id).
+    backToBack: deal.b2bRole ? {
+      role: deal.b2bRole,
+      saleDealId: pair?.link.saleDealId ?? null, purchaseDealId: pair?.link.purchaseDealId ?? null,
+      traderId: pair?.link.traderId ?? null, supplierChannel: pair?.link.supplierChannel ?? null,
+      supplierPayouts: (pair?.payouts ?? []).map((p) => ({ seq: p.seq, amount: money(p.amount), channel: p.channel, status: p.status, ref: p.ref ?? null, paidAt: p.paidAt ?? null })),
+    } : null,
     transactions: {
       deposits: deposits.map((d) => ({
         network: d.network, account: d.accountRef, recipient: d.recipient, openedAt: d.createdAt, declared: d.declaredAmount,
         payments: credits.filter((c) => c.intentId === d.id).map((c) => ({ ref: c.depositRef, gross: money(c.gross), fee: money(c.fee), net: money(c.net), mintTx: c.mintTx, sweepTx: c.sweepTx, at: c.createdAt })),
       })),
       withdrawals: withdrawals.map((w) => ({
-        network: w.network, party: w.party, holder: w.holder, destination: w.destination, gross: money(w.gross), fee: money(w.fee), net: money(w.net),
+        id: w.id, network: w.network, party: w.party, holder: w.holder, destination: w.destination, gross: money(w.gross), fee: money(w.fee), net: money(w.net),
         status: w.status, burnTx: w.burnTx, payTx: w.payTx, ref: w.redemptionRef, requestedAt: w.createdAt,
       })),
     },

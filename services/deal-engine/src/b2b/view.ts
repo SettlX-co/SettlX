@@ -18,7 +18,8 @@ export interface LinkRead {
     milestones: Array<{ seq: number; pct: number; state: string }>;
   };
   purchase: { id: string; state: string; milestones: Array<{ seq: number; state: string; trancheAmount: string | null }> };
-  payouts: Array<{ seq: number; amount: string; status: string; channel: string }>;
+  /** `ref` and `paidAt` are for the compliance record (compliance/record.ts); no view returns them. */
+  payouts: Array<{ seq: number; amount: string; status: string; channel: string; ref?: string | null; paidAt?: Date | null }>;
 }
 
 export function saleStatusOf(seq: number, read: LinkRead): SaleStatus {

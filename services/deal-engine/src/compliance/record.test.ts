@@ -19,7 +19,7 @@ const accounts: Record<string, unknown> = {
   'acc-b': { id: 'acc-b', userId: 'b1', holderName: 'Buyer SAS', accountNumber: 'FR76 1', bic: 'BNPAFRPP', bankName: null, currency: 'EUR', verifiedAt: '2026-10-30T10:00:00Z', verifiedBy: 'op' },
 };
 
-function repo(d: Record<string, unknown>): DealRepository {
+function repo(d: Record<string, unknown>, more: Record<string, unknown> = {}): DealRepository {
   return {
     get: async () => d,
     kycForUser: async () => null,
@@ -28,6 +28,8 @@ function repo(d: Record<string, unknown>): DealRepository {
     dealWithdrawals: async () => [],
     listMilestones: async () => [],
     getBankAccount: async (id: string) => accounts[id] ?? null,
+    b2bLinkRead: async () => null,
+    ...more,
   } as unknown as DealRepository;
 }
 
@@ -55,5 +57,39 @@ describe('complianceSnapshot: how the deal settles', () => {
     expect(s.settlementAccounts).toMatchObject({
       buyerRefundWallet: '0xBuyer', sellerPayoutWallet: '0xSeller', buyerBankAccount: null, sellerBankAccount: null,
     });
+  });
+});
+
+describe('complianceSnapshot: a back-to-back pair', () => {
+  // The purchase is erased when it closes, its link and payout rows with it: the record is where who was paid what stays.
+  const purchase = { ...deal, id: 'p1', privacy: 'SECURE', rail: 'CRYPTO', currency: null, b2bRole: 'PURCHASE' };
+  const paidAt = new Date('2026-11-20T10:00:00Z');
+  const pair = {
+    link: { id: 'l1', saleDealId: 's1', purchaseDealId: 'p1', traderId: 't1', state: 'CLOSED', supplierChannel: 'WALLET' },
+    sale: { id: 's1', state: 'COMPLETED', totalAmount: '1000', privacy: 'PUBLIC', rail: 'CRYPTO', chain: 'ethereum-sepolia', milestones: [] },
+    purchase: { id: 'p1', state: 'COMPLETED', milestones: [] },
+    payouts: [{ seq: 1, amount: '850', status: 'PAID', channel: 'WALLET', ref: 'w-1', paidAt }],
+  };
+  const withdrawal = {
+    id: 'w-1', network: 'ethereum-sepolia', party: 'SUPPLIER', holder: '0xHot', destination: '0xSupplier', gross: '850', fee: '0', net: '850',
+    status: 'PAID', burnTx: '0xburn', payTx: '0xpay', redemptionRef: '0xred', createdAt: paidAt,
+  };
+
+  it("keeps the link, the trader, the supplier's channel and each supplier payout", async () => {
+    const s: any = await complianceSnapshot(repo(purchase, { b2bLinkRead: async () => pair, dealWithdrawals: async () => [withdrawal] }), 'p1');
+    expect(s.backToBack).toEqual({
+      role: 'PURCHASE', saleDealId: 's1', purchaseDealId: 'p1', traderId: 't1', supplierChannel: 'WALLET',
+      supplierPayouts: [{ seq: 1, amount: '850', channel: 'WALLET', status: 'PAID', ref: 'w-1', paidAt }],
+    });
+    // A wallet payout's ref names its withdrawal, which the record keeps itself: the row goes with the purchase.
+    expect(s.transactions.withdrawals[0]).toMatchObject({ id: 'w-1', party: 'SUPPLIER', destination: '0xSupplier' });
+  });
+  it('says the role even once the link is gone', async () => {
+    const s: any = await complianceSnapshot(repo({ ...purchase, b2bRole: 'SALE' }), 'p1');
+    expect(s.backToBack).toEqual({ role: 'SALE', saleDealId: null, purchaseDealId: null, traderId: null, supplierChannel: null, supplierPayouts: [] });
+  });
+  it('has none on a deal that is not part of a pair', async () => {
+    const s: any = await complianceSnapshot(repo(deal), 'd1');
+    expect(s.backToBack).toBeNull();
   });
 });

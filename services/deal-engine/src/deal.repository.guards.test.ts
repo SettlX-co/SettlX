@@ -16,6 +16,9 @@ const selectResults: unknown[][] = [];
 const updates: Array<{ set: Record<string, unknown>; where?: unknown }> = [];
 let updateResult: unknown[] = [];
 const log: string[] = [];
+/** What raw statements (db.execute) answer, in order, and the statements themselves. */
+const executeResults: unknown[][] = [];
+const executed: unknown[] = [];
 
 jest.mock('drizzle-orm', () => {
   const actual = jest.requireActual('drizzle-orm');
@@ -60,7 +63,8 @@ jest.mock('./db/client', () => {
     get: (t, col) => (col === '__table' ? t.__table : `${table}.${String(col)}`),
   });
   const schema = new Proxy({}, { get: (_t, table) => tableProxy(String(table)) });
-  return { db: { select, update, transaction, delete: () => { log.push('delete'); return { where: async () => {} }; } }, schema };
+  const execute = async (q: unknown) => { executed.push(q); return executeResults.shift() ?? []; };
+  return { db: { select, update, transaction, execute, delete: () => { log.push('delete'); return { where: async () => {} }; } }, schema };
 });
 
 jest.mock('./crypto', () => ({
@@ -75,6 +79,7 @@ import { DealRepository, DEPOSIT_WATCH_DAYS } from './deal.repository';
 const repo = new DealRepository();
 beforeEach(() => {
   selects.length = 0; selectResults.length = 0; updates.length = 0; updateResult = []; log.length = 0;
+  executeResults.length = 0; executed.length = 0;
 });
 
 /** Every condition in a where clause, flattened through and/or. */
@@ -117,6 +122,45 @@ describe('the eraser sweep', () => {
     // Combined with and, never or: a public deal cannot slip through another branch.
     expect((w as Cond).op).toBe('and');
     expect(conds(w).some((c) => c.op === 'eq' && c.args[0] === 'deals.privacy' && c.args[1] !== 'SECURE')).toBe(false);
+  });
+});
+
+describe('the purchase eraser (b2b/eraser.ts)', () => {
+  it('leaves purchase deals off the escrow eraser: they have no escrow to read', async () => {
+    selectResults.push([]);
+    await repo.closedUnerasedSecurexDeals();
+    expect(JSON.stringify((selects[0].where as Cond).args)).toContain("IS DISTINCT FROM 'PURCHASE'");
+  });
+  it('picks closed, unerased purchase deals', async () => {
+    selectResults.push([]);
+    await repo.closedUnerasedPurchaseDeals();
+    const w = selects[0].where;
+    expect((w as Cond).op).toBe('and');
+    expect(has(w, 'eq', 'deals.b2bRole', 'PURCHASE')).toBe(true);
+    expect(has(w, 'isNull', 'deals.erasedAt')).toBe(true);
+    expect(has(w, 'inArray', 'deals.state', ['COMPLETED', 'REFUNDED', 'CANCELLED'])).toBe(true);
+  });
+  it("counts a deal's wire orders the bank has not sent", async () => {
+    selectResults.push([{ n: 2 }]);
+    expect(await repo.unsentWireOrderCount('p1')).toBe(2);
+    expect(has(selects[0].where, 'eq', 'fiatWireOrders.dealId', 'p1')).toBe(true);
+    expect(JSON.stringify(selects[0].where)).toContain("<> 'SENT'");
+  });
+  it("reads the pair from either side: its supplier payouts and its links not cancelled", async () => {
+    selectResults.push([], [], [{ status: 'DUE' }]);
+    executeResults.push([{ held: '5', purchase_closed: true, sale_address_open: false }]);
+    const x = await repo.owedBeforeEraseOf('d1');
+    expect(x.supplierPayouts).toEqual([{ status: 'DUE' }]);
+    expect(x.links).toEqual([{ held: '5', purchaseClosed: true, saleAddressOpen: false }]);
+    const w = selects[2].where as Cond;
+    expect(w.op).toBe('or');
+    expect(has(w, 'eq', 'b2bSupplierPayouts.saleDealId', 'd1') && has(w, 'eq', 'b2bSupplierPayouts.purchaseDealId', 'd1')).toBe(true);
+    const q = JSON.stringify(executed[0]);
+    expect(q).toContain("state <> 'CANCELLED'");
+    // The sale's trader address: its seller's key on the sale, not closed.
+    expect(q).toContain('sk.subject_id = s.seller_id');
+    expect(q).toContain('sk.closed_at IS NULL');
+    expect(q).not.toContain('FOR UPDATE');
   });
 });
 

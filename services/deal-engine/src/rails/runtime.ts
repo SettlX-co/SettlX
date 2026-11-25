@@ -9,6 +9,7 @@ import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
 import type { AccountSplitDeps } from '../b2b/account-split';
 import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
+import { eraseClosedPurchases } from '../b2b/eraser';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -198,7 +199,8 @@ async function evmTick(repo: DealRepository, sx: Sx, rail: EvmRail, log: Log) {
 const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 1000;
 
 /**
- * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts).
+ * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts),
+ * then closed back-to-back purchases, which have no escrow (b2b/eraser.ts).
  *
  * OFF unless SECUREX_ERASE=on and compliance records are kept. Anti-money-
  * laundering rules require who, when and how much to be kept for the legal
@@ -214,7 +216,7 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     balance: (address) => sx.tokenBalance(address),
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
     unissuedArrivals: (id) => repo.unissuedArrivalCount(id),
-    inspectionsAndTopUps: (id) => repo.inspectionsAndTopUpsOf(id),
+    owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),
     partyAttestation: async (id) => {
       const sigs = await repo.partySignatures(id, 'destroy');
       const party = sigs.SELLER ? 'SELLER' : sigs.BUYER ? 'BUYER' : null;
@@ -236,6 +238,21 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     log,
   });
   if (r.erased) log('erase pass', r);
+  // A purchase deal of a back-to-back pair has no escrow: its own path, same compliance rule (b2b/eraser.ts).
+  const p = await eraseClosedPurchases({
+    candidates: async () => (await repo.closedUnerasedPurchaseDeals()).map((x) => ({ id: x.id, closedAt: x.updatedAt })),
+    owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),
+    pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
+    unsentWireOrders: (id) => repo.unsentWireOrderCount(id),
+    erase: async (id) => {
+      if (!(await recordCompliance(repo, id))) throw new Error('compliance record could not be kept: not erasing');
+      await repo.eraseDeal(id);
+      await forgetDeal(id);
+    },
+    graceMs: ERASE_AFTER_MS,
+    log,
+  });
+  if (p.erased) log('purchase erase pass', p);
 }
 
 /**
