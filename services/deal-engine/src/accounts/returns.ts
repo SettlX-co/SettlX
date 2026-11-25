@@ -51,6 +51,9 @@ export async function returnStuckPayout(repo: DealRepository, withdrawalId: stri
   const env = await securexEnv();
   const minted = await sx.issueDeposit(hw.address, gross, origin, ethers.id(`returned:${w.redemptionRef}`));
   await credit({ userId: w.userId, kind: 'WITHDRAW_REVERSED', amount: ethers.formatUnits(gross, env.decimals), ref: w.id, network: w.network, tx: minted.txHash });
-  await repo.recordAudit(w.dealId, actor, 'PAYOUT_RETURNED', { withdrawalId: w.id, network: w.network, amount: ethers.formatUnits(gross, env.decimals) });
+  // A deal's withdrawal is written for its party: a back-to-back sale's trader's would go to the platform log (b2b/view.ts moneyAuditTarget).
+  const payload = { withdrawalId: w.id, network: w.network, amount: ethers.formatUnits(gross, env.decimals) };
+  if (w.dealId) await repo.recordPartyMoneyAudit(w.dealId, w.party, actor, 'PAYOUT_RETURNED', payload);
+  else await repo.recordAudit(null, actor, 'PAYOUT_RETURNED', payload);
   return { alreadyPaid: false, txHash: minted.txHash };
 }

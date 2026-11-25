@@ -163,7 +163,8 @@ export async function fiatTick(repo: DealRepository, log: Log, deps: FiatTickDep
       if (!next || (next.status === o.status && next.heldReason === o.heldReason)) continue;
       // Only between QUEUED and HELD: an order sent meanwhile stays sent.
       if (!(await repo.setWireOrderState(o.id, next.status, next.heldReason))) continue;
-      await repo.recordAudit(o.dealId, 'system', next.status === 'HELD' ? 'FIAT_WIRE_ORDER_HELD' : 'FIAT_WIRE_ORDER_REQUEUED', {
+      // For the order's party: a back-to-back sale's trader's goes to the platform log, never the sale's history.
+      await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', next.status === 'HELD' ? 'FIAT_WIRE_ORDER_HELD' : 'FIAT_WIRE_ORDER_REQUEUED', {
         orderId: o.id, party: o.party, ...(problem ? { problem } : {}),
       });
     } catch (e) {

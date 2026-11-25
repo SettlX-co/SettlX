@@ -5876,7 +5876,7 @@ async function wireOrderProblem(o: { bankAccountId: string; userId: string; curr
  */
 async function holdForAccount(o: { id: string; dealId: string; party: string }, problem: AccountProblem): Promise<void> {
   if (await repo.setWireOrderState(o.id, 'HELD', 'ACCOUNT')) {
-    await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_ORDER_HELD', { orderId: o.id, party: o.party, problem });
+    await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', 'FIAT_WIRE_ORDER_HELD', { orderId: o.id, party: o.party, problem });
   }
 }
 
@@ -7064,7 +7064,8 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
       batchId, permitValue: batchId ? m.total.toString() : null,
     });
     ids.push(row.id);
-    await repo.recordAudit(t.deal.id, t.u.sub, 'WITHDRAWAL_REQUESTED', {
+    // For the withdrawing party (a back-to-back sale's trader never gets here: B2B_SALE_WITHDRAWAL_REFUSED).
+    await repo.recordPartyMoneyAudit(t.deal.id, t.party, t.u.sub, 'WITHDRAWAL_REQUESTED', {
       network: l.network, destination: l.destination, amount: ethers.formatUnits(l.amount, t.env.decimals),
     });
   }
@@ -7259,7 +7260,9 @@ app.post('/v1/rails/withdrawals/:id/retry', { preHandler: requireSettlx }, async
   const w = await repo.withdrawalById((req.params as any).id);
   if (!w || w.status !== 'STUCK') return reply.code(409).send({ error: 'only a stuck payout can be retried' });
   await repo.updateWithdrawal(w.id, { status: 'BURNED', attempts: 0, error: null });
-  await repo.recordAudit(w.dealId, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
+  // For the payout's party: a back-to-back sale's trader's goes to the platform log, never the sale's history.
+  if (w.dealId) await repo.recordPartyMoneyAudit(w.dealId, w.party, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
+  else await repo.recordAudit(null, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
   return reply.send({ ok: true });
 });
 
