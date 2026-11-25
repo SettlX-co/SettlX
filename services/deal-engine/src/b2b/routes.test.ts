@@ -170,6 +170,57 @@ describe('POST /v1/deals/:id/purchase', () => {
   });
 });
 
+// The trader's rider signature, given at acceptance, is over the purchase amounts as they were then: once the sale has
+// left PROPOSED they cannot change, so the table rebuilt at funding (b2b/rider.ts) is the one the trader signed.
+describe('PUT /v1/deals/:id/purchase', () => {
+  const SALE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+
+  function world(saleState: string) {
+    const calls: unknown[] = [];
+    const deps = {
+      repo: {
+        liveLinkOfSale: async () => ({ state: 'LINKED', purchaseDealId: 'purchase-1' }),
+        listMilestones: async () => [{ seq: 1, pct: 60, title: 'Loaded' }, { seq: 2, pct: 40, title: 'Delivered' }],
+        replacePurchaseAmounts: async (...a: unknown[]) => { calls.push(a); return true; },
+        get: async () => ({ id: 'purchase-1', state: 'DRAFT' }),
+      },
+      requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'trader', party: 'SELLER', sub: 'c-1' }; },
+      requireSettlx: async () => {}, requireStepUp: async () => true, personView: async () => ({}),
+      loadDealForCaller: async () => ({
+        id: SALE_ID, state: saleState, settlementChain: 'securex', buyerId: 'end-buyer', sellerId: 'trader', rail: 'CRYPTO',
+        totalAmount: '1000.00', feeBps: 200, b2bRole: 'SALE',
+      }),
+      decimals: async () => 6, newReference: () => 'r', emptyContext: {},
+    } as unknown as B2bRouteDeps;
+    return { deps, calls };
+  }
+  async function put(deps: B2bRouteDeps) {
+    const app = Fastify();
+    registerB2bRoutes(app, deps);
+    const res = await app.inject({
+      method: 'PUT', url: `/v1/deals/${SALE_ID}/purchase`,
+      payload: { amounts: [{ seq: 1, amount: '500.00' }, { seq: 2, amount: '350.00' }] },
+    });
+    await app.close();
+    return res;
+  }
+
+  it('changes the amounts of a sale still PROPOSED', async () => {
+    const w = world('PROPOSED');
+    expect((await put(w.deps)).statusCode).toBe(200);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  it('refuses once the sale is past PROPOSED, before anything is written', async () => {
+    for (const state of ['ACCEPTED', 'ACTIVE', 'DISPUTED', 'SETTLED']) {
+      const w = world(state);
+      const res = await put(w.deps);
+      expect(res.statusCode).toBe(409);
+      expect(w.calls).toEqual([]);
+    }
+  });
+});
+
 describe('POST /v1/deals/:id/documents/:docId/forward', () => {
   const PURCHASE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
   const DOC_ID = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';

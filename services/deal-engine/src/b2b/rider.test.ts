@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import { payloadFor, type SecurexEnv } from '../securex/actions';
-import { RiderPlanError, riderPlanOf, type RiderPlanDeps } from './rider';
+import { RiderPlanError, riderMismatchAlarm, riderPlanOf, type RiderPlanDeps } from './rider';
 
 const seller = ethers.Wallet.createRandom();
 const HOT = '0x' + 'ab'.repeat(20);
@@ -74,5 +74,32 @@ describe("the rider a linked sale is funded with", () => {
     const boom = new Error('connect ECONNREFUSED http://10.0.0.5:8545');
     await expect(riderPlanOf(deps({ purchaseMilestones: async () => { throw boom; } }), sale)).rejects.toBe(boom);
     await expect(riderPlanOf(deps({ env: async () => { throw boom; } }), sale)).rejects.toBe(boom);
+  });
+});
+
+// An operator sees a sale stuck on a rider mismatch on the platform log (dealId null: the sale's own history is its
+// end buyer's), once per sale and reason however often the finalisation is retried, and with no amount or table hash.
+describe('the rider mismatch alarm', () => {
+  function repo(already: boolean) {
+    const written: unknown[] = [];
+    const asked: unknown[] = [];
+    const r = {
+      platformAuditHas: async (type: string, match: Record<string, string>) => { asked.push([type, match]); return already; },
+      recordAudit: async (dealId: string | null, actor: string, type: string, payload: unknown) => { written.push([dealId, actor, type, payload]); },
+    };
+    return { r, written, asked };
+  }
+
+  it('is written on the platform log with the sale and the reason only', async () => {
+    const w = repo(false);
+    await riderMismatchAlarm(w.r)(sale.id, 'TABLE');
+    expect(w.asked).toEqual([['B2B_CARVEOUT_MISMATCH', { saleDealId: sale.id, reason: 'TABLE' }]]);
+    expect(w.written).toEqual([[null, 'system', 'B2B_CARVEOUT_MISMATCH', { saleDealId: sale.id, reason: 'TABLE' }]]);
+  });
+
+  it('is not written again for the same sale and reason', async () => {
+    const w = repo(true);
+    await riderMismatchAlarm(w.r)(sale.id, 'PAYEE');
+    expect(w.written).toEqual([]);
   });
 });

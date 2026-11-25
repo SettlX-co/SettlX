@@ -70,3 +70,20 @@ export async function riderPlanOf(
   if (!verifyPartySignature(payload, signature, seller)) throw new RiderPlanError(ACCEPT_AGAIN);
   return { ...table, signature };
 }
+
+/**
+ * The platform alarm for a sale stuck on a rider mismatch (securex/settlement.ts ensureRider): on the platform log,
+ * since the sale's own history is its end buyer's to read; the sale and the reason only, never an amount or a table
+ * hash (which a one-tranche sale's supplier price can be recovered from). Every finalisation retries the funding, so
+ * one already logged for the same sale and reason is not written again.
+ */
+export function riderMismatchAlarm(repo: {
+  platformAuditHas(eventType: string, match: Record<string, string>): Promise<boolean>;
+  recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown): Promise<unknown>;
+}): (saleDealId: string, reason: 'PAYEE' | 'TABLE') => Promise<void> {
+  return async (saleDealId, reason) => {
+    const payload = { saleDealId, reason };
+    if (await repo.platformAuditHas('B2B_CARVEOUT_MISMATCH', payload)) return;
+    await repo.recordAudit(null, 'system', 'B2B_CARVEOUT_MISMATCH', payload);
+  };
+}

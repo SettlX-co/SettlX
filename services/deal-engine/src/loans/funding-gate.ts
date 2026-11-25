@@ -24,8 +24,8 @@ type Reply = { status: number; body: { error: string; code?: string } };
  * SettlX's to settle; a transfer from the account not confirmed yet is 502;
  * a back-to-back sale's rider refused (RiderPlanError, RiderMismatchError) is
  * 409 with its message, which names no amount; one that could not be read or
- * set is 502 in general terms (the caller logs its cause); the loan errors as
- * loanFundingReply. Null for any other error.
+ * set is 502 in general terms (the caller logs it: logRiderFailure); the loan
+ * errors as loanFundingReply. Null for any other error.
  */
 export function fundingErrorReply(e: unknown, approver?: string): Reply | null {
   if (e instanceof FundingPermitStaleError) {
@@ -39,6 +39,46 @@ export function fundingErrorReply(e: unknown, approver?: string): Reply | null {
   if (e instanceof RiderPlanError || e instanceof RiderMismatchError) return { status: 409, body: { error: e.message } };
   if (e instanceof RiderUnavailableError) return { status: 502, body: { error: e.message } };
   return loanFundingReply(e);
+}
+
+type Log = { warn(detail: Record<string, unknown>, message: string): void; error(detail: Record<string, unknown>, message: string): void };
+
+/**
+ * A back-to-back sale's rider failure in the server log. Never a message: an ethers revert's message carries the
+ * transaction, whose calldata is the setRider table (the supplier's amounts), so of the failure under a
+ * RiderUnavailableError only its code and short message are written. A mismatch is an error (an operator settles it;
+ * its platform alarm is B2B_CARVEOUT_MISMATCH); a plan error is the trader's to repair and is not logged. Nothing for
+ * any other error.
+ */
+export function logRiderFailure(log: Log, dealId: string, e: unknown): void {
+  if (e instanceof RiderMismatchError) {
+    log.error({ dealId, reason: e.reason }, "the escrow holds another rider than a back-to-back sale's purchase");
+  } else if (e instanceof RiderUnavailableError) {
+    const cause = e.cause as { code?: unknown; shortMessage?: unknown; name?: unknown } | undefined;
+    const detail: Record<string, unknown> = { dealId };
+    if (typeof cause?.code === 'string' || typeof cause?.code === 'number') detail.code = cause.code;
+    if (typeof cause?.shortMessage === 'string') detail.shortMessage = cause.shortMessage;
+    if (!('code' in detail) && !('shortMessage' in detail) && typeof cause?.name === 'string') detail.name = cause.name;
+    log.warn(detail, "a back-to-back sale's rider could not be set");
+  }
+}
+
+/**
+ * Before an escrow is activated (the relay, server.ts POST /v1/securex/deals/:dealId/activate): a linked sale's rider
+ * on it (SecurexSettlement.ensureRider, which sets a missing one while the escrow is Funded). Null when the activation
+ * may go ahead; otherwise the reply, as the funding's errors are answered, and never an error's own message beyond
+ * those (an unexpected one is 502 in general terms).
+ */
+export async function riderBeforeActivation(ensure: () => Promise<void>, log: Log, dealId: string): Promise<Reply | null> {
+  try {
+    await ensure();
+    return null;
+  } catch (e) {
+    const known = e instanceof RiderPlanError || e instanceof RiderMismatchError || e instanceof RiderUnavailableError
+      ? e : new RiderUnavailableError(e);
+    logRiderFailure(log, dealId, known);
+    return fundingErrorReply(known)!;
+  }
 }
 
 /**

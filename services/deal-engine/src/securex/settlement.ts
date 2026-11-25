@@ -137,6 +137,8 @@ export interface SettlementDeps {
   riderPlan?: (deal: SettlementDeal) => Promise<RiderPlan | null>;
   /** The rider was just set on the escrow: its platform audit (best effort), never the sale's own history. */
   riderSet?: (deal: SettlementDeal, txHash: string) => Promise<unknown>;
+  /** The escrow holds another rider than the plan: the platform alarm, once per sale and reason (best effort). */
+  riderMismatch?: (deal: SettlementDeal, reason: RiderMismatchReason) => Promise<unknown>;
   env: () => Promise<SecurexEnv>;
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
   signatures: (dealId: string, action: string) => Promise<StoredSigs>;
@@ -221,18 +223,24 @@ export class TopUpRefusedError extends Error {
   }
 }
 
-/** The escrow holds a rider other than the one this sale is funded with: nothing is funded (spec 2026-11-26 D9). */
+/** How the escrow's rider differs from the plan: its payee, or its table. The alarm names only this. */
+export type RiderMismatchReason = 'PAYEE' | 'TABLE';
+
+/**
+ * The escrow holds a rider other than the one this sale is funded with: it is neither funded nor activated (spec
+ * 2026-11-26 D1, D9).
+ */
 export class RiderMismatchError extends Error {
-  constructor(message: string) { super(message); this.name = 'RiderMismatchError'; }
+  constructor(message: string, readonly reason: RiderMismatchReason) { super(message); this.name = 'RiderMismatchError'; }
 }
 
 /**
- * The rider could not be read or set (a node, a relay, a database read): nothing is funded, and the next
- * finalisation tries again. Its message is general; the failure is its `cause`, for the log only.
+ * The rider could not be read or set (a node, a relay, a database read): nothing moves, and the next attempt tries
+ * again. Its message is general; the failure is its `cause`, for the log only (funding-gate.ts logRiderFailure).
  */
 export class RiderUnavailableError extends Error {
   constructor(cause: unknown) {
-    super("the supplier's carve-out could not be set on the escrow just now: nothing was funded, try again", { cause });
+    super("the supplier's carve-out could not be set on the escrow just now: nothing moved, try again", { cause });
     this.name = 'RiderUnavailableError';
   }
 }
@@ -241,31 +249,50 @@ export class SecurexSettlement {
   constructor(private readonly d: SettlementDeps) {}
 
   /**
-   * A linked sale's rider on the escrow before any money moves (DealEscrow.setRider allows Created and Funded). Set
-   * when absent, then read back: a rider other than the plan stops the funding, so no back-to-back sale is ever
-   * funded without its supplier's carve-out. Run on every funding attempt: a crash after the escrow was created is
-   * repaired by the next finalisation.
+   * A linked sale's rider on the escrow before any money moves and before it is activated (DealEscrow.setRider allows
+   * Created and Funded, never Active). Set when absent, then read back: a rider other than the plan stops the funding
+   * or the activation, so no back-to-back sale is ever funded or made Active without its supplier's carve-out. Run on
+   * every funding attempt (a crash after the escrow was created is repaired by the next finalisation) and by the relay
+   * before it activates an escrow funded outside the engine (DealEscrow.fund is open to anyone: server.ts).
+   * RiderPlanError, RiderMismatchError or RiderUnavailableError; nothing else.
    */
-  private async ensureRider(deal: SettlementDeal): Promise<void> {
-    const id = deal.escrowContractId!;
+  async ensureRider(deal: SettlementDeal): Promise<void> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const id = deal.escrowContractId;
     let plan: RiderPlan | null | undefined;
     let on: Awaited<ReturnType<SettlementDeps['sx']['riderOf']>>;
     try {
       plan = await this.d.riderPlan?.(deal);
       if (!plan) return;
       on = await this.d.sx.riderOf(id);
-      if (BigInt(on.payee) === 0n) {
-        const { txHash } = await this.d.sx.setRider(id, plan.payee, plan.nonces, plan.amounts, NONCE.rider, plan.signature);
-        await Promise.resolve(this.d.riderSet?.(deal, txHash)).catch(() => undefined);
-        on = await this.d.sx.riderOf(id);
-      }
+      if (BigInt(on.payee) === 0n) on = await this.setRider(deal, id, plan);
     } catch (e) {
       if (e instanceof RiderPlanError) throw e;
       throw new RiderUnavailableError(e);
     }
     if (!sameRider(on, plan)) {
-      throw new RiderMismatchError("the escrow holds another carve-out than this sale's purchase: nothing was funded");
+      const reason: RiderMismatchReason = on.payee.toLowerCase() === plan.payee.toLowerCase() ? 'TABLE' : 'PAYEE';
+      // Best effort: the refusal stands whether or not the alarm could be written.
+      await Promise.resolve(this.d.riderMismatch?.(deal, reason)).catch(() => undefined);
+      throw new RiderMismatchError("the escrow holds another carve-out than this sale's purchase: SettlX must settle it before the sale goes ahead", reason);
     }
+  }
+
+  /**
+   * Set the rider and read it back. A send that fails is read back once too: another attempt's setRider that landed
+   * first (two finalisations, a finalisation and the relay) makes this one revert, and the rider it left is compared
+   * now rather than answered "try again". With no rider on chain the failure stands.
+   */
+  private async setRider(deal: SettlementDeal, id: string, plan: RiderPlan) {
+    try {
+      const { txHash } = await this.d.sx.setRider(id, plan.payee, plan.nonces, plan.amounts, NONCE.rider, plan.signature);
+      await Promise.resolve(this.d.riderSet?.(deal, txHash)).catch(() => undefined);
+    } catch (e) {
+      const on = await this.d.sx.riderOf(id).catch(() => null);
+      if (on && BigInt(on.payee) !== 0n) return on;
+      throw e;
+    }
+    return this.d.sx.riderOf(id);
   }
 
   private async parties(deal: SettlementDeal) {

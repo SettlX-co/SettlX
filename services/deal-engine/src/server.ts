@@ -105,7 +105,7 @@ import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } fro
 import {
   NoCollectionAddressError, carveOutDecimals, riderAcceptGate, riderSignGate, riderTable, type RiderTable,
 } from './b2b/carve-out';
-import { DepositPendingError, RiderMismatchError, RiderUnavailableError, TopUpRefusedError } from './securex/settlement';
+import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
 import { reconcileDealTopUps, staleSignedBefore, topUpBook, type TopUpLog } from './securex/top-up-reconcile';
@@ -120,7 +120,9 @@ import { dealsWithUndeliveredLoans, loanStore, loanTransfersInFlight } from './l
 import { returnsWaitingOnLoans } from './loans/waiting';
 import { lenderWallet } from './loans/lender-wallet';
 import { LoanLenderShortError } from './loans/disburse';
-import { depositsFigures, fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
+import {
+  depositsFigures, fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply, logRiderFailure, riderBeforeActivation,
+} from './loans/funding-gate';
 import { liveDisburseDeps, loanAudit } from './loans/live';
 import { isStatus, OUTSTANDING, type DealLoan } from './loans/types';
 import { registerLoanRoutes, seesLoan } from './loans/routes';
@@ -2924,9 +2926,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     // activateDeal gave the funding claim back: the deal can be funded again once this is resolved, by finalising again.
     // A short lender was audited where it was found (loans/disburse.ts); it is logged here, as at approval.
     if (e instanceof LoanLenderShortError) app.log.warn({ dealId: id, needed: e.needed.toString(), balance: e.balance.toString() }, 'the lender wallet cannot pay an accepted loan in');
-    // A back-to-back sale's rider: what failed is for the log, never the answer (b2b/rider.ts, securex/settlement.ts).
-    if (e instanceof RiderUnavailableError) app.log.warn({ dealId: id, err: (e.cause as Error)?.message ?? String(e.cause) }, "a back-to-back sale's rider could not be set");
-    if (e instanceof RiderMismatchError) app.log.error({ dealId: id }, "the escrow holds another rider than a back-to-back sale's purchase");
+    // A back-to-back sale's rider: what failed is for the log, never the answer, and never its message (calldata).
+    logRiderFailure(app.log, id, e);
     // A stale funding permit: the buyer approves again (a new permit is stored), and the quorum met runs the funding.
     // An operator whose approval met the quorum is told it is the buyer's to do.
     const r = fundingErrorReply(e, approver);
@@ -4156,7 +4157,15 @@ app.post('/v1/deals/:id/inspection', { preHandler: requireOperator }, async (req
   await repo.updateContext(id, { inspectionPassed: true });
   await repo.apply(id, 'INSPECTION_PASS', 'inspection-gateway');
 
-  const funding = await orch.fundEscrow(id);
+  let funding: Awaited<ReturnType<typeof orch.fundEscrow>>;
+  try { funding = await orch.fundEscrow(id); }
+  catch (e) {
+    // A back-to-back sale's rider (SecurexSettlement.fund ensureRider), answered as at finalisation, not a raw 500.
+    logRiderFailure(app.log, id, e);
+    const r = fundingErrorReply(e);
+    if (r) return reply.code(r.status).send(r.body);
+    throw e;
+  }
 
   if (funding.swapTxHash) {
     const deal0 = await repo.get(id);
@@ -7823,6 +7832,15 @@ app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, asyn
   if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
   const refusal = activateNonceRefusal(nonce);
   if (refusal) return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
+  // A linked sale's escrow may have been funded outside the engine (DealEscrow.fund is open to anyone holding the
+  // buyer's allowance), so its rider is made sure of here, while the escrow still takes one (spec 2026-11-26 D1):
+  // once Active it never can, and every release would pay the trader the whole tranche. Answered on its own, never
+  // through the catch below, which echoes the relay's message.
+  const riderRefusal = await riderBeforeActivation(
+    async () => securexSettlement(repo, await dealToken(repo, deal)).ensureRider({ ...deal, escrowContractId: dealId }),
+    req.log, deal.id,
+  );
+  if (riderRefusal) return reply.code(riderRefusal.status).send(riderRefusal.body);
   try {
     const { txHash } = await cfg.sx.activateDeal(dealId, NONCE.activate, sigs);
     await repo.recordAudit(deal.id, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });

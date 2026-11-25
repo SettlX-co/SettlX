@@ -407,18 +407,60 @@ describe('funding a back-to-back sale', () => {
     expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
   });
 
-  it('funds nothing when the escrow holds another rider', async () => {
-    for (const other of [
-      { payee: plan.payee, outstanding: 12n, nonces: plan.nonces, amounts: [5n, 8n] },
-      { payee: '0x' + 'cd'.repeat(20), outstanding: 12n, nonces: plan.nonces, amounts: plan.amounts },
-      { payee: plan.payee, outstanding: 5n, nonces: [101n], amounts: [5n] },
-    ]) {
-      rider.on = other;
-      const { s, calls, stored } = harness({ riderPlan: async () => plan });
+  it('funds nothing when the escrow holds another rider, and raises the alarm with the reason only', async () => {
+    for (const [other, reason] of [
+      [{ payee: plan.payee, outstanding: 12n, nonces: plan.nonces, amounts: [5n, 8n] }, 'TABLE'],
+      [{ payee: '0x' + 'cd'.repeat(20), outstanding: 12n, nonces: plan.nonces, amounts: plan.amounts }, 'PAYEE'],
+      [{ payee: plan.payee, outstanding: 5n, nonces: [101n], amounts: [5n] }, 'TABLE'],
+    ] as const) {
+      rider.on = other as any;
+      const alarms: unknown[] = [];
+      const { s, calls, stored } = harness({ riderPlan: async () => plan, riderMismatch: async (d, r) => { alarms.push([d.id, r]); } });
       await signed(stored);
-      await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+      const e = await s.fund(sale).catch((x) => x);
+      expect(e).toBeInstanceOf(RiderMismatchError);
+      expect(e.reason).toBe(reason);
+      expect(alarms).toEqual([[sale.id, reason]]);
       expect(calls.map((c) => c[0])).toEqual([]);
     }
+  });
+
+  it('refuses the mismatch even when its alarm cannot be written', async () => {
+    rider.on = { payee: plan.payee, outstanding: 12n, nonces: plan.nonces, amounts: [5n, 8n] };
+    const { s, stored } = harness({ riderPlan: async () => plan, riderMismatch: async () => { throw new Error('db down'); } });
+    await signed(stored);
+    await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+  });
+
+  it('settles a setRider that lost a race at once, by reading the rider back', async () => {
+    // Another finalisation's setRider landed first: this one reverts, and the rider on chain decides now.
+    for (const [landed, outcome] of [
+      [{ payee: plan.payee, outstanding: 0n, nonces: plan.nonces, amounts: plan.amounts }, 'funded'],
+      [{ payee: plan.payee, outstanding: 0n, nonces: plan.nonces, amounts: [5n, 9n] }, 'mismatch'],
+    ] as const) {
+      rider.on = NO_RIDER;
+      const h = harness({ riderPlan: async () => plan });
+      (h.s as any).d.sx.setRider = async (...a: any[]) => {
+        h.calls.push(['setRider', ...a]);
+        rider.on = landed as any;
+        throw new Error('execution reverted: RiderAlreadySet');
+      };
+      await signed(h.stored);
+      if (outcome === 'funded') {
+        await h.s.fund(sale);
+        expect(h.calls.map((c) => c[0])).toEqual(['setRider', 'devnetIssue', 'permitAndFund', 'activateDeal']);
+      } else {
+        await expect(h.s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+        expect(h.calls.map((c) => c[0])).toEqual(['setRider']);
+      }
+    }
+  });
+
+  it('sets a missing rider on an escrow already funded, when asked before its activation, once', async () => {
+    const { s, calls } = harness({ riderPlan: async () => plan });
+    await s.ensureRider(sale);
+    await s.ensureRider(sale);
+    expect(calls.map((c) => c[0])).toEqual(['setRider']);
   });
 
   it('funds nothing when the rider read back after setting it is not the plan', async () => {

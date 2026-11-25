@@ -12,7 +12,7 @@ import { displayToBase, type SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
 import { topUpRef } from './top-up';
-import { riderPlanOf } from '../b2b/rider';
+import { riderMismatchAlarm, riderPlanOf } from '../b2b/rider';
 
 /**
  * The live wiring for SecureX settlement: the deployment's chain client and
@@ -131,6 +131,7 @@ export function securexSettlement(
     // On the platform log (dealId null): the sale's own history is its end buyer's to read, and the rider's
     // transaction carries the supplier's amounts.
     riderSet: (deal, txHash) => repo.recordAudit(null, 'system', 'B2B_RIDER_SET', { saleDealId: deal.id, txHash }),
+    riderMismatch: (deal, reason) => riderMismatchAlarm(repo)(deal.id, reason),
     ...overrides,
   });
 }

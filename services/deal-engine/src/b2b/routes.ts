@@ -170,6 +170,12 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
   app.put('/v1/deals/:id/purchase', { preHandler: d.requireAuth }, async (req, reply) => {
     const sale = await saleOfCaller(d, req, reply);
     if (!sale) return;
+    // The trader's rider signature, given when they accept the sale, is over the purchase amounts as they are then;
+    // the escrow is given the table rebuilt from them (b2b/rider.ts). Past PROPOSED they are fixed. The purchase's own
+    // DRAFT check (replacePurchaseAmounts) holds this too today; this does not lean on it.
+    if (sale.state !== 'PROPOSED') {
+      return reply.code(409).send({ error: 'the purchase can no longer be changed: the sale was accepted' });
+    }
     const link = await d.repo.liveLinkOfSale(sale.id);
     if (!link || link.state !== 'LINKED') return sendRefusal(reply, SALE_NOT_LINKABLE);
     const checked = checkAmounts(await saleForPurchase(d, sale), ((req.body as any) ?? {}).amounts, await d.decimals(sale));
