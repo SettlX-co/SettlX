@@ -1371,6 +1371,8 @@ export const accountEntries = pgTable('account_entries', {
   dealId: uuid('deal_id'),
   network: text('network'),
   tx: text('tx'),
+  /** A DEAL_FUND entry's hot-wallet transfer nonce, written with `tx` before it is broadcast (accounts/deal-fund.ts; migration 0041). */
+  txNonce: integer('tx_nonce'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   kindRef: uniqueIndex('account_entries_kind_ref_unique').on(t.kind, t.ref),

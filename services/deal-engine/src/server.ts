@@ -113,7 +113,7 @@ import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
 import { loanStore } from './loans/store';
 import { LoanLenderShortError } from './loans/disburse';
-import { fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
+import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
 import { liveDisburseDeps } from './loans/live';
 import { isStatus, OUTSTANDING } from './loans/types';
 
@@ -2872,7 +2872,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     // activateDeal gave the funding claim back: the deal can be funded again once this is resolved, by finalising again.
     // A short lender was audited where it was found (loans/disburse.ts); it is logged here, as at approval.
     if (e instanceof LoanLenderShortError) app.log.warn({ dealId: id, needed: e.needed.toString(), balance: e.balance.toString() }, 'the lender wallet cannot pay an accepted loan in');
-    const r = loanFundingReply(e);
+    // A stale funding permit: the buyer approves again (a new permit is stored), and the quorum met runs the funding.
+    const r = fundingErrorReply(e);
     if (r) return reply.code(r.status).send(r.body);
     throw e;
   }

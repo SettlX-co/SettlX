@@ -180,6 +180,29 @@ export async function transferStanding(hw: HotWallet, s: SentTransfer): Promise<
 }
 
 /**
+ * What one transaction of wallet `w` paid `to`: w's Transfer logs to it, in
+ * w's token, in that transaction's own receipt; 0n when it is not mined or
+ * reverted. Throws when the node cannot be read. Like transferStanding, it
+ * trusts one consistent node (SECUREX_RPC), never a load-balanced set.
+ */
+export async function walletPaidIn(w: HotWallet, tx: string, to: string): Promise<bigint> {
+  const receipt = await w.provider.getTransactionReceipt(tx);
+  if (!receipt || receipt.status !== 1) return 0n;
+  const token = (await w.token.getAddress()).toLowerCase();
+  const sender = w.address.toLowerCase();
+  let paid = 0n;
+  for (const log of receipt.logs) {
+    if (log.address.toLowerCase() !== token) continue;
+    let parsed: ethers.LogDescription | null;
+    try { parsed = w.token.interface.parseLog({ topics: [...log.topics], data: log.data }); } catch { continue; }
+    if (parsed?.name !== 'Transfer') continue;
+    const [from, dest, value] = parsed.args as unknown as [string, string, bigint];
+    if (from.toLowerCase() === sender && dest.toLowerCase() === to.toLowerCase()) paid += value;
+  }
+  return paid;
+}
+
+/**
  * What a party signs, once per deal address, so the hot wallet may collect
  * what the deal pays to that address (each tranche, a refund, the unused
  * fund) and credit it to their account. Any amount, for as long as the deal

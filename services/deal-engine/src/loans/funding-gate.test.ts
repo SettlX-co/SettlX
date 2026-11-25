@@ -1,6 +1,24 @@
 import { LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps } from './disburse';
-import { fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
+import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
 import type { DealLoan } from './types';
+import { DealFundUnconfirmedError } from '../accounts/deal-fund';
+import { FundingPermitStaleError } from '../securex/settlement';
+
+describe('an error out of the funding at finalise/cosign', () => {
+  it('asks the buyer to approve again for a stale funding permit (SIGNATURE_INVALID, which the app re-signs on)', () => {
+    const e = new FundingPermitStaleError('the buyer\'s funding permit has expired: the buyer approves the funding again');
+    expect(fundingErrorReply(e)).toEqual({ status: 409, body: { error: e.message, code: 'SIGNATURE_INVALID' } });
+  });
+
+  it('answers 502 while the account\'s transfer to the deal address is not confirmed', () => {
+    expect(fundingErrorReply(new DealFundUnconfirmedError('on its way'))).toEqual({ status: 502, body: { error: 'on its way' } });
+  });
+
+  it('answers the loan errors as loanFundingReply does, and leaves any other error alone', () => {
+    expect(fundingErrorReply(new LoanLenderShortError(1n, 2n))).toEqual(loanFundingReply(new LoanLenderShortError(1n, 2n)));
+    expect(fundingErrorReply(new Error('else'))).toBeNull();
+  });
+});
 
 const NOW = new Date('2026-12-01T00:00:00Z');
 const loan = (over: Partial<DealLoan> = {}): DealLoan => ({

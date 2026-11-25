@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { makeProvider, type Securex } from '@settlx/securex';
-import { hotWallet, transferFromHot, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
-import { credit, debit, entryAmount, type LedgerGuard } from '../accounts/ledger';
+import { hotWallet, transferFromHotRecorded, transferStanding, walletPaidIn } from '../accounts/hot-wallet';
+import { credit, debit, entryAmount, entryTransfer, recordEntryTransfer, type LedgerGuard } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
@@ -92,16 +92,21 @@ export function securexSettlement(
     fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
       const hw = hotWallet()!;
       const { decimals } = await securexEnv();
-      // Debited once per deal (the ref is the deal); a retry after a crash
-      // finds the debit done and only completes the transfer -- of that very
-      // amount, never of another (accounts/deal-fund.ts).
+      // Debited once per deal (the ref is the deal); the transfer is written on
+      // that debit before it is broadcast, so a retry after a crash resolves it
+      // first and sends the very amount debited at most once (accounts/deal-fund.ts).
       await fundDealFromAccount({
         debited: async () => {
           const stored = await entryAmount('DEAL_FUND', deal.id);
           return stored === null ? null : displayToBase(stored.replace(/^-/, ''), decimals);
         },
         debit: (amount) => debitBuyer(deal, 'DEAL_FUND', deal.id, amount),
-        transfer: async (amount) => { await transferFromHot(hw, buyerAddress, amount); },
+        sent: () => entryTransfer('DEAL_FUND', deal.id),
+        paid: (tx) => walletPaidIn(hw, tx, buyerAddress),
+        standing: (s) => transferStanding(hw, s),
+        record: (s, previous) => recordEntryTransfer('DEAL_FUND', deal.id, s, previous),
+        transfer: async (amount, record) => { await transferFromHotRecorded(hw, buyerAddress, amount, record); },
+        pause: (ms) => new Promise((r) => setTimeout(r, ms)),
         format: (amount) => ethers.formatUnits(amount, decimals),
       }, missing);
     } : undefined,

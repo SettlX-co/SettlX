@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db, schema } from '../db/client';
 
 /**
@@ -97,6 +97,36 @@ export async function entryAmount(kind: EntryKind, ref: string): Promise<string 
   const [row] = await db.select({ amount: schema.accountEntries.amount }).from(schema.accountEntries)
     .where(and(eq(schema.accountEntries.kind, kind), eq(schema.accountEntries.ref, ref))).limit(1);
   return row ? String(row.amount) : null;
+}
+
+/**
+ * The hot-wallet transfer written on an entry before it was broadcast (a
+ * DEAL_FUND debit's, accounts/deal-fund.ts): its hash and nonce, or null when
+ * none was. An entry carrying a hash without a nonce cannot be resolved: thrown on.
+ */
+export async function entryTransfer(kind: EntryKind, ref: string): Promise<{ tx: string; nonce: number } | null> {
+  const [row] = await db.select({ tx: schema.accountEntries.tx, nonce: schema.accountEntries.txNonce }).from(schema.accountEntries)
+    .where(and(eq(schema.accountEntries.kind, kind), eq(schema.accountEntries.ref, ref))).limit(1);
+  if (!row?.tx) return null;
+  if (row.nonce == null) throw new Error(`the ${kind} entry ${ref} names a transaction with no nonce: it cannot be resolved`);
+  return { tx: row.tx, nonce: row.nonce };
+}
+
+/**
+ * Write a hot-wallet transfer on an entry, before it is broadcast, in place
+ * of `previous` (null: none written yet). Throws, so it is never broadcast,
+ * when the entry does not carry `previous`: another attempt wrote on it.
+ */
+export async function recordEntryTransfer(
+  kind: EntryKind, ref: string, s: { tx: string; nonce: number }, previous: string | null,
+): Promise<void> {
+  const rows = await db.update(schema.accountEntries).set({ tx: s.tx, txNonce: s.nonce })
+    .where(and(
+      eq(schema.accountEntries.kind, kind), eq(schema.accountEntries.ref, ref),
+      previous === null ? isNull(schema.accountEntries.tx) : eq(schema.accountEntries.tx, previous),
+    ))
+    .returning({ id: schema.accountEntries.id });
+  if (!rows.length) throw new Error('this transfer was written down by another attempt: not sent');
 }
 
 export async function hasEntry(kind: EntryKind, ref: string): Promise<{ at: Date } | null> {

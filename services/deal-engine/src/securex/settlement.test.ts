@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import {
-  DepositPendingError, SecurexSettlement, TopUpFundingError, TopUpRefusedError, TopUpRelayError, TopUpSettlingError,
-  type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
+  DepositPendingError, FUNDING_PERMIT_MARGIN_SECS, FundingPermitStaleError, SecurexSettlement, TopUpFundingError, TopUpRefusedError,
+  TopUpRelayError, TopUpSettlingError, type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
 } from './settlement';
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
@@ -111,14 +111,69 @@ describe('funding and activating', () => {
     expect(calls[2][2]).toBe(NONCE.activate);
   });
 
-  async function signedFunding(stored: Record<string, any>) {
-    const deadline = Math.floor(Date.now() / 1000) + 3600;
+  async function signedFunding(stored: Record<string, any>, secsLeft = 3600) {
+    const deadline = Math.floor(Date.now() / 1000) + secsLeft;
     stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
     stored.activate = {
       BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
       SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
     };
   }
+
+  describe('the buyer\'s funding permit, checked before anything moves', () => {
+    // A permit that lapses (or no longer matches the deal address's permit nonce) would let the buyer's part and a
+    // SettlX loan reach the deal address and then the escrow pull revert, leaving SettlX's money on a key the buyer holds.
+    function watched(over: Partial<SettlementDeps> = {}) {
+      const moved: string[] = [];
+      const h = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async () => { moved.push('disburse'); },
+        fundFromAccount: async () => { moved.push('account'); },
+        ...over,
+      });
+      return { ...h, moved };
+    }
+
+    it('refuses a permit that has expired, or expires within the margin, before the buyer\'s part or the loan', async () => {
+      for (const secsLeft of [-30, 60, FUNDING_PERMIT_MARGIN_SECS - 5]) {
+        const { s, stored, calls, moved } = watched();
+        await signedFunding(stored, secsLeft);
+        const e = await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) }).catch((x) => x);
+        expect(e).toBeInstanceOf(FundingPermitStaleError);
+        expect(e.message).toMatch(/approves? the funding again/);
+        expect(moved).toEqual([]);
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it('refuses a permit the deal address no longer matches (its permit nonce moved)', async () => {
+      const { s, stored, calls, moved } = watched({
+        env: async () => ({ ...env, permitPayload: (owner, value, deadline) => env.permitPayload(owner, value + 1n, deadline) }),
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toBeInstanceOf(FundingPermitStaleError);
+      expect(moved).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('fails closed when the permit cannot be checked', async () => {
+      const { s, stored, calls, moved } = watched({
+        env: async () => ({ ...env, permitPayload: async () => { throw new Error('rpc down'); } }),
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow('rpc down');
+      expect(moved).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('lets a permit with time to spare through', async () => {
+      const { s, stored, moved } = watched();
+      await signedFunding(stored, FUNDING_PERMIT_MARGIN_SECS + 60);
+      // The harness balance never moves, so the funding stops at the re-read after the loan: both steps ran.
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/not funded/);
+      expect(moved).toEqual(['account', 'disburse']);
+    });
+  });
 
   describe('with an accepted SettlX loan of 500', () => {
     // The ruling on spec §2.5 (Decision 7): the buyer's own part is brought first, the loan is paid in last,

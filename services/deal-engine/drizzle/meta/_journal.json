@@ -288,6 +288,13 @@
       "when": 1793782800000,
       "tag": "0040_deal_loans",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1793869200000,
+      "tag": "0041_deal_fund_transfer",
+      "breakpoints": true
     }
   ]
 }

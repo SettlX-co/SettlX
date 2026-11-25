@@ -1,6 +1,5 @@
-import { ethers } from 'ethers';
+import { hotWallet, securexWalletFromKey, walletPaidIn, type HotWallet } from '../accounts/hot-wallet';
 import { secretOrUndefined } from '../secrets';
-import { hotWallet, securexWalletFromKey, type HotWallet } from '../accounts/hot-wallet';
 
 /**
  * SettlX's lender wallet: its own capital, which deal loans are paid from and
@@ -9,6 +8,11 @@ import { hotWallet, securexWalletFromKey, type HotWallet } from '../accounts/hot
  * equal to the hot wallet's turns lending off, loudly. Sends go through the
  * hot wallet module's one-at-a-time queue (transferFromHotRecorded), each
  * wallet with its own nonce counter.
+ *
+ * What a disbursement did is read back from one node (SECUREX_RPC): it must
+ * be a single, consistent node, not a load-balanced set whose backends can
+ * lag one another (a lagging one could show a nonce taken and no receipt, and
+ * a mined transfer would read as never sent).
  */
 let cached: HotWallet | null | undefined;
 
@@ -26,26 +30,9 @@ export function lenderWallet(): HotWallet | null {
 export const lendingEnabled = (): boolean => lenderWallet() !== null;
 
 /**
- * What one lender transaction paid `to`: the lender's Transfer logs to it, in
- * the lender's token, in that transaction's own receipt; 0n when it is not
- * mined or reverted. A loan asks this of the transfer written down on it
- * (loans/disburse.ts), so another loan's money on the same deal address never
- * counts as paying it, and no log range is scanned. Throws when the node
- * cannot be read.
+ * What one lender transaction paid `to` (accounts/hot-wallet.ts walletPaidIn):
+ * read from that transaction's own receipt. A loan asks this of the transfer
+ * written down on it (loans/disburse.ts), so another loan's money on the same
+ * deal address never counts as paying it, and no log range is scanned.
  */
-export async function lenderPaidIn(lw: HotWallet, tx: string, to: string): Promise<bigint> {
-  const receipt = await lw.provider.getTransactionReceipt(tx);
-  if (!receipt || receipt.status !== 1) return 0n;
-  const token = (await lw.token.getAddress()).toLowerCase();
-  const lender = lw.address.toLowerCase();
-  let paid = 0n;
-  for (const log of receipt.logs) {
-    if (log.address.toLowerCase() !== token) continue;
-    let parsed: ethers.LogDescription | null;
-    try { parsed = lw.token.interface.parseLog({ topics: [...log.topics], data: log.data }); } catch { continue; }
-    if (parsed?.name !== 'Transfer') continue;
-    const [from, dest, value] = parsed.args as unknown as [string, string, bigint];
-    if (from.toLowerCase() === lender && dest.toLowerCase() === to.toLowerCase()) paid += value;
-  }
-  return paid;
-}
+export const lenderPaidIn = (lw: HotWallet, tx: string, to: string): Promise<bigint> => walletPaidIn(lw, tx, to);

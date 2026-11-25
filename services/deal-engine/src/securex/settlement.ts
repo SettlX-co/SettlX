@@ -4,6 +4,7 @@ import { amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type S
 import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
 import { AccountShortError } from '../accounts/ledger';
+import { verifyPartySignature } from './seats';
 
 /**
  * A SettlX deal's settlement on SecureX: the steps `ReleaseOrchestrator`
@@ -138,6 +139,28 @@ export class DepositPendingError extends Error {
 }
 
 /**
+ * How long the buyer's funding permit must still run when a funding starts:
+ * long enough for the buyer's part, a SettlX loan and the escrow pull to land
+ * under it. A permit lives at most 2 hours (approvals.ts PERMIT_MAX_SECS).
+ */
+export const FUNDING_PERMIT_MARGIN_SECS = 600;
+
+/**
+ * The buyer's stored funding permit would not carry the escrow pull: it runs
+ * out within FUNDING_PERMIT_MARGIN_SECS, or no longer matches the deal
+ * address's permit nonce. Thrown before anything moves; the buyer approves the
+ * funding again, which stores a new permit (finalise/cosign maps it to
+ * SIGNATURE_INVALID, on which the app has the buyer sign again).
+ */
+export class FundingPermitStaleError extends Error {
+  readonly code = 'SIGNATURE_INVALID';
+  constructor(message: string) {
+    super(message);
+    this.name = 'FundingPermitStaleError';
+  }
+}
+
+/**
  * A top-up failed where money may already have moved, so its outcome is
  * unknown: the top-up stays pending and is retried under the same number,
  * which settles it. Thrown when the relay failed after it was handed to the
@@ -261,6 +284,9 @@ export class SecurexSettlement {
    * paid in last, just before the escrow pulls the funding (Decision 7: never
    * sooner than it must sit on a key the buyer holds), and the balance is read
    * again to cover all of it. If the buyer's part fails, nothing is lent.
+   * Before any of it, the buyer's funding permit must still carry the escrow
+   * pull: running FUNDING_PERMIT_MARGIN_SECS more at least, over the deal
+   * address's current permit nonce (FundingPermitStaleError otherwise).
    */
   async fund(deal: SettlementDeal): Promise<{ fundTxHash: string; activateTxHash: string; invoiceFunded: string; feeCollected: string }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
@@ -272,6 +298,19 @@ export class SecurexSettlement {
     if (!buyer) throw new Error('the buyer has not registered a key for this deal');
     const env = await this.d.env();
     const { toFund, total, fee } = amountsOf(deal, env.decimals);
+
+    // The escrow pull is the last step and runs on the buyer's permit: one that would not carry it stops the funding
+    // here, before the buyer's part or a SettlX loan reaches the deal address.
+    const permitDeadline = BigInt(permit.meta?.permitDeadline);
+    const nowSecs = BigInt(Math.floor(Date.now() / 1000));
+    if (permitDeadline < nowSecs + BigInt(FUNDING_PERMIT_MARGIN_SECS)) {
+      throw new FundingPermitStaleError('the buyer\'s funding permit has expired or is about to: the buyer approves the funding again');
+    }
+    // Rebuilt over the deal address's permit nonce as the token reads it now (a read that fails throws): a permit
+    // used or replaced since no longer recovers to the buyer.
+    if (!verifyPartySignature(await env.permitPayload(buyer, toFund, permitDeadline), permit.signature, buyer)) {
+      throw new FundingPermitStaleError('the buyer\'s funding permit no longer matches their deal address: the buyer approves the funding again');
+    }
 
     // The buyer's deal address pays. What a deposit brought is used first;
     // test money tops it up only on the devnet, and only for a buyer who
@@ -302,7 +341,7 @@ export class SecurexSettlement {
       }
     }
     const funded = await this.d.sx.permitAndFund(
-      deal.escrowContractId, buyer, BigInt(permit.meta?.permitDeadline), permit.signature,
+      deal.escrowContractId, buyer, permitDeadline, permit.signature,
     );
     const activated = await this.d.sx.activateDeal(deal.escrowContractId, NONCE.activate, [act.BUYER.signature, act.SELLER.signature]);
     return {

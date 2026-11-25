@@ -57,7 +57,17 @@ export interface DisburseDeps {
   };
   audit(type: string, payload: Record<string, unknown>): Promise<void>;
   now(): Date;
+  /** Wait `ms` (DISBURSE_RECHECK_MS before a FAILED transfer is replaced). */
+  pause(ms: number): Promise<void>;
 }
+
+/**
+ * How long a retry waits before it reads a FAILED transfer's receipt once
+ * more and sends the loan afresh. Every read is of one consistent node
+ * (SECUREX_RPC, lender-wallet.ts); the wait covers a receipt that node shows
+ * a moment after the nonce it took.
+ */
+export const DISBURSE_RECHECK_MS = 2000;
 
 const PAYABLE = ['ACCEPTED', 'DISBURSED', 'OVERDUE'];
 
@@ -148,9 +158,32 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     }
   };
 
+  /**
+   * Before a claimed loan is sent afresh (a new nonce): read again, so a transfer another attempt wrote down
+   * meanwhile is never sent over; and one written down that reads FAILED is read once more after
+   * DISBURSE_RECHECK_MS, so a receipt the node shows a moment late is never paid twice.
+   */
+  const stillUnsent = async (): Promise<'already' | null> => {
+    const now = await d.loan(dealId);
+    if (!now || now.id !== loan.id || now.status !== loan.status || now.disburseTx !== loan.disburseTx) {
+      throw new Error('the loan changed while it was being paid in: try again');
+    }
+    if (!loan.disburseTx || loan.disburseNonce == null) return null;
+    const s = { tx: loan.disburseTx, nonce: loan.disburseNonce };
+    await d.pause(DISBURSE_RECHECK_MS);
+    if ((await lender.delivered(s.tx, buyer)) >= principal) return 'already';
+    if ((await lender.standing(s)) !== 'FAILED') {
+      throw new LoanDisburseUnconfirmedError(
+        'the loan transfer may still land; nothing retries it by itself: finalise again once it has landed',
+      );
+    }
+    return null;
+  };
+
   if (loan.status !== 'ACCEPTED') {
     // Claimed by an earlier attempt. Nothing written down: nothing was ever broadcast, so it is sent afresh.
     if (!loan.disburseTx || loan.disburseNonce == null) {
+      if (await stillUnsent()) return 'already';
       await lenderHolds();
       return send(loan);
     }
@@ -173,7 +206,8 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
       await lenderHolds();
       return send(loan, s.nonce);
     }
-    // FAILED: it can never land (reverted, or its nonce went to another transaction): sent afresh.
+    // FAILED: it can never land (reverted, or its nonce went to another transaction): sent afresh, once read again.
+    if (await stillUnsent()) return 'already';
     await lenderHolds();
     return send(loan);
   }

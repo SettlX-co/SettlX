@@ -29,5 +29,6 @@ export function liveDisburseDeps(repo: Audit): DisburseDeps {
     },
     audit: loanAudit(repo),
     now: () => new Date(),
+    pause: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
 }

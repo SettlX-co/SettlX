@@ -2,13 +2,30 @@ import { shortfallWithLoan } from './interest';
 import {
   lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps,
 } from './disburse';
+import { DealFundUnconfirmedError } from '../accounts/deal-fund';
+import { FundingPermitStaleError } from '../securex/settlement';
 
 /**
  * A deal loan at the deal's funding, as server.ts answers it: what the buyer
  * still brings, the check at the buyer's approval of finalisation, and the
- * reply for a loan error out of the funding. The codes are written
+ * reply for an error out of the funding. The codes are written
  * `code: '...'` here, the one place they are built (error-code-coverage.test.ts).
  */
+
+type Reply = { status: number; body: { error: string; code?: string } };
+
+/**
+ * The reply for an error out of the funding at finalise/cosign (activateDeal):
+ * a stale funding permit asks the buyer to approve again (SIGNATURE_INVALID,
+ * on which the app has them sign again, storing a new permit); a transfer from
+ * the account not confirmed yet is 502; the loan errors as loanFundingReply.
+ * Null for any other error.
+ */
+export function fundingErrorReply(e: unknown): Reply | null {
+  if (e instanceof FundingPermitStaleError) return { status: 409, body: { error: e.message, code: 'SIGNATURE_INVALID' } };
+  if (e instanceof DealFundUnconfirmedError) return { status: 502, body: { error: e.message } };
+  return loanFundingReply(e);
+}
 
 /**
  * What the buyer still brings (server.ts fundingPosition): the funding less
