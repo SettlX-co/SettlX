@@ -38,12 +38,18 @@ export interface OwedBeforeErase {
   /** The deal's back-to-back supplier payouts, from either side of the pair (b2b/): one still DUE is money owed. */
   supplierPayouts?: Array<{ status: string }>;
   /**
-   * The deal's back-to-back links not cancelled, from either side (b2b/): `held` (base units) is collected money a
-   * split still owes the supplier or the trader; `purchaseClosed` false is a pair not over; `saleAddressOpen`, set
-   * on the purchase's side only, is the sale's trader address not closed yet, so a collection may still need the
-   * link and the payout rows that erasing deletes.
+   * The deal's back-to-back links, every state, from either side (b2b/): `held` (base units) is collected money a
+   * split still owes the supplier or the trader. A sale waits while any link of it is there: its purchase is erased
+   * first and takes the link with it, so the purchase's compliance record still reads the pair (a sale erased first
+   * would delete the link and the payout rows that record is taken from).
    */
-  links?: Array<{ held: string; purchaseClosed: boolean; saleAddressOpen: boolean }>;
+  links?: Array<{ side: 'SALE' | 'PURCHASE'; state: string; held: string }>;
+  /**
+   * The trader's address on the pair's sale, its seller's deal key, is not closed yet: the deal's own if it is a
+   * sale, its sale's if it is a purchase whose link is not cancelled. A collection from it may still be split, or
+   * be collected and not yet split: the link, the payout rows and the trader's credit are still to come.
+   */
+  saleAddressOpen?: boolean;
 }
 
 /** Where a top-up stands once nothing more will happen to it. */
@@ -58,13 +64,13 @@ const ORDER_ENDED = ['CLOSED', 'CANCELLED'];
  * to be inspected or reported, a cancellation's refund SettlX has not paid, a
  * top-up whose account debit is not yet settled or reversed, a supplier
  * payout not paid, money a split holds, a pair whose sale could still be
- * collected or whose purchase is still to complete.
+ * collected, a sale whose purchase is not erased yet.
  */
 export function owedBeforeErase(x: OwedBeforeErase): string | null {
   if (x.supplierPayouts?.some((p) => p.status === 'DUE')) return 'a back-to-back supplier payout is still due';
   if (x.links?.some((l) => BigInt(l.held) > 0n)) return 'money is held on the back-to-back link for the supplier or the trader';
-  if (x.links?.some((l) => !l.purchaseClosed)) return 'its back-to-back purchase is not closed yet';
-  if (x.links?.some((l) => l.saleAddressOpen)) return "its back-to-back sale's trader address is still open";
+  if (x.saleAddressOpen) return "the back-to-back sale's trader address is still open";
+  if (x.links?.some((l) => l.side === 'SALE')) return 'its back-to-back purchase is not erased yet';
   if (x.topUps.some((t) => !TOP_UP_SETTLED.includes(t.status))) return 'a guaranty-fund top-up is not settled';
   if (x.orders.some((o) => !ORDER_ENDED.includes(o.status))) return 'an inspection order is still open';
   if (x.orders.some((o) => o.status === 'CANCELLED' && o.refundDue !== null && Number(o.refundDue) > 0 && !o.refundPaidAt)) {

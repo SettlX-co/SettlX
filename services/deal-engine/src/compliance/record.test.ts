@@ -84,10 +84,7 @@ describe('complianceSnapshot: a back-to-back pair', () => {
     // A wallet payout's ref names its withdrawal, which the record keeps itself: the row goes with the purchase.
     expect(s.transactions.withdrawals[0]).toMatchObject({ id: 'w-1', party: 'SUPPLIER', destination: '0xSupplier' });
   });
-  it('says the role even once the link is gone', async () => {
-    const s: any = await complianceSnapshot(repo({ ...purchase, b2bRole: 'SALE' }), 'p1');
-    expect(s.backToBack).toEqual({ role: 'SALE', saleDealId: null, purchaseDealId: null, traderId: null, supplierChannel: null, supplierPayouts: [] });
-  });
+  // That the link is still there when the purchase is erased, its sale erased after it: rails/runtime.erase.test.ts.
   it('has none on a deal that is not part of a pair', async () => {
     const s: any = await complianceSnapshot(repo(deal), 'd1');
     expect(s.backToBack).toBeNull();

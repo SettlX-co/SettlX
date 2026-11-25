@@ -9,7 +9,7 @@ import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
 import type { AccountSplitDeps } from '../b2b/account-split';
 import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
-import { eraseClosedPurchases } from '../b2b/eraser';
+import { closePurchasesOfRefundedSales, eraseClosedPurchases } from '../b2b/eraser';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -201,6 +201,8 @@ const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 100
 /**
  * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts),
  * then closed back-to-back purchases, which have no escrow (b2b/eraser.ts).
+ * First, whether erasing is on or not, the purchase of a refunded sale the
+ * refund route left open is closed (b2b/eraser.ts closePurchasesOfRefundedSales).
  *
  * OFF unless SECUREX_ERASE=on and compliance records are kept. Anti-money-
  * laundering rules require who, when and how much to be kept for the legal
@@ -208,6 +210,12 @@ const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 100
  * before the deal goes, and a deal whose record cannot be kept is not erased.
  */
 export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
+  const repaired = await closePurchasesOfRefundedSales({
+    refundedSales: () => repo.refundedSalesWithActivePurchase(),
+    closePurchase: (id) => repo.closePurchaseOnSaleRefund(id),
+    log,
+  });
+  if (repaired.closed) log('refunded sales: purchases closed', repaired);
   if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
   const r = await eraseClosedDeals({
     candidates: async () => (await repo.closedUnerasedSecurexDeals())

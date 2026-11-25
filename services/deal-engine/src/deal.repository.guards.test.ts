@@ -146,21 +146,34 @@ describe('the purchase eraser (b2b/eraser.ts)', () => {
     expect(has(selects[0].where, 'eq', 'fiatWireOrders.dealId', 'p1')).toBe(true);
     expect(JSON.stringify(selects[0].where)).toContain("<> 'SENT'");
   });
-  it("reads the pair from either side: its supplier payouts and its links not cancelled", async () => {
+  it("reads the pair from either side: its supplier payouts, every link, and the sale's trader address", async () => {
     selectResults.push([], [], [{ status: 'DUE' }]);
-    executeResults.push([{ held: '5', purchase_closed: true, sale_address_open: false }]);
+    executeResults.push([{ side: 'PURCHASE', state: 'CLOSED', held: '5' }], [{ open: true }]);
     const x = await repo.owedBeforeEraseOf('d1');
     expect(x.supplierPayouts).toEqual([{ status: 'DUE' }]);
-    expect(x.links).toEqual([{ held: '5', purchaseClosed: true, saleAddressOpen: false }]);
+    expect(x.links).toEqual([{ side: 'PURCHASE', state: 'CLOSED', held: '5' }]);
+    expect(x.saleAddressOpen).toBe(true);
     const w = selects[2].where as Cond;
     expect(w.op).toBe('or');
     expect(has(w, 'eq', 'b2bSupplierPayouts.saleDealId', 'd1') && has(w, 'eq', 'b2bSupplierPayouts.purchaseDealId', 'd1')).toBe(true);
-    const q = JSON.stringify(executed[0]);
-    expect(q).toContain("state <> 'CANCELLED'");
-    // The sale's trader address: its seller's key on the sale, not closed.
-    expect(q).toContain('sk.subject_id = s.seller_id');
-    expect(q).toContain('sk.closed_at IS NULL');
-    expect(q).not.toContain('FOR UPDATE');
+    // Every link, a cancelled one too: a sale waits until each of its purchases is erased.
+    const links = JSON.stringify(executed[0]);
+    expect(links).not.toContain('CANCELLED');
+    expect(links).not.toContain('FOR UPDATE');
+    // The trader's address: the seller's key on the deal itself if it is a sale, on its sale if it is a live purchase.
+    const key = JSON.stringify(executed[1]);
+    expect(key).toContain('sk.subject_id = s.seller_id');
+    expect(key).toContain('sk.closed_at IS NULL');
+    expect(key).toContain("s.b2b_role = 'SALE'");
+    expect(key).toContain("l.state <> 'CANCELLED'");
+  });
+  it('finds the refunded sales whose purchase is still active', async () => {
+    selectResults.push([{ saleDealId: 's1' }]);
+    expect(await repo.refundedSalesWithActivePurchase()).toEqual(['s1']);
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'deals.state', 'REFUNDED')).toBe(true);
+    expect(has(w, 'eq', 'dealLinks.state', 'ACTIVE')).toBe(true);
+    expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
   });
 });
 

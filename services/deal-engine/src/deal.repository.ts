@@ -4081,10 +4081,11 @@ export class DealRepository {
       // A back-to-back pair, from either side: its links locked as a split locks them (splitCollection), so a split that
       // paid or held money meanwhile is seen in its payouts and in what the link holds.
       const links = await this.pairLinksForErase(tx, dealId, true);
+      const saleAddressOpen = await this.saleAddressOpenForErase(tx, dealId);
       const sp = schema.b2bSupplierPayouts;
       const supplierPayouts = await tx.select({ status: sp.status }).from(sp)
         .where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
-      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links });
+      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links, saleAddressOpen });
       if (owed) throw new Error(`not erasing deal ${dealId}: ${owed}`);
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
@@ -4110,8 +4111,9 @@ export class DealRepository {
       // The deal's own audit chain goes too: event names, actors and times
       // are history. The chain is per deal, so no other chain is broken.
       await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.dealId, dealId));
-      // The pair goes with whichever of its deals is erased first (spec §5): a kept public sale keeps its
-      // b2b_fee_bps and its role, and loses its link once the purchase is erased.
+      // The pair goes with its purchase, which is erased first: a secure sale waits for it (owedBeforeErase), so
+      // the purchase's compliance record still reads the pair. A kept public sale keeps its b2b_fee_bps and its role,
+      // and loses its link once the purchase is erased (spec §5).
       await tx.delete(sp).where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
       await tx.delete(schema.dealLinks).where(or(eq(schema.dealLinks.saleDealId, dealId), eq(schema.dealLinks.purchaseDealId, dealId)));
       await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
@@ -4284,34 +4286,55 @@ export class DealRepository {
   async owedBeforeEraseOf(dealId: string) {
     const o = schema.inspectionOrders;
     const p = schema.b2bSupplierPayouts;
-    const [orders, topUps, supplierPayouts, links] = await Promise.all([
+    const [orders, topUps, supplierPayouts, links, saleAddressOpen] = await Promise.all([
       db.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o).where(eq(o.dealId, dealId)),
       db.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)),
       db.select({ status: p.status }).from(p).where(or(eq(p.saleDealId, dealId), eq(p.purchaseDealId, dealId))),
       this.pairLinksForErase(db, dealId, false),
+      this.saleAddressOpenForErase(db, dealId),
     ]);
-    return { orders, topUps, supplierPayouts, links };
+    return { orders, topUps, supplierPayouts, links, saleAddressOpen };
   }
 
   /**
-   * A deal's back-to-back links not cancelled, from either side, as owedBeforeErase reads them: what each holds, whether
-   * its purchase is closed, and, from the purchase's side, whether the sale's trader address (its seller's deal key)
-   * is still open, which a collection of the sale would still split through the link. `lock` holds the links as a
-   * split does, for eraseDeal's transaction.
+   * A deal's back-to-back links, every state, from either side, as owedBeforeErase reads them: which side the deal is
+   * and what each holds. `lock` holds them as a split does, for eraseDeal's transaction.
    */
   private async pairLinksForErase(q: any, dealId: string, lock: boolean) {
     const rows = await q.execute(sql`
-      SELECT l.b2b_held AS held,
-        coalesce(p.state IN ('COMPLETED', 'REFUNDED', 'CANCELLED'), true) AS purchase_closed,
-        (l.purchase_deal_id = ${dealId} AND EXISTS (
-          SELECT 1 FROM deals s JOIN signing_keys sk ON sk.deal_id = s.id
-          WHERE s.id = l.sale_deal_id AND sk.subject_id = s.seller_id AND sk.subject_kind = 'CUSTOMER' AND sk.closed_at IS NULL
-        )) AS sale_address_open
-      FROM deal_links l LEFT JOIN deals p ON p.id = l.purchase_deal_id
-      WHERE (l.sale_deal_id = ${dealId} OR l.purchase_deal_id = ${dealId}) AND l.state <> 'CANCELLED'
-      ${lock ? sql`FOR UPDATE OF l` : sql``}`);
-    return (rows as unknown as Array<{ held: string; purchase_closed: boolean; sale_address_open: boolean }>)
-      .map((r) => ({ held: r.held, purchaseClosed: r.purchase_closed, saleAddressOpen: r.sale_address_open }));
+      SELECT CASE WHEN l.sale_deal_id = ${dealId} THEN 'SALE' ELSE 'PURCHASE' END AS side, l.state, l.b2b_held AS held
+      FROM deal_links l
+      WHERE l.sale_deal_id = ${dealId} OR l.purchase_deal_id = ${dealId}
+      ${lock ? sql`FOR UPDATE` : sql``}`);
+    return rows as unknown as Array<{ side: 'SALE' | 'PURCHASE'; state: string; held: string }>;
+  }
+
+  /**
+   * Whether the trader's address on a back-to-back sale, its seller's deal key, is still open (owedBeforeErase): the
+   * deal's own if it is a sale, its sale's if it is a purchase whose link is not cancelled. A seller's key is never
+   * opened again once closed (reopenDealKey opens a buyer's only).
+   */
+  private async saleAddressOpenForErase(q: any, dealId: string): Promise<boolean> {
+    const rows = await q.execute(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM deals s JOIN signing_keys sk ON sk.deal_id = s.id AND sk.subject_id = s.seller_id
+        WHERE sk.subject_kind = 'CUSTOMER' AND sk.closed_at IS NULL
+          AND ((s.id = ${dealId} AND s.b2b_role = 'SALE')
+            OR s.id IN (SELECT l.sale_deal_id FROM deal_links l WHERE l.purchase_deal_id = ${dealId} AND l.state <> 'CANCELLED'))
+      ) AS open`);
+    const [row] = rows as unknown as Array<{ open: boolean }>;
+    return !!row?.open;
+  }
+
+  /**
+   * REFUNDED sales whose link is still ACTIVE: the refund route records the refund, then closes the purchase, and a
+   * crash between the two leaves it open (b2b/eraser.ts closePurchasesOfRefundedSales closes it again).
+   */
+  async refundedSalesWithActivePurchase(): Promise<string[]> {
+    const rows = await db.select({ saleDealId: schema.dealLinks.saleDealId }).from(schema.dealLinks)
+      .innerJoin(schema.deals, eq(schema.deals.id, schema.dealLinks.saleDealId))
+      .where(and(eq(schema.dealLinks.state, 'ACTIVE'), eq(schema.deals.state, 'REFUNDED')));
+    return rows.map((r) => r.saleDealId);
   }
 
   /** Closed SecureX deals not yet erased: candidates for the eraser. */

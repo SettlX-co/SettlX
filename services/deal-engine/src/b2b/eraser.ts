@@ -4,7 +4,8 @@ import { owedBeforeErase, type OwedBeforeErase } from '../rails/eraser';
  * Erasing a closed purchase deal (spec §5). A purchase has no escrow, so nothing is read or attested on chain: it
  * goes once it is COMPLETED, REFUNDED or CANCELLED, the grace has passed, nothing is owed on it (owedBeforeErase: no
  * supplier payout of it is DUE, nothing is held on its link, and its sale's trader address is closed, so no
- * collection can still need the link and payout rows that erasing deletes), no supplier withdrawal of it is still
+ * collection can still need the link and payout rows that erasing deletes; its sale waits for it, so the pair is
+ * still there for its compliance record), no supplier withdrawal of it is still
  * running, and every supplier wire order of it is sent (those stay with the bank's records). The `erase` callback
  * keeps the compliance record first, then erases (rails/runtime.ts).
  */
@@ -47,4 +48,30 @@ export async function eraseClosedPurchases(d: PurchaseEraserDeps): Promise<{ era
     }
   }
   return { erased };
+}
+
+/**
+ * The refund route records a sale's refund, then closes its purchase (repo.closePurchaseOnSaleRefund). A crash between
+ * the two leaves the purchase ACTIVE, and its sale, which waits for its purchase to be erased, would wait for good.
+ * Each pass closes the purchase of every REFUNDED sale whose link is still ACTIVE; closing twice is a no-op.
+ */
+export interface RefundRepairDeps {
+  refundedSales(): Promise<string[]>;
+  /** The purchase it closed, or null when nothing was left to close. */
+  closePurchase(saleId: string): Promise<string | null>;
+  log?: (msg: string, detail?: unknown) => void;
+}
+
+export async function closePurchasesOfRefundedSales(d: RefundRepairDeps): Promise<{ closed: number }> {
+  const log = d.log ?? (() => {});
+  let closed = 0;
+  for (const saleId of await d.refundedSales()) {
+    try {
+      const purchase = await d.closePurchase(saleId);
+      if (purchase) { closed++; log(`sale ${saleId}: refunded, its purchase ${purchase} closed`); }
+    } catch (e) {
+      log(`sale ${saleId}: its purchase could not be closed, will retry`, String(e));
+    }
+  }
+  return { closed };
 }

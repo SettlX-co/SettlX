@@ -229,19 +229,35 @@ describe('a back-to-back supplier payout still due', () => {
 });
 
 describe('a back-to-back pair not over', () => {
-  const link = { held: '0', purchaseClosed: true, saleAddressOpen: false };
-  it('waits while money is held on the link, the purchase is open, or the sale could still be collected', () => {
-    expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...link, held: '1' }] }))
+  const asPurchase = { side: 'PURCHASE' as const, state: 'CLOSED', held: '0' };
+  const asSale = { side: 'SALE' as const, state: 'CLOSED', held: '0' };
+  it('waits while money is held on the link or the sale could still be collected', () => {
+    expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...asPurchase, held: '1' }] }))
       .toBe('money is held on the back-to-back link for the supplier or the trader');
-    expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...link, purchaseClosed: false }] }))
-      .toBe('its back-to-back purchase is not closed yet');
-    expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...link, saleAddressOpen: true }] }))
-      .toBe("its back-to-back sale's trader address is still open");
-    expect(owedBeforeErase({ orders: [], topUps: [], links: [link] })).toBeNull();
+    expect(owedBeforeErase({ orders: [], topUps: [], links: [asPurchase], saleAddressOpen: true }))
+      .toBe("the back-to-back sale's trader address is still open");
+    expect(owedBeforeErase({ orders: [], topUps: [], links: [asPurchase], saleAddressOpen: false })).toBeNull();
   });
-  it('keeps a closed sale whose supplier is owed from being erased', async () => {
-    const w = world({ inspections: { orders: [], topUps: [], supplierPayouts: [{ status: 'DUE' }], links: [link] } });
-    expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
-    expect(w.calls).not.toContain('erase');
+  it("keeps a sale until its trader address is closed, even once its purchase is gone", () => {
+    expect(owedBeforeErase({ orders: [], topUps: [], links: [], saleAddressOpen: true }))
+      .toBe("the back-to-back sale's trader address is still open");
+  });
+  it('keeps a sale while any link of it is there: its purchase goes first and takes the link with it', () => {
+    // The purchase's compliance record reads the pair from the link: erased first, the sale would take it away.
+    for (const state of ['ACTIVE', 'CLOSED', 'CANCELLED']) {
+      expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...asSale, state }], saleAddressOpen: false }))
+        .toBe('its back-to-back purchase is not erased yet');
+    }
+    expect(owedBeforeErase({ orders: [], topUps: [], links: [], saleAddressOpen: false })).toBeNull();
+  });
+  it('keeps a closed sale whose supplier is owed, or whose purchase is still there, from being erased', async () => {
+    for (const inspections of [
+      { orders: [], topUps: [], supplierPayouts: [{ status: 'DUE' }], links: [] },
+      { orders: [], topUps: [], supplierPayouts: [{ status: 'PAID' }], links: [asSale] },
+    ]) {
+      const w = world({ inspections });
+      expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+      expect(w.calls).not.toContain('erase');
+    }
   });
 });
