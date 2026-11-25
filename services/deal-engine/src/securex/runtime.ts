@@ -12,6 +12,7 @@ import { displayToBase, type SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
 import { topUpRef } from './top-up';
+import { riderPlanOf } from '../b2b/rider';
 
 /**
  * The live wiring for SecureX settlement: the deployment's chain client and
@@ -115,6 +116,21 @@ export function securexSettlement(
     // back-to-back purchase with a loan on it is refused there (it holds no money).
     loanToPayIn: !token ? (deal, buyer) => loanStillToPayIn(liveDisburseDeps(repo), deal.id, buyer) : undefined,
     disburseLoan: !token ? async (deal, buyer, short) => { await disburseLoan(liveDisburseDeps(repo), deal.id, buyer, short); } : undefined,
+    // A linked sale's rider, rebuilt as acceptance built it (server.ts riderTableOf) and checked against the
+    // trader's stored signature (b2b/rider.ts).
+    riderPlan: (deal) => riderPlanOf({
+      liveLink: (id) => repo.liveLinkOfSale(id),
+      purchaseMilestones: async (id) => (await repo.listMilestones(id)).map((m: any) => ({ seq: m.seq, trancheAmount: m.trancheAmount })),
+      collectionAddress: () => hotWallet()?.address ?? null,
+      env: () => securexEnv(token),
+      // The DUE rows' decimals (server.ts supplierRowDecimals): the USDC mirror's.
+      dueRowDecimals: () => securexClient().tokenDecimals(),
+      signature: async (id) => (await repo.partySignatures(id, 'rider')).SELLER?.signature ?? null,
+      sellerAddress: async () => (deal.sellerId ? dealKeyLookup(repo)(deal.sellerId, deal.id) : null),
+    }, deal),
+    // On the platform log (dealId null): the sale's own history is its end buyer's to read, and the rider's
+    // transaction carries the supplier's amounts.
+    riderSet: (deal, txHash) => repo.recordAudit(null, 'system', 'B2B_RIDER_SET', { saleDealId: deal.id, txHash }),
     ...overrides,
   });
 }

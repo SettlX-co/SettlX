@@ -105,7 +105,7 @@ import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } fro
 import {
   NoCollectionAddressError, carveOutDecimals, riderAcceptGate, riderSignGate, riderTable, type RiderTable,
 } from './b2b/carve-out';
-import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
+import { DepositPendingError, RiderMismatchError, RiderUnavailableError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
 import { reconcileDealTopUps, staleSignedBefore, topUpBook, type TopUpLog } from './securex/top-up-reconcile';
@@ -2924,6 +2924,9 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     // activateDeal gave the funding claim back: the deal can be funded again once this is resolved, by finalising again.
     // A short lender was audited where it was found (loans/disburse.ts); it is logged here, as at approval.
     if (e instanceof LoanLenderShortError) app.log.warn({ dealId: id, needed: e.needed.toString(), balance: e.balance.toString() }, 'the lender wallet cannot pay an accepted loan in');
+    // A back-to-back sale's rider: what failed is for the log, never the answer (b2b/rider.ts, securex/settlement.ts).
+    if (e instanceof RiderUnavailableError) app.log.warn({ dealId: id, err: (e.cause as Error)?.message ?? String(e.cause) }, "a back-to-back sale's rider could not be set");
+    if (e instanceof RiderMismatchError) app.log.error({ dealId: id }, "the escrow holds another rider than a back-to-back sale's purchase");
     // A stale funding permit: the buyer approves again (a new permit is stored), and the quorum met runs the funding.
     // An operator whose approval met the quorum is told it is the buyer's to do.
     const r = fundingErrorReply(e, approver);

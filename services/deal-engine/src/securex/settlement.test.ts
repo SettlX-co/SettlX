@@ -1,12 +1,13 @@
 import { ethers } from 'ethers';
 import {
-  DepositPendingError, FUNDING_PERMIT_MARGIN_SECS, FundingPermitStaleError, SecurexSettlement, TopUpFundingError, TopUpRefusedError,
-  TopUpRelayError, TopUpSettlingError, type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
+  DepositPendingError, FUNDING_PERMIT_MARGIN_SECS, FundingPermitStaleError, RiderMismatchError, RiderUnavailableError, SecurexSettlement,
+  TopUpFundingError, TopUpRefusedError, TopUpRelayError, TopUpSettlingError, type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
 } from './settlement';
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
 import { AccountShortError } from '../accounts/ledger';
 import { LoanNotCoveredError } from '../loans/disburse';
+import { RiderPlanError } from '../b2b/rider';
 
 const buyerKey = ethers.Wallet.createRandom();
 const sellerKey = ethers.Wallet.createRandom();
@@ -28,6 +29,11 @@ const deal: SettlementDeal = {
 };
 const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
 
+/** The rider the fake escrow holds (DealEscrow.riderOf): none until setRider. */
+const NO_RIDER = { payee: ethers.ZeroAddress, outstanding: 0n, nonces: [] as bigint[], amounts: [] as bigint[] };
+const rider = { on: NO_RIDER };
+beforeEach(() => { rider.on = NO_RIDER; });
+
 function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance: bigint | (() => bigint) = 0n) {
   const calls: Array<[string, ...any[]]> = [];
   const stored: Record<string, Record<string, { signature: string; meta: any }>> = {};
@@ -42,6 +48,8 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buye
     refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
     devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
     tokenBalance: async () => (typeof buyerBalance === 'function' ? buyerBalance() : buyerBalance),
+    riderOf: async () => rider.on,
+    setRider: async (...a: any[]) => { calls.push(['setRider', ...a]); rider.on = { payee: a[1], outstanding: 0n, nonces: a[2], amounts: a[3] }; return { txHash: '0xs' }; },
     readDeal: async () => ({
       buyer: buyerKey.address, state: chainState, total: 1_000_000_000n, released: 0n, buffer: 100_000_000n, bufferSpent: 20_000_000n,
       deadline: BigInt(Math.floor(Date.now() / 1000) + 86400),
@@ -359,6 +367,112 @@ describe('funding and activating', () => {
   it('refuses to fund before the buyer has signed the permit', async () => {
     const { s } = harness();
     await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/permit/);
+  });
+});
+
+describe('funding a back-to-back sale', () => {
+  const plan = { payee: '0x' + 'ab'.repeat(20), nonces: [101n, 102n], amounts: [5n, 7n], signature: '0xsig' };
+  const sale = { ...deal, escrowContractId: chainDealId(deal.id), b2bRole: 'SALE' };
+
+  async function signed(stored: Record<string, any>) {
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
+    stored.activate = {
+      BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
+      SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
+    };
+  }
+
+  it('sets the rider before any money moves, once, and records it', async () => {
+    const set: string[] = [];
+    const { s, calls, stored } = harness({ riderPlan: async () => plan, riderSet: async (_d, tx) => { set.push(tx); } });
+    await signed(stored);
+    await s.fund(sale);
+    expect(calls.map((c) => c[0])).toEqual(['setRider', 'devnetIssue', 'permitAndFund', 'activateDeal']);
+    expect(calls[0].slice(1)).toEqual([sale.escrowContractId, plan.payee, plan.nonces, plan.amounts, NONCE.rider, plan.signature]);
+    expect(set).toEqual(['0xs']);
+  });
+
+  it('sets it even before the funding permit is looked at: a finalisation that stops there leaves the rider in place', async () => {
+    const { s, calls } = harness({ riderPlan: async () => plan });
+    await expect(s.fund(sale)).rejects.toThrow(/permit/);
+    expect(calls.map((c) => c[0])).toEqual(['setRider']);
+  });
+
+  it('does not set it again when the escrow already holds the same rider', async () => {
+    rider.on = { payee: plan.payee.toUpperCase().replace('0X', '0x'), outstanding: 12n, nonces: plan.nonces, amounts: plan.amounts };
+    const { s, calls, stored } = harness({ riderPlan: async () => plan });
+    await signed(stored);
+    await s.fund(sale);
+    expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
+  });
+
+  it('funds nothing when the escrow holds another rider', async () => {
+    for (const other of [
+      { payee: plan.payee, outstanding: 12n, nonces: plan.nonces, amounts: [5n, 8n] },
+      { payee: '0x' + 'cd'.repeat(20), outstanding: 12n, nonces: plan.nonces, amounts: plan.amounts },
+      { payee: plan.payee, outstanding: 5n, nonces: [101n], amounts: [5n] },
+    ]) {
+      rider.on = other;
+      const { s, calls, stored } = harness({ riderPlan: async () => plan });
+      await signed(stored);
+      await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+      expect(calls.map((c) => c[0])).toEqual([]);
+    }
+  });
+
+  it('funds nothing when the rider read back after setting it is not the plan', async () => {
+    // An escrow that takes setRider and then reads back another table (a concurrent setter, a node out of step).
+    const h = harness({ riderPlan: async () => plan });
+    const sx = (h.s as any).d.sx;
+    const setRider = sx.setRider;
+    sx.setRider = async (...a: any[]) => { const r = await setRider(...a); rider.on = { ...rider.on, amounts: [5n, 6n] }; return r; };
+    await signed(h.stored);
+    await expect(h.s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+    expect(h.calls.map((c) => c[0])).toEqual(['setRider']);
+  });
+
+  it('funds nothing, and sets nothing, when the plan cannot be had: the trader accepts again', async () => {
+    const { s, calls, stored } = harness({ riderPlan: async () => { throw new RiderPlanError('the trader accepts the sale again'); } });
+    await signed(stored);
+    await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderPlanError);
+    expect(calls).toEqual([]);
+  });
+
+  it('funds nothing when the escrow cannot be read or the rider not set, and says so in general terms', async () => {
+    const boom = new Error('connect ECONNREFUSED http://10.0.0.5:8545');
+    for (const over of [{ riderOf: async () => { throw boom; } }, { setRider: async () => { throw boom; } }]) {
+      const h = harness({ riderPlan: async () => plan });
+      Object.assign((h.s as any).d.sx, over);
+      await signed(h.stored);
+      const e = await h.s.fund(sale).catch((x) => x);
+      expect(e).toBeInstanceOf(RiderUnavailableError);
+      expect(e.message).not.toContain('10.0.0.5');
+      expect(e.cause).toBe(boom);
+      expect(h.calls.map((c) => c[0])).toEqual([]);
+    }
+    // A plan that failed on a read, not on the trader: the same.
+    const h = harness({ riderPlan: async () => { throw boom; } });
+    await signed(h.stored);
+    await expect(h.s.fund(sale)).rejects.toBeInstanceOf(RiderUnavailableError);
+    expect(h.calls).toEqual([]);
+  });
+
+  it('funds on when the audit of the rider fails: the rider is on the escrow either way', async () => {
+    const { s, calls, stored } = harness({ riderPlan: async () => plan, riderSet: async () => { throw new Error('db down'); } });
+    await signed(stored);
+    await s.fund(sale);
+    expect(calls.map((c) => c[0])).toEqual(['setRider', 'devnetIssue', 'permitAndFund', 'activateDeal']);
+  });
+
+  it('funds an ordinary deal without asking the escrow for a rider', async () => {
+    const asked: string[] = [];
+    const { s, calls, stored } = harness({ riderPlan: async () => null });
+    (s as any).d.sx.riderOf = async () => { asked.push('riderOf'); return NO_RIDER; };
+    await signed(stored);
+    await s.fund({ ...deal, escrowContractId: chainDealId(deal.id) });
+    expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
+    expect(asked).toEqual([]);
   });
 });
 

@@ -3,7 +3,8 @@ import {
   lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, LoanNotCoveredError, type DisburseDeps,
 } from './disburse';
 import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
-import { FundingPermitStaleError } from '../securex/settlement';
+import { FundingPermitStaleError, RiderMismatchError, RiderUnavailableError } from '../securex/settlement';
+import { RiderPlanError } from '../b2b/rider';
 
 /**
  * A deal loan at the deal's funding, as server.ts answers it: what the buyer
@@ -21,7 +22,10 @@ type Reply = { status: number; body: { error: string; code?: string } };
  * SettlX operator whose approval met the quorum that it is the buyer's to do;
  * a deal the account was debited for at another amount is DEAL_FUND_MISMATCH,
  * SettlX's to settle; a transfer from the account not confirmed yet is 502;
- * the loan errors as loanFundingReply. Null for any other error.
+ * a back-to-back sale's rider refused (RiderPlanError, RiderMismatchError) is
+ * 409 with its message, which names no amount; one that could not be read or
+ * set is 502 in general terms (the caller logs its cause); the loan errors as
+ * loanFundingReply. Null for any other error.
  */
 export function fundingErrorReply(e: unknown, approver?: string): Reply | null {
   if (e instanceof FundingPermitStaleError) {
@@ -32,6 +36,8 @@ export function fundingErrorReply(e: unknown, approver?: string): Reply | null {
   }
   if (e instanceof DealFundMismatchError) return { status: 409, body: { error: e.message, code: 'DEAL_FUND_MISMATCH' } };
   if (e instanceof DealFundUnconfirmedError) return { status: 502, body: { error: e.message } };
+  if (e instanceof RiderPlanError || e instanceof RiderMismatchError) return { status: 409, body: { error: e.message } };
+  if (e instanceof RiderUnavailableError) return { status: 502, body: { error: e.message } };
   return loanFundingReply(e);
 }
 

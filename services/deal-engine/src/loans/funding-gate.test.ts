@@ -2,7 +2,8 @@ import { LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortErro
 import { depositsFigures, fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
 import type { DealLoan } from './types';
 import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
-import { FundingPermitStaleError } from '../securex/settlement';
+import { FundingPermitStaleError, RiderMismatchError, RiderUnavailableError } from '../securex/settlement';
+import { RiderPlanError } from '../b2b/rider';
 
 describe('an error out of the funding at finalise/cosign', () => {
   it('asks the buyer to approve again for a stale funding permit (SIGNATURE_INVALID, which the app re-signs on)', () => {
@@ -27,6 +28,18 @@ describe('an error out of the funding at finalise/cosign', () => {
   it('refuses a deal the account was debited for at another amount with a code, not a 500', () => {
     const e = new DealFundMismatchError(10n, 20n);
     expect(fundingErrorReply(e)).toEqual({ status: 409, body: { error: e.message, code: 'DEAL_FUND_MISMATCH' } });
+  });
+
+  it("answers a back-to-back sale's rider refused 409 with its message, and one that could not be set 502 in general terms", () => {
+    const plan = new RiderPlanError('the trader accepts the sale again');
+    expect(fundingErrorReply(plan)).toEqual({ status: 409, body: { error: plan.message } });
+    const other = new RiderMismatchError('the escrow holds another carve-out');
+    expect(fundingErrorReply(other)).toEqual({ status: 409, body: { error: other.message } });
+    const down = new RiderUnavailableError(new Error('connect ECONNREFUSED http://10.0.0.5:8545'));
+    const r = fundingErrorReply(down)!;
+    expect(r.status).toBe(502);
+    expect(r.body.error).not.toContain('10.0.0.5');
+    expect(r.body.code).toBeUndefined();
   });
 
   it('answers the loan errors as loanFundingReply does, and leaves any other error alone', () => {
