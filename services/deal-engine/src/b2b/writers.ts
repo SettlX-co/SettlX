@@ -36,6 +36,17 @@ export const DB_SINK: TxSink = {
 /** A payout burns from the hot wallet, which has approved the Issuer: no permit expires (as rails/public-payouts.ts). */
 const NO_PERMIT_SECS = 365 * 86_400;
 
+/**
+ * Why a supplier's DUE row could not be paid on a pass (b2b/supplier-pay.ts): the reason its platform alarm names
+ * once the row has failed for UNPAID_PASSES passes in a row. ERROR is any other failure (the database, a bug).
+ */
+export type UnpaidReason = 'NOT_RELEASED' | 'MISSING_WALLET' | 'MISSING_REDEMPTION' | 'MISSING_BANK' | 'CHAIN_READ' | 'MISMATCH' | 'ERROR';
+
+/** A supplier payment refused for a reason an operator can act on; the transaction rolls back and the row stays DUE. */
+export class SupplierUnpayableError extends Error {
+  constructor(readonly reason: UnpaidReason, message: string) { super(message); }
+}
+
 export interface SupplierEnv {
   decimals: number;
   hotWallet: string;
@@ -118,7 +129,10 @@ export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: 
       return ref;
     }
     if (ctx.channel === 'WALLET') {
-      if (!env.redemption || !ctx.supplierWallet || !ctx.supplierChain) throw new Error(`no redemption for supplier payout ${row.id} yet: retried next pass`);
+      if (!ctx.supplierWallet || !ctx.supplierChain) {
+        throw new SupplierUnpayableError('MISSING_WALLET', `supplier payout ${row.id}: the purchase has no stamped wallet or chain`);
+      }
+      if (!env.redemption) throw new SupplierUnpayableError('MISSING_REDEMPTION', `no redemption for supplier payout ${row.id} yet: retried next pass`);
       const id = await sink.insertWithdrawal(tx, publicRow({
         dealId: ctx.purchaseDealId, userId: ctx.supplierId, party: 'SUPPLIER', hotWallet: env.hotWallet, network: ctx.supplierChain,
         destination: ctx.supplierWallet, gross: row.amount, red: env.redemption, nowMs: env.nowMs, purpose: 'B2B_SUPPLIER',
@@ -127,7 +141,9 @@ export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: 
       if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
       return id;
     }
-    if (!ctx.supplierBankAccountId || !ctx.bankId || !ctx.currency) throw new Error(`supplier payout ${row.id}: the purchase has no stamped account, bank or currency`);
+    if (!ctx.supplierBankAccountId || !ctx.bankId || !ctx.currency) {
+      throw new SupplierUnpayableError('MISSING_BANK', `supplier payout ${row.id}: the purchase has no stamped account, bank or currency`);
+    }
     const id = await sink.insertWireOrder(tx, wireRow({
       dealId: ctx.purchaseDealId, bankId: ctx.bankId, currency: ctx.currency, party: 'SUPPLIER', userId: ctx.supplierId,
       bankAccountId: ctx.supplierBankAccountId, gross: row.amount, decimals: env.decimals, problem: env.wireProblem,

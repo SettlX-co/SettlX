@@ -1,4 +1,8 @@
-import { payDueSuppliers, paySupplierRow, type DueRow, type SupplierPayContext, type SupplierPayDeps } from './supplier-pay';
+import { ethers } from 'ethers';
+import {
+  payDueSuppliers, paySupplierRow, resetSupplierPayAlarms, UNPAID_PASSES, withTimeout,
+  type DueRow, type SupplierPayContext, type SupplierPayDeps,
+} from './supplier-pay';
 import type { TxSink } from './writers';
 
 const HOT = '0x' + 'ab'.repeat(20);
@@ -12,6 +16,10 @@ function world(channel: 'ACCOUNT' | 'WALLET' | 'WIRE', rows: DueRow[], onChain: 
   const orders: any[] = [];
   const alarms: Array<[string, number]> = [];
   const audits: any[] = [];
+  const unpaid: Array<[string, number, string]> = [];
+  const errors: string[] = [];
+  /** Fields a test overrides on the context (a supplier with no wallet, say). */
+  const over: Partial<SupplierPayContext> = {};
   const sink: TxSink = {
     credit: async (_tx, e) => { credits.push(e); return true; },
     hasEntry: async () => false,
@@ -25,7 +33,7 @@ function world(channel: 'ACCOUNT' | 'WALLET' | 'WIRE', rows: DueRow[], onChain: 
     supplierWallet: channel === 'WALLET' ? '0x52908400098527886E0F7030069857D2E4169EE7' : null,
     supplierChain: channel === 'WALLET' ? 'ethereum-sepolia' : null,
     supplierBankAccountId: channel === 'WIRE' ? 'ba1' : null, currency: channel === 'WIRE' ? 'EUR' : null, bankId: channel === 'WIRE' ? 'DELUBAC' : null,
-    escrowDealId: ESCROW_DEAL, due: [...due.values()].sort((a, b) => a.seq - b.seq),
+    escrowDealId: ESCROW_DEAL, due: [...due.values()].sort((a, b) => a.seq - b.seq), ...over,
   });
   const d: SupplierPayDeps = {
     context: async () => (due.size ? ctx() : null),
@@ -43,14 +51,17 @@ function world(channel: 'ACCOUNT' | 'WALLET' | 'WIRE', rows: DueRow[], onChain: 
     salesWithDue: async () => (due.size ? ['sale'] : []),
     mismatchAlarm: async (sale, seq) => { alarms.push([sale, seq]); },
     paidAudit: async (c, row, ref) => { audits.push([c.saleDealId, row.seq, ref]); },
-    log: () => {},
+    unpaidAlarm: async (sale, seq, reason) => { unpaid.push([sale, seq, reason]); },
+    log: (m) => { if (m.startsWith('ERROR')) errors.push(m); },
     now: () => 1_700_000_000_000,
     sink,
   };
-  return { d, paid, credits, withdrawals, orders, alarms, audits };
+  return { d, due, over, paid, credits, withdrawals, orders, alarms, audits, unpaid, errors };
 }
 
 const row = (id: string, seq: number, amount: bigint): DueRow => ({ id, seq, amount, releaseTx: `0xrel${seq}` });
+
+beforeEach(() => resetSupplierPayAlarms());
 
 describe("paying a supplier from the escrow's carve-out", () => {
   it('credits a secure supplier once the release paid the carve-out to the hot wallet', async () => {
@@ -91,7 +102,7 @@ describe("paying a supplier from the escrow's carve-out", () => {
     await payDueSuppliers(w.d);
     await payDueSuppliers(w.d);
     expect(w.paid.map((p) => p.id).sort()).toEqual(['p1', 'p2', 'p3']);
-    expect(w.credits.reduce((s, c) => s + BigInt(Math.round(Number(c.amount) * 1e6)), 0n)).toBe(1000n);
+    expect(w.credits.reduce((s, c) => s + ethers.parseUnits(c.amount, 6), 0n)).toBe(1000n);
   });
 
   it('pays in a pass every DUE row the chain shows released, and leaves the others', async () => {
@@ -115,5 +126,72 @@ describe("paying a supplier from the escrow's carve-out", () => {
     expect(await paySupplierRow(w.d, 'sale', 3)).toBe('MISMATCH');
     expect(w.paid).toEqual([]);
     expect(w.alarms).toEqual([['sale', 3]]);
+  });
+
+  it("pays a sale's later rows when an earlier one fails on every pass", async () => {
+    const w = world('ACCOUNT', [row('p1', 1, 500n), row('p2', 2, 300n)], { 2: { used: true, carve: 300n } });
+    const read = w.d.carveOut;
+    w.d.carveOut = async (e, seq) => { if (seq === 1) throw new Error('rpc down'); return read(e, seq); };
+    expect(await payDueSuppliers(w.d)).toEqual({ paid: 1 });
+    expect(w.paid.map((p) => p.id)).toEqual(['p2']);
+  });
+});
+
+describe('a supplier row that cannot be paid, pass after pass', () => {
+  const passes = async (w: ReturnType<typeof world>, n: number) => { for (let i = 0; i < n; i++) await payDueSuppliers(w.d); };
+
+  it(`is alarmed once on the platform log after ${UNPAID_PASSES} failed passes, with its reason, and logged as an error`, async () => {
+    const w = world('WALLET', [row('p1', 1, 500n)], { 1: { used: true, carve: 500n } });
+    w.over.supplierWallet = null;
+    await passes(w, UNPAID_PASSES - 1);
+    expect(w.unpaid).toEqual([]);
+    await passes(w, 1);
+    expect(w.unpaid).toEqual([['sale', 1, 'MISSING_WALLET']]);
+    expect(w.errors).toHaveLength(1);
+    await passes(w, 5);
+    expect(w.unpaid).toHaveLength(1);
+    expect(w.paid).toEqual([]);
+  });
+
+  it('names the reason: no redemption, no bank, the chain unread, a mismatch, a release the chain does not show', async () => {
+    const cases: Array<[string, (w: ReturnType<typeof world>) => void, 'ACCOUNT' | 'WALLET' | 'WIRE', boolean]> = [
+      ['MISSING_REDEMPTION', (w) => { w.d.redemption = async () => null; }, 'WALLET', true],
+      ['MISSING_BANK', (w) => { w.over.bankId = null; }, 'WIRE', true],
+      ['CHAIN_READ', (w) => { w.d.carveOut = async () => { throw new Error('rpc down'); }; }, 'ACCOUNT', true],
+      ['MISMATCH', () => {}, 'ACCOUNT', false],
+      ['NOT_RELEASED', () => {}, 'ACCOUNT', true],
+    ];
+    for (const [reason, set, channel, used] of cases) {
+      resetSupplierPayAlarms();
+      const carve = reason === 'MISMATCH' ? 501n : 500n;
+      const w = world(channel, [row('p1', 1, 500n)], { 1: { used: reason === 'NOT_RELEASED' ? false : used || reason === 'MISMATCH', carve } });
+      set(w);
+      await passes(w, UNPAID_PASSES);
+      expect([reason, w.unpaid]).toEqual([reason, [['sale', 1, reason]]]);
+    }
+  });
+
+  it("does not count a release the database has not recorded, and starts again from zero once a pass does not fail", async () => {
+    const w = world('ACCOUNT', [row('p1', 1, 500n)], { 1: { used: false, carve: 500n } });
+    w.due.get('p1')!.releaseTx = null;
+    await passes(w, UNPAID_PASSES + 5);
+    expect(w.unpaid).toEqual([]);
+    w.d.carveOut = async () => { throw new Error('rpc down'); };
+    await passes(w, UNPAID_PASSES - 1);
+    const failing = w.d.carveOut;
+    w.d.carveOut = async () => ({ payee: HOT, releaseNonceUsed: false, carveOut: 500n });
+    await passes(w, 1);
+    w.d.carveOut = failing;
+    await passes(w, UNPAID_PASSES - 1);
+    expect(w.unpaid).toEqual([]);
+    await passes(w, 1);
+    expect(w.unpaid).toEqual([['sale', 1, 'CHAIN_READ']]);
+  });
+});
+
+describe('a bounded chain read', () => {
+  it('answers what the read answers in time, and refuses a read that hangs', async () => {
+    await expect(withTimeout(Promise.resolve(7), 50, 'riderOf')).resolves.toBe(7);
+    await expect(withTimeout(new Promise(() => {}), 20, 'riderOf')).rejects.toThrow('riderOf timed out after 20 ms');
   });
 });

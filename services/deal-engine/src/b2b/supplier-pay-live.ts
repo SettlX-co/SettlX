@@ -3,15 +3,19 @@ import type { DealRepository } from '../deal.repository';
 import { accountProblem } from '../fiat/payouts';
 import { securex } from '../securex.service';
 import { NONCE } from '../securex/nonces';
-import type { SupplierPayDeps } from './supplier-pay';
+import { withTimeout, type SupplierPayDeps } from './supplier-pay';
 import type { RedemptionOf } from './writers';
 
 /**
  * The supplier payments wired to the live escrow, hot wallet and database. Null without a hot wallet or SecureX.
  *
  * The escrow reads are by deal id, whatever the deal's token, so the USDC mirror's client reads a fiat sale's too.
+ * Every chain read (the escrow's, a payout's redemption) is bounded by `readTimeoutMs`: the release routes wait on
+ * this payment, and a hung RPC must not hold them (the rails pass pays the row later).
  */
-export function liveSupplierPayDeps(repo: DealRepository, log: (m: string, x?: unknown) => void, decimals: number, redemption: RedemptionOf): SupplierPayDeps | null {
+export function liveSupplierPayDeps(
+  repo: DealRepository, log: (m: string, x?: unknown) => void, decimals: number, redemption: RedemptionOf, readTimeoutMs = 10_000,
+): SupplierPayDeps | null {
   const hw = hotWallet();
   const sx = securex()?.sx;
   if (!hw || !sx) return null;
@@ -20,12 +24,16 @@ export function liveSupplierPayDeps(repo: DealRepository, log: (m: string, x?: u
     // Chain state, not logs (spec D10): the release nonce spent, its carve-out and the rider's payee.
     carveOut: async (escrowDealId, seq) => {
       const nonce = NONCE.release(seq);
-      const [rider, used, carve] = await Promise.all([sx.riderOf(escrowDealId), sx.nonceUsed(escrowDealId, 'Release', nonce), sx.carveOut(escrowDealId, nonce)]);
+      const [rider, used, carve] = await Promise.all([
+        withTimeout(sx.riderOf(escrowDealId), readTimeoutMs, 'riderOf'),
+        withTimeout(sx.nonceUsed(escrowDealId, 'Release', nonce), readTimeoutMs, 'nonceUsed'),
+        withTimeout(sx.carveOut(escrowDealId, nonce), readTimeoutMs, 'carveOut'),
+      ]);
       return { payee: rider.payee, releaseNonceUsed: used, carveOut: carve };
     },
     collectionAddress: hw.address,
     decimals,
-    redemption,
+    redemption: (network, destination, gross, collectRef) => withTimeout(redemption(network, destination, gross, collectRef), readTimeoutMs, 'redemption'),
     wireProblem: async (c) => (c.supplierBankAccountId && c.currency
       ? accountProblem(await repo.getBankAccount(c.supplierBankAccountId), c.supplierId, c.currency) : 'MISSING'),
     pay: (saleId, row, collectRef, write) => repo.paySupplierRow(saleId, row, collectRef, write),
@@ -36,6 +44,12 @@ export function liveSupplierPayDeps(repo: DealRepository, log: (m: string, x?: u
       const payload = { saleDealId, reason: 'CARVE_OUT', seq: String(seq) };
       if (await repo.platformAuditHas('B2B_CARVEOUT_MISMATCH', payload)) return;
       await repo.recordAudit(null, 'system', 'B2B_CARVEOUT_MISMATCH', payload);
+    },
+    // Once per row across processes: a row failing for good fails on every pass of every process.
+    unpaidAlarm: async (saleDealId, seq, reason) => {
+      const key = { saleDealId, seq: String(seq) };
+      if (await repo.platformAuditHas('B2B_SUPPLIER_UNPAID', key)) return;
+      await repo.recordAudit(null, 'system', 'B2B_SUPPLIER_UNPAID', { ...key, reason });
     },
     paidAudit: (c, row, ref) => repo.recordAudit(null, 'system', 'B2B_CARVE_OUT_PAID', {
       saleDealId: c.saleDealId, purchaseDealId: c.purchaseDealId, seq: row.seq, channel: c.channel, ref,

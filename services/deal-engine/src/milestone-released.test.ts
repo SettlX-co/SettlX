@@ -77,19 +77,27 @@ describe('what a released milestone leaves in the database', () => {
     expect(failing.warned).toEqual(['escrow close skipped']);
   });
 
-  it("a back-to-back sale's release pays its supplier right after it is recorded, on every release", async () => {
+  it("a back-to-back sale's release pays its supplier once the rest of its bookkeeping is done, on every release", async () => {
     const w = deps({ paySupplier: async () => 'PAID' });
     await recordMilestoneReleased(w.d, DEAL, M, '0xrelease', false);
-    expect(w.names().slice(0, 2)).toEqual(['markMilestoneReleased', 'paySupplier']);
-    expect(w.calls[1]).toEqual(['paySupplier', DEAL, 2]);
+    expect(w.names()).toEqual([
+      'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement', 'refundDeadline', 'setRefundDeadline', 'paySupplier',
+    ]);
+    expect(w.calls.at(-1)).toEqual(['paySupplier', DEAL, 2]);
+    const last = deps({ paySupplier: async () => 'PAID' });
+    await recordMilestoneReleased(last.d, DEAL, M, '0xlast', true);
+    expect(last.names()).toEqual([
+      'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
+      'maybeComplete', 'completePurchaseOfSale', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline', 'paySupplier',
+    ]);
   });
 
   it("a supplier payment that fails is warned and left to the rails pass: the deal still settles and its escrow closes", async () => {
     const w = deps({ paySupplier: async () => { throw new Error('rpc down'); } });
     await recordMilestoneReleased(w.d, DEAL, M, '0xlast', true);
     expect(w.names()).toEqual([
-      'markMilestoneReleased', 'paySupplier', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
-      'maybeComplete', 'completePurchaseOfSale', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline',
+      'markMilestoneReleased', 'markMilestoneProposalExecuted', 'closeInspectionOnRelease', 'recordSettlement',
+      'maybeComplete', 'completePurchaseOfSale', 'closeEscrow', 'recordBufferRefund', 'refundDeadline', 'setRefundDeadline', 'paySupplier',
     ]);
     expect(w.warned).toEqual(['back-to-back supplier payment deferred to the rails pass']);
   });

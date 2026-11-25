@@ -40,8 +40,9 @@ export interface MilestoneReleasedDeps {
     refundDeadline(dealId: string): Promise<Date | null>;
   };
   /**
-   * A back-to-back sale's release paid its supplier's carve-out into the hot wallet: pay the supplier's DUE row now
-   * (b2b/supplier-pay.ts). Best effort: the rails pass pays whatever is left DUE. Absent: no back-to-back pairs here.
+   * A back-to-back sale's release paid its supplier's carve-out into the hot wallet: pay the supplier's DUE row once
+   * the release is recorded (b2b/supplier-pay.ts), its chain reads bounded. Best effort: the rails pass pays whatever
+   * is left DUE. Absent: no back-to-back pairs here.
    */
   paySupplier?(dealId: string, seq: number): Promise<unknown>;
   /** Closes the milestone's reported inspection order; best effort, never throws (server.ts). */
@@ -54,9 +55,6 @@ export async function recordMilestoneReleased(
   d: MilestoneReleasedDeps, dealId: string, m: { id: string; seq: number }, txHash: string, allReleased: boolean,
 ): Promise<void> {
   await d.repo.markMilestoneReleased(dealId, m, { txHash, releasedAt: new Date() });
-  await d.paySupplier?.(dealId, m.seq).catch((e: any) => {
-    d.warn({ dealId, seq: m.seq, err: e?.message }, 'back-to-back supplier payment deferred to the rails pass');
-  });
   await d.repo.markMilestoneProposalExecuted(dealId, m.id, txHash);
   await d.closeInspectionOnRelease(dealId, m.seq);
   await d.repo.recordSettlement(dealId, txHash);
@@ -86,4 +84,9 @@ export async function recordMilestoneReleased(
   // refresh the display snapshot to match ("refund by" field, LC document).
   const newDeadline = await d.orch.refundDeadline(dealId).catch(() => null);
   if (newDeadline) await d.repo.setRefundDeadline(dealId, newDeadline);
+  // Last, so chain reads never hold the release's own bookkeeping: a payment made after the sale completed completes
+  // its purchase itself (repo.paySupplierRow).
+  await d.paySupplier?.(dealId, m.seq).catch((e: any) => {
+    d.warn({ dealId, seq: m.seq, err: e?.message }, 'back-to-back supplier payment deferred to the rails pass');
+  });
 }
