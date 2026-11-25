@@ -86,6 +86,24 @@ test('the email says what the page says, marks urgency, and says where it came f
   expect(long.length).toBeLessThan(170);
 });
 
+test('a long page keeps every address whole in the body, and its subject shortens them instead of cutting one in half', () => {
+  const text = 'Sepolia: vault 0xBaD285724A7c51637568FB479c37db4134089894 received 60 USDC (60000000 base units) from the escrow '
+    + '0x27f8def4aF172001fa70434f287646C064F184Cb. Routine: no action needed. '
+    + '(tx 0x0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d714af)';
+  const { subject, text: body } = mailContent({ id: 'i', key: 'k', at: 0, urgent: false, text }, 'h');
+  expect(subject).toBe('[SettlX custody] Sepolia: vault 0xBaD2…9894 received 60 USDC (60000000 base units) from the escrow 0x27f8…84Cb. Routine: no action needed. (tx 0x0a1b…14af)');
+  expect(body).toContain(text); // the body is the page as it was
+  const stellar = 'Stellar: vault CACQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQLC2U received 1 USDC from the hot wallet GABSUGKA7JISVNREBKB76K565OBWPTWCNBXR4HIIGOPCHG4ATB5WYDPM.';
+  expect(mailContent({ id: 'i', key: 'k', at: 0, urgent: true, text: stellar }, 'h').subject)
+    .toBe('[SettlX custody] URGENT Stellar: vault CACQK…LC2U received 1 USDC from the hot wallet GABSU…YDPM.');
+  // Only the first line is the subject; a very long one is still cut at the limit, never mid-address for an address that fits before it.
+  const proposal = `Sepolia: vault 0x0307097918D8836F4C35C91a237F0266ff29d778 proposed to move 3 USDC (3000000 base units) to the payout wallet 0xaEaB1Cb71738da4052f6c49CfAdfc3b6b572c76C. `
+    + 'It runs at 2026-11-26 16:12:48 UTC unless it is cancelled before then. Co-signed by us: yes. Routine: no action needed. (proposal id 0xb0db, tx 0x4939)';
+  const s = mailContent({ id: 'i', key: 'k', at: 0, urgent: false, text: proposal }, 'h').subject;
+  expect(s.startsWith('[SettlX custody] Sepolia: vault 0x0307…d778 proposed to move 3 USDC (3000000 base units) to the payout wallet 0xaEaB…c76C. It runs at')).toBe(true);
+  expect(s.length).toBeLessThan(170);
+});
+
 describe('the mail step', () => {
   const quiet = () => jest.spyOn(console, 'error').mockImplementation(() => {});
 

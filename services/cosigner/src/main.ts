@@ -81,6 +81,7 @@ async function main() {
         registry: e.registry, factory: e.factory, vaults,
         payout: e.hot, escrow: e.escrow, token: e.token, payoutAlertAbove: e.payoutAlertAbove, payoutFeeBps,
         watchOnly: c.watchOnly, network: e.network, names: e.names, span: e.span, confirmations: e.confirmations,
+        decimals: e.decimals,
       }, audit, page, k.lastDone, k.save, c.stallMs, notices, c.maxHeadAgeSecs, c.pollFailGraceMs);
     };
     return { e, start: chainStart(e.names.label, check, page, begin, fatal) };
@@ -139,7 +140,7 @@ async function main() {
     const k = cursor(`${c.auditPath}.stellar-cursor`, stellar.startLedger);
     watched.push(`Stellar from ledger ${k.lastDone + 1}`);
     ticks.push(stellarTick(soroban, {
-      registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, watchOnly: c.watchOnly,
+      registry: stellar.registry, asset: stellar.asset, hot: stellar.hot, watchOnly: c.watchOnly, decimals: stellar.decimals,
       fromRegistry: async (contract) => (await view(stellar.registry, 'from_registry', [new Address(contract).toScVal()])) === true,
     }, audit, page, k.lastDone, k.save, c.stallMs, c.maxHeadAgeSecs, c.pollFailGraceMs));
   }
