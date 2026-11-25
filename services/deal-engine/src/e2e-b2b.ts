@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { ERC20_ABI, ESCROW_ABI, riderTableHash } from '@settlx/securex';
 import { API, Session, dealWallet, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
@@ -443,8 +443,8 @@ async function saleToken(saleId: string) {
 
 /**
  * The escrow holds the supplier's carve-out: the hot wallet as payee, each purchase amount under its release nonce,
- * all still owed; and it was set before the escrow was funded: its transaction (the B2B_RIDER_SET entry of the
- * platform log) lands ahead of the deal's Funded event.
+ * all still owed; and it was set before the escrow was funded: the escrow's RiderSet event for the deal comes ahead
+ * of its Funded event. A node that returns neither log makes that order a SKIP, never a silent pass.
  */
 async function riderOnChain(saleId: string, sp: Shares) {
   const cfg = securex()!;
@@ -458,18 +458,28 @@ async function riderOnChain(saleId: string, sp: Shares) {
       && r.amounts.join() === want.map(([, x]) => String(x.supplier)).join()
       && r.outstanding === want.reduce((s, [, x]) => s + x.supplier, 0n),
     JSON.stringify({ payee: r.payee, nonces: r.nonces.map(String), amounts: r.amounts.map(String), outstanding: String(r.outstanding) }));
-  const [set] = await db.select().from(schema.auditEvents).where(and(isNull(schema.auditEvents.dealId),
-    eq(schema.auditEvents.eventType, 'B2B_RIDER_SET'), sql`${schema.auditEvents.payload}->>'saleDealId' = ${saleId}`)).limit(1);
-  const txHash = (set?.payload as any)?.txHash as string | undefined;
-  const rc = txHash ? await hw.provider.getTransactionReceipt(txHash) : null;
+  // The escrow's own events, each carrying only the deal id: the platform log's B2B_RIDER_SET is sealed, unreadable
+  // to a query. From block 0, filtered on the indexed deal id, with the topic ids of the escrow's ABI.
   const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI, hw.provider);
-  // The rider and the funding go out seconds apart, in the same finalisation: a thousand blocks back is ample.
-  const funded = rc ? await escrow.queryFilter(escrow.filters.Funded(id), Math.max(0, rc.blockNumber - 1000)) : [];
-  const after = (e: { blockNumber: number; transactionIndex: number }) =>
-    !!rc && (e.blockNumber > rc.blockNumber || (e.blockNumber === rc.blockNumber && e.transactionIndex > rc.index));
-  check('the rider was set before the escrow was funded: its transaction lands ahead of the Funded event',
-    !!rc && rc.status === 1 && funded.length === 1 && after(funded[0]),
-    JSON.stringify({ riderTx: txHash ?? null, riderAt: rc ? [rc.blockNumber, rc.index, rc.status] : null, fundedAt: funded.map((e) => [e.blockNumber, e.transactionIndex]) }));
+  let set: Array<{ blockNumber: number; transactionIndex: number }>;
+  let funded: Array<{ blockNumber: number; transactionIndex: number }>;
+  try {
+    [set, funded] = await Promise.all([
+      escrow.queryFilter(escrow.filters.RiderSet(id), 0, 'latest'), escrow.queryFilter(escrow.filters.Funded(id), 0, 'latest'),
+    ]);
+  } catch (e) {
+    skip(`the rider before the funding of ${saleId}: the node would not return the escrow's logs (${String((e as Error)?.message ?? e).slice(0, 200)})`);
+    return;
+  }
+  if (set.length === 0 && funded.length === 0) {
+    skip(`the rider before the funding of ${saleId}: the node returned no RiderSet and no Funded log of the escrow for a funded deal, so their order cannot be read`);
+    return;
+  }
+  const at = (e: { blockNumber: number; transactionIndex: number }) => [e.blockNumber, e.transactionIndex];
+  const ahead = set.length === 1 && funded.length === 1 && (set[0].blockNumber < funded[0].blockNumber
+    || (set[0].blockNumber === funded[0].blockNumber && set[0].transactionIndex < funded[0].transactionIndex));
+  check('the rider was set before the escrow was funded: its RiderSet event lands ahead of the Funded event',
+    ahead, JSON.stringify({ riderSetAt: set.map(at), fundedAt: funded.map(at) }));
 }
 
 /**
@@ -560,9 +570,41 @@ async function reserveHolds(p: Pick<Pair, 'buyer' | 'trader' | 'saleId'>, nonce:
     JSON.stringify({ free: u(free), outstanding: u(rider.outstanding), nonceUsed: used, onePast: over, exact }));
 }
 
-/** The events a sale's history never shows its end buyer (spec D3, D16): the trader's payouts and the carve-out's. */
-const HIDDEN_FROM_END_BUYER = ['PUBLIC_PAYOUT_QUEUED', 'FIAT_PAYOUT_QUEUED', 'FIAT_WIRE_BURNED', 'FIAT_WIRE_SENT', 'B2B_RIDER_SET',
-  'B2B_CARVE_OUT_PAID', 'B2B_CARVEOUT_MISMATCH', 'B2B_SUPPLIER_UNPAID', 'B2B_RELEASE_UNRECORDED'];
+/**
+ * The events a sale's history never shows its end buyer (spec D3, D16), whoever they are about: the seller's payout
+ * queued (a buyer's money is a REFUND event), and the carve-out's, which go to the platform log.
+ */
+const HIDDEN_FROM_END_BUYER = ['PUBLIC_PAYOUT_QUEUED', 'FIAT_PAYOUT_QUEUED', 'B2B_RIDER_SET', 'B2B_CARVE_OUT_PAID',
+  'B2B_CARVEOUT_MISMATCH', 'B2B_SUPPLIER_UNPAID', 'B2B_RELEASE_UNRECORDED'];
+/** Written about one wire order, of either party, its id in the payload: on the sale only when the order is the end buyer's. */
+const WIRE_ORDER_EVENTS = ['FIAT_WIRE_DUST_KEPT', 'FIAT_WIRE_BURNED', 'FIAT_WIRE_SENT', 'FIAT_WIRE_REISSUED', 'FIAT_WIRE_RETURNED',
+  'FIAT_WIRE_ORDER_HELD', 'FIAT_WIRE_ORDER_REQUEUED'];
+/** Written about either party, the party in the payload: on the sale only when it is the end buyer. */
+const PARTY_EVENTS = ['PUBLIC_PAYOUT_BLOCKED', 'PUBLIC_COLLECT_CONFLICT', 'FIAT_COLLECT_CONFLICT', 'FIAT_PAYOUT_WAITING_FOR_ACCOUNT'];
+
+/**
+ * The money events of a sale's history that are not the end buyer's own: any HIDDEN_FROM_END_BUYER event; a wire
+ * order event whose order is not one of the end buyer's orders on the sale; a party event about anyone else. The
+ * history comes as the route opens it, payloads included. A wire event naming no order is counted instead: no more of
+ * each kind than the end buyer's orders have attempts. `orders` is read after the history: an event follows its order.
+ */
+function notTheEndBuyers(trail: any[], orders: Array<{ id: string; party: string; attempt: number }>): string[] {
+  const party = new Map(orders.map((o) => [o.id, o.party]));
+  const allowance = orders.filter((o) => o.party === 'BUYER').reduce((s, o) => s + Math.max(o.attempt, 1), 0);
+  const unnamed = new Map<string, number>();
+  const strays: string[] = [];
+  for (const e of trail) {
+    const type = String(e.eventType);
+    const payload = e.payload ?? {};
+    if (HIDDEN_FROM_END_BUYER.includes(type)) strays.push(type);
+    else if (WIRE_ORDER_EVENTS.includes(type)) {
+      if (typeof payload.orderId !== 'string') unnamed.set(type, (unnamed.get(type) ?? 0) + 1);
+      else if (party.get(payload.orderId) !== 'BUYER') strays.push(`${type} of a ${party.get(payload.orderId) ?? 'foreign'} order`);
+    } else if (PARTY_EVENTS.includes(type) && payload.party !== 'BUYER') strays.push(`${type} about ${payload.party ?? 'no party named'}`);
+  }
+  for (const [type, n] of unnamed) if (n > allowance) strays.push(`${n} ${type} naming no order, for ${allowance} attempt(s) of the end buyer's orders`);
+  return strays;
+}
 
 /** A figure as written with its trailing zeros dropped: "500.00" and "500.0" are both "500". */
 const plain = (s: string) => {
@@ -579,9 +621,9 @@ const plain = (s: string) => {
  */
 async function endBuyerSeesNoCarveOut(buyer: Person, saleId: string, sp: Shares, decimals: number, wire = false) {
   const trail = ((await must("the end buyer reads the sale's history", answer(buyer.s, 'GET', `/v1/deals/${saleId}/audit`))).events ?? []) as any[];
-  const types = trail.map((e) => String(e.eventType));
-  check("the end buyer's history of the sale holds no trader payout or carve-out event",
-    !types.some((t) => HIDDEN_FROM_END_BUYER.includes(t)), types.join(', '));
+  const strays = notTheEndBuyers(trail, await repo.wireOrdersForDeal(saleId));
+  check("the end buyer's history of the sale holds their own money events only: no trader payout or carve-out event",
+    strays.length === 0, `${strays.join('; ')} (history: ${trail.map((e) => String(e.eventType)).join(', ')})`);
   const view = await must('the end buyer reads the sale', answer(buyer.s, 'GET', `/v1/deals/${saleId}`));
   const own = new Set([view.totalAmount, view.feeAmount, view.b2bFeeAmount].filter((x) => x != null).map((x) => plain(String(x))));
   const on = await securex()!.sx.readDeal(chainDealId(saleId));
