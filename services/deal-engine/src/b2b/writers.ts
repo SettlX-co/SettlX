@@ -3,15 +3,18 @@ import { creditWithin, hasEntryInTx, type Entry, type EntryKind, type LedgerTx }
 import { wireOrderAmounts } from '../fiat/amounts';
 import { SYSTEM_SENT, type AccountProblem, type WireOrderRow } from '../fiat/payouts';
 import { withdrawNet } from '../rails/fees';
-import { supplierCollectRef, type CollectedTransfer, type DueRow, type SplitContext, type SplitWriters } from './split';
+import { supplierCollectRef, type CollectedTransfer, type DueRow as SplitDueRow, type SplitContext, type SplitWriters } from './split';
+import type { DueRow, SupplierPayContext } from './supplier-pay';
 import {
   insertWireOrderInTx, insertWithdrawalInTx, wireOrderRecordedInTx, withdrawalRecordedInTx, type WithdrawalInsert,
 } from './tx-writes';
 
 /**
- * What each side of a split writes, by channel (spec §4): the supplier by the channel fixed at acceptance, the
- * trader as the sale's mode always pays a seller. Everything goes through a TxSink, the database in the passes and
- * a recorder in the tests.
+ * What a back-to-back pair pays, by channel. The supplier is paid by the channel fixed at acceptance, out of the
+ * carve-out the escrow paid into the hot wallet with each release (spec 2026-11-26 §5.3; b2b/supplier-pay.ts); the
+ * trader is paid by the ordinary passes, as the sale's mode pays any seller. The split's writers (the trader's, and
+ * the supplier's from a collected transfer) stay until the split is removed. Everything goes through a TxSink, the
+ * database in the passes and a recorder in the tests.
  */
 export interface Redemption { redemptionRef: string; payoutNonce: string | null }
 export type RedemptionOf = (network: string, destination: string, gross: bigint, collectRef: string) => Promise<Redemption | null>;
@@ -37,6 +40,25 @@ export interface SupplierEnv {
   decimals: number;
   hotWallet: string;
   nowMs: number;
+  /** WALLET: the payout's redemption, computed before the transaction (it may read the rail). */
+  redemption: Redemption | null;
+  /** WIRE: why the supplier's stamped account cannot be paid now, or null (fiat/payouts.ts accountProblem). */
+  wireProblem: AccountProblem | null;
+  /** The carve-out's reference (b2b/carve-out.ts carveOutRef): the withdrawal's or wire order's unique collect_ref. */
+  collectRef: string;
+}
+
+/** WALLET: the redemption of a DUE row's payout, deterministic in its collect reference, read before the transaction. */
+export async function supplierRedemption(ctx: SupplierPayContext, row: DueRow, collectRef: string, redemption: RedemptionOf): Promise<Redemption | null> {
+  if (ctx.channel !== 'WALLET' || !ctx.supplierChain || !ctx.supplierWallet) return null;
+  return redemption(ctx.supplierChain, ctx.supplierWallet, row.amount, collectRef);
+}
+
+/** What the split's supplier writer is given (b2b/sale-split.ts, paying a DUE row from a collected transfer): removed with the split. */
+export interface SplitSupplierEnv {
+  decimals: number;
+  hotWallet: string;
+  nowMs: number;
   /** WALLET: each DUE row's redemption, computed before the transaction (it may read the rail). */
   redemptions: Map<string, Redemption>;
   /** WIRE: why the supplier's stamped account cannot be paid now, or null (fiat/payouts.ts accountProblem). */
@@ -44,7 +66,7 @@ export interface SupplierEnv {
 }
 
 /** WALLET: the redemption of each DUE row, deterministic in its collect reference, read before the split's transaction. */
-export async function supplierRedemptions(ctx: SplitContext, t: CollectedTransfer, redemption: RedemptionOf): Promise<Map<string, Redemption>> {
+export async function splitSupplierRedemptions(ctx: SplitContext, t: CollectedTransfer, redemption: RedemptionOf): Promise<Map<string, Redemption>> {
   const out = new Map<string, Redemption>();
   if (ctx.channel !== 'WALLET' || !ctx.supplierChain || !ctx.supplierWallet) return out;
   for (const row of ctx.due) {
@@ -81,9 +103,44 @@ const wireRow = (i: {
   };
 };
 
-/** The supplier's money for one DUE row, by their channel; answers the ref the payout row keeps. */
-export function supplierWriter(ctx: SplitContext, t: CollectedTransfer, env: SupplierEnv, sink: TxSink = DB_SINK): SplitWriters['supplier'] {
-  return async (tx, row: DueRow) => {
+/**
+ * The supplier's money for one DUE row, by their channel, out of the carve-out the escrow paid into the hot wallet
+ * (spec 2026-11-26 §5.3); answers the ref the payout row keeps.
+ */
+export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: TxSink = DB_SINK): (tx: LedgerTx, row: DueRow) => Promise<string> {
+  return async (tx, row) => {
+    if (!row.releaseTx) throw new Error(`supplier payout ${row.id}: its sale milestone has no release transaction recorded`);
+    if (ctx.channel === 'ACCOUNT') {
+      const ref = `b2b:${row.id}`;
+      await sink.credit(tx, {
+        userId: ctx.supplierId, kind: 'B2B_SUPPLIER', amount: ethers.formatUnits(row.amount, env.decimals), ref, dealId: ctx.purchaseDealId, tx: row.releaseTx,
+      });
+      return ref;
+    }
+    if (ctx.channel === 'WALLET') {
+      if (!env.redemption || !ctx.supplierWallet || !ctx.supplierChain) throw new Error(`no redemption for supplier payout ${row.id} yet: retried next pass`);
+      const id = await sink.insertWithdrawal(tx, publicRow({
+        dealId: ctx.purchaseDealId, userId: ctx.supplierId, party: 'SUPPLIER', hotWallet: env.hotWallet, network: ctx.supplierChain,
+        destination: ctx.supplierWallet, gross: row.amount, red: env.redemption, nowMs: env.nowMs, purpose: 'B2B_SUPPLIER',
+        milestoneSeq: row.seq, collectRef: env.collectRef,
+      }));
+      if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
+      return id;
+    }
+    if (!ctx.supplierBankAccountId || !ctx.bankId || !ctx.currency) throw new Error(`supplier payout ${row.id}: the purchase has no stamped account, bank or currency`);
+    const id = await sink.insertWireOrder(tx, wireRow({
+      dealId: ctx.purchaseDealId, bankId: ctx.bankId, currency: ctx.currency, party: 'SUPPLIER', userId: ctx.supplierId,
+      bankAccountId: ctx.supplierBankAccountId, gross: row.amount, decimals: env.decimals, problem: env.wireProblem,
+      milestoneSeq: row.seq, collectRef: env.collectRef, collectTx: row.releaseTx,
+    }));
+    if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
+    return id;
+  };
+}
+
+/** The split's supplier writer (b2b/sale-split.ts): a DUE row paid from a collected transfer. Removed with the split. */
+export function splitSupplierWriter(ctx: SplitContext, t: CollectedTransfer, env: SplitSupplierEnv, sink: TxSink = DB_SINK): SplitWriters['supplier'] {
+  return async (tx, row: SplitDueRow) => {
     if (ctx.channel === 'ACCOUNT') {
       const ref = `b2b:${row.id}`;
       await sink.credit(tx, {

@@ -37,7 +37,7 @@ import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBp
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
-import { startRails, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
+import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRails, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -93,6 +93,8 @@ import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
 import { liveSaleSplitChain } from './b2b/live';
 import { releaseTxRefusal } from './b2b/release-proof';
+import { paySupplierRow } from './b2b/supplier-pay';
+import { liveSupplierPayDeps } from './b2b/supplier-pay-live';
 import { registerDealDocumentRoutes } from './deal-documents';
 import { partyAllows, sidesOnDeal } from './b2b/trader';
 import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
@@ -648,6 +650,14 @@ const milestoneReleasedDeps: MilestoneReleasedDeps = {
     completePurchaseOfSale: (dealId) => repo.completePurchaseOfSale(dealId),
     recordBufferRefund: (dealId, amount, txHash) => repo.recordBufferRefund(dealId, amount, txHash),
     setRefundDeadline: (dealId, at) => repo.setRefundDeadline(dealId, at),
+  },
+  // A linked sale's release paid its supplier's carve-out into the hot wallet: the supplier is paid now, from there.
+  paySupplier: async (dealId, seq) => {
+    const deal = await repo.get(dealId);
+    const cfg = securex();
+    if (deal?.b2bRole !== 'SALE' || !cfg) return;
+    const d = liveSupplierPayDeps(repo, (m, x) => app.log.warn({ x }, m), await supplierRowDecimals(), publicPayoutDeps(repo, cfg.sx, () => {}, 0).redemption);
+    if (d) await paySupplierRow(d, dealId, seq);
   },
   orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
 };
@@ -7161,8 +7171,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // A public deal's payout passes through the hot wallet between its
   // collection and its burn (rails/public-payouts.ts): no account's money.
   const publicInFlight = await repo.publicPayoutsInHotWallet();
-  // So is a back-to-back sale's money a split held on its link (b2b/split.ts).
-  const b2bHeld = await repo.b2bHeldInHotWallet();
+  // And the back-to-back carve-outs not paid to a supplier yet (b2b/supplier-pay.ts).
+  const b2bSupplierDue = await repo.b2bSupplierDueInHotWallet();
   // And loan repayments taken from accounts or collections, not yet moved to the lender wallet (loans/transfers.ts).
   const loansInFlight = await loanTransfersInFlight();
   const lw = lenderWallet();
@@ -7175,7 +7185,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     collectedFrom: (address) => collectedFrom(hw, address),
     recordedAmong: async (refs) => new Set([...await repo.dealReturnRefsAmong(refs), ...await repo.publicCollectRefsAmong(refs)]),
   });
-  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bHeld, loansInFlight, loanReturnsWaiting: waiting.amount });
+  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bSupplierDue, loansInFlight, loanReturnsWaiting: waiting.amount });
   let onDealAddresses = 0n;
   for (const k of openKeys) {
     const a = keyAddress(k.public_key_jwk as any);
@@ -7206,7 +7216,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
       inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
       publicPayoutsInHotWallet: f(publicInFlight),
-      b2bHeldInHotWallet: f(b2bHeld),
+      b2bSupplierDueInHotWallet: f(b2bSupplierDue),
       loanRepaymentsInHotWallet: f(loansInFlight),
       loanReturnsWaitingInHotWallet: f(waiting.amount),
       // SettlX's own capital, lent to financed deals (loans/lender-wallet.ts): no account's money, never in the check.

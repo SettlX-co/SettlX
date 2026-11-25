@@ -10,6 +10,8 @@ import { accountsTick } from '../accounts/sweep';
 import type { AccountSplitDeps } from '../b2b/account-split';
 import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
 import { cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, eraseClosedPurchases } from '../b2b/eraser';
+import { payDueSuppliers } from '../b2b/supplier-pay';
+import { liveSupplierPayDeps } from '../b2b/supplier-pay-live';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -351,6 +353,14 @@ export async function railsTick(repo: DealRepository, log: Log) {
       log(`rails pass failed: ${name}`, String(e));
     }
   }
+  // Back-to-back suppliers: pay each DUE row from the carve-out the escrow paid into the hot wallet (b2b/supplier-pay.ts).
+  try {
+    const pay = liveSupplierPayDeps(repo, log, decimals, publicPayoutDeps(repo, sx, log, decimals).redemption);
+    if (pay) {
+      const r = await payDueSuppliers(pay);
+      if (r.paid) log('back-to-back suppliers paid', r);
+    }
+  } catch (e) { log('supplier payment pass failed', String(e)); }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
   // A pending guaranty-fund top-up of a deal it finds closed is settled there, so its buyer's address is swept.
   // A secure back-to-back sale's tranches are split with its supplier there (b2b/account-split.ts).

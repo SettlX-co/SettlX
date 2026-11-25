@@ -4,6 +4,7 @@ import { db, schema } from './db/client';
 import type { PurchaseLine } from './b2b/purchase';
 import { purchaseCancelRefusal, saleAcceptRefusal, type SupplierChannel } from './b2b/lifecycle';
 import { allocate, type CollectedTransfer, type SplitContext, type SplitOutcome, type SplitWriters } from './b2b/split';
+import type { SupplierPayContext } from './b2b/supplier-pay';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
@@ -2447,6 +2448,75 @@ export class DealRepository {
     });
   }
 
+  /** A linked sale's supplier payments (b2b/supplier-pay.ts); null when the sale has no active or closed link. */
+  async supplierPayContext(saleDealId: string): Promise<SupplierPayContext | null> {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).limit(1);
+    if (!link?.supplierChannel) return null;
+    const d = schema.deals;
+    const [sale] = await db.select({ currency: d.currency, bankId: d.bankId, escrowContractId: d.escrowContractId }).from(d).where(eq(d.id, saleDealId));
+    const [purchase] = await db.select({
+      sellerId: d.sellerId, sellerPayoutWallet: d.sellerPayoutWallet, chain: d.chain, sellerBankAccountId: d.sellerBankAccountId,
+    }).from(d).where(eq(d.id, link.purchaseDealId));
+    if (!sale?.escrowContractId || !purchase?.sellerId) return null;
+    const p = schema.b2bSupplierPayouts;
+    const rows = await db.select().from(p).where(and(eq(p.saleDealId, saleDealId), eq(p.status, 'DUE'))).orderBy(asc(p.seq));
+    const m = schema.milestones;
+    const ms = await db.select({ seq: m.seq, txHash: m.txHash }).from(m).where(eq(m.dealId, saleDealId));
+    return {
+      linkId: link.id, saleDealId, purchaseDealId: link.purchaseDealId, supplierId: purchase.sellerId,
+      channel: link.supplierChannel as SupplierChannel,
+      supplierWallet: purchase.sellerPayoutWallet ?? null, supplierChain: purchase.chain ?? null,
+      supplierBankAccountId: purchase.sellerBankAccountId ?? null, currency: sale.currency ?? null, bankId: sale.bankId ?? null,
+      escrowDealId: sale.escrowContractId,
+      due: rows.map((r) => ({ id: r.id, seq: r.seq, amount: BigInt(r.amount), releaseTx: ms.find((x) => x.seq === r.seq)?.txHash ?? null })),
+    };
+  }
+
+  /**
+   * Pay one DUE supplier row (b2b/supplier-pay.ts), in one transaction on the locked link and row: `write` records the
+   * money by the supplier's channel, the row becomes PAID under its reference, its purchase milestone PAID (from
+   * RELEASED only: a purchase refunded meanwhile keeps REFUNDED), and the purchase completes if its sale has and every
+   * purchase milestone is PAID. False when the row is no longer DUE or the link is gone: written by another caller.
+   */
+  async paySupplierRow(saleDealId: string, row: { id: string; seq: number }, collectRef: string, write: (tx: LedgerTx) => Promise<string>): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).for('update').limit(1);
+      if (!link) return false;
+      const p = schema.b2bSupplierPayouts;
+      const [due] = await tx.select().from(p).where(and(eq(p.id, row.id), eq(p.saleDealId, saleDealId), eq(p.status, 'DUE'))).for('update').limit(1);
+      if (!due) return false;
+      const ref = await write(tx);
+      const now = new Date();
+      await tx.update(p).set({ status: 'PAID', ref, collectRef, paidAt: now }).where(and(eq(p.id, row.id), eq(p.status, 'DUE')));
+      await tx.update(schema.milestones).set({ state: 'PAID', updatedAt: now })
+        .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, due.seq), eq(schema.milestones.state, 'RELEASED')));
+      await this.completePurchaseIfPaidInTx(tx, link);
+      return true;
+    });
+  }
+
+  /** Sales with a supplier row still DUE: what the rails pass pays (b2b/supplier-pay.ts payDueSuppliers). */
+  async salesWithDueSupplierRows(): Promise<string[]> {
+    const p = schema.b2bSupplierPayouts;
+    const rows = await db.selectDistinct({ saleDealId: p.saleDealId }).from(p).where(eq(p.status, 'DUE'));
+    return rows.map((r) => r.saleDealId);
+  }
+
+  /**
+   * Carve-outs the escrow paid into the hot wallet that no supplier was paid from yet: the DUE rows (one exists only
+   * once its release is recorded). A public fiat sale's are in its currency's mirror token, not the USDC mirror's.
+   */
+  async b2bSupplierDueInHotWallet(): Promise<bigint> {
+    const rows = await db.execute(sql`
+      SELECT coalesce(sum(p.amount::numeric), 0)::text AS due
+      FROM b2b_supplier_payouts p JOIN deals d ON d.id = p.sale_deal_id
+      WHERE p.status = 'DUE' AND d.rail <> 'FIAT'`);
+    const [r] = rows as unknown as Array<{ due: string | null }>;
+    return BigInt(r?.due ?? '0');
+  }
+
   /**
    * The sale just COMPLETED (milestone-released.ts, after maybeComplete): its purchase completes too if the supplier
    * was already paid for every milestone, since a pass can split the last tranche between the release's bookkeeping
@@ -2471,19 +2541,6 @@ export class DealRepository {
     if (purchase?.state !== 'ACTIVE') return;
     await this.forceStateInTx(tx, purchase, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: new Date() });
     await tx.update(schema.dealLinks).set({ state: 'CLOSED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
-  }
-
-  /**
-   * Sale money collected into the hot wallet and held on a link (deal_links.b2b_held): there, but in no account's
-   * ledger. A public fiat sale's is in its own mirror token's hot wallet, not the USDC mirror's, so it is left out.
-   */
-  async b2bHeldInHotWallet(): Promise<bigint> {
-    const rows = await db.execute(sql`
-      SELECT coalesce(sum(l.b2b_held::numeric), 0)::text AS held
-      FROM deal_links l JOIN deals d ON d.id = l.sale_deal_id
-      WHERE l.b2b_held <> '0' AND d.rail <> 'FIAT'`);
-    const [row] = rows as unknown as Array<{ held: string | null }>;
-    return BigInt(row?.held ?? '0');
   }
 
   /** The state of the purchase milestone matching a sale milestone, or null when the sale has no live link. */

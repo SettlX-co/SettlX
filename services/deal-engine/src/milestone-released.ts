@@ -3,7 +3,8 @@
  * whichever route released it: the 2-of-3 co-signature
  * (POST /v1/deals/:id/milestones/:seq/release/cosign) or the SecureX relay of
  * signatures the parties gathered themselves
- * (POST /v1/securex/deals/:dealId/release).
+ * (POST /v1/securex/deals/:dealId/release), or an operator recording a
+ * release whose bookkeeping failed (b2b/routes.ts record-release).
  *
  * Both pay the milestone's one release nonce, so only one of them lands, and
  * whichever does must leave the database where the other would have. A
@@ -38,6 +39,11 @@ export interface MilestoneReleasedDeps {
     closeEscrow(dealId: string): Promise<{ txHash: string; amount: string } | null>;
     refundDeadline(dealId: string): Promise<Date | null>;
   };
+  /**
+   * A back-to-back sale's release paid its supplier's carve-out into the hot wallet: pay the supplier's DUE row now
+   * (b2b/supplier-pay.ts). Best effort: the rails pass pays whatever is left DUE. Absent: no back-to-back pairs here.
+   */
+  paySupplier?(dealId: string, seq: number): Promise<unknown>;
   /** Closes the milestone's reported inspection order; best effort, never throws (server.ts). */
   closeInspectionOnRelease(dealId: string, seq: number): Promise<void>;
   warn(detail: Record<string, unknown>, message: string): void;
@@ -48,13 +54,16 @@ export async function recordMilestoneReleased(
   d: MilestoneReleasedDeps, dealId: string, m: { id: string; seq: number }, txHash: string, allReleased: boolean,
 ): Promise<void> {
   await d.repo.markMilestoneReleased(dealId, m, { txHash, releasedAt: new Date() });
+  await d.paySupplier?.(dealId, m.seq).catch((e: any) => {
+    d.warn({ dealId, seq: m.seq, err: e?.message }, 'back-to-back supplier payment deferred to the rails pass');
+  });
   await d.repo.markMilestoneProposalExecuted(dealId, m.id, txHash);
   await d.closeInspectionOnRelease(dealId, m.seq);
   await d.repo.recordSettlement(dealId, txHash);
   if (allReleased) {
     await d.repo.maybeComplete(dealId);
-    // Best effort: the money moved already and the escrow must still close. A pass splitting the sale's last
-    // tranche after this completes the purchase on its own (repo.splitCollection).
+    // Best effort: the money moved already and the escrow must still close. A supplier payment made after this
+    // completes the purchase on its own (repo.paySupplierRow).
     await d.repo.completePurchaseOfSale(dealId).catch((e: any) => {
       d.warn({ dealId, err: e?.message }, 'back-to-back purchase completion skipped');
     });

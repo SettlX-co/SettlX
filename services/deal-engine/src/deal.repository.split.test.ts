@@ -216,12 +216,42 @@ describe('a sale completing after its last split', () => {
   });
 });
 
-describe('money held on links, in the hot wallet', () => {
-  it('is the sum the database answers, in base units, and nothing when no link holds any', async () => {
-    executed.push([{ held: '400000150' }]);
-    expect(await repo.b2bHeldInHotWallet()).toBe(400_000_150n);
-    executed.push([{ held: null }]);
-    expect(await repo.b2bHeldInHotWallet()).toBe(0n);
+describe("paying a supplier's DUE row from a carve-out", () => {
+  const write = async () => 'b2b:p1';
+
+  it('writes by channel, marks the row PAID with its reference and the purchase milestone PAID, on the locked link and row', async () => {
+    queue.push([LINK], [{ id: 'p1', seq: 1, status: 'DUE', amount: '500' }], [{ state: 'ACTIVE' }]);
+    expect(await repo.paySupplierRow('sale', { id: 'p1', seq: 1 }, 'carveout:0xd:101', write)).toBe(true);
+    expect(reads.slice(0, 2).map((r) => r.lock)).toEqual(['update', 'update']);
+    const payout = writes.find((x) => x.table === 'b2bSupplierPayouts')!;
+    expect(payout.set).toMatchObject({ status: 'PAID', ref: 'b2b:p1', collectRef: 'carveout:0xd:101' });
+    const ms = writes.find((x) => x.table === 'milestones')!;
+    expect(ms.set).toMatchObject({ state: 'PAID' });
+    expect(eqs(ms.where)).toMatchObject({ 'milestones.dealId': 'purchase', 'milestones.seq': 1, 'milestones.state': 'RELEASED' });
+  });
+
+  it('writes nothing for a row no longer DUE, or a sale without a live link', async () => {
+    queue.push([LINK], []);
+    expect(await repo.paySupplierRow('sale', { id: 'p1', seq: 1 }, 'r', write)).toBe(false);
+    queue.push([]);
+    expect(await repo.paySupplierRow('sale', { id: 'p1', seq: 1 }, 'r', write)).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  it('the last supplier payment of a COMPLETED sale completes the purchase and closes the link', async () => {
+    queue.push([LINK], [{ id: 'p1', seq: 1, status: 'DUE', amount: '500' }], [{ state: 'COMPLETED' }], [{ state: 'PAID' }], [{ id: 'purchase', state: 'ACTIVE' }]);
+    expect(await repo.paySupplierRow('sale', { id: 'p1', seq: 1 }, 'carveout:0xd:101', write)).toBe(true);
+    expect(forced).toEqual([[{ id: 'purchase', state: 'ACTIVE' }, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: expect.any(Date) }]]);
+    expect(closes()).toHaveLength(1);
+  });
+});
+
+describe('carve-outs in the hot wallet not yet paid to a supplier', () => {
+  it('are the DUE rows of non-fiat sales, in base units', async () => {
+    executed.push([{ due: '850' }]);
+    expect(await repo.b2bSupplierDueInHotWallet()).toBe(850n);
+    executed.push([{ due: null }]);
+    expect(await repo.b2bSupplierDueInHotWallet()).toBe(0n);
   });
 });
 

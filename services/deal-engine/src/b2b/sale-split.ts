@@ -4,7 +4,7 @@ import {
   allocate, collectDecision, releasedInDb, type B2bSplitPort, type CollectedTransfer, type SplitContext, type SplitOutcome,
   type SplitWriters,
 } from './split';
-import { supplierRedemptions, supplierWriter, type RedemptionOf, type TxSink } from './writers';
+import { splitSupplierRedemptions, splitSupplierWriter, type RedemptionOf, type TxSink } from './writers';
 
 /** A transfer from the deal address into the hot wallet, with the block it was mined in. */
 export type CollectedAt = CollectedTransfer & { block: number };
@@ -224,11 +224,11 @@ export async function splitLinkedSale(
       clear(`pending:${t.ref}`);
       try {
         const traderWriters = await trader.writers(t, allocate(t.amount + c.held, c.due));
-        const redemptions = await supplierRedemptions(c, t, d.redemption);
+        const redemptions = await splitSupplierRedemptions(c, t, d.redemption);
         const wireProblem = c.channel === 'WIRE' && trader.supplierWireProblem ? await trader.supplierWireProblem(c) : null;
         const out = await d.port.split(id, t, {
           ...traderWriters,
-          supplier: supplierWriter(c, t, { decimals: d.decimals, hotWallet: d.hotWalletAddress, nowMs: now(), redemptions, wireProblem }, d.sink),
+          supplier: splitSupplierWriter(c, t, { decimals: d.decimals, hotWallet: d.hotWalletAddress, nowMs: now(), redemptions, wireProblem }, d.sink),
         });
         done.add(t.ref);
         clear(`split:${t.ref}`);

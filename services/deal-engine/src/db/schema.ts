@@ -874,9 +874,10 @@ export const dealLinks = pgTable('deal_links', {
 }));
 
 /**
- * What the supplier is owed for each released sale milestone of a pair (b2b/split.ts), in the deal token's base
- * units. DUE when the sale milestone is released; PAID once its ledger entry, withdrawal or wire order is written,
- * in the transaction that pays the trader the rest of the same collection (`collectRef`).
+ * What the supplier is owed for each released sale milestone of a pair (b2b/supplier-pay.ts), in the deal token's
+ * base units: the carve-out the escrow paid into the hot wallet with that release. DUE when the sale milestone's
+ * release is recorded; PAID once its ledger entry, withdrawal or wire order is written, in the same transaction, under
+ * `collectRef` (the carve-out's reference, b2b/carve-out.ts carveOutRef; a split's collecting transfer before).
  */
 export const b2bSupplierPayouts = pgTable('b2b_supplier_payouts', {
   id: uuid('id').primaryKey().defaultRandom(),
