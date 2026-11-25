@@ -7,6 +7,8 @@ import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
 import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
+import type { AccountSplitDeps } from '../b2b/account-split';
+import { liveSaleChain, readSaleChainView, releasedToSellerCursor } from '../b2b/released';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -56,6 +58,9 @@ export function availableRails(): Network[] {
 
 type Log = (msg: string, detail?: unknown) => void;
 type Sx = NonNullable<ReturnType<typeof securex>>['sx'];
+
+/** What each back-to-back sale's escrow released to its seller, kept between passes (b2b/released.ts). */
+const releasedToSeller = releasedToSellerCursor();
 
 function pendingRows(repo: DealRepository, network: Network) {
   return async () => (await repo.pendingWithdrawals(network)).map((w): WithdrawalRow => ({
@@ -289,8 +294,22 @@ export async function railsTick(repo: DealRepository, log: Log) {
   }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
   // A pending guaranty-fund top-up of a deal it finds closed is settled there, so its buyer's address is swept.
+  // A secure back-to-back sale's tranches are split with its supplier there (b2b/account-split.ts).
   try {
-    await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)));
+    const hw = hotWallet();
+    const cfg = securex();
+    const b2b: AccountSplitDeps | undefined = hw && cfg ? {
+      port: { context: (id, dec) => repo.b2bSplitContext(id, dec), split: (id, t, w) => repo.splitCollection(id, t, w) },
+      decimals, hotWalletAddress: hw.address,
+      collectedFrom: (a) => collectedFrom(hw, a), canCollect: (a) => canCollect(hw, a), collect: (a, amount) => collect(hw, a, amount),
+      balance: (a) => sx.tokenBalance(a),
+      chainView: (a, dealId) => readSaleChainView(liveSaleChain(hw.provider), { escrow: cfg.escrow, token: cfg.token, dealId, seller: a }, releasedToSeller),
+      dealReturnRefsAmong: (refs) => repo.dealReturnRefsAmong(refs),
+      redemption: publicPayoutDeps(repo, sx, log).redemption,
+      completePurchase: (id) => repo.completePurchaseOfSale(id),
+      log,
+    } : undefined;
+    await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)), b2b);
   } catch (e) { log('accounts pass failed', String(e)); }
   // Public deals: what they released or returned goes to the parties' own
   // wallets on the deal's chain, queued for the payer above (next pass).

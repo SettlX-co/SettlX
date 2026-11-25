@@ -264,6 +264,18 @@ describe('Public payouts in the payer', () => {
     expect(w.state.get('w1')!.status).toBe('PAID');
   });
 
+  it("treats a back-to-back supplier's wallet payout as public: a refused burn is held, never failed back to an account", async () => {
+    const w = publicWorld([payout({ purpose: 'B2B_SUPPLIER', permitDeadline: 1n })]);
+    const burn = w.deps.burn;
+    w.deps.burn = async () => { throw new Error('NoBackingOnOrigin'); };
+    expect(await runWithdrawals(w.deps)).toEqual({ burned: 0, paid: 0, failed: 0, held: 1 });
+    expect(w.state.get('w1')!.status).toBe('HELD');
+    w.deps.burn = burn;
+    w.later();
+    await runWithdrawals(w.deps);
+    expect(w.state.get('w1')!.status).toBe('PAID');
+  });
+
   it('never lets a public payout expire into FAILED', async () => {
     const w = publicWorld([payout({ permitDeadline: 1n })]);
     await runWithdrawals(w.deps);

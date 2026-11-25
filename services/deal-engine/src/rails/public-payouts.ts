@@ -45,8 +45,13 @@ export function refundReason(onChain: string | null, dealState: string): RefundR
   return null;
 }
 
-export function isPublicPurpose(purpose: string | null | undefined): purpose is PayoutPurpose {
-  return purpose === 'PUBLIC_PAYOUT' || purpose === 'PUBLIC_REFUND';
+/**
+ * A payout owed to a stamped wallet and to nobody else: a public deal's, or a back-to-back supplier's share of a
+ * sale tranche (b2b/writers.ts, purpose B2B_SUPPLIER). The payer holds it rather than failing it, and burns it from
+ * the hot wallet without a permit; nothing may return it to an account.
+ */
+export function isPublicPurpose(purpose: string | null | undefined): purpose is PayoutPurpose | 'B2B_SUPPLIER' {
+  return purpose === 'PUBLIC_PAYOUT' || purpose === 'PUBLIC_REFUND' || purpose === 'B2B_SUPPLIER';
 }
 
 export interface PublicMove {

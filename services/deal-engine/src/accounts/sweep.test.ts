@@ -33,6 +33,8 @@ jest.mock('./ledger', () => ({
   credit: async (e: { userId: string; kind: string; ref: string }) => { credits.push(e); return true; },
 }));
 
+import type { AccountSplitDeps } from '../b2b/account-split';
+import { fakeSplitPort } from '../b2b/fake-port';
 import { accountsTick } from './sweep';
 
 function key(dealId: string, privacy: string, address: string, subject = 'u-seller') {
@@ -111,5 +113,69 @@ describe('accountsTick', () => {
     await accountsTick(repo([key('sec2', 'SECURE', '0xShared')]), 6, () => {});
     expect(credits.map((c) => c.ref)).toEqual(['0xq:1']);
     expect(audits.map((a) => [a.type, a.payload.ref])).toEqual([['DEAL_RETURN_CONFLICT', '0xp:0']]);
+  });
+});
+
+describe('a secure back-to-back sale in the sweep', () => {
+  const linked = () => ({ ...key('sale', 'SECURE', '0xTraderSale'), b2b_link_id: 'l1' });
+  async function splitWorld(chainView?: () => Promise<{ balance: bigint; releasedToSeller: bigint }>) {
+    const f = fakeSplitPort({
+      linkId: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', supplierId: 'supplier', channel: 'ACCOUNT',
+      supplierWallet: null, supplierChain: null, supplierBankAccountId: null, currency: null, bankId: null,
+      sale: { total: 1_000n, milestones: [{ seq: 1, pct: 100, state: 'RELEASED' }] },
+      due: [{ id: 'p1', seq: 1, amount: 800n }], held: 0n, splitRefs: [],
+    });
+    const deps: AccountSplitDeps = {
+      port: f.port, sink: f.sink, decimals: 6, hotWalletAddress: '0xHot',
+      collectedFrom: async (a) => transfers.get(a) ?? [],
+      canCollect: async () => true,
+      collect: async (from, amount) => {
+        collected.push({ from, amount });
+        balances.set(from, (balances.get(from) ?? 0n) - amount);
+        transfers.set(from, [...(transfers.get(from) ?? []), { ref: '0xs:0', tx: '0xs', amount }]);
+      },
+      balance: async (a) => balances.get(a) ?? 0n,
+      chainView: chainView ?? (async (a) => ({ balance: balances.get(a) ?? 0n, releasedToSeller: 1_000n })),
+      dealReturnRefsAmong: async () => new Set(),
+      redemption: async () => null,
+      completePurchase: async () => {},
+      log: () => {},
+    };
+    return { f, deps };
+  }
+
+  it('is split through the back-to-back port, never credited whole to the trader', async () => {
+    const { f, deps } = await splitWorld();
+    balances.set('0xTraderSale', 1_000n);
+    await accountsTick(repo([linked()]), 6, () => {}, undefined, deps);
+    expect(collected).toEqual([{ from: '0xTraderSale', amount: 1_000n }]);
+    expect(credits).toEqual([]);
+    expect(f.credits.map((c) => [c.userId, c.kind, c.ref])).toEqual([['supplier', 'B2B_SUPPLIER', 'b2b:p1'], ['u-seller', 'DEAL_RETURN', '0xs:0']]);
+  });
+
+  it('is never credited the plain way, even with no split wiring', async () => {
+    balances.set('0xTraderSale', 1_000n);
+    transfers.set('0xTraderSale', [{ ref: '0xold:0', tx: '0xold', amount: 5n }]);
+    await accountsTick(repo([linked()]), 6, () => {});
+    expect(collected).toEqual([]);
+    expect(credits).toEqual([]);
+  });
+
+  it("the end buyer's address of the same sale is still swept as before", async () => {
+    const { deps } = await splitWorld();
+    balances.set('0xEndBuyer', 50n);
+    await accountsTick(repo([{ ...key('sale', 'SECURE', '0xEndBuyer', 'u-buyer'), b2b_link_id: 'l1', state: 'CANCELLED' }]), 6, () => {}, undefined, deps);
+    expect(collected).toEqual([{ from: '0xEndBuyer', amount: 50n }]);
+    expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-buyer', 'DEAL_RETURN']]);
+  });
+
+  it('keeps the address open when its chain read fails, even once the deal is over', async () => {
+    const { deps } = await splitWorld(async () => { throw new Error('rpc down'); });
+    const closed: string[] = [];
+    const r = repo([{ ...linked(), state: 'CANCELLED' }]);
+    r.closeDealKey = async (id: string) => { closed.push(id); };
+    await accountsTick(r, 6, () => {}, undefined, deps);
+    expect(collected).toEqual([]);
+    expect(closed).toEqual([]);
   });
 });

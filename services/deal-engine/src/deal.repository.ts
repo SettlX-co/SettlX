@@ -3943,11 +3943,11 @@ export class DealRepository {
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
-  /** Public payouts collected into the hot wallet and not burned yet: there, but no account's. */
+  /** Public payouts, and back-to-back supplier payouts, collected into the hot wallet and not burned yet: there, but no account's. */
   async publicPayoutsInHotWallet(): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
       .where(and(
-        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+        inArray(schema.securexWithdrawals.purpose, ['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER']),
         sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
       ));
     return rows.reduce((t, r) => t + BigInt(r.gross), 0n);

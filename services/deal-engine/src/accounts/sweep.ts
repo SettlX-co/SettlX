@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { splitLinkedSaleAccount, type AccountSplitDeps } from '../b2b/account-split';
 import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { keyAddress } from '../securex/seats';
@@ -13,9 +14,11 @@ import { sweptToAccount } from '../modes-guards';
  *    the company (the credit row is the proof; the ledger entry follows it).
  * 2. An account withdrawal refused before anything was burned is credited back.
  * 3. Money a deal paid to a party's deal address (a tranche, a refund, the
- *    unused fund) is collected into the hot wallet and credited to that party.
- *    The credit is read from the chain -- every Transfer from the deal address
- *    into the hot wallet -- so a crash between collecting and crediting loses
+ *    unused fund) is collected into the hot wallet and credited to that party,
+ *    except a back-to-back sale's tranche, which is split with its supplier
+ *    (b2b/account-split.ts). The credit is read from the chain -- every
+ *    Transfer from the deal address into the hot wallet -- so a crash
+ *    between collecting and crediting loses
  *    nothing: the next pass finds the transfer and credits it.
  *
  * A buyer's deal address is only collected from once the escrow has pulled
@@ -38,10 +41,12 @@ const warned = new Set<string>();
  * `settleTopUps` settles the pending guaranty-fund top-ups of a deal whose
  * escrow the sweep finds closed (securex/top-up-reconcile.ts): one nobody
  * looks at again still becomes VOID, and its buyer's address is swept.
+ * `b2b` splits a secure back-to-back sale's tranches with its supplier (b2b/account-split.ts).
  */
 export async function accountsTick(
   repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void,
   settleTopUps?: (dealId: string) => Promise<void>,
+  b2b?: AccountSplitDeps,
 ) {
   const hw = hotWallet();
   const sx = securex()?.sx;
@@ -70,6 +75,30 @@ export async function accountsTick(
     const address = keyAddress(k.public_key_jwk as any);
     if (!address) continue;
     try {
+      // A back-to-back sale (b2b/): the trader's tranches are split with the supplier, never credited whole. Its
+      // address never reaches the plain crediting below, with the split wired or not.
+      if (k.b2b_link_id && k.subject_id === k.seller_id) {
+        if (!b2b) {
+          if (!warned.has(`b2b:${k.id}`)) {
+            warned.add(`b2b:${k.id}`);
+            log("a back-to-back sale's seller address is not swept: the pass has no split", { dealId: k.deal_id });
+          }
+          continue;
+        }
+        const r = await splitLinkedSaleAccount(b2b, {
+          dealId: k.deal_id, traderId: k.subject_id, escrowDealId: k.escrow_contract_id, state: k.state,
+        }, address);
+        credited += r.credited;
+        collected += r.collected;
+        if (r.balance === 0n) {
+          const onChain = k.escrow_contract_id ? (await sx.readDeal(k.escrow_contract_id)).state : null;
+          if (k.state === 'CANCELLED' || (onChain !== null && CLOSED_ON_CHAIN.has(onChain))) {
+            await repo.closeDealKey(k.id);
+            closed++;
+          }
+        }
+        continue;
+      }
       const creditReturns = async () => {
         const transfers = await collectedFrom(hw, address);
         const paidPublicly = await repo.publicCollectRefsAmong(transfers.map((t) => t.ref));

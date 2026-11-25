@@ -1,5 +1,5 @@
 import {
-  planPublicMoves, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicDealKey, type PublicPayoutDeps, type PublicPayoutRow, type PublicPlanInput,
+  isPublicPurpose, planPublicMoves, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicDealKey, type PublicPayoutDeps, type PublicPayoutRow, type PublicPlanInput,
 } from './public-payouts';
 import { withdrawNet } from './fees';
 
@@ -15,6 +15,13 @@ function input(over: Partial<PublicPlanInput> = {}, deal: Partial<PublicPlanInpu
     sellerBalance: 0n, buyerBalance: 0n, buyerStillFunding: false, ...over,
   };
 }
+
+describe('isPublicPurpose', () => {
+  it("is a public deal's payout or refund, or a back-to-back supplier's wallet payout, and never an account withdrawal", () => {
+    expect(['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER', 'ACCOUNT', null, undefined].map(isPublicPurpose))
+      .toEqual([true, true, true, false, false, false]);
+  });
+});
 
 describe('planPublicMoves', () => {
   it('pays everything on the seller deal address to the payout wallet, on the deal chain', () => {

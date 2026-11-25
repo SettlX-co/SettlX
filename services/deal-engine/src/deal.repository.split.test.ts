@@ -12,6 +12,7 @@
 type Cond = { op: string; args: unknown[] };
 const queue: unknown[][] = [];
 const reads: Array<{ table?: string; lock?: string }> = [];
+const readWheres: unknown[] = [];
 const writes: Array<{ table: string; set: Record<string, unknown>; where: unknown }> = [];
 const executed: unknown[][] = [];
 
@@ -32,7 +33,7 @@ jest.mock('./db/client', () => {
       reads.push(entry);
       const q: any = {
         from: (t: { __table: string }) => { entry.table = t.__table; return q; },
-        where: () => q, orderBy: () => q, limit: () => q,
+        where: (w: unknown) => { readWheres.push(w); return q; }, orderBy: () => q, limit: () => q,
         for: (mode: string) => { entry.lock = mode; return q; },
         then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(queue.shift() ?? []).then(res, rej),
       };
@@ -46,6 +47,7 @@ jest.mock('./db/client', () => {
   };
   return {
     db: {
+      select: tx.select,
       transaction: async (fn: (t: unknown) => unknown) => fn(tx),
       execute: async () => executed.shift() ?? [],
     },
@@ -64,7 +66,7 @@ import type { SplitWriters } from './b2b/split';
 const repo = new DealRepository();
 const forced: unknown[][] = [];
 beforeEach(() => {
-  queue.length = 0; reads.length = 0; writes.length = 0; forced.length = 0; executed.length = 0;
+  queue.length = 0; reads.length = 0; readWheres.length = 0; writes.length = 0; forced.length = 0; executed.length = 0;
   jest.spyOn(repo as any, 'forceStateInTx').mockImplementation(async (...a: unknown[]) => { forced.push(a.slice(1)); });
 });
 
@@ -218,5 +220,15 @@ describe('money held on links, in the hot wallet', () => {
     expect(await repo.b2bHeldInHotWallet()).toBe(400_000_150n);
     executed.push([{ held: null }]);
     expect(await repo.b2bHeldInHotWallet()).toBe(0n);
+  });
+});
+
+describe('public payouts in the hot wallet', () => {
+  it("counts a back-to-back supplier's wallet payout not burned yet, with the public deals' payouts and refunds", async () => {
+    queue.push([{ gross: '700' }, { gross: '500' }]);
+    expect(await repo.publicPayoutsInHotWallet()).toBe(1200n);
+    const where = readWheres[0] as Cond;
+    const purposes = (where.args as Cond[]).find((c) => c?.op === 'inArray');
+    expect(purposes?.args).toEqual(['securexWithdrawals.purpose', ['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER']]);
   });
 });
