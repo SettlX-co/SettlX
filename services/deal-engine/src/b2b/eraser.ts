@@ -1,16 +1,24 @@
 import { owedBeforeErase, type OwedBeforeErase } from '../rails/eraser';
 
 /**
- * Erasing a closed purchase deal (spec §5). A purchase has no escrow, so nothing is read or attested on chain: it
+ * Erasing a closed purchase deal (spec §5). A purchase has no escrow, so nothing of its own is attested on chain: it
  * goes once it is COMPLETED, REFUNDED or CANCELLED, the grace has passed, nothing is owed on it (owedBeforeErase: no
- * supplier payout of it is DUE, and its sale's trader address is closed; its sale waits for it, so the pair is still
- * there for its compliance record), no supplier withdrawal of it is still
- * running, and every supplier wire order of it is sent (those stay with the bank's records). The `erase` callback
- * keeps the compliance record first, then erases (rails/runtime.ts).
+ * supplier payout of it is DUE; its sale waits for it, so the pair is still there for its compliance record), no
+ * release of its sale is on chain but not recorded (the one chain read: the sale's release nonces), no supplier
+ * withdrawal of it is still running, and every supplier wire order of it is sent (those stay with the bank's records).
+ * The trader's sale address is not waited on: it holds only the trader's money, the escrow paying the supplier's
+ * share elsewhere (spec 2026-11-26 D14). The `erase` callback keeps the compliance record first, then erases
+ * (rails/runtime.ts).
  */
 export interface PurchaseEraserDeps {
   candidates(): Promise<Array<{ id: string; closedAt: Date }>>;
   owedBeforeErase(dealId: string): Promise<OwedBeforeErase>;
+  /**
+   * A release of its sale is on chain but not recorded (b2b/unrecorded.ts): the supplier's carve-out is in the hot
+   * wallet with no DUE row yet, and erasing would take the link and the payout rows its recording needs. Throws when
+   * the chain cannot be read: the purchase then waits.
+   */
+  saleReleaseUnrecorded(purchaseId: string): Promise<boolean>;
   pendingWithdrawals(dealId: string): Promise<number>;
   unsentWireOrders(dealId: string): Promise<number>;
   erase(dealId: string): Promise<void>;
@@ -36,6 +44,7 @@ export async function eraseClosedPurchases(d: PurchaseEraserDeps): Promise<{ era
       if (now() - c.closedAt.getTime() < d.graceMs) { waits(c.id, 'within the grace period'); continue; }
       const owed = owedBeforeErase(await d.owedBeforeErase(c.id));
       if (owed) { waits(c.id, owed); continue; }
+      if (await d.saleReleaseUnrecorded(c.id)) { waits(c.id, 'a release of its sale is on chain but not recorded'); continue; }
       if ((await d.pendingWithdrawals(c.id)) > 0) { waits(c.id, 'a supplier withdrawal is still running'); continue; }
       if ((await d.unsentWireOrders(c.id)) > 0) { waits(c.id, 'a supplier wire order is not sent yet'); continue; }
       await d.erase(c.id);

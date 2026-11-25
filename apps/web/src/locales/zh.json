@@ -2328,8 +2328,8 @@
       "B2B_PURCHASE_MANAGED": "采购交易不持有资金，跟随其销售：此步骤不适用。",
       "B2B_PAIR_LOCKED": "您已接受销售：其采购不能再单独取消。",
       "B2B_RIDER_SIGNATURE_REQUIRED": "接受前请用您的密钥库签署供应商份额：每次放款时，托管会将该份额直接支付给 SettlX 以转付您的供应商，其余部分归您。",
-      "B2B_SALE_WITHDRAWAL_REFUSED": "SettlX 会归集背对背销售的每笔分期款，先支付您的供应商，余额归您：不能从该销售的交易地址提款。",
-      "B2B_RETURN_PERMIT_REQUIRED": "接受前请用您的密钥库签署回收授权：SettlX 凭此归集该销售的每笔分期款，先支付您的供应商，余额归您。",
+      "B2B_SALE_WITHDRAWAL_REFUSED": "托管直接向您的供应商支付其在每笔分期款中的份额；其余部分由 SettlX 归集后支付给您：不能从该销售的交易地址提款。",
+      "B2B_RETURN_PERMIT_REQUIRED": "接受前请用您的密钥库签署回收授权：SettlX 凭此归集您在该销售每笔分期款中的份额，并支付给您。",
       "B2B_RELEASE_NOT_ON_CHAIN": "托管尚未放出此里程碑：没有可登记的放款。请核实链上放出的是哪个里程碑。",
       "B2B_RELEASE_TX_MISMATCH": "此交易不是该销售此里程碑的放款：它未上链、已回滚、并非发往托管，或放出的是其他里程碑或交易。"
     }

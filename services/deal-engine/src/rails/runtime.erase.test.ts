@@ -32,12 +32,22 @@ jest.mock('../loans/store', () => {
 
 import { eraseTick } from './runtime';
 import type { DealRepository } from '../deal.repository';
+import { NONCE } from '../securex/nonces';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 const LONG_AGO = new Date(Date.now() - 86_400_000);
 const log = () => {};
+/** The release nonces the escrow spent on s1 (by milestone), and every nonce read asked of it. */
+const spent = new Set<number>();
+const nonceReads: Array<[string, string, bigint]> = [];
 // Already purged on chain: the escrow eraser goes straight to the erase.
-const sx: any = { readDeal: async () => ({ state: 'Shredded', buyer: ZERO, seller: ZERO }) };
+const sx: any = {
+  readDeal: async () => ({ state: 'Shredded', buyer: ZERO, seller: ZERO }),
+  nonceUsed: async (escrowDealId: string, op: string, nonce: bigint) => {
+    nonceReads.push([escrowDealId, op, nonce]);
+    return [...spent].some((seq) => NONCE.release(seq) === nonce);
+  },
+};
 
 /**
  * A closed sale s1 and its closed purchase p1, the supplier paid by wallet; `refunded` is a sale the refund left open,
@@ -74,10 +84,12 @@ function pair(over: { refunded?: string[]; ended?: string[]; completed?: string[
     owedBeforeEraseOf: async (id: string) => {
       const l = linkOf(id);
       return {
-        orders: [], topUps: [], supplierPayouts: l ? [{ status: 'PAID' }] : [], saleAddressOpen: false,
+        orders: [], topUps: [], supplierPayouts: l ? [{ status: 'PAID' }] : [],
         links: l ? [{ side: l.sale === id ? 'SALE' : 'PURCHASE', state: l.state }] : [],
       };
     },
+    // s1's milestones 1 and 2 are not recorded as released (the test says which the escrow spent).
+    saleReleasesOfPurchase: async (id: string) => (linkOf(id)?.purchase === id ? { escrowDealId: '0xs1', seqs: [1, 2] } : null),
     eraseDeal: async (id: string) => {
       calls.push(`erase ${id}`);
       erased.push(id);
@@ -107,6 +119,7 @@ function pair(over: { refunded?: string[]; ended?: string[]; completed?: string[
 beforeEach(() => {
   calls.length = 0; complianceKept = true;
   for (const k of Object.keys(snapshots)) delete snapshots[k];
+  spent.clear(); nonceReads.length = 0;
   process.env.SECUREX_ERASE = 'on';
 });
 afterAll(() => { delete process.env.SECUREX_ERASE; });
@@ -116,6 +129,18 @@ describe('erasing a back-to-back pair (eraseTick)', () => {
     const w = pair();
     await eraseTick(w.repo, sx, log);
     expect(calls).toEqual(['record p1', 'erase p1', 'forget p1']);
+  });
+
+  it("reads its sale's release nonces, and keeps the purchase while a release of its sale is on chain but not recorded", async () => {
+    spent.add(2);
+    const w = pair();
+    await eraseTick(w.repo, sx, log);
+    expect(w.erased).toEqual([]);
+    expect(nonceReads).toEqual(expect.arrayContaining([['0xs1', 'Release', NONCE.release(1)], ['0xs1', 'Release', NONCE.release(2)]]));
+    // No spent release nonce left on a milestone not recorded as released: the purchase goes.
+    spent.clear();
+    await eraseTick(w.repo, sx, log);
+    expect(w.erased).toEqual(['p1']);
   });
 
   it('does not erase the purchase when its compliance record cannot be kept', async () => {

@@ -11,7 +11,8 @@ import {
   cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases,
 } from '../b2b/eraser';
 import { payDueSuppliers } from '../b2b/supplier-pay';
-import { liveSupplierPayDeps } from '../b2b/supplier-pay-live';
+import { liveSupplierPayDeps, liveUnrecordedDeps } from '../b2b/supplier-pay-live';
+import { unrecordedReleases, watchUnrecordedReleases } from '../b2b/unrecorded';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -274,6 +275,11 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   const p = await eraseClosedPurchases({
     candidates: async () => (await repo.closedUnerasedPurchaseDeals()).map((x) => ({ id: x.id, closedAt: x.updatedAt })),
     owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),
+    // Its sale's release nonces, read here, outside any transaction: a chain read that fails throws, and the purchase waits.
+    saleReleaseUnrecorded: async (id) => {
+      const s = await repo.saleReleasesOfPurchase(id);
+      return !!s && (await unrecordedReleases({ releaseNonceUsed: (e, seq) => sx.nonceUsed(e, 'Release', NONCE.release(seq)) }, s.escrowDealId, s.seqs)).length > 0;
+    },
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
     unsentWireOrders: (id) => repo.unsentWireOrderCount(id),
     erase: async (id) => {
@@ -363,6 +369,11 @@ export async function railsTick(repo: DealRepository, log: Log) {
       if (r.paid) log('back-to-back suppliers paid', r);
     }
   } catch (e) { log('supplier payment pass failed', String(e)); }
+  // A back-to-back release on chain whose bookkeeping failed: told to the operators (b2b/unrecorded.ts).
+  try {
+    const w = liveUnrecordedDeps(repo, log);
+    if (w) await watchUnrecordedReleases(w);
+  } catch (e) { log('release-unrecorded watch failed', String(e)); }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
   // A pending guaranty-fund top-up of a deal it finds closed is settled there, so its buyer's address is swept.
   // A secure back-to-back sale's trader address is collected and credited there as any seller's.

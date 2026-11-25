@@ -141,28 +141,27 @@ describe('what the deal owes, read again inside the erase', () => {
 
 describe('a back-to-back pair, read again inside the erase', () => {
   // The erasers check before erasing (rails/eraser.ts, b2b/eraser.ts); a supplier can be paid meanwhile. Its links are
-  // locked here, as a supplier payment locks them (repo.paySupplierRow), before the trader's address and the payouts are read.
+  // locked here, as a supplier payment locks them (repo.paySupplierRow), before the payouts are read. The sale's trader
+  // address is not read: it holds only the trader's money (spec 2026-11-26 D14).
   const asPurchase = { side: 'PURCHASE', state: 'CLOSED' };
-  const closed = [{ open: false }];
 
-  it("locks the deal row, then the pair's links, then reads the sale's trader address and the supplier payouts", async () => {
+  it("locks the deal row, then the pair's links, then reads the supplier payouts", async () => {
     before();
     txSelectResults.push([{ id: DEAL }], [], [], []);
-    txExecuteResults.push([asPurchase], closed);
+    txExecuteResults.push([asPurchase]);
     await new DealRepository().eraseDeal(DEAL);
-    expect(txReads.slice(0, 7)).toEqual(['deals', 'lock update', 'inspectionOrders', 'fundTopUps', 'execute', 'execute', 'b2bSupplierPayouts']);
+    expect(txReads.slice(0, 6)).toEqual(['deals', 'lock update', 'inspectionOrders', 'fundTopUps', 'execute', 'b2bSupplierPayouts']);
     expect(txExecuted[0]).toContain('FOR UPDATE');
-    expect(txExecuted[1]).toContain('sk.closed_at IS NULL');
+    expect(txExecuted.join(' ')).not.toContain('signing_keys');
   });
 
   it.each([
-    ['a supplier payout due', [{ status: 'DUE' }], [asPurchase], closed, /supplier payout is still due/],
-    ["the sale's trader address open", [], [asPurchase], [{ open: true }], /trader address is still open/],
-    ['(a sale) its purchase not erased yet', [], [{ side: 'SALE', state: 'CLOSED' }], closed, /purchase is not erased yet/],
-  ])('erases nothing while it has %s', async (_what, payouts, links, open, reason) => {
+    ['a supplier payout due', [{ status: 'DUE' }], [asPurchase], /supplier payout is still due/],
+    ['(a sale) its purchase not erased yet', [], [{ side: 'SALE', state: 'CLOSED' }], /purchase is not erased yet/],
+  ])('erases nothing while it has %s', async (_what, payouts, links, reason) => {
     before();
     txSelectResults.push([{ id: DEAL }], [], [], payouts);
-    txExecuteResults.push(links, open);
+    txExecuteResults.push(links);
     await expect(new DealRepository().eraseDeal(DEAL)).rejects.toThrow(reason);
     expect(deleted).toEqual([]);
   });
@@ -170,7 +169,7 @@ describe('a back-to-back pair, read again inside the erase', () => {
   it('takes the pair with it', async () => {
     before();
     txSelectResults.push([{ id: DEAL }], [], [], [{ status: 'PAID' }]);
-    txExecuteResults.push([asPurchase], closed);
+    txExecuteResults.push([asPurchase]);
     await new DealRepository().eraseDeal(DEAL);
     expect(deleted).toEqual(expect.arrayContaining(['b2bSupplierPayouts', 'dealLinks']));
     expect(deleted.indexOf('dealLinks')).toBeLessThan(deleted.indexOf('milestones'));

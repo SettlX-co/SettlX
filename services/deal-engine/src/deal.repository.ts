@@ -4165,12 +4165,11 @@ export class DealRepository {
       // A back-to-back pair, from either side: its links locked as a supplier payment locks them (paySupplierRow), so a
       // payment made meanwhile is seen in its payouts.
       const links = await this.pairLinksForErase(tx, dealId, true);
-      const saleAddressOpen = await this.saleAddressOpenForErase(tx, dealId);
       const sp = schema.b2bSupplierPayouts;
       const supplierPayouts = await tx.select({ status: sp.status }).from(sp)
         .where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
       const loans = await tx.select({ status: schema.dealLoans.status }).from(schema.dealLoans).where(eq(schema.dealLoans.dealId, dealId));
-      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links, saleAddressOpen, loans });
+      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links, loans });
       if (owed) throw new Error(`not erasing deal ${dealId}: ${owed}`);
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
@@ -4371,15 +4370,14 @@ export class DealRepository {
   async owedBeforeEraseOf(dealId: string) {
     const o = schema.inspectionOrders;
     const p = schema.b2bSupplierPayouts;
-    const [orders, topUps, supplierPayouts, links, saleAddressOpen, loans] = await Promise.all([
+    const [orders, topUps, supplierPayouts, links, loans] = await Promise.all([
       db.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o).where(eq(o.dealId, dealId)),
       db.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)),
       db.select({ status: p.status }).from(p).where(or(eq(p.saleDealId, dealId), eq(p.purchaseDealId, dealId))),
       this.pairLinksForErase(db, dealId, false),
-      this.saleAddressOpenForErase(db, dealId),
       db.select({ status: schema.dealLoans.status }).from(schema.dealLoans).where(eq(schema.dealLoans.dealId, dealId)),
     ]);
-    return { orders, topUps, supplierPayouts, links, saleAddressOpen, loans };
+    return { orders, topUps, supplierPayouts, links, loans };
   }
 
   /**
@@ -4395,21 +4393,26 @@ export class DealRepository {
     return rows as unknown as Array<{ side: 'SALE' | 'PURCHASE'; state: string }>;
   }
 
-  /**
-   * Whether the trader's address on a back-to-back sale, its seller's deal key, is still open (owedBeforeErase): the
-   * deal's own if it is a sale, its sale's if it is a purchase whose link is not cancelled. A seller's key is never
-   * opened again once closed (reopenDealKey opens a buyer's only).
-   */
-  private async saleAddressOpenForErase(q: any, dealId: string): Promise<boolean> {
-    const rows = await q.execute(sql`
-      SELECT EXISTS (
-        SELECT 1 FROM deals s JOIN signing_keys sk ON sk.deal_id = s.id AND sk.subject_id = s.seller_id
-        WHERE sk.subject_kind = 'CUSTOMER' AND sk.closed_at IS NULL
-          AND ((s.id = ${dealId} AND s.b2b_role = 'SALE')
-            OR s.id IN (SELECT l.sale_deal_id FROM deal_links l WHERE l.purchase_deal_id = ${dealId} AND l.state <> 'CANCELLED'))
-      ) AS open`);
-    const [row] = rows as unknown as Array<{ open: boolean }>;
-    return !!row?.open;
+  /** b2b/unrecorded.ts: sales of pairs not erased yet, their escrow id and their milestones not recorded as released. */
+  async salesToWatchForReleases(): Promise<Array<{ saleDealId: string; escrowDealId: string; seqs: number[] }>> {
+    const rows = await db.execute(sql`
+      SELECT s.id AS sale, s.escrow_contract_id AS escrow, array_agg(m.seq ORDER BY m.seq) AS seqs
+      FROM deal_links l JOIN deals s ON s.id = l.sale_deal_id JOIN milestones m ON m.deal_id = s.id
+      WHERE l.state IN ('ACTIVE', 'CLOSED') AND s.escrow_contract_id IS NOT NULL AND m.state <> 'RELEASED'
+      GROUP BY s.id, s.escrow_contract_id`);
+    return (rows as unknown as Array<{ sale: string; escrow: string; seqs: number[] }>)
+      .map((r) => ({ saleDealId: r.sale, escrowDealId: r.escrow, seqs: r.seqs.map(Number) }));
+  }
+
+  /** The purchase eraser's check (b2b/eraser.ts): its sale's escrow and milestones not recorded as released, or null. */
+  async saleReleasesOfPurchase(purchaseId: string): Promise<{ escrowDealId: string; seqs: number[] } | null> {
+    const rows = await db.execute(sql`
+      SELECT s.escrow_contract_id AS escrow, coalesce(array_agg(m.seq) FILTER (WHERE m.state <> 'RELEASED'), '{}') AS seqs
+      FROM deal_links l JOIN deals s ON s.id = l.sale_deal_id LEFT JOIN milestones m ON m.deal_id = s.id
+      WHERE l.purchase_deal_id = ${purchaseId} AND l.state <> 'CANCELLED' AND s.escrow_contract_id IS NOT NULL
+      GROUP BY s.escrow_contract_id`);
+    const [r] = rows as unknown as Array<{ escrow: string; seqs: number[] }>;
+    return r ? { escrowDealId: r.escrow, seqs: r.seqs.map(Number) } : null;
   }
 
   /**

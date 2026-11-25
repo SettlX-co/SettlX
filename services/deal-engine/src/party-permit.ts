@@ -57,7 +57,8 @@ export async function checkPartyPermit(
   if (b2b) {
     return {
       ok: false, status: 409, code: missing,
-      error: 'sign the return permit with your key vault first: SettlX collects each tranche of a back-to-back sale to pay your supplier first and you the rest',
+      // The trader's share leaves the sale address only by this collection, never by a withdrawal (spec 2026-11-26 D15).
+      error: 'sign the return permit before accepting: it lets SettlX collect your share of each tranche of this sale and pay it to you',
     };
   }
   const onward = deal.rail === 'FIAT'

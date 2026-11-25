@@ -146,13 +146,15 @@ describe('the purchase eraser (b2b/eraser.ts)', () => {
     expect(has(selects[0].where, 'eq', 'fiatWireOrders.dealId', 'p1')).toBe(true);
     expect(JSON.stringify(selects[0].where)).toContain("<> 'SENT'");
   });
-  it("reads the pair from either side: its supplier payouts, every link, and the sale's trader address", async () => {
+  it('reads the pair from either side: its supplier payouts and every link, never the sale\'s trader address', async () => {
     selectResults.push([], [], [{ status: 'DUE' }]);
-    executeResults.push([{ side: 'PURCHASE', state: 'CLOSED' }], [{ open: true }]);
+    executeResults.push([{ side: 'PURCHASE', state: 'CLOSED' }]);
     const x = await repo.owedBeforeEraseOf('d1');
     expect(x.supplierPayouts).toEqual([{ status: 'DUE' }]);
     expect(x.links).toEqual([{ side: 'PURCHASE', state: 'CLOSED' }]);
-    expect(x.saleAddressOpen).toBe(true);
+    // The trader's address holds only the trader's money: nothing about it is read (spec 2026-11-26 D14).
+    expect(x).not.toHaveProperty('saleAddressOpen');
+    expect(executed).toHaveLength(1);
     const w = selects[2].where as Cond;
     expect(w.op).toBe('or');
     expect(has(w, 'eq', 'b2bSupplierPayouts.saleDealId', 'd1') && has(w, 'eq', 'b2bSupplierPayouts.purchaseDealId', 'd1')).toBe(true);
@@ -162,12 +164,29 @@ describe('the purchase eraser (b2b/eraser.ts)', () => {
     expect(links).not.toContain('FOR UPDATE');
     // deal_links.b2b_held is gone (migration 0042): no collected money is held on a link.
     expect(links).not.toContain('b2b_held');
-    // The trader's address: the seller's key on the deal itself if it is a sale, on its sale if it is a live purchase.
-    const key = JSON.stringify(executed[1]);
-    expect(key).toContain('sk.subject_id = s.seller_id');
-    expect(key).toContain('sk.closed_at IS NULL');
-    expect(key).toContain("s.b2b_role = 'SALE'");
-    expect(key).toContain("l.state <> 'CANCELLED'");
+  });
+  it("reads a purchase's sale for the eraser's release check: its escrow and its milestones not recorded as released", async () => {
+    executeResults.push([{ escrow: '0xe', seqs: ['2', 3] }]);
+    expect(await repo.saleReleasesOfPurchase('p1')).toEqual({ escrowDealId: '0xe', seqs: [2, 3] });
+    const q = JSON.stringify(executed[0]);
+    // The purchase's link, unless cancelled: a cancelled link's sale is no longer this purchase's.
+    expect(q).toContain('l.purchase_deal_id = ');
+    expect(q).toContain('"p1"');
+    expect(q).toContain("l.state <> 'CANCELLED'");
+    expect(q).toContain('s.escrow_contract_id');
+    expect(q).toContain("m.state <> 'RELEASED'");
+  });
+  it('reads no sale for a purchase without a live link or whose sale has no escrow', async () => {
+    executeResults.push([]);
+    expect(await repo.saleReleasesOfPurchase('p1')).toBeNull();
+  });
+  it('watches the sales of pairs not erased yet, with their escrow and their milestones not recorded as released', async () => {
+    executeResults.push([{ sale: 's1', escrow: '0xe', seqs: [1, '2'] }]);
+    expect(await repo.salesToWatchForReleases()).toEqual([{ saleDealId: 's1', escrowDealId: '0xe', seqs: [1, 2] }]);
+    const q = JSON.stringify(executed[0]);
+    expect(q).toContain("l.state IN ('ACTIVE', 'CLOSED')");
+    expect(q).toContain('s.escrow_contract_id IS NOT NULL');
+    expect(q).toContain("m.state <> 'RELEASED'");
   });
   it('finds the completed sales whose purchase is still active', async () => {
     selectResults.push([{ saleDealId: 's1' }]);

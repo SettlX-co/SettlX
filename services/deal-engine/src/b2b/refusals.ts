@@ -67,7 +67,7 @@ export const RIDER_SIGNATURE_REQUIRED: B2bRefusal = {
  */
 export const SALE_WITHDRAWAL_REFUSED: B2bRefusal = {
   status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED',
-  error: "a back-to-back sale's tranches are collected by SettlX, your supplier paid first and you the rest: they are not withdrawn from the deal address",
+  error: "the escrow pays your supplier's share of each tranche directly; SettlX collects the rest and pays it to you: nothing is withdrawn from the sale's deal address",
 };
 /** SettlX records a missed release only once the escrow shows that milestone released (b2b/routes.ts record-release). */
 export const RELEASE_NOT_ON_CHAIN: B2bRefusal = {

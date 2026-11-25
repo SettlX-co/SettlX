@@ -2,7 +2,9 @@ import {
   cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases, type PurchaseEraserDeps,
 } from './eraser';
 
-type Over = Partial<{ closedAgoMs: number; due: boolean; saleOpen: boolean; pending: number; unsent: number; eraseFails: boolean }>;
+type Over = Partial<{
+  closedAgoMs: number; due: boolean; unrecorded: boolean | 'throws'; pending: number; unsent: number; eraseFails: boolean;
+}>;
 
 function world(over: Over = {}) {
   const erased: string[] = [];
@@ -12,8 +14,12 @@ function world(over: Over = {}) {
     candidates: async () => [{ id: 'purchase', closedAt: new Date(NOW - (over.closedAgoMs ?? 600_000)) }],
     owedBeforeErase: async () => ({
       orders: [], topUps: [], supplierPayouts: [{ status: over.due ? 'DUE' : 'PAID' }],
-      links: [{ side: 'PURCHASE', state: 'CLOSED' }], saleAddressOpen: over.saleOpen ?? false,
+      links: [{ side: 'PURCHASE', state: 'CLOSED' }],
     }),
+    saleReleaseUnrecorded: async () => {
+      if (over.unrecorded === 'throws') throw new Error('rpc down');
+      return over.unrecorded ?? false;
+    },
     pendingWithdrawals: async () => over.pending ?? 0,
     unsentWireOrders: async () => over.unsent ?? 0,
     erase: async (id) => { if (over.eraseFails) throw new Error('compliance record could not be kept'); erased.push(id); },
@@ -24,7 +30,7 @@ function world(over: Over = {}) {
   return { d, erased, logs };
 }
 
-describe('erasing a closed purchase deal (no escrow: nothing read on chain)', () => {
+describe('erasing a closed purchase deal (no escrow of its own: only its sale\'s release nonces are read on chain)', () => {
   it('erases it once the grace has passed and nothing is owed or moving', async () => {
     const w = world();
     expect(await eraseClosedPurchases(w.d)).toEqual({ erased: 1 });
@@ -37,12 +43,17 @@ describe('erasing a closed purchase deal (no escrow: nothing read on chain)', ()
       expect(w.erased).toEqual([]);
     }
   });
-  it("waits while the sale's trader address is still open", async () => {
-    for (const over of [{ saleOpen: true }]) {
-      const w = world(over);
-      expect(await eraseClosedPurchases(w.d)).toEqual({ erased: 0 });
-      expect(w.erased).toEqual([]);
-    }
+  it("waits while a release of its sale is on chain but not recorded: the supplier's carve-out has no DUE row yet", async () => {
+    const w = world({ unrecorded: true });
+    expect(await eraseClosedPurchases(w.d)).toEqual({ erased: 0 });
+    expect(w.erased).toEqual([]);
+    expect(w.logs).toContain('purchase purchase: not erased yet: a release of its sale is on chain but not recorded');
+  });
+  it('waits, and says it will retry, when the chain cannot tell whether a release of its sale is unrecorded', async () => {
+    const w = world({ unrecorded: 'throws' });
+    expect(await eraseClosedPurchases(w.d)).toEqual({ erased: 0 });
+    expect(w.erased).toEqual([]);
+    expect(w.logs.some((l) => l.includes('erase failed, will retry'))).toBe(true);
   });
   it('keeps going when the erase fails, and says so', async () => {
     const w = world({ eraseFails: true });
