@@ -6,7 +6,7 @@ import type { B2bSaleView, Contact, Deal, Milestone } from '../api';
 import { b2bRefusal } from '../mode-refusal';
 import { cents, centsText, saleTranchesCents } from '../b2b-money';
 import { fmtMoney } from '../format';
-import { StatusPill } from './StatusPill';
+import { StatusPill, dealStateLabel } from './StatusPill';
 import { Spinner } from './Loading';
 import { useToast } from '../toast';
 
@@ -78,7 +78,7 @@ export function B2bSalePanel({ deal, milestones, me, onReload, onOpenDeal }: {
         <>
           <div className="flex flex-wrap items-center gap-3">
             <span className="label">{t('b2b.sale.purchase')}</span>
-            <StatusPill label={view.purchaseState} tone={view.purchaseState === 'ACCEPTED' || view.purchaseState === 'ACTIVE' ? 'emerald' : 'gold'} />
+            <StatusPill label={dealStateLabel(t, view.purchaseState)} tone={view.purchaseState === 'ACCEPTED' || view.purchaseState === 'ACTIVE' ? 'emerald' : 'gold'} />
             {onOpenDeal && <button className="btn text-sm" onClick={() => onOpenDeal(view.purchaseDealId)}>{t('b2b.sale.open')}</button>}
             {canEdit && !open && <button className="btn text-sm" onClick={startEdit}>{t('b2b.sale.edit')}</button>}
           </div>

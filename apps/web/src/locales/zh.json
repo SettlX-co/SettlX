@@ -2290,7 +2290,7 @@
       "outcome": { "PASS": "合格", "FAIL": "不合格", "CONDITIONAL": "有条件" },
       "openSale": "打开销售",
       "resolve": "关闭争议",
-      "resolved": "争议已关闭。"
+      "resolved": "争议已关闭。", "managed": "此采购跟随其销售：销售的各里程碑放款并支付时，采购的相应里程碑随之放款并支付。"
     },
     "accept": {
       "title": "接受采购",

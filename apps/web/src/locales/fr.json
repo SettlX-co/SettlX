@@ -2290,7 +2290,7 @@
       "outcome": { "PASS": "Conforme", "FAIL": "Non conforme", "CONDITIONAL": "Sous réserve" },
       "openSale": "Ouvrir la vente",
       "resolve": "Clore le litige",
-      "resolved": "Litige clos."
+      "resolved": "Litige clos.", "managed": "Cet achat suit sa vente : ses jalons sont libérés et payés à mesure que ceux de la vente le sont."
     },
     "accept": {
       "title": "Accepter l’achat",

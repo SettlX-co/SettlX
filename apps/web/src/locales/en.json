@@ -2290,7 +2290,7 @@
       "outcome": { "PASS": "Passed", "FAIL": "Failed", "CONDITIONAL": "Conditional" },
       "openSale": "Open the sale",
       "resolve": "Close the dispute",
-      "resolved": "Dispute closed."
+      "resolved": "Dispute closed.", "managed": "This purchase follows its sale: its milestones are released and paid as the sale's are."
     },
     "accept": {
       "title": "Accept the purchase",

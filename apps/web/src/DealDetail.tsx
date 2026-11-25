@@ -437,9 +437,11 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   const sellerCanRespond = isSeller && state === 'PROPOSED';
   // The seller accepts only once every inspected milestone has its site and window (server: INSPECTION_SITE_REQUIRED).
   const sitesMissing = !!inspections?.milestones.some((m) => m.siteMissing);
-  const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED';
+  // A purchase has no escrow, funding, finalise or refund of its own (the server refuses them: B2B_PURCHASE_MANAGED).
+  const purchase = deal.b2bRole === 'PURCHASE';
+  const operatorCanFinalise = canApproveSettlement && state === 'ACCEPTED' && !purchase;
   const active = state === 'ACTIVE';
-  const buyerCanClaimTimelock = isBuyer && active && !!refundStatus?.pastDeadline;
+  const buyerCanClaimTimelock = isBuyer && active && !purchase && !!refundStatus?.pastDeadline;
   // Nothing is in the escrow before activation: the buyer may still call the deal off.
   const buyerCanCancel = isBuyer && (state === 'DRAFT' || state === 'PROPOSED' || state === 'ACCEPTED');
   // A public crypto deal is funded and paid out on its own chain, from its
@@ -448,8 +450,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   // deployment cannot settle on SecureX is not funded yet.
   const publicCrypto = deal.privacy === 'PUBLIC' && deal.rail === 'CRYPTO' && deal.settlementChain === 'securex';
   const publicFiat = deal.privacy === 'PUBLIC' && deal.rail === 'FIAT' && deal.settlementChain === 'securex';
-  const purchase = deal.b2bRole === 'PURCHASE';
-  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !publicCrypto && !publicFiat;
+  const publicFundingComing = deal.privacy === 'PUBLIC' && state === 'ACCEPTED' && !purchase && !publicCrypto && !publicFiat;
   const buyerFundsOnChain = isBuyer && publicCrypto && state === 'ACCEPTED';
   const buyerPaysByWire = isBuyer && publicFiat && state === 'ACCEPTED';
   const chainName = railLabel(deal.chain ?? '');
@@ -470,6 +471,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     if (operatorCanFinalise) return { tone: 'action', text: t('dealDetail.banner.operatorCanFinalise') };
     if (state === 'DRAFT') return { tone: 'info', text: t('dealDetail.banner.draft') };
     if (state === 'PROPOSED') return { tone: 'info', text: isBuyer ? t('dealDetail.banner.buyerAwaitingSeller') : t('dealDetail.banner.awaitingSeller') };
+    if (purchase && (state === 'ACCEPTED' || state === 'ACTIVE' || state === 'DISPUTED')) return { tone: 'info', text: t('b2b.purchase.managed') };
     if (state === 'ACCEPTED') return { tone: 'info', text: isSeller ? t('dealDetail.banner.sellerAwaitingFunding') : t('dealDetail.banner.awaitingActivation') };
     if (state === 'DISPUTED') return { tone: 'warn', text: isOperator ? t('dealDetail.banner.disputedOperator') : t('dealDetail.banner.disputedParty') };
     if (state === 'ACTIVE') return { tone: 'info', text: t('dealDetail.banner.active') };
