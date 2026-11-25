@@ -2278,9 +2278,14 @@
       "noPayouts": "Rien n’a encore été payé au fournisseur.",
       "acceptAfter": "Vous pourrez accepter cette vente une fois que votre fournisseur aura accepté l’achat.", "estimate": "La marge affichée est une estimation : c’est le calcul du serveur qui fait foi.",
       "rider": {
-        "title": "La part de votre fournisseur, signée avec votre coffre de clés",
-        "hint": "À chaque libération, l’escrow verse ces montants directement à SettlX pour votre fournisseur, et le reste à vous. Votre acheteur ne les voit jamais.",
+        "title": "La part de votre fournisseur, à signer avec votre coffre de clés",
+        "hint": "À chaque libération, l’entiercement verse ces montants directement à SettlX pour votre fournisseur, et le reste à vous. Votre acheteur ne les voit jamais.",
         "line": "Jalon {{seq}}",
+        "total": "Total",
+        "payee": "Versée à (adresse d’encaissement de SettlX)",
+        "compare": "Comparez cette adresse avec l’adresse d’encaissement que SettlX publie avant d’accepter : c’est là que l’entiercement verse la part de votre fournisseur.",
+        "loading": "Vérification de la part de votre fournisseur…",
+        "retry": "Réessayer",
         "mismatch": "La part du fournisseur à signer ne correspond pas à l’achat affiché : rien n’a été signé. Rechargez la page et réessayez, ou contactez SettlX."
       },
       "record": {

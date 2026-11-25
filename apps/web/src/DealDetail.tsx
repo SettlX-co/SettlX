@@ -1,5 +1,6 @@
-import { ensureReturnPermit, signedBody, signRider, securexRefusal } from './securex-sign';
-import { RiderMismatchError } from './rider-check';
+import { ensureReturnPermit, signedBody, signRider, previewRider, securexRefusal } from './securex-sign';
+import { RiderMismatchError, shortAddress, showDecimal, showUnits } from './rider-check';
+import type { RiderSummary } from './rider-check';
 import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { api, COUNTRIES } from './api';
@@ -87,11 +88,6 @@ const EXPECTED_APPROVERS: Record<'RELEASE' | 'REFUND' | 'FINALISE', readonly str
 };
 
 /**
- * Chips to show: who is expected, plus anyone who actually signed and is not on
- * that list. Proposals raised before Delubac lost its vote carry a real DELUBAC
- * approval, and hiding it would misreport history — the signature happened.
- */
-/**
  * A back-to-back sale still linked to its purchase, as its trader sees it: accepting it takes the trader's signature
  * over the supplier's carve-out (server: B2B_RIDER_SIGNATURE_REQUIRED). Only the trader's view carries `b2b`; the end
  * buyer never gets the purchase amounts (spec 2026-11-26 D19).
@@ -100,6 +96,14 @@ function saleToApprove(deal: Deal): B2bSaleView | null {
   return deal.backToBack && deal.b2b?.side === 'SALE' && deal.b2b.linkState === 'LINKED' ? (deal.b2b as B2bSaleView) : null;
 }
 
+/** The sale's purchase amounts as the page shows them, which the carve-out table must equal (rider-check.ts). */
+const purchaseShown = (sale: B2bSaleView | null) => (sale?.margins ?? []).map((m) => ({ seq: m.seq, purchase: m.purchase }));
+
+/**
+ * Chips to show: who is expected, plus anyone who actually signed and is not on
+ * that list. Proposals raised before Delubac lost its vote carry a real DELUBAC
+ * approval, and hiding it would misreport history — the signature happened.
+ */
 function approverChips(kind: 'RELEASE' | 'REFUND' | 'FINALISE', signed: Set<string>): string[] {
   const expected = EXPECTED_APPROVERS[kind];
   return [...expected, ...[...signed].filter((a) => !expected.includes(a))];
@@ -228,6 +232,9 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   const [acceptBusy, setAcceptBusy] = useState(false);
   const [acceptRefusal, setAcceptRefusal] = useState<ModeRefusal | null>(null);
   const [acceptErr, setAcceptErr] = useState('');
+  // A back-to-back sale: the carve-out as the trader will sign it, fetched and checked when the dialog opens.
+  const [riderPreview, setRiderPreview] = useState<RiderSummary | null>(null);
+  const [riderPreviewErr, setRiderPreviewErr] = useState('');
   // The buyer calling off a deal that is not funded yet, after a confirmation.
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
@@ -334,6 +341,19 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     setAcceptAccountId(''); setAcceptWallet('');
     api.myProfile().then(setAcceptProfile).catch(() => setAcceptProfileFailed(true));
   };
+  // What the trader will sign, read before they are asked to: the payee and the total, so they can compare the address
+  // with SettlX's published collection address. Nothing is signed here; the accept button waits for it.
+  const loadRiderPreview = async () => {
+    const sale = deal ? saleToApprove(deal) : null;
+    setRiderPreview(null); setRiderPreviewErr('');
+    if (!deal || !sale) return;
+    try {
+      setRiderPreview(await previewRider(deal, purchaseShown(sale)));
+    } catch (e: any) {
+      setRiderPreviewErr(e instanceof RiderMismatchError ? t('b2b.sale.rider.mismatch') : securexRefusal(e) ?? e.message);
+    }
+  };
+  useEffect(() => { if (acceptOpen) void loadRiderPreview(); }, [acceptOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   const submitAccept = async () => {
     if (!deal) return;
     setAcceptBusy(true); setAcceptRefusal(null); setAcceptErr('');
@@ -342,11 +362,12 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       // A back-to-back sale: the trader approves the supplier's share of each tranche, paid by the escrow to SettlX.
       // The amounts compared are the purchase amounts shown on this page (a null `margins` means no table matches).
       const sale = saleToApprove(deal);
-      const riderSignature = sale ? await signRider(id, (sale.margins ?? []).map((m) => ({ seq: m.seq, purchase: m.purchase }))) : undefined;
+      const riderSignature = sale ? await signRider(deal, purchaseShown(sale), riderPreview ?? undefined) : undefined;
       const r = await api.acceptDeal(id, {
         ...signed,
         ...(riderSignature ? { riderSignature } : {}),
-        ...(deal.rail === 'FIAT' ? { sellerBankAccountId: acceptAccountId } : { sellerPayoutWallet: acceptWallet.trim() }),
+        // Only a public deal says where the seller is paid; a private sale accepted here is signing its carve-out.
+        ...(deal.privacy !== 'PUBLIC' ? {} : deal.rail === 'FIAT' ? { sellerBankAccountId: acceptAccountId } : { sellerPayoutWallet: acceptWallet.trim() }),
       });
       setLog((l) => [{ label: 'accept deal', ok: true, detail: r.state }, ...l]);
       setAcceptOpen(false);
@@ -819,7 +840,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
                 <>
                   <button disabled={!!busy || sitesMissing} className="btn-gold"
                     title={sitesMissing ? t('inspections.siteMissingAccept') : undefined}
-                    onClick={() => purchase ? setPurchaseAcceptOpen(true) : deal.privacy === 'PUBLIC' ? openAccept()
+                    onClick={() => purchase ? setPurchaseAcceptOpen(true) : deal.privacy === 'PUBLIC' || riderSale ? openAccept()
                       : run('accept deal', async () => api.acceptDeal(id, await signedBody(deal, 'SELLER', 'activate')), (r) => ({ detail: r.state }))}>
                     {busy === 'accept deal' ? <Spinner size={13} /> : t('dealDetail.acceptDeal')}
                   </button>
@@ -939,7 +960,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       {acceptOpen && (
         <Modal onClose={() => !acceptBusy && setAcceptOpen(false)}>
           <h3 className="text-xl pr-6">{t('dealDetail.acceptModalTitle')}</h3>
-          {deal.rail === 'FIAT' ? (
+          {/* Where a public deal pays the seller; a private back-to-back sale opens this dialog for the carve-out alone. */}
+          {deal.privacy === 'PUBLIC' && (deal.rail === 'FIAT' ? (
             <>
               <p className="text-cream-dim text-sm">{t('dealDetail.acceptFiatHint', { currency: deal.currency ?? '' })}</p>
               {acceptProfile ? (
@@ -975,7 +997,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               {/* The permit is signed with the key vault when accepting (signedBody applies it first). */}
               <p className="text-cream-dim text-xs">{t('dealDetail.acceptPermitHint', { chain: chainName })}</p>
             </>
-          )}
+          ))}
           {/* A back-to-back sale: what the trader signs with the key vault, the supplier's share of each tranche. Only
               the trader has these figures (deal.b2b); the browser signs no other. */}
           {riderSale && (
@@ -984,14 +1006,43 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               <p className="text-cream-dim text-xs mb-2">{t('b2b.sale.rider.hint')}</p>
               {riderSale.margins ? (
                 <ul className="text-sm space-y-0.5">
+                  {/* Every decimal of the amount that is signed, never rounded (showDecimal prints the server's exact string). */}
                   {riderSale.margins.map((m) => (
                     <li key={m.seq} className="flex justify-between gap-4">
                       <span>{t('b2b.sale.rider.line', { seq: m.seq })}</span>
-                      <span>{fmtMoney(m.purchase)} {deal.fundingCurrency}</span>
+                      <span>{showDecimal(m.purchase)} {deal.fundingCurrency}</span>
                     </li>
                   ))}
+                  {riderPreview && (
+                    <li className="flex justify-between gap-4 font-medium border-t border-ink-600/60 pt-0.5">
+                      <span>{t('b2b.sale.rider.total')}</span>
+                      <span>{showUnits(riderPreview.total, riderPreview.decimals)} {deal.fundingCurrency}</span>
+                    </li>
+                  )}
                 </ul>
               ) : <p className="text-red-600 dark:text-red-400 text-xs">{t('b2b.sale.rider.mismatch')}</p>}
+              {riderPreview && (
+                <div className="mt-2 text-sm">
+                  <span className="label block mb-0.5">{t('b2b.sale.rider.payee')}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono" title={riderPreview.payee}>{shortAddress(riderPreview.payee)}</span>
+                    <button type="button" className="btn text-xs"
+                      onClick={() => { void navigator.clipboard?.writeText(riderPreview.payee); toast.success(t('common.copied')); }}>
+                      {t('payModal.copyAddress')}
+                    </button>
+                  </div>
+                  <p className="text-cream-dim text-xs mt-1">{t('b2b.sale.rider.compare')}</p>
+                </div>
+              )}
+              {!riderPreview && riderSale.margins && !riderPreviewErr && (
+                <p className="text-cream-dim text-xs mt-2 inline-flex items-center gap-2"><Spinner size={12} />{t('b2b.sale.rider.loading')}</p>
+              )}
+              {riderPreviewErr && (
+                <p className="text-red-600 dark:text-red-400 text-xs mt-2">
+                  {riderPreviewErr}{' '}
+                  <button type="button" className="underline" onClick={() => void loadRiderPreview()}>{t('b2b.sale.rider.retry')}</button>
+                </p>
+              )}
             </div>
           )}
           {/* A refusal that is about neither field: the account mode changed. */}
@@ -1002,8 +1053,9 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-ink-600">
             <button className="text-cream-dim hover:text-cream text-sm px-2" disabled={acceptBusy} onClick={() => setAcceptOpen(false)}>{t('common.cancel')}</button>
             <button className="btn-gold inline-flex items-center gap-2" onClick={submitAccept}
-              disabled={acceptBusy || !acceptProfile
-                || (deal.rail === 'FIAT' ? !acceptAccountId : !walletFormatOk(deal.chain ?? '', acceptWallet))}>
+              disabled={acceptBusy || (!!riderSale && !riderPreview)
+                || (deal.privacy === 'PUBLIC' && (!acceptProfile
+                  || (deal.rail === 'FIAT' ? !acceptAccountId : !walletFormatOk(deal.chain ?? '', acceptWallet))))}>
               {acceptBusy && <Spinner size={13} />}{t('dealDetail.acceptDeal')}
             </button>
           </div>

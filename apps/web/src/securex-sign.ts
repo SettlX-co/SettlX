@@ -1,8 +1,20 @@
 import { ethers } from 'ethers';
 import { api } from './api';
 import type { RailNetwork, WithdrawalLeg } from './api';
-import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal } from './signing';
-import { checkRider } from './rider-check';
+import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal as signRaw } from './signing';
+import { RiderMismatchError, checkRider, refuseRiderMessage, riderDecimals } from './rider-check';
+import type { RiderContext, RiderSummary } from './rider-check';
+
+/**
+ * Every signer in this file signs through this, which refuses the supplier's carve-out (ApproveRider): that message
+ * is signed only by signRider, after checkRider, so a server answering another step with it gets nothing signed.
+ */
+function signTypedDataForDeal(
+  dealId: string, domain: any, types: Record<string, Array<{ name: string; type: string }>>, value: Record<string, any>,
+): Promise<string> {
+  refuseRiderMessage(types);
+  return signRaw(dealId, domain, types, value);
+}
 
 /**
  * Sign one step of a SecureX deal in this browser.
@@ -92,18 +104,47 @@ export async function signOfferFee(dealId: string, orderId: string, offerId: str
 }
 
 /**
+ * What the browser knows of a carve-out apart from the server's answer (rider-check.ts RiderContext). The collection
+ * address pin is the web build's: VITE_SETTLX_COLLECTION_ADDRESSES, "chainId:0xaddress" entries, comma separated;
+ * unset on the devnet, where the check only compares the payee and the dialog shows it.
+ */
+function riderContext(deal: { id: string; fundingCurrency?: string }): RiderContext {
+  return {
+    dealId: deal.id,
+    decimals: riderDecimals(deal.fundingCurrency),
+    pins: import.meta.env.VITE_SETTLX_COLLECTION_ADDRESSES as string | undefined,
+  };
+}
+
+/**
+ * The supplier's carve-out as the trader will sign it, fetched and checked against the purchase amounts on the page
+ * (checkRider): where it is paid and what it adds up to, for the accept dialog. Signs and sends nothing.
+ */
+export async function previewRider(
+  deal: { id: string; fundingCurrency?: string }, purchase: Array<{ seq: number; purchase: string }>,
+): Promise<RiderSummary> {
+  if (!isUnlocked()) throw new LockedError();
+  const got = await withDealKey(deal.id, () => api.securexSignPayload(deal.id, 'rider'));
+  return checkRider(got, purchase, riderContext(deal));
+}
+
+/**
  * Accepting a back-to-back sale: approve the supplier's carve-out, the share of each tranche the escrow will pay
  * straight to SettlX for the supplier (DealEscrow rider). The server sends the message and the table it hashes;
- * checkRider refuses to sign unless the table hashes to the message, names exactly this sale's milestones, and carries
- * the purchase amounts the trader sees on the page: the browser never signs a figure it was not shown. Not a
- * SecurexStep: no other path may sign it unchecked.
+ * checkRider refuses to sign unless the table hashes to the message, is this deal's, names exactly this sale's
+ * milestones, and carries the purchase amounts the trader sees on the page: the browser never signs a figure it was
+ * not shown. `shown` is what the dialog displayed (previewRider): the table fetched now must pay the same payee the same
+ * total. Not a SecurexStep, and the generic signer refuses its message: no other path signs it.
  */
-export async function signRider(dealId: string, purchase: Array<{ seq: number; purchase: string }>): Promise<string> {
+export async function signRider(
+  deal: { id: string; fundingCurrency?: string }, purchase: Array<{ seq: number; purchase: string }>, shown?: RiderSummary,
+): Promise<string> {
   if (!isUnlocked()) throw new LockedError();
-  await ensureReturnPermit(dealId);
-  const got = await withDealKey(dealId, () => api.securexSignPayload(dealId, 'rider'));
-  checkRider(got, purchase);
-  return signTypedDataForDeal(dealId, got.payload.domain, got.payload.types, got.payload.value);
+  await ensureReturnPermit(deal.id);
+  const got = await withDealKey(deal.id, () => api.securexSignPayload(deal.id, 'rider'));
+  const sum = checkRider(got, purchase, riderContext(deal));
+  if (shown && (shown.payee !== sum.payee || shown.total !== sum.total)) throw new RiderMismatchError();
+  return signRaw(deal.id, got.payload.domain, got.payload.types, got.payload.value);
 }
 
 /**

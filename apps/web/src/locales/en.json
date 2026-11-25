@@ -2278,9 +2278,14 @@
       "noPayouts": "Nothing paid to the supplier yet.",
       "acceptAfter": "You can accept this sale once your supplier has accepted the purchase.", "estimate": "The margin shown is an estimate; the server's calculation decides.",
       "rider": {
-        "title": "Your supplier's share, signed with your key vault",
+        "title": "Your supplier's share, to sign with your key vault",
         "hint": "At each release the escrow pays these amounts straight to SettlX for your supplier, and the rest to you. Your buyer never sees them.",
         "line": "Milestone {{seq}}",
+        "total": "Total",
+        "payee": "Paid to (SettlX's collection address)",
+        "compare": "Compare this address with the collection address SettlX publishes before you accept: it is where the escrow pays your supplier's share.",
+        "loading": "Checking your supplier's share…",
+        "retry": "Try again",
         "mismatch": "The supplier's share to sign does not match the purchase shown, so nothing was signed. Reload the page and try again, or contact SettlX."
       },
       "record": {
