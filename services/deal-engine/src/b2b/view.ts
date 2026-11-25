@@ -1,5 +1,6 @@
 import { ethers } from 'ethers';
 import { displayToBase, trancheOf } from '../securex/actions';
+import { decidingOrder, type GateOrder } from '../inspections/release-gate';
 import { feeLines } from './purchase';
 
 /**
@@ -28,7 +29,21 @@ export function saleStatusOf(seq: number, read: LinkRead): SaleStatus {
   return 'WAITING';
 }
 
+/** The outcome per milestone of the inspection that governs its release (release-gate.ts decidingOrder), null when it has none. Orders oldest first. */
+export function verdictsOf(orders: ReadonlyArray<GateOrder & { milestoneSeq: number }>): Map<number, string | null> {
+  const out = new Map<number, string | null>();
+  for (const seq of new Set(orders.map((o) => o.milestoneSeq))) {
+    out.set(seq, decidingOrder(orders.filter((o) => o.milestoneSeq === seq))?.verdict ?? null);
+  }
+  return out;
+}
+
+/** Null when the sale's percentages do not add up to 100 (trancheOf throws): the trader's view degrades instead of failing. */
 function margins(read: LinkRead, decimals: number) {
+  try { return marginsOf(read, decimals); } catch { return null; }
+}
+
+function marginsOf(read: LinkRead, decimals: number) {
   const total = ethers.parseUnits(String(read.sale.totalAmount), decimals);
   return read.sale.milestones.map((m) => {
     const sale = trancheOf(read.sale, total, m.seq);
@@ -73,6 +88,6 @@ export function b2bExtras(i: {
 }
 
 /** The trader's payouts on a back-to-back sale would tell the end buyer the supplier's price: hidden from them only. */
-export function hidesSellerMoney(viewer: 'BUYER' | 'SELLER' | null, b2bRole: string | null | undefined): boolean {
+export function hidesSellerMoney(viewer: Viewer | null, b2bRole: string | null | undefined): boolean {
   return viewer === 'BUYER' && b2bRole === 'SALE';
 }

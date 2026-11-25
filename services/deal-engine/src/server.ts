@@ -89,7 +89,8 @@ import {
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
 import { partyAllows } from './b2b/trader';
-import { b2bExtras, hidesSellerMoney, type Viewer } from './b2b/view';
+import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
+import { feeLines } from './b2b/purchase';
 import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './b2b/lifecycle';
 import { PURCHASE_NOT_ACCEPTED, sendRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
@@ -1671,10 +1672,7 @@ function viewerOf(u: any, deal: any): Viewer {
 /** A back-to-back deal's fee lines and pair view (b2b/view.ts); the inspection outcomes come from the sale's orders. */
 async function b2bDealExtras(deal: any, viewer: Viewer) {
   const read = await repo.b2bLinkRead(deal.id);
-  const verdicts = new Map<number, string | null>();
-  if (read && deal.b2bRole === 'PURCHASE') {
-    for (const o of await inspectionStore.ordersOf(read.link.saleDealId)) verdicts.set(o.milestoneSeq, o.verdict ?? verdicts.get(o.milestoneSeq) ?? null);
-  }
+  const verdicts = read && deal.b2bRole === 'PURCHASE' ? verdictsOf(await inspectionStore.ordersOf(read.link.saleDealId)) : new Map<number, string | null>();
   const decimals = read ? (await securexEnv()).decimals : 6;
   return b2bExtras({
     deal: { id: deal.id, b2bRole: deal.b2bRole ?? null, totalAmount: String(deal.totalAmount), feeBps: Number(deal.feeBps), b2bFeeBps: Number(deal.b2bFeeBps ?? 0) },
@@ -1707,7 +1705,7 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   return {
     ...deal,
     feeAmount: pair ? pair.fee.feeAmount : feeAmount,
-    b2bFeeAmount: pair ? pair.fee.b2bFeeAmount : '0',
+    b2bFeeAmount: pair ? pair.fee.b2bFeeAmount : feeLines(String(deal.totalAmount), Number(deal.feeBps), 0).b2bFeeAmount,
     backToBack: pair?.backToBack ?? false,
     ...(pair?.b2b ? { b2b: pair.b2b } : {}),
     bufferAmount,
@@ -1775,7 +1773,7 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.listPublicPayouts(id);
   // On a back-to-back sale the end buyer sees their own refunds only (b2b/view.ts hidesSellerMoney).
-  const hide = hidesSellerMoney(viewerOf((req as any).user, deal) === 'BUYER' ? 'BUYER' : null, deal.b2bRole);
+  const hide = hidesSellerMoney(viewerOf((req as any).user, deal), deal.b2bRole);
   const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
   return reply.send({
     network: deal.chain ?? null,

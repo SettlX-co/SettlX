@@ -1,4 +1,4 @@
-import { b2bExtras, hidesSellerMoney, saleStatusOf, type LinkRead } from './view';
+import { b2bExtras, hidesSellerMoney, saleStatusOf, verdictsOf, type LinkRead } from './view';
 
 const READ: LinkRead = {
   link: { id: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', traderId: 'trader', state: 'ACTIVE', supplierChannel: 'ACCOUNT' },
@@ -77,5 +77,26 @@ describe("the trader's payouts on a back-to-back sale", () => {
     expect(hidesSellerMoney('SELLER', 'SALE')).toBe(false);
     expect(hidesSellerMoney(null, 'SALE')).toBe(false);
     expect(hidesSellerMoney('BUYER', null)).toBe(false);
+  });
+});
+
+describe("the inspection outcome the supplier sees", () => {
+  it("is the deciding order's: cancelled orders are skipped and an older verdict is not kept when the newest has none", () => {
+    const v = verdictsOf([
+      { milestoneSeq: 1, status: 'REPORTED', verdict: 'FAIL', conditionalAcceptedAt: null },
+      { milestoneSeq: 1, status: 'CANCELLED', verdict: 'PASS', conditionalAcceptedAt: null },
+      { milestoneSeq: 2, status: 'REPORTED', verdict: 'PASS', conditionalAcceptedAt: null },
+      { milestoneSeq: 2, status: 'SCHEDULED', verdict: null, conditionalAcceptedAt: null },
+    ]);
+    expect(v.get(1)).toBe('FAIL');
+    expect(v.get(2)).toBeNull();
+  });
+});
+
+describe("a sale whose percentages do not add up", () => {
+  it("leaves the trader's margins null instead of throwing", () => {
+    const bad = { ...READ, sale: { ...READ.sale, milestones: [{ seq: 1, pct: 60, state: 'RELEASED' }] } };
+    const x = b2bExtras({ deal: SALE, viewer: 'SELLER', read: bad, decimals: 6, verdicts });
+    expect((x.b2b as any).margins).toBeNull();
   });
 });
