@@ -16,6 +16,18 @@ describe("the supplier's payout channel at acceptance", () => {
     expect(code(checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier: PUBLIC, requiredChain: null, availableChains: [], account: { ...ACCOUNT, verified: false } }))).toBe('BANK_ACCOUNT_UNVERIFIED');
   });
 
+  it('fiat: never a wallet, whatever the supplier gives or their mode (a fiat sale pays only by wire)', () => {
+    for (const supplier of [PUBLIC, SECURE]) {
+      const r = checkPurchaseAccept({
+        rail: 'FIAT', currency: 'EUR', supplier, requiredChain: null, availableChains: ['ethereum-sepolia'],
+        account: ACCOUNT, wallet: EVM, chain: 'ethereum-sepolia',
+      });
+      expect(r).toEqual({ ok: true, channel: 'WIRE', stamp: { sellerBankAccountId: 'acc-1' } });
+      const noAccount = checkPurchaseAccept({ rail: 'FIAT', currency: 'EUR', supplier, requiredChain: null, availableChains: ['ethereum-sepolia'], wallet: EVM, chain: 'ethereum-sepolia' });
+      expect(noAccount.ok ? null : noAccount.refusal.code).toBe('BANK_ACCOUNT_REQUIRED');
+    }
+  });
+
   it('crypto, secure supplier: their SecureX account, nothing more to give', () => {
     expect(checkPurchaseAccept({ rail: 'CRYPTO', currency: null, supplier: SECURE, requiredChain: null, availableChains: [] }))
       .toEqual({ ok: true, channel: 'ACCOUNT', stamp: {} });

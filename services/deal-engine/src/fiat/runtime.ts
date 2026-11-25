@@ -2,6 +2,7 @@ import type { DealRepository, FiatArrival, WireOrder } from '../deal.repository'
 import { securex } from '../securex.service';
 import { securexClient } from '../securex/runtime';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletFor } from '../accounts/hot-wallet';
+import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
 import { keyAddress } from '../securex/seats';
 import { burnSentOrder, issueArrival, reissueReturnedOrder, type FiatChain } from './moves';
 import { accountProblem, fiatPayoutsTick, wireOrderNext, type FiatPayoutDeps, type WireStatus } from './payouts';
@@ -102,7 +103,8 @@ export async function settleWireOrder(
 /** The payout pass (fiat/payouts.ts), wired to the live hot wallet and SecureX in each currency's token. Null without them. */
 export function fiatPayoutDeps(repo: DealRepository, log: Log): FiatPayoutDeps | null {
   const hw = hotWallet();
-  if (!securex() || !hw) return null;
+  const cfg = securex();
+  if (!cfg || !hw) return null;
   return {
     repo,
     forCurrency: async (currency) => {
@@ -119,8 +121,12 @@ export function fiatPayoutDeps(repo: DealRepository, log: Log): FiatPayoutDeps |
           collect: (from, amount) => collect(h, from, amount),
           collectedFrom: (from) => collectedFrom(h, from),
         },
+        // A public fiat back-to-back sale's chain reads, in the currency's mirror token on the one escrow.
+        saleChain: liveSaleSplitChain(h, cfg.escrow, token),
       };
     },
+    // A public fiat back-to-back sale's split (b2b/): the repository's context and transaction.
+    b2b: liveSaleSplitRepo(repo),
     addressOf: (jwk) => keyAddress(jwk as any),
     log,
   };

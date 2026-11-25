@@ -3,6 +3,8 @@ import {
   type FiatDealKey, type FiatPayoutDeps, type FiatPlanInput, type WireOrderRow,
 } from './payouts';
 import { wireOrderAmounts } from './amounts';
+import { fakeSplitPort } from '../b2b/fake-port';
+import type { SplitContext } from '../b2b/split';
 
 const SELLER_ACCOUNT = '00000000-0000-0000-0000-0000000000a1';
 const BUYER_ACCOUNT = '00000000-0000-0000-0000-0000000000b2';
@@ -140,7 +142,8 @@ type Account = { id: string; userId: string; currency: string; verifiedAt: Date 
 /** A fake SecureX in the EUR token, hot wallet and repository: transfers are logged like the token's Transfer events. */
 function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowState = 'Funded') {
   const bal = new Map(Object.entries(balances));
-  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint }> = [];
+  /** `block`: where the transfer was mined; 1 unless a test says otherwise. */
+  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint; block?: number }> = [];
   const rows: WireOrderRow[] = [];
   const audits: Array<{ dealId: string | null; type: string; payload: any }> = [];
   const closed: string[] = [];
@@ -194,7 +197,7 @@ function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowStat
           transfers.push({ from, ref: `${tx}:0`, tx, amount });
           return tx;
         },
-        collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+        collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ block: 1, ...t })),
       },
     } : null),
     addressOf: (jwk) => String(jwk),
@@ -430,5 +433,109 @@ describe('fiatPayoutsTick', () => {
     await fiatPayoutsTick(w.deps);
     expect(w.rows).toEqual([]);
     expect(w.closed).toEqual(['k-buyer']);
+  });
+});
+
+describe('a public fiat back-to-back sale in the fiat payout pass', () => {
+  const SUPPLIER_ACCOUNT = '00000000-0000-0000-0000-0000000000c3';
+  const ctx = (over: Partial<SplitContext> = {}): SplitContext => ({
+    linkId: 'l1', saleDealId: 'd1', purchaseDealId: 'purchase', supplierId: 'supplier', channel: 'WIRE',
+    supplierWallet: null, supplierChain: null, supplierBankAccountId: SUPPLIER_ACCOUNT, currency: 'EUR', bankId: 'bank-delubac',
+    sale: { total: 1_000_000_000n, milestones: [{ seq: 1, pct: 100, state: 'RELEASED' }] },
+    due: [{ id: 'p1', seq: 1, amount: 850_000_000n }], held: 0n, splitRefs: [], ...over,
+  });
+  // deals.b2b_role: the sale is routed by it, never by its link row (the purchase's erasure deletes that).
+  const sale = (over: Partial<FiatDealKey> = {}) => key({ b2b_role: 'SALE', ...over });
+
+  /** The pass with the split wired; the currency's chain view reads the seller address and what the escrow released to it. */
+  function splitWorld(keys: FiatDealKey[], balances: Record<string, bigint>, c: SplitContext, released: bigint, escrowState = 'Active') {
+    const w = world(keys, balances, escrowState);
+    w.accounts.set(SUPPLIER_ACCOUNT, { id: SUPPLIER_ACCOUNT, userId: 'supplier', currency: 'EUR', verifiedAt: new Date('2026-10-01') });
+    const f = fakeSplitPort(c);
+    const chain = { released, block: 100, fail: null as string | null, viewed: [] as string[] };
+    const alarms: Array<[string, bigint]> = [];
+    const completed: string[] = [];
+    const forCurrency = w.deps.forCurrency;
+    w.deps.forCurrency = async (currency) => {
+      const cur = await forCurrency(currency);
+      return cur && {
+        ...cur,
+        saleChain: {
+          chainView: async (a: string) => {
+            chain.viewed.push(currency);
+            if (chain.fail) throw new Error(chain.fail);
+            return { balance: w.bal.get(a) ?? 0n, releasedToSeller: chain.released, block: chain.block };
+          },
+          releasedToSellerAt: async () => chain.released,
+          hotWalletSendPending: async () => false,
+        },
+      };
+    };
+    w.deps.b2b = {
+      port: f.port, sink: f.sink,
+      divertAlarm: async (id, missing) => { alarms.push([id, missing]); },
+      completePurchase: async (id) => { completed.push(id); },
+    };
+    return { ...w, f, chain, alarms, completed };
+  }
+
+  it('orders one wire to the supplier and one to the trader out of one collection, read in the currency, and tells the sale\'s history nothing of it', async () => {
+    const w = splitWorld([sale(), buyerKey({ b2b_role: 'SALE' })], { '0xSellerAddr': 1_000_000_000n }, ctx(), 1_000_000_000n);
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 2 });
+    expect(collects(w.calls)).toEqual(['collect 0xSellerAddr 1000000000']);
+    expect(w.rows).toEqual([]);
+    expect(w.f.wires.map((o) => [o.dealId, o.party, o.userId, o.bankAccountId, o.gross, o.status, o.collectRef])).toEqual([
+      ['purchase', 'SUPPLIER', 'supplier', SUPPLIER_ACCOUNT, '850000000', 'QUEUED', '0xtx1:0#b2b:p1'],
+      ['d1', 'SELLER', 'u-seller', SELLER_ACCOUNT, '150000000', 'QUEUED', '0xtx1:0'],
+    ]);
+    expect(w.chain.viewed).toContain('EUR');
+    expect(w.audits.map((a) => [a.dealId, a.type])).toEqual([[null, 'B2B_SPLIT']]);
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(w.f.wires).toHaveLength(2);
+  });
+
+  it("holds the supplier's wire while their account cannot be paid, and still orders the trader's", async () => {
+    const w = splitWorld([sale({ deal_id: 'd-unverified' })], { '0xSellerAddr': 1_000_000_000n }, ctx(), 1_000_000_000n);
+    w.accounts.set(SUPPLIER_ACCOUNT, { id: SUPPLIER_ACCOUNT, userId: 'supplier', currency: 'EUR', verifiedAt: null });
+    await fiatPayoutsTick(w.deps);
+    expect(w.f.wires.map((o) => [o.party, o.status, o.heldReason])).toEqual([['SUPPLIER', 'HELD', 'ACCOUNT'], ['SELLER', 'QUEUED', null]]);
+  });
+
+  it('collects nothing while the escrow released more to the seller than the database recorded', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-ahead' })], { '0xSellerAddr': 1_000_000_000n },
+      ctx({ sale: { total: 1_000_000_000n, milestones: [{ seq: 1, pct: 100, state: 'ACCEPTED' }] } }), 1_000_000_000n);
+    await fiatPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual([]);
+    expect(w.f.wires).toEqual([]);
+  });
+
+  it('collects nothing when the chain cannot be read, and keeps the address open once the deal is over', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-dark', state: 'COMPLETED' })], {}, ctx(), 1_000_000_000n, 'Settled');
+    w.chain.fail = 'rpc down';
+    await fiatPayoutsTick(w.deps);
+    expect(w.f.wires).toEqual([]);
+    expect(w.closed).toEqual([]);
+  });
+
+  it('is never paid out the plain way without the split wired: nothing collected, nothing recorded, the address kept open', async () => {
+    const w = world([sale({ deal_id: 'd-nowire', state: 'COMPLETED' })], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xsplit:0', tx: '0xsplit', amount: 1_000_000_000n });
+    await fiatPayoutsTick(w.deps);
+    await fiatPayoutsTick(w.deps);
+    expect(w.calls).toEqual([]);
+    expect(w.rows).toEqual([]);
+    expect(w.closed).toEqual([]);
+    expect(w.logs.filter((m) => /back-to-back/.test(m))).toHaveLength(1);
+  });
+
+  it('raises the divert alarm, and completes the purchase of a completed sale with no row left due', async () => {
+    const divert = splitWorld([sale({ deal_id: 'd-divert' })], {}, ctx(), 1_000_000_000n);
+    await fiatPayoutsTick(divert.deps);
+    expect(divert.alarms).toEqual([['d-divert', 1_000_000_000n]]);
+    const done = splitWorld([sale({ deal_id: 'd-done', state: 'COMPLETED' })], {}, ctx({ due: [], splitRefs: ['0xs:0'] }), 1_000_000_000n, 'Settled');
+    done.transfers.push({ from: '0xSellerAddr', ref: '0xs:0', tx: '0xs', amount: 1_000_000_000n });
+    await fiatPayoutsTick(done.deps);
+    expect(done.completed).toEqual(['d-done']);
+    expect(done.closed).toEqual(['k-seller']);
   });
 });

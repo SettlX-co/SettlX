@@ -1,4 +1,6 @@
 import { ethers } from 'ethers';
+import { splitLinkedSale, type LinkedSaleOutcome, type SaleSplitChain, type SaleSplitRepo } from '../b2b/sale-split';
+import { publicTraderWriter, type Redemption } from '../b2b/writers';
 import { walletValidForChain } from '../modes';
 import { withdrawNet } from './fees';
 
@@ -25,6 +27,10 @@ import { withdrawNet } from './fees';
  * transfer already held elsewhere -- another deal's payout, or an account's
  * DEAL_RETURN credit -- is never paid again here: it raises an alarm (audit
  * PUBLIC_COLLECT_CONFLICT) and the address stays open for an operator.
+ *
+ * A back-to-back sale's seller address is the trader's (b2b/): what it
+ * releases is split with the supplier (b2b/sale-split.ts) and never paid out
+ * whole here, by the sale's role, which outlives its link.
  */
 
 export type PayoutPurpose = 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND';
@@ -138,6 +144,8 @@ export interface PublicDealKey {
   rail?: string | null; chain?: string | null;
   seller_payout_wallet?: string | null; buyer_refund_wallet?: string | null;
   released_seq?: number | null;
+  /** deals.b2b_role: 'SALE' for a back-to-back sale (b2b/), whose seller address is split, with its link or without. */
+  b2b_role?: string | null;
 }
 
 /** A payout row, as `repo.recordPublicPayout` inserts it into securex_withdrawals. */
@@ -170,8 +178,8 @@ export interface PublicPayoutDeps {
     ensureIssuerApproval(): Promise<void>;
     canCollect(owner: string): Promise<boolean>;
     collect(from: string, amount: bigint): Promise<string>;
-    /** Every transfer from `from` into the hot wallet, keyed `tx:logIndex`. */
-    collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint }>>;
+    /** Every transfer from `from` into the hot wallet, keyed `tx:logIndex`, with the block it was mined in. */
+    collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint; block: number }>>;
   } | null;
   /** The deal address a key controls. */
   addressOf(jwk: unknown): string | null;
@@ -180,6 +188,11 @@ export interface PublicPayoutDeps {
   /** The redemption reference (and EVM payout nonce) for a payout, deterministic in `collectRef`. */
   redemption(network: string, destination: string, gross: bigint, collectRef: string)
     : Promise<{ redemptionRef: string; payoutNonce: string | null } | null>;
+  /**
+   * A back-to-back sale's split (b2b/sale-split.ts), its chain read in the USDC mirror. Without it a sale's seller
+   * address is left as it is: never paid out whole.
+   */
+  b2b?: SaleSplitChain & SaleSplitRepo & { decimals: number };
   log: (msg: string, detail?: unknown) => void;
   now?: () => number;
 }
@@ -303,21 +316,87 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
         }
         return unrecorded;
       };
-      const unrecorded = new Map<string, number>();
-      for (const p of parties) unrecorded.set(p.address, await recordCollected(p));
 
-      const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
+      // A back-to-back sale (b2b/): the trader's seller address is collected and split by b2b/sale-split.ts, the
+      // supplier first, never recorded whole above. Nothing of the split goes into the sale's own history: its end
+      // buyer reads that, and the trader's part would tell them the supplier's price.
+      const splitSale = async (p: (typeof parties)[number]): Promise<LinkedSaleOutcome | null> => {
+        const b2b = deps.b2b;
+        if (!b2b) {
+          once(`b2b:${dealId}`, () => log("public payout: a back-to-back sale's seller address is not paid out: the pass has no split", { dealId }));
+          return null;
+        }
+        const wallet = head.seller_payout_wallet ?? null;
+        return splitLinkedSale({
+          ...b2b, hotWalletAddress: hw.address,
+          collectedFrom: (a) => hw.collectedFrom(a), canCollect: (a) => hw.canCollect(a), collect: (a, amount) => hw.collect(a, amount),
+          balance: (a) => sx.tokenBalance(a), redemption: deps.redemption, log, now,
+        }, { dealId, escrowDealId: head.escrow_contract_id, state: head.state }, p.address, {
+          recordedAmong: async (refs) => {
+            const known = new Set(await repo.publicCollectRefs(dealId));
+            return new Set(refs.filter((r) => known.has(r)));
+          },
+          // The trader's payout is planned on the split's own amount (the transfer and what the link held): its EVM
+          // redemption depends on it.
+          writers: async (t, plan) => {
+            let redemption: { amount: bigint; value: Redemption } | null = null;
+            if (plan.trader > 0n) {
+              if (!wallet || !chain) throw new Error("the sale has no stamped wallet or chain for the trader's part");
+              const value = await deps.redemption(chain, wallet, plan.trader, t.ref);
+              if (!value) throw new Error(`this deployment has no rail for ${chain}`);
+              redemption = { amount: plan.trader, value };
+            }
+            return publicTraderWriter({
+              traderId: p.key.subject_id, saleDealId: dealId, t, hotWallet: hw.address, chain, wallet: wallet ?? '', nowMs: now(),
+              milestoneSeq: head.released_seq ?? null, redemption,
+            }, b2b.sink);
+          },
+          splitDone: (t, out) => repo.recordAudit(null, 'system', 'B2B_SPLIT', {
+            saleDealId: dealId, collectTx: t.tx, gross: t.amount.toString(), supplierRows: out.paid.length, trader: out.trader.toString(),
+          }),
+          // As for any seller: a stamped wallet on a chain this deployment pays. One that cannot receive does not hold
+          // the supplier's money back: the payer holds the trader's payout (rails/withdrawals.ts).
+          mayCollect: async () => {
+            if (!wallet || !chain) {
+              once(`missing:${dealId}:SELLER`, () => log('public payout: the deal has no stamped wallet for this party', { dealId, party: 'SELLER' }));
+              return false;
+            }
+            const receives = await deps.canReceive(chain, wallet);
+            if (receives === null) {
+              once(`unknown:${dealId}:SELLER`, () => log('public payout: cannot tell now whether the wallet can receive (or no rail for the chain); retried every pass', { dealId, party: 'SELLER' }));
+              return false;
+            }
+            if (!receives) {
+              once(`blocked:${dealId}:SELLER:${wallet}`, () => log("public payout: the trader's stamped wallet cannot receive; the supplier is paid first and the payer holds the trader's part", { dealId }));
+            }
+            if (!approved) {
+              await hw.ensureIssuerApproval();
+              approved = true;
+            }
+            return true;
+          },
+        });
+      };
+
       const seller = parties.find((p) => p.party === 'SELLER');
       const buyer = parties.find((p) => p.party === 'BUYER');
+      // By the sale's role, not its link: the link row goes with the purchase's erasure.
+      const splitSeller = head.b2b_role === 'SALE' ? seller ?? null : null;
+      const unrecorded = new Map<string, number>();
+      for (const p of parties) if (p !== splitSeller) unrecorded.set(p.address, await recordCollected(p));
+      const split = splitSeller ? await splitSale(splitSeller) : null;
+      if (split) queued += split.credited;
+
+      const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       const balances = new Map<string, bigint>();
-      for (const p of parties) balances.set(p.address, await sx.tokenBalance(p.address));
+      for (const p of parties) if (p !== splitSeller) balances.set(p.address, await sx.tokenBalance(p.address));
 
       const moves = planPublicMoves({
         deal: {
           id: dealId, privacy: head.privacy, rail: head.rail ?? '', chain, state: head.state,
           sellerPayoutWallet: head.seller_payout_wallet ?? null, buyerRefundWallet: head.buyer_refund_wallet ?? null,
         },
-        sellerBalance: seller ? balances.get(seller.address)! : 0n,
+        sellerBalance: seller && seller !== splitSeller ? balances.get(seller.address)! : 0n,
         buyerBalance: buyer ? balances.get(buyer.address)! : 0n,
         buyerStillFunding,
         latestReleasedSeq: head.released_seq ?? null,
@@ -358,7 +437,11 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
       const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
       if (over) {
         for (const p of parties) {
-          if (balances.get(p.address) === 0n && !unrecorded.get(p.address)) await repo.closeDealKey(p.key.id);
+          // The sale's seller address: once empty and every transfer from it split; never while its chain read fails.
+          const empty = p === splitSeller
+            ? !!split && split.balance === 0n && !split.waiting
+            : balances.get(p.address) === 0n && !unrecorded.get(p.address);
+          if (empty) await repo.closeDealKey(p.key.id);
         }
       }
     } catch (e) {

@@ -127,7 +127,7 @@ describe('fiatTick', () => {
             transfers.push({ from, ref: `0xc${transfers.length}:0`, tx: `0xc${transfers.length}`, amount });
             return 'tx';
           },
-          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
       }),
       addressOf: (jwk) => String(jwk),
@@ -180,7 +180,7 @@ describe('fiatTick', () => {
             transfers.push({ from, ref: `0xr${transfers.length}:0`, tx: `0xr${transfers.length}`, amount });
             return 'tx';
           },
-          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
       }),
       addressOf: (jwk) => String(jwk),
@@ -267,7 +267,7 @@ describe('fiatTick', () => {
             transfers.push({ from, ref: `0xd${transfers.length}:0`, tx: `0xd${transfers.length}`, amount });
             return 'tx';
           },
-          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
       }),
       addressOf: (jwk) => String(jwk),

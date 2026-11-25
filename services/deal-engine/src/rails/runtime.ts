@@ -8,9 +8,9 @@ import { eraseClosedDeals } from './eraser';
 import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
 import type { AccountSplitDeps } from '../b2b/account-split';
-import { liveSaleChain, readSaleChainView, releasedToSellerCursor } from '../b2b/released';
+import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
-import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletSendPending } from '../accounts/hot-wallet';
+import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
 import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
@@ -58,9 +58,6 @@ export function availableRails(): Network[] {
 
 type Log = (msg: string, detail?: unknown) => void;
 type Sx = NonNullable<ReturnType<typeof securex>>['sx'];
-
-/** What each back-to-back sale's escrow released to its seller, kept between passes (b2b/released.ts). */
-const releasedToSeller = releasedToSellerCursor();
 
 function pendingRows(repo: DealRepository, network: Network) {
   return async () => (await repo.pendingWithdrawals(network)).map((w): WithdrawalRow => ({
@@ -241,9 +238,13 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   if (r.erased) log('erase pass', r);
 }
 
-/** The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails. */
-export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): PublicPayoutDeps {
+/**
+ * The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails. `decimals`: the
+ * USDC mirror's, in which a public crypto sale's split reads its tranches.
+ */
+export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, decimals: number): PublicPayoutDeps {
   const hw = hotWallet();
+  const cfg = securex();
   return {
     repo,
     sx: { tokenBalance: (a) => sx.tokenBalance(a), readDeal: (id) => sx.readDeal(id) },
@@ -265,6 +266,8 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
       const nonce = publicPayoutNonce(collectRef);
       return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
     },
+    // A public back-to-back sale's split (b2b/): the repository's context and transaction, the chain in the USDC mirror.
+    b2b: hw && cfg ? { ...liveSaleSplitRepo(repo), ...liveSaleSplitChain(hw, cfg.escrow, cfg.token), decimals } : undefined,
     log,
   };
 }
@@ -299,25 +302,19 @@ export async function railsTick(repo: DealRepository, log: Log) {
     const hw = hotWallet();
     const cfg = securex();
     const b2b: AccountSplitDeps | undefined = hw && cfg ? {
-      port: { context: (id, dec) => repo.b2bSplitContext(id, dec), split: (id, t, w) => repo.splitCollection(id, t, w) },
+      ...liveSaleSplitRepo(repo), ...liveSaleSplitChain(hw, cfg.escrow, cfg.token),
       decimals, hotWalletAddress: hw.address,
       collectedFrom: (a) => collectedFrom(hw, a), canCollect: (a) => canCollect(hw, a), collect: (a, amount) => collect(hw, a, amount),
       balance: (a) => sx.tokenBalance(a),
-      chainView: (a, dealId) => readSaleChainView(liveSaleChain(hw.provider), { escrow: cfg.escrow, token: cfg.token, dealId, seller: a }, releasedToSeller),
-      releasedToSellerAt: (a, dealId, block) => releasedToSeller(hw.provider, { escrow: cfg.escrow, token: cfg.token, dealId, seller: a }, block),
-      hotWalletSendPending: () => hotWalletSendPending(hw),
-      // On the platform log (dealId null): the end buyer reads the sale's own chain.
-      divertAlarm: (saleDealId, missing) => repo.recordAudit(null, 'system', 'B2B_TRANCHE_DIVERTED', { saleDealId, missing: missing.toString() }),
       dealReturnRefsAmong: (refs) => repo.dealReturnRefsAmong(refs),
-      redemption: publicPayoutDeps(repo, sx, log).redemption,
-      completePurchase: (id) => repo.completePurchaseOfSale(id),
+      redemption: publicPayoutDeps(repo, sx, log, decimals).redemption,
       log,
     } : undefined;
     await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)), b2b);
   } catch (e) { log('accounts pass failed', String(e)); }
   // Public deals: what they released or returned goes to the parties' own
   // wallets on the deal's chain, queued for the payer above (next pass).
-  try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }
+  try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log, decimals)); } catch (e) { log('public payouts pass failed', String(e)); }
   // Public fiat deals: issue what the banks confirmed, wire out what the deals
   // released or returned, burn or re-issue what the banks sent or got back (fiat/runtime).
   try { await fiatTick(repo, log); } catch (e) { log('fiat pass failed', String(e)); }

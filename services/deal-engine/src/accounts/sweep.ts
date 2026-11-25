@@ -92,7 +92,8 @@ export async function accountsTick(
         }, address);
         credited += r.credited;
         collected += r.collected;
-        if (r.balance === 0n) {
+        // A collected transfer not split yet (waiting on its guard, or a split that failed) keeps the address open.
+        if (r.balance === 0n && !r.waiting) {
           const onChain = k.escrow_contract_id ? (await sx.readDeal(k.escrow_contract_id)).state : null;
           if (k.state === 'CANCELLED' || (onChain !== null && CLOSED_ON_CHAIN.has(onChain))) {
             await repo.closeDealKey(k.id);

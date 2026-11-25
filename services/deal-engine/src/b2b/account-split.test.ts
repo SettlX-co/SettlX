@@ -75,7 +75,7 @@ describe('the account sweep of a secure back-to-back sale', () => {
       ['supplier', 'B2B_SUPPLIER', '500.0', 'b2b:p1'],
       ['trader', 'DEAL_RETURN', '100.0', '0xc1:0'],
     ]);
-    expect(r).toEqual({ credited: 2, collected: 1, balance: 0n });
+    expect(r).toEqual({ credited: 2, collected: 1, balance: 0n, waiting: 0 });
     expect(w.alarms).toEqual([]);
   });
 

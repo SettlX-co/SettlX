@@ -15,6 +15,8 @@ const reads: Array<{ table?: string; lock?: string }> = [];
 const readWheres: unknown[] = [];
 const writes: Array<{ table: string; set: Record<string, unknown>; where: unknown }> = [];
 const executed: unknown[][] = [];
+/** What db.execute was given, in order. */
+const queries: unknown[] = [];
 
 jest.mock('drizzle-orm', () => {
   const actual = jest.requireActual('drizzle-orm');
@@ -49,7 +51,7 @@ jest.mock('./db/client', () => {
     db: {
       select: tx.select,
       transaction: async (fn: (t: unknown) => unknown) => fn(tx),
-      execute: async () => executed.shift() ?? [],
+      execute: async (q: unknown) => { queries.push(q); return executed.shift() ?? []; },
     },
     schema,
   };
@@ -66,7 +68,7 @@ import type { SplitWriters } from './b2b/split';
 const repo = new DealRepository();
 const forced: unknown[][] = [];
 beforeEach(() => {
-  queue.length = 0; reads.length = 0; readWheres.length = 0; writes.length = 0; forced.length = 0; executed.length = 0;
+  queue.length = 0; reads.length = 0; readWheres.length = 0; writes.length = 0; forced.length = 0; executed.length = 0; queries.length = 0;
   jest.spyOn(repo as any, 'forceStateInTx').mockImplementation(async (...a: unknown[]) => { forced.push(a.slice(1)); });
 });
 
@@ -230,5 +232,20 @@ describe('public payouts in the hot wallet', () => {
     const where = readWheres[0] as Cond;
     const purposes = (where.args as Cond[]).find((c) => c?.op === 'inArray');
     expect(purposes?.args).toEqual(['securexWithdrawals.purpose', ['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER']]);
+  });
+});
+
+describe("a public crypto deal's reserve rows", () => {
+  it("count a back-to-back sale's supplier payouts, by wallet or into an account, with the sale's own payouts", async () => {
+    executed.push([{
+      chain: 'ethereum-sepolia', total_amount: '1.00', fee_bps: 0, escrow_funded: true, credited: '1000000', public_rows: '1000000',
+    }]);
+    const rows = await repo.publicReserveRows(6);
+    expect(rows).toEqual([{ chain: 'ethereum-sepolia', funded: 1_000_000n, paidOut: 1_000_000n }]);
+    const { PgDialect } = jest.requireActual('drizzle-orm/pg-core');
+    const text = (new PgDialect().sqlToQuery(queries[0]).sql as string).replace(/\s+/g, ' ');
+    // The supplier's rows sit on the purchase deal; they come out of the sale's funding.
+    expect(text).toContain("JOIN b2b_supplier_payouts p ON p.ref = w.id::text WHERE p.sale_deal_id = d.id AND w.purpose = 'B2B_SUPPLIER' AND w.status <> 'FAILED'");
+    expect(text).toContain("FROM b2b_supplier_payouts p WHERE p.sale_deal_id = d.id AND p.channel = 'ACCOUNT' AND p.status = 'PAID'");
   });
 });

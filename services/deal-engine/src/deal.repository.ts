@@ -3969,7 +3969,12 @@ export class DealRepository {
    *   is collected into the hot wallet, after which `queued` / `railOwed`
    *   carry it. So an over-payment still on the buyer's deal address, or a
    *   deposit that pays after the funding, stays reserved until its refund
-   *   row exists.
+   *   row exists. A back-to-back sale's supplier payouts (b2b/) sit on the
+   *   purchase deal but come out of this deal's funding: counted here
+   *   through their payout rows, a wallet payout by its withdrawal (not
+   *   FAILED) and a payout into a SecureX account once PAID. Money a split
+   *   holds on the link (deal_links.b2b_held) is in no row yet: it stays
+   *   reserved, as it is still owed out of this deal.
    *
    * A deal counts while it runs, and once it is over for as long as a party's
    * deal key is still open: money released or returned to a deal address and
@@ -3982,9 +3987,14 @@ export class DealRepository {
       SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
         COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
           WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
-        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+        (COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
           WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
-            AND w.status <> 'FAILED'), 0)::text AS public_rows
+            AND w.status <> 'FAILED'), 0)
+         + COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+          JOIN b2b_supplier_payouts p ON p.ref = w.id::text
+          WHERE p.sale_deal_id = d.id AND w.purpose = 'B2B_SUPPLIER' AND w.status <> 'FAILED'), 0)
+         + COALESCE((SELECT SUM(p.amount::numeric) FROM b2b_supplier_payouts p
+          WHERE p.sale_deal_id = d.id AND p.channel = 'ACCOUNT' AND p.status = 'PAID'), 0))::text AS public_rows
       FROM deals d
       WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
         AND d.erased_at IS NULL

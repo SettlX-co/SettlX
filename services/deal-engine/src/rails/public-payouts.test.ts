@@ -2,6 +2,8 @@ import {
   isPublicPurpose, planPublicMoves, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicDealKey, type PublicPayoutDeps, type PublicPayoutRow, type PublicPlanInput,
 } from './public-payouts';
 import { withdrawNet } from './fees';
+import { fakeSplitPort } from '../b2b/fake-port';
+import type { SplitContext } from '../b2b/split';
 
 const SELLER_WALLET = '0x00000000000000000000000000000000000000A1';
 const BUYER_WALLET = '0x00000000000000000000000000000000000000B2';
@@ -99,9 +101,10 @@ const buyerKey = (over: Partial<PublicDealKey> = {}) => key({ id: 'k-buyer', sub
 /** A fake SecureX, hot wallet and repository: transfers are logged like the token's Transfer events. */
 function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowState = 'Funded') {
   const bal = new Map(Object.entries(balances));
-  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint }> = [];
+  /** `block`: where the transfer was mined; 1 unless a test says otherwise. */
+  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint; block?: number }> = [];
   const rows: PublicPayoutRow[] = [];
-  const audits: Array<{ type: string; payload: any }> = [];
+  const audits: Array<{ dealId: string | null; type: string; payload: any }> = [];
   const closed: string[] = [];
   const calls: string[] = [];
   const permitted = new Set(['0xSellerAddr', '0xBuyerAddr']);
@@ -119,7 +122,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
       collectRefOwner: async (ref) => rows.find((r) => r.collectRef === ref)?.dealId ?? null,
       dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
-      recordAudit: async (_d, _a, type, payload) => { audits.push({ type, payload }); },
+      recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
     },
     sx: {
       tokenBalance: async (a) => bal.get(a) ?? 0n,
@@ -136,7 +139,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
         transfers.push({ from, ref: `${tx}:0`, tx, amount });
         return tx;
       },
-      collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+      collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ block: 1, ...t })),
     },
     addressOf: (jwk) => String(jwk),
     canReceive: async () => true,
@@ -367,5 +370,169 @@ describe('public payout references', () => {
     expect(publicRedemptionSeed('0xa:0')).not.toBe(publicRedemptionSeed('0xa:1'));
     expect(publicPayoutNonce('0xa:0')).toBe(publicPayoutNonce('0xa:0'));
     expect(publicPayoutNonce('0xa:0') < 2n ** 64n).toBe(true);
+  });
+});
+
+describe('a public back-to-back sale in the public payout pass', () => {
+  const SUPPLIER_WALLET = '0x52908400098527886E0F7030069857D2E4169EE7';
+  const P1 = { id: 'p1', seq: 1, amount: 500_000n };
+  const P2 = { id: 'p2', seq: 2, amount: 350_000n };
+  const ctx = (over: Partial<SplitContext> = {}): SplitContext => ({
+    linkId: 'l1', saleDealId: 'd1', purchaseDealId: 'purchase', supplierId: 'supplier', channel: 'WALLET',
+    supplierWallet: SUPPLIER_WALLET, supplierChain: 'ethereum-sepolia', supplierBankAccountId: null, currency: null, bankId: null,
+    sale: { total: 1_000_000n, milestones: [{ seq: 1, pct: 60, state: 'RELEASED' }, { seq: 2, pct: 40, state: 'ACCEPTED' }] },
+    due: [P1], held: 0n, splitRefs: [], ...over,
+  });
+  // deals.b2b_role: the sale is routed by it, never by its link row (the purchase's erasure deletes that).
+  const sale = (over: Partial<PublicDealKey> = {}) => key({ b2b_role: 'SALE', ...over });
+  const endBuyer = (over: Partial<PublicDealKey> = {}) => buyerKey({ b2b_role: 'SALE', ...over });
+
+  /** The pass with the split wired: the chain view reads the seller address and what the escrow released to it, at block 100. */
+  function splitWorld(keys: PublicDealKey[], balances: Record<string, bigint>, c: SplitContext, released: bigint, escrowState = 'Active') {
+    const w = world(keys, balances, escrowState);
+    const f = fakeSplitPort(c);
+    const chain = { released, block: 100, fail: null as string | null, pending: false, releasedAt: null as ((b: number) => bigint) | null };
+    const alarms: Array<[string, bigint]> = [];
+    const completed: string[] = [];
+    const logs: string[] = [];
+    w.deps.log = (m) => { logs.push(m); };
+    w.deps.b2b = {
+      port: f.port, sink: f.sink, decimals: 6,
+      chainView: async (a) => {
+        if (chain.fail) throw new Error(chain.fail);
+        return { balance: w.bal.get(a) ?? 0n, releasedToSeller: chain.released, block: chain.block };
+      },
+      releasedToSellerAt: async (_a, _id, block) => (chain.releasedAt ? chain.releasedAt(block) : chain.released),
+      hotWalletSendPending: async () => chain.pending,
+      divertAlarm: async (id, missing) => { alarms.push([id, missing]); },
+      completePurchase: async (id) => { completed.push(id); },
+    };
+    return { ...w, f, chain, alarms, completed, logs };
+  }
+
+  it("pays the supplier's wallet first and the trader's wallet the rest, out of one collection, and tells the sale's history nothing of it", async () => {
+    const w = splitWorld([sale(), endBuyer()], { '0xSellerAddr': 600_000n }, ctx(), 600_000n);
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 2 });
+    expect(w.calls).toEqual(['approve issuer', 'collect 0xSellerAddr 600000']);
+    expect(w.rows).toEqual([]);
+    expect(w.f.withdrawals.map((r) => [r.party, r.purpose, r.dealId, r.userId, r.destination, r.gross, r.collectRef, r.redemptionRef])).toEqual([
+      ['SUPPLIER', 'B2B_SUPPLIER', 'purchase', 'supplier', SUPPLIER_WALLET, '500000', '0xtx1:0#b2b:p1', 'ref:0xtx1:0#b2b:p1'],
+      ['SELLER', 'PUBLIC_PAYOUT', 'd1', 'u-seller', SELLER_WALLET, '100000', '0xtx1:0', 'ref:0xtx1:0'],
+    ]);
+    // The sale's own history is its end buyer's to read: the split goes to the platform log only.
+    expect(w.audits.map((a) => [a.dealId, a.type])).toEqual([[null, 'B2B_SPLIT']]);
+    // A second pass changes nothing.
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(w.f.withdrawals).toHaveLength(2);
+  });
+
+  it("plans the trader's payout on the transfer plus what the link held, the amount the split pays", async () => {
+    const w = splitWorld([sale({ deal_id: 'd-held' })], { '0xSellerAddr': 300_000n }, ctx({ held: 300_000n, splitRefs: ['0xprev:0'] }), 600_000n);
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xprev:0', tx: '0xprev', amount: 300_000n, block: 50 });
+    const asked: string[] = [];
+    w.deps.redemption = async (_n, destination, gross, collectRef) => {
+      asked.push(`${destination} ${gross} ${collectRef}`);
+      return { redemptionRef: `ref:${collectRef}`, payoutNonce: '7' };
+    };
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual(['collect 0xSellerAddr 300000']);
+    expect(w.f.withdrawals.map((r) => [r.party, r.gross])).toEqual([['SUPPLIER', '500000'], ['SELLER', '100000']]);
+    expect(asked).toContain(`${SELLER_WALLET} 100000 0xtx2:0`);
+    expect(w.f.state.held).toBe(0n);
+  });
+
+  it('collects only the rows the balance covers, and pays the trader nothing from them', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-short' })], { '0xSellerAddr': 600_000n },
+      ctx({ due: [P1, P2], sale: { total: 1_000_000n, milestones: [{ seq: 1, pct: 60, state: 'RELEASED' }, { seq: 2, pct: 40, state: 'RELEASED' }] } }),
+      600_000n);
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual(['collect 0xSellerAddr 500000']);
+    expect(w.f.withdrawals.map((r) => [r.party, r.gross])).toEqual([['SUPPLIER', '500000']]);
+  });
+
+  it('collects nothing while the escrow released more to the seller than the database recorded', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-ahead' })], { '0xSellerAddr': 1_000_000n }, ctx(), 1_000_000n);
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual([]);
+    expect(w.f.withdrawals).toEqual([]);
+  });
+
+  it('collects and splits nothing when the chain cannot be read, and keeps the address open once the deal is over', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-dark', state: 'COMPLETED' }), endBuyer({ deal_id: 'd-dark', state: 'COMPLETED' })], {}, ctx(), 600_000n, 'Settled');
+    w.chain.fail = 'rpc down';
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xold:0', tx: '0xold', amount: 600_000n });
+    await publicPayoutsTick(w.deps);
+    expect(collects(w.calls)).toEqual([]);
+    expect(w.f.withdrawals).toEqual([]);
+    expect(w.closed).toEqual(['k-buyer']);
+  });
+
+  it('keeps the address open while a collected transfer waits for the database to record its release', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-wait', state: 'COMPLETED' })], {}, ctx(), 1_000_000n, 'Settled');
+    // Collected at block 120, after a release the database has not recorded: by then the escrow had released 1000000.
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xlate:0', tx: '0xlate', amount: 600_000n, block: 120 });
+    w.chain.block = 130;
+    w.chain.releasedAt = (b) => (b >= 110 ? 1_000_000n : 600_000n);
+    await publicPayoutsTick(w.deps);
+    expect(w.f.withdrawals).toEqual([]);
+    expect(w.closed).toEqual([]);
+  });
+
+  it('is never paid out the plain way without the split wired: nothing collected, nothing recorded, the address kept open', async () => {
+    const w = world([sale({ deal_id: 'd-nowire', state: 'COMPLETED' }), endBuyer({ deal_id: 'd-nowire', state: 'COMPLETED' })], {}, 'Settled');
+    const logs: string[] = [];
+    w.deps.log = (m) => { logs.push(m); };
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xsplit:0', tx: '0xsplit', amount: 600_000n });
+    await publicPayoutsTick(w.deps);
+    await publicPayoutsTick(w.deps);
+    expect(w.calls).toEqual([]);
+    expect(w.rows).toEqual([]);
+    expect(w.closed).toEqual(['k-buyer']);
+    expect(logs.filter((m) => /back-to-back/.test(m))).toHaveLength(1);
+  });
+
+  it('collects nothing, and pays nothing the plain way, for a sale whose split context is gone', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-noctx' })], { '0xSellerAddr': 600_000n }, ctx(), 600_000n);
+    w.f.port.context = async () => null;
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xsplit:0', tx: '0xsplit', amount: 400_000n });
+    await publicPayoutsTick(w.deps);
+    await publicPayoutsTick(w.deps);
+    expect(w.calls).toEqual([]);
+    expect(w.rows).toEqual([]);
+    expect(w.logs.filter((m) => /no split context/.test(m))).toHaveLength(1);
+  });
+
+  it('raises the divert alarm when released money left the address other than into the hot wallet', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-divert' })], {}, ctx(), 600_000n);
+    await publicPayoutsTick(w.deps);
+    expect(w.alarms).toEqual([['d-divert', 600_000n]]);
+  });
+
+  it('completes the purchase of a completed sale with no row left due', async () => {
+    const w = splitWorld([sale({ deal_id: 'd-done', state: 'COMPLETED' })], {}, ctx({ due: [], splitRefs: ['0xs:0'] }), 600_000n, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xs:0', tx: '0xs', amount: 600_000n });
+    await publicPayoutsTick(w.deps);
+    expect(w.completed).toEqual(['d-done']);
+    expect(w.closed).toEqual(['k-seller']);
+  });
+
+  it("refunds the end buyer's address of the same sale as before", async () => {
+    const w = splitWorld([sale({ deal_id: 'd-refund' }), endBuyer({ deal_id: 'd-refund' })], { '0xBuyerAddr': 900n },
+      ctx({ due: [], splitRefs: ['0xs:0'] }), 600_000n);
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xs:0', tx: '0xs', amount: 600_000n });
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.dealId, r.party, r.purpose, r.gross])).toEqual([['d-refund', 'BUYER', 'PUBLIC_REFUND', '900']]);
+  });
+
+  it("waits while it cannot tell whether the trader's wallet can receive, and collects for one that cannot (the payer holds that payout)", async () => {
+    const unknown = splitWorld([sale({ deal_id: 'd-cantell' })], { '0xSellerAddr': 600_000n }, ctx(), 600_000n);
+    unknown.deps.canReceive = async () => null;
+    await publicPayoutsTick(unknown.deps);
+    expect(collects(unknown.calls)).toEqual([]);
+    const blocked = splitWorld([sale({ deal_id: 'd-cannot' })], { '0xSellerAddr': 600_000n }, ctx(), 600_000n);
+    blocked.deps.canReceive = async () => false;
+    await publicPayoutsTick(blocked.deps);
+    expect(collects(blocked.calls)).toEqual(['collect 0xSellerAddr 600000']);
+    expect(blocked.f.withdrawals.map((r) => r.party)).toEqual(['SUPPLIER', 'SELLER']);
   });
 });

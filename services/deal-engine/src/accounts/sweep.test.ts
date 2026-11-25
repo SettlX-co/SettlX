@@ -185,6 +185,19 @@ describe('a secure back-to-back sale in the sweep', () => {
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-buyer', 'DEAL_RETURN']]);
   });
 
+  it('keeps the address open, once the deal is over and it is empty, while a collected transfer still waits to be split', async () => {
+    const { f, deps } = await splitWorld();
+    // Collected at block 20, after a release the database has not recorded yet.
+    deps.collectedFrom = async () => [{ ref: '0xlate:0', tx: '0xlate', amount: 800n, block: 20 }];
+    deps.releasedToSellerAt = async () => 2_000n;
+    const closed: string[] = [];
+    const r = repo([{ ...linked(), state: 'CANCELLED' }]);
+    r.closeDealKey = async (id: string) => { closed.push(id); };
+    await accountsTick(r, 6, () => {}, undefined, deps);
+    expect(f.credits).toEqual([]);
+    expect(closed).toEqual([]);
+  });
+
   it('keeps the address open when its chain read fails, even once the deal is over', async () => {
     const { deps } = await splitWorld(async () => { throw new Error('rpc down'); });
     const closed: string[] = [];
