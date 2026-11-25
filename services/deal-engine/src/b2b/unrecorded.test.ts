@@ -123,3 +123,61 @@ describe('a sale release on chain that the database never recorded', () => {
     expect(await unrecordedReleases(w.d, '0xe', [0, 1, 100])).toEqual([1]);
   });
 });
+
+// A refunded, completed or cancelled sale's escrow can release nothing more: once one pass after that has read all
+// its nonces and found nothing unrecorded, it is not read again while the process runs (final review M2). A restart
+// reads it once more.
+describe('a sale whose escrow can release nothing more', () => {
+  function counting(found: Set<string>, terminal: boolean) {
+    const reads: number[] = [];
+    const w = deps(found, {
+      salesToWatch: async () => [{ saleDealId: 'sale', escrowDealId: '0xe', seqs: [1, 2], terminal }],
+      releaseNonceUsed: async (_e, seq) => { reads.push(seq); return found.has(String(seq)); },
+    });
+    return { ...w, reads };
+  }
+
+  it('is read once after it ended, then no more', async () => {
+    const w = counting(new Set(), true);
+    await watchUnrecordedReleases(w.d);
+    await watchUnrecordedReleases(w.d);
+    await watchUnrecordedReleases(w.d);
+    expect(w.reads).toEqual([1, 2]);
+  });
+
+  it('is read again after a restart', async () => {
+    const w = counting(new Set(), true);
+    await watchUnrecordedReleases(w.d);
+    resetUnrecordedWatch();
+    await watchUnrecordedReleases(w.d);
+    expect(w.reads).toEqual([1, 2, 1, 2]);
+  });
+
+  it('stays watched while it has a release not recorded, so its alarm still comes', async () => {
+    const w = counting(new Set(['2']), true);
+    for (let i = 0; i <= RELEASE_UNRECORDED_PASSES; i++) await watchUnrecordedReleases(w.d);
+    expect(w.alarms).toEqual([['sale', 2]]);
+    expect(w.reads.length).toBe(2 * (RELEASE_UNRECORDED_PASSES + 1));
+  });
+
+  it('stays watched while its nonces cannot be read', async () => {
+    let down = true;
+    const reads: number[] = [];
+    const w = deps(new Set(), {
+      salesToWatch: async () => [{ saleDealId: 'sale', escrowDealId: '0xe', seqs: [1], terminal: true }],
+      releaseNonceUsed: async (_e, seq) => { reads.push(seq); if (down) throw new Error('rpc'); return false; },
+    });
+    await watchUnrecordedReleases(w.d);
+    down = false;
+    await watchUnrecordedReleases(w.d);
+    await watchUnrecordedReleases(w.d);
+    expect(reads).toEqual([1, 1]);
+  });
+
+  it('a sale still live is read on every pass', async () => {
+    const w = counting(new Set(), false);
+    await watchUnrecordedReleases(w.d);
+    await watchUnrecordedReleases(w.d);
+    expect(w.reads).toEqual([1, 2, 1, 2]);
+  });
+});

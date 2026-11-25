@@ -181,10 +181,15 @@ describe('the purchase eraser (b2b/eraser.ts)', () => {
     expect(await repo.saleReleasesOfPurchase('p1')).toBeNull();
   });
   it('watches the sales of pairs not erased yet, with their escrow and their milestones not recorded as released', async () => {
-    executeResults.push([{ sale: 's1', escrow: '0xe', seqs: [1, '2'] }]);
-    expect(await repo.salesToWatchForReleases()).toEqual([{ saleDealId: 's1', escrowDealId: '0xe', seqs: [1, 2] }]);
+    executeResults.push([{ sale: 's1', escrow: '0xe', seqs: [1, '2'], terminal: false }, { sale: 's2', escrow: '0xf', seqs: [1], terminal: true }]);
+    expect(await repo.salesToWatchForReleases()).toEqual([
+      { saleDealId: 's1', escrowDealId: '0xe', seqs: [1, 2], terminal: false },
+      { saleDealId: 's2', escrowDealId: '0xf', seqs: [1], terminal: true },
+    ]);
     const q = JSON.stringify(executed[0]);
     expect(q).toContain("l.state IN ('ACTIVE', 'CLOSED')");
+    // An escrow refunded, settled or never funded releases nothing more (b2b/unrecorded.ts reads it once more only).
+    expect(q).toContain("s.state IN ('REFUNDED', 'COMPLETED', 'CANCELLED')");
     expect(q).toContain('s.escrow_contract_id IS NOT NULL');
     expect(q).toContain("m.state <> 'RELEASED'");
   });

@@ -9,6 +9,11 @@ import { isMilestoneSeq, MAX_MILESTONE_SEQ } from '../securex/nonces';
  * operators, by an error in the log and the platform audit B2B_RELEASE_UNRECORDED, to record it (POST
  * /v1/admin/deals/:id/milestones/:seq/record-release). A failed alarm write is tried again next pass. A sale whose
  * nonces cannot be read for as many passes in a row is told once as an error too: it could hide such a release.
+ *
+ * A sale whose escrow can release nothing more (refunded, completed or cancelled in the database, which follows the
+ * chain) is read until one pass after that has read all its nonces and found nothing unrecorded, then no more while
+ * the process runs: its nonces can no longer change, and without this every refunded pair would be read on every
+ * pass for ever while erasure is off (final review M2). A restart reads it once more.
  */
 export const RELEASE_UNRECORDED_PASSES = 20;
 
@@ -19,8 +24,11 @@ export const RELEASE_READ_CONCURRENCY = 8;
 export const RELEASE_READ_TIMEOUT_MS = 10_000;
 
 export interface UnrecordedDeps {
-  /** Sales of pairs not erased yet (links ACTIVE or CLOSED), with their escrow id and their milestones not RELEASED. */
-  salesToWatch(): Promise<Array<{ saleDealId: string; escrowDealId: string; seqs: number[] }>>;
+  /**
+   * Sales of pairs not erased yet (links ACTIVE or CLOSED), with their escrow id, their milestones not RELEASED, and
+   * whether the sale has ended (refunded, completed or cancelled), after which its escrow releases nothing more.
+   */
+  salesToWatch(): Promise<Array<{ saleDealId: string; escrowDealId: string; seqs: number[]; terminal?: boolean }>>;
   /** The escrow's Release-domain nonce of milestone `seq` (NONCE.release). Throws when it cannot be read. */
   releaseNonceUsed(escrowDealId: string, seq: number): Promise<boolean>;
   /** B2B_RELEASE_UNRECORDED on the platform log, written once (repo.platformAuditHas). */
@@ -36,10 +44,12 @@ const unreadable = new Map<string, number>();
 const unreadableTold = new Set<string>();
 /** `sale:seq` milestone numbers no release nonce can be built for, already told. */
 const outOfRange = new Set<string>();
+/** Ended sales read once with nothing unrecorded: not read again in this process. */
+const done = new Set<string>();
 
 /** Forgets every count: a test's own start. */
 export function resetUnrecordedWatch(): void {
-  passes.clear(); alarmed.clear(); unreadable.clear(); unreadableTold.clear(); outOfRange.clear();
+  passes.clear(); alarmed.clear(); unreadable.clear(); unreadableTold.clear(); outOfRange.clear(); done.clear();
 }
 
 /**
@@ -63,6 +73,7 @@ export async function watchUnrecordedReleases(d: UnrecordedDeps): Promise<{ unre
   const sales = new Set<string>();
   for (const s of await d.salesToWatch()) {
     sales.add(s.saleDealId);
+    if (done.has(s.saleDealId)) continue;
     for (const seq of s.seqs) {
       const key = `${s.saleDealId}:${seq}`;
       if (isMilestoneSeq(seq) || outOfRange.has(key)) continue;
@@ -85,6 +96,8 @@ export async function watchUnrecordedReleases(d: UnrecordedDeps): Promise<{ unre
     }
     unreadable.delete(s.saleDealId);
     unreadableTold.delete(s.saleDealId);
+    // Read after the database said it ended, so after the chain did: what was found now is all there will ever be.
+    if (s.terminal && found.length === 0) { done.add(s.saleDealId); continue; }
     for (const seq of found) {
       const key = `${s.saleDealId}:${seq}`;
       seen.add(key);
@@ -105,5 +118,6 @@ export async function watchUnrecordedReleases(d: UnrecordedDeps): Promise<{ unre
   for (const key of [...passes.keys()]) if (!seen.has(key)) { passes.delete(key); alarmed.delete(key); }
   for (const sale of [...unreadable.keys()]) if (!sales.has(sale)) { unreadable.delete(sale); unreadableTold.delete(sale); }
   for (const key of [...outOfRange]) if (!sales.has(key.slice(0, key.lastIndexOf(':')))) outOfRange.delete(key);
+  for (const sale of [...done]) if (!sales.has(sale)) done.delete(sale);
   return { unrecorded };
 }

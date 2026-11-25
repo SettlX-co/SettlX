@@ -4394,15 +4394,19 @@ export class DealRepository {
     return rows as unknown as Array<{ side: 'SALE' | 'PURCHASE'; state: string }>;
   }
 
-  /** b2b/unrecorded.ts: sales of pairs not erased yet, their escrow id and their milestones not recorded as released. */
-  async salesToWatchForReleases(): Promise<Array<{ saleDealId: string; escrowDealId: string; seqs: number[] }>> {
+  /**
+   * b2b/unrecorded.ts: sales of pairs not erased yet, their escrow id, their milestones not recorded as released, and
+   * whether the sale has ended (`terminal`), after which its escrow releases nothing more and it is read once more only.
+   */
+  async salesToWatchForReleases(): Promise<Array<{ saleDealId: string; escrowDealId: string; seqs: number[]; terminal: boolean }>> {
     const rows = await db.execute(sql`
-      SELECT s.id AS sale, s.escrow_contract_id AS escrow, array_agg(m.seq ORDER BY m.seq) AS seqs
+      SELECT s.id AS sale, s.escrow_contract_id AS escrow, array_agg(m.seq ORDER BY m.seq) AS seqs,
+        (s.state IN ('REFUNDED', 'COMPLETED', 'CANCELLED')) AS terminal
       FROM deal_links l JOIN deals s ON s.id = l.sale_deal_id JOIN milestones m ON m.deal_id = s.id
       WHERE l.state IN ('ACTIVE', 'CLOSED') AND s.escrow_contract_id IS NOT NULL AND m.state <> 'RELEASED'
-      GROUP BY s.id, s.escrow_contract_id`);
-    return (rows as unknown as Array<{ sale: string; escrow: string; seqs: number[] }>)
-      .map((r) => ({ saleDealId: r.sale, escrowDealId: r.escrow, seqs: r.seqs.map(Number) }));
+      GROUP BY s.id, s.escrow_contract_id, s.state`);
+    return (rows as unknown as Array<{ sale: string; escrow: string; seqs: number[]; terminal: boolean }>)
+      .map((r) => ({ saleDealId: r.sale, escrowDealId: r.escrow, seqs: r.seqs.map(Number), terminal: r.terminal === true }));
   }
 
   /** The purchase eraser's check (b2b/eraser.ts): its sale's escrow and milestones not recorded as released, or null. */
