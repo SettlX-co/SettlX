@@ -98,10 +98,13 @@ export interface LoanStore {
   undelivered(): Promise<Array<{ loan: DealLoan; dealState: string | null }>>;
   /**
    * A loan paid out whose transfer never landed, on a deal that will not be funded with it (loans/tick.ts): CANCELLED,
-   * closed now, with `note`, compare-and-set on what the pass read: still paid out, not seen delivered, and its
-   * transfer still `tx` (null: still none written down). Null when it did not apply.
+   * closed now, with `note`, compare-and-set on what the pass read: still paid out, not seen delivered, never repaid
+   * on (no loan_repayments row at all), and its transfer still `tx` (null: still none written down). `written` writes
+   * its audit in the same transaction. Null when it did not apply.
    */
-  closeUndelivered(id: string, tx: string | null, note: string, now: Date): Promise<DealLoan | null>;
+  closeUndelivered(id: string, tx: string | null, note: string, now: Date, written: (q: LedgerTx) => Promise<void>): Promise<DealLoan | null>;
+  /** The loan's repayment rows, whatever their source, and what they took. */
+  repaid(loanId: string): Promise<{ count: number; amount: bigint }>;
   totals(): Promise<{ outstandingPrincipal: bigint; interestEarned: bigint; acceptedPrincipal: bigint; depositExcess: bigint }>;
 }
 
@@ -248,17 +251,30 @@ export const loanStore: LoanStore = {
     return Promise.all(rows.map(async (r) => ({ loan: (await opened(r.loan))!, dealState: r.dealState ?? null })));
   },
 
-  async closeUndelivered(id, tx, note, now) {
+  async closeUndelivered(id, tx, note, now, written) {
     const current = await loanStore.byId(id);
     if (!current) return null;
     const sealed = await sealRow(keys(), 'deal_loans', { id, borrowerId: current.borrowerId, note });
-    const [r] = await db.update(schema.dealLoans).set({
-      status: 'CANCELLED', closedAt: now, updatedAt: now, note: (sealed as unknown as { note: string | null }).note,
-    }).where(and(
-      eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...OUTSTANDING]), isNull(schema.dealLoans.deliveredAt),
-      tx === null ? isNull(schema.dealLoans.disburseTx) : eq(schema.dealLoans.disburseTx, tx),
-    )).returning();
-    return opened(r);
+    return db.transaction(async (q) => {
+      const [r] = await q.update(schema.dealLoans).set({
+        status: 'CANCELLED', closedAt: now, updatedAt: now, note: (sealed as unknown as { note: string | null }).note,
+      }).where(and(
+        eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...OUTSTANDING]), isNull(schema.dealLoans.deliveredAt),
+        // Money repaid on a loan never lent is an operator's to return: such a loan is never cancelled here.
+        sql`NOT EXISTS (SELECT 1 FROM loan_repayments r WHERE r.loan_id = ${schema.dealLoans.id})`,
+        tx === null ? isNull(schema.dealLoans.disburseTx) : eq(schema.dealLoans.disburseTx, tx),
+      )).returning();
+      if (!r) return null;
+      await written(q);
+      return opened(r);
+    });
+  },
+
+  async repaid(loanId) {
+    const [r] = await db.select({
+      count: sql<string>`count(*)`, amount: sql<string>`coalesce(sum(${schema.loanRepayments.amount}::numeric), 0)`,
+    }).from(schema.loanRepayments).where(eq(schema.loanRepayments.loanId, loanId));
+    return { count: Number(r?.count ?? 0), amount: whole(r?.amount) };
   },
 
   async totals() {
@@ -338,12 +354,18 @@ export interface NewRepayment {
   at: Date;
 }
 
+/**
+ * The repayment, and its loan's updated_at moved on in the same transaction: its created_at is the moment it was
+ * computed at, before the commit, so the compliance pass (compliance/record.ts staleComplianceDeals) reads the
+ * loan's change instead.
+ */
 export async function insertRepayment(tx: LedgerTx, r: NewRepayment): Promise<LoanRepayment> {
   const [row] = await tx.insert(schema.loanRepayments).values({
     ...(r.id ? { id: r.id } : {}), loanId: r.loanId, amount: r.amount.toString(), interestPart: r.interestPart.toString(),
     principalPart: r.principalPart.toString(), excess: r.excess.toString(), source: r.source, ref: r.ref,
     transfer: r.transfer, tx: r.tx, createdAt: r.at,
   }).returning();
+  await tx.update(schema.dealLoans).set({ updatedAt: new Date() }).where(eq(schema.dealLoans.id, r.loanId));
   return repaymentFromRow(row);
 }
 

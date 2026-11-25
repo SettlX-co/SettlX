@@ -1,8 +1,9 @@
 import { hotBalance, hotWallet, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
 import type { DealRepository } from '../deal.repository';
+import { keyAddress } from '../securex/seats';
 import type { DisburseDeps } from './disburse';
-import { lenderPaidIn, lenderWallet } from './lender-wallet';
-import { recordDepositRepayment } from './repay';
+import { lenderPaidIn, lenderStanding, lenderWallet } from './lender-wallet';
+import { loanDeliveredTo, recordDepositRepayment } from './repay';
 import {
   claimRepaymentTransfer, finishRepaymentTransfer, loanStore, markLoanDelivered, recordRepaymentTransfer, repaymentsToTransfer,
   requeueRepaymentTransfer, unrecordedLoanDeposits,
@@ -33,7 +34,7 @@ export function liveDisburseDeps(
     lender: lw && {
       balance: () => hotBalance(lw),
       delivered: (tx, to) => lenderPaidIn(lw, tx, to),
-      standing: (s) => transferStanding(lw, s),
+      standing: (s) => lenderStanding(lw, s),
       held: async (tx) => (await lw.provider.getTransaction(tx)) !== null,
       pendingNonce: () => lw.provider.getTransactionCount(lw.address, 'pending'),
       send: (to, amount, record, nonce) => transferFromHotRecorded(lw, to, amount, record, { nonce }),
@@ -47,19 +48,32 @@ export function liveDisburseDeps(
 
 /**
  * The loans pass (loans/tick.ts), from railsTick. A loan paid out whose transfer never landed is read on the lender
- * wallet; without one, nothing can be read and it is left as it is.
+ * wallet; without one, nothing can be read and it is left as it is. Its audits that go with a change are written in
+ * that change's transaction (recordAuditWithin).
  */
-export function liveLoansTickDeps(repo: Audit, log: (m: string, d?: unknown) => void): LoansTickDeps {
+export function liveLoansTickDeps(
+  repo: Pick<DealRepository, 'recordAudit' | 'recordAuditWithin' | 'platformAuditHas' | 'dealSigningKey'>,
+  log: (m: string, d?: unknown) => void,
+): LoansTickDeps {
   const lw = lenderWallet();
   return {
     markOverdue: (now) => loanStore.markOverdue(now),
     cancelStale: () => loanStore.cancelStale(),
     undelivered: () => loanStore.undelivered(),
-    standing: lw && ((s) => transferStanding(lw, s)),
-    closeUndelivered: (id, tx, note, now) => loanStore.closeUndelivered(id, tx, note, now),
+    standing: lw && ((s) => lenderStanding(lw, s)),
+    // The buyer's deal address, read from their deal key: gone once the deal is erased, and then nothing is marked.
+    markIfDelivered: async (loan) => {
+      const address = keyAddress((await repo.dealSigningKey(loan.borrowerId, loan.dealId))?.publicKeyJwk as any);
+      return address ? loanDeliveredTo(address)(loan) : false;
+    },
+    repaid: (loanId) => loanStore.repaid(loanId),
+    audited: (type, match) => repo.platformAuditHas(type, match),
+    closeUndelivered: (id, tx, note, now, audit) => loanStore.closeUndelivered(
+      id, tx, note, now, (q) => repo.recordAuditWithin(q, null, 'system', 'LOAN_DISBURSE_FAILED_CLOSED', audit),
+    ),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),
     unrecordedDeposits: () => unrecordedLoanDeposits(),
-    recordDeposit: (c, now) => recordDepositRepayment(c, now),
+    recordDeposit: (c, now) => recordDepositRepayment(c, (q, type, payload) => repo.recordAuditWithin(q, null, 'system', type, payload), now),
     transfers: liveTransferDeps(log),
     audit: loanAudit(repo),
     now: () => new Date(),

@@ -255,20 +255,41 @@ describe('repayFromPublicReturn', () => {
 });
 
 describe('recordDepositRepayment', () => {
+  /** The deposit's audits, each with its type and the transaction it was written in. */
+  const typed: Array<[unknown, string, Record<string, unknown>]> = [];
+  const depositAudit = async (tx: unknown, type: string, payload: Record<string, unknown>) => { typed.push([tx, type, payload]); };
+  beforeEach(() => { typed.length = 0; });
+
   it('records a deposit to the lender wallet once, capped at what is owed; the rest is its excess; nothing to transfer', async () => {
-    expect(await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30 + 5n, mintTx: '0xm' }, at(30)))
+    expect(await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30 + 5n, mintTx: '0xm' }, depositAudit, at(30)))
       .toEqual({ amount: OWED_30, excess: 5n });
     expect(mockDb.repayments).toEqual([expect.objectContaining({ source: 'DEPOSIT', ref: 'deposit:dep1', transfer: 'NONE', tx: '0xm', createdAt: at(30) })]);
     expect(mockDb.closed).toEqual([{ id: 'l1', at: at(30) }]);
-    expect(await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30 + 5n, mintTx: '0xm' }, at(31)))
+    expect(await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30 + 5n, mintTx: '0xm' }, depositAudit, at(31)))
       .toEqual({ amount: OWED_30, excess: 5n });
     expect(mockDb.repayments).toHaveLength(1);
   });
 
+  it('writes its LOAN_REPAID and LOAN_DEPOSIT_EXCESS in its own transaction, once', async () => {
+    await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30 + 5n, mintTx: '0xm' }, depositAudit, at(30));
+    await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30 + 5n, mintTx: '0xm' }, depositAudit, at(31));
+    expect(typed).toEqual([
+      ['TX', 'LOAN_REPAID', { loanId: 'l1', dealId: 'd1', source: 'DEPOSIT', amount: OWED_30.toString(), ref: 'deposit:dep1' }],
+      ['TX', 'LOAN_DEPOSIT_EXCESS', { loanId: 'l1', dealId: 'd1', depositRef: 'dep1', excess: '5' }],
+    ]);
+  });
+
   it('keeps all of a deposit for a loan with nothing owed as its excess', async () => {
     mockDb.loan = loan({ status: 'REPAID' });
-    expect(await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep2', net: 9n, mintTx: null }, at(30))).toEqual({ amount: 0n, excess: 9n });
+    expect(await recordDepositRepayment({ loanId: 'l1', depositRef: 'dep2', net: 9n, mintTx: null }, depositAudit, at(30))).toEqual({ amount: 0n, excess: 9n });
     expect(mockDb.repayments[0]).toMatchObject({ amount: 0n, interestPart: 0n, principalPart: 0n, excess: 9n });
+    expect(typed.map((t) => t[1])).toEqual(['LOAN_DEPOSIT_EXCESS']);
+  });
+
+  it('records nothing when its audit cannot be written: the transaction rolls back and the deposit comes back next pass', async () => {
+    const failing = async () => { throw new Error('db down'); };
+    await expect(recordDepositRepayment({ loanId: 'l1', depositRef: 'dep1', net: OWED_30, mintTx: '0xm' }, failing, at(30)))
+      .rejects.toThrow('db down');
   });
 });
 

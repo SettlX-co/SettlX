@@ -1,4 +1,4 @@
-import { hotWallet, securexWalletFromKey, walletPaidIn, type HotWallet } from '../accounts/hot-wallet';
+import { hotWallet, securexWalletFromKey, transferStanding, walletPaidIn, type HotWallet } from '../accounts/hot-wallet';
 import { secretOrUndefined } from '../secrets';
 
 /**
@@ -13,6 +13,17 @@ import { secretOrUndefined } from '../secrets';
  * be a single, consistent node, not a load-balanced set whose backends can
  * lag one another (a lagging one could show a nonce taken and no receipt, and
  * a mined transfer would read as never sent).
+ *
+ * Runbook: SECUREX_LENDER_KEY is never rotated while any loan is DISBURSED or
+ * OVERDUE and not seen delivered (SELECT id FROM deal_loans WHERE status IN
+ * ('DISBURSED', 'OVERDUE') AND delivered_at IS NULL must return nothing).
+ * A loan's transfer is judged by its nonce against the lender address's own
+ * count: read with another key, a transfer the old key signed that a node
+ * still holds would read FAILED, be sent afresh by the funding or cancelled
+ * by the loans pass, and could then land as well. lenderStanding refuses a
+ * transfer the node shows signed by another key, but a node that has dropped
+ * it from its pool cannot tell. Rotate only once every such loan is delivered
+ * or closed.
  */
 let cached: HotWallet | null | undefined;
 
@@ -36,3 +47,20 @@ export const lendingEnabled = (): boolean => lenderWallet() !== null;
  * deal address never counts as paying it, and no log range is scanned.
  */
 export const lenderPaidIn = (lw: HotWallet, tx: string, to: string): Promise<bigint> => walletPaidIn(lw, tx, to);
+
+/**
+ * How a loan's written-down transfer stands (accounts/hot-wallet.ts
+ * transferStanding), once the node shows it signed by this lender key: one
+ * signed by another (a rotated SECUREX_LENDER_KEY) throws, since this key's
+ * nonce count says nothing of it and FAILED could be read wrongly. One the
+ * node no longer holds is read as before (see the runbook note above).
+ */
+export async function lenderStanding(lw: HotWallet, s: { tx: string; nonce: number }): Promise<'MINED' | 'PENDING' | 'FAILED'> {
+  const sent = await lw.provider.getTransaction(s.tx);
+  if (sent && sent.from.toLowerCase() !== lw.address.toLowerCase()) {
+    throw new Error(
+      `the loan transfer ${s.tx} was signed by another lender key (${sent.from}): its standing cannot be read with this one; SettlX must look at it`,
+    );
+  }
+  return transferStanding(lw, s);
+}

@@ -55,6 +55,9 @@ export type LoanDelivered = (loan: DealLoan) => Promise<boolean>;
 /** Writes the LOAN_REPAID audit in the repayment's transaction (DealRepository.recordAuditWithin, dealId null). */
 export type RepaymentAudit = (tx: LedgerTx, payload: Record<string, unknown>) => Promise<void>;
 
+/** Writes a deposit's audit, LOAN_REPAID or LOAN_DEPOSIT_EXCESS, in its transaction (DealRepository.recordAuditWithin, dealId null). */
+export type DepositAudit = (tx: LedgerTx, type: 'LOAN_REPAID' | 'LOAN_DEPOSIT_EXCESS', payload: Record<string, unknown>) => Promise<void>;
+
 /** What an automatic repayment needs from its caller. */
 export interface ReturnHooks {
   delivered: LoanDelivered;
@@ -222,9 +225,11 @@ export async function repayFromPublicReturn(
  * A deposit minted to the lender wallet for a loan: recorded once (ref
  * deposit:<deposit ref>), capped at what is owed when it lands; the rest is
  * its excess, for an operator to return. Nothing to transfer: it is there.
+ * Its LOAN_REPAID, and its LOAN_DEPOSIT_EXCESS when it brought more, are
+ * written in its own transaction: committed with it, or not at all.
  */
 export async function recordDepositRepayment(
-  c: { loanId: string; depositRef: string; net: bigint; mintTx: string | null }, now = new Date(),
+  c: { loanId: string; depositRef: string; net: bigint; mintTx: string | null }, audit: DepositAudit, now = new Date(),
 ): Promise<{ amount: bigint; excess: bigint }> {
   return db.transaction(async (tx) => {
     const ref = `deposit:${c.depositRef}`;
@@ -241,6 +246,9 @@ export async function recordDepositRepayment(
       excess: c.net - amount, source: 'DEPOSIT', ref, transfer: 'NONE', tx: c.mintTx, at,
     });
     if (plan?.closes) await closeLoanIn(tx, loan.id, at);
-    return { amount, excess: c.net - amount };
+    const excess = c.net - amount;
+    if (amount > 0n) await audit(tx, 'LOAN_REPAID', { loanId: loan.id, dealId: loan.dealId, source: 'DEPOSIT', amount: amount.toString(), ref });
+    if (excess > 0n) await audit(tx, 'LOAN_DEPOSIT_EXCESS', { loanId: loan.id, dealId: loan.dealId, depositRef: c.depositRef, excess: excess.toString() });
+    return { amount, excess };
   });
 }

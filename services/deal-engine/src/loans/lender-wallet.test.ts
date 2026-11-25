@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import type { HotWallet } from '../accounts/hot-wallet';
-import { lenderPaidIn } from './lender-wallet';
+import { lenderPaidIn, lenderStanding } from './lender-wallet';
 
 /**
  * What one lender transaction paid a deal address: read from that
@@ -58,5 +58,32 @@ describe('what a lender transaction paid a deal address', () => {
       '0xdis': { status: 1, logs: [] },
     });
     expect(await lenderPaidIn(lw, '0xdis', BUYER)).toBe(0n);
+  });
+});
+
+describe('how a loan transfer stands, read with the lender wallet', () => {
+  const OLD_KEY = ethers.getAddress('0x' + 'a0'.repeat(20));
+  function node(sentFrom: string | null, receipt: { status: number } | null, latestNonce: number): HotWallet {
+    return {
+      address: LENDER,
+      chainId: 90210,
+      token: { getAddress: async () => TOKEN, interface: iface },
+      provider: {
+        getTransaction: async () => (sentFrom ? { from: sentFrom } : null),
+        getTransactionReceipt: async () => (receipt ? { ...receipt, logs: [] } : null),
+        getTransactionCount: async () => latestNonce,
+      },
+    } as unknown as HotWallet;
+  }
+
+  it('reads it as the hot wallet module does when this lender key signed it, or the node no longer holds it', async () => {
+    expect(await lenderStanding(node(LENDER, { status: 1 }, 8), { tx: '0xdis', nonce: 7 })).toBe('MINED');
+    expect(await lenderStanding(node(LENDER, null, 7), { tx: '0xdis', nonce: 7 })).toBe('PENDING');
+    expect(await lenderStanding(node(null, null, 9), { tx: '0xdis', nonce: 7 })).toBe('FAILED');
+  });
+
+  it('refuses to read one another lender key signed: its nonce is not this key\'s, so FAILED could be read wrongly', async () => {
+    // A rotated SECUREX_LENDER_KEY: the new key's count is past the old transfer's nonce, which may still land.
+    await expect(lenderStanding(node(OLD_KEY, null, 9), { tx: '0xdis', nonce: 7 })).rejects.toThrow(/another lender key/);
   });
 });
