@@ -156,4 +156,22 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
     }
     return reply.send(await d.repo.get(link.purchaseDealId));
   });
+
+  /**
+   * The trader forwards a purchase document to the sale (spec §3): the web app warns first that it may name the
+   * supplier. Only the purchase's buyer (the trader), only while the link stands.
+   */
+  app.post('/v1/deals/:id/documents/:docId/forward', { preHandler: d.requireAuth }, async (req, reply) => {
+    const u = (req as any).user;
+    const { id, docId } = req.params as any;
+    if (!UUID_RE.test(String(id)) || !UUID_RE.test(String(docId))) return reply.code(404).send({ error: 'not_found' });
+    const purchase = await d.loadDealForCaller(req, reply, String(id));
+    if (!purchase) return;
+    if (purchase.b2bRole !== 'PURCHASE' || u?.role !== 'CUSTOMER' || u.userId !== purchase.buyerId) return reply.code(404).send({ error: 'not_found' });
+    const link = await d.repo.linkOfPurchase(purchase.id);
+    if (!link || link.state === 'CANCELLED') return reply.code(404).send({ error: 'not_found' });
+    const copy = await d.repo.forwardDocument(purchase.id, String(docId), link.saleDealId, u.userId);
+    if (!copy) return reply.code(404).send({ error: 'document not found' });
+    return reply.code(201).send(copy);
+  });
 }

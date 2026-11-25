@@ -2308,6 +2308,46 @@ export class DealRepository {
     return l ?? null;
   }
 
+  /** A pair as b2b/view.ts reads it, from either of its deals; null when the deal has no link. */
+  async b2bLinkRead(dealId: string): Promise<import('./b2b/view').LinkRead | null> {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(or(
+        and(eq(schema.dealLinks.saleDealId, dealId), sql`${schema.dealLinks.state} <> 'CANCELLED'`),
+        eq(schema.dealLinks.purchaseDealId, dealId),
+      )).limit(1);
+    if (!link) return null;
+    const [sale] = await db.select().from(schema.deals).where(eq(schema.deals.id, link.saleDealId));
+    const [purchase] = await db.select({ id: schema.deals.id, state: schema.deals.state }).from(schema.deals)
+      .where(eq(schema.deals.id, link.purchaseDealId));
+    if (!sale || !purchase) return null;
+    const m = schema.milestones;
+    const [saleMs, purchaseMs, payouts] = await Promise.all([
+      db.select({ seq: m.seq, pct: m.pct, state: m.state }).from(m).where(eq(m.dealId, sale.id)).orderBy(asc(m.seq)),
+      db.select({ seq: m.seq, state: m.state, trancheAmount: m.trancheAmount }).from(m).where(eq(m.dealId, purchase.id)).orderBy(asc(m.seq)),
+      db.select().from(schema.b2bSupplierPayouts).where(eq(schema.b2bSupplierPayouts.linkId, link.id)).orderBy(asc(schema.b2bSupplierPayouts.seq)),
+    ]);
+    return {
+      link: { id: link.id, saleDealId: link.saleDealId, purchaseDealId: link.purchaseDealId, traderId: link.traderId, state: link.state, supplierChannel: link.supplierChannel },
+      sale: { id: sale.id, state: sale.state, totalAmount: String(sale.totalAmount), privacy: sale.privacy, rail: sale.rail, chain: sale.chain ?? null, milestones: saleMs },
+      purchase: { id: purchase.id, state: purchase.state, milestones: purchaseMs.map((x) => ({ ...x, trancheAmount: x.trancheAmount == null ? null : String(x.trancheAmount) })) },
+      payouts: payouts.map((p) => ({ seq: p.seq, amount: p.amount, status: p.status, channel: p.channel })),
+    };
+  }
+
+  /**
+   * The trader forwards one of the purchase's documents to the sale (spec §3 "Documents"): a new row on the sale,
+   * sealed under the sale's own key, with the same SHA-256. deal_documents keeps no file, only its name and hash.
+   */
+  async forwardDocument(purchaseId: string, docId: string, saleId: string, actor: string) {
+    const [row] = await db.select().from(schema.dealDocuments)
+      .where(and(eq(schema.dealDocuments.id, docId), eq(schema.dealDocuments.dealId, purchaseId))).limit(1);
+    if (!row) return null;
+    const doc = (await openRow(keys(), 'deal_documents', row))!;
+    const copy = await this.addDocument(saleId, { filename: doc.filename, sha256: doc.sha256, uploadedBy: actor });
+    await this.writeAudit(purchaseId, actor, 'B2B_DOCUMENT_FORWARDED', { documentId: docId, sha256: doc.sha256 });
+    return copy;
+  }
+
   /** New amounts for a purchase the supplier sent back (DRAFT only), and its total. False when it is not DRAFT. */
   async replacePurchaseAmounts(purchaseId: string, lines: PurchaseLine[], total: string): Promise<boolean> {
     return db.transaction(async (tx) => {

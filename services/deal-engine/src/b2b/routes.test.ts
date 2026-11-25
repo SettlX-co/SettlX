@@ -161,3 +161,43 @@ describe('POST /v1/deals/:id/purchase', () => {
     expect(w.calls).toContainEqual(['cancel', 'purchase-1']);
   });
 });
+
+describe('POST /v1/deals/:id/documents/:docId/forward', () => {
+  const PURCHASE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+  const DOC_ID = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';
+
+  function world(over: { caller?: string; role?: string | null; link?: unknown; copy?: unknown } = {}) {
+    const calls: unknown[] = [];
+    const deps = {
+      repo: {
+        linkOfPurchase: async () => (over.link === undefined ? { saleDealId: 'sale-1', state: 'ACTIVE' } : over.link),
+        forwardDocument: async (...a: unknown[]) => { calls.push(a); return over.copy === undefined ? { id: 'copy-1' } : over.copy; },
+      },
+      requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: over.caller ?? 'trader' }; },
+      requireSettlx: async () => {}, requireStepUp: async () => true, personView: async () => ({}),
+      loadDealForCaller: async () => ({ id: PURCHASE_ID, buyerId: 'trader', sellerId: 'supplier', b2bRole: over.role === undefined ? 'PURCHASE' : over.role }),
+      decimals: async () => 6, newReference: () => 'r', emptyContext: {},
+    } as unknown as B2bRouteDeps;
+    return { deps, calls };
+  }
+  async function forward(deps: B2bRouteDeps) {
+    const app = Fastify();
+    registerB2bRoutes(app, deps);
+    const res = await app.inject({ method: 'POST', url: `/v1/deals/${PURCHASE_ID}/documents/${DOC_ID}/forward`, payload: {} });
+    await app.close();
+    return res;
+  }
+
+  it('copies the document to the sale for the trader', async () => {
+    const w = world();
+    const res = await forward(w.deps);
+    expect(res.statusCode).toBe(201);
+    expect(w.calls).toEqual([[PURCHASE_ID, DOC_ID, 'sale-1', 'trader']]);
+  });
+  it('is not found for the supplier, for a deal that is not a purchase, for a cancelled link, or a document of another deal', async () => {
+    expect((await forward(world({ caller: 'supplier' }).deps)).statusCode).toBe(404);
+    expect((await forward(world({ role: null }).deps)).statusCode).toBe(404);
+    expect((await forward(world({ link: { saleDealId: 'sale-1', state: 'CANCELLED' } }).deps)).statusCode).toBe(404);
+    expect((await forward(world({ copy: null }).deps)).statusCode).toBe(404);
+  });
+});

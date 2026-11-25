@@ -89,6 +89,7 @@ import {
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
 import { partyAllows } from './b2b/trader';
+import { b2bExtras, hidesSellerMoney, type Viewer } from './b2b/view';
 import { checkPurchaseAccept, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal } from './b2b/lifecycle';
 import { PURCHASE_NOT_ACCEPTED, sendRefusal } from './b2b/refusals';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
@@ -1659,6 +1660,28 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
   return reply.code(403).send({ error: 'forbidden' });
 });
 
+/** Who is reading a deal, for what b2b/view.ts lets them see. */
+function viewerOf(u: any, deal: any): Viewer {
+  if (u?.role === 'OPERATOR') return u.institution === 'SETTLX' ? 'SETTLX' : 'OTHER';
+  if (u?.userId && u.userId === deal.buyerId) return 'BUYER';
+  if (u?.userId && u.userId === deal.sellerId) return 'SELLER';
+  return 'OTHER';
+}
+
+/** A back-to-back deal's fee lines and pair view (b2b/view.ts); the inspection outcomes come from the sale's orders. */
+async function b2bDealExtras(deal: any, viewer: Viewer) {
+  const read = await repo.b2bLinkRead(deal.id);
+  const verdicts = new Map<number, string | null>();
+  if (read && deal.b2bRole === 'PURCHASE') {
+    for (const o of await inspectionStore.ordersOf(read.link.saleDealId)) verdicts.set(o.milestoneSeq, o.verdict ?? verdicts.get(o.milestoneSeq) ?? null);
+  }
+  const decimals = read ? (await securexEnv()).decimals : 6;
+  return b2bExtras({
+    deal: { id: deal.id, b2bRole: deal.b2bRole ?? null, totalAmount: String(deal.totalAmount), feeBps: Number(deal.feeBps), b2bFeeBps: Number(deal.b2bFeeBps ?? 0) },
+    viewer, read, decimals, verdicts,
+  });
+}
+
 app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   // An erased deal has no parties left to check against and nothing to
@@ -1679,9 +1702,14 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const buyerTotalDue = deal.bufferLocation === 'ESCROW'
     ? Number(deal.totalAmount) + Number(bufferAmount)
     : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
+  // A back-to-back deal: the fee on two lines, and what this viewer sees of the pair (b2b/view.ts).
+  const pair = deal.b2bRole ? await b2bDealExtras(deal, viewerOf((req as any).user, deal)) : null;
   return {
     ...deal,
-    feeAmount,
+    feeAmount: pair ? pair.fee.feeAmount : feeAmount,
+    b2bFeeAmount: pair ? pair.fee.b2bFeeAmount : '0',
+    backToBack: pair?.backToBack ?? false,
+    ...(pair?.b2b ? { b2b: pair.b2b } : {}),
     bufferAmount,
     sellerPayout: Number(deal.totalAmount).toFixed(7),
     buyerTotalDue: buyerTotalDue.toFixed(7),
@@ -1746,11 +1774,14 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const env = await securexEnv();
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.listPublicPayouts(id);
+  // On a back-to-back sale the end buyer sees their own refunds only (b2b/view.ts hidesSellerMoney).
+  const hide = hidesSellerMoney(viewerOf((req as any).user, deal) === 'BUYER' ? 'BUYER' : null, deal.b2bRole);
+  const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
   return reply.send({
     network: deal.chain ?? null,
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
-    waitingForWallet: await publicMoneyWaitingForWallet(deal),
-    payouts: rows.map((w) => ({
+    waitingForWallet: (await publicMoneyWaitingForWallet(deal)).filter((w) => !hide || w.party === 'BUYER'),
+    payouts: shown.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
       // HELD: the wallet cannot receive, or the payment itself keeps failing.
@@ -5384,7 +5415,7 @@ async function dealWire(deal: any, viewer: 'SELLER' | 'BUYER' | null) {
       id: a.id, amount: String(a.amount), issued: a.issued ? ethers.formatUnits(BigInt(a.issued), decimals) : null,
       valueDate: String(a.valueDate), bankRef: a.bankRef, issuedAt: iso(a.issuedAt), createdAt: iso(a.createdAt)!,
     })),
-    orders: orders.map((o) => ({
+    orders: (hidesSellerMoney(viewer, deal.b2bRole) ? orders.filter((o) => o.party === 'BUYER') : orders).map((o) => ({
       id: o.id, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
       gross: ethers.formatUnits(BigInt(o.gross), decimals), fee: ethers.formatUnits(BigInt(o.fee), decimals),
       net: baseToMoney(BigInt(o.net), decimals),
