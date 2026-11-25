@@ -224,7 +224,7 @@ Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
 
 | Method | Route | What it does |
 |---|---|---|
-| GET | `/v1/account` | Balance, every movement (`entries`: `DEPOSIT`, `DEAL_FUND`, `DEAL_RETURN`, `WITHDRAW`, `WITHDRAW_REVERSED`, `DEVNET_TOPUP`), open and credited deposits, withdrawals, the rails and fees. |
+| GET | `/v1/account` | Balance, every movement (`entries`: `DEPOSIT`, `DEAL_FUND`, `DEAL_RETURN`, `WITHDRAW`, `WITHDRAW_REVERSED`, `DEVNET_TOPUP`, and with the trade-finance features `B2B_SUPPLIER` and `LOAN_REPAY`), open and credited deposits, withdrawals, the rails and fees. |
 | POST | `/v1/account/deposits` | `{ network, amount }`: open a deposit address on that chain for the amount the company will send (Stellar: a fresh account; Ethereum: a reference for `DepositEscrow`). Credited less 0.2% once the payment is final. Re-screens the company first (`KYC_REQUIRED`, `SCREENING_REVIEW`, `SCREENING_UNAVAILABLE`). |
 | POST | `/v1/account/deposits/:depositId/devnet-pay` | Devnet only: make the deposit from SettlX's test USDC. |
 | POST | `/v1/account/devnet-topup` | Devnet only: 10,000 of test money into the account, with no deposit behind it. |
@@ -328,6 +328,116 @@ Refusal codes of this part, besides the per-route ones above:
   transfer with no deal are refused. `GET /v1/account` answers an empty account.
 - `PUBLIC_FUNDING_NOT_READY` (`409`): a public deal is not funded yet (finalise,
   deposits, bank transfers for it, the legacy escrow and inspection steps).
+
+## Back-to-back deals
+
+A trader sells to an end buyer (the **sale**) and buys from a supplier (the
+**purchase**), with one escrow: the sale's. See
+`docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md` and
+`Technical Architecture.md`, *Trade finance*. Every refusal is `{ error, code? }`.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| PUT | `/v1/admin/people/:userId/trader` | SettlX operator | `{ trader }`, true or false. Grants or removes the trader status; step-up `admin-trader` bound to the person and the direction, asked only when it changes. `409 TRADER_KYC_REQUIRED` to grant without approved KYC; `409 TRADER_HAS_OPEN_PAIRS` to remove while a pair is not closed; `404` without a customer account. Audited as `CUSTOMER_TRADER_CHANGED`. Returns the person's page. |
+| POST | `/v1/deals/:id/purchase` | the sale's seller | `{ supplierId, assetDescription?, amounts: [{ seq, amount }] }`, one amount per sale milestone, money with at most two decimals. Creates the purchase deal (DRAFT, private, no fee, the sale's rail and currency), links it, and sets the sale's back-to-back fee. `201` with the purchase. Refusals, in this order: `409 B2B_SALE_NOT_LINKABLE` (the sale is not a PROPOSED SecureX deal without a live link, or is itself a purchase), `403 TRADER_REQUIRED`, `409 B2B_SUPPLIER_INVALID` (the supplier is the end buyer, the trader, or nobody), `400 B2B_MILESTONES_MISMATCH`, `400` for an amount that is not money, `409 B2B_MARGIN_NEGATIVE` (an amount is 0 or above the sale's tranche for that milestone), `409 CURRENCY_NOT_OFFERED` (a fiat sale's supplier holds no bank account in the currency). `404` to anyone but the sale's seller. Audited on the platform log as `B2B_LINKED`. The trader then submits the purchase with `POST /v1/deals/:id/submit`. |
+| PUT | `/v1/deals/:id/purchase` | the sale's seller | `{ amounts }`: new amounts for a purchase the supplier sent back to DRAFT, checked as at creation. `409` once the supplier has it again. |
+| POST | `/v1/deals/:id/documents/:docId/forward` | the purchase's buyer (the trader) | Copies a purchase document to the sale: a new supporting-document row on the sale with the same filename and SHA-256, sealed under the sale's key; audited `B2B_DOCUMENT_FORWARDED` in the purchase's history. `201` with the copy; `404` to anyone else, and once the link is cancelled. The web app first warns that the document may name the supplier. |
+| POST | `/v1/deals/:id/milestones/:seq/resolve` | SettlX operator | Closes the dispute on a purchase milestone, which goes back to its earlier state; step-up `b2b-resolve`. No money moves. `409` when the milestone is not disputed; `404` on a deal that is not a purchase. |
+| POST | `/v1/admin/deals/:id/milestones/:seq/record-release` | SettlX operator | `{ txHash }`. Records a sale release the escrow made whose bookkeeping failed (alarm `B2B_RELEASE_UNRECORDED`): the milestone RELEASED and the supplier's payout `DUE`. Only when the chain, read failing closed, shows the milestone's release nonce spent and the escrow's releases to the seller covering it (`409 B2B_RELEASE_NOT_ON_CHAIN` otherwise), and `txHash` is that milestone's release of this sale (`409 B2B_RELEASE_TX_MISMATCH`). Step-up `b2b-record-release`. `409` when already recorded; `502` when the chain cannot be read or the bookkeeping fails. Audited `B2B_RELEASE_RECORDED_BY_OPERATOR`. |
+
+**Existing routes on a pair.**
+
+- `GET /v1/deals/:id` carries `feeAmount` (the base fee) and `b2bFeeAmount` (the
+  back-to-back fee, zero on an ordinary deal) on every deal, and `backToBack: true` on
+  a sale. The trader and SettlX also get `b2b`: on the sale, the purchase's id and
+  state, the link's state, the supplier's channel, the margin per milestone and the
+  supplier payouts; on the purchase, the same with the sale's id and state. The
+  supplier gets `b2b` on the purchase only: `covered` (the sale is active or
+  completed), the chain their wallet must be on, their channel, the payouts, and per
+  milestone `saleStatus` (`WAITING`, `RELEASED`, `PAID`, `REFUNDED`) and
+  `inspectionOutcome`; never a sale amount, name or id. The end buyer gets no `b2b`.
+- `POST /v1/deals/:id/accept` on a purchase (the supplier): no escrow signature and no
+  mode match, the payout channel instead: `sellerBankAccountId` on a fiat sale
+  (`BANK_ACCOUNT_REQUIRED`, `BANK_ACCOUNT_UNVERIFIED`); nothing for a private supplier
+  on a crypto sale (their SecureX account); `sellerPayoutWallet` and `chain` for a
+  public supplier (`WALLET_INVALID_FOR_CHAIN`; on a public sale, the sale's chain).
+- `POST /v1/deals/:id/accept` on a linked sale (the trader): `409
+  B2B_PURCHASE_NOT_ACCEPTED` until the supplier has accepted, and on a private sale
+  `409 B2B_RETURN_PERMIT_REQUIRED` without the return permit (a public sale asks for
+  the payout permit, `PAYOUT_PERMIT_REQUIRED`).
+- `POST /v1/deals/:id/cancel` on a purchase (the trader): allowed while the sale is
+  DRAFT or PROPOSED, undoing the link and the fee (`B2B_UNLINKED` on the platform
+  log); `409 B2B_PAIR_LOCKED` once the trader has accepted the sale; `409
+  DEAL_NOT_CANCELLABLE` once the pair is active.
+- Release `propose|cosign` on a sale milestone whose purchase milestone is disputed:
+  SettlX's approval is refused `409 B2B_PURCHASE_DISPUTED`, and so is the trader's
+  once SettlX has approved; the end buyer is told only `409 B2B_RELEASE_HELD`.
+- On a purchase, the routes that need an escrow or a deal address answer `409
+  B2B_PURCHASE_MANAGED`: the milestones edit, terms, finalise and refund
+  `propose|cosign`, milestone release `propose|cosign`, deal-key registration,
+  deposits, the return permit and withdrawals.
+- The trader's withdrawal from a sale's deal address is refused `403
+  B2B_SALE_WITHDRAWAL_REFUSED`: the split collects that address.
+- `GET|POST /v1/deals/:id/documents` (supporting documents) answer `404` to anyone
+  who may not see the deal; only its buyer or seller adds one (`403` to anyone else,
+  operators included; `409` on an erased deal).
+- `GET|PUT /v1/admin/fees` carry `b2bFeeBps` (0–1000, default 100), set by key like
+  the deal fees. The fee a sale takes is capped so its whole fee stays within 10%.
+- `GET /v1/account` entries include `B2B_SUPPLIER` (a supplier's share of a sale
+  tranche).
+
+## Deal loans
+
+SettlX finances part of a crypto deal's price from its own lender wallet
+(`SECUREX_LENDER_KEY`), never client money. See
+`docs/superpowers/specs/2026-11-24-deal-loans-design.md` and `Technical
+Architecture.md`, *Trade finance*. Amounts are display strings in the token's units.
+Without a lender wallet, or with one whose key is the hot wallet's, the routes marked
+† answer `503 LENDING_DISABLED`.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | `/v1/deals/:id/loan` | the deal's buyer, SettlX operator | `{ enabled, canRequest, maxAmount, maxPct, maxTermDays, networks, devnet, loan, deposits }`: the live loan, or else the last one declined with SettlX's reason, and the repayment deposits opened. `403` to anyone else on the deal. |
+| POST | `/v1/deals/:id/loan` † | the deal's buyer | `{ amount, termDays }`. `201` with the loan, REQUESTED. Refusals, in this order: `409 LOAN_NOT_FOR_PURCHASE`, `409 LOAN_FIAT_UNSUPPORTED`, `409` (no code) for a deal not settling on SecureX or no longer DRAFT, PROPOSED or ACCEPTED, `409 LOAN_FUNDING_STARTED`, `403 KYC_REQUIRED`, `400` for an amount not above zero, `409 LOAN_TOO_LARGE` (above `loanMaxPct` of the price), `400 LOAN_TERM_INVALID` (outside 1 to `loanMaxTermDays` days), `409 LOAN_EXISTS`, `409 LOAN_OVERDUE_BLOCKS` (the buyer has an overdue loan). Audited `LOAN_REQUESTED`. |
+| POST | `/v1/deals/:id/loan/accept` † | the deal's buyer | `{ principal, aprBps, termDays }`, the offer as read. Step-up `loan-accept` bound to those terms; the acceptance is written under the deal row's lock. `409 LOAN_OFFER_CHANGED` when the offer differs, `409 LOAN_FUNDING_STARTED`, `409` with no offer or a deal past ACCEPTED. |
+| POST | `/v1/deals/:id/loan/cancel` | the deal's buyer | Withdraws a REQUESTED, OFFERED or ACCEPTED loan; an ACCEPTED one only before funding begins (`409 LOAN_FUNDING_STARTED`). |
+| POST | `/v1/loans/:id/repay` † | the borrower, private | `{ amount }`. Debits the account (`LOAN_REPAY`) and queues the transfer to the lender; step-up `loan-repay` bound to the amount. `403 ACCOUNT_SECURE_ONLY` for a public customer, `409 LOAN_NOT_DELIVERED` while the loan is not seen on the deal address, `400 LOAN_AMOUNT_INVALID`, `409 LOAN_OVERPAY` above what is owed, `409 ACCOUNT_SHORT`. `404` to anyone else. |
+| POST | `/v1/loans/:id/repay/deposit` † | the borrower | `{ network, amount? }`. Opens a deposit whose money is minted to the lender wallet; the amount defaults to what is owed a day from now and may not exceed it (`409 LOAN_OVERPAY`). Screens the borrower against the sanctions lists first (`KYC_REQUIRED`, `SCREENING_REVIEW`, `SCREENING_UNAVAILABLE`). `409 LOAN_NOT_DELIVERED`, `400 LOAN_AMOUNT_INVALID`. |
+| POST | `/v1/loans/:id/repay/deposit/:depositId/devnet-pay` | the borrower | Devnet only: SettlX makes the deposit itself. |
+| GET | `/v1/admin/loans?status=` | SettlX operator | The loan queue, every status or those listed (comma-separated), each with its deal's reference and the borrower's name. Loans past their due date are marked OVERDUE first. |
+| POST | `/v1/admin/loans/:id/offer` † | SettlX operator | `{ principal, aprBps, termDays, note? }`: a principal above zero and at most what was asked, a rate of 0–10000 bps a year, a term within the setting. Step-up `loan-offer` bound to the terms. Also revises an offer. `409 LOAN_FUNDING_STARTED`, `400 LOAN_TERM_INVALID`, `400` otherwise. |
+| POST | `/v1/admin/loans/:id/decline` | SettlX operator | `{ note }`, required, at most 1000 characters: the buyer reads it. Step-up `loan-decline`. |
+| POST | `/v1/admin/loans/:id/write-off` | SettlX operator | `{ note }`, required. A DISBURSED or OVERDUE loan becomes WRITTEN_OFF; step-up `loan-write-off`. |
+| GET | `/v1/admin/lending` | SettlX operator | `{ enabled, devnet, lenderAddress, lenderBalance, outstandingPrincipal, interestEarned, acceptedPrincipal, depositExcess }`. |
+| GET | `/v1/admin/lending/settings` | SettlX operator | `{ loanMaxPct, loanMaxTermDays, bounds }`. |
+| PUT | `/v1/admin/lending/settings` | SettlX operator | `{ key, value }`: `loanMaxPct` 0–10000 bps, `loanMaxTermDays` 1–3650. Audited `LENDING_SETTING_CHANGED`. |
+| POST | `/v1/admin/lending/devnet-fund` † | SettlX operator | `{ amount? }` (default 100,000): test money issued to the lender wallet, chain ID 90210 only (`409 RAIL_UNAVAILABLE` elsewhere). |
+
+A loan, as these routes return it: `id`, `dealId`, `status`, `requestedAmount`,
+`principal`, `aprBps`, `termDays`, `interestAtTerm`, the dates, `disburseTx`,
+`principalUnpaid`, `interestUnpaid`, `owed`, `interestPaid`, `repayments` (each with
+its interest and principal parts, `excess`, `source` and transfer state), and `note`
+(to SettlX always, to the buyer only on a declined loan). Every loan event is written
+to the platform log, not the deal's.
+
+**Existing routes with a loan.**
+
+- `GET /v1/deals/:id`, to the buyer and SettlX only, once a loan is ACCEPTED or later:
+  `dealTotalDue` (what `buyerTotalDue` is without a loan), `loanFinanced`
+  (the principal) and `buyerTotalDue`, which then means what the buyer brings
+  (`dealTotalDue` less `loanFinanced`, never below zero). The seller sees the deal as
+  before.
+- The buyer's approval at `finalise/propose|cosign`: the funding permit must have at
+  least 15 minutes left (`400 SIGNATURE_INVALID`), then `409 LOAN_LENDER_SHORT` when the
+  lender wallet cannot pay the accepted loan in (audited and logged) and `503
+  LENDING_DISABLED`. At the funding (`finalise/cosign` meeting the quorum): `409
+  LOAN_LENDER_SHORT`; `409 SIGNATURE_INVALID` when the buyer's permit has under 10
+  minutes left or no longer matches their deal address (an operator is told the buyer
+  must approve again); `409 DEAL_FUND_MISMATCH` when the account was debited for this
+  deal at another amount; `502` when a transfer is not confirmed yet.
+- The deal's deposit amount, `DEPOSIT_PENDING` and `ACCOUNT_SHORT` count only what the
+  buyer brings.
+- `GET /v1/account` entries include `LOAN_REPAY`.
 
 ## Known gaps / TODO
 

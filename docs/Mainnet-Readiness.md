@@ -4,7 +4,7 @@ What has to be true before SettlX moves real money. One line per item, with who
 moves it and where it stands. Update the status in place as things close.
 
 Status: **Open** (not started), **In progress**, **Waiting** (on someone outside
-SettlX), **Done**. Last reviewed 2026-10-28.
+SettlX), **Done**. Last reviewed 2026-11-24.
 
 Sections A to C block mainnet outright. D to F are the work to get there.
 
@@ -23,15 +23,18 @@ Sections A to C block mainnet outright. D to F are the work to get there.
 | A7 | On/off-ramp integration surface and its reconciliation record | Bank | Waiting | Also the API for cash into and out of accounts (F1), and for confirming arrivals on public fiat deals, which the bank's operators do by hand until then. |
 | A8 | An independent arbitration operator, so the second approval on a refund is not the buyer | SettlX | Open | |
 | A9 | Client terms updated for what was built: company accounts, pooled hot wallet, 0.2% each way, split withdrawals, refund window up to 180 days | Counsel | Open | |
+| A10 | Counsel's position on SettlX lending to client companies from its own funds: licence, rate and disclosure rules per market, the loan terms the buyer accepts | Counsel | Open | Deal loans (`services/deal-engine/src/loans/`): SettlX lends from its own lender wallet, never client money; simple interest, actual/365; repaid first from what the financed deal returns. Crypto deals only. |
 
 ## B. Security
 
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
-| B1 | External audit of the contracts: SecureX `DealEscrow`, the bridge token and issuer, the reserve vault and vault registry, the deposit contract, the Soroban escrow | Auditor | Open | Book first: it takes the longest. |
+| B1 | External audit of the contracts: SecureX `DealEscrow`, the bridge token and issuer, the reserve vault and vault registry, the deposit contract, the Soroban escrow | Auditor | Open | Book first: it takes the longest. `DealEscrow` now keeps each operation's nonces in its own domain, keyed by the operation's typehash (per-operation escrow nonces; the engine reads them that way since 2026-11-19): the audit covers that version. |
 | B2 | External review and penetration test of the engine and web app: accounts ledger, withdrawals and stuck payouts, bridge, auth, passkey step-up | Auditor | Open | |
 | B3 | Re-check the August internal assessment: 14 High and 7 Medium findings are still marked open there; mark each fixed or not | Platform | Open | `docs/Security-Assessment-2026-08.md`. Much has changed since; nobody has re-checked. |
 | B4 | Rotate the two original operator passwords in the database | Platform | Open | Outstanding per the assessment, §10.1. |
+| B5 | Post-quantum readiness | Platform | Open | Symmetric encryption (AES-256-GCM) and hashes (SHA-256, keccak-256) are fine. secp256k1, ed25519 and passkey (P-256) signatures are not quantum-safe and follow the chains' and WebAuthn's own migrations. Enable hybrid X25519+ML-KEM TLS on the servers. |
+| B6 | A contract-level split release for back-to-back sales: `DealEscrow` pays the supplier's share straight to the supplier, and an operator path settles a supplier payout left stranded | Platform + auditor | Open | Today the escrow pays each released tranche to the trader's sale deal address and the engine splits it when it collects (`b2b/sale-split.ts`). The trader holds that address's key and could move a released tranche before the collection: the engine refuses the trader's withdrawals and raises `B2B_TRANCHE_DIVERTED`, but this is detection only, with no remedy. A contract change, in B1's scope. |
 
 ## C. Identity checks (KYC / KYB)
 
@@ -60,22 +63,26 @@ any score it likes). A reviewer still makes every decision.
 | D1 | SecureX on at least 4 validators on separate machines, so one can fail without stopping the chain | Platform | Open | Today: one Besu node, the only copy of the ledger. |
 | D2 | Dedicated servers for SettlX | Platform | Open | Today the VPS is shared with BookRunner and Supabase. Its disk was 92% full on 2026-10-28, before the PEP data was added. |
 | D3 | Database backups, chain data backups, and a restore actually tested | Platform | Open | None found on the server. |
-| D4 | Monitoring and alerts: engine, nodes, rails, and the bridge map checks (everything minted is backed, no stuck payouts, hot wallet equals accounts) | Platform | Open | |
+| D4 | Monitoring and alerts: engine, nodes, rails, and the bridge map checks (everything minted is backed, no stuck payouts, hot wallet equals accounts) | Platform | In progress | Built: the custody co-signer's watch of the vaults on each chain, which pages the admin team, and its heartbeat, a dead-man check that pages when its pings stop. Not built: monitoring of the engine, the nodes, the rails and the bridge map checks; the engine's own alarms (e.g. `B2B_TRANCHE_DIVERTED`, `LOAN_LENDER_SHORT`) are written to the platform log and the server log, and nothing pages on them yet. |
 | D5 | Secrets out of `.env` into a key management service or HSM: hot wallet key, compliance root key, deposit seed, JWT secret, column encryption keys | Platform | Open | |
-| D6 | The 2-of-3 vault keys given to three separate holders, on hardware | SettlX | Open | |
+| D6 | The 2-of-3 vault keys given to three separate holders, on hardware | SettlX | In progress | Custody v2 on testnets: each chain's reserves in 2-of-3 vaults with guardians, a co-signer that watches with a heartbeat and alerts; the three keys still to be given to separate holders on hardware. |
 | D7 | Incident runbook: pausing deposits and withdrawals, rotating a compromised key, handling stuck payouts | Platform | Open | |
 | D8 | Each fiat mirror token's admin is a cold key, never the relay (registrar) key: its admin role can grant minting | Platform | Open | `npm run fiat:token` needs `SECUREX_TOKEN_ADMIN_KEY` off the devnet; the registrar key stands in only on chain ID 90210. |
+| D9 | The lender wallet key (`SECUREX_LENDER_KEY`) held like the other platform keys: out of `.env` (D5), its own holder, never the hot wallet's key | Platform | Open | The engine turns lending off when the lender key is the hot wallet's. |
+| D10 | One consistent SecureX node behind `SECUREX_RPC`, not a load-balanced pool | Platform | Open | The back-to-back released-to-seller cursor (`b2b/released.ts`) and the loan transfer receipt checks (`loans/`) assume one node answers them in order. Behind a pool, a lagging backend could hide a release from the cursor, raise a false divert alarm, or show a loan's nonce taken with no receipt. |
+| D11 | Two operating rules for trade finance in the runbook: `SECUREX_LENDER_KEY` is never rotated while any loan is paid out and not seen delivered; a deal's compliance record is frozen at its erasure, so a loan's later repayments are read from `loan_repayments` and the platform log | Platform | Open | The rotation rule and the query that checks it are in `loans/lender-wallet.ts`; neither rule is in `docs/runbooks/` yet. |
 
 ## E. Moving to real networks
 
 | # | Item | Who | Status | Notes |
 |---|---|---|---|---|
-| E1 | Mainnet networks in the code, per section G | Platform | Open | The code knows only `stellar-testnet` and `ethereum-sepolia`. |
+| E1 | Mainnet networks in the code, per section G | Platform | Open | The code knows the testnet EVM chains in its registry (`packages/shared/src/evm-chains.ts`: Ethereum Sepolia, Base Sepolia, Arbitrum Sepolia, OP Sepolia, Avalanche Fuji, Polygon Amoy, BNB testnet) and `stellar-testnet`; no mainnet chain yet. |
 | E2 | Deposit contract and vault registry deployed on each chain | Platform | Open | Vault delays return to the one-hour minimum automatically off test networks. |
 | E3 | A new SecureX chain with its own chain ID (not 90210), fresh secrets, no test data | Platform | Open | |
 | E4 | Confirm every test shortcut is refused on the new chain: test money, simulated deposits and transfers, test USDC, "create a Stellar test account" | Platform | Open | They are gated on chain ID 90210. |
 | E5 | Hot wallet caps and refill thresholds set for real amounts; vaults funded | SettlX + platform | Open | |
 | E6 | Cost of per-deposit receiving addresses on Ethereum: each one is topped up with gas to forward the money | Platform | Open | Free on Sepolia, real ETH on mainnet. Set a minimum deposit, or favour cheaper EVM chains. |
+| E7 | Lender wallet funding and limits: how SettlX's own capital reaches it, a ceiling per loan and in total, who approves a refill | SettlX + platform | Open | `loanMaxPct` (80%) and `loanMaxTermDays` (365) are settings; a short lender wallet refuses funding (`LOAN_LENDER_SHORT`) and is audited. On the devnet it is funded with test money (`POST /v1/admin/lending/devnet-fund`, chain 90210 only). |
 
 ## F. Product work still open
 
@@ -84,6 +91,10 @@ any score it likes). A reviewer still makes every decision.
 | F1 | Cash into and out of company accounts | Platform | Waiting | On the bank's API (A7). |
 | F2 | Record who paid each deposit | Platform | In progress | Separate session; its migration must be 0037 or later (0033 is KYB, 0034, 0035 and 0036 platform modes). |
 | F3 | Emails reaching inboxes, not spam: SPF, DKIM and DMARC on the sending domain | Platform | Open | |
+| F4 | Inspections ordered through Outspection, carried by SettlX's operator; fees charged from the guaranty fund | Platform | Done | An API integration with Outspection is open. |
+| F5 | Back-to-back deals: trader status, a private purchase deal linked to the sale, the supplier paid first when the sale's tranche is collected, a 1% back-to-back fee | Platform | Done | Built and run end to end on the devnet (`src/e2e-b2b.ts`). The contract-level split release is B6. |
+| F6 | Deal loans from SettlX's lender wallet: the operator's offer, paid in at funding, repaid first from the deal's returns, by hand or by deposit | Platform | Done | Crypto deals only: fiat loans are out of scope. Built on the devnet, with an end-to-end script (`src/e2e-loans.ts`). Counsel A10, key D9, funding E7. |
+| F7 | A bound on the platform-log scan that looks for a loan's `LOAN_DISBURSED` (`DealRepository.platformAuditHas`) | Platform | Open | It decrypts every platform-level event of that type on each call: fine on the devnet, slow once the log is large. |
 
 ## G. Chains to bridge
 
@@ -101,7 +112,7 @@ contract and vault registry, a funded gas wallet, and its vaults.
 
 | # | Chain | USDC | Status | Notes |
 |---|---|---|---|---|
-| G1.0 | Generic EVM rail and chain registry | | Open | Unlocks every chain below, and BNB, Metis and Robinhood (G3). Token decimals per chain. |
+| G1.0 | Generic EVM rail and chain registry | | Done | Built 2026-11-13 on testnets: one generic EVM rail driven by a chain registry (`packages/shared/src/evm-chains.ts`: chain ID, confirmations, block time, explorer; each chain's RPC and USDC address set in the environment, the token's decimals read from it); a mainnet chain is a registry entry, a deployment and its vaults. Unlocks every chain below, and BNB, Metis and Robinhood (G3). |
 | G1.1 | Ethereum | Native | Open | Built on Sepolia today. Gas is costly: see E6. |
 | G1.2 | Base | Native | Open | |
 | G1.3 | Arbitrum | Native | Open | |

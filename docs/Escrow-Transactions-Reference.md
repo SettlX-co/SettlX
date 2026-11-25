@@ -15,7 +15,9 @@
 >   paid, because doing so stranded the unspent buffer inside a locked contract.
 > - **SecureX** settles through `DealEscrow.sol` in the private-blockchain repository,
 >   which carries the same price / guaranty-fund / fee model; this document does not
->   cover it.
+>   cover it, except §7.
+> - **Back-to-back deals and deal loans** (November 2026) changed no contract. §7
+>   lists the SecureX transactions they add around `DealEscrow`.
 >
 > Read the sections below as a record of v1, and check any behaviour that matters
 > against the code before relying on it.
@@ -228,3 +230,50 @@ approved" or "already executed" instead of racing.
 2. **Buffer/fee are still `mint`-based, not real debits** — see §3's note.
 3. **No Soroban storage TTL management** — see §2.
 4. **No signer rotation** — see §2.
+
+## 7. Back-to-back deals and deal loans on SecureX (November 2026)
+
+**No contract change.** Both features run on the deployed `DealEscrow`: the same
+`create`, `fund`, `activate`, `release` and refund calls, signed as for any deal.
+What they add are ordinary token transfers on SecureX around the escrow, made by
+the deal engine. Designs: `docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md`
+and `docs/superpowers/specs/2026-11-24-deal-loans-design.md`; the engine's side is in
+`Technical Architecture.md`, *Trade finance*.
+
+### Deal loans
+
+| Transaction | From → to | When | Recorded as |
+|---|---|---|---|
+| Loan disbursement | Lender wallet (`SECUREX_LENDER_KEY`) → buyer's deal address | Inside the funding (`SecurexSettlement.fund`), after the buyer's own part is on the address and just before the escrow pulls the funding; only for what the address still lacks | `deal_loans.disburse_tx` and `disburse_nonce`, written before broadcast; `delivered_at` once its receipt shows it paid the address |
+| Buyer's own part, private buyer | Hot wallet → buyer's deal address | The same funding, first | `DEAL_FUND` account entry, with its hash and nonce (`account_entries.tx_nonce`) written before broadcast |
+| Repayment transfer | Hot wallet → lender wallet | The loans pass, after a repayment from an account or a collection | `loan_repayments.tx` and `tx_nonce`, `transfer` QUEUED → SENDING → DONE |
+| Repayment by deposit | Mint on SecureX → lender wallet | When the rail issues a deposit opened for the loan (`deposit_intents.loan_id`) | `loan_repayments` row, source `DEPOSIT`, `transfer` NONE |
+
+`fund` pulls the price and the guaranty fund from the buyer's deal address in one
+transfer, on the buyer's permit, as for any deal. **The escrow cannot tell borrowed money from the
+buyer's own:** both are on the same address when it pulls. A loan's security is not
+on the chain but in the engine: money the financed deal returns to its buyer (a
+refund, the unused guaranty fund) is collected from the buyer's deal address into
+the hot wallet as for any deal, and the engine pays the loan from it before crediting
+or refunding the buyer.
+
+### Back-to-back deals
+
+- **The fee.** The sale's `fee_bps` is the base deal fee plus the back-to-back part
+  (`deals.b2b_fee_bps`, 1% by default), fixed before the escrow is created. The escrow
+  takes the whole fee in `activate`, out of the guaranty fund, with one `FeePaid`
+  event (which carries no amount), as for any deal.
+- **The supplier's share.** Only the sale has an escrow; the purchase deal holds no
+  money and has no escrow or deal addresses. A sale release pays the whole tranche
+  to the trader's sale deal address: `release` still requires
+  `to == buyer || to == seller`, and the trader is the sale's seller. The supplier's
+  share leaves that address afterwards, when the engine collects it into the hot
+  wallet, as an account credit to a private supplier (`B2B_SUPPLIER`), a payout from
+  the hot wallet to a public supplier's wallet, or a wire order on a fiat sale. None
+  of it passes through the escrow.
+- **The limit.** Between the release and the collection, the released tranche sits on
+  an address whose key the trader holds. The engine refuses the trader's withdrawal
+  from it and raises `B2B_TRANCHE_DIVERTED` if money leaves it other than into the
+  hot wallet, but cannot stop a transfer the trader signs outside the platform. A
+  release that pays the supplier straight from the escrow is a contract change, open
+  in `Mainnet-Readiness.md` (B6).

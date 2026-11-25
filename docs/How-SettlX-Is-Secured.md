@@ -145,6 +145,60 @@ since, and the mismatch is immediately visible.
 Anyone entitled to see a deal can run the check and get a straight yes or no on
 whether the record is intact.
 
+### When SettlX finances part of your deal
+
+A buyer who has a deal but not all the money can ask SettlX to finance part of the
+price. **SettlX lends its own money, never yours or another client's.** Client
+balances sit in SettlX's hot wallet, which must always hold exactly what the clients'
+accounts add up to; a loan comes from a separate lender wallet, with its own key,
+holding SettlX's own capital. If that key were ever set to the hot wallet's, lending
+switches itself off.
+
+- SettlX decides each loan: you ask for an amount and a term, SettlX offers a rate
+  and a term or declines, and you accept the offer with your security key. Interest
+  is simple, at the yearly rate offered, on what you still owe for as long as you
+  owe it; a payment covers interest first.
+- A loan covers part of the price only, never the guaranty fund: you always bring the
+  guaranty fund and the rest of the price yourself.
+- The loan is paid into your deal's own address at the moment the deal is funded,
+  after your own part, and only for what is still missing. The escrow then takes the
+  whole amount as it would take yours; its rules do not change.
+- **Money the deal returns to you repays the loan first**: a refund, or the unused
+  guaranty fund. Only the rest reaches you. You can also repay from your account or
+  by a deposit.
+- **Nobody else learns of the loan.** The seller sees the deal exactly as before.
+  The loan is kept on SettlX's side, between you and SettlX; when the deal is erased,
+  the loan and its repayments stay, as a debt is not erased with the deal's content.
+- Loans are for crypto deals only for now.
+
+### Back-to-back deals: one escrow for a trader's purchase and sale
+
+A trader who buys goods from a supplier and sells them on to an end buyer can run
+both deals through SettlX without putting up cash, as a bank's back-to-back letter of
+credit does. The end buyer funds the escrow of the sale; there is no second escrow.
+
+- **The supplier is paid only when the matching milestone of the sale is released**
+  from its escrow, on two of the three signatures as for any deal, never before. SettlX pays the supplier's
+  share first out of each release and the trader the rest. If the sale is refunded,
+  the supplier is not paid for the milestones that were not released.
+- **Neither outside party learns who the other is or what they pay.** The end buyer
+  sees their own deal and a separate back-to-back fee line (1% on top of the usual
+  fee); the supplier sees their own deal, and for each milestone only whether the
+  sale has released it and the inspection's result, never the sale's amounts, names
+  or reference.
+- The supplier's deal is always private, whatever the supplier's own mode, and is
+  erased when it closes. Its compliance record keeps which sale it served and how the
+  supplier was paid.
+- **One limit, stated plainly.** Each released payment first lands on the trader's
+  address for the sale, whose key the trader holds, and SettlX splits it from there.
+  SettlX refuses any withdrawal the trader asks for from that address and raises an
+  alarm if money leaves it any other way, but it cannot block a transfer the trader
+  signs themselves. Paying the supplier straight from the escrow needs a change to the
+  escrow contract, which is planned before real money moves.
+- On a public crypto deal the supplier's payment is a second payout on the public
+  chain, to a second wallet. Nothing there names anyone, but an observer can see two
+  payouts where an ordinary deal has one.
+
 ---
 
 ## 2. Your information
@@ -386,6 +440,8 @@ Confidence in the above depends on knowing which parts are running.
 | HS code and countries of origin and destination required to open a deal | **Live** |
 | Erasure of a closed private deal's commercial content | **Live on the devnet**, only where compliance records are kept |
 | SecureX ledger readable by the platform alone (no public node access) | **Live** |
+| SettlX financing part of a deal from its own lender wallet, never client money; repaid first from what the deal returns; crypto deals only | **Live on the devnet** |
+| Back-to-back deals: one escrow, the supplier paid first from each released sale milestone, each party seeing only their own deal, the supplier's deal erased at close | **Live on the devnet**. The supplier's share passes through an address the trader holds; paying it straight from the escrow is not built yet |
 | Key custody moved to HSM/KMS | **Planned** |
 
 **The custody row deserves a plain explanation.** Section 1's promise — *SettlX cannot
