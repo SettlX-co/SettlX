@@ -39,6 +39,11 @@ export interface DisburseDeps {
   claim(loanId: string, now: Date): Promise<DealLoan | null>;
   unclaim(loanId: string): Promise<void>;
   record(loanId: string, s: Sent): Promise<void>;
+  /**
+   * The loan's transfer `tx` is read paying the buyer's deal address (loanStore.markLoanDelivered): written on the
+   * loan, so what its buyer gets back repays it without reading the chain again (loans/repay.ts loanDeliveredTo).
+   */
+  markDelivered(loanId: string, tx: string): Promise<void>;
   /** Null when lending is off. */
   lender: null | {
     balance(): Promise<bigint>;
@@ -130,6 +135,14 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     throw new LoanLenderShortError(balance, principal);
   };
 
+  // Delivered (its receipt read, or the send's own awaited): written on the loan. A failed write is not the funding's
+  // concern: the delivery is read from the chain again when the buyer's money comes back (loans/repay.ts).
+  const written = (id: string, tx: string) => d.markDelivered(id, tx).catch(() => undefined);
+  const already = async (): Promise<'already'> => {
+    if (loan.disburseTx) await written(loan.id, loan.disburseTx);
+    return 'already';
+  };
+
   const send = async (l: DealLoan, nonce?: number): Promise<'sent'> => {
     let recorded = false;
     const record = async (s: Sent) => {
@@ -144,6 +157,7 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
     };
     try {
       const tx = await lender.send(buyer, principal, record, nonce);
+      await written(l.id, tx);
       await d.audit('LOAN_DISBURSED', { loanId: l.id, dealId, principal: principal.toString(), tx });
       return 'sent';
     } catch (e) {
@@ -183,16 +197,16 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
   if (loan.status !== 'ACCEPTED') {
     // Claimed by an earlier attempt. Nothing written down: nothing was ever broadcast, so it is sent afresh.
     if (!loan.disburseTx || loan.disburseNonce == null) {
-      if (await stillUnsent()) return 'already';
+      if (await stillUnsent()) return already();
       await lenderHolds();
       return send(loan);
     }
     const s = { tx: loan.disburseTx, nonce: loan.disburseNonce };
     // Did its own transfer reach the buyer's deal address? Read first, so a copy mined meanwhile is never paid twice.
-    if ((await lender.delivered(s.tx, buyer)) >= principal) return 'already';
+    if ((await lender.delivered(s.tx, buyer)) >= principal) return already();
     const standing = await lender.standing(s);
     if (standing === 'MINED') {
-      if ((await lender.delivered(s.tx, buyer)) >= principal) return 'already';
+      if ((await lender.delivered(s.tx, buyer)) >= principal) return already();
       throw new Error(`the loan transfer ${s.tx} was mined and did not pay the deal address: SettlX must look at it`);
     }
     if (standing === 'PENDING') {
@@ -207,7 +221,7 @@ export async function disburseLoan(d: DisburseDeps, dealId: string, buyer: strin
       return send(loan, s.nonce);
     }
     // FAILED: it can never land (reverted, or its nonce went to another transaction): sent afresh, once read again.
-    if (await stillUnsent()) return 'already';
+    if (await stillUnsent()) return already();
     await lenderHolds();
     return send(loan);
   }

@@ -3,7 +3,8 @@ import type { DealRepository } from '../deal.repository';
 import type { DisburseDeps } from './disburse';
 import { lenderPaidIn, lenderWallet } from './lender-wallet';
 import {
-  claimRepaymentTransfer, finishRepaymentTransfer, loanStore, recordRepaymentTransfer, repaymentsToTransfer, requeueRepaymentTransfer,
+  claimRepaymentTransfer, finishRepaymentTransfer, loanStore, markLoanDelivered, recordRepaymentTransfer, repaymentsToTransfer,
+  requeueRepaymentTransfer,
 } from './store';
 import type { RepayTransferDeps } from './transfers';
 
@@ -22,6 +23,7 @@ export function liveDisburseDeps(repo: Audit): DisburseDeps {
     claim: (id, now) => loanStore.claimDisbursement(id, now),
     unclaim: (id) => loanStore.unclaimDisbursement(id),
     record: (id, s) => loanStore.recordDisburseTx(id, s),
+    markDelivered: (id, tx) => markLoanDelivered(id, tx),
     lender: lw && {
       balance: () => hotBalance(lw),
       delivered: (tx, to) => lenderPaidIn(lw, tx, to),

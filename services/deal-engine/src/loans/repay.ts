@@ -6,7 +6,9 @@ import { displayToBase } from '../securex/actions';
 import { allocateRepayment, autoRepayment, loanPosition, type LoanPosition } from './interest';
 import { lenderPaidIn, lenderWallet } from './lender-wallet';
 import { LoanRefused } from './refusals';
-import { closeLoanIn, insertRepayment, loanForUpdate, loanStore, repaymentByRef, repaymentsIn } from './store';
+import {
+  closeLoanIn, insertRepayment, loanForUpdate, loanStore, markLoanDelivered, repaymentByRef, repaymentsIn, repaymentWithDealByRef,
+} from './store';
 import { LOAN_STATUSES, OUTSTANDING, isStatus, type DealLoan, type LoanRepayment } from './types';
 
 /**
@@ -25,7 +27,12 @@ import { LOAN_STATUSES, OUTSTANDING, isStatus, type DealLoan, type LoanRepayment
  * own transfer is seen on the buyer's deal address (loanDeliveredTo): a buyer
  * never repays a principal that did not reach them. That chain read is made
  * before the transaction, never inside it, and the transaction stops when the
- * loan changed in between.
+ * loan changed in between. Once seen, it is written on the loan (delivered_at)
+ * and never read from the chain again.
+ *
+ * An automatic repayment writes its LOAN_REPAID audit (platform-level: the
+ * loan outlives the deal's erasure) in its own transaction: committed with it,
+ * or not at all.
  */
 
 /** The moment a repayment is taken at: now, or the latest repayment's own moment when the clock reads earlier. */
@@ -45,17 +52,32 @@ async function positionIn(tx: LedgerTx, loan: DealLoan, now: Date): Promise<{ po
 /** Whether the loan's principal reached the borrower's deal address: its own written-down transfer, read from its receipt. */
 export type LoanDelivered = (loan: DealLoan) => Promise<boolean>;
 
+/** Writes the LOAN_REPAID audit in the repayment's transaction (DealRepository.recordAuditWithin, dealId null). */
+export type RepaymentAudit = (tx: LedgerTx, payload: Record<string, unknown>) => Promise<void>;
+
+/** What an automatic repayment needs from its caller. */
+export interface ReturnHooks {
+  delivered: LoanDelivered;
+  audit: RepaymentAudit;
+}
+
 /**
- * The live check (loans/lender-wallet.ts lenderPaidIn) against `address`, the
- * buyer's deal address: false when the loan has no transfer written down, or
- * this deployment has no lender wallet to read it with (the money waits).
- * Throws when the node cannot be read.
+ * The live check against `address`, the buyer's deal address: true at once
+ * for a loan already seen delivered (delivered_at, also written by the
+ * disbursement), with or without a lender wallet; otherwise its own transfer's
+ * receipt is read (loans/lender-wallet.ts lenderPaidIn), and written on the
+ * loan when it paid. False when the loan has no transfer written down, or this
+ * deployment has no lender wallet to read it with (the money waits). Throws
+ * when the node cannot be read.
  */
 export function loanDeliveredTo(address: string): LoanDelivered {
   return async (loan) => {
+    if (loan.deliveredAt) return true;
     const lw = lenderWallet();
     if (!lw || !loan.disburseTx || !loan.principal) return false;
-    return (await lenderPaidIn(lw, loan.disburseTx, address)) >= loan.principal;
+    if ((await lenderPaidIn(lw, loan.disburseTx, address)) < loan.principal) return false;
+    await markLoanDelivered(loan.id, loan.disburseTx);
+    return true;
   };
 }
 
@@ -64,6 +86,14 @@ export class LoanReturnWaitingError extends Error {
   constructor(readonly loanId: string) {
     super("the deal's loan is not seen on the buyer's deal address yet: what comes back waits");
     this.name = 'LoanReturnWaitingError';
+  }
+}
+
+/** A collection already repaid to another deal's loan: one deal address shared by two deals. Never paid twice. */
+export class LoanReturnConflictError extends Error {
+  constructor(readonly ref: string, readonly otherDealId: string) {
+    super(`the collection ${ref} already repaid the loan of another deal (${otherDealId}): not repaid again`);
+    this.name = 'LoanReturnConflictError';
   }
 }
 
@@ -113,16 +143,16 @@ export interface ReturnCredit {
  * A DEAL_RETURN credit to a secure party (accounts/sweep.ts), with the loan
  * repaid first when it is the borrower's money coming back from the financed
  * deal: the credit, LOAN_REPAY for the smaller of it and what is owed (ref
- * loan:<collect ref>), and the repayment row, in one transaction. The sweep
+ * loan:<collect ref>), the repayment row and its audit, in one transaction. The sweep
  * hands only the deal's buyer here, never a seller nor a back-to-back sale's
  * trader or supplier split. A credit already recorded does nothing else; one
- * whose loan is not seen on the deal address (`delivered`) is not credited
- * yet (`waiting`).
+ * whose loan is not seen on the deal address (`hooks.delivered`) is not
+ * credited yet (`waiting`).
  */
-export async function creditReturnRepayingLoan(e: Entry, decimals: number, delivered: LoanDelivered, now = new Date()): Promise<ReturnCredit> {
+export async function creditReturnRepayingLoan(e: Entry, decimals: number, hooks: ReturnHooks, now = new Date()): Promise<ReturnCredit> {
   if (await hasEntry(e.kind, e.ref)) return { credited: false };
   const checked = await owedBy(e.dealId, e.userId);
-  if (checked && !(await delivered(checked))) return { credited: false, waiting: true };
+  if (checked && !(await hooks.delivered(checked))) return { credited: false, waiting: true };
   return db.transaction(async (tx): Promise<ReturnCredit> => {
     if (!(await creditWithin(tx, e))) return { credited: false };
     if (!e.dealId) return { credited: true };
@@ -142,6 +172,7 @@ export async function creditReturnRepayingLoan(e: Entry, decimals: number, deliv
       excess: credited - plan.amount, source: 'DEAL_RETURN', ref, transfer: 'QUEUED', tx: e.tx ?? null, at,
     });
     if (plan.closes) await closeLoanIn(tx, loan.id, at);
+    await hooks.audit(tx, { loanId: loan.id, dealId: e.dealId, source: 'DEAL_RETURN', amount: plan.amount.toString(), ref });
     return { credited: true, repaid: { loanId: loan.id, amount: plan.amount, closes: plan.closes } };
   });
 }
@@ -150,19 +181,26 @@ export async function creditReturnRepayingLoan(e: Entry, decimals: number, deliv
  * A public buyer's money collected from their deal address (rails/public-payouts.ts):
  * what is owed goes to the lender, once per collection (ref loan:<collect ref>);
  * the caller refunds the rest. A collection already recorded answers what it took then.
- * Throws LoanReturnWaitingError while the loan is not seen on the deal address (`delivered`):
- * the caller leaves the collection unrecorded and asks again next pass.
+ * Throws LoanReturnWaitingError while the loan is not seen on the deal address (`hooks.delivered`):
+ * the caller leaves the collection unrecorded and asks again next pass. A collection that repaid
+ * another deal's loan (a shared deal address) throws LoanReturnConflictError: it is never repaid twice.
  */
 export async function repayFromPublicReturn(
-  dealId: string, collectRef: string, collected: bigint, delivered: LoanDelivered, now = new Date(),
+  dealId: string, collectRef: string, collected: bigint, hooks: ReturnHooks, now = new Date(),
 ): Promise<{ amount: bigint; loanId: string | null; fresh: boolean }> {
   const ref = `loan:${collectRef}`;
-  const before = await repaymentByRef(db, ref);
+  // What this collection repaid before, of this deal's loan only: another deal's is a shared address, refused.
+  const recorded = async (q: typeof db | LedgerTx) => {
+    const r = await repaymentWithDealByRef(q, ref);
+    if (r && r.dealId !== dealId) throw new LoanReturnConflictError(collectRef, r.dealId);
+    return r?.repayment ?? null;
+  };
+  const before = await recorded(db);
   if (before) return { amount: before.amount, loanId: before.loanId, fresh: false };
   const checked = await owedBy(dealId, null);
-  if (checked && !(await delivered(checked))) throw new LoanReturnWaitingError(checked.id);
+  if (checked && !(await hooks.delivered(checked))) throw new LoanReturnWaitingError(checked.id);
   return db.transaction(async (tx) => {
-    const done = await repaymentByRef(tx, ref);
+    const done = await recorded(tx);
     if (done) return { amount: done.amount, loanId: done.loanId, fresh: false };
     const loan = await loanForUpdate(tx, { dealId }, OUTSTANDING);
     if (!loan) return { amount: 0n, loanId: null, fresh: false };
@@ -175,6 +213,7 @@ export async function repayFromPublicReturn(
       excess: collected - plan.amount, source: 'PUBLIC_RETURN', ref, transfer: 'QUEUED', tx: null, at,
     });
     if (plan.closes) await closeLoanIn(tx, loan.id, at);
+    await hooks.audit(tx, { loanId: loan.id, dealId, source: 'PUBLIC_RETURN', amount: plan.amount.toString(), ref });
     return { amount: plan.amount, loanId: loan.id, fresh: true };
   });
 }

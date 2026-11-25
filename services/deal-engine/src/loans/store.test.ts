@@ -6,9 +6,9 @@ describe('loan rows', () => {
     const l = loanFromRow({
       id: 'l1', dealId: 'd1', borrowerId: 'u1', requestedAmount: '500000000', principal: '400000000', aprBps: 1200, termDays: 30,
       status: 'OFFERED', requestedAt: at, offeredAt: at, offeredBy: 'op1', acceptedAt: null, disbursedAt: null, dueAt: null,
-      closedAt: null, disburseTx: null, disburseNonce: null, note: null, updatedAt: at,
+      closedAt: null, disburseTx: null, disburseNonce: null, deliveredAt: at, note: null, updatedAt: at,
     });
-    expect(l).toMatchObject({ requestedAmount: 500_000_000n, principal: 400_000_000n, aprBps: 1200, status: 'OFFERED', offeredAt: at });
+    expect(l).toMatchObject({ requestedAmount: 500_000_000n, principal: 400_000_000n, aprBps: 1200, status: 'OFFERED', offeredAt: at, deliveredAt: at });
     expect(loanFromRow({ ...({} as any), id: 'l2', requestedAmount: '1', principal: null, termDays: 5, status: 'REQUESTED' }).principal).toBeNull();
   });
   it('reads a repayment', () => {

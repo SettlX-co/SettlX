@@ -383,7 +383,8 @@ export class DealRepository {
     return openRows(keys(), 'audit_events', rows);
   }
 
-  private async writeAudit(dealId: string | null, actor: string, eventType: string, payload: unknown) {
+  /** `q`: the database, or a caller's transaction the event is written in (recordAuditWithin). */
+  private async writeAudit(dealId: string | null, actor: string, eventType: string, payload: unknown, q: typeof db | LedgerTx = db) {
     // An erased deal stays erased: nothing new is written about it.
     if (dealId && (await dealSecretStore.secretFor(dealId)) === 'erased') return;
     // `isNull` for platform-level events, not `eq(col, null)`. SQL `= NULL` is
@@ -391,7 +392,7 @@ export class DealRepository {
     // every platform event a chain root — leaving the log for signups, factor
     // removals and key rotations with no tamper-evidence at all, while looking
     // exactly like a working chain.
-    const [last] = await db.select().from(schema.auditEvents)
+    const [last] = await q.select().from(schema.auditEvents)
         .where(dealId === null ? isNull(schema.auditEvents.dealId) : eq(schema.auditEvents.dealId, dealId))
         .orderBy(desc(schema.auditEvents.id))   // newest first
         .limit(1);
@@ -404,7 +405,7 @@ export class DealRepository {
     // rather than something anyone with database read can check.
     const thisHash = computeHash({ dealId, actor, eventType, payload, prevHash });
     const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId, payload });
-    await db.insert(schema.auditEvents).values({
+    await q.insert(schema.auditEvents).values({
       dealId, actor, eventType, payload: sealed.payload, prevHash, thisHash,
     });
   }
@@ -3437,6 +3438,11 @@ export class DealRepository {
     return this.writeAudit(dealId, actor, eventType, payload);
   }
 
+  /** An audit event written in the caller's transaction `tx`: it commits with the movement it records, or not at all. */
+  async recordAuditWithin(tx: LedgerTx, dealId: string | null, actor: string, eventType: string, payload: unknown) {
+    return this.writeAudit(dealId, actor, eventType, payload, tx);
+  }
+
   /**
    * Whether the platform log (dealId null) already holds an `eventType` event whose payload has every field of
    * `match`. The payload is sealed, so the rows of that type are opened and compared here: an alarm type is rare.
@@ -3933,19 +3939,32 @@ export class DealRepository {
     return rows.length > 0;
   }
 
-  /** The deal whose public payout row holds this collect reference, if any. */
+  /**
+   * The deal whose public payout row holds this collect reference, if any; else the deal whose loan a public buyer's
+   * collection under it repaid (loan_repayments PUBLIC_RETURN, ref loan:<collect ref>; one repaid in full has no
+   * payout row): a collection is only ever one deal's (loans/repay.ts).
+   */
   async collectRefOwner(ref: string): Promise<string | null> {
     const [row] = await db.select({ dealId: schema.securexWithdrawals.dealId }).from(schema.securexWithdrawals)
       .where(eq(schema.securexWithdrawals.collectRef, ref)).limit(1);
-    return row?.dealId ?? null;
+    if (row?.dealId) return row.dealId;
+    const loans = await db.execute(sql`
+      SELECT l.deal_id FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
+      WHERE r.ref = ${`loan:${ref}`} AND r.source = 'PUBLIC_RETURN' LIMIT 1`);
+    return (loans as unknown as Array<{ deal_id: string }>)[0]?.deal_id ?? null;
   }
 
-  /** Which of these transfer refs are already a public payout's collect reference. */
+  /**
+   * Which of these transfer refs are already a public deal's: a payout's collect reference, or a public buyer's
+   * collection that repaid a deal loan (in full it has no payout row). The secure sweep never credits them.
+   */
   async publicCollectRefsAmong(refs: string[]): Promise<Set<string>> {
     if (!refs.length) return new Set();
     const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
       .where(inArray(schema.securexWithdrawals.collectRef, refs));
-    return new Set(rows.map((r) => r.ref!));
+    const repaid = await db.select({ ref: schema.loanRepayments.ref }).from(schema.loanRepayments)
+      .where(and(eq(schema.loanRepayments.source, 'PUBLIC_RETURN'), inArray(schema.loanRepayments.ref, refs.map((r) => `loan:${r}`))));
+    return new Set([...rows.map((r) => r.ref!), ...repaid.map((r) => r.ref.slice('loan:'.length))]);
   }
 
   /** Which of these transfer refs the account ledger already holds as DEAL_RETURN credits. */

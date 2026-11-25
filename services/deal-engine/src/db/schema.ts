@@ -1399,6 +1399,8 @@ export const dealLoans = pgTable('deal_loans', {
   closedAt: timestamp('closed_at', { withTimezone: true }),
   disburseTx: text('disburse_tx'),
   disburseNonce: integer('disburse_nonce'),
+  /** Once disburse_tx is read paying the buyer's deal address (its receipt): returns repay the loan without reading the chain again. */
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   note: text('note'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({

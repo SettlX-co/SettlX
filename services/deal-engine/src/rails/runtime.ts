@@ -17,7 +17,7 @@ import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
 } from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
-import { loanDeliveredTo, repayFromPublicReturn } from '../loans/repay';
+import { loanDeliveredTo, LoanReturnWaitingError, repayFromPublicReturn } from '../loans/repay';
 import { collectRefsRepaid } from '../loans/store';
 import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
@@ -305,17 +305,20 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, decimal
     },
     // A public back-to-back sale's split (b2b/): the repository's context and transaction, the chain in the USDC mirror.
     b2b: hw && cfg ? { ...liveSaleSplitRepo(repo), ...liveSaleSplitChain(hw, cfg.escrow, cfg.token), decimals } : undefined,
-    // Deal loans (loans/repay.ts): a financed deal's buyer repays SettlX first from what comes back. Audited
-    // platform-level: the loan outlives the deal's erasure.
+    // Deal loans (loans/repay.ts): a financed deal's buyer repays SettlX first from what comes back. LOAN_REPAID is
+    // written platform-level (the loan outlives the deal's erasure), in the repayment's own transaction.
     loans: {
       repayFromReturn: async (dealId, collectRef, amount, buyerAddress) => {
-        const r = await repayFromPublicReturn(dealId, collectRef, amount, loanDeliveredTo(buyerAddress));
-        if (r.fresh) {
-          await repo.recordAudit(null, 'system', 'LOAN_REPAID', {
-            loanId: r.loanId, dealId, source: 'PUBLIC_RETURN', amount: r.amount.toString(), ref: `loan:${collectRef}`,
-          }).catch((e: unknown) => log('LOAN_REPAID audit not written', { loanId: r.loanId, error: String(e) }));
+        try {
+          const r = await repayFromPublicReturn(dealId, collectRef, amount, {
+            delivered: loanDeliveredTo(buyerAddress),
+            audit: (tx, payload) => repo.recordAuditWithin(tx, null, 'system', 'LOAN_REPAID', payload),
+          });
+          return r.amount;
+        } catch (e) {
+          if (e instanceof LoanReturnWaitingError) return 'waiting';
+          throw e;
         }
-        return r.amount;
       },
       collectRefsRepaid: (dealId) => collectRefsRepaid(dealId),
     },

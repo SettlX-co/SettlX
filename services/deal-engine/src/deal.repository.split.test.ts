@@ -261,6 +261,34 @@ describe("a public crypto deal's reserve rows", () => {
   });
 });
 
+describe('a collection held by a deal loan, for the cross-deal guards (one deal address shared by two deals)', () => {
+  it("counts a public buyer's collection that repaid a loan as a public deal's, so the secure sweep never credits it", async () => {
+    queue.push([{ ref: '0xa:0' }], [{ ref: 'loan:0xb:1' }]);
+    expect(await repo.publicCollectRefsAmong(['0xa:0', '0xb:1', '0xc:2'])).toEqual(new Set(['0xa:0', '0xb:1']));
+    expect(reads.map((r) => r.table)).toEqual(['securexWithdrawals', 'loanRepayments']);
+    expect(readWheres[1]).toEqual({ op: 'and', args: [
+      { op: 'eq', args: ['loanRepayments.source', 'PUBLIC_RETURN'] },
+      { op: 'inArray', args: ['loanRepayments.ref', ['loan:0xa:0', 'loan:0xb:1', 'loan:0xc:2']] },
+    ] });
+  });
+
+  it('names the deal whose loan a collection repaid, when no payout row holds it', async () => {
+    queue.push([]);
+    executed.push([{ deal_id: 'd-loan' }]);
+    expect(await repo.collectRefOwner('0xb:1')).toBe('d-loan');
+    const { PgDialect } = jest.requireActual('drizzle-orm/pg-core');
+    const q = new PgDialect().sqlToQuery(queries[0]);
+    expect((q.sql as string).replace(/\s+/g, ' ')).toContain("FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id WHERE r.ref = $1 AND r.source = 'PUBLIC_RETURN'");
+    expect(q.params).toEqual(['loan:0xb:1']);
+  });
+
+  it("names the payout row's deal first, without asking the loans", async () => {
+    queue.push([{ dealId: 'd-pay' }]);
+    expect(await repo.collectRefOwner('0xa:0')).toBe('d-pay');
+    expect(queries).toEqual([]);
+  });
+});
+
 describe('linking a purchase to its sale', () => {
   it('refuses a purchase deal as the sale, read on its locked row, and writes nothing', async () => {
     // The route checked it too: a purchase whose supplier is a trader must never become a sale meanwhile.

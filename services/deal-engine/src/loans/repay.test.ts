@@ -15,6 +15,12 @@ const mockDb = {
   lender: null as null | { address: string },
   paid: new Map<string, bigint>(),
   reads: [] as string[],
+  /** The deal each recorded repayment's loan finances (default the test loan's, d1). */
+  repaymentDeal: new Map<string, string>(),
+  /** Loans persisted as delivered: [loan id, the transfer read]. */
+  marked: [] as Array<[string, string]>,
+  /** LOAN_REPAID audits written, with the transaction each was written in. */
+  audits: [] as Array<[unknown, Record<string, unknown>]>,
 };
 
 jest.mock('../db/client', () => ({ db: { transaction: async (fn: (tx: unknown) => unknown) => fn('TX') } }));
@@ -42,6 +48,11 @@ jest.mock('./store', () => ({
   },
   repaymentsIn: async () => [...mockDb.repayments],
   repaymentByRef: async (_q: unknown, ref: string) => mockDb.repayments.find((r) => r.ref === ref) ?? null,
+  repaymentWithDealByRef: async (_q: unknown, ref: string) => {
+    const repayment = mockDb.repayments.find((r) => r.ref === ref);
+    return repayment ? { repayment, dealId: mockDb.repaymentDeal.get(ref) ?? 'd1' } : null;
+  },
+  markLoanDelivered: async (id: string, tx: string) => { mockDb.marked.push([id, tx]); },
   insertRepayment: async (_tx: unknown, r: any) => {
     const row: LoanRepayment = {
       id: r.id ?? `r${mockDb.repayments.length + 1}`, loanId: r.loanId, amount: r.amount, interestPart: r.interestPart,
@@ -63,7 +74,7 @@ jest.mock('./lender-wallet', () => ({
 
 import { loanPosition } from './interest';
 import {
-  creditReturnRepayingLoan, loanDeliveredTo, LoanReturnWaitingError, recordDepositRepayment, repayFromAccount, repayFromPublicReturn,
+  creditReturnRepayingLoan, loanDeliveredTo, LoanReturnConflictError, LoanReturnWaitingError, recordDepositRepayment, repayFromAccount, repayFromPublicReturn,
   repaymentMoment,
 } from './repay';
 
@@ -75,14 +86,15 @@ function loan(over: Partial<DealLoan> = {}): DealLoan {
   return {
     id: 'l1', dealId: 'd1', borrowerId: 'u-buyer', requestedAmount: 1_000_000_000n, principal: 1_000_000_000n, aprBps: 1200, termDays: 90,
     status: 'DISBURSED', requestedAt: T0, offeredAt: T0, offeredBy: 'op', acceptedAt: T0, disbursedAt: T0, dueAt: at(90),
-    closedAt: null, disburseTx: '0xloan', disburseNonce: 1, note: null, ...over,
+    closedAt: null, disburseTx: '0xloan', disburseNonce: 1, deliveredAt: null, note: null, ...over,
   };
 }
 /** 30 days of 12% on 1,000: 9.863013 tokens. */
 const INTEREST_30 = 9_863_013n;
 const OWED_30 = 1_000_000_000n + INTEREST_30;
-const delivered = async () => true;
-const undelivered = async () => false;
+const audit = async (tx: unknown, payload: Record<string, unknown>) => { mockDb.audits.push([tx, payload]); };
+const delivered = { delivered: async () => true, audit };
+const undelivered = { delivered: async () => false, audit };
 
 beforeEach(() => {
   mockDb.loan = loan();
@@ -93,6 +105,9 @@ beforeEach(() => {
   mockDb.lender = null;
   mockDb.paid.clear();
   mockDb.reads = [];
+  mockDb.repaymentDeal.clear();
+  mockDb.marked = [];
+  mockDb.audits = [];
 });
 
 const owedAt = (when: Date) => loanPosition(mockDb.loan!, mockDb.repayments, when).owed;
@@ -163,6 +178,8 @@ describe('creditReturnRepayingLoan', () => {
     })]);
     expect(mockDb.closed).toEqual([{ id: 'l1', at: at(30) }]);
     expect(owedAt(at(30))).toBe(0n);
+    // LOAN_REPAID is written in the repayment's own transaction: committed with it, or not at all.
+    expect(mockDb.audits).toEqual([['TX', { loanId: 'l1', dealId: 'd1', source: 'DEAL_RETURN', amount: OWED_30.toString(), ref: 'loan:0xc:1' }]]);
   });
 
   it('takes all of a return smaller than what is owed, and leaves the loan open', async () => {
@@ -175,7 +192,7 @@ describe('creditReturnRepayingLoan', () => {
   it('does nothing more for a return credited before: no loan read, no chain read', async () => {
     await creditReturnRepayingLoan(ret('300.0'), 6, delivered, at(30));
     mockDb.reads = [];
-    expect(await creditReturnRepayingLoan(ret('300.0'), 6, async () => { throw new Error('no chain read'); }, at(31))).toEqual({ credited: false });
+    expect(await creditReturnRepayingLoan(ret('300.0'), 6, { delivered: async () => { throw new Error('no chain read'); }, audit }, at(31))).toEqual({ credited: false });
     expect(mockDb.reads).toEqual([]);
     expect(mockDb.repayments).toHaveLength(1);
   });
@@ -187,6 +204,7 @@ describe('creditReturnRepayingLoan', () => {
     expect(await creditReturnRepayingLoan(ret('7.0', { userId: 'u-seller', ref: '0xs:1' }), 6, undelivered, at(30))).toEqual({ credited: true });
     expect(mockDb.repayments).toEqual([]);
     expect(mockDb.entries.map((e) => e.kind)).toEqual(['DEAL_RETURN', 'DEAL_RETURN']);
+    expect(mockDb.audits).toEqual([]);
   });
 
   it('waits, crediting nothing, while the loan is not seen on the deal address: the buyer never repays money they did not get', async () => {
@@ -212,7 +230,16 @@ describe('repayFromPublicReturn', () => {
       source: 'PUBLIC_RETURN', ref: 'loan:0xp:0', excess: 1_200_000_000n - OWED_30, transfer: 'QUEUED', createdAt: at(30),
     })]);
     expect(mockDb.closed).toEqual([{ id: 'l1', at: at(30) }]);
+    expect(mockDb.audits).toEqual([['TX', { loanId: 'l1', dealId: 'd1', source: 'PUBLIC_RETURN', amount: OWED_30.toString(), ref: 'loan:0xp:0' }]]);
     expect(await repayFromPublicReturn('d1', '0xp:0', 1_200_000_000n, delivered, at(31))).toEqual({ amount: OWED_30, loanId: 'l1', fresh: false });
+    expect(mockDb.repayments).toHaveLength(1);
+    expect(mockDb.audits).toHaveLength(1);
+  });
+
+  it("never reads another deal's repayment of the same collection as this deal's: a shared deal address is refused", async () => {
+    await repayFromPublicReturn('d1', '0xp:0', 1_200_000_000n, delivered, at(30));
+    mockDb.repaymentDeal.set('loan:0xp:0', 'd-other');
+    await expect(repayFromPublicReturn('d1', '0xp:0', 1_200_000_000n, delivered, at(31))).rejects.toBeInstanceOf(LoanReturnConflictError);
     expect(mockDb.repayments).toHaveLength(1);
   });
 
@@ -253,7 +280,17 @@ describe('loanDeliveredTo', () => {
     expect(await seen(loan({ disburseTx: null }))).toBe(false);
     mockDb.paid.set('0xloan>0xBuyerAddr', 999_999_999n);
     expect(await seen(loan())).toBe(false);
+    expect(mockDb.marked).toEqual([]);
     mockDb.paid.set('0xloan>0xBuyerAddr', 1_000_000_000n);
     expect(await seen(loan())).toBe(true);
+    // Proven once, kept: written on the loan against that transfer.
+    expect(mockDb.marked).toEqual([['l1', '0xloan']]);
+  });
+
+  it('answers a loan already seen delivered without the chain, even with no lender wallet left on this deployment', async () => {
+    mockDb.lender = null;
+    expect(await loanDeliveredTo('0xBuyerAddr')(loan({ deliveredAt: at(0) }))).toBe(true);
+    expect(mockDb.reads).toEqual([]);
+    expect(mockDb.marked).toEqual([]);
   });
 });

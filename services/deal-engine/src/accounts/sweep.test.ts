@@ -37,12 +37,18 @@ const viaLoan: Array<{ userId: string; kind: string; ref: string }> = [];
 const loanWaits = new Set<string>();
 const loanRepays = new Map<string, bigint>();
 jest.mock('../loans/repay', () => ({
-  creditReturnRepayingLoan: async (e: { userId: string; kind: string; ref: string }, _decimals: number, seen: string) => {
-    viaLoan.push({ ...e, seen } as typeof e);
+  creditReturnRepayingLoan: async (
+    e: { userId: string; kind: string; ref: string; dealId: string }, _decimals: number,
+    hooks: { delivered: string; audit: (tx: unknown, p: Record<string, unknown>) => Promise<void> },
+  ) => {
+    viaLoan.push({ ...e, seen: hooks.delivered } as typeof e);
     if (loanWaits.has(e.ref)) return { credited: false, waiting: true };
     credits.push(e);
     const amount = loanRepays.get(e.ref);
-    return amount ? { credited: true, repaid: { loanId: 'loan-1', amount, closes: false } } : { credited: true };
+    if (!amount) return { credited: true };
+    // As the real one: the audit is written in the repayment's own transaction.
+    await hooks.audit('TX', { loanId: 'loan-1', dealId: e.dealId, source: 'DEAL_RETURN', amount: amount.toString(), ref: `loan:${e.ref}` });
+    return { credited: true, repaid: { loanId: 'loan-1', amount, closes: false } };
   },
   // The real one reads the loan's own transfer to this address; here, the address it was asked about.
   loanDeliveredTo: (address: string) => address,
@@ -59,7 +65,7 @@ function key(dealId: string, privacy: string, address: string, subject = 'u-sell
   };
 }
 
-const audits: Array<{ dealId: string | null; type: string; payload: any }> = [];
+const audits: Array<{ dealId: string | null; type: string; payload: any; tx?: unknown }> = [];
 const publicRefs = new Set<string>();
 const pendingTopUps = new Set<string>();
 function repo(keys: unknown[]) {
@@ -70,6 +76,7 @@ function repo(keys: unknown[]) {
     closeDealKey: async () => {},
     publicCollectRefsAmong: async (refs: string[]) => new Set(refs.filter((r) => publicRefs.has(r))),
     recordAudit: async (dealId: string | null, _a: string, type: string, payload: unknown) => { audits.push({ dealId, type, payload }); },
+    recordAuditWithin: async (tx: unknown, dealId: string | null, _a: string, type: string, payload: unknown) => { audits.push({ dealId, type, payload, tx }); },
     hasPendingTopUp: async (dealId: string) => pendingTopUps.has(dealId),
   } as any;
 }
@@ -146,7 +153,17 @@ describe('accountsTick', () => {
     loanRepays.set('0xb:0', 250n);
     await accountsTick(repo([key('sec', 'SECURE', '0xSecureBuyer', 'u-buyer')]), 6, () => {});
     expect(viaLoan).toEqual([expect.objectContaining({ ref: '0xb:0', seen: '0xSecureBuyer' })]);
-    expect(audits).toEqual([{ dealId: null, type: 'LOAN_REPAID', payload: { loanId: 'loan-1', dealId: 'sec', source: 'DEAL_RETURN', amount: '250', ref: 'loan:0xb:0' } }]);
+    expect(audits).toEqual([{ dealId: null, type: 'LOAN_REPAID', payload: { loanId: 'loan-1', dealId: 'sec', source: 'DEAL_RETURN', amount: '250', ref: 'loan:0xb:0' }, tx: 'TX' }]);
+  });
+
+  it("never credits, nor repays a loan from, a buyer's collection a public deal's loan already took: one address shared by two deals", async () => {
+    // publicCollectRefsAmong counts a public buyer's collection that repaid a loan (deal.repository.ts).
+    transfers.set('0xSharedBuyer', [{ ref: '0xl:0', tx: '0xl', amount: 300n }]);
+    publicRefs.add('0xl:0');
+    await accountsTick(repo([key('sec3', 'SECURE', '0xSharedBuyer', 'u-buyer')]), 6, () => {});
+    expect(viaLoan).toEqual([]);
+    expect(credits).toEqual([]);
+    expect(audits.map((a) => [a.type, a.payload.ref])).toEqual([['DEAL_RETURN_CONFLICT', '0xl:0']]);
   });
 
   it("leaves a buyer's return uncredited, and the address open, while the deal's loan is not seen on it; credits it once it is", async () => {

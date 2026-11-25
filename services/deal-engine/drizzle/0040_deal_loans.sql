@@ -2,7 +2,8 @@
 -- from its own lender wallet (SECUREX_LENDER_KEY), never client money. One loan per deal at most, except declined or
 -- cancelled ones. Amounts are the SecureX token's base units, as text. principal, apr_bps are set by the operator's
 -- offer; term_days is the buyer's ask, then the offer's. DISBURSED is claimed before the lender's transfer is sent
--- (disburse_tx and disburse_nonce written before it is broadcast); due_at = disbursed_at + term_days. note is the
+-- (disburse_tx and disburse_nonce written before it is broadcast), delivered_at once that transfer is read paying the
+-- buyer's deal address (its receipt), never cleared; due_at = disbursed_at + term_days. note is the
 -- operator's (a decline's reason, a write-off's), sealed under the borrower's key: the loan outlives the deal's
 -- erasure, so nothing here is under the deal's key, and eraseDeal leaves both tables alone.
 CREATE TABLE deal_loans (
@@ -23,6 +24,7 @@ CREATE TABLE deal_loans (
   closed_at timestamptz,
   disburse_tx text,
   disburse_nonce integer,
+  delivered_at timestamptz,
   note text,
   updated_at timestamptz NOT NULL DEFAULT now()
 );

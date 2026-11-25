@@ -24,7 +24,7 @@ const NOW = new Date('2026-12-01T00:00:00Z');
 const loan = (over: Partial<DealLoan> = {}): DealLoan => ({
   id: 'l1', dealId: 'd1', borrowerId: 'u1', requestedAmount: 500n, principal: 500n, aprBps: 1200, termDays: 30, status: 'ACCEPTED',
   requestedAt: NOW, offeredAt: NOW, offeredBy: 'op', acceptedAt: NOW, disbursedAt: null, dueAt: null, closedAt: null,
-  disburseTx: null, disburseNonce: null, note: null, ...over,
+  disburseTx: null, disburseNonce: null, deliveredAt: null, note: null, ...over,
 });
 
 function gate(l: DealLoan | null, balance: bigint | null) {

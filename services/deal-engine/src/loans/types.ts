@@ -42,6 +42,8 @@ export interface DealLoan {
   closedAt: Date | null;
   disburseTx: string | null;
   disburseNonce: number | null;
+  /** When disburseTx was read paying the buyer's deal address (its receipt); null until then. Never cleared. */
+  deliveredAt: Date | null;
   note: string | null;
 }
 

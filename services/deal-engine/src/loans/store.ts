@@ -25,7 +25,7 @@ export function loanFromRow(r: LoanRow): DealLoan {
     aprBps: r.aprBps ?? null, termDays: r.termDays, status: r.status as LoanStatus,
     requestedAt: r.requestedAt, offeredAt: r.offeredAt ?? null, offeredBy: r.offeredBy ?? null, acceptedAt: r.acceptedAt ?? null,
     disbursedAt: r.disbursedAt ?? null, dueAt: r.dueAt ?? null, closedAt: r.closedAt ?? null,
-    disburseTx: r.disburseTx ?? null, disburseNonce: r.disburseNonce ?? null, note: r.note ?? null,
+    disburseTx: r.disburseTx ?? null, disburseNonce: r.disburseNonce ?? null, deliveredAt: r.deliveredAt ?? null, note: r.note ?? null,
   };
 }
 
@@ -269,6 +269,30 @@ export async function repaymentsIn(q: Q, loanId: string): Promise<LoanRepayment[
 export async function repaymentByRef(q: Q, ref: string): Promise<LoanRepayment | null> {
   const [r] = await q.select().from(schema.loanRepayments).where(eq(schema.loanRepayments.ref, ref)).limit(1);
   return r ? repaymentFromRow(r) : null;
+}
+
+/** The repayment recorded under `ref`, with the deal its loan finances: a collect ref is only ever one deal's. */
+export async function repaymentWithDealByRef(q: Q, ref: string): Promise<{ repayment: LoanRepayment; dealId: string } | null> {
+  const [r] = await q.select({ repayment: schema.loanRepayments, dealId: schema.dealLoans.dealId }).from(schema.loanRepayments)
+    .innerJoin(schema.dealLoans, eq(schema.dealLoans.id, schema.loanRepayments.loanId))
+    .where(eq(schema.loanRepayments.ref, ref)).limit(1);
+  return r ? { repayment: repaymentFromRow(r.repayment), dealId: r.dealId } : null;
+}
+
+/**
+ * The loan's transfer `tx` was read paying the buyer's deal address: written once, against that transfer only (a
+ * loan whose transfer was replaced since is left alone). Returns then repay it without reading the chain again.
+ */
+export async function markLoanDelivered(id: string, tx: string, at = new Date()): Promise<void> {
+  await db.update(schema.dealLoans).set({ deliveredAt: at })
+    .where(and(eq(schema.dealLoans.id, id), eq(schema.dealLoans.disburseTx, tx), isNull(schema.dealLoans.deliveredAt)));
+}
+
+/** Deals whose loan is owed and not seen delivered: what their buyers get back waits on it (loans/waiting.ts). */
+export async function dealsWithUndeliveredLoans(): Promise<Set<string>> {
+  const rows = await db.select({ dealId: schema.dealLoans.dealId }).from(schema.dealLoans)
+    .where(and(inArray(schema.dealLoans.status, [...OUTSTANDING]), isNull(schema.dealLoans.deliveredAt)));
+  return new Set(rows.map((r) => r.dealId));
 }
 
 export interface NewRepayment {

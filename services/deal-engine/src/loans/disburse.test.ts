@@ -10,7 +10,7 @@ function base(over: Partial<DealLoan> = {}): DealLoan {
   return {
     id: 'l1', dealId: 'd1', borrowerId: 'u1', requestedAmount: 500n, principal: 500n, aprBps: 1200, termDays: 30, status: 'ACCEPTED',
     requestedAt: NOW, offeredAt: NOW, offeredBy: 'op', acceptedAt: NOW, disbursedAt: null, dueAt: null, closedAt: null,
-    disburseTx: null, disburseNonce: null, note: null, ...over,
+    disburseTx: null, disburseNonce: null, deliveredAt: null, note: null, ...over,
   };
 }
 const claimed = (over: Partial<DealLoan> = {}) => base({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 7, ...over });
@@ -34,6 +34,8 @@ function world(loan: DealLoan | null, opts: {
   const state = {
     loan, sent: [] as Array<[string, bigint]>, nonces: [] as Array<number | undefined>, audits: [] as string[], unclaimed: 0,
     asked: [] as string[], pauses: [] as number[], reads: 0,
+    /** Loans written down as delivered: [loan id, the transfer]. */
+    delivered: [] as Array<[string, string]>,
   };
   const d: DisburseDeps = {
     loan: async () => { state.reads++; return state.reads > 1 && opts.rereadAs ? opts.rereadAs : state.loan; },
@@ -42,6 +44,7 @@ function world(loan: DealLoan | null, opts: {
     claim: async (_id, now) => (state.loan?.status === 'ACCEPTED' ? (state.loan = { ...state.loan, status: 'DISBURSED', disbursedAt: now }) : null),
     unclaim: async () => { state.unclaimed++; if (state.loan && !state.loan.disburseTx) state.loan = { ...state.loan, status: 'ACCEPTED' }; },
     record: async (_id, s) => { state.loan = { ...state.loan!, disburseTx: s.tx, disburseNonce: s.nonce }; },
+    markDelivered: async (id, tx) => { state.delivered.push([id, tx]); },
     lender: {
       balance: async () => opts.balance ?? 10_000n,
       delivered: async (tx, to) => { state.asked.push(`delivered ${tx}`); return to === BUYER ? opts.paid?.[tx] ?? 0n : 0n; },
@@ -75,6 +78,8 @@ describe('paying an accepted loan in at funding', () => {
     expect(w.state.sent).toEqual([[BUYER, 500n]]);
     expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xdis', disburseNonce: 8 });
     expect(w.state.audits).toEqual(['LOAN_DISBURSED']);
+    // Its receipt is in: the loan is written down as delivered, so its buyer's returns never need the chain for it.
+    expect(w.state.delivered).toEqual([['l1', '0xdis']]);
   });
 
   it('refuses when the lender wallet is short, before claiming', async () => {
@@ -113,12 +118,21 @@ describe('paying an accepted loan in at funding', () => {
     expect(e.message).not.toMatch(/is retried/);
     expect(w.state.unclaimed).toBe(0);
     expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xdis' });
+    expect(w.state.delivered).toEqual([]);
   });
 
   it('on the next attempt, finds the money its own transfer delivered and sends nothing more', async () => {
     const w = world(claimed(), { paid: { '0xdis': 500n } });
     expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('already');
     expect(w.state.sent).toEqual([]);
+    expect(w.state.delivered).toEqual([['l1', '0xdis']]);
+  });
+
+  it('pays in all the same when writing the delivery down fails: it is read from the chain again later', async () => {
+    const w = world(base());
+    w.d.markDelivered = async () => { throw new Error('db down'); };
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
+    expect(w.state.sent).toEqual([[BUYER, 500n]]);
   });
 
   it('reads what was delivered before it asks how the transfer stands', async () => {

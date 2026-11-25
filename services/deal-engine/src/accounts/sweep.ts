@@ -128,7 +128,11 @@ export async function accountsTick(
             if (await credit(entry)) credited++;
             continue;
           }
-          const r = await creditReturnRepayingLoan(entry, decimals, loanDeliveredTo(address));
+          // LOAN_REPAID is written platform-level (the loan outlives the deal's erasure), in the repayment's own transaction.
+          const r = await creditReturnRepayingLoan(entry, decimals, {
+            delivered: loanDeliveredTo(address),
+            audit: (tx, payload) => repo.recordAuditWithin(tx, null, 'system', 'LOAN_REPAID', payload),
+          });
           if (r.waiting) {
             loanWaiting = true;
             if (!warned.has(`loan-wait:${t.ref}`)) {
@@ -138,12 +142,6 @@ export async function accountsTick(
             continue;
           }
           if (r.credited) credited++;
-          if (r.repaid) {
-            // Platform-level: the loan outlives the deal's erasure. The repayment is already recorded; a lost audit is only logged.
-            await repo.recordAudit(null, 'system', 'LOAN_REPAID', {
-              loanId: r.repaid.loanId, dealId: k.deal_id, source: 'DEAL_RETURN', amount: r.repaid.amount.toString(), ref: `loan:${t.ref}`,
-            }).catch((e: unknown) => log('LOAN_REPAID audit not written', { loanId: r.repaid!.loanId, error: String(e) }));
-          }
         }
       };
       await creditReturns();

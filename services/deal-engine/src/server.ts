@@ -7,7 +7,9 @@ import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReas
 import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
-import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
+import {
+  hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, collectedFrom, returnPermitPayload, applyReturnPermit,
+} from './accounts/hot-wallet';
 import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
@@ -111,7 +113,8 @@ import { inspectionReleaseRefusal, siteRefusal } from './inspections/release-gat
 import { toMilestoneInspection } from './inspections/milestone-terms';
 import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
-import { loanStore, loanTransfersInFlight } from './loans/store';
+import { dealsWithUndeliveredLoans, loanStore, loanTransfersInFlight } from './loans/store';
+import { returnsWaitingOnLoans } from './loans/waiting';
 import { lenderWallet } from './loans/lender-wallet';
 import { LoanLenderShortError } from './loans/disburse';
 import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
@@ -7023,9 +7026,18 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // And loan repayments taken from accounts or collections, not yet moved to the lender wallet (loans/transfers.ts).
   const loansInFlight = await loanTransfersInFlight();
   const lw = lenderWallet();
-  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bHeld, loansInFlight });
+  const openKeys = await repo.openSecurexDealKeys();
+  // And what was collected from a financed deal's buyer and waits, recorded nowhere, on a loan not seen delivered
+  // (loans/waiting.ts): no account's money until it is credited, refunded or repaid.
+  const undelivered = await dealsWithUndeliveredLoans();
+  const waiting = await returnsWaitingOnLoans({
+    keys: openKeys, undelivered, addressOf: (jwk) => keyAddress(jwk as any),
+    collectedFrom: (address) => collectedFrom(hw, address),
+    recordedAmong: async (refs) => new Set([...await repo.dealReturnRefsAmong(refs), ...await repo.publicCollectRefsAmong(refs)]),
+  });
+  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bHeld, loansInFlight, loanReturnsWaiting: waiting.amount });
   let onDealAddresses = 0n;
-  for (const k of await repo.openSecurexDealKeys()) {
+  for (const k of openKeys) {
     const a = keyAddress(k.public_key_jwk as any);
     if (a) onDealAddresses += await sx.tokenBalance(a);
   }
@@ -7056,6 +7068,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       publicPayoutsInHotWallet: f(publicInFlight),
       b2bHeldInHotWallet: f(b2bHeld),
       loanRepaymentsInHotWallet: f(loansInFlight),
+      loanReturnsWaitingInHotWallet: f(waiting.amount),
       // SettlX's own capital, lent to financed deals (loans/lender-wallet.ts): no account's money, never in the check.
       ...(lw ? { lenderWallet: { address: lw.address, balance: f(await hotBalance(lw)) } } : {}),
       earlierOrigins: f(earlierOrigins),
@@ -7069,6 +7082,11 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       heldPublicPayouts: heldAll.length,
       hotWalletEqualsAccounts: hotCheck.equal,
       hotWalletMinusAccounts: f(hotCheck.difference),
+      // Why money in the hot wallet is no account's yet: a financed buyer's returns held until their loan is seen delivered.
+      ...(waiting.transfers ? {
+        hotWalletNote: `${waiting.transfers} collection(s) from financed deals' buyers, ${f(waiting.amount)} in all, wait in the hot wallet, `
+          + 'uncredited and unrefunded, until their loan is seen on the deal address (counted above)',
+      } : {}),
     },
   });
 });

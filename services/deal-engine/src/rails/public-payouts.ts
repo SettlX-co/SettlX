@@ -36,7 +36,9 @@ import { withdrawNet } from './fees';
  * first (deps.loans, loans/repay.ts), once per collection; only the rest is
  * refunded, and a collection that went to the loan in full has no row. While
  * the loan is not seen on the buyer's deal address, the collection waits,
- * unrecorded, and the address stays open.
+ * unrecorded, and the address stays open. A collection another deal already
+ * holds (a payout row, or its loan's repayment: collectRefOwner) is never
+ * repaid from: the alarm above is raised before anything goes to the loan.
  */
 
 export type PayoutPurpose = 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND';
@@ -206,9 +208,10 @@ export interface PublicPayoutDeps {
   loans?: {
     /**
      * Repay from one collection, once (loan:<collectRef>); what it took, 0n when nothing. `buyerAddress` is where the
-     * loan was paid in: it throws while the loan is not seen there, and the collection then waits, unrecorded.
+     * loan was paid in: 'waiting' while the loan is not seen there, and the collection then waits, unrecorded. Asked
+     * only once the collection is known to be no other deal's.
      */
-    repayFromReturn(dealId: string, collectRef: string, amount: bigint, buyerAddress: string): Promise<bigint>;
+    repayFromReturn(dealId: string, collectRef: string, amount: bigint, buyerAddress: string): Promise<bigint | 'waiting'>;
     /** This deal's collections that went to the loan in full: they have no refund row. */
     collectRefsRepaid(dealId: string): Promise<string[]>;
   };
@@ -301,13 +304,28 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           // Never a seller's payout, nor a back-to-back sale's split (it never reaches here).
           let toLoan = 0n;
           if (p.party === 'BUYER' && deps.loans) {
-            try {
-              toLoan = await deps.loans.repayFromReturn(dealId, t.ref, t.amount, p.address);
-            } catch (e) {
-              once(`loan:${t.ref}`, () => log("public payout: a financed deal's return waits on its loan; not refunded yet, retried every pass", { dealId, ref: t.ref, error: String(e) }));
+            // Never another deal's collection (one address shared by two deals): checked before anything goes to the
+            // loan, so the lender is never paid out of money another deal's payout or loan already holds.
+            const owner = await repo.collectRefOwner(t.ref);
+            if (owner !== null && owner !== dealId) {
+              alarm(t.ref, p.party, { heldBy: 'PUBLIC_PAYOUT of another deal', otherDealId: owner, amount: t.amount.toString() });
               unrecorded++;
               continue;
             }
+            let repaid: bigint | 'waiting';
+            try {
+              repaid = await deps.loans.repayFromReturn(dealId, t.ref, t.amount, p.address);
+            } catch (e) {
+              once(`loan-failed:${dealId}:${t.ref}`, () => log('public payout: repaying the loan from a collection failed; not refunded yet, retried every pass', { dealId, ref: t.ref, error: String(e) }));
+              unrecorded++;
+              continue;
+            }
+            if (repaid === 'waiting') {
+              once(`loan-wait:${dealId}:${t.ref}`, () => log("public payout: a financed deal's return waits on its loan, not seen on the buyer's deal address; not refunded yet, retried every pass", { dealId, ref: t.ref }));
+              unrecorded++;
+              continue;
+            }
+            toLoan = repaid;
           }
           const gross = t.amount - toLoan;
           if (gross <= 0n) { known.add(t.ref); continue; }
