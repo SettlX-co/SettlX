@@ -688,10 +688,17 @@ their own deal (`services/deal-engine/src/b2b/view.ts`):
 
 - No sale amount, name or deal id reaches the supplier, and no purchase field reaches
   the end buyer. On a sale, the end buyer's lists of payouts and wire orders show
-  only their own: the trader's would tell the supplier's price.
+  only their own: the trader's would tell the supplier's price (tranche minus the
+  trader's part). For the same reason the end buyer's view of a sale omits where the
+  trader is paid (`sellerPayoutWallet`, `sellerBankAccountId`; `b2b/view.ts
+  dealForViewer`), and every money event about the trader of a sale (payouts queued,
+  blocked, retried or returned, wire orders, collection conflicts) is written to the
+  platform log, never to the sale's history (`recordPartyMoneyAudit`). The trader
+  cannot withdraw from the sale's deal address (`B2B_SALE_WITHDRAWAL_REFUSED`), so
+  no withdrawal amount enters that history either.
 - **The purchase deal is always private**, whatever the supplier's mode: encrypted
   under its own deal key like any private deal, and erased once it closes and
-  nothing is owed, held or moving for the supplier. Its compliance record keeps the
+  nothing is owed or moving for the supplier. Its compliance record keeps the
   pair: which sale it served, the trader, the supplier's channel and each supplier
   payout.
 - `eraseDeal` deletes the `deal_links` row and the `b2b_supplier_payouts` rows,
@@ -708,10 +715,32 @@ their own deal (`services/deal-engine/src/b2b/view.ts`):
   by a separate payout from the chain's hot wallet to the supplier's wallet. Nothing
   on the chain names the supplier or the deal, but anyone reading that chain can see
   a second payout reach a second wallet around the time of the trader's. This was
-  accepted when the feature was designed.
-- The pair's alarms, links, splits and repairs are written to the platform log
-  (`audit_events` with no deal), not to either deal's history, so neither party reads
-  the other side of the pair there.
+  accepted when the feature was designed. **The residual:** the trader's own payout
+  (the tranche less the carve-out, less the 0.2% out) is a payment on that public
+  chain too. Someone who knows the tranche and finds the trader's payment, because
+  they learned the trader's wallet some other way, can work out the supplier's share
+  of that milestone. SettlX no longer hands the end buyer that wallet, but cannot stop
+  them learning it elsewhere. Batching or delaying the trader's public payouts would
+  close it; that is not built.
+- **The escrow's rider.** The supplier's carve-outs and SettlX's collection address
+  are in `DealEscrow`'s storage (`riderOf`, `carveOut`) until the escrow deal is
+  purged, and in the `setRider` transaction's calldata for good, as `create`'s total
+  and `release`'s amount already are. The rider's events (`RiderSet`,
+  `CarveOutPaid`) name no payee and no amount. The token's own `Transfer` logs of a
+  rider release do show the carve-out (escrow to hot wallet) and the trader's part
+  (escrow to trader) as two amounts, the first being the supplier's price; so no
+  route, view or payload ever shows a release receipt or its token logs to the end
+  buyer. Nothing the supplier can read carries the sale's release transaction hash
+  either (their account credit has none; their wire order's reference is the
+  carve-out reference). The boundary is that no party has access to a SecureX node:
+  every node is run by SettlX and serves no RPC outside the platform
+  (`api-specification.md`, "The SecureX ledger is read by the platform alone").
+- The pair's alarms, links, riders, supplier payments and repairs are written to the
+  platform log (`audit_events` with no deal), not to either deal's history, so
+  neither party reads the other side of the pair there. The rider's events and the
+  supplier payment's (`B2B_RIDER_SET`, `B2B_RIDER_RESIGNED`, `B2B_CARVE_OUT_PAID`,
+  `B2B_CARVEOUT_MISMATCH`, `B2B_SUPPLIER_UNPAID`, `B2B_RELEASE_UNRECORDED`) carry no
+  amount and no table hash.
 
 **Deal loans.** A loan is between a deal's buyer and SettlX.
 

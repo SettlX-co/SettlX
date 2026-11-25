@@ -1584,6 +1584,38 @@ The Stellar monitor learns of money arriving in a vault by reading every transfe
 
 If the cursor is already past the registry's deploy block and the error persists, the RPC itself is at fault: use a node that keeps the history (§2.1).
 
+### 9.21 Back-to-back suppliers: the SecureX hot wallet's key and a supplier row stuck DUE
+
+Since 2026-11-26 every back-to-back sale's escrow holds a **rider** (`DealEscrow.setRider`, spec `docs/superpowers/specs/2026-11-26-escrow-supplier-carveout-design.md`). Its payee is the SecureX hot wallet's address (`SECUREX_HOT_WALLET_KEY`) as it was when the trader accepted and the sale was funded. Each release of the sale pays the supplier's share (the carve-out) to that address, and the deal-engine pays the supplier from it only while that address is still its hot wallet. An escrow takes one rider and it cannot be changed.
+
+**Rule: the hot wallet's key is not rotated while a back-to-back rider names it.** Before rotating `SECUREX_HOT_WALLET_KEY`:
+
+1. List what still depends on the current address:
+
+   ```sql
+   -- Sales whose escrow holds, or is about to hold, a rider naming the current hot wallet
+   SELECT l.sale_deal_id, d.state AS sale_state, l.state AS link_state,
+          coalesce((d.context->>'escrowFunded')::boolean, false) AS funded
+   FROM deal_links l JOIN deals d ON d.id = l.sale_deal_id
+   WHERE l.state IN ('LINKED', 'ACTIVE');
+   -- Supplier rows the escrow paid into the hot wallet and SettlX has not paid out yet
+   SELECT sale_deal_id, seq, channel FROM b2b_supplier_payouts WHERE status = 'DUE';
+   ```
+
+2. Wait until every ACTIVE link is CLOSED (its sale completed and its supplier paid, or its sale refunded), every LINKED link of a funded sale has gone ACTIVE and then CLOSED, and no row is DUE. A LINKED sale that is **not** funded holds no rider yet: after the rotation its funding is refused with a message asking the trader to sign the supplier's carve-out again on the sale's page (`POST /v1/deals/:id/rider`), which repairs it. Tell those traders before rotating.
+3. Rotate. Keep the old key, recoverable, until the second query has stayed empty for a while after the rotation: a release that lands on an old rider after the rotation sends its carve-out to the old address.
+
+**A supplier row stuck DUE.** A DUE row is normally paid within a pass of its release being recorded. One that is not is alarmed once, on the platform log and in the deal-engine log:
+
+| Alarm | Log line | Meaning and what to do |
+|---|---|---|
+| `B2B_RELEASE_UNRECORDED` `{ saleDealId, seq }` | `ERROR: a back-to-back sale release made on chain is not recorded in the database` | The escrow released the milestone (its release nonce is spent) but the database never recorded it, so no DUE row exists and the carve-out sits in the hot wallet unattributed. Record it from the sale's page ("Record release", passkey step-up), with the release's transaction hash; the route checks the nonce and the transaction on chain, writes the DUE row and pays the supplier. It works on a refunded or disputed sale too. |
+| `B2B_SUPPLIER_UNPAID` `{ saleDealId, seq, reason }` | `ERROR: a back-to-back supplier's DUE row has failed on every pass` | The row failed on 20 passes in a row (about 5 minutes). By `reason`: `MISSING_WALLET` or `MISSING_BANK`, the purchase has no stamped supplier wallet or bank account; `MISSING_REDEMPTION`, no payout could be prepared on the supplier's chain (check that chain's rail and float); `CHAIN_READ`, the SecureX node could not be read; `NOT_RELEASED`, the database has the release but the escrow does not show its nonce spent (escalate: the two disagree); `MISMATCH`, see the next row; `ERROR`, anything else (the deal-engine log has the message). Once the cause is fixed the next pass pays the row; nothing else needs doing. |
+| `B2B_CARVEOUT_MISMATCH` `{ saleDealId, reason: 'CARVE_OUT', seq }` | `ALARM: a back-to-back carve-out on chain differs from the supplier's DUE row; not paid` | The escrow's rider names another payee than the current hot wallet (typically a rotation after the sale was funded), or its carve-out differs from the row. The engine pays nothing. Read `riderOf(<escrow deal id>)` and `carveOut(<escrow deal id>, 100 + seq)` on the escrow through the operator RPC route (`POST /v1/securex/rpc`, `eth_call`). If the payee is a former hot-wallet address, the carve-out is there, under the old key. |
+| `B2B_CARVEOUT_MISMATCH` `{ saleDealId, reason: 'PAYEE' \| 'TABLE' }` | (the funding answers 409) | At funding: the escrow already holds a rider other than this sale's. Nothing was funded. The escrow takes one rider, so it cannot be replaced: the sale is cancelled and the pair proposed again. |
+
+**There is no operator route yet that pays a stuck row** (`Mainnet-Readiness.md` D12). Do not edit `b2b_supplier_payouts`, the ledger or the withdrawals by hand to clear it: the row staying DUE is the safe state, nothing is paid twice, the hot-wallet check counts it (`b2bSupplierDueInHotWallet`), and the purchase waits, not erased. Record the case (sale, seq, alarm, what `riderOf` showed) and escalate to the platform team, keeping any old hot-wallet key it involves.
+
 ---
 
 ## 10. Out of scope

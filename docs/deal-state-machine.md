@@ -124,11 +124,23 @@ engine (`services/deal-engine/src/b2b/`, `src/loans/`), not by `@settlx/shared`.
 
 ### A back-to-back pair
 
-The **sale** (end buyer to trader) is an ordinary deal with two extra guards: the
-trader's accept is refused until the purchase is ACCEPTED
-(`B2B_PURCHASE_NOT_ACCEPTED`) and, on a private sale, until the trader has given the
-return permit (`B2B_RETURN_PERMIT_REQUIRED`). Once the trader has accepted the sale,
-the purchase can no longer be cancelled on its own (`B2B_PAIR_LOCKED`).
+The **sale** (end buyer to trader) is an ordinary deal with extra guards:
+
+- PROPOSED to ACCEPTED: the trader's accept is refused until the purchase is
+  ACCEPTED (`B2B_PURCHASE_NOT_ACCEPTED`), on a private sale until the trader has
+  given the return permit (`B2B_RETURN_PERMIT_REQUIRED`), and without the trader's
+  signature over the supplier's carve-out (`B2B_RIDER_SIGNATURE_REQUIRED`). Once the
+  trader has accepted the sale, the purchase can no longer be cancelled on its own
+  (`B2B_PAIR_LOCKED`).
+- ACCEPTED to ACTIVE: the funding and the activation go ahead only once the escrow
+  holds the sale's rider, exactly as the trader signed it (`ensureRider`, before
+  any money moves). A rider that cannot be set, or one on the escrow that differs,
+  leaves the sale ACCEPTED. There is no way back to PROPOSED: while the sale is
+  ACCEPTED and not funded, the trader signs the carve-out again on the sale's page
+  (`POST /v1/deals/:id/rider`) when the table no longer matches their signature. A
+  table that cannot be built at all (the token's decimals no longer match the
+  supplier rows') is cured only by cancelling the sale; a different rider already on
+  the escrow is for SettlX to settle.
 
 The **purchase** (trader to supplier) has no escrow and follows its sale:
 
@@ -170,8 +182,8 @@ number:
 
 | From | To | Moved by |
 |---|---|---|
-| any but `PAID`, `REFUNDED` | `RELEASED` | The sale milestone's release being recorded; the supplier's payout row is written `DUE` in the same step |
-| `RELEASED` | `PAID` | The split that pays the supplier's row, at collection |
+| any but `PAID`, `REFUNDED` | `RELEASED` | The sale milestone's release being recorded; the escrow has paid the supplier's carve-out into the hot wallet in that release, and the supplier's payout row is written `DUE` in the same step |
+| `RELEASED` | `PAID` | The supplier's row paid from the hot wallet, right after the release is recorded (or by the next rails pass if that fails); nothing waits for a collection |
 | not yet released | `REFUNDED` | The sale being refunded; the purchase then goes REFUNDED |
 | `PENDING`, `CLAIMED`, `ACCEPTED` | `DISPUTED` | The trader, while the pair is ACTIVE; SettlX then does not sign the matching sale release |
 | `DISPUTED` | its earlier state | A SettlX operator resolving it (step-up `b2b-resolve`) |

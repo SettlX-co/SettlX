@@ -80,7 +80,10 @@ conditions that are checked on every single payment, by the network, automatical
 **Money cannot go where it should not:**
 
 - The price can only ever be paid to the buyer or the seller. No combination of
-  signatures, SettlX's included, can send it anywhere else.
+  signatures, SettlX's included, can send it anywhere else. The one exception is
+  signed by the seller alone, in advance: in a back-to-back sale the seller (the
+  trader) approves once that the supplier's share of each payment to them goes to
+  SettlX for the supplier (see *Back-to-back deals* below).
 - A release can never exceed the invoice total.
 - The contingency buffer cannot be spent on the seller's invoice, and the seller's
   invoice cannot be paid out of the buffer. The two pots stay separate.
@@ -178,9 +181,21 @@ both deals through SettlX without putting up cash, as a bank's back-to-back lett
 credit does. The end buyer funds the escrow of the sale; there is no second escrow.
 
 - **The supplier is paid only when the matching milestone of the sale is released**
-  from its escrow, on two of the three signatures as for any deal, never before. SettlX pays the supplier's
-  share first out of each release and the trader the rest. If the sale is refunded,
-  the supplier is not paid for the milestones that were not released.
+  from its escrow, on two of the three signatures as for any deal, never before. If
+  the sale is refunded, the supplier is not paid for the milestones that were not
+  released: that money goes back to the end buyer.
+- **The escrow itself pays the supplier's share.** When accepting the sale, the
+  trader signs once that the supplier's share of each milestone goes to SettlX for
+  the supplier. From then on, each release of the sale pays the supplier's share to
+  SettlX and the rest to the trader, in the same transaction. The escrow also keeps
+  the supplier's share of the later milestones set aside, so no release, to the
+  trader or to the end buyer, can take it. Neither the trader nor the end buyer, nor
+  both together, can redirect a released share. The trader's key never holds the
+  supplier's money.
+- **SettlX then pays the supplier**, right after it records the release: to their
+  SettlX account, to their wallet, or by bank transfer. For this last step the
+  supplier relies on SettlX, as every account holder does for their balance, and the
+  money is counted in SettlX's check that its wallet holds exactly what it owes.
 - **Neither outside party learns who the other is or what they pay.** The end buyer
   sees their own deal and a separate back-to-back fee line (1% on top of the usual
   fee); the supplier sees their own deal, and for each milestone only whether the
@@ -189,15 +204,12 @@ credit does. The end buyer funds the escrow of the sale; there is no second escr
 - The supplier's deal is always private, whatever the supplier's own mode, and is
   erased when it closes. Its compliance record keeps which sale it served and how the
   supplier was paid.
-- **One limit, stated plainly.** Each released payment first lands on the trader's
-  address for the sale, whose key the trader holds, and SettlX splits it from there.
-  SettlX refuses any withdrawal the trader asks for from that address and raises an
-  alarm if money leaves it any other way, but it cannot block a transfer the trader
-  signs themselves. Paying the supplier straight from the escrow needs a change to the
-  escrow contract, which is planned before real money moves.
 - On a public crypto deal the supplier's payment is a second payout on the public
   chain, to a second wallet. Nothing there names anyone, but an observer can see two
-  payouts where an ordinary deal has one.
+  payouts where an ordinary deal has one. And the trader's own payment is a payment
+  on that public chain: someone who knows the trader's wallet and the amount of a
+  milestone could work out the supplier's share from it. SettlX does not show the end
+  buyer where the trader is paid, and never shows them the release itself.
 
 ---
 
@@ -441,7 +453,7 @@ Confidence in the above depends on knowing which parts are running.
 | Erasure of a closed private deal's commercial content | **Live on the devnet**, only where compliance records are kept |
 | SecureX ledger readable by the platform alone (no public node access) | **Live** |
 | SettlX financing part of a deal from its own lender wallet, never client money; repaid first from what the deal returns; crypto deals only | **Live on the devnet** |
-| Back-to-back deals: one escrow, the supplier paid first from each released sale milestone, each party seeing only their own deal, the supplier's deal erased at close | **Live on the devnet**. The supplier's share passes through an address the trader holds; paying it straight from the escrow is not built yet |
+| Back-to-back deals: one escrow, which pays the supplier's share of each released sale milestone to SettlX for the supplier in the release itself; each party seeing only their own deal; the supplier's deal erased at close | **Live on the devnet**. The trader's key never holds the supplier's money. SettlX makes the last payment to the supplier, from its own wallet. The escrow's new part is not yet externally audited |
 | Key custody moved to HSM/KMS | **Planned** |
 
 **The custody row deserves a plain explanation.** Section 1's promise — *SettlX cannot

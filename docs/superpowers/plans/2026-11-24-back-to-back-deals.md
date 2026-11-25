@@ -1,5 +1,7 @@
 # Back-to-Back Deals Implementation Plan
 
+> **Superseded by `docs/superpowers/specs/2026-11-26-escrow-supplier-carveout-design.md` for the split** (plan `2026-11-26-escrow-supplier-carveout.md`). The collection-time split this plan builds (`sale-split.ts`, `account-split.ts`, `released.ts`, `b2b_held`, `B2B_TRANCHE_DIVERTED`) was removed on 2026-11-26: the escrow pays the supplier's share in the release itself. Kept as the record of what was built first.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A trader that SettlX has granted the status links a private purchase deal with a supplier to a sale deal an end buyer proposed to them; only the sale's escrow holds money, the end buyer pays an extra 1% back-to-back fee on chain at activation, and each time the engine collects a released sale tranche from the trader's deal address it pays the supplier's matched amount first (account credit, wallet payout or wire order) and the trader the rest.

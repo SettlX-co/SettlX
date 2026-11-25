@@ -110,9 +110,9 @@ and never send anything except the buyer's own `fund`. All require a session.
 |---|---|---|
 | GET | `/v1/securex/config` | Chain id, escrow and token addresses — enough to build typed data, no keys |
 | POST | `/v1/securex/deals` | Record the deal, then create it on chain |
-| POST | `/v1/securex/deals/:dealId/activate` | Relay buyer's and seller's activation signatures; **the platform fee is paid here** |
+| POST | `/v1/securex/deals/:dealId/activate` | Relay buyer's and seller's activation signatures; **the platform fee is paid here**. On a back-to-back sale the escrow's rider is set first if missing, and a rider that cannot be set or differs refuses the activation (409 with its message, or 502), so no linked sale is activated without it |
 | POST | `/v1/securex/deals/:dealId/release` | Relay a two-signature release |
-| GET | `/v1/securex/deals/:dealId` | Read the deal back from the chain |
+| GET | `/v1/securex/deals/:dealId` | Read the deal back from the chain. Only the deal's buyer, seller and SettlX; `404` for an escrow id no deal of this platform has |
 | GET | `/v1/securex/my-balance` | The caller's own SecureX wallet balance: `[{ code, balance }]`, or `[]` without one. The only view of the ledger a customer gets |
 | POST | `/v1/securex/rpc` | **SettlX operators only.** JSON-RPC to the SecureX node, for the settlement walkthrough: one call or a batch of up to 50, chain methods only (`eth_*`, `net_version`, `web3_clientVersion`); anything else is `400 RPC_METHOD_REFUSED`. The node's own status and body are passed back |
 
@@ -164,11 +164,11 @@ A deal whose `settlementChain` is `securex` is approved with the parties' own si
 
 | Method | Path | Who | Purpose |
 |---|---|---|---|
-| GET | `/v1/deals/:id/securex/sign/:step` | buyer or seller | The exact EIP-712 message to sign for a step: `activate`, `permit`, `release-<seq>`, `charge-<seq>` or `refund`. `409 DEAL_KEY_REQUIRED` until the caller has registered a key for the deal (`POST /v1/signing-keys`). |
+| GET | `/v1/deals/:id/securex/sign/:step` | buyer or seller | The exact EIP-712 message to sign for a step: `activate`, `permit`, `release-<seq>`, `charge-<seq>`, `refund`, or `rider` (a back-to-back sale's seller only: see *Back-to-back deals*). `409 DEAL_KEY_REQUIRED` until the caller has registered a key for the deal (`POST /v1/signing-keys`). |
 | POST | `/v1/deals/:id/securex/charges/:seq` | buyer | Approve the inspection fee on milestone `seq` being paid from the guaranty fund; pays it at once if the inspector has already reported. Body `{ signature }`. |
 
 On a SecureX deal these approval bodies carry signatures: `accept` (seller) `{ signature }`
-over `activate`; `finalise/propose|cosign` (buyer) `{ activateSignature, permitSignature,
+over `activate`, plus `riderSignature` on a linked back-to-back sale; `finalise/propose|cosign` (buyer) `{ activateSignature, permitSignature,
 permitDeadline }`; milestone `release/propose|cosign` and `refund/propose|cosign` (buyer or
 seller) `{ signature }`. Each is checked against the party's registered deal key before the
 approval is recorded: `400 SIGNATURE_REQUIRED`, `400 SIGNATURE_INVALID`, `409 DEAL_KEY_REQUIRED`.
@@ -235,7 +235,7 @@ Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
 | GET | `/v1/rails/withdrawals/stuck` | SettlX operators. Payouts burned and failing (`STUCK`): still owed, no longer retried. |
 | POST | `/v1/rails/withdrawals/:id/retry` | SettlX operators. Back into the payout queue. |
 | POST | `/v1/rails/withdrawals/:id/return` | SettlX operators, passkey step-up `withdrawal-return`. Proven unpaid on its chain first (`ALREADY_PAID`, 409, when it was: marked paid, nothing returned); then closed (`RETURNED`), minted again on SecureX against that chain's collateral, and credited to the account (`WITHDRAW_REVERSED`). |
-| GET | `/v1/rails/map` | Operators. Per chain: deposit addresses, hot wallet, vaults, owed, minted against it; on SecureX: minted, platform hot wallet, company accounts, escrow, deal addresses; and the checks `everythingMintedIsBacked`, `hotWalletEqualsAccounts`. |
+| GET | `/v1/rails/map` | Operators. Per chain: deposit addresses, hot wallet, vaults, owed, minted against it; on SecureX: minted, platform hot wallet, company accounts, escrow, deal addresses, and what passes through the hot wallet for no account (public payouts, back-to-back carve-outs not yet paid to a supplier `b2bSupplierDueInHotWallet`, loan repayments and returns waiting on a loan); and the checks `everythingMintedIsBacked`, `hotWalletEqualsAccounts`. |
 
 Finalising a SecureX deal (buyer) is refused with `ACCOUNT_SHORT` (409) when the
 buyer's account cannot fund the price and the guaranty fund.
@@ -333,7 +333,9 @@ Refusal codes of this part, besides the per-route ones above:
 
 A trader sells to an end buyer (the **sale**) and buys from a supplier (the
 **purchase**), with one escrow: the sale's. See
-`docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md` and
+`docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md`,
+`docs/superpowers/specs/2026-11-26-escrow-supplier-carveout-design.md` (the escrow's
+rider, which pays the supplier's share of each release to SettlX) and
 `Technical Architecture.md`, *Trade finance*. Every refusal is `{ error, code? }`.
 
 | Method | Path | Who | Purpose |
@@ -343,7 +345,9 @@ A trader sells to an end buyer (the **sale**) and buys from a supplier (the
 | PUT | `/v1/deals/:id/purchase` | the sale's seller | `{ amounts }`: new amounts for a purchase the supplier sent back to DRAFT, checked as at creation. `409` once the supplier has it again. |
 | POST | `/v1/deals/:id/documents/:docId/forward` | the purchase's buyer (the trader) | Copies a purchase document to the sale: a new supporting-document row on the sale with the same filename and SHA-256, sealed under the sale's key; audited `B2B_DOCUMENT_FORWARDED` in the purchase's history. `201` with the copy; `404` to anyone else, and once the link is cancelled. The web app first warns that the document may name the supplier. |
 | POST | `/v1/deals/:id/milestones/:seq/resolve` | SettlX operator | Closes the dispute on a purchase milestone, which goes back to its earlier state; step-up `b2b-resolve`. No money moves. `409` when the milestone is not disputed; `404` on a deal that is not a purchase. |
-| POST | `/v1/admin/deals/:id/milestones/:seq/record-release` | SettlX operator | `{ txHash }`. Records a sale release the escrow made whose bookkeeping failed (alarm `B2B_RELEASE_UNRECORDED`): the milestone RELEASED and the supplier's payout `DUE`. Only when the chain, read failing closed, shows the milestone's release nonce spent and the escrow's releases to the seller covering it (`409 B2B_RELEASE_NOT_ON_CHAIN` otherwise), and `txHash` is that milestone's release of this sale (`409 B2B_RELEASE_TX_MISMATCH`). Step-up `b2b-record-release`. `409` when already recorded; `502` when the chain cannot be read or the bookkeeping fails. Audited `B2B_RELEASE_RECORDED_BY_OPERATOR`. |
+| GET | `/v1/deals/:id/securex/sign/rider` | the sale's seller (the trader) | The `ApproveRider` message to sign over the supplier's carve-out, with the table it hashes: `{ payload, address, party, rider: { payee, nonces, amounts, decimals } }`, amounts in base units as strings. The payee is SettlX's collection address (the SecureX hot wallet); the nonces are the sale milestones' release nonces (`100 + seq`); the amounts are the purchase amounts. `403` to anyone else, on every deal, before anything is read; `404` without a live link; `409` with its reason when there is no hot wallet or the escrow would refuse the table; `409 DEAL_KEY_REQUIRED`; `502` when it cannot be built just now. |
+| POST | `/v1/deals/:id/rider` | the sale's seller (the trader) | `{ riderSignature }`: signs the supplier's carve-out again on a sale ACCEPTED and not funded, when the table as it stands no longer matches the signature given at acceptance (the funding then refuses the sale and says so). Checked exactly as at acceptance, against the table rebuilt now; replaces the stored signature. `403` to anyone else; `409` when the sale is not ACCEPTED or is funded; `404` without a LINKED link; `409 B2B_RIDER_SIGNATURE_REQUIRED` without a signature; `400 SIGNATURE_INVALID` for a wrong or stale one. Audited `B2B_RIDER_RESIGNED` on the platform log (the sale only). `{ ok: true }`. |
+| POST | `/v1/admin/deals/:id/milestones/:seq/record-release` | SettlX operator | `{ txHash }`. Records a sale release the escrow made whose bookkeeping failed (alarm `B2B_RELEASE_UNRECORDED`): the milestone RELEASED, the supplier's payout `DUE`, then paid. Only when the chain, read failing closed, shows the milestone's release nonce spent (`409 B2B_RELEASE_NOT_ON_CHAIN` otherwise), and `txHash` is that milestone's release of this sale, mined by the escrow with its `Released` log (`409 B2B_RELEASE_TX_MISMATCH`). Works whatever the sale's state, a refunded one included. Step-up `b2b-record-release`. `409` when already recorded; `502` when the chain cannot be read or the bookkeeping fails. Audited `B2B_RELEASE_RECORDED_BY_OPERATOR` on the platform log, `{ saleDealId, seq, txHash }`. `{ seq, state: 'RELEASED' }`. |
 
 **Existing routes on a pair.**
 
@@ -355,16 +359,29 @@ A trader sells to an end buyer (the **sale**) and buys from a supplier (the
   supplier gets `b2b` on the purchase only: `covered` (the sale is active or
   completed), the chain their wallet must be on, their channel, the payouts, and per
   milestone `saleStatus` (`WAITING`, `RELEASED`, `PAID`, `REFUNDED`) and
-  `inspectionOutcome`; never a sale amount, name or id. The end buyer gets no `b2b`.
+  `inspectionOutcome`; never a sale amount, name or id. The end buyer gets no `b2b`,
+  and on a sale neither `sellerPayoutWallet` nor `sellerBankAccountId` (where the
+  trader is paid), here and in `GET /v1/deals`.
 - `POST /v1/deals/:id/accept` on a purchase (the supplier): no escrow signature and no
   mode match, the payout channel instead: `sellerBankAccountId` on a fiat sale
   (`BANK_ACCOUNT_REQUIRED`, `BANK_ACCOUNT_UNVERIFIED`); nothing for a private supplier
   on a crypto sale (their SecureX account); `sellerPayoutWallet` and `chain` for a
   public supplier (`WALLET_INVALID_FOR_CHAIN`; on a public sale, the sale's chain).
 - `POST /v1/deals/:id/accept` on a linked sale (the trader): `409
-  B2B_PURCHASE_NOT_ACCEPTED` until the supplier has accepted, and on a private sale
+  B2B_PURCHASE_NOT_ACCEPTED` until the supplier has accepted; after the activate
+  signature, `riderSignature`, the trader's `ApproveRider` signature over the table
+  from `GET /v1/deals/:id/securex/sign/rider`, checked against the table rebuilt now
+  and the trader's key for the deal: `409 B2B_RIDER_SIGNATURE_REQUIRED` without it,
+  `400 SIGNATURE_INVALID` for a wrong one, `409` with a message when the table cannot
+  be built (no hot wallet, a table the escrow would refuse); then, on a private sale,
   `409 B2B_RETURN_PERMIT_REQUIRED` without the return permit (a public sale asks for
   the payout permit, `PAYOUT_PERMIT_REQUIRED`).
+- Finalising a linked sale (`finalise/propose|cosign`), the legacy inspection route,
+  and the relay's activate route set the escrow's rider before any money moves. A
+  rider that cannot be had for a reason someone must act on (the trader to sign
+  again, a hot wallet missing) or that differs from the one on the escrow answers
+  `409` with its message and funds nothing; a chain that cannot be read answers
+  `502`.
 - `POST /v1/deals/:id/cancel` on a purchase (the trader): allowed while the sale is
   DRAFT or PROPOSED, undoing the link and the fee (`B2B_UNLINKED` on the platform
   log); `409 B2B_PAIR_LOCKED` once the trader has accepted the sale; `409
@@ -377,14 +394,22 @@ A trader sells to an end buyer (the **sale**) and buys from a supplier (the
   `propose|cosign`, milestone release `propose|cosign`, deal-key registration,
   deposits, the return permit and withdrawals.
 - The trader's withdrawal from a sale's deal address is refused `403
-  B2B_SALE_WITHDRAWAL_REFUSED`: the split collects that address.
+  B2B_SALE_WITHDRAWAL_REFUSED`: the escrow pays the supplier's share elsewhere, and
+  SettlX collects the rest and pays it to the trader, so the trader's amounts never
+  enter the sale's history, which the end buyer reads.
 - `GET|POST /v1/deals/:id/documents` (supporting documents) answer `404` to anyone
   who may not see the deal; only its buyer or seller adds one (`403` to anyone else,
   operators included; `409` on an erased deal).
 - `GET|PUT /v1/admin/fees` carry `b2bFeeBps` (0–1000, default 100), set by key like
   the deal fees. The fee a sale takes is capped so its whole fee stays within 10%.
 - `GET /v1/account` entries include `B2B_SUPPLIER` (a supplier's share of a sale
-  tranche).
+  tranche, carrying no transaction hash).
+- `GET /v1/rails/map` reports `securex.b2bSupplierDueInHotWallet` (it was
+  `b2bHeldInHotWallet`): carve-outs the escrow paid into the hot wallet that no
+  supplier was paid from yet, which the `hotWalletEqualsAccounts` check counts.
+- Platform-log events of a pair, none carrying an amount: `B2B_RIDER_SET`,
+  `B2B_RIDER_RESIGNED`, `B2B_CARVE_OUT_PAID`, and the alarms
+  `B2B_RELEASE_UNRECORDED`, `B2B_CARVEOUT_MISMATCH` and `B2B_SUPPLIER_UNPAID`.
 
 ## Deal loans
 

@@ -1,5 +1,7 @@
 # Back-to-back deals
 
+> **Superseded by `2026-11-26-escrow-supplier-carveout-design.md` for the split.** The escrow now pays the supplier's share of each released sale milestone to SettlX's collection address in the release itself (a rider the trader signs at acceptance). The collection-time split, the money held on the link, the chain-ahead guard and `B2B_TRANCHE_DIVERTED` are removed wherever this spec describes them. The rest of this spec stands.
+
 Date: 2026-11-24. Status: approved. The business decisions are the user's, made in conversation on 2026-11-24. The implementation decisions marked *(decided)* were taken while the user was away, under their instruction to decide and deploy.
 
 ## Why

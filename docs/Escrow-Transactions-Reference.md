@@ -16,8 +16,11 @@
 > - **SecureX** settles through `DealEscrow.sol` in the private-blockchain repository,
 >   which carries the same price / guaranty-fund / fee model; this document does not
 >   cover it, except §7.
-> - **Back-to-back deals and deal loans** (November 2026) changed no contract. §7
->   lists the SecureX transactions they add around `DealEscrow`.
+> - **Back-to-back deals and deal loans** (November 2026). Deal loans changed no
+>   contract. Back-to-back deals added a per-deal **rider** to `DealEscrow`
+>   (2026-11-26): the escrow pays the supplier's share of each sale release to
+>   SettlX's collection address in the release itself. §7 lists the rider's calls and
+>   the SecureX transactions both features add around `DealEscrow`.
 >
 > Read the sections below as a record of v1, and check any behaviour that matters
 > against the code before relying on it.
@@ -233,11 +236,15 @@ approved" or "already executed" instead of racing.
 
 ## 7. Back-to-back deals and deal loans on SecureX (November 2026)
 
-**No contract change.** Both features run on the deployed `DealEscrow`: the same
-`create`, `fund`, `activate`, `release` and refund calls, signed as for any deal.
-What they add are ordinary token transfers on SecureX around the escrow, made by
-the deal engine. Designs: `docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md`
-and `docs/superpowers/specs/2026-11-24-deal-loans-design.md`; the engine's side is in
+Both features run on `DealEscrow`'s usual `create`, `fund`, `activate`, `release`
+and refund calls, signed as for any deal. Deal loans add only ordinary token
+transfers on SecureX around the escrow, made by the deal engine. Back-to-back deals
+add one contract feature, the **rider** (chain repository, `contracts/DealEscrow.sol`,
+deployed on the devnet 2026-11-26): a per-deal table of carve-outs that a seller's
+release pays to a payee the seller approved. Designs:
+`docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md`,
+`docs/superpowers/specs/2026-11-26-escrow-supplier-carveout-design.md` (the rider) and
+`docs/superpowers/specs/2026-11-24-deal-loans-design.md`; the engine's side is in
 `Technical Architecture.md`, *Trade finance*.
 
 ### Deal loans
@@ -264,16 +271,50 @@ or refunding the buyer.
   takes the whole fee in `activate`, out of the guaranty fund, with one `FeePaid`
   event (which carries no amount), as for any deal.
 - **The supplier's share.** Only the sale has an escrow; the purchase deal holds no
-  money and has no escrow or deal addresses. A sale release pays the whole tranche
-  to the trader's sale deal address: `release` still requires
-  `to == buyer || to == seller`, and the trader is the sale's seller. The supplier's
-  share leaves that address afterwards, when the engine collects it into the hot
-  wallet, as an account credit to a private supplier (`B2B_SUPPLIER`), a payout from
-  the hot wallet to a public supplier's wallet, or a wire order on a fiat sale. None
-  of it passes through the escrow.
-- **The limit.** Between the release and the collection, the released tranche sits on
-  an address whose key the trader holds. The engine refuses the trader's withdrawal
-  from it and raises `B2B_TRANCHE_DIVERTED` if money leaves it other than into the
-  hot wallet, but cannot stop a transfer the trader signs outside the platform. A
-  release that pays the supplier straight from the escrow is a contract change, open
-  in `Mainnet-Readiness.md` (B6).
+  money and has no escrow or deal addresses. The supplier's share of each sale
+  milestone (its **carve-out**, the purchase amount for that milestone) is paid by
+  the escrow to SettlX's collection address, the SecureX hot wallet, in the release
+  of that milestone, through the sale's rider. The engine then pays the supplier from
+  the hot wallet: an account credit to a private supplier (`B2B_SUPPLIER`), a payout
+  to a public supplier's wallet, or a wire order on a fiat sale. The trader's sale
+  deal address receives only the rest of each tranche.
+
+**The rider's calls and rules** (`DealEscrow`, chain repository):
+
+| Call or view | Who | What it does |
+|---|---|---|
+| `setRider(dealId, payee, nonces[], amounts[], nonce, sig)` | `REGISTRAR_ROLE` (the deal engine, in `SecurexSettlement.fund`, before any money moves; and before the relay activates an escrow funded outside the engine) | Commits the deal's rider, once. Refused unless the deal is Created or Funded (`bad state`), no rider is set yet (`rider set`), the payee is not zero, the buyer, the seller, the escrow, the deal's token or the new address of a pending rotation (`bad payee`), the two lists have the same length, there are 1 to 99 entries (`MAX_RIDER_ENTRIES`), the `ApproveRider` nonce is unspent in its own domain, the signature recovers to the deal's seller (`seller must authorise`), every amount is above zero, no nonce is named twice (`duplicate nonce`), and the amounts add up to at most the deal's total (`exceeds total`). Stores the payee, each carve-out, the nonce list and `outstanding` (their sum). Emits `RiderSet(dealId)`. |
+| The seller's approval | The seller (the trader), once, when accepting the sale | EIP-712 `ApproveRider(bytes32 dealId, address payee, bytes32 tableHash, uint256 nonce)` in the escrow's domain, where `tableHash = keccak256(abi.encode(nonces, amounts))`. The engine always uses `nonce = 1` (`NONCE.rider`). The nonces are the sale milestones' release nonces (`100 + seq`), the amounts the purchase amounts in the deal token's base units. The end buyer does not sign. |
+| `release(dealId, to, amount, nonce, sigs)` under a nonce with a carve-out `c` | As for any release | The release nonce is spent first. Then: `to` must be the seller (`carve-out pays the seller`), `amount >= c` (`below carve-out`), and `released + amount + (outstanding - c) <= total` (`exceeds total`). All state is written (`released`, `outstanding - c`, Settled when `released == total`) before two transfers: `c` to the payee and `amount - c` to the seller. Emits `CarveOutPaid(dealId, nonce)` and `Released(dealId)`. |
+| `release` under a nonce with no carve-out | As for any release | As before, to the buyer or the seller, but bounded so that `total - released` stays at least `outstanding`: no release can reach a carve-out still reserved. |
+| `refund` | As before | Returns `total - released`, unpaid carve-outs included, to the buyer, and sets `outstanding = 0`. The supplier is not paid for milestones that were not released. `cancel` (Created only) also sets `outstanding = 0`. |
+| `riderOf(dealId)` | View | `(payee, outstanding, nonces[], amounts[])`; payee zero when no rider is set. |
+| `carveOut(dealId, nonce)` | View | The carve-out under a release nonce; still readable after it is paid, until `purge`. |
+| `purge` | As before | Also deletes the payee, `outstanding`, every carve-out and the nonce list. |
+| `requestRotation`, `executeRotation` | As before | Refuse a new party equal to the rider's payee (`aliases a party`). |
+
+- **Invariant.** `total - released >= outstanding` after every call. So a deal
+  cannot settle while a carve-out is unpaid, each carve-out is paid at most once
+  (only under its release nonce, which is spent once), and the payee receives
+  exactly the carve-outs of the milestones released.
+- **Nonce domains.** `APPROVE_RIDER_TYPEHASH`
+  (`0xcadfd7defcb4b07385ab3897ad352769f16368c61ea156006c24fbcd45542481`) is the
+  escrow's tenth nonce domain: an `ApproveRider` nonce can neither block nor read as
+  any other operation's.
+- **Events.** `RiderSet` and `CarveOutPaid` name no payee and no amount, as the
+  escrow's other events. The token's own `Transfer` logs of a rider release do show
+  the carve-out and the seller's remainder as two amounts, and the carve-out is the
+  supplier's price for that milestone: no release receipt is ever shown to the end
+  buyer. The carve-outs
+  are in `setRider`'s calldata for good, as `create`'s total and `release`'s amount
+  are; the boundary is that no party has access to a node.
+- **Gas** (SecureX charges none; the limits are sent explicitly): `setRider` with
+  `gasForRider(entries)` = 200,000 + 60,000 per entry; `purge` with `GAS_PURGE`
+  (2,000,000; a 99-entry purge stays under 1,600,000 in the contract tests); a
+  release stays on `GAS_CALL` (250,000), and a carve-out release that also settles
+  stays under 200,000.
+- **Proof of payment.** The engine reads chain state, not logs: the release nonce
+  spent (`nonceUsed(dealId, RELEASE_TYPEHASH, 100 + seq)`), `carveOut` equal to the
+  supplier's `DUE` row, and `riderOf(dealId).payee` equal to the hot wallet. The
+  supplier's wallet payout or wire order is written under the reference
+  `carveout:<escrowDealId>:<releaseNonce>`.
