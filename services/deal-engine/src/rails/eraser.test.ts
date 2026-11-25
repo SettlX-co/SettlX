@@ -229,11 +229,9 @@ describe('a back-to-back supplier payout still due', () => {
 });
 
 describe('a back-to-back pair not over', () => {
-  const asPurchase = { side: 'PURCHASE' as const, state: 'CLOSED', held: '0' };
-  const asSale = { side: 'SALE' as const, state: 'CLOSED', held: '0' };
-  it('waits while money is held on the link or the sale could still be collected', () => {
-    expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...asPurchase, held: '1' }] }))
-      .toBe('money is held on the back-to-back link for the supplier or the trader');
+  const asPurchase = { side: 'PURCHASE' as const, state: 'CLOSED' };
+  const asSale = { side: 'SALE' as const, state: 'CLOSED' };
+  it('waits while the sale could still be collected', () => {
     expect(owedBeforeErase({ orders: [], topUps: [], links: [asPurchase], saleAddressOpen: true }))
       .toBe("the back-to-back sale's trader address is still open");
     expect(owedBeforeErase({ orders: [], topUps: [], links: [asPurchase], saleAddressOpen: false })).toBeNull();

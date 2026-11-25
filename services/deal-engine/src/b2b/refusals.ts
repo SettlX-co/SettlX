@@ -60,7 +60,11 @@ export const RIDER_SIGNATURE_REQUIRED: B2bRefusal = {
   status: 409, code: 'B2B_RIDER_SIGNATURE_REQUIRED',
   error: "sign your supplier's share of each tranche with your key vault before accepting: the escrow pays it to SettlX for your supplier and the rest to you",
 };
-/** The trader's sale address holds the supplier's money until the split collects it (b2b/sale-split.ts). */
+/**
+ * The trader is paid by SettlX's collection of the sale address, never by a withdrawal: the trader's amounts would
+ * otherwise enter the sale's history, which the end buyer reads, and tranche minus them is the supplier's price (spec
+ * 2026-11-26 D15).
+ */
 export const SALE_WITHDRAWAL_REFUSED: B2bRefusal = {
   status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED',
   error: "a back-to-back sale's tranches are collected by SettlX, your supplier paid first and you the rest: they are not withdrawn from the deal address",

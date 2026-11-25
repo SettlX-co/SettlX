@@ -91,7 +91,6 @@ import {
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
-import { liveSaleSplitChain } from './b2b/live';
 import { releaseTxRefusal } from './b2b/release-proof';
 import { paySupplierRow } from './b2b/supplier-pay';
 import { liveSupplierPayDeps } from './b2b/supplier-pay-live';
@@ -656,7 +655,7 @@ const milestoneReleasedDeps: MilestoneReleasedDeps = {
     const deal = await repo.get(dealId);
     const cfg = securex();
     if (deal?.b2bRole !== 'SALE' || !cfg) return;
-    const d = liveSupplierPayDeps(repo, (m, x) => app.log.warn({ x }, m), await supplierRowDecimals(), publicPayoutDeps(repo, cfg.sx, () => {}, 0).redemption);
+    const d = liveSupplierPayDeps(repo, (m, x) => app.log.warn({ x }, m), await supplierRowDecimals(), publicPayoutDeps(repo, cfg.sx, () => {}).redemption);
     if (d) await paySupplierRow(d, dealId, seq);
   },
   orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
@@ -2569,7 +2568,7 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   if (!riderGate.ok) return sendRefusal(reply, riderGate.refusal);
   if (riderGate.save) await repo.savePartySignature({ dealId: id, action: actionName({ kind: 'rider' }), ...riderGate.save });
   // A public deal: the seller's payout permit, given once, now. A back-to-back sale, secure too: the trader's
-  // return permit, without which the split could never collect a tranche and pay the supplier (modes-guards.ts).
+  // return permit, without which SettlX could never collect the trader's share of a tranche (modes-guards.ts).
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
   // The payout stamp, the acceptance and the transition, in one transaction.
   try { await repo.sellerAccept(id, accepted.stamp); }
@@ -5101,17 +5100,6 @@ registerB2bRoutes(app, {
   decimals: async () => (await securexEnv()).decimals,
   newReference: generateDealReference,
   emptyContext,
-  // The split's own read (b2b/live.ts): the seller address's released-to-seller, at one block, failing closed.
-  releasedToSeller: async (sale) => {
-    const hw = hotWallet();
-    const cfg = securex();
-    if (!hw || !cfg) throw new Error('this deployment has no SecureX hot wallet');
-    if (!sale.escrowContractId) throw new Error('the sale has no escrow on chain');
-    const seller = await dealKeyAddress(sale.sellerId, sale.id);
-    if (!seller) throw new Error('the trader has no key on the sale');
-    const token = (await dealToken(repo, sale)) ?? cfg.token;
-    return (await liveSaleSplitChain(hw, cfg.escrow, token).chainView(seller, sale.escrowContractId)).releasedToSeller;
-  },
   // The escrow's own record of which milestone was released: its release nonce, in the Release domain (securex/nonces.ts).
   releaseNonceUsed: async (sale, seq) => {
     const cfg = securex();
@@ -6103,7 +6091,7 @@ app.post('/v1/bank/wire-orders/:id/sent', { preHandler: requireOperator }, async
     return refuse(reply, sentRefusal({ caller: u, bank, order: { status: (now?.status ?? 'SENT') as WireStatus }, problem: changed })
       ?? { status: 409, code: 'WIRE_ORDER_NOT_QUEUED', error: 'this wire order changed meanwhile: reload the desk' });
   }
-  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_SENT', {
+  await repo.recordPartyMoneyAudit(order.dealId, order.party, u.sub, 'FIAT_WIRE_SENT', {
     orderId: order.id, bankRef: parsed.value.bankRef, sentDate: parsed.value.sentDate, net: baseToMoney(BigInt(order.net), decimals),
     // Where it went, as SettlX had verified it (account number masked).
     destination: destinationSnapshot({ ...account, currency: order.currency }),
@@ -6135,7 +6123,7 @@ app.post('/v1/bank/wire-orders/:id/returned', { preHandler: requireOperator }, a
     return refuse(reply, returnedRefusal({ caller: u, bank, order: { status: (now?.status ?? 'RETURNED') as WireStatus } })
       ?? { status: 409, code: 'WIRE_ORDER_NOT_SENT', error: 'this wire order changed meanwhile: reload the desk' });
   }
-  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_RETURNED', {
+  await repo.recordPartyMoneyAudit(order.dealId, order.party, u.sub, 'FIAT_WIRE_RETURNED', {
     orderId: order.id, bankRef: order.bankRef, attempt: order.attempt, net: baseToMoney(BigInt(order.net), decimals),
   });
   await settleWireOrder(repo, returned, (m, d) => req.log.warn({ d }, m));
@@ -6659,7 +6647,7 @@ app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asyn
   if (chainOf(deal) !== 'securex' || !hotWallet() || !party) return reply.send({ needed: false });
   // The permit is in the deal's token: a fiat deal's address holds its currency's mirror.
   const hw = (await dealChain(deal)).hw!;
-  // A secure back-to-back sale's trader is credited the rest of each split to their account: a return, as on any secure deal.
+  // A secure back-to-back sale's trader is credited their share of each tranche to their account: a return, as on any secure deal.
   const kind = deal.privacy === 'PUBLIC' && permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
@@ -6806,8 +6794,8 @@ async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown, mov
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return null;
-  // A pair (b2b/lifecycle.ts): a purchase's addresses hold nothing; the trader's sale address holds the supplier's
-  // money until the split collects it, so it is never withdrawn by the trader.
+  // A pair (b2b/lifecycle.ts): a purchase's addresses hold nothing; the trader's sale address is collected by SettlX,
+  // never withdrawn by the trader, so the trader's amounts never enter the sale's history.
   const paired = dealAddressRefusal(deal, partyOf(u, deal), moving ? 'WITHDRAW' : 'KEY');
   if (paired) { sendRefusal(reply, paired); return null; }
   // A public deal's money leaves only as its payouts and refunds, to the

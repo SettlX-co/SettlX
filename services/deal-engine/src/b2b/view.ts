@@ -92,3 +92,12 @@ export function b2bExtras(i: {
 export function hidesSellerMoney(viewer: Viewer | null, b2bRole: string | null | undefined): boolean {
   return viewer === 'BUYER' && b2bRole === 'SALE';
 }
+
+/**
+ * Where a money event about `party` is written. The seller of a back-to-back sale is the trader, and the trader's
+ * amounts in the sale's history would tell its end buyer the supplier's price (tranche minus the trader's part): those
+ * go to the platform log, naming the sale. Everything else stays on its deal (spec 2026-11-26 D16).
+ */
+export function moneyAuditTarget(dealId: string, b2bRole: string | null | undefined, party: string): { dealId: string | null; extra: { saleDealId?: string } } {
+  return b2bRole === 'SALE' && party === 'SELLER' ? { dealId: null, extra: { saleDealId: dealId } } : { dealId, extra: {} };
+}

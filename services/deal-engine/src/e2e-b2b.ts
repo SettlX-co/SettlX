@@ -15,8 +15,8 @@ import { db, schema } from './db/client';
 
 /**
  * Back-to-back deals end to end on the devnet (docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md §8),
- * through the real routes (b2b/routes.ts and server.ts), with the running service's passes collecting and splitting
- * the trader's tranches (b2b/sale-split.ts: the account sweep, the public payout pass, the fiat pass).
+ * through the real routes (b2b/routes.ts and server.ts), with the running service's passes collecting the trader's
+ * share of each tranche (the account sweep, the public payout pass, the fiat pass).
  *
  *   A  a secure pair with a secure supplier (60/40, purchase 500.00/350.00 of 1000.00): the purchase cannot be
  *      cancelled once the trader accepted the sale (B2B_PAIR_LOCKED); the sale's fee is the base fee plus the
@@ -24,11 +24,10 @@ import { db, schema } from './db/client';
  *      purchase, the supplier no sale amount or id); a purchase document forwarded to the sale; the steps a purchase
  *      does not take (B2B_PURCHASE_MANAGED); two releases in order: after each, the supplier's account holds
  *      B2B_SUPPLIER for it and the trader's DEAL_RETURN its margin, the trader never ahead of the margins released;
- *      the purchase COMPLETED, the link CLOSED, nothing held.
+ *      the purchase COMPLETED, the link CLOSED.
  *   H  a secure pair released out of order (milestone 2 first), its purchase milestone 1 disputed by the trader on
  *      the way: SettlX's seat refuses (B2B_PURCHASE_DISPUTED to the trader and SettlX, B2B_RELEASE_HELD to the end
- *      buyer), SettlX resolves, the release goes through; whatever was held on the link is paid out, the trader
- *      never ahead.
+ *      buyer), SettlX resolves, the release goes through; the trader never ahead.
  *   E  a secure sale refunded after its first release: the supplier is paid for milestone 1 only, milestone 2 and
  *      the purchase REFUNDED, the link CLOSED (by the refund route, or the repair pass).
  *   F  refusals: TRADER_KYC_REQUIRED, TRADER_REQUIRED, B2B_SUPPLIER_INVALID, B2B_MILESTONES_MISMATCH,
@@ -393,29 +392,28 @@ const entriesOf = (userId: string) => db.select().from(schema.accountEntries).wh
 const sumOf = (rows: Array<{ amount: string | number }>) => rows.reduce((s, r) => s + ethers.parseUnits(String(r.amount), LEDGER), 0n);
 const ledger = (v: bigint) => ethers.formatUnits(v, LEDGER);
 
-/** A secure pair's money: the supplier's B2B_SUPPLIER credits, the trader's DEAL_RETURN on the sale, what the link holds. */
+/** A secure pair's money: the supplier's B2B_SUPPLIER credits, the trader's DEAL_RETURN on the sale, the link's state. */
 async function pairMoney(p: Pair) {
   const [s, t, link] = await Promise.all([entriesOf(p.supplier.s.userId!), entriesOf(p.trader.s.userId!), repo.linkOfPurchase(p.purchaseId)]);
   const sup = s.filter((r) => r.kind === 'B2B_SUPPLIER');
   return {
     supplier: sumOf(sup), supplierRows: sup.length, supplierDeals: [...new Set(sup.map((r) => r.dealId))],
     trader: sumOf(t.filter((r) => r.kind === 'DEAL_RETURN' && r.dealId === p.saleId)),
-    held: link ? BigInt(link.b2bHeld) : null, linkState: link?.state ?? null,
+    linkState: link?.state ?? null,
   };
 }
 type PairMoney = Awaited<ReturnType<typeof pairMoney>>;
-const showMoney = (m: PairMoney) => `supplier ${ledger(m.supplier)} in ${m.supplierRows} row(s), trader ${ledger(m.trader)}, held ${m.held ?? 'no link'}, link ${m.linkState}`;
+const showMoney = (m: PairMoney) => `supplier ${ledger(m.supplier)} in ${m.supplierRows} row(s), trader ${ledger(m.trader)}, link ${m.linkState ?? 'none'}`;
 
 /**
  * Samples a secure pair's money every 3 s while it runs: the trader is never credited more than the margins of the
- * milestones released (spec §4: the supplier is paid first, so the trader is never paid the supplier's money),
- * and the most money the link held. `allow(seq)` is called before a release is sent: the sweep may credit the trader
+ * milestones released (spec §4: the supplier is paid first, so the trader is never paid the supplier's money).
+ * `allow(seq)` is called before a release is sent: the sweep may credit the trader
  * as soon as the tranche is on chain, before the call returns.
  */
 class PairWatch {
   private allowed = 0n;
   breach: string | null = null;
-  maxHeld = 0n;
   /** Samples read, and samples whose read failed: a watch that read nothing has shown nothing. */
   samples = 0;
   failed = 0;
@@ -428,7 +426,6 @@ class PairWatch {
       // Read after the money: the bound only grows, so a later bound never wrongs an earlier balance.
       const bound = this.allowed;
       if (m.trader > bound && !this.breach) this.breach = `trader ${ledger(m.trader)} with only ${ledger(bound)} of margins released (${showMoney(m)})`;
-      if (m.held !== null && m.held > this.maxHeld) this.maxHeld = m.held;
       this.samples++;
     } catch { this.failed++; }
   }
@@ -440,12 +437,11 @@ class PairWatch {
   }
 }
 
-/** The purchase COMPLETED and its link CLOSED with nothing held: spec §4 "Completion". */
+/** The purchase COMPLETED and its link CLOSED: spec §4 "Completion". */
 async function completed(p: Pair) {
   const done = await waitFor(async () => ({ deal: await repo.get(p.purchaseId), link: await repo.linkOfPurchase(p.purchaseId) }),
     (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
   check('the purchase is COMPLETED, its link CLOSED', !done.timedOut, `${done.value.deal?.state} / ${done.value.link?.state}`);
-  check('nothing is left held on the link', done.value.link?.b2bHeld === '0', String(done.value.link?.b2bHeld));
 }
 
 // ===========================================================================
@@ -614,13 +610,10 @@ async function scenarioH(op: Session) {
     await must('the end buyer co-signs: milestone 1 released', answer(p.buyer.s, 'POST', `/v1/deals/${p.saleId}/milestones/1/release/cosign`, { signature: sig.signature }),
       (r) => r.status === 200 && r.body?.status === 'EXECUTED');
     const want = owedFor(sp, [1, 2]);
-    const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader && m.held === 0n, ROW_WAIT_MS);
-    check(`the supplier's account holds ${ledger(want.supplier)}, the trader's ${ledger(want.trader)}, nothing held`, !got.timedOut, showMoney(got.value));
+    const got = await waitFor(() => pairMoney(p), (m) => m.supplier === want.supplier && m.trader === want.trader, ROW_WAIT_MS);
+    check(`the supplier's account holds ${ledger(want.supplier)}, the trader's ${ledger(want.trader)}`, !got.timedOut, showMoney(got.value));
   } finally { watch.stop(); }
   watch.verdict();
-  // Held money comes only from a release landing between a collection and its split: a race this script cannot force.
-  if (watch.maxHeld > 0n) note(`money was held on the link on the way (up to ${watch.maxHeld} base units) and then paid out`);
-  else note('no money was held on the link this run: each tranche was split before the other landed');
   await completed(p);
 }
 
@@ -647,7 +640,7 @@ async function scenarioE(op: Session) {
   check(`the supplier was paid for milestone 1 (${ledger(want.supplier)}), the trader its margin (${ledger(want.trader)})`, !paid.timedOut, showMoney(paid.value));
   await new Promise((r) => setTimeout(r, QUIET_MS));
   const after = await pairMoney(p);
-  check('and nothing more: one supplier payment, nothing held', after.supplierRows === 1 && after.supplier === want.supplier && after.held === 0n, showMoney(after));
+  check('and nothing more: one supplier payment', after.supplierRows === 1 && after.supplier === want.supplier, showMoney(after));
 }
 
 async function scenarioF(op: Session) {
@@ -799,8 +792,7 @@ async function scenarioC(op: Session, chain: Network, decimals: number) {
   await refusedWith("the supplier cannot read the sale's payouts", 404, NOT_FOUND, answer(supplier.s, 'GET', `/v1/deals/${saleId}/payouts`));
   const done = await waitFor(async () => ({ deal: await repo.get(purchaseId), link: await repo.linkOfPurchase(purchaseId) }),
     (x) => x.deal?.state === 'COMPLETED' && x.link?.state === 'CLOSED', ROW_WAIT_MS);
-  check('the purchase is COMPLETED, its link CLOSED, nothing held', !done.timedOut && done.value.link?.b2bHeld === '0',
-    `${done.value.deal?.state} / ${done.value.link?.state} / held ${done.value.link?.b2bHeld}`);
+  check('the purchase is COMPLETED, its link CLOSED', !done.timedOut, `${done.value.deal?.state} / ${done.value.link?.state}`);
 }
 
 async function scenarioD(op: Session, delubac: Session, token: string) {
@@ -1008,10 +1000,8 @@ async function main() {
   } else await run('G', () => scenarioG(a));
 
   console.log('\n== not driven here ==');
-  console.log('  held money on a link, deterministically: it comes only from a release landing between a collection and its split (H notes whether it happened)');
   console.log("  the refund repair pass on its own: it closes a purchase only when the refund route's own close failed (E accepts either)");
   console.log('  the concurrent interleavings the repository locks against (a sale accepted while its purchase is cancelled, a split racing an erasure)');
-  console.log('  B2B_TRANCHE_DIVERTED: needs the trader to move a released tranche off their sale address with their own key');
   console.log('  the screens: the trader switch, the back-to-back panel, the forward warning');
 }
 

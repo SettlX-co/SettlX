@@ -86,9 +86,9 @@ describe('the deal addresses of a pair', () => {
     }
   });
 
-  it("the trader never withdraws from a sale's address: it holds the supplier's money until the split collects it", () => {
+  it("the trader never withdraws from a sale's address: SettlX collects it", () => {
     expect(dealAddressRefusal({ b2bRole: 'SALE' }, 'SELLER', 'WITHDRAW')).toEqual(expect.objectContaining({ status: 403, code: 'B2B_SALE_WITHDRAWAL_REFUSED' }));
-    // Their key and their return permit are what the split needs; the end buyer is an ordinary buyer.
+    // Their key and their return permit are what the collection needs; the end buyer is an ordinary buyer.
     for (const step of ['KEY', 'PERMIT', 'DEPOSIT'] as const) expect(dealAddressRefusal({ b2bRole: 'SALE' }, 'SELLER', step)).toBeNull();
     for (const step of ['KEY', 'PERMIT', 'DEPOSIT', 'WITHDRAW'] as const) expect(dealAddressRefusal({ b2bRole: 'SALE' }, 'BUYER', step)).toBeNull();
   });

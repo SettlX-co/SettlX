@@ -295,6 +295,13 @@
       "when": 1793869200000,
       "tag": "0041_deal_fund_transfer",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1793955600000,
+      "tag": "0042_b2b_carveout",
+      "breakpoints": true
     }
   ]
 }

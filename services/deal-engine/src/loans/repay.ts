@@ -147,8 +147,8 @@ export interface ReturnCredit {
  * repaid first when it is the borrower's money coming back from the financed
  * deal: the credit, LOAN_REPAY for the smaller of it and what is owed (ref
  * loan:<collect ref>), the repayment row and its audit, in one transaction. The sweep
- * hands only the deal's buyer here, never a seller nor a back-to-back sale's
- * trader or supplier split. A credit already recorded does nothing else; one
+ * hands only the deal's buyer here, never a seller, a back-to-back sale's
+ * trader included. A credit already recorded does nothing else; one
  * whose loan is not seen on the deal address (`hooks.delivered`) is not
  * credited yet (`waiting`).
  */

@@ -1,6 +1,8 @@
-import { cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, eraseClosedPurchases, type PurchaseEraserDeps } from './eraser';
+import {
+  cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases, type PurchaseEraserDeps,
+} from './eraser';
 
-type Over = Partial<{ closedAgoMs: number; due: boolean; held: string; saleOpen: boolean; pending: number; unsent: number; eraseFails: boolean }>;
+type Over = Partial<{ closedAgoMs: number; due: boolean; saleOpen: boolean; pending: number; unsent: number; eraseFails: boolean }>;
 
 function world(over: Over = {}) {
   const erased: string[] = [];
@@ -10,7 +12,7 @@ function world(over: Over = {}) {
     candidates: async () => [{ id: 'purchase', closedAt: new Date(NOW - (over.closedAgoMs ?? 600_000)) }],
     owedBeforeErase: async () => ({
       orders: [], topUps: [], supplierPayouts: [{ status: over.due ? 'DUE' : 'PAID' }],
-      links: [{ side: 'PURCHASE', state: 'CLOSED', held: over.held ?? '0' }], saleAddressOpen: over.saleOpen ?? false,
+      links: [{ side: 'PURCHASE', state: 'CLOSED' }], saleAddressOpen: over.saleOpen ?? false,
     }),
     pendingWithdrawals: async () => over.pending ?? 0,
     unsentWireOrders: async () => over.unsent ?? 0,
@@ -35,8 +37,8 @@ describe('erasing a closed purchase deal (no escrow: nothing read on chain)', ()
       expect(w.erased).toEqual([]);
     }
   });
-  it("waits while the link holds money or the sale's trader address could still be collected", async () => {
-    for (const over of [{ held: '5' }, { saleOpen: true }]) {
+  it("waits while the sale's trader address is still open", async () => {
+    for (const over of [{ saleOpen: true }]) {
       const w = world(over);
       expect(await eraseClosedPurchases(w.d)).toEqual({ erased: 0 });
       expect(w.erased).toEqual([]);
@@ -104,5 +106,27 @@ describe('cancelling the live purchase of a sale that was cancelled or sent back
     };
     expect(await cancelPurchasesOfEndedSales(d)).toEqual({ cancelled: 1 });
     expect(await cancelPurchasesOfEndedSales(d)).toEqual({ cancelled: 0 });
+  });
+});
+
+describe('completing the purchase of a completed sale whose supplier was paid', () => {
+  // The sale's last release completes its purchase best effort (milestone-released.ts): a failure there would leave the
+  // purchase ACTIVE for good, and the pair, whose sale waits for its purchase to be erased, would never be erased.
+  it('asks each one, counts those it completed, and goes on past one that fails', async () => {
+    const asked: string[] = [];
+    const logs: string[] = [];
+    const r = await completePurchasesOfCompletedSales({
+      completedSales: async () => ['s1', 's2', 's3'],
+      completePurchase: async (id) => {
+        asked.push(id);
+        if (id === 's2') throw new Error('lock timeout');
+        // s3: its supplier is still owed a milestone (repo.completePurchaseOfSale leaves it as it is).
+        return id === 's1';
+      },
+      log: (m) => { logs.push(m); },
+    });
+    expect(asked).toEqual(['s1', 's2', 's3']);
+    expect(r).toEqual({ completed: 1 });
+    expect(logs.some((l) => l.includes('s2'))).toBe(true);
   });
 });

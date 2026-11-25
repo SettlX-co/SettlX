@@ -22,11 +22,8 @@ function world(channel: 'ACCOUNT' | 'WALLET' | 'WIRE', rows: DueRow[], onChain: 
   const over: Partial<SupplierPayContext> = {};
   const sink: TxSink = {
     credit: async (_tx, e) => { credits.push(e); return true; },
-    hasEntry: async () => false,
     insertWithdrawal: async (_tx, row) => { if (withdrawals.some((w) => w.collectRef === row.collectRef)) return null; withdrawals.push(row); return `w${withdrawals.length}`; },
-    withdrawalRecorded: async () => false,
     insertWireOrder: async (_tx, row) => { if (orders.some((o) => o.collectRef === row.collectRef)) return null; orders.push(row); return `o${orders.length}`; },
-    wireOrderRecorded: async () => false,
   };
   const ctx = (): SupplierPayContext => ({
     linkId: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', supplierId: 'supplier', channel,

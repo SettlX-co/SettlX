@@ -42,19 +42,12 @@ export type LedgerTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  */
 export type LedgerGuard = (tx: LedgerTx) => Promise<void>;
 
-/** A credit written with `q` (the database or a transaction): false when (kind, ref) is already recorded. A back-to-back split writes several in one. */
+/** A credit written with `q` (the database or a transaction): false when (kind, ref) is already recorded. A back-to-back supplier payment writes one in its own. */
 export async function creditWithin(q: typeof db | LedgerTx, e: Entry): Promise<boolean> {
   const rows = await q.insert(schema.accountEntries).values({
     userId: e.userId, kind: e.kind, amount: e.amount, ref: e.ref, dealId: e.dealId ?? null, network: e.network ?? null, tx: e.tx ?? null,
   }).onConflictDoNothing({ target: [schema.accountEntries.kind, schema.accountEntries.ref] }).returning({ id: schema.accountEntries.id });
   return rows.length > 0;
-}
-
-/** Whether (kind, ref) is recorded, read in the caller's transaction. */
-export async function hasEntryInTx(q: typeof db | LedgerTx, kind: EntryKind, ref: string): Promise<boolean> {
-  const [row] = await q.select({ id: schema.accountEntries.id }).from(schema.accountEntries)
-    .where(and(eq(schema.accountEntries.kind, kind), eq(schema.accountEntries.ref, ref))).limit(1);
-  return !!row;
 }
 
 /** Record a credit. False when it was already recorded. */

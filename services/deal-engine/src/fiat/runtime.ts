@@ -2,7 +2,6 @@ import type { DealRepository, FiatArrival, WireOrder } from '../deal.repository'
 import { securex } from '../securex.service';
 import { securexClient } from '../securex/runtime';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletFor } from '../accounts/hot-wallet';
-import { liveSaleSplitChain, liveSaleSplitRepo } from '../b2b/live';
 import { keyAddress } from '../securex/seats';
 import { burnSentOrder, issueArrival, reissueReturnedOrder, type FiatChain } from './moves';
 import { accountProblem, fiatPayoutsTick, wireOrderNext, type FiatPayoutDeps, type WireStatus } from './payouts';
@@ -87,13 +86,13 @@ export async function settleWireOrder(
     if (!o.burnedAt) {
       const { txHash } = await burnSentOrder(chain, order);
       await repo.setWireOrderBurned(o.id, o.attempt, txHash);
-      await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_BURNED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
+      await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', 'FIAT_WIRE_BURNED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
     }
     if (o.status === 'RETURNED' && !o.reissuedAt) {
       if (!hot) throw new Error('this deployment has no hot wallet to issue the returned wire to');
       const { txHash } = await reissueReturnedOrder(chain, { ...order, hotWallet: hot });
       await repo.setWireOrderReissued(o.id, txHash);
-      await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_REISSUED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
+      await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', 'FIAT_WIRE_REISSUED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
     }
   } catch (e) {
     log('could not move a wire order\'s tokens; the next pass tries again', { orderId: o.id, error: String(e) });
@@ -121,12 +120,8 @@ export function fiatPayoutDeps(repo: DealRepository, log: Log): FiatPayoutDeps |
           collect: (from, amount) => collect(h, from, amount),
           collectedFrom: (from) => collectedFrom(h, from),
         },
-        // A public fiat back-to-back sale's chain reads, in the currency's mirror token on the one escrow.
-        saleChain: liveSaleSplitChain(h, cfg.escrow, token),
       };
     },
-    // A public fiat back-to-back sale's split (b2b/): the repository's context and transaction.
-    b2b: liveSaleSplitRepo(repo),
     addressOf: (jwk) => keyAddress(jwk as any),
     log,
   };

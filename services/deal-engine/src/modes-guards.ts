@@ -94,9 +94,9 @@ export type PermitCode = (typeof PERMIT_REFUSAL)[keyof typeof PERMIT_REFUSAL]['c
  * (the one-time permit, signed with the party's key vault). The seller gives
  * it when accepting (payout), the buyer when approving funding (refund).
  * The trader of a back-to-back sale, secure or public, gives it when
- * accepting too: each tranche released to them is collected and split, the
- * supplier first (b2b/sale-split.ts), and an address the hot wallet cannot
- * collect would keep the supplier's money there.
+ * accepting too: SettlX's collection is the only way the trader's share
+ * leaves the sale address, so the trader's amounts never enter the sale's
+ * history, which the end buyer reads (spec 2026-11-26 D15).
  * `collectable` is whether the hot wallet already may. Null when nothing is
  * missing.
  */

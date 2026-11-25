@@ -1,13 +1,14 @@
-// The back-to-back split transaction (deal.repository.ts splitCollection), against a mocked transaction: no
-// Postgres-backed test exists in this package (deal.repository.modes.test.ts). Each select answers the next queued
-// result in the order the method reads; what each write targets is read from the drizzle operators, mocked to say
-// what they were given.
+// The back-to-back pair in the repository, against a mocked transaction: no Postgres-backed test exists in this
+// package (deal.repository.modes.test.ts). Each select answers the next queued result in the order the method reads;
+// what each write targets is read from the drizzle operators, mocked to say what they were given.
 //
-//   - a transfer a split already used, or whose trader part is already recorded, writes nothing;
-//   - the supplier's DUE rows are paid first in seq order, each marked PAID with its ref and the transfer, with its
-//     purchase milestone PAID (from RELEASED only), and the trader gets the rest only when no DUE row is left unpaid;
-//   - what a split cannot pay out is held on the link and allocated by the next split;
-//   - once the sale is COMPLETED and every purchase milestone PAID, an ACTIVE purchase completes and the link closes.
+//   - a supplier's DUE row is paid from its carve-out on the locked link and row, PAID with its reference, its
+//     purchase milestone PAID (from RELEASED only), and nothing is written for a row no longer DUE;
+//   - once the sale is COMPLETED and every purchase milestone PAID, an ACTIVE purchase completes and the link closes;
+//   - the hot-wallet and reserve reads count the supplier's payouts; a collection a loan holds is named for the
+//     cross-deal guards;
+//   - a party's money event goes where b2b/view.ts moneyAuditTarget puts it: a sale's trader's on the platform log;
+//   - a purchase is never linked as a sale.
 
 type Cond = { op: string; args: unknown[] };
 const queue: unknown[][] = [];
@@ -63,7 +64,6 @@ jest.mock('./crypto', () => ({
 }));
 
 import { DealRepository } from './deal.repository';
-import type { SplitWriters } from './b2b/split';
 
 const repo = new DealRepository();
 const forced: unknown[][] = [];
@@ -72,20 +72,7 @@ beforeEach(() => {
   jest.spyOn(repo as any, 'forceStateInTx').mockImplementation(async (...a: unknown[]) => { forced.push(a.slice(1)); });
 });
 
-const LINK = { id: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', state: 'ACTIVE', supplierChannel: 'ACCOUNT', b2bHeld: '0', b2bSplitRefs: [] as string[] };
-const T = { ref: '0xc:1', tx: '0xc', amount: 1_000_000_000n };
-const dueRow = (id: string, seq: number, amount: bigint) => ({ id, seq, amount: amount.toString(), status: 'DUE' });
-
-function writers(recorded = false) {
-  const calls: string[] = [];
-  const w: SplitWriters = {
-    recorded: async () => recorded,
-    supplier: async (_tx, row) => { calls.push(`supplier:${row.id}:${row.amount}`); return `ref-${row.id}`; },
-    trader: async (_tx, amount) => { calls.push(`trader:${amount}`); },
-  };
-  return { w, calls };
-}
-
+const LINK = { id: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', state: 'ACTIVE', supplierChannel: 'ACCOUNT' };
 /** The values an eq() in a where clause compared, flattened through and(). */
 function eqs(w: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -99,117 +86,32 @@ function eqs(w: unknown): Record<string, unknown> {
 
 const linkWrites = () => writes.filter((x) => x.table === 'dealLinks');
 const closes = () => linkWrites().filter((x) => x.set.state === 'CLOSED');
-const carries = () => linkWrites().filter((x) => 'b2bHeld' in x.set).map((x) => [x.set.b2bHeld, x.set.b2bSplitRefs, eqs(x.where)]);
 
-describe('splitting a collected transfer of a linked sale', () => {
-  it('a transfer the link already split writes nothing and answers null', async () => {
-    queue.push([{ ...LINK, b2bSplitRefs: ['0xc:1'] }]);
-    const k = writers();
-    expect(await repo.splitCollection('sale', T, k.w)).toBeNull();
-    expect(k.calls).toEqual([]);
-    expect(writes).toEqual([]);
-    expect(reads).toEqual([{ table: 'dealLinks', lock: 'update' }]);
-  });
-
-  it('a transfer a supplier row already carries writes nothing and answers null', async () => {
-    queue.push([LINK], [{ id: 'paid-before' }]);
-    const k = writers();
-    expect(await repo.splitCollection('sale', T, k.w)).toBeNull();
-    expect(k.calls).toEqual([]);
-    expect(writes).toEqual([]);
-  });
-
-  it("a transfer whose trader part is already recorded writes nothing and answers null", async () => {
-    queue.push([LINK], []);
-    const k = writers(true);
-    expect(await repo.splitCollection('sale', T, k.w)).toBeNull();
-    expect(k.calls).toEqual([]);
-    expect(writes).toEqual([]);
-  });
-
-  it('pays the DUE rows first in seq order, each PAID with its ref and its RELEASED purchase milestone PAID, then the trader the rest', async () => {
-    queue.push([LINK], [], [dueRow('p1', 1, 500_000_000n), dueRow('p2', 2, 350_000_000n)], [{ state: 'ACTIVE' }]);
-    const k = writers();
-    const out = await repo.splitCollection('sale', T, k.w);
-    expect(out).toEqual({ paid: [{ id: 'p1', seq: 1, amount: 500_000_000n }, { id: 'p2', seq: 2, amount: 350_000_000n }], trader: 150_000_000n, held: 0n });
-    expect(k.calls).toEqual(['supplier:p1:500000000', 'supplier:p2:350000000', 'trader:150000000']);
-    expect(reads[2]).toEqual({ table: 'b2bSupplierPayouts', lock: 'update' });
-    const paid = writes.filter((x) => x.table === 'b2bSupplierPayouts');
-    expect(paid.map((x) => [x.set.status, x.set.ref, x.set.collectRef, eqs(x.where)])).toEqual([
-      ['PAID', 'ref-p1', '0xc:1', { 'b2bSupplierPayouts.id': 'p1', 'b2bSupplierPayouts.status': 'DUE' }],
-      ['PAID', 'ref-p2', '0xc:1', { 'b2bSupplierPayouts.id': 'p2', 'b2bSupplierPayouts.status': 'DUE' }],
-    ]);
-    const ms = writes.filter((x) => x.table === 'milestones');
-    expect(ms.map((x) => [x.set.state, eqs(x.where)])).toEqual([
-      ['PAID', { 'milestones.dealId': 'purchase', 'milestones.seq': 1, 'milestones.state': 'RELEASED' }],
-      ['PAID', { 'milestones.dealId': 'purchase', 'milestones.seq': 2, 'milestones.state': 'RELEASED' }],
-    ]);
-    expect(carries()).toEqual([['0', ['0xc:1'], { 'dealLinks.id': 'l1' }]]);
-    // The sale is still ACTIVE: the purchase stays as it is.
-    expect(forced).toEqual([]);
-    expect(closes()).toEqual([]);
-  });
-
-  it('nothing to the trader when the supplier rows take it all', async () => {
-    queue.push([LINK], [], [dueRow('p1', 1, 1_000_000_000n)], [{ state: 'ACTIVE' }]);
-    const k = writers();
-    expect(await repo.splitCollection('sale', T, k.w)).toEqual({ paid: [{ id: 'p1', seq: 1, amount: 1_000_000_000n }], trader: 0n, held: 0n });
-    expect(k.calls).toEqual(['supplier:p1:1000000000']);
-  });
-
-  it('a release out of seq order recorded before the split: the transfer is held on the link, the trader gets nothing', async () => {
-    // M2's 400 collected; M1 (owed 500) was recorded before this split read the DUE rows.
-    queue.push([LINK], [], [dueRow('p1', 1, 500_000_000n), dueRow('p2', 2, 350_000_000n)], [{ state: 'ACTIVE' }]);
-    const k = writers();
-    expect(await repo.splitCollection('sale', { ...T, amount: 400_000_000n }, k.w)).toEqual({ paid: [], trader: 0n, held: 400_000_000n });
-    expect(k.calls).toEqual([]);
-    expect(carries()).toEqual([['400000000', ['0xc:1'], { 'dealLinks.id': 'l1' }]]);
-  });
-
-  it('the next split allocates its transfer with what the link held: both rows, then the trader the rest', async () => {
-    queue.push([{ ...LINK, b2bHeld: '400000000', b2bSplitRefs: ['0xc:1'] }], [],
-      [dueRow('p1', 1, 500_000_000n), dueRow('p2', 2, 350_000_000n)], [{ state: 'ACTIVE' }]);
-    const k = writers();
-    const out = await repo.splitCollection('sale', { ref: '0xd:2', tx: '0xd', amount: 600_000_000n }, k.w);
-    expect(out).toEqual({ paid: [{ id: 'p1', seq: 1, amount: 500_000_000n }, { id: 'p2', seq: 2, amount: 350_000_000n }], trader: 150_000_000n, held: 0n });
-    expect(k.calls).toEqual(['supplier:p1:500000000', 'supplier:p2:350000000', 'trader:150000000']);
-    expect(carries()).toEqual([['0', ['0xc:1', '0xd:2'], { 'dealLinks.id': 'l1' }]]);
-  });
-
-  it('the last split of a COMPLETED sale completes the purchase and closes the link', async () => {
-    queue.push([LINK], [], [dueRow('p2', 2, 350_000_000n)], [{ state: 'COMPLETED' }], [{ state: 'PAID' }, { state: 'PAID' }],
-      [{ id: 'purchase', state: 'ACTIVE' }]);
-    await repo.splitCollection('sale', { ...T, amount: 400_000_000n }, writers().w);
-    expect(forced).toEqual([[{ id: 'purchase', state: 'ACTIVE' }, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: expect.any(Date) }]]);
-    expect(closes().map((x) => eqs(x.where))).toEqual([{ 'dealLinks.id': 'l1' }]);
-  });
-
-  it('a purchase that is not ACTIVE is left as it is, and so is its link', async () => {
-    queue.push([LINK], [], [], [{ state: 'COMPLETED' }], [{ state: 'PAID' }], [{ id: 'purchase', state: 'REFUNDED' }]);
-    await repo.splitCollection('sale', T, writers().w);
-    expect(forced).toEqual([]);
-    expect(closes()).toEqual([]);
-  });
-
-  it('a COMPLETED sale whose supplier is still owed leaves the pair open', async () => {
-    queue.push([LINK], [], [], [{ state: 'COMPLETED' }], [{ state: 'PAID' }, { state: 'RELEASED' }]);
-    await repo.splitCollection('sale', T, writers().w);
-    expect(forced).toEqual([]);
-    expect(closes()).toEqual([]);
-  });
-});
-
-describe('a sale completing after its last split', () => {
+describe('a sale completing after its supplier was paid', () => {
   it('completes the purchase whose milestones were all paid already', async () => {
     queue.push([LINK], [{ state: 'COMPLETED' }], [{ state: 'PAID' }], [{ id: 'purchase', state: 'ACTIVE' }]);
-    await repo.completePurchaseOfSale('sale');
+    expect(await repo.completePurchaseOfSale('sale')).toBe(true);
     expect(reads[0]).toEqual({ table: 'dealLinks', lock: 'update' });
     expect(forced).toEqual([[{ id: 'purchase', state: 'ACTIVE' }, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: expect.any(Date) }]]);
   });
 
+  it('leaves a purchase that is not ACTIVE as it is, and so its link', async () => {
+    queue.push([LINK], [{ state: 'COMPLETED' }], [{ state: 'PAID' }], [{ id: 'purchase', state: 'REFUNDED' }]);
+    expect(await repo.completePurchaseOfSale('sale')).toBe(false);
+    expect(forced).toEqual([]);
+    expect(closes()).toEqual([]);
+  });
+
+  it('leaves the pair open while its supplier is still owed a milestone', async () => {
+    queue.push([LINK], [{ state: 'COMPLETED' }], [{ state: 'PAID' }, { state: 'RELEASED' }]);
+    expect(await repo.completePurchaseOfSale('sale')).toBe(false);
+    expect(forced).toEqual([]);
+    expect(closes()).toEqual([]);
+  });
+
   it('does nothing for a sale without an active link', async () => {
     queue.push([]);
-    await repo.completePurchaseOfSale('sale');
+    expect(await repo.completePurchaseOfSale('sale')).toBe(false);
     expect(reads).toHaveLength(1);
     expect(forced).toEqual([]);
     expect(writes).toEqual([]);
@@ -228,6 +130,9 @@ describe("paying a supplier's DUE row from a carve-out", () => {
     const ms = writes.find((x) => x.table === 'milestones')!;
     expect(ms.set).toMatchObject({ state: 'PAID' });
     expect(eqs(ms.where)).toMatchObject({ 'milestones.dealId': 'purchase', 'milestones.seq': 1, 'milestones.state': 'RELEASED' });
+    // The sale is still ACTIVE: the purchase stays as it is.
+    expect(forced).toEqual([]);
+    expect(closes()).toEqual([]);
   });
 
   it('writes nothing for a row no longer DUE, or a sale without a live link', async () => {
@@ -316,6 +221,20 @@ describe('a collection held by a deal loan, for the cross-deal guards (one deal 
     queue.push([{ dealId: 'd-pay' }]);
     expect(await repo.collectRefOwner('0xa:0')).toEqual({ dealId: 'd-pay', heldBy: 'PUBLIC_PAYOUT' });
     expect(queries).toEqual([]);
+  });
+});
+
+describe("a party's money event", () => {
+  it("goes to the platform log for a back-to-back sale's seller, and to the deal otherwise", async () => {
+    const audits: unknown[][] = [];
+    jest.spyOn(repo, 'recordAudit').mockImplementation(async (...a: unknown[]) => { audits.push(a); return undefined as any; });
+    queue.push([{ b2bRole: 'SALE' }], [{ b2bRole: 'SALE' }]);
+    await repo.recordPartyMoneyAudit('sale', 'SELLER', 'system', 'FIAT_WIRE_BURNED', { gross: '5' });
+    await repo.recordPartyMoneyAudit('sale', 'BUYER', 'system', 'FIAT_WIRE_BURNED', { gross: '5' });
+    expect(audits).toEqual([
+      [null, 'system', 'FIAT_WIRE_BURNED', { gross: '5', saleDealId: 'sale' }],
+      ['sale', 'system', 'FIAT_WIRE_BURNED', { gross: '5' }],
+    ]);
   });
 });
 

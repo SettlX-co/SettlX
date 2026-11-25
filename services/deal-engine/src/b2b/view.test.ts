@@ -1,4 +1,4 @@
-import { b2bExtras, hidesSellerMoney, saleStatusOf, verdictsOf, type LinkRead } from './view';
+import { b2bExtras, hidesSellerMoney, moneyAuditTarget, saleStatusOf, verdictsOf, type LinkRead } from './view';
 
 const READ: LinkRead = {
   link: { id: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', traderId: 'trader', state: 'ACTIVE', supplierChannel: 'ACCOUNT' },
@@ -98,5 +98,16 @@ describe("a sale whose percentages do not add up", () => {
     const bad = { ...READ, sale: { ...READ.sale, milestones: [{ seq: 1, pct: 60, state: 'RELEASED' }] } };
     const x = b2bExtras({ deal: SALE, viewer: 'SELLER', read: bad, decimals: 6, verdicts });
     expect((x.b2b as any).margins).toBeNull();
+  });
+});
+
+describe("where a party's money event is written", () => {
+  it("writes the seller's money on a back-to-back sale to the platform log, naming the sale", () => {
+    expect(moneyAuditTarget('sale', 'SALE', 'SELLER')).toEqual({ dealId: null, extra: { saleDealId: 'sale' } });
+  });
+  it("keeps the end buyer's own, and every other deal's, on the deal", () => {
+    expect(moneyAuditTarget('sale', 'SALE', 'BUYER')).toEqual({ dealId: 'sale', extra: {} });
+    expect(moneyAuditTarget('d', null, 'SELLER')).toEqual({ dealId: 'd', extra: {} });
+    expect(moneyAuditTarget('p', 'PURCHASE', 'SUPPLIER')).toEqual({ dealId: 'p', extra: {} });
   });
 });

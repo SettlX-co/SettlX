@@ -17,7 +17,7 @@ const BUYER_ACCOUNT = '00000000-0000-0000-0000-0000000000b2';
 function world() {
   const balances = new Map<string, bigint>();
   const calls: unknown[][] = [];
-  const audits: Array<{ type: string; payload: any }> = [];
+  const audits: Array<{ type: string; payload: any; party?: string }> = [];
   const arrivals: any[] = [];
   const orders: any[] = [];
   // Deal key ids the payout pass closed; reopenDealKey opens the buyer's again.
@@ -68,6 +68,8 @@ function world() {
     },
     getBankAccount: async (id: string) => accounts.get(id) ?? null,
     recordAudit: async (_d: string | null, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
+    // A party's money event: the repository decides where it goes (b2b/view.ts moneyAuditTarget); here, for whom.
+    recordPartyMoneyAudit: async (_d: string, party: string, _a: string, type: string, payload: unknown) => { audits.push({ type, payload, party }); },
   };
   return { balances, calls, audits, arrivals, orders, accounts, closedKeys, chain, repo };
 }
@@ -209,7 +211,8 @@ describe('fiatTick', () => {
     await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
     expect(w.calls).toEqual([['redeem', EUR, 1_000_000_000n, bankOrigin('DELUBAC'), wireRedemptionRef('o-1', 1)]]);
     expect(w.orders[0].burnTx).toBe('0xburned');
-    expect(w.audits.map((a) => a.type)).toEqual(['FIAT_WIRE_BURNED']);
+    // Written for the order's party: a back-to-back sale's trader's goes to the platform log, never the sale's history.
+    expect(w.audits.map((a) => [a.type, a.party])).toEqual([['FIAT_WIRE_BURNED', 'BUYER']]);
   });
 
   it('issues a returned order\'s gross again to the hot wallet once, and holds the order', async () => {

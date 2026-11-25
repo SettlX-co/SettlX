@@ -33,7 +33,7 @@ export async function checkPartyPermit(
 ): Promise<PermitGate> {
   const asked = permitRequired(deal, party, false);
   if (!asked) return { ok: true };
-  // A secure back-to-back sale: the trader's return permit, which the split's collection needs (modes-guards.ts).
+  // A secure back-to-back sale: the trader's return permit, which SettlX's collection needs (modes-guards.ts).
   const b2b = asked === 'B2B_RETURN_PERMIT_REQUIRED';
   const what = b2b ? 'return' : party === 'SELLER' ? 'payout' : 'refund';
   if (!d.payoutReady) {

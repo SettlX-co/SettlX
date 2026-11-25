@@ -1,5 +1,4 @@
 import { ethers } from 'ethers';
-import { splitLinkedSaleAccount, type AccountSplitDeps } from '../b2b/account-split';
 import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { keyAddress } from '../securex/seats';
@@ -7,6 +6,7 @@ import { canCollect, collect, collectedFrom, hotWallet } from './hot-wallet';
 import { credit } from './ledger';
 import { sweptToAccount } from '../modes-guards';
 import { creditReturnRepayingLoan, loanDeliveredTo } from '../loans/repay';
+import { moneyAuditTarget } from '../b2b/view';
 
 /**
  * Keeps company accounts true, every pass of the rails loop.
@@ -15,9 +15,10 @@ import { creditReturnRepayingLoan, loanDeliveredTo } from '../loans/repay';
  *    the company (the credit row is the proof; the ledger entry follows it).
  * 2. An account withdrawal refused before anything was burned is credited back.
  * 3. Money a deal paid to a party's deal address (a tranche, a refund, the
- *    unused fund) is collected into the hot wallet and credited to that party,
- *    except a back-to-back sale's tranche, which is split with its supplier
- *    (b2b/account-split.ts). The credit is read from the chain -- every
+ *    unused fund) is collected into the hot wallet and credited to that party.
+ *    A back-to-back sale's seller address is collected the same way: the
+ *    escrow paid the supplier's share elsewhere (DealEscrow rider), so what is
+ *    there is the trader's. The credit is read from the chain -- every
  *    Transfer from the deal address into the hot wallet -- so a crash
  *    between collecting and crediting loses nothing: the next pass finds the
  *    transfer and credits it. A buyer's credit from a deal SettlX financed
@@ -35,7 +36,8 @@ import { creditReturnRepayingLoan, loanDeliveredTo } from '../loans/repay';
  * Only the deal's own buyer and seller are swept; any other key on a deal is
  * ignored. A transfer already recorded as a public deal's payout
  * (rails/public-payouts.ts) is never credited to an account as well: that is
- * an alarm, logged and audited.
+ * an alarm, logged and audited (a back-to-back sale's trader's on the platform
+ * log, never in the sale's history: b2b/view.ts moneyAuditTarget).
  */
 
 const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
@@ -45,12 +47,10 @@ const warned = new Set<string>();
  * `settleTopUps` settles the pending guaranty-fund top-ups of a deal whose
  * escrow the sweep finds closed (securex/top-up-reconcile.ts): one nobody
  * looks at again still becomes VOID, and its buyer's address is swept.
- * `b2b` splits a secure back-to-back sale's tranches with its supplier (b2b/account-split.ts).
  */
 export async function accountsTick(
   repo: DealRepository, decimals: number, log: (m: string, x?: unknown) => void,
   settleTopUps?: (dealId: string) => Promise<void>,
-  b2b?: AccountSplitDeps,
 ) {
   const hw = hotWallet();
   const sx = securex()?.sx;
@@ -79,33 +79,6 @@ export async function accountsTick(
     const address = keyAddress(k.public_key_jwk as any);
     if (!address) continue;
     try {
-      // A back-to-back sale (b2b/): the trader's tranches are split with the supplier, never credited whole. Its
-      // address never reaches the plain crediting below, with the split wired or not, and by its role, not its
-      // link: the link row goes with the purchase's erasure, and the plain crediting would then pay every past
-      // split transfer to the trader again.
-      if (k.b2b_role === 'SALE' && k.subject_id === k.seller_id) {
-        if (!b2b) {
-          if (!warned.has(`b2b:${k.id}`)) {
-            warned.add(`b2b:${k.id}`);
-            log("a back-to-back sale's seller address is not swept: the pass has no split", { dealId: k.deal_id });
-          }
-          continue;
-        }
-        const r = await splitLinkedSaleAccount(b2b, {
-          dealId: k.deal_id, traderId: k.subject_id, escrowDealId: k.escrow_contract_id, state: k.state,
-        }, address);
-        credited += r.credited;
-        collected += r.collected;
-        // A collected transfer not split yet (waiting on its guard, or a split that failed) keeps the address open.
-        if (r.balance === 0n && !r.waiting) {
-          const onChain = k.escrow_contract_id ? (await sx.readDeal(k.escrow_contract_id)).state : null;
-          if (k.state === 'CANCELLED' || (onChain !== null && CLOSED_ON_CHAIN.has(onChain))) {
-            await repo.closeDealKey(k.id);
-            closed++;
-          }
-        }
-        continue;
-      }
       // A buyer's return whose loan is not seen on the address yet: not credited, and the address is not closed.
       let loanWaiting = false;
       const creditReturns = async () => {
@@ -116,14 +89,15 @@ export async function accountsTick(
             if (!warned.has(`conflict:${t.ref}`)) {
               warned.add(`conflict:${t.ref}`);
               log('ALARM: a collection from a deal address is already a public payout; not credited to an account', { dealId: k.deal_id, ref: t.ref });
-              await repo.recordAudit(k.deal_id, 'system', 'DEAL_RETURN_CONFLICT', { ref: t.ref, amount: t.amount.toString(), heldBy: 'PUBLIC_PAYOUT' });
+              const at = moneyAuditTarget(k.deal_id, k.b2b_role, k.subject_id === k.seller_id ? 'SELLER' : 'BUYER');
+              await repo.recordAudit(at.dealId, 'system', 'DEAL_RETURN_CONFLICT', { ref: t.ref, amount: t.amount.toString(), heldBy: 'PUBLIC_PAYOUT', ...at.extra });
             }
             continue;
           }
           const entry = { userId: k.subject_id, kind: 'DEAL_RETURN' as const, amount: money(t.amount), ref: t.ref, dealId: k.deal_id, tx: t.tx };
           // The buyer's money coming back from a deal SettlX financed repays the loan first, in the same
           // transaction (loans/repay.ts). Only the borrower's credits from that deal count; the seller's never do,
-          // nor a back-to-back sale's trader split above.
+          // nor a back-to-back sale's trader.
           if (k.subject_id !== k.buyer_id) {
             if (await credit(entry)) credited++;
             continue;

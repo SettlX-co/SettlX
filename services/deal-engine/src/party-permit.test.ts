@@ -87,7 +87,7 @@ describe('the payout and refund permit gate', () => {
     expect(await checkPartyPermit(pubFiat, 'BUYER', { signature: '0xsig', deadline: '9999999999' }, fake().deps)).toEqual({ ok: true });
   });
 
-  it("the trader accepts a secure back-to-back sale only with the return permit the split's collection needs", async () => {
+  it("the trader accepts a secure back-to-back sale only with the return permit SettlX's collection needs", async () => {
     const secureSale = { privacy: 'SECURE', rail: 'CRYPTO', chain: null, b2bRole: 'SALE' };
     const none = await checkPartyPermit(secureSale, 'SELLER', undefined, fake().deps);
     expect(none).toEqual(expect.objectContaining({ ok: false, status: 409, code: 'B2B_RETURN_PERMIT_REQUIRED' }));

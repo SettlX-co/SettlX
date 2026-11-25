@@ -140,9 +140,9 @@ describe('what the deal owes, read again inside the erase', () => {
 });
 
 describe('a back-to-back pair, read again inside the erase', () => {
-  // The erasers check before erasing (rails/eraser.ts, b2b/eraser.ts); a split can pay or hold money meanwhile. Its
-  // links are locked here, as a split locks them, before the trader's address and the payouts are read.
-  const asPurchase = { side: 'PURCHASE', state: 'CLOSED', held: '0' };
+  // The erasers check before erasing (rails/eraser.ts, b2b/eraser.ts); a supplier can be paid meanwhile. Its links are
+  // locked here, as a supplier payment locks them (repo.paySupplierRow), before the trader's address and the payouts are read.
+  const asPurchase = { side: 'PURCHASE', state: 'CLOSED' };
   const closed = [{ open: false }];
 
   it("locks the deal row, then the pair's links, then reads the sale's trader address and the supplier payouts", async () => {
@@ -157,9 +157,8 @@ describe('a back-to-back pair, read again inside the erase', () => {
 
   it.each([
     ['a supplier payout due', [{ status: 'DUE' }], [asPurchase], closed, /supplier payout is still due/],
-    ['money held on the link', [], [{ ...asPurchase, held: '7' }], closed, /money is held on the back-to-back link/],
     ["the sale's trader address open", [], [asPurchase], [{ open: true }], /trader address is still open/],
-    ['(a sale) its purchase not erased yet', [], [{ side: 'SALE', state: 'CLOSED', held: '0' }], closed, /purchase is not erased yet/],
+    ['(a sale) its purchase not erased yet', [], [{ side: 'SALE', state: 'CLOSED' }], closed, /purchase is not erased yet/],
   ])('erases nothing while it has %s', async (_what, payouts, links, open, reason) => {
     before();
     txSelectResults.push([{ id: DEAL }], [], [], payouts);

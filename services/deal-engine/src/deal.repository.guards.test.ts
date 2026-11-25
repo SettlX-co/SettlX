@@ -148,10 +148,10 @@ describe('the purchase eraser (b2b/eraser.ts)', () => {
   });
   it("reads the pair from either side: its supplier payouts, every link, and the sale's trader address", async () => {
     selectResults.push([], [], [{ status: 'DUE' }]);
-    executeResults.push([{ side: 'PURCHASE', state: 'CLOSED', held: '5' }], [{ open: true }]);
+    executeResults.push([{ side: 'PURCHASE', state: 'CLOSED' }], [{ open: true }]);
     const x = await repo.owedBeforeEraseOf('d1');
     expect(x.supplierPayouts).toEqual([{ status: 'DUE' }]);
-    expect(x.links).toEqual([{ side: 'PURCHASE', state: 'CLOSED', held: '5' }]);
+    expect(x.links).toEqual([{ side: 'PURCHASE', state: 'CLOSED' }]);
     expect(x.saleAddressOpen).toBe(true);
     const w = selects[2].where as Cond;
     expect(w.op).toBe('or');
@@ -160,12 +160,22 @@ describe('the purchase eraser (b2b/eraser.ts)', () => {
     const links = JSON.stringify(executed[0]);
     expect(links).not.toContain('CANCELLED');
     expect(links).not.toContain('FOR UPDATE');
+    // deal_links.b2b_held is gone (migration 0042): no collected money is held on a link.
+    expect(links).not.toContain('b2b_held');
     // The trader's address: the seller's key on the deal itself if it is a sale, on its sale if it is a live purchase.
     const key = JSON.stringify(executed[1]);
     expect(key).toContain('sk.subject_id = s.seller_id');
     expect(key).toContain('sk.closed_at IS NULL');
     expect(key).toContain("s.b2b_role = 'SALE'");
     expect(key).toContain("l.state <> 'CANCELLED'");
+  });
+  it('finds the completed sales whose purchase is still active', async () => {
+    selectResults.push([{ saleDealId: 's1' }]);
+    expect(await repo.completedSalesWithActivePurchase()).toEqual(['s1']);
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'deals.state', 'COMPLETED')).toBe(true);
+    expect(has(w, 'eq', 'dealLinks.state', 'ACTIVE')).toBe(true);
+    expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
   });
   it('finds the refunded sales whose purchase is still active', async () => {
     selectResults.push([{ saleDealId: 's1' }]);

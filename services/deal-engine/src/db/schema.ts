@@ -859,13 +859,6 @@ export const dealLinks = pgTable('deal_links', {
   traderId: uuid('trader_id').notNull(),
   state: text('state').notNull().default('LINKED'),            // LINKED | ACTIVE | CLOSED | CANCELLED
   supplierChannel: text('supplier_channel'),                    // ACCOUNT | WALLET | WIRE
-  /**
-   * Collected sale money a split could not pay out yet, in the deal token's base units (b2b/split.ts allocate): a
-   * DUE row was left unpaid, so the trader got nothing. In the hot wallet, in no ledger row; the next split adds it.
-   */
-  b2bHeld: text('b2b_held').notNull().default('0'),
-  /** Every collecting transfer (tx:logIndex) a split used, one held whole included: a second split of it is a no-op. */
-  b2bSplitRefs: text('b2b_split_refs').array().notNull().default(sql`'{}'`),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -874,10 +867,9 @@ export const dealLinks = pgTable('deal_links', {
 }));
 
 /**
- * What the supplier is owed for each released sale milestone of a pair (b2b/supplier-pay.ts), in the deal token's
- * base units: the carve-out the escrow paid into the hot wallet with that release. DUE when the sale milestone's
- * release is recorded; PAID once its ledger entry, withdrawal or wire order is written, in the same transaction, under
- * `collectRef` (the carve-out's reference, b2b/carve-out.ts carveOutRef; a split's collecting transfer before).
+ * What the supplier is owed for each released sale milestone of a pair, in the deal token's base units. DUE when the
+ * sale milestone is released (the escrow paid the carve-out into the hot wallet in that release); PAID once its ledger
+ * entry, withdrawal or wire order is written (b2b/supplier-pay.ts), `collectRef` the carve-out's reference.
  */
 export const b2bSupplierPayouts = pgTable('b2b_supplier_payouts', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -1344,8 +1336,8 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   /** PUBLIC_REFUND: OVERPAYMENT, BUFFER or REFUND, best effort from the escrow's state when collected; else null. */
   reason: text('reason'),
   /**
-   * PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each; B2B_SUPPLIER: that
-   * transfer's reference with `#b2b:<payoutId>` (b2b/split.ts supplierCollectRef), one per supplier row.
+   * PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each; B2B_SUPPLIER: the
+   * carve-out's reference (b2b/carve-out.ts carveOutRef), one per supplier row.
    */
   collectRef: text('collect_ref').unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

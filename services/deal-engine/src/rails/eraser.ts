@@ -40,16 +40,16 @@ export interface OwedBeforeErase {
   /** The deal's back-to-back supplier payouts, from either side of the pair (b2b/): one still DUE is money owed. */
   supplierPayouts?: Array<{ status: string }>;
   /**
-   * The deal's back-to-back links, every state, from either side (b2b/): `held` (base units) is collected money a
-   * split still owes the supplier or the trader. A sale waits while any link of it is there: its purchase is erased
-   * first and takes the link with it, so the purchase's compliance record still reads the pair (a sale erased first
-   * would delete the link and the payout rows that record is taken from).
+   * The deal's back-to-back links, every state, from either side (b2b/). A sale waits while any link of it is there:
+   * its purchase is erased first and takes the link with it, so the purchase's compliance record still reads the pair
+   * (a sale erased first would delete the link and the payout rows that record is taken from).
    */
-  links?: Array<{ side: 'SALE' | 'PURCHASE'; state: string; held: string }>;
+  links?: Array<{ side: 'SALE' | 'PURCHASE'; state: string }>;
   /**
    * The trader's address on the pair's sale, its seller's deal key, is not closed yet: the deal's own if it is a
-   * sale, its sale's if it is a purchase whose link is not cancelled. A collection from it may still be split, or
-   * be collected and not yet split: the link, the payout rows and the trader's credit are still to come.
+   * sale, its sale's if it is a purchase whose link is not cancelled. Kept from when a collection from it was split
+   * with the supplier and needed the link; the escrow now pays the supplier's share elsewhere, so the address only
+   * holds the trader's money (spec 2026-11-26 D14 replaces this wait with one on an unrecorded release).
    */
   saleAddressOpen?: boolean;
   /** The deal's loans, every status (loans/): one ACCEPTED may be claimed and paid in at any moment. */
@@ -67,8 +67,8 @@ const ORDER_ENDED = ['CLOSED', 'CANCELLED'];
  * and its payout rows (eraseDeal), and with them what is owed: an order still
  * to be inspected or reported, a cancellation's refund SettlX has not paid, a
  * top-up whose account debit is not yet settled or reversed, a supplier
- * payout not paid, money a split holds, a pair whose sale could still be
- * collected, a sale whose purchase is not erased yet. A loan accepted and not
+ * payout not paid, a pair whose sale could still be collected, a sale whose
+ * purchase is not erased yet. A loan accepted and not
  * paid in yet waits too: its disbursement needs the deal address erasing
  * deletes.
  */
@@ -76,7 +76,6 @@ export function owedBeforeErase(x: OwedBeforeErase): string | null {
   // A disbursement claimed between the eraser's look and the erase would lose track of its deal address (deal loans §4).
   if ((x.loans ?? []).some((l) => l.status === 'ACCEPTED')) return 'a loan on the deal is accepted and not paid in yet';
   if (x.supplierPayouts?.some((p) => p.status === 'DUE')) return 'a back-to-back supplier payout is still due';
-  if (x.links?.some((l) => BigInt(l.held) > 0n)) return 'money is held on the back-to-back link for the supplier or the trader';
   if (x.saleAddressOpen) return "the back-to-back sale's trader address is still open";
   if (x.links?.some((l) => l.side === 'SALE')) return 'its back-to-back purchase is not erased yet';
   if (x.topUps.some((t) => !TOP_UP_SETTLED.includes(t.status))) return 'a guaranty-fund top-up is not settled';

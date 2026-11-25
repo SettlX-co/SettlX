@@ -1,5 +1,4 @@
-import { splitLinkedSale, type LinkedSaleOutcome, type SaleSplitChain, type SaleSplitRepo } from '../b2b/sale-split';
-import { wireTraderWriter } from '../b2b/writers';
+import { moneyAuditTarget } from '../b2b/view';
 import { refundReason, type PublicDealKey, type RefundReason } from '../rails/public-payouts';
 import { wireOrderAmounts } from './amounts';
 
@@ -34,12 +33,11 @@ import { wireOrderAmounts } from './amounts';
  * database), so a crash between collecting and recording is repaired on the
  * next pass, and a collection never becomes two orders.
  *
- * A back-to-back sale's seller address is the trader's (b2b/): what it
- * releases is split with the supplier (b2b/sale-split.ts), the supplier's wire
- * order first, and never ordered whole here, by the sale's role, which
- * outlives its link. b2b/writers.ts imports from this file and this file from
- * it: each uses the other's exports only inside functions, which CommonJS
- * resolves at call time. Keep it that way.
+ * A back-to-back sale's seller address is the trader's, collected and wired
+ * as any seller's: the escrow paid the supplier's share straight to the
+ * collection address (DealEscrow rider). Its payout events are written to the
+ * platform log, never to the sale, whose history the end buyer reads
+ * (b2b/view.ts moneyAuditTarget).
  */
 
 export type WirePurpose = 'PAYOUT' | 'REFUND';
@@ -202,14 +200,7 @@ export interface FiatPayoutDeps {
       /** Every transfer from `from` into the hot wallet in this token, keyed `tx:logIndex`, with the block it was mined in. */
       collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint; block: number }>>;
     };
-    /** A back-to-back sale's chain reads in this token (b2b/sale-split.ts). */
-    saleChain?: SaleSplitChain;
   } | null>;
-  /**
-   * A back-to-back sale's split (b2b/sale-split.ts). Without it, or without the currency's `saleChain`, a sale's
-   * seller address is left as it is: never ordered whole.
-   */
-  b2b?: SaleSplitRepo;
   /** The deal address a key controls. */
   addressOf(jwk: unknown): string | null;
   log: (msg: string, detail?: unknown) => void;
@@ -267,9 +258,14 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
         const address = deps.addressOf(k.public_key_jwk);
         return address ? [{ key: k, party, address }] : [];
       });
+      // A party's money event, where moneyAuditTarget puts it: a back-to-back sale's trader's on the platform log.
+      const audited = (party: string, type: string, payload: Record<string, unknown>) => {
+        const t = moneyAuditTarget(dealId, head.b2b_role, party);
+        return repo.recordAudit(t.dealId, 'system', type, { ...payload, ...t.extra });
+      };
       const alarm = (ref: string, party: string, detail: Record<string, unknown>) => once(`conflict:${dealId}:${ref}`, () => {
         log('fiat payout: ALARM, a collection from this deal address is already another deal\'s wire order; not recorded, address kept open', { dealId, ref, ...detail });
-        void repo.recordAudit(dealId, 'system', 'FIAT_COLLECT_CONFLICT', { ref, party, ...detail }).catch(() => {});
+        void audited(party, 'FIAT_COLLECT_CONFLICT', { ref, party, ...detail }).catch(() => {});
       });
       /** The stamped account and why it cannot be paid now (null: it can). */
       const stampedProblem = async (accountId: string, owner: string) =>
@@ -318,85 +314,35 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           known.add(t.ref);
           if (dust) {
             // Burned by the pass (fiat/runtime.ts settleWireOrder), as any sent order.
-            await repo.recordAudit(dealId, 'system', 'FIAT_WIRE_DUST_KEPT', { orderId: inserted, gross: a.gross.toString() });
+            await audited(p.party, 'FIAT_WIRE_DUST_KEPT', { orderId: inserted, gross: a.gross.toString() });
             continue;
           }
           queued++;
-          await repo.recordAudit(dealId, 'system', p.party === 'SELLER' ? 'FIAT_PAYOUT_QUEUED' : 'FIAT_REFUND_QUEUED', {
+          await audited(p.party, p.party === 'SELLER' ? 'FIAT_PAYOUT_QUEUED' : 'FIAT_REFUND_QUEUED', {
             bankAccountId, gross: a.gross.toString(), net: a.net.toString(), status: problem ? 'HELD' : 'QUEUED', collectTx: t.tx,
           });
         }
         return unrecorded;
       };
 
-      // A back-to-back sale (b2b/): the trader's seller address is collected and split by b2b/sale-split.ts, each
-      // collection becoming the supplier's wire order(s) and the trader's in one transaction, never ordered whole
-      // above. Nothing of it goes into the sale's own history: its end buyer reads that. An account that cannot be
-      // paid now holds its order (fiatTick queues it again once it can) rather than the supplier's money.
-      const splitSale = async (p: (typeof parties)[number]): Promise<LinkedSaleOutcome | null> => {
-        const b2b = deps.b2b;
-        if (!b2b || !cur.saleChain) {
-          once(`b2b:${dealId}`, () => log("fiat payout: a back-to-back sale's seller address is not paid out: the pass has no split", { dealId }));
-          return null;
-        }
-        const stamped = head.seller_bank_account_id ?? null;
-        const bankId = head.bank_id ?? null;
-        return splitLinkedSale({
-          ...b2b, ...cur.saleChain, decimals, hotWalletAddress: hw.address,
-          collectedFrom: (a) => hw.collectedFrom(a), canCollect: (a) => hw.canCollect(a), collect: (a, amount) => hw.collect(a, amount),
-          balance: (a) => sx.tokenBalance(a),
-          // A fiat sale's supplier is paid by wire (b2b/lifecycle.ts checkPurchaseAccept): no wallet payout to redeem.
-          redemption: async () => null,
-          log,
-        }, { dealId, escrowDealId: head.escrow_contract_id, state: head.state }, p.address, {
-          recordedAmong: async (refs) => {
-            const known = new Set(await repo.wireCollectRefs(dealId));
-            return new Set(refs.filter((r) => known.has(r)));
-          },
-          writers: async (t, plan) => {
-            if (plan.trader > 0n && (!stamped || !bankId)) throw new Error("the sale has no stamped account or bank for the trader's part");
-            // Read whatever the amount: the order settles dust at once whatever its account (b2b/writers.ts).
-            const problem = plan.trader > 0n && stamped ? await stampedProblem(stamped, p.key.subject_id) : null;
-            return wireTraderWriter({
-              traderId: p.key.subject_id, saleDealId: dealId, t, bankId: bankId ?? '', currency, bankAccountId: stamped ?? '',
-              decimals, problem, milestoneSeq: head.released_seq ?? null,
-            }, b2b.sink);
-          },
-          supplierWireProblem: async (c) => (c.supplierBankAccountId
-            ? accountProblem(await repo.getBankAccount(c.supplierBankAccountId), c.supplierId, currency) : 'MISSING'),
-          splitDone: (t, out) => repo.recordAudit(null, 'system', 'B2B_SPLIT', {
-            saleDealId: dealId, collectTx: t.tx, gross: t.amount.toString(), supplierRows: out.paid.length, trader: out.trader.toString(),
-          }),
-          mayCollect: async () => {
-            if (stamped && bankId) return true;
-            once(`missing:${dealId}:SELLER`, () => log('fiat payout: the deal has no stamped bank account for this party', { dealId, party: 'SELLER' }));
-            return false;
-          },
-        });
-      };
-
       const seller = parties.find((p) => p.party === 'SELLER');
       const buyer = parties.find((p) => p.party === 'BUYER');
-      // By the sale's role, not its link: the link row goes with the purchase's erasure.
-      const splitSeller = head.b2b_role === 'SALE' ? seller ?? null : null;
       const unrecorded = new Map<string, number>();
-      for (const p of parties) if (p !== splitSeller) unrecorded.set(p.address, await recordCollected(p));
-      const split = splitSeller ? await splitSale(splitSeller) : null;
-      if (split) queued += split.credited;
+      for (const p of parties) unrecorded.set(p.address, await recordCollected(p));
 
       const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       // Read before the balances: what the buyer's address may still be
       // issued is judged against this when it closes (buyerKeyMayClose).
       const reading = buyer ? await repo.arrivalReading(dealId) : null;
       const balances = new Map<string, bigint>();
-      for (const p of parties) if (p !== splitSeller) balances.set(p.address, await sx.tokenBalance(p.address));
+      for (const p of parties) balances.set(p.address, await sx.tokenBalance(p.address));
 
       const moves = planFiatMoves({
         deal: {
           id: dealId, privacy: head.privacy, rail: head.rail ?? '', currency, state: head.state,
           sellerBankAccountId: head.seller_bank_account_id ?? null, buyerBankAccountId: head.buyer_bank_account_id ?? null,
         },
-        sellerBalance: seller && seller !== splitSeller ? balances.get(seller.address)! : 0n,
+        sellerBalance: seller ? balances.get(seller.address)! : 0n,
         buyerBalance: buyer ? balances.get(buyer.address)! : 0n,
         buyerStillFunding,
         latestReleasedSeq: head.released_seq ?? null,
@@ -411,7 +357,7 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           // again every pass, and the deal is marked once.
           once(`waiting:${dealId}:${m.party}:${problem}`, () => {
             log('fiat payout: the stamped bank account cannot be paid now; left on the deal address', { dealId, party: m.party, problem });
-            void repo.recordAudit(dealId, 'system', 'FIAT_PAYOUT_WAITING_FOR_ACCOUNT', { party: m.party, problem }).catch(() => {});
+            void audited(m.party, 'FIAT_PAYOUT_WAITING_FOR_ACCOUNT', { party: m.party, problem }).catch(() => {});
           });
           continue;
         }
@@ -431,11 +377,6 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
         // one issued since the reading may have landed after the balance was
         // read: the address stays open so a later pass refunds it.
         for (const p of parties) {
-          // The sale's seller address: once empty and every transfer from it split; never while its chain read fails.
-          if (p === splitSeller) {
-            if (split && split.balance === 0n && !split.waiting) await repo.closeDealKey(p.key.id);
-            continue;
-          }
           if (balances.get(p.address) !== 0n || unrecorded.get(p.address)) continue;
           if (p.party === 'SELLER') { await repo.closeDealKey(p.key.id); continue; }
           if (!reading || reading.unissued > 0) continue;

@@ -1,12 +1,11 @@
-import { eq } from 'drizzle-orm';
 import { schema } from '../db/client';
 import type { LedgerTx } from '../accounts/ledger';
 import type { WireOrderRow } from '../fiat/payouts';
 
 /**
- * The inserts a back-to-back split makes inside its transaction (deal.repository.ts splitCollection), keyed by
- * their unique collect reference as rails/public-payouts.ts and fiat/payouts.ts key theirs: a second insert of the
- * same collection is a no-op.
+ * The inserts a back-to-back supplier payment makes inside its transaction (deal.repository.ts paySupplierRow), keyed
+ * by their unique collect reference (the carve-out's, b2b/carve-out.ts carveOutRef) as rails/public-payouts.ts and
+ * fiat/payouts.ts key theirs: a second insert of the same payment is a no-op.
  */
 export type WithdrawalInsert = typeof schema.securexWithdrawals.$inferInsert;
 
@@ -14,12 +13,6 @@ export async function insertWithdrawalInTx(tx: LedgerTx, row: WithdrawalInsert):
   const rows = await tx.insert(schema.securexWithdrawals).values(row)
     .onConflictDoNothing({ target: schema.securexWithdrawals.collectRef }).returning({ id: schema.securexWithdrawals.id });
   return rows[0]?.id ?? null;
-}
-
-export async function withdrawalRecordedInTx(tx: LedgerTx, collectRef: string): Promise<boolean> {
-  const [row] = await tx.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
-    .where(eq(schema.securexWithdrawals.collectRef, collectRef)).limit(1);
-  return !!row;
 }
 
 export async function insertWireOrderInTx(tx: LedgerTx, row: WireOrderRow): Promise<string | null> {
@@ -30,10 +23,4 @@ export async function insertWireOrderInTx(tx: LedgerTx, row: WireOrderRow): Prom
     attempt: row.attempt, sentBy: row.sentBy, collectRef: row.collectRef, collectTx: row.collectTx,
   }).onConflictDoNothing({ target: schema.fiatWireOrders.collectRef }).returning({ id: schema.fiatWireOrders.id });
   return rows[0]?.id ?? null;
-}
-
-export async function wireOrderRecordedInTx(tx: LedgerTx, collectRef: string): Promise<boolean> {
-  const [row] = await tx.select({ id: schema.fiatWireOrders.id }).from(schema.fiatWireOrders)
-    .where(eq(schema.fiatWireOrders.collectRef, collectRef)).limit(1);
-  return !!row;
 }

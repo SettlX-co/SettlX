@@ -65,8 +65,9 @@ export type DealAddressStep = 'KEY' | 'DEPOSIT' | 'PERMIT' | 'WITHDRAW';
 /**
  * The deal-address steps a pair refuses. A purchase holds no money and has no escrow: nothing is ever paid to its
  * addresses, so none of them is opened, funded or permitted, and its eraser reads no balance there. On a sale, the
- * trader's address holds the supplier's money until the split collects it: never withdrawn by the trader, whatever
- * the sale's privacy. The trader's key and return permit are what that collection needs; the end buyer's side is an
+ * trader's address holds only the trader's money (the escrow pays the supplier's share elsewhere), and is collected
+ * by SettlX: never withdrawn by the trader, whatever the sale's privacy, so the trader's amounts never enter the
+ * sale's history. The trader's key and return permit are what that collection needs; the end buyer's side is an
  * ordinary buyer's.
  */
 export function dealAddressRefusal(

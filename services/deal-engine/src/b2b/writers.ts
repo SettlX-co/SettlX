@@ -1,37 +1,26 @@
 import { ethers } from 'ethers';
-import { creditWithin, hasEntryInTx, type Entry, type EntryKind, type LedgerTx } from '../accounts/ledger';
+import { creditWithin, type Entry, type LedgerTx } from '../accounts/ledger';
 import { wireOrderAmounts } from '../fiat/amounts';
 import { SYSTEM_SENT, type AccountProblem, type WireOrderRow } from '../fiat/payouts';
 import { withdrawNet } from '../rails/fees';
-import { supplierCollectRef, type CollectedTransfer, type DueRow as SplitDueRow, type SplitContext, type SplitWriters } from './split';
 import type { DueRow, SupplierPayContext } from './supplier-pay';
-import {
-  insertWireOrderInTx, insertWithdrawalInTx, wireOrderRecordedInTx, withdrawalRecordedInTx, type WithdrawalInsert,
-} from './tx-writes';
+import { insertWireOrderInTx, insertWithdrawalInTx, type WithdrawalInsert } from './tx-writes';
 
 /**
- * What a back-to-back pair pays, by channel. The supplier is paid by the channel fixed at acceptance, out of the
- * carve-out the escrow paid into the hot wallet with each release (spec 2026-11-26 §5.3; b2b/supplier-pay.ts); the
- * trader is paid by the ordinary passes, as the sale's mode pays any seller. The split's writers (the trader's, and
- * the supplier's from a collected transfer) stay until the split is removed. Everything goes through a TxSink, the
- * database in the passes and a recorder in the tests.
+ * What a back-to-back supplier is paid, by the channel fixed at acceptance, out of the carve-out the escrow paid into
+ * the hot wallet with each release (spec 2026-11-26 §5.3; b2b/supplier-pay.ts). The trader is paid by the ordinary
+ * passes, as the sale's mode pays any seller. Everything goes through a TxSink, the database in the passes and a
+ * recorder in the tests.
  */
 export interface Redemption { redemptionRef: string; payoutNonce: string | null }
 export type RedemptionOf = (network: string, destination: string, gross: bigint, collectRef: string) => Promise<Redemption | null>;
 
 export interface TxSink {
   credit(tx: LedgerTx, e: Entry): Promise<boolean>;
-  hasEntry(tx: LedgerTx, kind: EntryKind, ref: string): Promise<boolean>;
   insertWithdrawal(tx: LedgerTx, row: WithdrawalInsert): Promise<string | null>;
-  withdrawalRecorded(tx: LedgerTx, collectRef: string): Promise<boolean>;
   insertWireOrder(tx: LedgerTx, row: WireOrderRow): Promise<string | null>;
-  wireOrderRecorded(tx: LedgerTx, collectRef: string): Promise<boolean>;
 }
-export const DB_SINK: TxSink = {
-  credit: creditWithin, hasEntry: hasEntryInTx,
-  insertWithdrawal: insertWithdrawalInTx, withdrawalRecorded: withdrawalRecordedInTx,
-  insertWireOrder: insertWireOrderInTx, wireOrderRecorded: wireOrderRecordedInTx,
-};
+export const DB_SINK: TxSink = { credit: creditWithin, insertWithdrawal: insertWithdrawalInTx, insertWireOrder: insertWireOrderInTx };
 
 /** A payout burns from the hot wallet, which has approved the Issuer: no permit expires (as rails/public-payouts.ts). */
 const NO_PERMIT_SECS = 365 * 86_400;
@@ -65,28 +54,6 @@ export async function supplierRedemption(ctx: SupplierPayContext, row: DueRow, c
   return redemption(ctx.supplierChain, ctx.supplierWallet, row.amount, collectRef);
 }
 
-/** What the split's supplier writer is given (b2b/sale-split.ts, paying a DUE row from a collected transfer): removed with the split. */
-export interface SplitSupplierEnv {
-  decimals: number;
-  hotWallet: string;
-  nowMs: number;
-  /** WALLET: each DUE row's redemption, computed before the transaction (it may read the rail). */
-  redemptions: Map<string, Redemption>;
-  /** WIRE: why the supplier's stamped account cannot be paid now, or null (fiat/payouts.ts accountProblem). */
-  wireProblem: AccountProblem | null;
-}
-
-/** WALLET: the redemption of each DUE row, deterministic in its collect reference, read before the split's transaction. */
-export async function splitSupplierRedemptions(ctx: SplitContext, t: CollectedTransfer, redemption: RedemptionOf): Promise<Map<string, Redemption>> {
-  const out = new Map<string, Redemption>();
-  if (ctx.channel !== 'WALLET' || !ctx.supplierChain || !ctx.supplierWallet) return out;
-  for (const row of ctx.due) {
-    const r = await redemption(ctx.supplierChain, ctx.supplierWallet, row.amount, supplierCollectRef(t, row));
-    if (r) out.set(row.id, r);
-  }
-  return out;
-}
-
 const publicRow = (i: {
   dealId: string; userId: string; party: string; hotWallet: string; network: string; destination: string; gross: bigint;
   red: Redemption; nowMs: number; purpose: string; milestoneSeq: number | null; collectRef: string;
@@ -99,7 +66,7 @@ const publicRow = (i: {
 });
 
 const wireRow = (i: {
-  dealId: string; bankId: string; currency: string; party: 'SELLER' | 'SUPPLIER'; userId: string; bankAccountId: string;
+  dealId: string; bankId: string; currency: string; party: 'SUPPLIER'; userId: string; bankAccountId: string;
   gross: bigint; decimals: number; problem: AccountProblem | null; milestoneSeq: number | null; collectRef: string; collectTx: string;
 }): WireOrderRow => {
   const a = wireOrderAmounts(i.gross, i.decimals);
@@ -151,91 +118,5 @@ export function supplierWriter(ctx: SupplierPayContext, env: SupplierEnv, sink: 
     }));
     if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
     return id;
-  };
-}
-
-/** The split's supplier writer (b2b/sale-split.ts): a DUE row paid from a collected transfer. Removed with the split. */
-export function splitSupplierWriter(ctx: SplitContext, t: CollectedTransfer, env: SplitSupplierEnv, sink: TxSink = DB_SINK): SplitWriters['supplier'] {
-  return async (tx, row: SplitDueRow) => {
-    if (ctx.channel === 'ACCOUNT') {
-      const ref = `b2b:${row.id}`;
-      await sink.credit(tx, {
-        userId: ctx.supplierId, kind: 'B2B_SUPPLIER', amount: ethers.formatUnits(row.amount, env.decimals), ref, dealId: ctx.purchaseDealId, tx: t.tx,
-      });
-      return ref;
-    }
-    const collectRef = supplierCollectRef(t, row);
-    if (ctx.channel === 'WALLET') {
-      const red = env.redemptions.get(row.id);
-      if (!red || !ctx.supplierWallet || !ctx.supplierChain) throw new Error(`no redemption for supplier payout ${row.id} yet: retried next pass`);
-      const id = await sink.insertWithdrawal(tx, publicRow({
-        dealId: ctx.purchaseDealId, userId: ctx.supplierId, party: 'SUPPLIER', hotWallet: env.hotWallet, network: ctx.supplierChain,
-        destination: ctx.supplierWallet, gross: row.amount, red, nowMs: env.nowMs, purpose: 'B2B_SUPPLIER', milestoneSeq: row.seq, collectRef,
-      }));
-      if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
-      return id;
-    }
-    if (!ctx.supplierBankAccountId || !ctx.bankId || !ctx.currency) throw new Error(`supplier payout ${row.id}: the purchase has no stamped account, bank or currency`);
-    const id = await sink.insertWireOrder(tx, wireRow({
-      dealId: ctx.purchaseDealId, bankId: ctx.bankId, currency: ctx.currency, party: 'SUPPLIER', userId: ctx.supplierId,
-      bankAccountId: ctx.supplierBankAccountId, gross: row.amount, decimals: env.decimals, problem: env.wireProblem,
-      milestoneSeq: row.seq, collectRef, collectTx: t.tx,
-    }));
-    if (!id) throw new Error(`supplier payout ${row.id}: its collect reference is already used`);
-    return id;
-  };
-}
-
-/** Secure sale: the trader's part credited as DEAL_RETURN under the collecting transfer, as the sweep credits any. */
-export function accountTraderWriter(i: { traderId: string; saleDealId: string; t: CollectedTransfer; decimals: number }, sink: TxSink = DB_SINK)
-  : Pick<SplitWriters, 'recorded' | 'trader'> {
-  return {
-    recorded: (tx) => sink.hasEntry(tx, 'DEAL_RETURN', i.t.ref),
-    trader: async (tx, amount) => {
-      const credited = await sink.credit(tx, {
-        userId: i.traderId, kind: 'DEAL_RETURN', amount: ethers.formatUnits(amount, i.decimals), ref: i.t.ref, dealId: i.saleDealId, tx: i.t.tx,
-      });
-      // Another path credited this transfer meanwhile: rolling back keeps it from being paid twice.
-      if (!credited) throw new Error(`the trader's credit for ${i.t.ref} is already recorded`);
-    },
-  };
-}
-
-/**
- * Public crypto sale: the trader's part as a PUBLIC_PAYOUT to their stamped wallet. Its redemption depends on the
- * amount (EVM), computed before the transaction from the same plan: a different amount inside it means the DUE
- * rows changed meanwhile, and the split runs again next pass.
- */
-export function publicTraderWriter(i: {
-  traderId: string; saleDealId: string; t: CollectedTransfer; hotWallet: string; chain: string; wallet: string; nowMs: number;
-  milestoneSeq: number | null; redemption: { amount: bigint; value: Redemption } | null;
-}, sink: TxSink = DB_SINK): Pick<SplitWriters, 'recorded' | 'trader'> {
-  return {
-    recorded: (tx) => sink.withdrawalRecorded(tx, i.t.ref),
-    trader: async (tx, amount) => {
-      if (!i.redemption || i.redemption.amount !== amount) throw new Error("the trader's part changed since its redemption was computed: retried next pass");
-      const id = await sink.insertWithdrawal(tx, publicRow({
-        dealId: i.saleDealId, userId: i.traderId, party: 'SELLER', hotWallet: i.hotWallet, network: i.chain, destination: i.wallet,
-        gross: amount, red: i.redemption.value, nowMs: i.nowMs, purpose: 'PUBLIC_PAYOUT', milestoneSeq: i.milestoneSeq, collectRef: i.t.ref,
-      }));
-      if (!id) throw new Error(`the trader's payout for ${i.t.ref} is already recorded`);
-    },
-  };
-}
-
-/** Public fiat sale: the trader's part as a PAYOUT wire order to their stamped account. */
-export function wireTraderWriter(i: {
-  traderId: string; saleDealId: string; t: CollectedTransfer; bankId: string; currency: string; bankAccountId: string;
-  decimals: number; problem: AccountProblem | null; milestoneSeq: number | null;
-}, sink: TxSink = DB_SINK): Pick<SplitWriters, 'recorded' | 'trader'> {
-  return {
-    recorded: (tx) => sink.wireOrderRecorded(tx, i.t.ref),
-    trader: async (tx, amount) => {
-      const id = await sink.insertWireOrder(tx, wireRow({
-        dealId: i.saleDealId, bankId: i.bankId, currency: i.currency, party: 'SELLER', userId: i.traderId, bankAccountId: i.bankAccountId,
-        gross: amount, decimals: i.decimals, problem: i.problem, milestoneSeq: i.milestoneSeq, collectRef: i.t.ref, collectTx: i.t.tx,
-      }));
-      if (!id) throw new Error(`the trader's wire order for ${i.t.ref} is already recorded`);
-    },
   };
 }

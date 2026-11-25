@@ -320,8 +320,8 @@ describe('POST /v1/deals/:id/milestones/:seq/resolve', () => {
 });
 
 describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
-  // The escrow released milestone 2 (400 of 1000) to the trader, and its bookkeeping failed afterwards: the sale is held
-  // (chain ahead of the database) until SettlX records it, as the release routes would have.
+  // The escrow released milestone 2 (400 of 1000: the supplier's carve-out to SettlX, the rest to the trader), and its
+  // bookkeeping failed afterwards: the supplier is not paid until SettlX records it, as the release routes would have.
   const SALE_ID = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
   const TX = '0x' + 'ab'.repeat(32);
   const MS = [
@@ -329,7 +329,7 @@ describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
     { id: 'm2', seq: 2, pct: 40, state: 'ACCEPTED' },
   ];
   function world(over: {
-    role?: string | null; ms?: typeof MS; chain?: bigint | Error; stepUp?: boolean; record?: Error;
+    role?: string | null; ms?: typeof MS; stepUp?: boolean; record?: Error;
     /** The milestones whose release nonce the escrow consumed, or a failed read. */
     spent?: number[] | Error;
     /** Why the named transaction is not this release, or a failed read. */
@@ -358,12 +358,6 @@ describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
         if (spent instanceof Error) throw spent;
         return spent.includes(seq);
       },
-      releasedToSeller: async () => {
-        calls.push(['chain']);
-        const c = over.chain ?? 1_000_000_000n;
-        if (c instanceof Error) throw c;
-        return c;
-      },
       releaseTxRefusal: async (_sale: any, seq: number, txHash: string) => {
         calls.push(['tx', seq, txHash]);
         if (over.tx instanceof Error) throw over.tx;
@@ -390,25 +384,24 @@ describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
     expect(res.statusCode).toBe(200);
     expect(w.calls).toEqual([
       ['nonce', 2],
-      ['chain'],
       ['tx', 2, TX],
       ['stepUp', { op: 'b2b-record-release', dealId: SALE_ID, milestoneSeq: 2 }],
       ['record', SALE_ID, { id: 'm2', seq: 2 }, TX],
       ['audit', null, 'op-1', 'B2B_RELEASE_RECORDED_BY_OPERATOR', {
-        saleDealId: SALE_ID, seq: 2, txHash: TX, chainReleased: '1000000000', dbReleased: '600000000',
+        saleDealId: SALE_ID, seq: 2, txHash: TX,
       }],
     ]);
   });
 
-  it('refuses the wrong milestone of equal tranches: the sum would pass, the escrow never spent its release nonce', async () => {
+  it('refuses the wrong milestone of equal tranches: the escrow never spent its release nonce', async () => {
     // 50/50, nothing recorded; the escrow released milestone 2 (500). Recording milestone 1 would freeze the pair.
     const half = [{ id: 'm1', seq: 1, pct: 50, state: 'ACCEPTED' }, { id: 'm2', seq: 2, pct: 50, state: 'ACCEPTED' }];
-    const w = world({ ms: half, chain: 500_000_000n, spent: [2] });
+    const w = world({ ms: half, spent: [2] });
     const res = await post(w.deps, '1');
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe('B2B_RELEASE_NOT_ON_CHAIN');
     expect(w.calls).toEqual([['nonce', 1]]);
-    const right = world({ ms: half, chain: 500_000_000n, spent: [2] });
+    const right = world({ ms: half, spent: [2] });
     expect((await post(right.deps, '2')).statusCode).toBe(200);
   });
 
@@ -424,13 +417,13 @@ describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe('B2B_RELEASE_TX_MISMATCH');
     expect(res.json().error).toMatch(/milestone's release/);
-    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'chain', 'tx']);
+    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'tx']);
   });
 
   it('fails closed when the transaction cannot be read', async () => {
     const w = world({ tx: new Error('rpc down') });
     expect((await post(w.deps)).statusCode).toBe(502);
-    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'chain', 'tx']);
+    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'tx']);
   });
 
   it('refuses a milestone already recorded as released, before reading the chain', async () => {
@@ -439,32 +432,16 @@ describe('POST /v1/admin/deals/:id/milestones/:seq/record-release', () => {
     expect(w.calls).toEqual([]);
   });
 
-  it("refuses when the escrow has not released this milestone's tranche beyond what is recorded", async () => {
-    // 600 recorded, 400 for milestone 2: the escrow must have released at least 1000 to the seller.
-    const w = world({ chain: 999_999_999n });
-    const res = await post(w.deps);
-    expect(res.statusCode).toBe(409);
-    expect(res.json().code).toBe('B2B_RELEASE_NOT_ON_CHAIN');
-    expect(w.calls).toEqual([['nonce', 2], ['chain']]);
-  });
-
-  it('fails closed: an escrow that cannot be read records nothing', async () => {
-    const w = world({ chain: new Error('rpc down') });
-    const res = await post(w.deps);
-    expect(res.statusCode).toBe(502);
-    expect(w.calls).toEqual([['nonce', 2], ['chain']]);
-  });
-
   it('records nothing when the step-up is declined', async () => {
     const w = world({ stepUp: false });
     expect((await post(w.deps)).statusCode).toBe(403);
-    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'chain', 'tx', 'stepUp']);
+    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'tx', 'stepUp']);
   });
 
   it('answers 502 and writes no audit when the bookkeeping fails again', async () => {
     const w = world({ record: new Error('db down') });
     expect((await post(w.deps)).statusCode).toBe(502);
-    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'chain', 'tx', 'stepUp', 'record']);
+    expect(w.calls.map((c) => c[0])).toEqual(['nonce', 'tx', 'stepUp', 'record']);
   });
 
   it('is not found on a deal that is not a back-to-back sale, or for an unknown milestone; 400 for a bad number or hash', async () => {

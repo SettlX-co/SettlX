@@ -3,9 +3,8 @@ import { owedBeforeErase, type OwedBeforeErase } from '../rails/eraser';
 /**
  * Erasing a closed purchase deal (spec §5). A purchase has no escrow, so nothing is read or attested on chain: it
  * goes once it is COMPLETED, REFUNDED or CANCELLED, the grace has passed, nothing is owed on it (owedBeforeErase: no
- * supplier payout of it is DUE, nothing is held on its link, and its sale's trader address is closed, so no
- * collection can still need the link and payout rows that erasing deletes; its sale waits for it, so the pair is
- * still there for its compliance record), no supplier withdrawal of it is still
+ * supplier payout of it is DUE, and its sale's trader address is closed; its sale waits for it, so the pair is still
+ * there for its compliance record), no supplier withdrawal of it is still
  * running, and every supplier wire order of it is sent (those stay with the bank's records). The `erase` callback
  * keeps the compliance record first, then erases (rails/runtime.ts).
  */
@@ -48,6 +47,33 @@ export async function eraseClosedPurchases(d: PurchaseEraserDeps): Promise<{ era
     }
   }
   return { erased };
+}
+
+/**
+ * The pair is over once its sale COMPLETED and its supplier was paid for every milestone: a supplier payment completes
+ * the purchase in its own transaction (repo.paySupplierRow) once the sale has, and the sale's completion asks too
+ * (milestone-released.ts), best effort only. A failure there leaves the purchase ACTIVE, and its sale, which waits for
+ * its purchase to be erased, would wait for good. Each pass asks again for every COMPLETED sale whose link is still
+ * ACTIVE; one whose supplier is still owed is left as it is (repo.completePurchaseOfSale), and asking twice is a no-op.
+ */
+export interface CompletedSaleRepairDeps {
+  completedSales(): Promise<string[]>;
+  /** True when it completed the purchase. */
+  completePurchase(saleId: string): Promise<boolean>;
+  log?: (msg: string, detail?: unknown) => void;
+}
+
+export async function completePurchasesOfCompletedSales(d: CompletedSaleRepairDeps): Promise<{ completed: number }> {
+  const log = d.log ?? (() => {});
+  let completed = 0;
+  for (const saleId of await d.completedSales()) {
+    try {
+      if (await d.completePurchase(saleId)) { completed++; log(`sale ${saleId}: completed, its purchase completed`); }
+    } catch (e) {
+      log(`sale ${saleId}: its purchase could not be completed, will retry`, String(e));
+    }
+  }
+  return { completed };
 }
 
 /**
