@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import {
-  readReleasedToSeller, readSaleChainView, releasedToSeller, releasedToSellerCursor, type LogReader, type SaleChain,
+  readSaleChainView, releasedToSeller, releasedToSellerCursor, type LogReader, type SaleChain,
 } from './released';
 
 // The passes hand it the chain's own provider.
@@ -60,7 +60,7 @@ describe('reading it from the chain', () => {
           && f.topics.every((t, i) => t === null || t.toLowerCase() === l.topics[i]?.toLowerCase()));
       },
     };
-    expect(await readReleasedToSeller(provider, { token: TOKEN, escrow: ESCROW, dealId: DEAL, seller: SELLER })).toBe(400n);
+    expect(await releasedToSellerCursor()(provider, { token: TOKEN, escrow: ESCROW, dealId: DEAL, seller: SELLER }, 10)).toBe(400n);
     expect(asked).toHaveLength(2);
   });
 });
@@ -68,7 +68,7 @@ describe('reading it from the chain', () => {
 describe('the deal id it reads', () => {
   it('refuses one that is not a 32-byte id, which would read nothing and pass the guard', async () => {
     const provider = { getLogs: async () => [] };
-    await expect(readReleasedToSeller(provider, { token: TOKEN, escrow: ESCROW, dealId: 'sale', seller: SELLER })).rejects.toThrow(/deal id/);
+    await expect(releasedToSellerCursor()(provider, { token: TOKEN, escrow: ESCROW, dealId: 'sale', seller: SELLER }, 10)).rejects.toThrow(/deal id/);
   });
 });
 

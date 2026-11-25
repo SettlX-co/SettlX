@@ -8,7 +8,8 @@ import type { TxSink } from './writers';
  * An in-memory stand-in for the repository's split (deal.repository.ts splitCollection) and its database writes,
  * for the pass tests. It keeps the same rules: a transfer is split once (marked used even when it all went to the
  * held money), what the link held is allocated with it, DUE rows are paid in seq order, the trader only when none
- * is left unpaid, and the writers do the writing.
+ * is left unpaid, and the writers do the writing. A test fixture: `*.fixture.ts` is left out of the build
+ * (tsconfig.json) and is no test suite of its own.
  */
 export function fakeSplitPort(ctx: SplitContext) {
   const credits: Entry[] = [];

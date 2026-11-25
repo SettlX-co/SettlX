@@ -3,9 +3,11 @@
 -- deal with a supplier. Only the sale holds money: each time the engine collects a released sale tranche from the
 -- trader's deal address it pays the supplier's matched amount first (b2b_supplier_payouts) and the trader the rest.
 --
--- deals.b2b_role: 'SALE' on a sale while it has a live link, 'PURCHASE' on a purchase deal for good. Kept on the
--- row because the link goes when either side is erased, and the purchase (no escrow) must still be told apart by
--- the eraser, and a public sale must still hide the trader's payouts from its end buyer.
+-- deals.b2b_role: 'SALE' on a sale from its link on, kept after the link is erased with its purchase (cleared only
+-- when the link is cancelled before activation); 'PURCHASE' on a purchase deal for good. Kept on the row because the
+-- link goes when either side is erased, and the purchase (no escrow) must still be told apart by the eraser, a sale's
+-- seller address must still never be credited whole, and a public sale must still hide the trader's payouts from its
+-- end buyer.
 -- deals.b2b_fee_bps: the back-to-back part of a sale's fee_bps (fee_bps = base fee + this), 0 on any other deal.
 -- milestones.pre_dispute_state: a disputed purchase milestone's state before the dispute, set back on resolve.
 -- deal_links: one live link per sale (state other than CANCELLED); supplier_channel set when the supplier accepts.

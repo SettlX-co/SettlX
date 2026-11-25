@@ -87,7 +87,10 @@ export const deals = pgTable('deals', {
   destinationCountry: text('destination_country'),
   /** The back-to-back part of fee_bps on a linked sale (fee_bps = base fee + this); 0 on any other deal. */
   b2bFeeBps: integer('b2b_fee_bps').notNull().default(0),
-  /** 'SALE' while a sale has a live back-to-back link, 'PURCHASE' on a purchase deal for good (b2b/), else null. */
+  /**
+   * 'SALE' on a sale from its back-to-back link on, kept after the link is erased with its purchase and cleared only
+   * when the link is cancelled before activation; 'PURCHASE' on a purchase deal for good (b2b/); else null.
+   */
   b2bRole: text('b2b_role'),
 });
 

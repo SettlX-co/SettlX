@@ -1,5 +1,5 @@
 import { splitLinkedSaleAccount, type AccountSplitDeps } from './account-split';
-import { fakeSplitPort } from './fake-port';
+import { fakeSplitPort } from './fake-port.fixture';
 import { RELEASE_UNRECORDED_PASSES } from './sale-split';
 import type { SplitContext } from './split';
 

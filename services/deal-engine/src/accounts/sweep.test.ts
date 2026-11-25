@@ -34,7 +34,7 @@ jest.mock('./ledger', () => ({
 }));
 
 import type { AccountSplitDeps } from '../b2b/account-split';
-import { fakeSplitPort } from '../b2b/fake-port';
+import { fakeSplitPort } from '../b2b/fake-port.fixture';
 import { accountsTick } from './sweep';
 
 function key(dealId: string, privacy: string, address: string, subject = 'u-seller') {

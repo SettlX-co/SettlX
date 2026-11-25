@@ -46,12 +46,6 @@ async function readLogs(provider: LogReader, i: SaleOnChain, fromBlock: number, 
   };
 }
 
-/** Reads both sides from the chain: the deal token's transfers from the escrow to `seller`, and the deal's `Released`. */
-export async function readReleasedToSeller(provider: LogReader, i: SaleOnChain): Promise<bigint> {
-  const { transfers, releases } = await readLogs(provider, i, 0, 'latest');
-  return releasedToSeller(transfers, releases);
-}
-
 /**
  * Blocks a cursor stays behind the block it read at. They are read again every time, so a release a short reorg
  * took away is not kept in the sum.

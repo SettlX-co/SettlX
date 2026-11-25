@@ -2759,11 +2759,6 @@ export class DealRepository {
     });
   }
 
-  async sellerReject(dealId: string) {
-    await this.updateContext(dealId, { sellerAccepted: false });
-    await db.update(schema.deals).set({ proposedAt: null, updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
-    return this.apply(dealId, 'SELLER_REJECT', 'seller');
-  }
   // Timestamps for the deal lifecycle tracker — set right before the
   // corresponding apply() call, same pattern as proposedAt/sellerAcceptedAt.
   async markActivated(dealId: string) {

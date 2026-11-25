@@ -34,7 +34,7 @@ export interface SaleSplitRepo {
   releaseUnrecordedAlarm(saleDealId: string, chainReleased: bigint, dbReleased: bigint): Promise<unknown>;
   /** The purchase of a COMPLETED sale completes if its supplier was paid for every milestone (repo.completePurchaseOfSale). */
   completePurchase(saleDealId: string): Promise<unknown>;
-  /** The database by default; the tests' recorder (b2b/fake-port.ts). */
+  /** The database by default; the tests' recorder (b2b/fake-port.fixture.ts). */
   sink?: TxSink;
 }
 

@@ -3,7 +3,7 @@ import {
   type FiatDealKey, type FiatPayoutDeps, type FiatPlanInput, type WireOrderRow,
 } from './payouts';
 import { wireOrderAmounts } from './amounts';
-import { fakeSplitPort } from '../b2b/fake-port';
+import { fakeSplitPort } from '../b2b/fake-port.fixture';
 import type { SplitContext } from '../b2b/split';
 
 const SELLER_ACCOUNT = '00000000-0000-0000-0000-0000000000a1';

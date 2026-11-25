@@ -2,7 +2,7 @@ import {
   isPublicPurpose, planPublicMoves, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicDealKey, type PublicPayoutDeps, type PublicPayoutRow, type PublicPlanInput,
 } from './public-payouts';
 import { withdrawNet } from './fees';
-import { fakeSplitPort } from '../b2b/fake-port';
+import { fakeSplitPort } from '../b2b/fake-port.fixture';
 import type { SplitContext } from '../b2b/split';
 
 const SELLER_WALLET = '0x00000000000000000000000000000000000000A1';
