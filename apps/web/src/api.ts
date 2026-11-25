@@ -952,6 +952,14 @@ export interface LoanView {
   principalUnpaid: string; interestUnpaid: string; owed: string; interestPaid: string;
   repayments: LoanRepaymentView[]; note: string | null;
 }
+/** A loan in SettlX's queue: the view plus the deal's reference and the borrower's name. */
+export interface AdminLoanRow extends LoanView { dealReference: string | null; borrowerName: string | null }
+export interface LendingOverview {
+  enabled: boolean; devnet: boolean; lenderAddress: string | null; lenderBalance: string;
+  outstandingPrincipal: string; interestEarned: string; acceptedPrincipal: string; depositExcess: string;
+}
+export type LendingKey = 'loanMaxPct' | 'loanMaxTermDays';
+export interface LendingSettings { loanMaxPct: number; loanMaxTermDays: number; bounds: Record<LendingKey, { min: number; max: number }> }
 export interface LoanDeposit {
   id: string; network: string | null; address: string; amount: string; fee: string; net: string; status: string;
   receiveAddress?: string | null; escrow?: string; credited?: string;
@@ -1571,6 +1579,11 @@ export const api = {
   offerLoan: (loanId: string, b: { principal: string; aprBps: number; termDays: number; note?: string }) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/offer`, b),
   declineLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/decline`, { note }),
   writeOffLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/write-off`, { note }),
+  adminLoans: (statuses: LoanStatus[]) => req<{ loans: AdminLoanRow[] }>('GET', `/v1/admin/loans?status=${statuses.join(',')}`),
+  lendingOverview: () => req<LendingOverview>('GET', '/v1/admin/lending'),
+  lendingSettings: () => req<LendingSettings>('GET', '/v1/admin/lending/settings'),
+  setLendingSetting: (key: LendingKey, value: number) => req<LendingSettings>('PUT', '/v1/admin/lending/settings', { key, value }),
+  devnetFundLender: (amount: string) => req<{ txHash: string; amount: string }>('POST', '/v1/admin/lending/devnet-fund', { amount }),
 
   // operator treasury overview: live escrow TVL + platform fee account balances
   treasuryOverview: () => req<{
