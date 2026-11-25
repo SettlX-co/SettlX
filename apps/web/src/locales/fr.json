@@ -2286,7 +2286,12 @@
         "compare": "Comparez cette adresse avec l’adresse d’encaissement que SettlX publie avant d’accepter : c’est là que l’entiercement verse la part de votre fournisseur.",
         "loading": "Vérification de la part de votre fournisseur…",
         "retry": "Réessayer",
-        "mismatch": "La part du fournisseur à signer ne correspond pas à l’achat affiché : rien n’a été signé. Rechargez la page et réessayez, ou contactez SettlX."
+        "mismatch": "La part du fournisseur à signer ne correspond pas à l’achat affiché : rien n’a été signé. Rechargez la page et réessayez, ou contactez SettlX.",
+        "resign": "Signer à nouveau la part du fournisseur",
+        "resignTitle": "Signer à nouveau la part de votre fournisseur",
+        "resignHint": "L’approbation donnée à l’acceptation ne correspond plus à l’adresse de collecte de SettlX ou à l’achat tels qu’ils sont maintenant : la vente ne peut pas être financée. Vérifiez les montants et l’adresse ci-dessous, puis signez à nouveau avec votre coffre de clés.",
+        "resignButton": "Signer à nouveau",
+        "resigned": "La part de votre fournisseur est signée à nouveau. La vente peut maintenant être financée."
       },
       "record": {
         "title": "Enregistrer une libération faite on-chain",

@@ -2286,7 +2286,12 @@
         "compare": "Compare this address with the collection address SettlX publishes before you accept: it is where the escrow pays your supplier's share.",
         "loading": "Checking your supplier's share…",
         "retry": "Try again",
-        "mismatch": "The supplier's share to sign does not match the purchase shown, so nothing was signed. Reload the page and try again, or contact SettlX."
+        "mismatch": "The supplier's share to sign does not match the purchase shown, so nothing was signed. Reload the page and try again, or contact SettlX.",
+        "resign": "Sign the carve-out again",
+        "resignTitle": "Sign your supplier's share again",
+        "resignHint": "The approval you gave when you accepted no longer matches SettlX's collection address or the purchase as they stand now, so the sale cannot be funded. Check the amounts and the address below, then sign again with your key vault.",
+        "resignButton": "Sign again",
+        "resigned": "Your supplier's share is signed again. The sale can now be funded."
       },
       "record": {
         "title": "Record a release made on chain",

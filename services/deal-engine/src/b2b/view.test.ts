@@ -1,4 +1,6 @@
-import { b2bExtras, hidesSellerMoney, moneyAuditTarget, saleStatusOf, verdictsOf, type LinkRead } from './view';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { b2bExtras, dealForViewer, hidesSellerMoney, moneyAuditTarget, saleStatusOf, verdictsOf, type LinkRead } from './view';
 
 const READ: LinkRead = {
   link: { id: 'l1', saleDealId: 'sale', purchaseDealId: 'purchase', traderId: 'trader', state: 'ACTIVE', supplierChannel: 'ACCOUNT' },
@@ -109,5 +111,54 @@ describe("where a party's money event is written", () => {
     expect(moneyAuditTarget('sale', 'SALE', 'BUYER')).toEqual({ dealId: 'sale', extra: {} });
     expect(moneyAuditTarget('d', null, 'SELLER')).toEqual({ dealId: 'd', extra: {} });
     expect(moneyAuditTarget('p', 'PURCHASE', 'SUPPLIER')).toEqual({ dealId: 'p', extra: {} });
+  });
+});
+
+// Final review I2: the trader's payout destination on a back-to-back sale's own row. On a public crypto sale the end
+// buyer could watch that wallet on its public chain and read the supplier's price from each payout (tranche less the
+// carve-out): it is not theirs to see. Their counterparty's wallet on an ordinary deal is unchanged.
+describe('the payout destination on a deal row, by viewer', () => {
+  const ROW = {
+    id: 'd', b2bRole: 'SALE', sellerPayoutWallet: 'GTRADER', sellerBankAccountId: 'acc-trader',
+    buyerRefundWallet: 'GBUYER', buyerBankAccountId: 'acc-buyer', totalAmount: '1000.00',
+  };
+
+  it("hides the trader's payout wallet and bank account from a sale's end buyer", () => {
+    const shown = dealForViewer(ROW, 'BUYER');
+    expect(shown).not.toHaveProperty('sellerPayoutWallet');
+    expect(shown).not.toHaveProperty('sellerBankAccountId');
+    expect(shown).toMatchObject({ id: 'd', buyerRefundWallet: 'GBUYER', buyerBankAccountId: 'acc-buyer', totalAmount: '1000.00' });
+  });
+
+  it('leaves them to the trader, SettlX, and every viewer of an ordinary deal or a purchase', () => {
+    expect(dealForViewer(ROW, 'SELLER')).toEqual(ROW);
+    expect(dealForViewer(ROW, 'SETTLX')).toEqual(ROW);
+    for (const b2bRole of [null, undefined, 'PURCHASE']) {
+      expect(dealForViewer({ ...ROW, b2bRole }, 'BUYER')).toEqual({ ...ROW, b2bRole });
+    }
+  });
+});
+
+// server.ts cannot be loaded in a test (it starts the server): its deal routes are read, as relay.test.ts reads them.
+describe('the deal routes, as server.ts writes them', () => {
+  const server = readFileSync(join(__dirname, '..', 'server.ts'), 'utf8');
+  const route = (head: string) => {
+    const start = server.indexOf(head);
+    expect(start).toBeGreaterThan(-1);
+    return server.slice(start, server.indexOf('\napp.', start + 1));
+  };
+
+  it('GET /v1/deals/:id gives the row as its viewer may read it', () => {
+    const body = route("app.get('/v1/deals/:id', ");
+    expect(body).toContain('...dealForViewer(deal, viewer),');
+    expect(body).not.toMatch(/^\s*\.\.\.deal,/m);
+  });
+
+  it('the deals list gives each customer row as its viewer may read it', () => {
+    const body = route("app.get('/v1/deals', ");
+    expect(body).toContain('dealForViewer(d, viewerOf(u, d))');
+    for (const list of ['partyId: u.userId', 'buyerId: u.userId', 'sellerId: u.userId']) {
+      expect(body).toContain(`return asSeenBy(await repo.list({ limit, offset, state, search, ${list} }));`);
+    }
   });
 });

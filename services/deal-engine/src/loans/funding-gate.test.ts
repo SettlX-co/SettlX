@@ -36,7 +36,7 @@ describe('an error out of the funding at finalise/cosign', () => {
   });
 
   it("answers a back-to-back sale's rider refused 409 with its message, and one that could not be set 502 in general terms", () => {
-    const plan = new RiderPlanError('the trader accepts the sale again');
+    const plan = new RiderPlanError('the trader signs the carve-out again');
     expect(fundingErrorReply(plan)).toEqual({ status: 409, body: { error: plan.message } });
     const other = new RiderMismatchError('the escrow holds another carve-out', 'TABLE');
     expect(fundingErrorReply(other)).toEqual({ status: 409, body: { error: other.message } });
@@ -114,8 +114,8 @@ describe("a back-to-back sale's rider, before the relay activates its escrow", (
   });
 
   it('refuses the activation 409 when the plan cannot be had, or the escrow holds another rider', async () => {
-    const p = relay({ plan: async () => { throw new RiderPlanError('the trader has not approved the carve-out: they accept the sale again'); } });
-    expect(await p.run()).toEqual({ status: 409, body: { error: 'the trader has not approved the carve-out: they accept the sale again' } });
+    const p = relay({ plan: async () => { throw new RiderPlanError('the trader has not approved the carve-out: the trader signs it again'); } });
+    expect(await p.run()).toEqual({ status: 409, body: { error: 'the trader has not approved the carve-out: the trader signs it again' } });
     expect(p.calls).toEqual([]);
     const m = relay({ on: { ...plan, outstanding: 12n, amounts: [5n, 8n] } });
     const r = (await m.run())!;

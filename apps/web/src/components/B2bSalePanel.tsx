@@ -5,6 +5,7 @@ import { api } from '../api';
 import type { B2bSaleView, Contact, Deal, Milestone } from '../api';
 import { b2bRefusal } from '../mode-refusal';
 import { cents, centsText, saleTranchesCents } from '../b2b-money';
+import { canRecordRelease } from '../b2b-sale-actions';
 import { fmtMoney } from '../format';
 import { StatusPill, dealStateLabel } from './StatusPill';
 import { Spinner } from './Loading';
@@ -16,8 +17,8 @@ import { useToast } from '../toast';
  * The escrow pays the supplier's share of each released milestone straight to SettlX (the rider the trader signed at
  * acceptance), and SettlX pays the supplier from it; the trader is paid the rest like any seller.
  * Shown to nobody else: the end buyer only gets the "Back-to-back" pill and fee line (DealDetail.tsx). SettlX also
- * sees it, and on an active sale can record a release the escrow made whose bookkeeping failed (the platform alarm
- * B2B_RELEASE_UNRECORDED says which sale).
+ * sees it, and on a sale whose escrow released money (live, disputed, refunded or completed) can record a release the
+ * escrow made whose bookkeeping failed (the platform alarm B2B_RELEASE_UNRECORDED says which sale).
  */
 export function B2bSalePanel({ deal, milestones, me, isSettlx, onReload, onOpenDeal }: {
   deal: Deal; milestones: Milestone[]; me?: string; isSettlx?: boolean; onReload: () => unknown; onOpenDeal?: (id: string) => void;
@@ -38,7 +39,8 @@ export function B2bSalePanel({ deal, milestones, me, isSettlx, onReload, onOpenD
   const [err, setErr] = useState('');
   // SettlX: a release recorded on chain but not in the database.
   const unreleased = milestones.filter((m) => m.state !== 'RELEASED').sort((a, b) => a.seq - b.seq);
-  const canRecord = !!isSettlx && !!view && deal.state === 'ACTIVE' && unreleased.length > 0;
+  // Any sale the release watch reads, a refunded one included (b2b-sale-actions.ts).
+  const canRecord = !!view && canRecordRelease({ isSettlx: !!isSettlx, linkState: view.linkState ?? null, dealState: deal.state, unreleased: unreleased.length });
   const [recordSeq, setRecordSeq] = useState('');
   const [recordTx, setRecordTx] = useState('');
   const [recordBusy, setRecordBusy] = useState(false);

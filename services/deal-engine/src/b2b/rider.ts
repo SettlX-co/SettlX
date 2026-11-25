@@ -7,14 +7,15 @@ import { carveOutDecimals, riderTable } from './carve-out';
  * The rider a linked sale is funded with (DealEscrow.setRider; securex/settlement.ts ensureRider): its purchase's
  * table, paid to the hot wallet, and the trader's ApproveRider signature given at acceptance. The signature is
  * checked again against the table as it stands now: a purchase or a hot wallet that changed since, or an acceptance
- * that failed after the signature was kept, makes the trader accept again, and nothing is funded meanwhile. So the
- * escrow is never sent a table the trader did not sign.
+ * that failed after the signature was kept, makes the trader sign the carve-out again on the sale's page (POST
+ * /v1/deals/:id/rider; an accepted sale cannot be accepted again), and nothing is funded meanwhile. So the escrow is
+ * never sent a table the trader did not sign.
  */
 export interface RiderPlan extends RiderTable { signature: string }
 
 /**
- * The rider cannot be had for a reason the trader acts on (accept again) or SettlX does (a hot wallet, a purchase
- * amount). Its message is answered to whoever finalises: it names no amount.
+ * The rider cannot be had for a reason the trader acts on (sign the carve-out again) or SettlX does (a hot wallet, a
+ * purchase amount). Its message is answered to whoever finalises: it names no amount.
  */
 export class RiderPlanError extends Error {
   constructor(message: string) { super(message); this.name = 'RiderPlanError'; }
@@ -35,7 +36,7 @@ export interface RiderPlanDeps {
   sellerAddress(sale: { id: string }): Promise<string | null>;
 }
 
-const ACCEPT_AGAIN = "the trader's approval of the supplier's carve-out does not match the purchase or the collection address as they stand: they accept the sale again";
+const SIGN_AGAIN = "the trader's approval of the supplier's carve-out does not match the purchase or the collection address as they stand: the trader signs the supplier's carve-out again on the sale's page";
 
 /**
  * Null for a deal that is not a sale with a live link (nothing else is read). A RiderPlanError when the plan cannot
@@ -60,14 +61,14 @@ export async function riderPlanOf(
     throw e;
   }
   const signature = await d.signature(deal.id);
-  if (!signature) throw new RiderPlanError("the trader has not approved the supplier's carve-out: they accept the sale again");
+  if (!signature) throw new RiderPlanError("the trader has not approved the supplier's carve-out: the trader signs the supplier's carve-out again on the sale's page");
   const seller = await d.sellerAddress(deal);
-  if (!seller) throw new RiderPlanError("the sale's seller has no key for this deal: the trader accepts it again");
+  if (!seller) throw new RiderPlanError("the sale's seller has no key for this deal: contact SettlX");
   // Only the deal id, the payee and the table enter the ApproveRider message; the rest is the shape payloadFor takes.
   const payload = await payloadFor(env, {
     id: deal.id, totalAmount: deal.totalAmount ?? '0', feeBps: deal.feeBps ?? 0, milestones: [], buyer: null, seller,
   }, { kind: 'rider' }, { rider: table });
-  if (!verifyPartySignature(payload, signature, seller)) throw new RiderPlanError(ACCEPT_AGAIN);
+  if (!verifyPartySignature(payload, signature, seller)) throw new RiderPlanError(SIGN_AGAIN);
   return { ...table, signature };
 }
 

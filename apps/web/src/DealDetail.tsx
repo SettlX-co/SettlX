@@ -49,6 +49,7 @@ import { B2bSalePanel } from './components/B2bSalePanel';
 import { B2bPurchasePanel } from './components/B2bPurchasePanel';
 import { PurchaseAcceptModal } from './components/PurchaseAcceptModal';
 import { b2bRefusal } from './mode-refusal';
+import { canResignRider } from './b2b-sale-actions';
 import { SelectModal } from './components/SelectModal';
 import { fmtMoney } from './format';
 import { RailsPanel } from './RailsPanel';
@@ -235,6 +236,10 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   // A back-to-back sale: the carve-out as the trader will sign it, fetched and checked when the dialog opens.
   const [riderPreview, setRiderPreview] = useState<RiderSummary | null>(null);
   const [riderPreviewErr, setRiderPreviewErr] = useState('');
+  // An accepted sale whose carve-out signature no longer matches (the funding says so): the trader signs it again.
+  const [resignOpen, setResignOpen] = useState(false);
+  const [resignBusy, setResignBusy] = useState(false);
+  const [resignErr, setResignErr] = useState('');
   // The buyer calling off a deal that is not funded yet, after a confirmation.
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
@@ -353,7 +358,24 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       setRiderPreviewErr(e instanceof RiderMismatchError ? t('b2b.sale.rider.mismatch') : securexRefusal(e) ?? e.message);
     }
   };
-  useEffect(() => { if (acceptOpen) void loadRiderPreview(); }, [acceptOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (acceptOpen || resignOpen) void loadRiderPreview(); }, [acceptOpen, resignOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The same carve-out, fetched and checked in this browser exactly as at acceptance (signRider), replacing the one kept.
+  const submitResign = async () => {
+    const sale = deal ? saleToApprove(deal) : null;
+    if (!deal || !sale) return;
+    setResignBusy(true); setResignErr('');
+    try {
+      const riderSignature = await signRider(deal, purchaseShown(sale), riderPreview ?? undefined);
+      await api.resignRider(id, riderSignature);
+      toast.success(t('b2b.sale.rider.resigned'));
+      setResignOpen(false);
+      await reload();
+    } catch (e: any) {
+      setResignErr(e instanceof RiderMismatchError ? t('b2b.sale.rider.mismatch') : b2bRefusal(e, t) ?? securexRefusal(e) ?? e.message);
+    } finally {
+      setResignBusy(false);
+    }
+  };
   const submitAccept = async () => {
     if (!deal) return;
     setAcceptBusy(true); setAcceptRefusal(null); setAcceptErr('');
@@ -537,7 +559,57 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     action: 'text-gold', warn: 'text-red-600 dark:text-red-400', success: 'text-emerald-600 dark:text-emerald-400', info: 'text-cream-dim',
   };
   const BannerIcon = BANNER_ICON[banner.tone];
-  const hasBannerAction = buyerCanSubmit || sellerCanRespond || buyerCanClaimTimelock || buyerCanCancel;
+  // An accepted back-to-back sale: the trader can sign the supplier's carve-out again (b2b-sale-actions.ts), for when the
+  // one given at acceptance no longer matches and the funding refuses the sale until it does.
+  const traderCanResign = !!riderSale && canResignRider({ me: isSeller ? 'SELLER' : undefined, dealState: state, linkState: riderSale.linkState });
+  const hasBannerAction = buyerCanSubmit || sellerCanRespond || buyerCanClaimTimelock || buyerCanCancel || traderCanResign;
+  // A back-to-back sale: what the trader signs with the key vault, the supplier's share of each tranche, in the accept
+  // dialog and when signing it again. Only the trader has these figures (deal.b2b); the browser signs no other.
+  const riderBlock = riderSale && (
+    <div className="rounded border border-ink-600 p-3">
+      <span className="label block mb-1">{t('b2b.sale.rider.title')}</span>
+      <p className="text-cream-dim text-xs mb-2">{t('b2b.sale.rider.hint')}</p>
+      {riderSale.margins ? (
+        <ul className="text-sm space-y-0.5">
+          {/* Every decimal of the amount that is signed, never rounded (showDecimal prints the server's exact string). */}
+          {riderSale.margins.map((m) => (
+            <li key={m.seq} className="flex justify-between gap-4">
+              <span>{t('b2b.sale.rider.line', { seq: m.seq })}</span>
+              <span>{showDecimal(m.purchase)} {deal.fundingCurrency}</span>
+            </li>
+          ))}
+          {riderPreview && (
+            <li className="flex justify-between gap-4 font-medium border-t border-ink-600/60 pt-0.5">
+              <span>{t('b2b.sale.rider.total')}</span>
+              <span>{showUnits(riderPreview.total, riderPreview.decimals)} {deal.fundingCurrency}</span>
+            </li>
+          )}
+        </ul>
+      ) : <p className="text-red-600 dark:text-red-400 text-xs">{t('b2b.sale.rider.mismatch')}</p>}
+      {riderPreview && (
+        <div className="mt-2 text-sm">
+          <span className="label block mb-0.5">{t('b2b.sale.rider.payee')}</span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono" title={riderPreview.payee}>{shortAddress(riderPreview.payee)}</span>
+            <button type="button" className="btn text-xs"
+              onClick={() => { void navigator.clipboard?.writeText(riderPreview.payee); toast.success(t('common.copied')); }}>
+              {t('payModal.copyAddress')}
+            </button>
+          </div>
+          <p className="text-cream-dim text-xs mt-1">{t('b2b.sale.rider.compare')}</p>
+        </div>
+      )}
+      {!riderPreview && riderSale.margins && !riderPreviewErr && (
+        <p className="text-cream-dim text-xs mt-2 inline-flex items-center gap-2"><Spinner size={12} />{t('b2b.sale.rider.loading')}</p>
+      )}
+      {riderPreviewErr && (
+        <p className="text-red-600 dark:text-red-400 text-xs mt-2">
+          {riderPreviewErr}{' '}
+          <button type="button" className="underline" onClick={() => void loadRiderPreview()}>{t('b2b.sale.rider.retry')}</button>
+        </p>
+      )}
+    </div>
+  );
 
   // --- tabbed content below the always-visible header/fund-by-wire zone ---
   const disputedCount = milestones.filter((m) => m.state === 'DISPUTED').length;
@@ -850,6 +922,12 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
                   </button>
                 </>
               )}
+              {traderCanResign && (
+                <button disabled={!!busy || resignBusy} className="btn"
+                  onClick={() => { setResignErr(''); setResignOpen(true); }}>
+                  {t('b2b.sale.rider.resign')}
+                </button>
+              )}
               {buyerCanClaimTimelock && (
                 <button disabled={!!busy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
                   onClick={() => run('claim timelock refund', () => api.refundTimelock(id), (r) => ({ detail: r.state, tx: r.txHash }))}>
@@ -998,53 +1076,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               <p className="text-cream-dim text-xs">{t('dealDetail.acceptPermitHint', { chain: chainName })}</p>
             </>
           ))}
-          {/* A back-to-back sale: what the trader signs with the key vault, the supplier's share of each tranche. Only
-              the trader has these figures (deal.b2b); the browser signs no other. */}
-          {riderSale && (
-            <div className="rounded border border-ink-600 p-3">
-              <span className="label block mb-1">{t('b2b.sale.rider.title')}</span>
-              <p className="text-cream-dim text-xs mb-2">{t('b2b.sale.rider.hint')}</p>
-              {riderSale.margins ? (
-                <ul className="text-sm space-y-0.5">
-                  {/* Every decimal of the amount that is signed, never rounded (showDecimal prints the server's exact string). */}
-                  {riderSale.margins.map((m) => (
-                    <li key={m.seq} className="flex justify-between gap-4">
-                      <span>{t('b2b.sale.rider.line', { seq: m.seq })}</span>
-                      <span>{showDecimal(m.purchase)} {deal.fundingCurrency}</span>
-                    </li>
-                  ))}
-                  {riderPreview && (
-                    <li className="flex justify-between gap-4 font-medium border-t border-ink-600/60 pt-0.5">
-                      <span>{t('b2b.sale.rider.total')}</span>
-                      <span>{showUnits(riderPreview.total, riderPreview.decimals)} {deal.fundingCurrency}</span>
-                    </li>
-                  )}
-                </ul>
-              ) : <p className="text-red-600 dark:text-red-400 text-xs">{t('b2b.sale.rider.mismatch')}</p>}
-              {riderPreview && (
-                <div className="mt-2 text-sm">
-                  <span className="label block mb-0.5">{t('b2b.sale.rider.payee')}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono" title={riderPreview.payee}>{shortAddress(riderPreview.payee)}</span>
-                    <button type="button" className="btn text-xs"
-                      onClick={() => { void navigator.clipboard?.writeText(riderPreview.payee); toast.success(t('common.copied')); }}>
-                      {t('payModal.copyAddress')}
-                    </button>
-                  </div>
-                  <p className="text-cream-dim text-xs mt-1">{t('b2b.sale.rider.compare')}</p>
-                </div>
-              )}
-              {!riderPreview && riderSale.margins && !riderPreviewErr && (
-                <p className="text-cream-dim text-xs mt-2 inline-flex items-center gap-2"><Spinner size={12} />{t('b2b.sale.rider.loading')}</p>
-              )}
-              {riderPreviewErr && (
-                <p className="text-red-600 dark:text-red-400 text-xs mt-2">
-                  {riderPreviewErr}{' '}
-                  <button type="button" className="underline" onClick={() => void loadRiderPreview()}>{t('b2b.sale.rider.retry')}</button>
-                </p>
-              )}
-            </div>
-          )}
+          {riderBlock}
           {/* A refusal that is about neither field: the account mode changed. */}
           {acceptRefusal && acceptRefusal.field !== 'account' && acceptRefusal.field !== 'wallet' && (
             <p className="text-red-600 dark:text-red-400 text-sm">{acceptRefusal.text}</p>
@@ -1057,6 +1089,21 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
                 || (deal.privacy === 'PUBLIC' && (!acceptProfile
                   || (deal.rail === 'FIAT' ? !acceptAccountId : !walletFormatOk(deal.chain ?? '', acceptWallet))))}>
               {acceptBusy && <Spinner size={13} />}{t('dealDetail.acceptDeal')}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {resignOpen && (
+        <Modal onClose={() => !resignBusy && setResignOpen(false)}>
+          <h3 className="text-xl pr-6">{t('b2b.sale.rider.resignTitle')}</h3>
+          <p className="text-cream-dim text-sm">{t('b2b.sale.rider.resignHint')}</p>
+          {riderBlock}
+          {resignErr && <p className="text-red-600 dark:text-red-400 text-sm">{resignErr}</p>}
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-ink-600">
+            <button className="text-cream-dim hover:text-cream text-sm px-2" disabled={resignBusy} onClick={() => setResignOpen(false)}>{t('common.cancel')}</button>
+            <button className="btn-gold inline-flex items-center gap-2" onClick={submitResign} disabled={resignBusy || !riderPreview}>
+              {resignBusy && <Spinner size={13} />}{t('b2b.sale.rider.resignButton')}
             </button>
           </div>
         </Modal>

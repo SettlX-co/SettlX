@@ -94,6 +94,18 @@ export function hidesSellerMoney(viewer: Viewer | null, b2bRole: string | null |
 }
 
 /**
+ * A deal row as `viewer` may read it (GET /v1/deals/:id, the deals list). The end buyer of a back-to-back sale is not
+ * given where the trader is paid: on a public crypto sale they could watch that wallet on its public chain and read
+ * the supplier's price from each payout, the tranche less the carve-out (final review I2). Everyone else, and every
+ * other deal, is unchanged.
+ */
+export function dealForViewer<T extends { b2bRole?: string | null }>(deal: T, viewer: Viewer | null): T {
+  if (!hidesSellerMoney(viewer, deal.b2bRole)) return deal;
+  const { sellerPayoutWallet: _wallet, sellerBankAccountId: _account, ...rest } = deal as T & { sellerPayoutWallet?: unknown; sellerBankAccountId?: unknown };
+  return rest as T;
+}
+
+/**
  * Where a money event about `party` is written. The seller of a back-to-back sale is the trader, and the trader's
  * amounts in the sale's history would tell its end buyer the supplier's price (tranche minus the trader's part): those
  * go to the platform log, naming the sale. Everything else stays on its deal (spec 2026-11-26 D16).

@@ -114,6 +114,36 @@ export async function riderAcceptGate(
   return { ok: true, save: { party: v.party, signature: v.signature, meta: { ...v.meta, tableHash: riderTableHash(r.rider.nonces, r.rider.amounts) } } };
 }
 
+const SELLER_ONLY: Refused = { ok: false, refusal: { status: 403, error: "only the sale's seller signs its supplier's carve-out" } };
+
+/**
+ * POST /v1/deals/:id/rider (final review I1): the trader signs the carve-out again on an ACCEPTED sale not yet funded.
+ * The signature given at acceptance stops matching when the table as it stands now differs (the hot wallet or the
+ * escrow changed, an acceptance that failed after it was kept), and the funding then refuses the sale (b2b/rider.ts);
+ * past PROPOSED it cannot be accepted again, so this is how it is repaired. Checked exactly as at acceptance, against
+ * the table rebuilt now. Anyone but the sale's seller gets the sign route's refusal, before anything is read.
+ */
+export async function riderResignGate(
+  party: 'BUYER' | 'SELLER' | null, sale: { state: string; funded: boolean }, readLinkState: () => Promise<string | null>,
+  signature: unknown,
+  deps: {
+    readTable: () => Promise<RiderTable | null>;
+    verify: (rider: RiderTable, signature: string) => Promise<SignatureVerdict>;
+    warn: Warn;
+  },
+): Promise<{ ok: true; save: { party: 'BUYER' | 'SELLER'; signature: string; meta: Record<string, unknown> } } | Refused> {
+  if (party !== 'SELLER') return SELLER_ONLY;
+  // A sale the engine funded holds its rider already (ensureRider runs first), and the escrow takes one rider only.
+  if (sale.state !== 'ACCEPTED' || sale.funded) {
+    return { ok: false, refusal: { status: 409, error: "the supplier's carve-out is signed again only on an accepted sale not yet funded" } };
+  }
+  if ((await readLinkState()) !== 'LINKED') return { ok: false, refusal: { status: 404, error: 'this sale has no purchase linked to it' } };
+  const g = await riderAcceptGate('LINKED', signature, deps);
+  if (!g.ok) return g;
+  if (!g.save) return { ok: false, refusal: { status: 409, error: "the supplier's carve-out could not be signed on this sale" } };
+  return { ok: true, save: g.save };
+}
+
 export function sameRider(a: RiderTable, b: RiderTable): boolean {
   return a.payee.toLowerCase() === b.payee.toLowerCase() && a.nonces.length === b.nonces.length
     && a.amounts.length === b.amounts.length

@@ -1,7 +1,8 @@
 import { ethers } from 'ethers';
 import { RiderTableError, riderTableHash } from '@settlx/securex';
 import {
-  NoCollectionAddressError, carveOutDecimals, carveOutRef, carveOutVerdict, riderAcceptGate, riderSignGate, riderTable, sameRider,
+  NoCollectionAddressError, carveOutDecimals, carveOutRef, carveOutVerdict, riderAcceptGate, riderResignGate, riderSignGate, riderTable,
+  sameRider,
 } from './carve-out';
 import { RIDER_SIGNATURE_REQUIRED } from './refusals';
 import { payloadFor, type RiderTable, type SecurexEnv } from '../securex/actions';
@@ -169,5 +170,60 @@ describe("the rider's acceptance gate", () => {
     });
     expect(rpc).toMatchObject({ ok: false, refusal: { status: 502 } });
     expect(JSON.stringify(rpc)).not.toMatch(/10\.0\.0\.5/);
+  });
+
+  // POST /v1/deals/:id/rider (final review I1): an accepted sale past PROPOSED cannot be accepted again, so a carve-out
+  // signature that no longer matches the table (a hot wallet or an escrow that changed) is replaced here, checked as
+  // at acceptance, or the sale could never be funded.
+  describe('signed again on an accepted sale', () => {
+    const ACCEPTED = { state: 'ACCEPTED', funded: false };
+    const linked = async () => 'LINKED';
+
+    it('refuses anyone but the trader as the sign route does, before anything is read', async () => {
+      const readTable = jest.fn(async () => TABLE);
+      const readLink = jest.fn(linked);
+      for (const party of ['BUYER', null] as const) {
+        const g = await riderResignGate(party, ACCEPTED, readLink, '0xsig', { readTable, verify, warn: quiet });
+        expect(g).toEqual({ ok: false, refusal: { status: 403, error: "only the sale's seller signs its supplier's carve-out" } });
+      }
+      expect(readTable).not.toHaveBeenCalled();
+      expect(readLink).not.toHaveBeenCalled();
+    });
+
+    it('is only for an accepted sale not yet funded', async () => {
+      const signature = await signOver(TABLE);
+      for (const s of [{ state: 'PROPOSED', funded: false }, { state: 'ACTIVE', funded: true }, { state: 'ACCEPTED', funded: true }]) {
+        const g = await riderResignGate('SELLER', s, linked, signature, { readTable: async () => TABLE, verify, warn: quiet });
+        expect(g).toMatchObject({ ok: false, refusal: { status: 409 } });
+      }
+    });
+
+    it('answers 404 on a sale with no purchase linked', async () => {
+      const signature = await signOver(TABLE);
+      for (const state of [null, 'CANCELLED', 'ACTIVE']) {
+        const g = await riderResignGate('SELLER', ACCEPTED, async () => state, signature, { readTable: async () => TABLE, verify, warn: quiet });
+        expect(g).toMatchObject({ ok: false, refusal: { status: 404 } });
+      }
+    });
+
+    it('keeps a new signature over the table rebuilt now, and refuses the stale one', async () => {
+      const moved = { ...TABLE, payee: ethers.getAddress('0x' + 'cd'.repeat(20)) };
+      const stale = await signOver(TABLE);
+      const fresh = await signOver(moved);
+      const refused = await riderResignGate('SELLER', ACCEPTED, linked, stale, { readTable: async () => moved, verify, warn: quiet });
+      expect(refused).toMatchObject({ ok: false, refusal: { status: 400, code: 'SIGNATURE_INVALID' } });
+      const g = await riderResignGate('SELLER', ACCEPTED, linked, fresh, { readTable: async () => moved, verify, warn: quiet });
+      expect(g).toEqual({ ok: true, save: { party: 'SELLER', signature: fresh, meta: { tableHash: riderTableHash(moved.nonces, moved.amounts) } } });
+    });
+
+    it('wants a signature, and keeps a failed read to the log', async () => {
+      const none = await riderResignGate('SELLER', ACCEPTED, linked, undefined, { readTable: async () => TABLE, verify, warn: quiet });
+      expect(none).toEqual({ ok: false, refusal: RIDER_SIGNATURE_REQUIRED });
+      const rpc = await riderResignGate('SELLER', ACCEPTED, linked, await signOver(TABLE), {
+        readTable: async () => { throw new Error('rpc http://10.0.0.5'); }, verify, warn: quiet,
+      });
+      expect(rpc).toMatchObject({ ok: false, refusal: { status: 502 } });
+      expect(JSON.stringify(rpc)).not.toMatch(/10\.0\.0\.5/);
+    });
   });
 });

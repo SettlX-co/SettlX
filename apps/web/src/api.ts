@@ -1478,6 +1478,8 @@ export const api = {
   // handshake
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
   acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
+  /** The trader signs the supplier's carve-out again on an accepted back-to-back sale not yet funded (signRider). */
+  resignRider: (id: string, riderSignature: string) => req<{ ok: true }>('POST', `/v1/deals/${id}/rider`, { riderSignature }),
   /** A trader buys for a sale proposed to them: B2B_* refusals, TRADER_REQUIRED, CURRENCY_NOT_OFFERED (mode-refusal.ts b2bRefusal). */
   createPurchase: (saleId: string, b: { supplierId: string; assetDescription?: string; amounts: Array<{ seq: number; amount: string }> }) =>
     req<Deal>('POST', `/v1/deals/${saleId}/purchase`, b),

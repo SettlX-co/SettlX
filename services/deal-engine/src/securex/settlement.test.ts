@@ -474,8 +474,8 @@ describe('funding a back-to-back sale', () => {
     expect(h.calls.map((c) => c[0])).toEqual(['setRider']);
   });
 
-  it('funds nothing, and sets nothing, when the plan cannot be had: the trader accepts again', async () => {
-    const { s, calls, stored } = harness({ riderPlan: async () => { throw new RiderPlanError('the trader accepts the sale again'); } });
+  it('funds nothing, and sets nothing, when the plan cannot be had: the trader signs the carve-out again', async () => {
+    const { s, calls, stored } = harness({ riderPlan: async () => { throw new RiderPlanError('the trader signs the carve-out again'); } });
     await signed(stored);
     await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderPlanError);
     expect(calls).toEqual([]);

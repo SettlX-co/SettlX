@@ -96,7 +96,7 @@ import { paySupplierRow } from './b2b/supplier-pay';
 import { liveSupplierPayDeps } from './b2b/supplier-pay-live';
 import { registerDealDocumentRoutes } from './deal-documents';
 import { partyAllows, sidesOnDeal } from './b2b/trader';
-import { b2bExtras, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
+import { b2bExtras, dealForViewer, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
 import {
   checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
@@ -104,7 +104,7 @@ import {
 } from './b2b/lifecycle';
 import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } from './b2b/refusals';
 import {
-  NoCollectionAddressError, carveOutDecimals, riderAcceptGate, riderSignGate, riderTable, type RiderTable,
+  NoCollectionAddressError, carveOutDecimals, riderAcceptGate, riderResignGate, riderSignGate, riderTable, type RiderTable,
 } from './b2b/carve-out';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
@@ -1724,15 +1724,17 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
     }
     return { items, total: page.total };
   }
+  // Each row as its reader may see it: a back-to-back sale's end buyer is not told where the trader is paid (b2b/view.ts).
+  const asSeenBy = (page: { items: any[]; total: number }) => ({ ...page, items: page.items.map((d) => dealForViewer(d, viewerOf(u, d))) });
   // A trader is buyer on its purchases and seller on its sales: both lists in one.
   if (u.role === 'CUSTOMER' && u.userId && await repo.isTrader(u.userId)) {
-    return repo.list({ limit, offset, state, search, partyId: u.userId });
+    return asSeenBy(await repo.list({ limit, offset, state, search, partyId: u.userId }));
   }
   if (u.role === 'CUSTOMER' && u.party === 'BUYER') {
-    return repo.list({ limit, offset, state, search, buyerId: u.userId });
+    return asSeenBy(await repo.list({ limit, offset, state, search, buyerId: u.userId }));
   }
   if (u.role === 'CUSTOMER' && u.party === 'SELLER') {
-    return repo.list({ limit, offset, state, search, sellerId: u.userId });
+    return asSeenBy(await repo.list({ limit, offset, state, search, sellerId: u.userId }));
   }
   // Inspectors see only the deals they are actually assigned to.
   if (u.role === 'CUSTOMER' && u.userId) {
@@ -1786,12 +1788,14 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     ? Number(deal.totalAmount) + Number(bufferAmount)
     : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
   // A back-to-back deal: the fee on two lines, and what this viewer sees of the pair (b2b/view.ts).
-  const pair = deal.b2bRole ? await b2bDealExtras(deal, viewerOf((req as any).user, deal)) : null;
+  const viewer = viewerOf((req as any).user, deal);
+  const pair = deal.b2bRole ? await b2bDealExtras(deal, viewer) : null;
   // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
   const financed = seesLoan((req as any).user, deal) ? await loanStore.financedPrincipal(deal.id) : 0n;
   const loanFields = financed > 0n ? loanDueFields(buyerTotalDue.toFixed(7), financed, (await securexEnv()).decimals) : {};
   return {
-    ...deal,
+    // A back-to-back sale's end buyer is not told where the trader is paid (b2b/view.ts dealForViewer).
+    ...dealForViewer(deal, viewer),
     feeAmount: pair ? pair.fee.feeAmount : feeAmount,
     b2bFeeAmount: pair ? pair.fee.b2bFeeAmount : feeLines(String(deal.totalAmount), Number(deal.feeBps), 0).b2bFeeAmount,
     backToBack: pair?.backToBack ?? false,
@@ -2507,6 +2511,48 @@ async function answerPurchaseAccept(req: any, reply: any, deal: any) {
   return reply.send(await repo.get(deal.id));
 }
 
+/**
+ * What the rider gates (b2b/carve-out.ts riderAcceptGate, riderResignGate) read and check with: the table rebuilt now,
+ * the trader's ApproveRider signature checked as every signed step is, against the seller's key for this deal.
+ */
+function riderGateDeps(req: any, deal: any) {
+  return {
+    readTable: () => riderTableOf(deal),
+    verify: async (rider: RiderTable, signature: string) => {
+      const token = await dealToken(repo, deal);
+      return checkApprovalSignature(
+        { env: () => securexEnv(token), dealKey: dealKeyAddress }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
+      );
+    },
+    warn: (detail: Record<string, unknown>, message: string) => req.log.warn({ dealId: deal.id, ...detail }, message),
+  };
+}
+
+/**
+ * The trader signs the supplier's carve-out again on an accepted sale not yet funded (final review I1): the signature
+ * given at acceptance no longer matches the table as it stands (a hot wallet or an escrow that changed), so the funding
+ * refuses the sale (b2b/rider.ts), and an accepted sale cannot be accepted again. The new one replaces it, checked as at
+ * acceptance. Its audit is on the platform log, naming the sale alone: the sale's history is its end buyer's to read.
+ */
+app.post('/v1/deals/:id/rider', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  const party = u.role === 'CUSTOMER' && u.userId === deal.sellerId ? 'SELLER'
+    : u.role === 'CUSTOMER' && u.userId === deal.buyerId ? 'BUYER' : null;
+  const g = await riderResignGate(
+    party, { state: deal.state, funded: !!(deal.context as any)?.escrowFunded },
+    async () => (await repo.liveLinkOfSale(id))?.state ?? null,
+    ((req.body as any) ?? {}).riderSignature, riderGateDeps(req, deal),
+  );
+  if (!g.ok) return sendRefusal(reply, g.refusal);
+  await repo.savePartySignature({ dealId: id, action: actionName({ kind: 'rider' }), ...g.save });
+  await repo.recordAudit(null, u.userId, 'B2B_RIDER_RESIGNED', { saleDealId: id });
+  return reply.send({ ok: true });
+});
+
 app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id } = req.params as any;
@@ -2555,16 +2601,7 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
   // A linked sale: the trader's approval of the supplier's carve-out, which the escrow is given before funding
   // (DealEscrow.setRider, securex/settlement.ts ensureRider). Checked and kept now, as the activate signature is.
-  const riderGate = await riderAcceptGate(link?.state ?? null, body.riderSignature, {
-    readTable: () => riderTableOf(deal),
-    verify: async (rider, signature) => {
-      const token = await dealToken(repo, deal);
-      return checkApprovalSignature(
-        { env: () => securexEnv(token), dealKey: dealKeyAddress }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
-      );
-    },
-    warn: (detail, message) => req.log.warn({ dealId: id, ...detail }, message),
-  });
+  const riderGate = await riderAcceptGate(link?.state ?? null, body.riderSignature, riderGateDeps(req, deal));
   if (!riderGate.ok) return sendRefusal(reply, riderGate.refusal);
   if (riderGate.save) await repo.savePartySignature({ dealId: id, action: actionName({ kind: 'rider' }), ...riderGate.save });
   // A public deal: the seller's payout permit, given once, now. A back-to-back sale, secure too: the trader's
@@ -7905,6 +7942,11 @@ app.get('/v1/securex/deals/:dealId', { preHandler: requireAuth }, async (req, re
   const cfg = securexOr503(reply);
   if (!cfg) return;
   const { dealId } = req.params as any;
+  // Its parties' addresses, total and what was released: a party's or SettlX's to read, as the relay routes are
+  // (final review M6), never anyone's who learned the escrow id.
+  const deal = await relayedDeal(reply, dealId);
+  if (!deal) return;
+  if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
   try {
     const d = await cfg.sx.readDeal(dealId);
     return reply.send({

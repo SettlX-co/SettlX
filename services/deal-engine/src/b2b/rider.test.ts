@@ -46,9 +46,9 @@ describe("the rider a linked sale is funded with", () => {
 
   it('refuses without a hot wallet, without the trader\'s signature, or with one over other amounts', async () => {
     await expect(riderPlanOf(deps({ collectionAddress: () => null }), sale)).rejects.toThrow(RiderPlanError);
-    await expect(riderPlanOf(deps({ signature: async () => null }), sale)).rejects.toThrow(/accept the sale again/);
+    await expect(riderPlanOf(deps({ signature: async () => null }), sale)).rejects.toThrow(/signs the supplier.s carve-out again on the sale.s page/);
     const other = await signed([{ seq: 1, trancheAmount: '499.00' }, { seq: 2, trancheAmount: '350.00' }]);
-    await expect(riderPlanOf(deps({ signature: async () => other }), sale)).rejects.toThrow(/accept the sale again/);
+    await expect(riderPlanOf(deps({ signature: async () => other }), sale)).rejects.toThrow(/signs the supplier.s carve-out again on the sale.s page/);
   });
 
   it('refuses a signature given for another collection address (the hot wallet rotated since acceptance)', async () => {
@@ -58,7 +58,7 @@ describe("the rider a linked sale is funded with", () => {
 
   it('refuses a signature by anyone but the sale\'s seller, and a seller with no key for the deal', async () => {
     const stranger = ethers.Wallet.createRandom();
-    await expect(riderPlanOf(deps({ sellerAddress: async () => stranger.address }), sale)).rejects.toThrow(/accept the sale again/);
+    await expect(riderPlanOf(deps({ sellerAddress: async () => stranger.address }), sale)).rejects.toThrow(/signs the supplier.s carve-out again on the sale.s page/);
     await expect(riderPlanOf(deps({ sellerAddress: async () => null }), sale)).rejects.toThrow(RiderPlanError);
     await expect(riderPlanOf(deps({ signature: async () => '0xdead' }), sale)).rejects.toThrow(RiderPlanError);
   });
