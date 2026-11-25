@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { MAX_RIDER_ENTRIES, RiderTableError } from './typed-data';
 
 /** SecureX's chain id. Pinned so a misconfigured RPC URL fails loudly. */
 export const SECUREX_CHAIN_ID = 90210;
@@ -61,8 +62,16 @@ export const GAS_CREATE = { ...ZERO_GAS, gasLimit: 900_000 };
 export const GAS_CALL = { ...ZERO_GAS, gasLimit: 250_000 };
 /** `purge` also erases a rider: up to 2 x 99 storage slots cleared (DealEscrow MAX_RIDER_ENTRIES). */
 export const GAS_PURGE = { ...ZERO_GAS, gasLimit: 2_000_000 };
-/** `setRider` writes two storage slots per entry (about 46k gas each); the contract test bounds it at this. */
-export const gasForRider = (entries: number) => ({ ...ZERO_GAS, gasLimit: 200_000 + 60_000 * entries });
+/**
+ * `setRider` writes two storage slots per entry, about 46.7k gas an entry in all (the contract's 99-entry test
+ * measures 4.62M); the contract test bounds it at this. An entry count the escrow would refuse has no honest limit.
+ */
+export const gasForRider = (entries: number) => {
+  if (!Number.isInteger(entries) || entries < 1 || entries > MAX_RIDER_ENTRIES) {
+    throw new RiderTableError(`a rider has 1 to ${MAX_RIDER_ENTRIES} entries, not ${entries}`);
+  }
+  return { ...ZERO_GAS, gasLimit: 200_000 + 60_000 * entries };
+};
 
 
 /**

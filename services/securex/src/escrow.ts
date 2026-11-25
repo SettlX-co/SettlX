@@ -3,7 +3,7 @@ import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { findCharge, type FoundCharge } from './charges';
 import { GAS_CALL, GAS_CREATE, GAS_PURGE, gasForRider, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
-  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, riderPayload, ESCROW_OP, type EscrowOp,
+  activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, riderPayload, assertRiderTable, ESCROW_OP, type EscrowOp,
   type TypedPayload,
 } from './typed-data';
 
@@ -594,8 +594,11 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
     topUpBufferDigest: async (dealId, amount, nonce) =>
       topUpBufferPayload(await chainId(), cfg.escrow, dealId, amount, nonce),
 
-    setRider: (dealId, payee, nonces, amounts, nonce, sig) =>
-      send(() => escrow.setRider(dealId, payee, nonces, amounts, nonce, sig, gasForRider(nonces.length)) as Promise<ethers.ContractTransactionResponse>),
+    // The escrow refuses these tables too; refused here, one never costs a transaction.
+    setRider: async (dealId, payee, nonces, amounts, nonce, sig) => {
+      assertRiderTable(payee, nonces, amounts);
+      return send(() => escrow.setRider(dealId, payee, nonces, amounts, nonce, sig, gasForRider(nonces.length)) as Promise<ethers.ContractTransactionResponse>);
+    },
 
     riderOf: async (dealId) => {
       const r = await escrow.riderOf(dealId);

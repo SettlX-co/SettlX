@@ -92,6 +92,29 @@ export const APPROVE_RIDER_TYPES: TypedTypes = {
   ],
 };
 
+/** DealEscrow.MAX_RIDER_ENTRIES: the most release nonces a rider may name. */
+export const MAX_RIDER_ENTRIES = 99;
+
+/** A rider table the escrow would refuse. Thrown before anything is sent, so a bad table never costs a transaction. */
+export class RiderTableError extends Error {
+  readonly code = 'RIDER_TABLE';
+  constructor(message: string) {
+    super(message);
+    this.name = 'RiderTableError';
+  }
+}
+
+/** The escrow's own table rules (setRider), checked ahead of it: 1 to 99 entries, paired, no zero amount, no repeated nonce, a real payee. */
+export function assertRiderTable(payee: string, nonces: bigint[], amounts: bigint[]): void {
+  if (payee === ethers.ZeroAddress) throw new RiderTableError('the rider needs a payee');
+  if (nonces.length !== amounts.length) throw new RiderTableError('the rider names a different number of nonces and amounts');
+  if (nonces.length === 0 || nonces.length > MAX_RIDER_ENTRIES) {
+    throw new RiderTableError(`a rider has 1 to ${MAX_RIDER_ENTRIES} entries, not ${nonces.length}`);
+  }
+  if (amounts.some((a) => a <= 0n)) throw new RiderTableError('a rider carve-out must be more than zero');
+  if (new Set(nonces).size !== nonces.length) throw new RiderTableError('a rider names a release nonce twice');
+}
+
 /** keccak256(abi.encode(uint256[] nonces, uint256[] amounts)): the table as DealEscrow.setRider hashes it. */
 export function riderTableHash(nonces: bigint[], amounts: bigint[]): string {
   return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['uint256[]', 'uint256[]'], [nonces, amounts]));
