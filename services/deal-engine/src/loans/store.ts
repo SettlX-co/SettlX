@@ -90,8 +90,16 @@ export interface LoanStore {
   claimDisbursement(id: string, now: Date): Promise<DealLoan | null>;
   /** DISBURSED -> ACCEPTED, only while no transfer was written down for it. */
   unclaimDisbursement(id: string): Promise<void>;
-  /** The lender's transfer, written before it is broadcast; throws when the loan is no longer being disbursed. */
-  recordDisburseTx(id: string, s: { tx: string; nonce: number }): Promise<void>;
+  /**
+   * The lender's transfer, written before it is broadcast, as a compare-and-set on `previous` (the transfer read on the
+   * loan; null: none). A new transfer restarts the loan at `now`: DISBURSED, disbursed now, due now + term, so interest
+   * and the term run from the transfer that lends, never from one that did not land. The same transfer written again
+   * (a resend at its nonce) keeps them. Throws, so it is never broadcast, when the loan is no longer being disbursed or
+   * no longer carries `previous`.
+   */
+  recordDisburseTx(id: string, s: { tx: string; nonce: number }, previous: string | null, now: Date): Promise<void>;
+  /** The state of the loan's deal (null: no deal row): a write-off waits while its funding is still under way. */
+  dealState(dealId: string): Promise<string | null>;
   repayments(loanId: string): Promise<LoanRepayment[]>;
   /** The principal of the deal's ACCEPTED loan, not paid in yet; 0n when none. */
   undisbursedPrincipal(dealId: string): Promise<bigint>;
@@ -238,11 +246,27 @@ export const loanStore: LoanStore = {
       .where(and(eq(schema.dealLoans.id, id), eq(schema.dealLoans.status, 'DISBURSED'), isNull(schema.dealLoans.disburseTx)));
   },
 
-  async recordDisburseTx(id, s) {
-    const rows = await db.update(schema.dealLoans).set({ disburseTx: s.tx, disburseNonce: s.nonce, updatedAt: new Date() })
-      .where(and(eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...OUTSTANDING])))
+  async recordDisburseTx(id, s, previous, now) {
+    const set: Partial<typeof schema.dealLoans.$inferInsert> = { disburseTx: s.tx, disburseNonce: s.nonce, updatedAt: now };
+    if (s.tx !== previous) {
+      // A new transfer lends from now: an earlier one that never landed lent nothing, so it starts neither interest nor term.
+      Object.assign(set, {
+        status: 'DISBURSED', disbursedAt: now,
+        dueAt: sql`${now.toISOString()}::timestamptz + make_interval(days => ${schema.dealLoans.termDays})`,
+      });
+    }
+    const rows = await db.update(schema.dealLoans).set(set)
+      .where(and(
+        eq(schema.dealLoans.id, id), inArray(schema.dealLoans.status, [...OUTSTANDING]),
+        previous === null ? isNull(schema.dealLoans.disburseTx) : eq(schema.dealLoans.disburseTx, previous),
+      ))
       .returning({ id: schema.dealLoans.id });
-    if (!rows.length) throw new Error('the loan is no longer being disbursed: nothing sent');
+    if (!rows.length) throw new Error('the loan is no longer being disbursed, or another attempt wrote on it: nothing sent');
+  },
+
+  async dealState(dealId) {
+    const [r] = await db.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, dealId)).limit(1);
+    return r?.state ?? null;
   },
 
   async repayments(loanId) {

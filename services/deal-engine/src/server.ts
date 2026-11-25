@@ -117,7 +117,7 @@ import { dealsWithUndeliveredLoans, loanStore, loanTransfersInFlight } from './l
 import { returnsWaitingOnLoans } from './loans/waiting';
 import { lenderWallet } from './loans/lender-wallet';
 import { LoanLenderShortError } from './loans/disburse';
-import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
+import { depositsFigures, fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './loans/funding-gate';
 import { liveDisburseDeps, loanAudit } from './loans/live';
 import { isStatus, OUTSTANDING, type DealLoan } from './loans/types';
 import { registerLoanRoutes, seesLoan } from './loans/routes';
@@ -5430,7 +5430,10 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
 
 /**
  * Where the deal's funding stands, the rails it can be funded through, and
- * the deposits opened for it. Readable by anyone who can see the deal.
+ * the deposits opened for it. Readable by anyone who can see the deal: an
+ * accepted loan's principal counts as coming only for a viewer who sees the
+ * loan (its buyer, SettlX); the seller and anyone else read the figures as if
+ * there were none (loans/funding-gate.ts depositsFigures).
  */
 app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
@@ -5438,25 +5441,28 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   const pos = await fundingPosition(deal);
+  const deposits = await depositsView(deal, pos.env.decimals);
+  // Still on its way through open deposits: what another rail need not bring.
+  const onItsWay = deposits.filter((d) => d.status !== 'CREDITED').reduce((s, d) => {
+    const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
+    return s + (left > 0n ? left : 0n);
+  }, 0n);
+  const fig = depositsFigures(
+    { toFund: pos.toFund, balance: pos.balance, undisbursed: pos.undisbursed, onItsWay }, seesLoan((req as any).user, deal),
+  );
+  const f = (v: bigint) => ethers.formatUnits(v, pos.env.decimals);
   return reply.send({
     // A public deal is funded on its own chain only.
     rails: await Promise.all(depositNetworksFor(deal, availableRails()).map(describeRail)),
     eraseEnabled: eraseEnabled(),
     buyerAddress: pos.buyer,
     // Still missing once every open deposit has fully arrived: what another rail may bring.
-    missing: await (async () => {
-      const open = (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
-      const onItsWay = open.reduce((s, d) => {
-        const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
-        return s + (left > 0n ? left : 0n);
-      }, 0n);
-      return ethers.formatUnits(pos.shortfall > onItsWay ? pos.shortfall - onItsWay : 0n, pos.env.decimals);
-    })(),
-    needed: ethers.formatUnits(pos.toFund, pos.env.decimals),
-    balance: ethers.formatUnits(pos.balance, pos.env.decimals),
-    shortfall: ethers.formatUnits(pos.shortfall, pos.env.decimals),
+    missing: f(fig.missing),
+    needed: f(fig.needed),
+    balance: f(fig.balance),
+    shortfall: f(fig.shortfall),
     depositFeeBps: Number(DEPOSIT_FEE_BPS),
-    deposits: await depositsView(deal, pos.env.decimals),
+    deposits,
   });
 });
 

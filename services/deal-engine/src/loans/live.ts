@@ -36,7 +36,7 @@ export function liveDisburseDeps(
       l.id, ['ACCEPTED'], { status: 'CANCELLED', closedAt: now, note: LOAN_NOT_NEEDED }, termsOf(l),
     )),
     reducePrincipal: async (l, to) => !!(await loanStore.transition(l.id, ['ACCEPTED'], { principal: to }, termsOf(l))),
-    record: (id, s) => loanStore.recordDisburseTx(id, s),
+    record: (id, s, previous, now) => loanStore.recordDisburseTx(id, s, previous, now),
     markDelivered: (id, tx) => markLoanDelivered(id, tx),
     warn,
     lender: lw && {

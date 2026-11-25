@@ -19,6 +19,20 @@ export class LendingDisabledError extends Error {
 }
 
 /**
+ * The buyer's deal address holds less than their part when the loan is to be
+ * paid in (what is short exceeds the principal: the address lost money since
+ * the buyer's part was brought). The loan cannot make up the funding, so
+ * SettlX's money is not sent at all: it would sit on a key the buyer holds
+ * with the escrow pull bound to fail.
+ */
+export class LoanNotCoveredError extends Error {
+  constructor(readonly short: bigint, readonly principal: bigint) {
+    super('the buyer\'s deal address holds less than their part of the funding: nothing was lent. Finalise again once it holds it.');
+    this.name = 'LoanNotCoveredError';
+  }
+}
+
+/**
  * The lender's transfer was written down and may still land: the funding
  * stops, and nothing retries it by itself; finalising again checks it first.
  */
@@ -48,7 +62,13 @@ export interface DisburseDeps {
    * compare-and-set on its status and terms. False when it did not apply.
    */
   reducePrincipal(loan: DealLoan, to: bigint): Promise<boolean>;
-  record(loanId: string, s: Sent): Promise<void>;
+  /**
+   * The lender's transfer `s`, written before it is broadcast (loanStore.recordDisburseTx): a compare-and-set on
+   * `previous`, the transfer read on the loan (null: none). A new transfer restarts the loan's disbursedAt and dueAt
+   * at `now`, so interest and the term run from the one that lends; the same one written again keeps them. Throws,
+   * so it is never broadcast, when the loan no longer carries `previous`.
+   */
+  record(loanId: string, s: Sent, previous: string | null, now: Date): Promise<void>;
   /**
    * The loan's transfer `tx` is read paying the buyer's deal address (loanStore.markLoanDelivered): written on the
    * loan, so what its buyer gets back repays it without reading the chain again (loans/repay.ts loanDeliveredTo).
@@ -137,7 +157,10 @@ export async function loanStillToPayIn(
  * principal short, the principal is written down as that before anything is
  * sent (LOAN_PRINCIPAL_REDUCED), so the buyer owes only what was lent. A
  * claimed loan with no transfer written down was never broadcast: it is given
- * back and paid in the same way.
+ * back and paid in the same way. More short than the principal (the address
+ * lost money after the buyer's part was brought), nothing is sent on any path
+ * (LoanNotCoveredError): SettlX lends only while the address and the
+ * principal together reach the funding.
  *
  * The loan is claimed ACCEPTED -> DISBURSED first, so it is paid in once
  * however many times funding runs. The transfer is written down before it is
@@ -160,6 +183,10 @@ export async function disburseLoan(
   // What is paid in: the principal, written down lower by fresh() when less is short.
   let principal = loan.principal;
   const changed = () => new Error('the loan changed while it was being paid in: try again');
+  // Checked before every send: the loan pays in `p`, and the deal address must then hold all the funding.
+  const covers = (p: bigint): void => {
+    if (short !== undefined && short > p) throw new LoanNotCoveredError(short, p);
+  };
 
   const lenderHolds = async (): Promise<void> => {
     const balance = await lender.balance();
@@ -206,7 +233,7 @@ export async function disburseLoan(
           'the loan transfer written down could not be signed again as it was: nothing was sent; SettlX must look at it',
         );
       }
-      await d.record(l.id, s);
+      await d.record(l.id, s, l.disburseTx, d.now());
       recorded = true;
     };
     try {
@@ -250,6 +277,7 @@ export async function disburseLoan(
 
   /** An ACCEPTED loan paid in now: at most what is short, cancelled when nothing is, then claimed and sent. */
   const fresh = async (l: DealLoan & { principal: bigint }): Promise<'sent' | 'not-needed'> => {
+    covers(l.principal);
     const need = short ?? l.principal;
     if (need <= 0n) {
       if (!(await d.cancelUnneeded(l, d.now()))) throw changed();
@@ -272,6 +300,7 @@ export async function disburseLoan(
     // only while no transfer is written down) and paid in afresh, as what is short now.
     if (!loan.disburseTx) {
       if (await stillUnsent()) return already();
+      covers(loan.principal);
       await d.unclaim(loan.id);
       const back = await d.loan(dealId);
       if (!back || back.id !== loan.id || back.status !== 'ACCEPTED' || back.principal !== loan.principal) throw changed();
@@ -280,6 +309,7 @@ export async function disburseLoan(
     // A transfer written down with no nonce to read it by: sent afresh, as before.
     if (loan.disburseNonce == null) {
       if (await stillUnsent()) return already();
+      covers(principal);
       await lenderHolds();
       return send(loan);
     }
@@ -299,11 +329,13 @@ export async function disburseLoan(
       // Another lender transaction holds that nonce in the node: it settles the nonce first.
       if ((await lender.pendingNonce()) > s.nonce) throw onItsWay;
       // Written down, never reached the node, its nonce still free: sent again at that nonce, so it pays once.
+      covers(principal);
       await lenderHolds();
       return send(loan, s.nonce);
     }
     // FAILED: it can never land (reverted, or its nonce went to another transaction): sent afresh, once read again.
     if (await stillUnsent()) return already();
+    covers(principal);
     await lenderHolds();
     return send(loan);
   }

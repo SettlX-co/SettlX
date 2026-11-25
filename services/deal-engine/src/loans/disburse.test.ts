@@ -1,6 +1,6 @@
 import {
   DISBURSE_RECHECK_MS, disburseLoan, lenderShortfall, loanStillToPayIn, LendingDisabledError, LoanDisburseUnconfirmedError,
-  LoanLenderShortError, type DisburseDeps,
+  LoanLenderShortError, LoanNotCoveredError, type DisburseDeps,
 } from './disburse';
 import type { DealLoan } from './types';
 
@@ -42,6 +42,8 @@ function world(loan: DealLoan | null, opts: {
     payloads: [] as Array<Record<string, unknown>>,
     /** What was written on the loan, in order: 'reduce <to>', 'claim', 'cancel <note>'. */
     writes: [] as string[],
+    /** Each transfer written on the loan: [its hash, the one it replaced]. */
+    records: [] as Array<[string, string | null]>,
   };
   const d: DisburseDeps = {
     loan: async () => { state.reads++; return state.reads > 1 && opts.rereadAs ? opts.rereadAs : state.loan; },
@@ -64,7 +66,12 @@ function world(loan: DealLoan | null, opts: {
       return true;
     },
     unclaim: async () => { state.unclaimed++; if (state.loan && !state.loan.disburseTx) state.loan = { ...state.loan, status: 'ACCEPTED' }; },
-    record: async (_id, s) => { state.loan = { ...state.loan!, disburseTx: s.tx, disburseNonce: s.nonce }; },
+    // As the store does it: a compare-and-set on the transfer read, and a new transfer restarts the loan's dates.
+    record: async (_id, s, previous, now) => {
+      state.records.push([s.tx, previous]);
+      if ((state.loan?.disburseTx ?? null) !== previous) throw new Error('the loan changed: nothing sent');
+      state.loan = { ...state.loan!, disburseTx: s.tx, disburseNonce: s.nonce, ...(s.tx !== previous ? { disbursedAt: now } : {}) };
+    },
     markDelivered: async (id, tx) => { state.delivered.push([id, tx]); },
     warn: (msg) => { state.warnings.push(msg); },
     lender: {
@@ -344,6 +351,75 @@ describe('paying an accepted loan in at funding', () => {
     const w = world(claimed({ disburseTx: '0xold', disburseNonce: 3 }), { standing: 'FAILED', sendFails: 'before' });
     await expect(disburseLoan(w.d, 'd1', BUYER)).rejects.toThrow('rpc refused');
     expect(w.state.loan).toMatchObject({ status: 'DISBURSED', disburseTx: '0xold' });
+  });
+});
+
+// The final review's I1: the buyer's deal address may lose money between the funding's two reads. Then the loan cannot
+// cover what is short, and SettlX's money is never sent: only while the balance and the principal together reach the
+// funding (short <= principal), on every path that sends.
+describe('never lending when the deal address holds less than the buyer\'s part', () => {
+  const SHORT = 600n; // principal 500: the buyer's 100 left the address after it was brought
+
+  it('an accepted loan: refused before it is claimed or reduced', async () => {
+    const w = world(base());
+    await expect(disburseLoan(w.d, 'd1', BUYER, SHORT)).rejects.toBeInstanceOf(LoanNotCoveredError);
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.writes).toEqual([]);
+    expect(w.state.loan?.status).toBe('ACCEPTED');
+  });
+
+  it('a claimed loan never sent: refused, and nothing sent', async () => {
+    const w = world(base({ status: 'DISBURSED' }));
+    await expect(disburseLoan(w.d, 'd1', BUYER, SHORT)).rejects.toBeInstanceOf(LoanNotCoveredError);
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.writes).not.toContain('claim');
+  });
+
+  it('a transfer written down with no nonce: not sent afresh', async () => {
+    const w = world(claimed({ disburseNonce: null }));
+    await expect(disburseLoan(w.d, 'd1', BUYER, SHORT)).rejects.toBeInstanceOf(LoanNotCoveredError);
+    expect(w.state.sent).toEqual([]);
+  });
+
+  it('a transfer the node never got: not sent again at its nonce', async () => {
+    const w = world(claimed({ disburseNonce: 3 }), { standing: 'PENDING', held: false, pendingNonce: 3 });
+    await expect(disburseLoan(w.d, 'd1', BUYER, SHORT)).rejects.toBeInstanceOf(LoanNotCoveredError);
+    expect(w.state.sent).toEqual([]);
+  });
+
+  it('a FAILED transfer: not sent afresh', async () => {
+    const w = world(claimed(), { standing: 'FAILED' });
+    await expect(disburseLoan(w.d, 'd1', BUYER, SHORT)).rejects.toBeInstanceOf(LoanNotCoveredError);
+    expect(w.state.sent).toEqual([]);
+  });
+
+  it('still sends when exactly the principal is short', async () => {
+    const w = world(claimed(), { standing: 'FAILED' });
+    expect(await disburseLoan(w.d, 'd1', BUYER, 500n)).toBe('sent');
+  });
+});
+
+// The final review's I3: interest and the term run from the transfer that lent, never from one that did not land.
+describe('the transfer written on the loan', () => {
+  it('replaces the one read FAILED as a compare-and-set on it, and restarts the loan\'s dates', async () => {
+    const w = world(claimed({ disbursedAt: new Date('2026-11-21T00:00:00Z') }), { standing: 'FAILED', signs: '0xnew' });
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
+    expect(w.state.records).toEqual([['0xnew', '0xdis']]);
+    expect(w.state.loan).toMatchObject({ disburseTx: '0xnew', disbursedAt: NOW });
+  });
+
+  it('keeps the dates when the same transaction is written again (a resend at its nonce)', async () => {
+    const first = new Date('2026-11-21T00:00:00Z');
+    const w = world(claimed({ disburseNonce: 3, disbursedAt: first }), { standing: 'PENDING', held: false, pendingNonce: 3 });
+    expect(await disburseLoan(w.d, 'd1', BUYER)).toBe('sent');
+    expect(w.state.records).toEqual([['0xdis', '0xdis']]);
+    expect(w.state.loan?.disbursedAt).toEqual(first);
+  });
+
+  it('writes the first transfer of a fresh claim over none', async () => {
+    const w = world(base());
+    await disburseLoan(w.d, 'd1', BUYER);
+    expect(w.state.records).toEqual([['0xdis', null]]);
   });
 });
 

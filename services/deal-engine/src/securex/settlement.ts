@@ -6,6 +6,7 @@ import {
 import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
 import { AccountShortError } from '../accounts/ledger';
+import { LoanNotCoveredError } from '../loans/disburse';
 import { verifyPartySignature } from './seats';
 
 /**
@@ -339,7 +340,12 @@ export class SecurexSettlement {
       // Read once the buyer's part is in: SettlX's money never sits on the buyer's key beyond what the escrow pulls,
       // so the loan is asked for what is still short (a deposit may have brought more than the buyer's part).
       const held = await this.d.sx.tokenBalance(buyer);
-      await this.d.disburseLoan(deal, buyer, toFund > held ? toFund - held : 0n);
+      const short = toFund > held ? toFund - held : 0n;
+      // The address lost money since the buyer's part was worked out: the loan cannot make the funding up, and
+      // SettlX's money is never sent to sit on the buyer's key with the pull bound to fail (loans/disburse.ts checks
+      // this again on every path that sends).
+      if (short > lent) throw new LoanNotCoveredError(short, lent);
+      await this.d.disburseLoan(deal, buyer, short);
       const after = await this.d.sx.tokenBalance(buyer);
       if (after < toFund) {
         throw new Error(

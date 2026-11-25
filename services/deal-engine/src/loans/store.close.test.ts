@@ -1,4 +1,5 @@
-// What the loans pass's two cancellations write, and what a repayment touches on its loan, against a mocked database
+// What the loans pass's two cancellations write, what a repayment touches on its loan, and how a disbursement's transfer
+// is written on its loan, against a mocked database
 // (no Postgres-backed test exists in this package): the compare-and-set conditions are rendered to SQL by drizzle's
 // own dialect, so what is checked is what Postgres would be sent.
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -118,5 +119,37 @@ describe('a repayment', () => {
     expect(updates[0]).toMatchObject({ via: 'tx', table: schema.dealLoans });
     expect(updates[0].set.updatedAt).toBeInstanceOf(Date);
     expect(text(updates[0].where)).toEqual({ sql: '"deal_loans"."id" = $1', params: ['l1'] });
+  });
+});
+
+// The final review's I3 (and M5): the lender's transfer is written as a compare-and-set on the one read before it, and
+// a new transfer restarts the loan's dates, so interest and the term run from the transfer that lent.
+describe('writing the lender\'s transfer on the loan', () => {
+  const NOW = new Date('2026-12-31T00:00:00Z');
+
+  it('replaces the transfer read, and restarts disbursedAt, dueAt and DISBURSED when it is a new one', async () => {
+    await loanStore.recordDisburseTx('l1', { tx: '0xnew', nonce: 9 }, '0xold', NOW);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].set).toMatchObject({ disburseTx: '0xnew', disburseNonce: 9, disbursedAt: NOW, status: 'DISBURSED', updatedAt: NOW });
+    expect(text(updates[0].set.dueAt).sql).toContain('make_interval(days => "deal_loans"."term_days")');
+    const w = text(updates[0].where);
+    expect(w.sql).toBe('("deal_loans"."id" = $1 and "deal_loans"."status" in ($2, $3) and "deal_loans"."disburse_tx" = $4)');
+    expect(w.params).toEqual(['l1', 'DISBURSED', 'OVERDUE', '0xold']);
+  });
+
+  it('writes the first transfer only over none', async () => {
+    await loanStore.recordDisburseTx('l1', { tx: '0xdis', nonce: 7 }, null, NOW);
+    expect(updates[0].set).toMatchObject({ disburseTx: '0xdis', disbursedAt: NOW });
+    expect(text(updates[0].where).sql).toBe('("deal_loans"."id" = $1 and "deal_loans"."status" in ($2, $3) and "deal_loans"."disburse_tx" is null)');
+  });
+
+  it('keeps the dates when the very transaction is written again', async () => {
+    await loanStore.recordDisburseTx('l1', { tx: '0xdis', nonce: 7 }, '0xdis', NOW);
+    expect(updates[0].set).toEqual({ disburseTx: '0xdis', disburseNonce: 7, updatedAt: NOW });
+  });
+
+  it('throws, so it is never broadcast, when the loan no longer carries the transfer read', async () => {
+    cas.applies = false;
+    await expect(loanStore.recordDisburseTx('l1', { tx: '0xnew', nonce: 9 }, '0xold', NOW)).rejects.toThrow(/nothing sent/);
   });
 });

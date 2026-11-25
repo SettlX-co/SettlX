@@ -6,6 +6,7 @@ import {
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
 import { AccountShortError } from '../accounts/ledger';
+import { LoanNotCoveredError } from '../loans/disburse';
 
 const buyerKey = ethers.Wallet.createRandom();
 const sellerKey = ethers.Wallet.createRandom();
@@ -167,9 +168,15 @@ describe('funding and activating', () => {
     });
 
     it('lets a permit with time to spare through', async () => {
-      const { s, stored, moved } = watched();
+      let balance = 0n;
+      const moved: string[] = [];
+      const { s, stored } = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async () => { moved.push('disburse'); },
+        fundFromAccount: async (_d, _a, missing) => { moved.push('account'); balance += missing; },
+      }, 'Active', () => balance);
       await signedFunding(stored, FUNDING_PERMIT_MARGIN_SECS + 60);
-      // The harness balance never moves, so the funding stops at the re-read after the loan: both steps ran.
+      // The loan here delivers nothing, so the funding stops at the re-read after it: both steps ran.
       await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/not funded/);
       expect(moved).toEqual(['account', 'disburse']);
     });
@@ -193,6 +200,23 @@ describe('funding and activating', () => {
       }, 'Active', () => balance);
       return { ...h, order, fromAccount, shorts };
     }
+
+    // The final review's I1: the address loses money between the read the buyer's part was worked out from and the read
+    // before the loan (the buyer moved some off their own key). The loan cannot cover that, so SettlX lends nothing.
+    it('lends nothing when the deal address dropped below the buyer\'s part between its two reads', async () => {
+      let balance = 0n;
+      const order: string[] = [];
+      const { s, stored, calls } = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async () => { order.push('disburse'); },
+        fundFromAccount: async (_d, _addr, missing) => { order.push('account'); balance += missing - 100_000_000n; },
+      }, 'Active', () => balance);
+      await signedFunding(stored);
+      const e = await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) }).catch((x) => x);
+      expect(e).toBeInstanceOf(LoanNotCoveredError);
+      expect(order).toEqual(['account']);
+      expect(calls).toEqual([]);
+    });
 
     it('asks the loan for what the deal address lacks once the buyer\'s part is in: the principal', async () => {
       const { s, stored, shorts } = financed();

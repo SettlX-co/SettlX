@@ -1,6 +1,6 @@
 import { shortfallWithLoan } from './interest';
 import {
-  lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps,
+  lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, LoanNotCoveredError, type DisburseDeps,
 } from './disburse';
 import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
 import { FundingPermitStaleError } from '../securex/settlement';
@@ -46,6 +46,20 @@ export function fundingPositionOf(toFund: bigint, balance: bigint, undisbursed: 
 }
 
 /**
+ * What GET /v1/deals/:id/securex/deposits shows, in base units. Every party
+ * reads that route, so an accepted loan's principal counts as coming only for
+ * a viewer who sees the loan (loans/routes.ts seesLoan: its buyer, SettlX):
+ * the seller, and anyone else, read the figures as if there were none, and no
+ * field names the loan. `onItsWay` is what open deposits still bring.
+ */
+export function depositsFigures(
+  f: { toFund: bigint; balance: bigint; undisbursed: bigint; onItsWay: bigint }, seesLoan: boolean,
+): { needed: bigint; balance: bigint; shortfall: bigint; missing: bigint } {
+  const { shortfall } = fundingPositionOf(f.toFund, f.balance, seesLoan ? f.undisbursed : 0n);
+  return { needed: f.toFund, balance: f.balance, shortfall, missing: shortfall > f.onItsWay ? shortfall - f.onItsWay : 0n };
+}
+
+/**
  * The buyer approving finalisation of a deal whose accepted loan cannot be
  * paid in now: the error to answer (LOAN_LENDER_SHORT, audited and logged,
  * so SettlX refills the lender wallet; LENDING_DISABLED), or null.
@@ -68,5 +82,7 @@ export function loanFundingReply(e: unknown): { status: number; body: { error: s
   if (e instanceof LoanLenderShortError) return { status: 409, body: { error: e.message, code: 'LOAN_LENDER_SHORT' } };
   if (e instanceof LendingDisabledError) return { status: 503, body: { error: e.message, code: 'LENDING_DISABLED' } };
   if (e instanceof LoanDisburseUnconfirmedError) return { status: 502, body: { error: e.message } };
+  // The deal address held less than the buyer's part when the loan was to be paid in: nothing lent, the message says so.
+  if (e instanceof LoanNotCoveredError) return { status: 409, body: { error: e.message } };
   return null;
 }

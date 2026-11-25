@@ -1,5 +1,5 @@
-import { LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, type DisburseDeps } from './disburse';
-import { fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
+import { LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, LoanNotCoveredError, type DisburseDeps } from './disburse';
+import { depositsFigures, fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply } from './funding-gate';
 import type { DealLoan } from './types';
 import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
 import { FundingPermitStaleError } from '../securex/settlement';
@@ -32,6 +32,32 @@ describe('an error out of the funding at finalise/cosign', () => {
   it('answers the loan errors as loanFundingReply does, and leaves any other error alone', () => {
     expect(fundingErrorReply(new LoanLenderShortError(1n, 2n))).toEqual(loanFundingReply(new LoanLenderShortError(1n, 2n)));
     expect(fundingErrorReply(new Error('else'))).toBeNull();
+  });
+
+  it('answers 409, nothing lent, when the deal address held less than the buyer\'s part', () => {
+    const e = new LoanNotCoveredError(600n, 500n);
+    expect(fundingErrorReply(e)).toEqual({ status: 409, body: { error: e.message } });
+    expect(e.message).toMatch(/nothing was lent/);
+  });
+});
+
+// The final review's I2: the deposits route (GET /v1/deals/:id/securex/deposits) is read by every party. Only a viewer
+// who sees the loan (its buyer, SettlX) gets the figures with an accepted loan's principal counted as coming.
+describe('what the deposits view shows', () => {
+  const financed = { toFund: 110_000n, balance: 0n, undisbursed: 40_000n, onItsWay: 10_000n };
+
+  it('the seller, and anyone who does not see the loan, the figures as if there were none', () => {
+    const plain = depositsFigures({ ...financed, undisbursed: 0n }, true);
+    expect(depositsFigures(financed, false)).toEqual(plain);
+    expect(plain).toEqual({ needed: 110_000n, balance: 0n, shortfall: 110_000n, missing: 100_000n });
+  });
+
+  it('the borrower and SettlX what the buyer still brings, the principal counted as coming', () => {
+    expect(depositsFigures(financed, true)).toEqual({ needed: 110_000n, balance: 0n, shortfall: 70_000n, missing: 60_000n });
+  });
+
+  it('never a field that names the loan', () => {
+    expect(Object.keys(depositsFigures(financed, true)).sort()).toEqual(['balance', 'missing', 'needed', 'shortfall']);
   });
 });
 
