@@ -16,6 +16,8 @@ import { DealTimeline } from './components/DealTimeline';
 import { InspectionsSection } from './components/InspectionsSection';
 import { TopUpPanel } from './components/TopUpPanel';
 import { inspectionRefusal } from './inspection-refusal';
+import { FinancingPanel } from './components/FinancingPanel';
+import { loanRefusal, stalePermitForOperator } from './loan-ui';
 import { Tabs } from './components/Tabs';
 import type { TabItem } from './components/Tabs';
 import { useToast } from './toast';
@@ -282,7 +284,9 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       setLog((l) => [{ label, ok: true, ...p }, ...l]);
       await reload();
     } catch (e: any) {
-      setLog((l) => [{ label, ok: false, detail: modeRefusal(e, t, 'accept')?.text ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message }, ...l]);
+      // A SettlX operator whose co-sign met a stale buyer permit is told it is the buyer's to approve again.
+      setLog((l) => [{ label, ok: false, detail: (isOperator && label.startsWith('co-sign finalise') ? stalePermitForOperator(e, t) : null)
+        ?? modeRefusal(e, t, 'accept')?.text ?? loanRefusal(e, t) ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message }, ...l]);
     } finally {
       setBusy('');
     }
@@ -859,6 +863,11 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       {deal.settlementChain === 'securex' && !publicFiat && !purchase && (me === 'BUYER' || me === 'SELLER') && (publicCrypto
         ? <PublicDealPanel deal={deal} me={me} finalise={finalise} busy={busy} onApprove={approveFunding} />
         : <RailsPanel deal={deal} me={me} />)}
+
+      {deal.settlementChain === 'securex' && deal.rail !== 'FIAT'
+        && ((isOperator && session?.institution === 'SETTLX') || (!!session?.userId && deal.buyerId === session.userId)) && (
+        <FinancingPanel deal={deal} isBuyer={!!session?.userId && deal.buyerId === session.userId} onChanged={reload} />
+      )}
 
       {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED' && !purchase)) && (
         <B2bSalePanel deal={deal} milestones={milestones} me={me} isSettlx={isOperator && session?.institution === 'SETTLX'}

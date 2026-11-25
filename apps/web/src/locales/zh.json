@@ -1584,7 +1584,8 @@
       "WITHDRAW": "提取",
       "WITHDRAW_REVERSED": "提取已退回",
       "DEVNET_TOPUP": "测试资金",
-      "B2B_SUPPLIER": "您所供货物的付款"
+      "B2B_SUPPLIER": "您所供货物的付款",
+      "LOAN_REPAY": "向 SettlX 偿还贷款"
     },
     "dealSubtitle": "此交易由贵公司的 SecureX 账户出资，交易支付的款项也返回该账户。资金通过“钱包”转入和转出 SecureX。",
     "dealNeeds": "此交易需要 {{needed}} {{asset}}（价格加 10% 保证金）。您的 SecureX 账户持有 {{balance}} {{asset}}。",
@@ -2330,6 +2331,53 @@
       "B2B_RETURN_PERMIT_REQUIRED": "接受前请用您的密钥库签署回收授权：SettlX 凭此归集该销售的每笔分期款，先支付您的供应商，余额归您。",
       "B2B_RELEASE_NOT_ON_CHAIN": "托管尚未放出此里程碑：没有可登记的放款。请核实链上放出的是哪个里程碑。",
       "B2B_RELEASE_TX_MISMATCH": "此交易不是该销售此里程碑的放款：它未上链、已回滚、并非发往托管，或放出的是其他里程碑或交易。"
+    }
+  },
+  "loans": {
+    "title": "融资",
+    "hint": "SettlX 最多可融资价格的 {{pct}}%（{{max}} {{currency}}），期限最长 {{days}} 天。保证金和其余价款由您支付。",
+    "amount": "融资金额（{{currency}}）",
+    "term": "期限（天）",
+    "request": "向 SettlX 申请",
+    "requested": "已申请：{{amount}} {{currency}}，{{days}} 天",
+    "offer": "SettlX 提供 {{amount}} {{currency}}，年利率 {{rate}}%，期限 {{days}} 天：到期利息 {{interest}} {{currency}}。",
+    "lent": "SettlX 已放款 {{amount}} {{currency}}，年利率 {{rate}}%，期限 {{days}} 天：到期利息 {{interest}} {{currency}}。",
+    "accept": "接受报价",
+    "decline": "拒绝报价",
+    "withdraw": "撤回",
+    "declinedNote": "SettlX 已拒绝：{{note}}",
+    "notNeeded": "无需放款：您已自行支付全部金额，SettlX 未放款。",
+    "operatorStalePermit": "买方的注资许可已失效：买方须重新批准注资。您的批准已保留，买方批准后即执行注资。",
+    "financedLine": "交易总额 {{total}} {{currency}}，其中 SettlX 融资 {{financed}} {{currency}}：您支付 {{own}} {{currency}}。",
+    "due": "到期日 {{date}}",
+    "owed": "今日应还：{{amount}} {{currency}}（本金 {{principal}}，利息 {{interest}}）",
+    "autoRepay": "本交易退还给您的款项将首先用于偿还贷款。",
+    "repayAmount": "还款金额（{{currency}}）",
+    "repay": "从我的账户还款",
+    "network": "网络",
+    "repayDeposit": "通过存款还款",
+    "depositTo": "在 {{network}} 上向 {{address}} 发送 {{amount}} {{currency}}",
+    "depositReceive": "或直接转账至 {{address}}",
+    "depositStatus": { "AWAITING": "等待您的付款", "PARTLY_CREDITED": "部分到账", "CREDITED": "已到账" },
+    "devnetPay": "用测试资金支付",
+    "repayments": "还款记录",
+    "source": { "ACCOUNT": "来自您的账户", "DEAL_RETURN": "来自交易退还的款项", "DEPOSIT": "通过存款", "PUBLIC_RETURN": "来自退款" },
+    "status": { "REQUESTED": "已申请", "OFFERED": "已报价", "DECLINED": "已拒绝", "ACCEPTED": "已接受", "DISBURSED": "进行中", "REPAID": "已还清", "OVERDUE": "已逾期", "WRITTEN_OFF": "已核销", "CANCELLED": "已撤回" },
+    "done": { "requested": "您的申请已发送给 SettlX。", "accepted": "已接受报价：交易注资时 SettlX 将发放贷款。", "cancelled": "已撤回。", "repaid": "还款已记录。", "deposit": "存款已开立：详情见下方。", "paid": "测试付款已发送。" },
+    "refusal": {
+      "LENDING_DISABLED": "此部署不提供融资。",
+      "LOAN_FIAT_UNSUPPORTED": "SettlX 目前仅为加密货币交易融资。",
+      "LOAN_TOO_LARGE": "超出 SettlX 对本交易的融资上限。{{detail}}",
+      "LOAN_TERM_INVALID": "该期限超出 SettlX 提供的范围。{{detail}}",
+      "LOAN_EXISTS": "本交易已有贷款。",
+      "LOAN_OVERDUE_BLOCKS": "请先偿还逾期贷款，再申请新的贷款。",
+      "LOAN_NOT_FOR_PURCHASE": "采购交易不持有资金，无法融资。",
+      "LOAN_LENDER_SHORT": "SettlX 目前无法发放贷款，已收到通知。请稍后再试。",
+      "LOAN_OVERPAY": "超出您的欠款。{{detail}}",
+      "LOAN_OFFER_CHANGED": "报价已变更：请重新阅读后再接受。",
+      "LOAN_FUNDING_STARTED": "本交易已开始注资，其贷款不能再申请、接受或撤回。",
+      "LOAN_NOT_DELIVERED": "SettlX 的贷款尚未到达您的交易地址，到账后即可偿还。",
+      "LOAN_AMOUNT_INVALID": "请输入大于零的金额。"
     }
   }
 }

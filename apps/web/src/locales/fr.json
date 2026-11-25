@@ -1584,7 +1584,8 @@
       "WITHDRAW": "Retrait",
       "WITHDRAW_REVERSED": "Retrait recrédité",
       "DEVNET_TOPUP": "Argent de test",
-      "B2B_SUPPLIER": "Payé pour des marchandises fournies"
+      "B2B_SUPPLIER": "Payé pour des marchandises fournies",
+      "LOAN_REPAY": "Prêt remboursé à SettlX"
     },
     "dealSubtitle": "Ce deal est financé depuis le compte SecureX de votre société, et ce qu'il verse y revient. L'argent entre et sort de SecureX depuis votre Portefeuille.",
     "dealNeeds": "Le deal nécessite {{needed}} {{asset}} (le prix et le fonds de garantie de 10 %). Votre compte SecureX détient {{balance}} {{asset}}.",
@@ -2330,6 +2331,53 @@
       "B2B_RETURN_PERMIT_REQUIRED": "Signez l'autorisation de retour avec votre coffre de clés avant d'accepter : elle permet à SettlX d'encaisser chaque tranche de cette vente pour payer d'abord votre fournisseur, puis vous le reste.",
       "B2B_RELEASE_NOT_ON_CHAIN": "L'entiercement n'a pas libéré ce jalon : il n'y a pas de libération à enregistrer. Vérifiez quel jalon a été libéré on-chain.",
       "B2B_RELEASE_TX_MISMATCH": "Cette transaction n'est pas la libération de ce jalon de cette vente : elle n'est pas minée, elle a échoué, elle n'a pas été envoyée à l'entiercement, ou elle a libéré un autre jalon ou un autre deal."
+    }
+  },
+  "loans": {
+    "title": "Financement",
+    "hint": "SettlX peut financer jusqu’à {{pct}} % du prix ({{max}} {{currency}}), pour {{days}} jours au plus. Vous apportez le fonds de garantie et le reste du prix.",
+    "amount": "Montant à financer ({{currency}})",
+    "term": "Durée (jours)",
+    "request": "Demander à SettlX",
+    "requested": "Demandé : {{amount}} {{currency}} sur {{days}} jours",
+    "offer": "SettlX propose {{amount}} {{currency}} à {{rate}} % l’an sur {{days}} jours : {{interest}} {{currency}} d’intérêts à l’échéance.",
+    "lent": "SettlX a prêté {{amount}} {{currency}} à {{rate}} % l’an sur {{days}} jours : {{interest}} {{currency}} d’intérêts à l’échéance.",
+    "accept": "Accepter l’offre",
+    "decline": "Refuser l’offre",
+    "withdraw": "Retirer",
+    "declinedNote": "SettlX a refusé : {{note}}",
+    "notNeeded": "Inutile : vous avez apporté la totalité du montant, SettlX n’a donc rien prêté.",
+    "operatorStalePermit": "Le permis de financement de l’acheteur n’est plus valable : l’acheteur doit approuver le financement de nouveau. Votre approbation est conservée, et le financement s’exécute dès qu’il l’a fait.",
+    "financedLine": "Total de l’opération {{total}} {{currency}}, dont {{financed}} {{currency}} financés par SettlX : vous apportez {{own}} {{currency}}.",
+    "due": "Échéance le {{date}}",
+    "owed": "Dû aujourd’hui : {{amount}} {{currency}} ({{principal}} de capital, {{interest}} d’intérêts)",
+    "autoRepay": "L’argent que cette opération vous rend rembourse d’abord le prêt.",
+    "repayAmount": "Montant à rembourser ({{currency}})",
+    "repay": "Rembourser depuis mon compte",
+    "network": "Réseau",
+    "repayDeposit": "Rembourser par dépôt",
+    "depositTo": "Envoyez {{amount}} {{currency}} sur {{network}} à {{address}}",
+    "depositReceive": "Ou un simple virement à {{address}}",
+    "depositStatus": { "AWAITING": "En attente de votre paiement", "PARTLY_CREDITED": "Arrivé en partie", "CREDITED": "Arrivé" },
+    "devnetPay": "Payer avec de l’argent de test",
+    "repayments": "Remboursements",
+    "source": { "ACCOUNT": "Depuis votre compte", "DEAL_RETURN": "Sur l’argent rendu par l’opération", "DEPOSIT": "Par dépôt", "PUBLIC_RETURN": "Sur un remboursement" },
+    "status": { "REQUESTED": "Demandé", "OFFERED": "Proposé", "DECLINED": "Refusé", "ACCEPTED": "Accepté", "DISBURSED": "En cours", "REPAID": "Remboursé", "OVERDUE": "En retard", "WRITTEN_OFF": "Passé en perte", "CANCELLED": "Retiré" },
+    "done": { "requested": "Votre demande a été envoyée à SettlX.", "accepted": "Offre acceptée : SettlX verse le prêt quand l’opération est financée.", "cancelled": "Retiré.", "repaid": "Remboursement enregistré.", "deposit": "Dépôt ouvert : ses coordonnées sont ci-dessous.", "paid": "Paiement de test envoyé." },
+    "refusal": {
+      "LENDING_DISABLED": "Le financement n’est pas disponible sur ce déploiement.",
+      "LOAN_FIAT_UNSUPPORTED": "SettlX ne finance pour l’instant que les opérations en crypto.",
+      "LOAN_TOO_LARGE": "C’est plus que ce que SettlX finance sur cette opération. {{detail}}",
+      "LOAN_TERM_INVALID": "Cette durée sort de ce que SettlX propose. {{detail}}",
+      "LOAN_EXISTS": "Cette opération a déjà un prêt.",
+      "LOAN_OVERDUE_BLOCKS": "Remboursez votre prêt en retard avant d’en demander un autre.",
+      "LOAN_NOT_FOR_PURCHASE": "Une opération d’achat ne détient pas d’argent : elle ne peut pas être financée.",
+      "LOAN_LENDER_SHORT": "SettlX ne peut pas verser le prêt pour l’instant et en a été averti. Réessayez plus tard.",
+      "LOAN_OVERPAY": "C’est plus que ce que vous devez. {{detail}}",
+      "LOAN_OFFER_CHANGED": "L’offre a changé : relisez-la avant de l’accepter.",
+      "LOAN_FUNDING_STARTED": "Le financement de l’opération a commencé : son prêt ne peut plus être demandé, accepté ni retiré.",
+      "LOAN_NOT_DELIVERED": "Le prêt de SettlX n’est pas encore arrivé à l’adresse de votre opération. Vous pourrez le rembourser dès qu’il y sera.",
+      "LOAN_AMOUNT_INVALID": "Saisissez un montant supérieur à zéro."
     }
   }
 }

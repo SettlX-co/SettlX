@@ -1584,7 +1584,8 @@
       "WITHDRAW": "Taken out",
       "WITHDRAW_REVERSED": "Withdrawal returned",
       "DEVNET_TOPUP": "Test money",
-      "B2B_SUPPLIER": "Paid for goods you supplied"
+      "B2B_SUPPLIER": "Paid for goods you supplied",
+      "LOAN_REPAY": "Loan repaid to SettlX"
     },
     "dealSubtitle": "This deal is funded from your company's SecureX account, and what it pays out returns there. Money enters and leaves SecureX from your Wallet.",
     "dealNeeds": "The deal needs {{needed}} {{asset}} (the price and the 10% guaranty fund). Your SecureX account holds {{balance}} {{asset}}.",
@@ -2330,6 +2331,53 @@
       "B2B_RETURN_PERMIT_REQUIRED": "Sign the return permit with your key vault before accepting: it lets SettlX collect each tranche of this sale to pay your supplier first and you the rest.",
       "B2B_RELEASE_NOT_ON_CHAIN": "The escrow has not released this milestone: there is no release of it to record. Check which milestone the chain released.",
       "B2B_RELEASE_TX_MISMATCH": "This transaction is not this milestone's release of this sale: it is not mined, it reverted, it went elsewhere than the escrow, or it released another milestone or deal."
+    }
+  },
+  "loans": {
+    "title": "Financing",
+    "hint": "SettlX can finance up to {{pct}}% of the price ({{max}} {{currency}}), for up to {{days}} days. You fund the guaranty fund and the rest of the price.",
+    "amount": "Amount to finance ({{currency}})",
+    "term": "Term (days)",
+    "request": "Ask SettlX",
+    "requested": "Asked: {{amount}} {{currency}} for {{days}} days",
+    "offer": "SettlX offers {{amount}} {{currency}} at {{rate}}% a year for {{days}} days: {{interest}} {{currency}} of interest at term.",
+    "lent": "SettlX lent {{amount}} {{currency}} at {{rate}}% a year for {{days}} days: {{interest}} {{currency}} of interest at term.",
+    "accept": "Accept the offer",
+    "decline": "Decline the offer",
+    "withdraw": "Withdraw",
+    "declinedNote": "SettlX declined: {{note}}",
+    "notNeeded": "Not needed: you brought the whole amount, so SettlX lent nothing.",
+    "operatorStalePermit": "The buyer's funding permit is no longer good: the buyer must approve the funding again. Your approval is kept, and the funding runs once they have.",
+    "financedLine": "Deal total {{total}} {{currency}}, of which financed by SettlX {{financed}} {{currency}}: you bring {{own}} {{currency}}.",
+    "due": "Due {{date}}",
+    "owed": "Owed today: {{amount}} {{currency}} ({{principal}} of principal, {{interest}} of interest)",
+    "autoRepay": "Money this deal returns to you repays the loan first.",
+    "repayAmount": "Amount to repay ({{currency}})",
+    "repay": "Repay from my account",
+    "network": "Network",
+    "repayDeposit": "Repay by deposit",
+    "depositTo": "Send {{amount}} {{currency}} on {{network}} to {{address}}",
+    "depositReceive": "Or a plain transfer to {{address}}",
+    "depositStatus": { "AWAITING": "Waiting for your payment", "PARTLY_CREDITED": "Partly arrived", "CREDITED": "Arrived" },
+    "devnetPay": "Pay with test money",
+    "repayments": "Repayments",
+    "source": { "ACCOUNT": "From your account", "DEAL_RETURN": "From money the deal returned", "DEPOSIT": "By deposit", "PUBLIC_RETURN": "From a refund" },
+    "status": { "REQUESTED": "Asked", "OFFERED": "Offered", "DECLINED": "Declined", "ACCEPTED": "Accepted", "DISBURSED": "Active", "REPAID": "Repaid", "OVERDUE": "Overdue", "WRITTEN_OFF": "Written off", "CANCELLED": "Withdrawn" },
+    "done": { "requested": "Your request was sent to SettlX.", "accepted": "Offer accepted: SettlX pays the loan in when the deal is funded.", "cancelled": "Withdrawn.", "repaid": "Repayment recorded.", "deposit": "Deposit opened: its details are below.", "paid": "Test payment sent." },
+    "refusal": {
+      "LENDING_DISABLED": "Financing is not available on this deployment.",
+      "LOAN_FIAT_UNSUPPORTED": "SettlX finances crypto deals only for now.",
+      "LOAN_TOO_LARGE": "That is more than SettlX finances on this deal. {{detail}}",
+      "LOAN_TERM_INVALID": "That term is outside what SettlX offers. {{detail}}",
+      "LOAN_EXISTS": "This deal already has a loan.",
+      "LOAN_OVERDUE_BLOCKS": "Repay your overdue loan before asking for another.",
+      "LOAN_NOT_FOR_PURCHASE": "A purchase deal holds no money, so it cannot be financed.",
+      "LOAN_LENDER_SHORT": "SettlX cannot pay the loan in right now and has been told. Try again later.",
+      "LOAN_OVERPAY": "That is more than you owe. {{detail}}",
+      "LOAN_OFFER_CHANGED": "The offer changed: read it again before accepting.",
+      "LOAN_FUNDING_STARTED": "The deal's funding has begun, so its loan can no longer be asked for, accepted or withdrawn.",
+      "LOAN_NOT_DELIVERED": "SettlX's loan has not reached your deal address yet. You can repay it once it has.",
+      "LOAN_AMOUNT_INVALID": "Enter an amount above zero."
     }
   }
 }
