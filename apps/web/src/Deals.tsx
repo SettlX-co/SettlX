@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import type { Deal, Contact } from './api';
+import type { Deal, Contact, InviteRole } from './api';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import { StatusPill, dealStateTone, dealStateLabel } from './components/StatusPill';
@@ -15,6 +15,8 @@ import { useOnboarding } from './useOnboarding';
 import { usePolling } from './usePolling';
 import { FirstSteps, type FirstStepsScreen } from './FirstSteps';
 import { InspectionInbox } from './components/InspectionInbox';
+import { DevLink, WaitingInvitesPanel } from './components/WaitingInvites';
+import { inviteRefusal, looksLikeEmail } from './invite-refusal';
 
 const DEAL_STATES = [
   'DRAFT', 'PROPOSED', 'ACCEPTED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'DISPUTED', 'REFUNDED', 'RELEASED',
@@ -136,27 +138,42 @@ export function Deals({ onOpen, onVerify, onGo }: {
   // checklist goes and the tip is the right next thing to say.
   const [firstStepsVisible, setFirstStepsVisible] = useState(false);
 
-  // --- invite a new seller — opened from inside CreateDealModal, resolves
-  // with the new seller's id once the flow completes (or null if cancelled) ---
+  // Whether SettlX made me a trader, read from my profile (the engine decides
+  // who may invite a buyer; this only decides what to offer).
+  const isCustomer = session?.role === 'CUSTOMER';
+  const [trader, setTrader] = useState(false);
+  useEffect(() => {
+    if (!isCustomer) return;
+    api.myProfile().then((p) => setTrader(!!p.trader)).catch(() => setTrader(false));
+  }, [isCustomer]);
+
+  // --- invite a counterparty by email — opened from inside CreateDealModal's
+  // picker (a seller, or a trader's supplier), resolving with the new seller's
+  // id once the flow completes (or null if cancelled), or by a trader from the
+  // waiting invitations (an end buyer, who has no deal to be picked into) ---
   const [showInvite, setShowInvite] = useState(false);
   const [inviteForm, setInviteForm] = useState({ name: '', email: '' });
+  const [inviteRole, setInviteRole] = useState<InviteRole>('SELLER');
   const [inviteProductTypes, setInviteProductTypes] = useState<string[] | undefined>(undefined);
-  const [inviteLink, setInviteLink] = useState('');
-  const [inviteCreatedId, setInviteCreatedId] = useState('');
+  const [inviteDone, setInviteDone] = useState<{ userId: string; email: string; role: InviteRole; emailQueued: boolean; devLink?: string } | null>(null);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteErr, setInviteErr] = useState('');
   const inviteResolveRef = useRef<((id: string | null) => void) | null>(null);
 
-  const openInviteFlow = (productTypes?: string[]) =>
+  const startInvite = (role: InviteRole, productTypes?: string[], prefill?: { email: string }) => {
+    setInviteDone(null);
+    setInviteErr('');
+    setInviteForm({ name: '', email: prefill?.email ?? '' });
+    setInviteRole(role);
+    setInviteProductTypes(productTypes);
+    setShowInvite(true);
+  };
+  const openInviteFlow = (productTypes?: string[], prefill?: { email: string }) =>
     new Promise<string | null>((resolve) => {
       inviteResolveRef.current = resolve;
-      setInviteLink('');
-      setInviteCreatedId('');
-      setInviteErr('');
-      setInviteForm({ name: '', email: '' });
-      setInviteProductTypes(productTypes);
-      setShowInvite(true);
+      startInvite('SELLER', productTypes, prefill);
     });
+  const openBuyerInvite = () => { inviteResolveRef.current = null; startInvite('BUYER'); };
 
   const closeInvite = (id: string | null) => {
     setShowInvite(false);
@@ -166,17 +183,23 @@ export function Deals({ onOpen, onVerify, onGo }: {
 
   const sendInvite = async () => {
     setInviteErr(''); setInviteBusy(true);
+    const role: InviteRole = trader ? inviteRole : 'SELLER';
     try {
-      const r = await api.inviteSeller({ name: inviteForm.name.trim(), email: inviteForm.email.trim(), productTypes: inviteProductTypes });
+      const r = await api.inviteCounterparty({
+        name: inviteForm.name.trim(), email: inviteForm.email.trim(), role,
+        ...(role === 'SELLER' && inviteProductTypes ? { productTypes: inviteProductTypes } : {}),
+      });
       await loadContacts();
-      setInviteCreatedId(r.userId);
-      setInviteLink(r.devLink ?? '');
+      setInviteDone({ userId: r.userId, email: r.email, role, emailQueued: r.emailQueued, devLink: r.devLink });
     } catch (e: any) {
-      setInviteErr(e.message);
+      setInviteErr(inviteRefusal(e, t) ?? e.message);
     } finally {
       setInviteBusy(false);
     }
   };
+  // Only a seller (a supplier) is picked into the deal being written; an end
+  // buyer is not a seller of anything I buy.
+  const finishInvite = () => closeInvite(inviteDone && inviteDone.role === 'SELLER' ? inviteDone.userId : null);
 
   const openCreate = () => {
     if (kycBlocks) {
@@ -257,6 +280,10 @@ export function Deals({ onOpen, onVerify, onGo }: {
       )}
 
       {(isBuyer || isSeller) && <InspectionInbox onOpen={onOpen} />}
+
+      {isCustomer && (
+        <WaitingInvitesPanel contacts={contacts} onResent={loadContacts} onInviteBuyer={trader ? openBuyerInvite : undefined} />
+      )}
 
       {(isBuyer || isSeller) && showOnboarding && !firstStepsVisible && (
         <section className="panel p-5 border-gold/30 relative mb-6">
@@ -423,39 +450,56 @@ export function Deals({ onOpen, onVerify, onGo }: {
       )}
 
       {showInvite && (
-        <Modal onClose={() => closeInvite(null)}>
-          <h3 className="text-xl pr-6">{t('deals.inviteSeller')}</h3>
-          <p className="text-cream-dim text-sm">{t('deals.inviteHint')}</p>
-          {inviteProductTypes && inviteProductTypes.length > 0 && (
-            <p className="text-gold text-xs">{t('deals.inviteCategoryHint', { category: t(`deals.product.${inviteProductTypes[0]}`) })}</p>
-          )}
-          <Field label={t('deals.inviteName')}>
-            <input className="field" value={inviteForm.name}
-              onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })} />
-          </Field>
-          <Field label={t('deals.inviteEmail')}>
-            <input className="field" type="email" value={inviteForm.email}
-              onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })} />
-          </Field>
+        <Modal onClose={() => (inviteDone ? finishInvite() : closeInvite(null))}>
+          <h3 className="text-xl pr-6">{trader ? t('invite.titleCounterparty') : t('invite.titleSeller')}</h3>
+          {!inviteDone ? (
+            <>
+              <p className="text-cream-dim text-sm">{t('invite.modalHint')}</p>
+              {trader && (
+                // A trader buys from a supplier and sells to an end buyer: the
+                // choice is named by what the trader does with them.
+                <div role="radiogroup" aria-label={t('invite.roleQuestion')} className="space-y-1.5">
+                  <span className="label block">{t('invite.roleQuestion')}</span>
+                  {(['SELLER', 'BUYER'] as const).map((r) => (
+                    <label key={r} className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input type="radio" name="invite-role" checked={inviteRole === r} onChange={() => setInviteRole(r)} />
+                      <span>{r === 'SELLER' ? t('invite.asSupplier') : t('invite.asEndBuyer')}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              {(!trader || inviteRole === 'SELLER') && inviteProductTypes && inviteProductTypes.length > 0 && (
+                <p className="text-gold text-xs">{t('deals.inviteCategoryHint', { category: t(`deals.product.${inviteProductTypes[0]}`) })}</p>
+              )}
+              <Field label={t('deals.inviteName')}>
+                <input className="field" value={inviteForm.name} required autoFocus
+                  onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })} />
+              </Field>
+              <Field label={t('deals.inviteEmail')}>
+                <input className="field" type="email" value={inviteForm.email}
+                  onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })} />
+              </Field>
 
-          {inviteErr && <p className="text-red-600 dark:text-red-400 text-sm">{inviteErr}</p>}
+              {inviteErr && <p className="text-red-600 dark:text-red-400 text-sm">{inviteErr}</p>}
 
-          {!inviteCreatedId ? (
-            <div className="flex gap-3">
-              <button onClick={sendInvite}
-                disabled={inviteBusy || !inviteForm.name.trim() || !inviteForm.email.trim()}
-                className="btn-gold">{inviteBusy ? t('deals.creating') : t('deals.createGetLink')}</button>
-              <button onClick={() => closeInvite(null)} className="text-cream-dim hover:text-cream text-sm px-2">{t('common.cancel')}</button>
-            </div>
+              <div className="flex gap-3">
+                <button onClick={sendInvite}
+                  disabled={inviteBusy || !inviteForm.name.trim() || !looksLikeEmail(inviteForm.email)}
+                  className="btn-gold">{inviteBusy ? t('invite.sending') : t('invite.send')}</button>
+                <button onClick={() => closeInvite(null)} className="text-cream-dim hover:text-cream text-sm px-2">{t('common.cancel')}</button>
+              </div>
+            </>
           ) : (
             <div className="space-y-3">
-              <p className="text-emerald-700 dark:text-emerald-300 text-sm">{t('deals.sellerCreated')}</p>
-              {inviteLink && <div className="flex gap-2">
-                <input readOnly className="field flex-1 font-mono text-xs" value={inviteLink} />
-                <button onClick={() => navigator.clipboard.writeText(inviteLink)}
-                  className="text-gold hover:text-gold-soft text-sm px-2">{t('common.copy')}</button>
-              </div>}
-              <button onClick={() => closeInvite(inviteCreatedId)} className="btn-gold">{t('common.done')}</button>
+              {/* Never "share this link": the invitee gets it by email, now or with the deal. */}
+              <p className="text-emerald-700 dark:text-emerald-300 text-sm">
+                {inviteDone.emailQueued
+                  ? t('invite.emailedNow', { email: inviteDone.email })
+                  : t('invite.emailedWithDeal', { email: inviteDone.email })}
+              </p>
+              {inviteDone.role === 'BUYER' && <p className="text-cream-dim text-sm">{t('invite.endBuyerNext')}</p>}
+              {inviteDone.devLink && <DevLink link={inviteDone.devLink} />}
+              <button onClick={finishInvite} className="btn-gold">{t('common.done')}</button>
             </div>
           )}
         </Modal>

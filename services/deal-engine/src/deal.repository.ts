@@ -2184,18 +2184,29 @@ export class DealRepository {
     return new Map(rows.map((r) => [r.userId, { mode: r.mode as Mode, rails: r.rails as Rails }]));
   }
 
-  /** The latest invitation of each of these users: who sent it, for which mode, and whether it was used. */
-  async invitesFor(userIds: string[]): Promise<Map<string, { invitedBy: string | null; forMode: string | null; status: string }>> {
+  /**
+   * The latest invitation of each of these users: who sent it, for which mode, whether it was used, and what its
+   * waiting view needs (expiry, resends, when it was last sent).
+   */
+  async invitesFor(userIds: string[]): Promise<Map<string, {
+    invitedBy: string | null; forMode: string | null; status: string; expiresAt?: Date | string;
+    resendCount?: number | null; lastSentAt?: Date | string | null; emailQueuedAt?: Date | string | null;
+  }>> {
     const ids = [...new Set(userIds.filter(Boolean))];
     if (!ids.length) return new Map();
     const rows = await db.select({
       userId: schema.sellerInvites.userId, invitedBy: schema.sellerInvites.invitedBy,
       forMode: schema.sellerInvites.forMode, status: schema.sellerInvites.status,
+      expiresAt: schema.sellerInvites.expiresAt, resendCount: schema.sellerInvites.resendCount,
+      lastSentAt: schema.sellerInvites.lastSentAt, emailQueuedAt: schema.sellerInvites.emailQueuedAt,
     }).from(schema.sellerInvites)
       .where(inArray(schema.sellerInvites.userId, ids))
       .orderBy(asc(schema.sellerInvites.createdAt));
     // Oldest first, so the latest of a user's invitations is the one kept.
-    return new Map(rows.map((r) => [r.userId, { invitedBy: r.invitedBy, forMode: r.forMode, status: r.status }]));
+    return new Map(rows.map((r) => [r.userId, {
+      invitedBy: r.invitedBy, forMode: r.forMode, status: r.status, expiresAt: r.expiresAt,
+      resendCount: r.resendCount, lastSentAt: r.lastSentAt, emailQueuedAt: r.emailQueuedAt,
+    }]));
   }
 
   /**
@@ -2216,11 +2227,16 @@ export class DealRepository {
       const invite = invites.get(c.userId) ?? null;
       const own = modes.get(c.userId);
       const party = own ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
+      // The viewer's own invitation still waiting (PENDING or EXPIRED): its status, resends left and when the next
+      // resend opens, so the inviter can resend it from the list (an end buyer has no deal page to resend from).
+      // Never on someone else's invitee, and nothing else of the invitation.
+      const waiting = !own && invite?.expiresAt && viewer ? waitingInviteView(invite as any, viewer) : null;
       return {
         ...c,
         mode: party?.mode ?? null,
         rails: party?.rails ?? null,
         ...(own || !invite ? {} : { registered: false }),
+        ...(waiting ? { invite: waiting } : {}),
         pendingSecure: !!viewer && !!party && secureInvitePending(invite, viewer, party.mode),
       };
     });

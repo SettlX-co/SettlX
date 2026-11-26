@@ -224,6 +224,33 @@ describe('inviteCounterparty', () => {
     expect(rolledBack).toBe(1);
     expect(audits).toEqual([]);
   });
+
+  it('the contact book gives the inviter the waiting view of their own invitee only', async () => {
+    selectResults.push([{ n: 0 }]); selectResults.push([]);
+    const mine = await invite({ email: 'mine@example.com', name: 'Mine Ltd' });
+    selectResults.push([{ n: 0 }]); selectResults.push([]);
+    const theirs = await invite({ email: 'theirs@example.com', name: 'Theirs Ltd', invitedBy: OTHER });
+    const contacts = inserted.filter((i) => i.table === 'contacts').map((i) => i.v);
+
+    (repo.visibleContacts as jest.Mock).mockRestore();
+    const sentAt = new Date(Date.now() - 3600_000);
+    selectResults.push(contacts.map((c) => ({ ...c })));
+    selectResults.push([{ userId: ME, mode: 'PUBLIC', rails: 'CRYPTO' }]);
+    selectResults.push([
+      { userId: mine.userId, invitedBy: ME, forMode: 'PUBLIC', status: 'PENDING', expiresAt: new Date(Date.now() + 6 * DAY),
+        resendCount: 1, lastSentAt: sentAt, emailQueuedAt: sentAt },
+      { userId: theirs.userId, invitedBy: OTHER, forMode: 'PUBLIC', status: 'PENDING', expiresAt: new Date(Date.now() + 6 * DAY),
+        resendCount: 0, lastSentAt: null, emailQueuedAt: null },
+    ]);
+    selectResults.push([]);
+    const seen = await repo.visibleContacts(ME, true);
+    const row = (id: string) => seen.find((c: any) => c.userId === id);
+    expect(row(mine.userId).invite).toEqual({
+      status: 'PENDING', resendsLeft: 2, resendAvailableAt: new Date(sentAt.getTime() + DAY).toISOString(),
+    });
+    expect(row(theirs.userId).registered).toBe(false);
+    expect(row(theirs.userId)).not.toHaveProperty('invite');
+  });
 });
 
 describe('a re-invite of an address the same inviter invited is a resend', () => {

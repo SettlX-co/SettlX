@@ -18,6 +18,12 @@ type Ctx = {
   /** The same step, satisfied by a passkey instead of a typed code. */
   verifyMfaWithPasskey: (mfaToken: string) => Promise<void>;
   register: (input: { email: string; password: string; displayName?: string; party: 'BUYER' | 'SELLER'; rails: Rails }) => Promise<void>;
+  /**
+   * The invitee's registration (the invitation link): sets the password and the rails and signs in with the session
+   * the engine returns, as `register` does. `beforeSignIn` runs first with the deal naming them, if any, so the page
+   * can say where to land before the signed-in app replaces it.
+   */
+  acceptInvite: (input: { token: string; password: string; rails: Rails }, beforeSignIn?: (dealId: string | undefined) => void) => Promise<void>;
   logout: () => Promise<void>;
   /**
    * This session signed in with a password (and perhaps a code), and the
@@ -97,6 +103,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(await api.register(input));
   };
 
+  const acceptInvite = async (input: { token: string; password: string; rails: Rails }, beforeSignIn?: (dealId: string | undefined) => void) => {
+    const { dealId, ...s } = await api.acceptInvite(input);
+    beforeSignIn?.(dealId);
+    setSession(s);
+  };
+
   const logout = async () => {
     // The key vault is open for this tab, not for this person: whoever signs
     // in next in the same tab must not find the previous user's vault open
@@ -112,7 +124,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <SessionContext.Provider value={{ session, loading, login, verifyMfa, verifyMfaWithPasskey, register, logout, webauthnRequired }}>
+    <SessionContext.Provider value={{ session, loading, login, verifyMfa, verifyMfaWithPasskey, register, acceptInvite, logout, webauthnRequired }}>
       {children}
     </SessionContext.Provider>
   );

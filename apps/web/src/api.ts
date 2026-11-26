@@ -638,6 +638,8 @@ export interface Deal {
   /** Operators: the parties' verified names. */
   buyerName?: string | null;
   sellerName?: string | null;
+  /** To the party who invited the other: their invitation, while it waits for them to register. */
+  counterpartyInvite?: WaitingInvite;
 }
 
 export const INCOTERMS = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
@@ -858,7 +860,18 @@ export interface Contact {
   registered?: false;
   /** Invited by me for secure dealing, and SettlX has not made them secure yet. */
   pendingSecure?: boolean;
+  /** My own invitation of this person, still waiting for them to register (only on the inviter's own invitees). */
+  invite?: WaitingInvite;
 }
+
+/**
+ * An invitation still waiting for the invitee to register, as its inviter sees it (on the deal page as the deal's
+ * `counterpartyInvite`, and on the contact). `resendAvailableAt` is set while a resend is left but not yet allowed.
+ */
+export interface WaitingInvite { status: 'PENDING' | 'EXPIRED'; resendsLeft: number; resendAvailableAt?: string }
+export type InviteRole = 'SELLER' | 'BUYER';
+/** What the counterparty picker's email lookup answers. A refusal is the 409 COUNTERPARTY_NOT_INVITABLE. */
+export type CounterpartyLookup = { kind: 'contact'; contact: Contact } | { kind: 'invitable' };
 
 export interface Person {
   userId: string; name: string; role: string; country?: string | null;
@@ -1463,15 +1476,27 @@ export const api = {
     if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
     return data as ImportResult;
   },
-  inviteSeller: (b: { email: string; name: string; productTypes?: string[] }) =>
-    // No link: the invitation is emailed to the invitee. devLink only when the engine captures mail (the devnet).
-    req<{ userId: string; name: string; email: string; emailQueued: boolean; devLink?: string }>('POST', '/v1/sellers/invite', b),
+  /** Typing an email in the counterparty picker: COUNTERPARTY_NOT_INVITABLE (409) when it cannot be invited. */
+  lookupCounterparty: (b: { email: string; role: InviteRole }) =>
+    req<CounterpartyLookup>('POST', '/v1/counterparties/lookup', b),
+  /**
+   * Invite a SELLER (a buyer or a trader) or a BUYER (a trader only). No link: the invitation is emailed to the
+   * invitee, now (`emailQueued`) or with the first deal naming them. devLink only when the engine captures mail (the
+   * devnet). INVITE_RATE_LIMITED, ONLY_TRADERS_INVITE_BUYERS, COUNTERPARTY_NOT_INVITABLE, INVITE_RESEND_* on a re-invite.
+   */
+  inviteCounterparty: (b: { email: string; name: string; role: InviteRole; productTypes?: string[] }) =>
+    req<{ userId: string; name: string; email: string; emailQueued: boolean; devLink?: string }>('POST', '/v1/counterparties/invite', b),
+  /** A new link to the invitee by email, the old one void. INVITE_RESEND_TOO_SOON, INVITE_RESEND_LIMIT, INVITE_NOT_FOUND. */
+  resendInvite: (userId: string) =>
+    req<{ userId: string; emailQueued: boolean; expiresAt: string; resendsLeft: number; devLink?: string }>(
+      'POST', `/v1/counterparties/invite/${encodeURIComponent(userId)}/resend`, {}),
   // The token goes in the body, never in a URL: a URL is logged by the servers it passes through.
   inviteInfo: (token: string) =>
-    req<{ email: string; name: string; inviterName: string; role: 'SELLER' | 'BUYER'; dealRef?: string }>(
+    req<{ email: string; name: string; inviterName: string; role: InviteRole; dealRef?: string }>(
       'POST', '/v1/counterparties/invite/view', { token }),
-  registerSeller: (b: { token: string; password: string }) =>
-    req<{ ok: boolean; email: string }>('POST', '/v1/sellers/register', b),
+  /** The invitee sets a password and the rails and is signed in: the session as /v1/auth/register gives it, and the deal naming them. */
+  acceptInvite: (b: { token: string; password: string; rails: Rails }) =>
+    req<Session & { dealId?: string }>('POST', '/v1/counterparties/accept', b),
   // milestone & document reads
   getMilestones: (id: string) =>
     req<Milestone[]>('GET', `/v1/deals/${id}/milestones`),
