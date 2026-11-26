@@ -1464,7 +1464,8 @@ export const api = {
     return data as ImportResult;
   },
   inviteSeller: (b: { email: string; name: string; productTypes?: string[] }) =>
-    req<{ userId: string; name: string; email: string; link: string }>('POST', '/v1/sellers/invite', b),
+    // No link: the invitation is emailed to the invitee. devLink only when the engine captures mail (the devnet).
+    req<{ userId: string; name: string; email: string; emailQueued: boolean; devLink?: string }>('POST', '/v1/sellers/invite', b),
   inviteInfo: (token: string) =>
     req<{ email: string; name: string }>('GET', `/v1/sellers/invite/${token}`),
   registerSeller: (b: { token: string; password: string }) =>

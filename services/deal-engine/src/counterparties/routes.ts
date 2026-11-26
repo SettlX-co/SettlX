@@ -28,7 +28,7 @@ export interface CounterpartyRouteDeps {
   hashPassword: (password: string) => Promise<string>;
   /** Where the register page lives: links are `${appOrigin}/register?token=…`. */
   appOrigin: string;
-  /** mailConfig(env).transport: under 'capture' (the devnet) the replies also carry the link as `devLink`. */
+  /** mailConfig(env).transport: only under 'capture' (the devnet) do the replies carry the link, as `devLink`. */
   mailTransport: MailTransport;
 }
 
@@ -73,13 +73,17 @@ const notInvitable = (reply: any) => reply.code(NOT_INVITABLE.status).send({ err
  * the invitation of a SELLER or a BUYER, its resend, and the invitee's side (the token's view and the accept, which
  * signs them in). The old seller routes stay as aliases. No reply, log or audit row here holds an address the caller
  * did not type themself. The invitation email is queued by the repository: when the first deal naming the invitee
- * exists (DealRepository.create), or at once on a resend or re-invite when a deal already names them.
+ * exists (DealRepository.create), at invite time for an invitation no deal can name yet (a BUYER, a secure inviter's
+ * seller), and at once on a resend or re-invite.
  */
 export function registerCounterpartyRoutes(app: FastifyInstance, d: CounterpartyRouteDeps) {
   const { repo } = d;
-  const link = (token: string) => inviteLink(d.appOrigin, token);
-  /** The link as a reply carries it, and again as `devLink` when the engine captures mail instead of sending it. */
-  const links = (token: string) => (d.mailTransport === 'capture' ? { link: link(token), devLink: link(token) } : { link: link(token) });
+  /**
+   * The link is the invitee's credential (its holder opens the account), so a reply to the inviter never carries it:
+   * the invitee gets it by email. Only when the engine captures mail instead of sending it (the devnet) does the reply
+   * carry it, as `devLink`, so the devnet can be driven without a mailbox.
+   */
+  const devLink = (token: string) => (d.mailTransport === 'capture' ? { devLink: inviteLink(d.appOrigin, token) } : {});
 
   // One budget for both invitation routes (m-1). The plugin's decorator exists once the plugin has loaded, which is
   // after this runs in server.ts, so the shared handler is made on the first request; without the plugin the routes
@@ -118,8 +122,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
       });
       // Returned to the inviter's UI. The invitation email is queued when the first deal naming the invitee exists, or
       // at once for a re-invite when a deal already does.
-      const { link: l, ...dev } = links(inv.token);
-      return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, link: l, emailQueued: !!(inv as any).emailQueued, ...dev });
+      return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, emailQueued: !!(inv as any).emailQueued, ...devLink(inv.token) });
     } catch (e) {
       return sendInviteError(reply, e);
     }
@@ -132,7 +135,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
     return invite(req, reply, role);
   });
 
-  // The old seller invitation: role SELLER, the same body as before plus emailQueued.
+  // The old seller invitation: role SELLER. Its body is userId, name, email and emailQueued: no link any more (D3).
   app.post('/v1/sellers/invite', { preHandler: [d.requireAuth, inviteBudget] }, async (req, reply) => invite(req, reply, 'SELLER'));
 
   // Typing an email in the counterparty picker (D2). A POST, so the address is never in a URL; rate limited.
@@ -148,8 +151,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
     return reply.send(out);
   });
 
-  // The inviter resends their invitation (D7): a new link, the old one void, emailed at once when a deal names the
-  // invitee (else with the first deal that does).
+  // The inviter resends their invitation (D7): a new link, the old one void, emailed to the invitee at once.
   app.post('/v1/counterparties/invite/:userId/resend', { preHandler: d.requireAuth, config: COUNTERPARTY_RATE_LIMITS.resend }, async (req, reply) => {
     const u = (req as any).user;
     const { userId } = req.params as any;
@@ -158,10 +160,10 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
     }
     try {
       const out = await repo.resendInvite(u.userId, userId);
-      const { link: l, ...dev } = links(out.token);
+      // The new link goes to the invitee by email; the inviter never gets a live one.
       return reply.send({
-        userId: out.userId, link: l, emailQueued: !!out.emailQueued, expiresAt: out.expiresAt,
-        resendsLeft: Math.max(0, MAX_RESENDS - out.resendCount), ...dev,
+        userId: out.userId, emailQueued: !!out.emailQueued, expiresAt: out.expiresAt,
+        resendsLeft: Math.max(0, MAX_RESENDS - out.resendCount), ...devLink(out.token),
       });
     } catch (e) {
       return sendInviteError(reply, e);

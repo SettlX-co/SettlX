@@ -170,7 +170,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
       const r = await api.inviteSeller({ name: inviteForm.name.trim(), email: inviteForm.email.trim(), productTypes: inviteProductTypes });
       await loadContacts();
       setInviteCreatedId(r.userId);
-      setInviteLink(r.link);
+      setInviteLink(r.devLink ?? '');
     } catch (e: any) {
       setInviteErr(e.message);
     } finally {
@@ -440,7 +440,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
 
           {inviteErr && <p className="text-red-600 dark:text-red-400 text-sm">{inviteErr}</p>}
 
-          {!inviteLink ? (
+          {!inviteCreatedId ? (
             <div className="flex gap-3">
               <button onClick={sendInvite}
                 disabled={inviteBusy || !inviteForm.name.trim() || !inviteForm.email.trim()}
@@ -450,11 +450,11 @@ export function Deals({ onOpen, onVerify, onGo }: {
           ) : (
             <div className="space-y-3">
               <p className="text-emerald-700 dark:text-emerald-300 text-sm">{t('deals.sellerCreated')}</p>
-              <div className="flex gap-2">
+              {inviteLink && <div className="flex gap-2">
                 <input readOnly className="field flex-1 font-mono text-xs" value={inviteLink} />
                 <button onClick={() => navigator.clipboard.writeText(inviteLink)}
                   className="text-gold hover:text-gold-soft text-sm px-2">{t('common.copy')}</button>
-              </div>
+              </div>}
               <button onClick={() => closeInvite(inviteCreatedId)} className="btn-gold">{t('common.done')}</button>
             </div>
           )}

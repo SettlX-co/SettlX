@@ -5,7 +5,11 @@
 export interface InviteEmailInput {
   inviterName: string;
   role: 'SELLER' | 'BUYER';
-  dealRef: string;
+  /**
+   * The deal the invitee is named in. Absent when no deal can name them before they register (a trader's end buyer, a
+   * secure inviter's seller): the email then has no reference line.
+   */
+  dealRef?: string | null;
   link: string;
   expiresAt: Date | string;
 }
@@ -27,13 +31,13 @@ export function inviteEmail(i: InviteEmailInput): { subject: string; text: strin
   const expires = day(i.expiresAt);
   // A subject is one plain-text line: a name with a line break must not add a header.
   const subject = `${i.inviterName.replace(/[\r\n]+/g, ' ').trim()} invited you to deal on SettlX`;
+  const ref = i.dealRef ? String(i.dealRef) : null;
   const text = [
     `${i.inviterName} invited you to deal on SettlX.`,
     '',
-    `Deal reference: ${i.dealRef}`,
-    `Your role: ${role}`,
+    ...(ref ? [`Deal reference: ${ref}`, `Your role: ${role}`] : [`You will deal on SettlX as a ${role}.`]),
     '',
-    'Register to see the deal and respond to it:',
+    ref ? 'Register to see the deal and respond to it:' : 'Register to start:',
     i.link,
     '',
     `This invitation expires on ${expires}.`,
@@ -43,7 +47,9 @@ export function inviteEmail(i: InviteEmailInput): { subject: string; text: strin
   const html = [
     '<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#111;line-height:1.5">',
     `<p><strong>${esc(i.inviterName)}</strong> invited you to deal on SettlX.</p>`,
-    `<p>Deal reference: <strong>${esc(i.dealRef)}</strong><br>Your role: <strong>${role}</strong></p>`,
+    ref
+      ? `<p>Deal reference: <strong>${esc(ref)}</strong><br>Your role: <strong>${role}</strong></p>`
+      : `<p>You will deal on SettlX as a <strong>${role}</strong>.</p>`,
     `<p><a href="${esc(i.link)}" style="display:inline-block;padding:10px 18px;background:#0b5fff;color:#fff;text-decoration:none;border-radius:6px">Register</a></p>`,
     `<p style="font-size:13px;color:#555">If the button does not work, open this link: ${esc(i.link)}</p>`,
     `<p style="font-size:13px;color:#555">This invitation expires on ${esc(expires)}. If you were not expecting it, you can ignore this email.</p>`,

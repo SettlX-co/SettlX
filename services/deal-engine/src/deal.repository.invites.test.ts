@@ -245,8 +245,10 @@ describe('a re-invite of an address the same inviter invited is a resend', () =>
     selectResults.push([{ n: 0 }]);
     selectResults.push([before]);
     const out = await invite({ role: 'BUYER' });
-    expect(out).toMatchObject({ userId: THEM, reused: true, role: 'BUYER', name: 'Ada' });
-    expect(inserted).toEqual([]);
+    expect(out).toMatchObject({ userId: THEM, reused: true, role: 'BUYER', name: 'Ada', emailQueued: true });
+    // No new invitation or contact: only the reissued link's email, queued at once (a re-invite is a resend).
+    expect(inserted.map((i) => i.table)).toEqual(['outboundEmails']);
+    expect(inserted[0].v.dedupeKey).toBe(`invite:${before.id}:2`);
     const set = updates.find((u) => u.table === 'sellerInvites')!.set;
     expect(set).toMatchObject({ status: 'PENDING', resendCount: 2, emailQueuedAt: null, role: 'BUYER' });
     expect(set.lastSentAt).toBeInstanceOf(Date);

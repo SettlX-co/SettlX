@@ -19,6 +19,30 @@ describe('inviteEmail', () => {
     expect(inviteEmail({ ...base, role: 'BUYER' }).text).toContain('buyer');
   });
 
+  it('with a reference: names the deal and invites to respond to it', () => {
+    const m = inviteEmail(base);
+    expect(m.text).toContain('Deal reference: DL-2026-0042');
+    expect(m.html).toContain('Deal reference: <strong>DL-2026-0042</strong>');
+    expect(m.text).toContain('Register to see the deal and respond to it:');
+  });
+
+  it('without a reference (no deal can name the invitee yet): no reference line, and the role says what they will be', () => {
+    for (const dealRef of [undefined, null, '']) {
+      const m = inviteEmail({ ...base, role: 'BUYER', dealRef });
+      for (const body of [m.text, m.html]) {
+        expect(body).not.toMatch(/Deal reference/);
+        expect(body).not.toMatch(/undefined|null/);
+        expect(body).toContain(base.link);
+        expect(body).toContain('3 December 2026');
+      }
+      expect(m.text).toContain('You will deal on SettlX as a buyer.');
+      expect(m.html).toContain('You will deal on SettlX as a <strong>buyer</strong>.');
+      expect(m.text).not.toContain('see the deal');
+      expect(m.text).toContain('Register to start:');
+    }
+    expect(inviteEmail({ ...base, dealRef: undefined }).text).toContain('You will deal on SettlX as a seller');
+  });
+
   it('escapes the inviter name and every other value in the HTML', () => {
     const m = inviteEmail({
       ...base, inviterName: '<script>alert(1)</script>', dealRef: '"><img src=x onerror=1>',

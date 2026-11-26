@@ -188,3 +188,12 @@ export function waitingInviteView(
     ? { status, resendsLeft, resendAvailableAt: at.toISOString() }
     : { status, resendsLeft };
 }
+
+/**
+ * Whether the invitation is emailed when it is made, without a deal reference, rather than with the first deal
+ * naming the invitee: no deal can name a trader's end buyer (a BUYER), nor a secure inviter's seller (their deal is
+ * refused as SECURE_PENDING_FOR_SELLER), before they register. A plain seller's waits for the deal and its reference.
+ */
+export function emailedAtInvite(role: InviteRole, forMode: string | null | undefined): boolean {
+  return role === 'BUYER' || forMode === 'SECURE';
+}

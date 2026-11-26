@@ -68,11 +68,12 @@ async function call(deps: CounterpartyRouteDeps, method: 'GET' | 'POST', url: st
 }
 
 describe('POST /v1/counterparties/invite', () => {
-  it('a buyer invites a seller: the invitation is answered with its link and no email queued', async () => {
+  it('a buyer invites a seller: the reply never carries the link (the invitee credential), and no email is queued yet', async () => {
     const h = harness();
     const res = await call(h.deps, 'POST', '/v1/counterparties/invite', { email: ' Ada@Example.com ', name: 'Ada', role: 'SELLER' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', link: 'https://app.example/register?token=tok', emailQueued: false });
+    expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', emailQueued: false });
+    expect(res.body).not.toContain('tok');
     expect(h.calls[0]).toEqual(['inviteCounterparty', expect.objectContaining({ email: 'ada@example.com', role: 'SELLER', invitedBy: ME, forMode: 'PUBLIC' })]);
   });
 
@@ -82,7 +83,7 @@ describe('POST /v1/counterparties/invite', () => {
       expect(res.json().devLink).toBeUndefined();
     }
     const cap = await call(harness({ mailTransport: 'capture' }).deps, 'POST', '/v1/counterparties/invite', { email: 'ada@example.com', name: 'Ada', role: 'SELLER' });
-    expect(cap.json()).toMatchObject({ devLink: 'https://app.example/register?token=tok', link: 'https://app.example/register?token=tok' });
+    expect(cap.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', emailQueued: false, devLink: 'https://app.example/register?token=tok' });
     const old = await call(harness({ mailTransport: 'capture' }).deps, 'POST', '/v1/sellers/invite', { email: 'ada@example.com', name: 'Ada' });
     expect(old.json().devLink).toBe('https://app.example/register?token=tok');
   });
@@ -133,11 +134,11 @@ describe('POST /v1/counterparties/invite', () => {
 });
 
 describe('POST /v1/sellers/invite (the seller alias)', () => {
-  it('keeps its body and adds emailQueued', async () => {
+  it('answers userId, name, email and emailQueued, never the link', async () => {
     const h = harness();
     const res = await call(h.deps, 'POST', '/v1/sellers/invite', { email: 'ada@example.com', name: 'Ada', productTypes: ['steel', 3] });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', link: 'https://app.example/register?token=tok', emailQueued: false });
+    expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', emailQueued: false });
     expect(h.calls[0][1]).toMatchObject({ role: 'SELLER', productTypes: ['steel'] });
   });
 
@@ -183,8 +184,8 @@ describe('POST /v1/counterparties/invite/:userId/resend', () => {
     const h = harness();
     const res = await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ userId: THEM, link: 'https://app.example/register?token=tok2', emailQueued: true, resendsLeft: 2 });
-    expect(res.json().devLink).toBeUndefined();
+    expect(res.json()).toEqual({ userId: THEM, emailQueued: true, expiresAt: EXPIRES.toISOString(), resendsLeft: 2 });
+    expect(res.body).not.toContain('tok2');
     expect(h.calls).toEqual([['resend', ME, THEM]]);
   });
 

@@ -485,7 +485,9 @@ async function main() {
     createDeal(secBuyer, inv.userId, { rail: 'CRYPTO' }));
   let contact = (await secBuyer.call('GET', '/v1/contacts')).find((x: any) => x.userId === inv.userId);
   check('the buyer sees the invitee pending secure', contact?.pendingSecure === true && contact?.mode === 'PUBLIC' && contact?.registered === false, JSON.stringify(contact));
-  const token = new URL(inv.link).searchParams.get('token')!;
+  // The link is emailed to the invitee; the devnet captures mail, so the reply carries it as devLink.
+  if (!inv.devLink) throw new Error('the invite reply has no devLink: run the devnet with MAIL_TRANSPORT=capture');
+  const token = new URL(inv.devLink).searchParams.get('token')!;
   const password = randomBytes(18).toString('base64url');
   await answer(null, 'POST', '/v1/sellers/register', { token, password });
   const invitee = await login(inviteEmail, password, inv.userId);

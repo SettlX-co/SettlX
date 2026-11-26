@@ -237,8 +237,18 @@ describe('a failure to queue', () => {
   });
 
   it('a failure reading the invitations does not fail the deal either', async () => {
-    jest.spyOn(repo as any, 'queueInviteEmailsForDeal').mockRejectedValueOnce(new Error('boom'));
+    jest.spyOn(repo as any, 'queueInviteEmailsForDealOrThrow').mockRejectedValueOnce(new Error('boom'));
     await expect(createDeal()).resolves.toMatchObject({ reference: 'SX-261126-K7J2' });
+  });
+
+  it('a deal whose email was already queued (a concurrent deal) does not overwrite the reference that email names', async () => {
+    selects.sellerInvites = [[await storedInvite()]];
+    selects.outboundEmails = [[{ id: 'already-queued' }]];
+    await createDeal();
+    expect(outbox()).toHaveLength(0);
+    const [marked] = inviteUpdates();
+    expect(marked.set).toMatchObject({ mailToken: null });
+    expect('dealRef' in marked.set).toBe(false);
   });
 });
 
@@ -276,16 +286,33 @@ describe('resending', () => {
     expect((await opened(outbox()[0].v)).textBody).toContain('Deal reference: SX-LATEST-9');
   });
 
-  it('with no deal yet, queues nothing and keeps the new token sealed for the first deal', async () => {
+  it('with no deal reference at all, queues the email without a reference', async () => {
     selects.sellerInvites = [[await storedInvite({ lastSentAt: new Date(Date.now() - 2 * DAY), mailToken: null })]];
     const out = await repo.resendInvite(BUYER, INVITEE);
-    expect(out.emailQueued).toBe(false);
-    expect(outbox()).toHaveLength(0);
-    const [reissue] = inviteUpdates();
-    expect(reissue.set.emailQueuedAt).toBeNull();
-    const back = await openRow(keys(), 'seller_invites', { id: INVITE_ID, userId: INVITEE, mailToken: reissue.set.mailToken });
-    expect(back!.mailToken).toBe(out.token);
+    expect(out.emailQueued).toBe(true);
+    expect(outbox()).toHaveLength(1);
+    expect(outbox()[0].v.dedupeKey).toBe(`invite:${INVITE_ID}:1`);
+    const mail = await opened(outbox()[0].v);
+    expect(mail.textBody).not.toContain('Deal reference');
+    expect(mail.textBody).toContain('You will deal on SettlX as a seller.');
+    expect(tokenOf(mail.textBody)).toBe(out.token);
+    const [reissue, marked] = inviteUpdates();
+    expect(reissue.set.tokenDigest).toBe(await tokenDigest(keys(), out.token));
+    expect(marked.set).toMatchObject({ mailToken: null });
+    expect('dealRef' in marked.set).toBe(false);
     nothingInTheClear(out.token, EMAIL);
+  });
+
+  it('a resend whose email is already queued under its dedupe key sends nothing twice and still marks the invitation', async () => {
+    selects.sellerInvites = [[await storedInvite({ dealRef: 'SX-OLD-1', lastSentAt: new Date(Date.now() - 2 * DAY), mailToken: null })]];
+    selects.outboundEmails = [[{ id: 'already-queued' }]];
+    const out = await repo.resendInvite(BUYER, INVITEE);
+    expect(out.emailQueued).toBe(true);
+    expect(outbox()).toHaveLength(0);
+    const [, marked] = inviteUpdates();
+    // The queued email was built by an earlier call: its reference is not this call's to record (review m-1).
+    expect(marked.set).toMatchObject({ mailToken: null });
+    expect('dealRef' in marked.set).toBe(false);
   });
 
   it('an expired invitation can be resent and is mailed again', async () => {
@@ -305,6 +332,93 @@ describe('resending', () => {
     expect(out.emailQueued).toBe(false);
     expect(inviteUpdates()).toHaveLength(1);
     nothingInTheClear(EMAIL, out.token);
+  });
+});
+
+describe('an invitation no deal can name before the invitee registers (emailed at invite time)', () => {
+  beforeEach(() => {
+    jest.spyOn(repo, 'findOperatorByEmail').mockResolvedValue(null as any);
+    jest.spyOn(repo, 'findCustomerByEmail').mockResolvedValue(null as any);
+    jest.spyOn(repo, 'provisionWalletForUser').mockResolvedValue('GPUBLICKEY');
+  });
+  const inviteNew = (over: Record<string, any>) => {
+    selects.sellerInvites = [[{ n: 0 }], []];
+    return repo.inviteCounterparty({ email: EMAIL, name: 'Ada', role: 'SELLER', invitedBy: BUYER, ...over } as any);
+  };
+
+  it('a trader inviting an end buyer: one email now, without a reference, and the invitation marked', async () => {
+    const out = await inviteNew({ role: 'BUYER', forMode: 'PUBLIC' });
+    expect(out.emailQueued).toBe(true);
+    expect(outbox()).toHaveLength(1);
+    const row = inserted.find((i) => i.table === 'sellerInvites')!.v;
+    expect(outbox()[0].v.dedupeKey).toBe(`invite:${row.id}:0`);
+    const mail = await opened(outbox()[0].v);
+    expect(mail.toEmail).toBe(EMAIL);
+    expect(mail.textBody).not.toContain('Deal reference');
+    expect(mail.textBody).toContain('You will deal on SettlX as a buyer.');
+    expect(tokenOf(mail.textBody)).toBe(out.token);
+    const [marked] = inviteUpdates();
+    expect(marked.set).toMatchObject({ mailToken: null });
+    expect(marked.set.emailQueuedAt).toBeInstanceOf(Date);
+    expect('dealRef' in marked.set).toBe(false);
+    nothingInTheClear(EMAIL, out.token);
+  });
+
+  it('a secure inviter inviting a seller (their deal waits for SettlX): one email now', async () => {
+    const out = await inviteNew({ role: 'SELLER', forMode: 'SECURE' });
+    expect(out.emailQueued).toBe(true);
+    expect(outbox()).toHaveLength(1);
+    expect((await opened(outbox()[0].v)).textBody).toContain('You will deal on SettlX as a seller.');
+  });
+
+  it('a plain seller invitation: nothing until the deal exists', async () => {
+    const out = await inviteNew({ role: 'SELLER', forMode: 'PUBLIC' });
+    expect(out.emailQueued).toBe(false);
+    expect(outbox()).toHaveLength(0);
+    expect(inviteUpdates()).toHaveLength(0);
+  });
+
+  it('a failure to queue at invite time still answers the invitation, unqueued, and logs nothing personal', async () => {
+    failInsert.outboundEmails = new Error(`no ${EMAIL}`);
+    const out = await inviteNew({ role: 'BUYER' });
+    expect(out.emailQueued).toBe(false);
+    expect(inviteUpdates()).toHaveLength(0);
+    nothingInTheClear(EMAIL, out.token);
+  });
+
+  it('a re-invite of an invitation already mailed under the same dedupe key does not send it twice', async () => {
+    // The reissue moves the count to 1; an email already queued as invite:<id>:1 (an earlier call whose mark failed)
+    // is the one email of that token.
+    selects.sellerInvites = [[{ n: 0 }], [await storedInvite({ role: 'BUYER', lastSentAt: new Date(Date.now() - 2 * DAY), mailToken: null })]];
+    selects.outboundEmails = [[{ id: 'already-queued' }]];
+    const out = await repo.inviteCounterparty({ email: EMAIL, name: 'Ada', role: 'BUYER', invitedBy: BUYER } as any);
+    expect(out.reused).toBe(true);
+    expect(out.emailQueued).toBe(true);
+    expect(outbox()).toHaveLength(0);
+  });
+});
+
+describe('the opt-out of the hook in create (routes with later steps that can fail)', () => {
+  it('create with queueInviteEmail: false reads no invitation and queues nothing', async () => {
+    selects.sellerInvites = [[await storedInvite()]];
+    await repo.create({
+      reference: 'SX-B2B-1', buyerId: BUYER, sellerId: INVITEE, fundingCurrency: 'USDC', payoutCurrency: 'USDC',
+      totalAmount: '1', feeBps: 0, feeAmount: '0', fundedAmount: '1', context: {} as any, privacy: 'SECURE', rail: 'CRYPTO',
+    } as any, { queueInviteEmail: false });
+    expect(log).not.toContain('select sellerInvites');
+    expect(outbox()).toHaveLength(0);
+  });
+
+  it('the route then queues it itself, and that call never throws', async () => {
+    selects.sellerInvites = [[await storedInvite()]];
+    await repo.queueInviteEmailsForDeal({ id: 'd', reference: 'SX-B2B-1', buyerId: BUYER, sellerId: INVITEE });
+    expect(outbox()).toHaveLength(1);
+    expect((await opened(outbox()[0].v)).textBody).toContain('Deal reference: SX-B2B-1');
+
+    jest.spyOn(repo as any, 'inviterDisplayName').mockRejectedValueOnce(new Error(`boom ${EMAIL}`));
+    selects.sellerInvites = [[await storedInvite({ id: 'aaaaaaaa-1c5e-4b8a-9f4e-2f7b5a1d3c93' })]];
+    await expect(repo.queueInviteEmailsForDeal({ id: 'd2', reference: 'SX-B2B-2', buyerId: BUYER, sellerId: INVITEE })).resolves.toBeUndefined();
+    nothingInTheClear(EMAIL);
   });
 });
 

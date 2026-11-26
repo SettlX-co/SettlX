@@ -140,7 +140,8 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
           // The trader buys: their country is the one the sale's seller was given.
           buyerCountry: sale.sellerCountry ?? undefined, sellerCountry: supplierCountry, governingLawCountry: supplierCountry,
           hsCode: sale.hsCode ?? undefined, originCountry: sale.originCountry ?? undefined, destinationCountry: sale.destinationCountry ?? undefined,
-        });
+        // An invited supplier's email names this purchase: it is queued below, once the purchase can no longer be cancelled here.
+        }, { queueInviteEmail: false });
         break;
       } catch (e) {
         if (pgErrorCode(e) !== '23505' || attempt >= 5) throw e;
@@ -155,6 +156,8 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
     }
     // Both deals in one line: the platform log only, never either deal's own history (each party reads theirs).
     await d.repo.recordAudit(null, actorOf(u), 'B2B_LINKED', { saleDealId: sale.id, purchaseDealId: purchase.id, traderId: u.userId, b2bFeeBps });
+    // The link stands: the purchase is the deal the invitation email of an invited supplier may name (never throws).
+    await d.repo.queueInviteEmailsForDeal(purchase);
     return reply.code(201).send(await d.repo.get(purchase.id));
   });
 

@@ -7726,7 +7726,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         rail: 'CRYPTO',
         context: { chain: 'securex' } as any,
         settlementChain: 'securex',
-      });
+      // An invitation email naming this deal is queued only once it is on chain (below): a failure before that
+      // leaves an orphan DRAFT, which no email must name.
+      }, { queueInviteEmail: false });
       // Paid in one release of the whole price: milestone 1, which the
       // release relay below takes as the only release this deal has.
       await repo.replaceMilestones(row.id, [{ seq: 1, title: 'Settlement', pct: 100 }]);
@@ -7757,6 +7759,8 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
       // same meaning -- "which on-chain thing is this row".
       await repo.attachSecurexEscrow(row.id, cfg.escrow, chainDealId);
       await repo.recordAudit(row.id, u.userId, 'SECUREX_DEAL_CREATED', { dealId: chainDealId, txHash });
+      // The deal is recorded, has its milestone and is on chain: the email of a pending invitee may name it (never throws).
+      await repo.queueInviteEmailsForDeal(row as any);
     }
     return reply.code(201).send({
       txHash, dealId: chainDealId, dealRowId: row!.id,
