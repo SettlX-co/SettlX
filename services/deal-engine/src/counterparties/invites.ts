@@ -161,3 +161,30 @@ export function classifyLookup<C>(i: {
   }
   return { kind: 'invitable' };
 }
+
+/** The invitation link: the register page on the app's origin, carrying the token (D4). */
+export function inviteLink(appOrigin: string, token: string): string {
+  return `${appOrigin.replace(/\/+$/, '')}/register?token=${token}`;
+}
+
+/** What the inviter's deal view shows of a counterparty still invited (D7). No mode, address or token. */
+export interface WaitingInvite { status: 'PENDING' | 'EXPIRED'; resendsLeft: number; resendAvailableAt?: string }
+
+/**
+ * The deal view's `counterpartyInvite` for `viewer`: only the inviter sees it, and only while the invitation is
+ * PENDING or EXPIRED. `resendAvailableAt` is given while a resend is left and not yet allowed.
+ */
+export function waitingInviteView(
+  inv: { invitedBy: string | null; status: string; expiresAt: Date | string; resendCount?: number | null;
+    lastSentAt?: Date | string | null; emailQueuedAt?: Date | string | null } | null | undefined,
+  viewer: string, now = new Date(),
+): WaitingInvite | null {
+  if (!inv || !inv.invitedBy || inv.invitedBy !== viewer) return null;
+  const status = inviteStatus(inv, now);
+  if (status !== 'PENDING' && status !== 'EXPIRED') return null;
+  const resendsLeft = Math.max(0, MAX_RESENDS - (inv.resendCount ?? 0));
+  const at = resendsLeft > 0 ? resendAvailableAt({ lastSentAt: inv.lastSentAt ?? null, emailQueuedAt: inv.emailQueuedAt ?? null }) : null;
+  return at && at.getTime() > now.getTime()
+    ? { status, resendsLeft, resendAvailableAt: at.toISOString() }
+    : { status, resendsLeft };
+}

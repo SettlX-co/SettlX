@@ -3,8 +3,9 @@ import type { DealRepository } from '../deal.repository';
 import { UUID_RE } from '../modes-guards';
 import {
   AcceptRefused, INVALID_INVITE_MESSAGE, INVITE_NOT_FOUND, InviteError, MAX_RESENDS, NOT_INVITABLE, acceptRails,
-  inviteRoleRefusal, normaliseInviteEmail, parseInviteRole, type InviteRole,
+  inviteLink, inviteRoleRefusal, normaliseInviteEmail, parseInviteRole, type InviteRole,
 } from './invites';
+import type { MailTransport } from '../mail/sender';
 
 type Guard = (req: any, reply: any) => Promise<any>;
 
@@ -27,6 +28,8 @@ export interface CounterpartyRouteDeps {
   hashPassword: (password: string) => Promise<string>;
   /** Where the register page lives: links are `${appOrigin}/register?token=…`. */
   appOrigin: string;
+  /** mailConfig(env).transport: under 'capture' (the devnet) the replies also carry the link as `devLink`. */
+  mailTransport: MailTransport;
 }
 
 /** The signed-in user's bucket, run after requireAuth (the preHandler hook), so it is never only the IP. */
@@ -34,15 +37,25 @@ const perUser = (req: any) => (req.user?.userId ? `user:${req.user.userId}` : re
 
 /**
  * The routes' rate limits (@fastify/rate-limit, registered `global: false` in server.ts, so a route opts in by its
- * `config`). The authenticated ones are keyed per signed-in user, not per IP: behind a proxy every user shares one
- * IP, and one user may use many. The invitation routes answer whether an address is invitable as surely as the
- * lookup does, so they are limited at least as tightly. The public ones (the token view and the accept, which hashes
- * a password and creates an account) are limited like self-registration: 5 an hour per IP.
+ * `config`, and each route's `config` limit has a store of its own). The authenticated ones are keyed per signed-in
+ * user, not per IP: behind a proxy every user shares one IP, and one user may use many.
+ *
+ * - invite: the two invitation routes (POST /v1/counterparties/invite and its alias POST /v1/sellers/invite) answer
+ *   whether an address is invitable as surely as the lookup does, so they share ONE budget per user, tighter than the
+ *   lookup's. They take it through one handler made with `app.rateLimit` (one store), not a `config` each.
+ * - resend: by user id, not by address, so it reveals nothing about an address; its own budget.
+ * - view: the public token views. A person reloads the register page, and several invitees may share an address
+ *   (an office NAT), so 30 per 15 minutes per IP; that is still nothing against guessing a 192-bit token.
+ * - accept: the public accepts hash a password and create an account, so they are limited like
+ *   self-registration: 5 an hour per IP. Each route's limit is its own: viewing the invitation never uses up the
+ *   accept.
  */
 export const COUNTERPARTY_RATE_LIMITS = {
   lookup: { rateLimit: { max: 30, timeWindow: '15 minutes', hook: 'preHandler' as const, keyGenerator: perUser } },
-  invite: { rateLimit: { max: 20, timeWindow: '15 minutes', hook: 'preHandler' as const, keyGenerator: perUser } },
-  public: { rateLimit: { max: 5, timeWindow: '1 hour', keyGenerator: (req: any) => req.ip } },
+  invite: { max: 20, timeWindow: '15 minutes', keyGenerator: perUser },
+  resend: { rateLimit: { max: 20, timeWindow: '15 minutes', hook: 'preHandler' as const, keyGenerator: perUser } },
+  view: { rateLimit: { max: 30, timeWindow: '15 minutes', keyGenerator: (req: any) => req.ip } },
+  accept: { rateLimit: { max: 5, timeWindow: '1 hour', keyGenerator: (req: any) => req.ip } },
 };
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -59,11 +72,27 @@ const notInvitable = (reply: any) => reply.code(NOT_INVITABLE.status).send({ err
  * Inviting a counterparty by email (docs/superpowers/specs/2026-11-26-invite-by-email-design.md): the picker's lookup,
  * the invitation of a SELLER or a BUYER, its resend, and the invitee's side (the token's view and the accept, which
  * signs them in). The old seller routes stay as aliases. No reply, log or audit row here holds an address the caller
- * did not type themself; nothing is emailed here (the email goes out when the first deal naming the invitee exists).
+ * did not type themself. The invitation email is queued by the repository: when the first deal naming the invitee
+ * exists (DealRepository.create), or at once on a resend or re-invite when a deal already names them.
  */
 export function registerCounterpartyRoutes(app: FastifyInstance, d: CounterpartyRouteDeps) {
   const { repo } = d;
-  const link = (token: string) => `${d.appOrigin}/register?token=${token}`;
+  const link = (token: string) => inviteLink(d.appOrigin, token);
+  /** The link as a reply carries it, and again as `devLink` when the engine captures mail instead of sending it. */
+  const links = (token: string) => (d.mailTransport === 'capture' ? { link: link(token), devLink: link(token) } : { link: link(token) });
+
+  // One budget for both invitation routes (m-1). The plugin's decorator exists once the plugin has loaded, which is
+  // after this runs in server.ts, so the shared handler is made on the first request; without the plugin the routes
+  // refuse to run rather than go unlimited.
+  let inviteLimiter: ((req: any, reply: any) => Promise<unknown>) | null = null;
+  const inviteBudget = async (req: any, reply: any) => {
+    if (!inviteLimiter) {
+      const make = (app as any).rateLimit;
+      if (typeof make !== 'function') throw new Error('@fastify/rate-limit is not registered');
+      inviteLimiter = make(COUNTERPARTY_RATE_LIMITS.invite) as (req: any, reply: any) => Promise<unknown>;
+    }
+    return inviteLimiter(req, reply);
+  };
 
   /** The shared invitation: the role checks, the repository, the reply. `role` was parsed by the caller. */
   async function invite(req: any, reply: any, role: InviteRole) {
@@ -87,22 +116,24 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
         email, name, role, invitedBy: u.userId, forMode: inviter?.mode,
         productTypes: Array.isArray(productTypes) ? productTypes.filter((p: unknown) => typeof p === 'string') : undefined,
       });
-      // Returned to the inviter's UI; the invitation email itself is queued when the deal naming the invitee exists.
-      return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, link: link(inv.token), emailQueued: false });
+      // Returned to the inviter's UI. The invitation email is queued when the first deal naming the invitee exists, or
+      // at once for a re-invite when a deal already does.
+      const { link: l, ...dev } = links(inv.token);
+      return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, link: l, emailQueued: !!(inv as any).emailQueued, ...dev });
     } catch (e) {
       return sendInviteError(reply, e);
     }
   }
 
   // A buyer or a trader invites a seller (a supplier); only a trader invites a buyer (D3).
-  app.post('/v1/counterparties/invite', { preHandler: d.requireAuth, config: COUNTERPARTY_RATE_LIMITS.invite }, async (req, reply) => {
+  app.post('/v1/counterparties/invite', { preHandler: [d.requireAuth, inviteBudget] }, async (req, reply) => {
     const role = parseInviteRole((req.body as any)?.role);
     if (!role) return reply.code(400).send({ error: 'role must be SELLER or BUYER' });
     return invite(req, reply, role);
   });
 
   // The old seller invitation: role SELLER, the same body as before plus emailQueued.
-  app.post('/v1/sellers/invite', { preHandler: d.requireAuth, config: COUNTERPARTY_RATE_LIMITS.invite }, async (req, reply) => invite(req, reply, 'SELLER'));
+  app.post('/v1/sellers/invite', { preHandler: [d.requireAuth, inviteBudget] }, async (req, reply) => invite(req, reply, 'SELLER'));
 
   // Typing an email in the counterparty picker (D2). A POST, so the address is never in a URL; rate limited.
   app.post('/v1/counterparties/lookup', { preHandler: d.requireAuth, config: COUNTERPARTY_RATE_LIMITS.lookup }, async (req, reply) => {
@@ -117,8 +148,9 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
     return reply.send(out);
   });
 
-  // The inviter resends their invitation (D7): a new link, the old one void.
-  app.post('/v1/counterparties/invite/:userId/resend', { preHandler: d.requireAuth, config: COUNTERPARTY_RATE_LIMITS.invite }, async (req, reply) => {
+  // The inviter resends their invitation (D7): a new link, the old one void, emailed at once when a deal names the
+  // invitee (else with the first deal that does).
+  app.post('/v1/counterparties/invite/:userId/resend', { preHandler: d.requireAuth, config: COUNTERPARTY_RATE_LIMITS.resend }, async (req, reply) => {
     const u = (req as any).user;
     const { userId } = req.params as any;
     if (u?.role !== 'CUSTOMER' || !u.userId || !UUID_RE.test(String(userId))) {
@@ -126,9 +158,10 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
     }
     try {
       const out = await repo.resendInvite(u.userId, userId);
+      const { link: l, ...dev } = links(out.token);
       return reply.send({
-        userId: out.userId, link: link(out.token), emailQueued: false, expiresAt: out.expiresAt,
-        resendsLeft: Math.max(0, MAX_RESENDS - out.resendCount),
+        userId: out.userId, link: l, emailQueued: !!out.emailQueued, expiresAt: out.expiresAt,
+        resendsLeft: Math.max(0, MAX_RESENDS - out.resendCount), ...dev,
       });
     } catch (e) {
       return sendInviteError(reply, e);
@@ -136,7 +169,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
   });
 
   // Public: what the register page shows the holder of the token (D6, D9).
-  app.get('/v1/counterparties/invite/:token', { config: COUNTERPARTY_RATE_LIMITS.public }, async (req, reply) => {
+  app.get('/v1/counterparties/invite/:token', { config: COUNTERPARTY_RATE_LIMITS.view }, async (req, reply) => {
     const view = await repo.inviteView(String((req.params as any).token));
     if (!view) return reply.code(404).send({ error: INVALID_INVITE_MESSAGE });
     const { dealRef, ...rest } = view;
@@ -144,7 +177,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
   });
 
   // Public, kept: validate a token for the old register page.
-  app.get('/v1/sellers/invite/:token', { config: COUNTERPARTY_RATE_LIMITS.public }, async (req, reply) => {
+  app.get('/v1/sellers/invite/:token', { config: COUNTERPARTY_RATE_LIMITS.view }, async (req, reply) => {
     const inv: any = await repo.getInvite((req.params as any).token);
     if (!inv || inv.status !== 'PENDING' || new Date(inv.expiresAt) < new Date()) {
       return reply.code(404).send({ error: 'invalid or expired invite' });
@@ -182,7 +215,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
   }
 
   // Public: the invitee sets a password and the rails, and is signed in (D6).
-  app.post('/v1/counterparties/accept', { config: COUNTERPARTY_RATE_LIMITS.public }, async (req, reply) => {
+  app.post('/v1/counterparties/accept', { config: COUNTERPARTY_RATE_LIMITS.accept }, async (req, reply) => {
     const { token, password, rails } = (req.body as any) ?? {};
     if (!token || !password) return reply.code(400).send({ error: 'token and password required' });
     if (String(password).length < MIN_PASSWORD_LENGTH) {
@@ -192,7 +225,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
   });
 
   // Public, kept: the old register page. Answers ok and the email as before, and now the session too.
-  app.post('/v1/sellers/register', { config: COUNTERPARTY_RATE_LIMITS.public }, async (req, reply) => {
+  app.post('/v1/sellers/register', { config: COUNTERPARTY_RATE_LIMITS.accept }, async (req, reply) => {
     const { token, password } = (req.body as any) ?? {};
     if (!token || !password) return reply.code(400).send({ error: 'token and password required' });
     if (String(password).length < MIN_PASSWORD_LENGTH) return reply.code(400).send({ error: 'password too short' });

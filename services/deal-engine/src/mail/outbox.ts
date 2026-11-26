@@ -49,6 +49,8 @@ export interface OutboxStore {
   /** Opened rows, newest last, optionally of one kind. */
   outboundEmails(kind?: string): Promise<OutboundEmail[]>;
   recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown): Promise<void>;
+  /** Blanks the sealed token of invitations that ended without their email (DealRepository); run with each pass. */
+  sweepInviteMailTokens?(): Promise<void>;
 }
 
 /** 1 minute, 5 minutes, 30 minutes, 2 hours, then 6 hours for every later retry. */

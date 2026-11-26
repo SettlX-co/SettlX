@@ -9,7 +9,7 @@ const EXPIRES = new Date('2026-12-03T12:00:00Z');
 
 type Who = { party?: 'BUYER' | 'SELLER'; trader?: boolean; role?: string } | null;
 
-function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
+function harness(over: { user?: Who; repo?: Record<string, unknown>; mailTransport?: 'resend' | 'capture' | 'none' } = {}) {
   const calls: Array<[string, ...unknown[]]> = [];
   const who = over.user === undefined ? { party: 'BUYER' as const } : over.user;
   const repo = {
@@ -21,7 +21,7 @@ function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
     lookupCounterparty: async (viewer: string, email: string) => { calls.push(['lookup', viewer, email]); return { kind: 'invitable' }; },
     resendInvite: async (inviter: string, invitee: string) => {
       calls.push(['resend', inviter, invitee]);
-      return { token: 'tok2', userId: THEM, expiresAt: EXPIRES, resendCount: 1 };
+      return { token: 'tok2', userId: THEM, expiresAt: EXPIRES, resendCount: 1, emailQueued: true };
     },
     inviteView: async (token: string) => (token === 'good'
       ? { email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', dealRef: null }
@@ -53,12 +53,14 @@ function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
     },
     hashPassword: async (p: string) => { calls.push(['hash']); return `hash(${p})`; },
     appOrigin: 'https://app.example',
+    mailTransport: over.mailTransport ?? 'resend',
   } as unknown as CounterpartyRouteDeps;
   return { deps, calls };
 }
 
 async function call(deps: CounterpartyRouteDeps, method: 'GET' | 'POST', url: string, payload?: unknown) {
   const app = Fastify();
+  await app.register(rateLimit, { global: false });
   registerCounterpartyRoutes(app, deps);
   const res = await app.inject({ method, url, payload: payload as any });
   await app.close();
@@ -72,6 +74,22 @@ describe('POST /v1/counterparties/invite', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', link: 'https://app.example/register?token=tok', emailQueued: false });
     expect(h.calls[0]).toEqual(['inviteCounterparty', expect.objectContaining({ email: 'ada@example.com', role: 'SELLER', invitedBy: ME, forMode: 'PUBLIC' })]);
+  });
+
+  it('carries devLink only when the engine captures mail (MAIL_TRANSPORT=capture)', async () => {
+    for (const t of ['resend', 'none'] as const) {
+      const res = await call(harness({ mailTransport: t }).deps, 'POST', '/v1/counterparties/invite', { email: 'ada@example.com', name: 'Ada', role: 'SELLER' });
+      expect(res.json().devLink).toBeUndefined();
+    }
+    const cap = await call(harness({ mailTransport: 'capture' }).deps, 'POST', '/v1/counterparties/invite', { email: 'ada@example.com', name: 'Ada', role: 'SELLER' });
+    expect(cap.json()).toMatchObject({ devLink: 'https://app.example/register?token=tok', link: 'https://app.example/register?token=tok' });
+    const old = await call(harness({ mailTransport: 'capture' }).deps, 'POST', '/v1/sellers/invite', { email: 'ada@example.com', name: 'Ada' });
+    expect(old.json().devLink).toBe('https://app.example/register?token=tok');
+  });
+
+  it('a re-invite that queued the email at once says so', async () => {
+    const h = harness({ repo: { inviteCounterparty: async (input: any) => ({ token: 'tok', userId: THEM, name: input.name, email: input.email, role: input.role, expiresAt: EXPIRES, reused: true, emailQueued: true }) } });
+    expect((await call(h.deps, 'POST', '/v1/counterparties/invite', { email: 'ada@example.com', name: 'Ada', role: 'SELLER' })).json().emailQueued).toBe(true);
   });
 
   it('only a trader invites a buyer', async () => {
@@ -165,8 +183,19 @@ describe('POST /v1/counterparties/invite/:userId/resend', () => {
     const h = harness();
     const res = await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ userId: THEM, link: 'https://app.example/register?token=tok2', emailQueued: false, resendsLeft: 2 });
+    expect(res.json()).toMatchObject({ userId: THEM, link: 'https://app.example/register?token=tok2', emailQueued: true, resendsLeft: 2 });
+    expect(res.json().devLink).toBeUndefined();
     expect(h.calls).toEqual([['resend', ME, THEM]]);
+  });
+
+  it('says when nothing could be queued yet (no deal names the invitee)', async () => {
+    const h = harness({ repo: { resendInvite: async () => ({ token: 'tok2', userId: THEM, expiresAt: EXPIRES, resendCount: 1, emailQueued: false }) } });
+    expect((await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`)).json().emailQueued).toBe(false);
+  });
+
+  it('carries devLink only in capture mode', async () => {
+    const h = harness({ mailTransport: 'capture' });
+    expect((await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`)).json().devLink).toBe('https://app.example/register?token=tok2');
   });
 
   it('answers a refusal with its code', async () => {
@@ -265,10 +294,29 @@ describe('rate limits', () => {
   }
   const OTHER = '1a9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92';
 
+  it('the two invitation routes share one budget per signed-in user', async () => {
+    const app = await limited(harness().deps);
+    const max = COUNTERPARTY_RATE_LIMITS.invite.max;
+    const routes = [
+      ['/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'SELLER' }],
+      ['/v1/sellers/invite', { email: 'a@b.co', name: 'A' }],
+    ] as const;
+    for (let i = 0; i < max; i++) {
+      const [url, payload] = routes[i % 2];
+      expect((await app.inject({ method: 'POST', url, payload })).statusCode).not.toBe(429);
+    }
+    for (const [url, payload] of routes) {
+      const over = await app.inject({ method: 'POST', url, payload });
+      expect(over.statusCode).toBe(429);
+      expect(over.json().code).not.toBe('INVITE_RATE_LIMITED');
+    }
+    // Another user from the same address has their own budget.
+    expect((await app.inject({ method: 'POST', url: routes[1][0], payload: routes[1][1], headers: { 'x-user': OTHER } })).statusCode).not.toBe(429);
+    await app.close();
+  });
+
   it.each([
-    ['POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'SELLER' }, 'invite'],
-    ['POST', '/v1/sellers/invite', { email: 'a@b.co', name: 'A' }, 'invite'],
-    ['POST', `/v1/counterparties/invite/${THEM}/resend`, undefined, 'invite'],
+    ['POST', `/v1/counterparties/invite/${THEM}/resend`, undefined, 'resend'],
     ['POST', '/v1/counterparties/lookup', { email: 'a@b.co', role: 'SELLER' }, 'lookup'],
   ] as const)('%s %s is limited per signed-in user', async (method, url, payload, which) => {
     const app = await limited(harness().deps);
@@ -279,7 +327,6 @@ describe('rate limits', () => {
     const over = await app.inject({ method, url, payload: payload as any });
     expect(over.statusCode).toBe(429);
     expect(over.json().code).not.toBe('INVITE_RATE_LIMITED');
-    // Another user from the same address has their own budget.
     expect((await app.inject({ method, url, payload: payload as any, headers: { 'x-user': OTHER } })).statusCode).not.toBe(429);
     await app.close();
   });
@@ -287,16 +334,35 @@ describe('rate limits', () => {
   it.each([
     ['POST', '/v1/counterparties/accept', { token: 'bad', password: 'longenough' }],
     ['POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' }],
-    ['GET', '/v1/counterparties/invite/bad', undefined],
-    ['GET', '/v1/sellers/invite/bad', undefined],
   ] as const)('%s %s is limited like self-registration', async (method, url, payload) => {
     const app = await limited(harness({ user: null }).deps);
-    const max = COUNTERPARTY_RATE_LIMITS.public.rateLimit.max;
+    const max = COUNTERPARTY_RATE_LIMITS.accept.rateLimit.max;
     expect(max).toBe(5);
     for (let i = 0; i < max; i++) {
       expect((await app.inject({ method, url, payload: payload as any })).statusCode).not.toBe(429);
     }
     expect((await app.inject({ method, url, payload: payload as any })).statusCode).toBe(429);
+    await app.close();
+  });
+
+  it.each([
+    ['/v1/counterparties/invite/good'],
+    ['/v1/sellers/invite/good'],
+  ] as const)('GET %s tolerates a person reloading, and still stops guessing', async (url) => {
+    const { max, timeWindow } = COUNTERPARTY_RATE_LIMITS.view.rateLimit;
+    expect(max).toBe(30);
+    expect(timeWindow).toBe('15 minutes');
+    const app = await limited(harness({ user: null }).deps);
+    for (let i = 0; i < max; i++) expect((await app.inject({ method: 'GET', url })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('viewing the invitation, however often, never uses up the accept', async () => {
+    const app = await limited(harness({ user: null }).deps);
+    for (let i = 0; i < 40; i++) await app.inject({ method: 'GET', url: '/v1/counterparties/invite/good' });
+    const res = await app.inject({ method: 'POST', url: '/v1/counterparties/accept', payload: { token: 'good', password: 'longenough' } });
+    expect(res.statusCode).toBe(200);
     await app.close();
   });
 });

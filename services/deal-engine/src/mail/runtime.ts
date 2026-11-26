@@ -17,6 +17,10 @@ export function mailSenderFor(cfg: MailConfig): MailSender | null {
 export async function mailTick(store: OutboxStore, cfg: MailConfig, log: Log): Promise<void> {
   const r = await runOutboxPass(store, mailSenderFor(cfg), new Date(), { blankOnSent: cfg.transport === 'resend', log });
   if (r.sent || r.failed || r.gaveUp) log('mail pass', { sent: r.sent, failed: r.failed, gaveUp: r.gaveUp });
+  // An invitation that was accepted or ran out before its email keeps no sealed token.
+  if (store.sweepInviteMailTokens) {
+    await store.sweepInviteMailTokens().catch((e) => log('invitation token sweep failed', e instanceof Error ? e.name : 'error'));
+  }
 }
 
 /**

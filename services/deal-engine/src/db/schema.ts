@@ -597,6 +597,10 @@ export const sellerInvites = pgTable('seller_invites', {
   emailQueuedAt: timestamp('email_queued_at', { withTimezone: true }),
   resendCount: integer('resend_count').notNull().default(0),
   lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+  // The current token, sealed (crypto/schema-map.ts), kept only until its invitation email is queued (the email is
+  // built when the first deal naming the invitee exists, long after the invite). Null once the email is queued, the
+  // invitation is accepted, or it has ended; it is never read back but into the sealed outbox body.
+  mailToken: text('mail_token'),
 }, (t) => ({
   // The daily cap counts an inviter's invitations created in the last 24 hours.
   byInviter: index('seller_invites_invited_by_created_idx').on(t.invitedBy, t.createdAt),

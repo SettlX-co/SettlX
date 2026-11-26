@@ -38,6 +38,7 @@ import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdr
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
 import { startMail } from './mail/runtime';
+import { mailConfig } from './mail/sender';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
@@ -1798,6 +1799,9 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
   const financed = seesLoan((req as any).user, deal) ? await loanStore.financedPrincipal(deal.id) : 0n;
   const loanFields = financed > 0n ? loanDueFields(buyerTotalDue.toFixed(7), financed, (await securexEnv()).decimals) : {};
+  // The counterparty this viewer invited and who has not registered yet (D7): the inviter only, PENDING or EXPIRED.
+  // The invitee, an operator or an inspector never gets it. A failure to read it does not fail the view.
+  const counterpartyInvite = await repo.counterpartyInviteFor(deal, (req as any).user).catch(() => null);
   return {
     // A back-to-back sale's end buyer is not told where the trader is paid (b2b/view.ts dealForViewer).
     ...dealForViewer(deal, viewer),
@@ -1811,6 +1815,7 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
     ...loanFields,
+    ...(counterpartyInvite ? { counterpartyInvite } : {}),
   };
 });
 
@@ -4451,6 +4456,10 @@ const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173';
 
 // Inviting a counterparty by email, and the old seller invitation routes, which delegate to it
 // (counterparties/routes.ts, docs/superpowers/specs/2026-11-26-invite-by-email-design.md).
+// The invitation email is queued by the repository when the first deal naming a pending invitee is created (every
+// creation path goes through repo.create); its link points here, and a failure to queue it is logged without the
+// address or the token.
+repo.configureInviteMail({ appOrigin: APP_ORIGIN, log: (msg, detail) => app.log.warn(detail, msg) });
 registerCounterpartyRoutes(app, {
   repo,
   requireAuth,
@@ -4458,6 +4467,8 @@ registerCounterpartyRoutes(app, {
   completeLogin,
   hashPassword: (password: string) => hashPassword(keys(), password),
   appOrigin: APP_ORIGIN,
+  // Only whether mail is captured (the devnet) matters here: the replies then carry the link as devLink.
+  mailTransport: mailConfig(process.env).transport,
 });
 
 // ===========================================================================

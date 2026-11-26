@@ -35,6 +35,23 @@ describe('mailTick', () => {
   });
 });
 
+describe('mailTick sweeps invitation tokens', () => {
+  it('blanks the sealed tokens of ended invitations with each pass, whatever the transport, and a sweep failure fails nothing', async () => {
+    for (const transport of ['none', 'capture'] as const) {
+      const { store } = fakeOutboxStore();
+      const sweep = jest.fn(async () => undefined);
+      await mailTick({ ...store, sweepInviteMailTokens: sweep }, { transport, from: 'f' }, () => {});
+      expect(sweep).toHaveBeenCalledTimes(1);
+    }
+    const { store } = fakeOutboxStore();
+    const logs: string[] = [];
+    await expect(mailTick({ ...store, sweepInviteMailTokens: async () => { throw new Error('db down for ada@example.com'); } },
+      { transport: 'none', from: 'f' }, (m, d) => logs.push(`${m} ${JSON.stringify(d)}`))).resolves.toBeUndefined();
+    expect(logs.join(' ')).toMatch(/sweep failed/);
+    expect(logs.join(' ')).not.toContain('example.com');
+  });
+});
+
 describe('startMail', () => {
   it('starts a pass that runs now and stops with the timer, and says which transport it uses', async () => {
     jest.useFakeTimers();

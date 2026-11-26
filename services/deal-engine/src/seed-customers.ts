@@ -16,7 +16,8 @@ async function main() {
   for (const s of SEED) {
     const existing = await repo.findCustomerByEmail(s.email);
     if (existing) { console.log(`skip  ${s.email} (exists)`); continue; }
-    const contact = await repo.findContactByName(s.contactName);
+    // The seeded contact, never an invitee who happens to bear the name (names are not unique).
+    const contact = await repo.findSeedContact(s.contactName, s.party);
     if (!contact) { console.log(`MISS  ${s.email}: contact "${s.contactName}" not found — run seed-contacts first`); continue; }
     const passwordHash = await hashPassword(keys(), s.password);
     // The demo users are secure, crypto (platform modes): the simulation's

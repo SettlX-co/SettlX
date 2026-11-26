@@ -33,6 +33,10 @@ ALTER TABLE seller_invites ADD COLUMN resend_count integer NOT NULL DEFAULT 0;
 --> statement-breakpoint
 ALTER TABLE seller_invites ADD COLUMN last_sent_at timestamptz;
 --> statement-breakpoint
+-- The current token, sealed, kept only until its invitation email is queued (the email is built when the first deal
+-- naming the invitee exists); blanked once queued, accepted or ended.
+ALTER TABLE seller_invites ADD COLUMN mail_token text;
+--> statement-breakpoint
 -- The daily cap counts an inviter's invitations created in the last 24 hours.
 CREATE INDEX seller_invites_invited_by_created_idx ON seller_invites (invited_by, created_at);
 --> statement-breakpoint

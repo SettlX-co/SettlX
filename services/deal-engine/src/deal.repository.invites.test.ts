@@ -324,7 +324,8 @@ describe('acceptInvite', () => {
     expect(log).toEqual(['select', 'begin', 'update sellerInvites', 'insert customers', 'commit', 'select']);
     const cust = inserted.find((i) => i.table === 'customers')!.v;
     expect(cust).toMatchObject({ userId: THEM, party: 'BUYER', rails: 'BOTH', mode: 'PUBLIC', passwordHash: 'pw-hash' });
-    expect(updates[0]).toEqual({ table: 'sellerInvites', set: { status: 'ACCEPTED' } });
+    // Accepted: the sealed token kept for the invitation email is blanked in the same claim.
+    expect(updates[0]).toEqual({ table: 'sellerInvites', set: { status: 'ACCEPTED', mailToken: null } });
     expect(audits).toEqual([{ dealId: null, actor: THEM, type: 'COUNTERPARTY_REGISTERED', payload: {
       inviter: ME, invitee: THEM, emailDigest: await blindIndex(keys(), EMAIL, 'ci'), party: 'BUYER', rails: 'BOTH',
     } }]);
