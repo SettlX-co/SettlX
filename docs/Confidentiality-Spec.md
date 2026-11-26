@@ -663,6 +663,12 @@ All of these must be closed alongside:
   (Security Assessment §3.11) is a prerequisite, not a parallel task.
 - **Request URLs.** `logger: true` logs every path; the seller invite token
   travels in the URL (§Assessment §5), so it lands in access logs in the clear.
+  Closed by invite by email (2026-11-26): no route takes the token in a URL any
+  more (the view and the accept take it in a POST body, the GET token views are
+  gone), the emailed link carries it in the fragment (`/register#token=`), which
+  no server receives, and the request log writes any path segment after `/invite/`
+  and any `token` query parameter as `[redacted]` (`src/log-redact.ts`). At rest the
+  token is a digest, plus a sealed copy kept only until its email is queued.
 - **Backups and replicas** inherit ciphertext automatically under this design —
   but only if backup tooling does not decrypt en route.
 - **Error messages and stack traces** must not echo decrypted values.
