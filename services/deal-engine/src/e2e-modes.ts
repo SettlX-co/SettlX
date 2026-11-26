@@ -487,7 +487,7 @@ async function main() {
   check('the buyer sees the invitee pending secure', contact?.pendingSecure === true && contact?.mode === 'PUBLIC' && contact?.registered === false, JSON.stringify(contact));
   // The link is emailed to the invitee; the devnet captures mail, so the reply carries it as devLink.
   if (!inv.devLink) throw new Error('the invite reply has no devLink: run the devnet with MAIL_TRANSPORT=capture');
-  const token = new URL(inv.devLink).searchParams.get('token')!;
+  const token = new URLSearchParams(new URL(inv.devLink).hash.replace(/^#/, '')).get('token')!; // the link keeps it in the fragment
   const password = randomBytes(18).toString('base64url');
   await answer(null, 'POST', '/v1/sellers/register', { token, password });
   const invitee = await login(inviteEmail, password, inv.userId);

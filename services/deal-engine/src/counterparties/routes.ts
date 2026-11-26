@@ -26,7 +26,7 @@ export interface CounterpartyRouteDeps {
   /** server.ts completeLogin: the session exactly as /v1/auth/register issues it; `extra` joins the reply only. */
   completeLogin: (reply: any, subject: LoginSubject, extra?: Record<string, unknown>) => Promise<unknown>;
   hashPassword: (password: string) => Promise<string>;
-  /** Where the register page lives: links are `${appOrigin}/register?token=…`. */
+  /** Where the register page lives: links are `${appOrigin}/register#token=…`. */
   appOrigin: string;
   /** mailConfig(env).transport: only under 'capture' (the devnet) do the replies carry the link, as `devLink`. */
   mailTransport: MailTransport;
@@ -120,8 +120,8 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
         email, name, role, invitedBy: u.userId, forMode: inviter?.mode,
         productTypes: Array.isArray(productTypes) ? productTypes.filter((p: unknown) => typeof p === 'string') : undefined,
       });
-      // Returned to the inviter's UI. The invitation email is queued when the first deal naming the invitee exists, or
-      // at once for a re-invite when a deal already does.
+      // Returned to the inviter's UI, never the link. The email went out now (a BUYER, a secure inviter's seller, a
+      // re-invite) or goes out with the first deal naming the invitee (a plain seller): emailQueued says which.
       return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, emailQueued: !!(inv as any).emailQueued, ...devLink(inv.token) });
     } catch (e) {
       return sendInviteError(reply, e);
@@ -170,21 +170,15 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
     }
   });
 
-  // Public: what the register page shows the holder of the token (D6, D9).
-  app.get('/v1/counterparties/invite/:token', { config: COUNTERPARTY_RATE_LIMITS.view }, async (req, reply) => {
-    const view = await repo.inviteView(String((req.params as any).token));
+  // Public: what the register page shows the holder of the token (D6, D9). A POST with the token in the body, never
+  // a GET with it in the path: a URL is logged (the engine's request log, any proxy's), and the token is a live
+  // credential until it is used. An unknown, used, revoked or expired token, or none, is the one 404.
+  app.post('/v1/counterparties/invite/view', { config: COUNTERPARTY_RATE_LIMITS.view }, async (req, reply) => {
+    const token = (req.body as any)?.token;
+    const view = typeof token === 'string' && token ? await repo.inviteView(token) : null;
     if (!view) return reply.code(404).send({ error: INVALID_INVITE_MESSAGE });
     const { dealRef, ...rest } = view;
     return reply.send(dealRef ? { ...rest, dealRef } : rest);
-  });
-
-  // Public, kept: validate a token for the old register page.
-  app.get('/v1/sellers/invite/:token', { config: COUNTERPARTY_RATE_LIMITS.view }, async (req, reply) => {
-    const inv: any = await repo.getInvite((req.params as any).token);
-    if (!inv || inv.status !== 'PENDING' || new Date(inv.expiresAt) < new Date()) {
-      return reply.code(404).send({ error: 'invalid or expired invite' });
-    }
-    return reply.send({ email: inv.email, name: inv.name });
   });
 
   /**

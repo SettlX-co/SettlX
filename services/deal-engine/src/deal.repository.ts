@@ -58,6 +58,18 @@ async function openInvite(row: any): Promise<any | null> {
   return openRow(keys(), 'seller_invites', rest);
 }
 
+/**
+ * Whether an invitation email may name this deal: not a cancelled one, and not an orphan of the SecureX relay
+ * (POST /v1/securex/deals records the row, context `{ chain: 'securex' }`, before putting it on chain; one left
+ * DRAFT with no escrow never got there). A DRAFT made by POST /v1/deals has no escrow yet either and counts, as does
+ * a b2b purchase, which has none by design.
+ */
+function liveDealForInvite(d: { state?: string | null; b2bRole?: string | null; escrowContractId?: string | null; context?: any }): boolean {
+  if (d.state === 'CANCELLED') return false;
+  const relayOrphan = d.state === 'DRAFT' && !d.b2bRole && !d.escrowContractId && d.context?.chain === 'securex';
+  return !relayOrphan;
+}
+
 /** What a log may say of an error on the invitation email path: its kind, never its message (which may hold data). */
 function errorKind(e: unknown): string {
   const code = (e as any)?.code ?? (e as any)?.cause?.code;
@@ -3248,7 +3260,7 @@ export class DealRepository {
       await this.recordAudit(null, input.invitedBy, 'COUNTERPARTY_INVITE_RESENT', {
         inviter: input.invitedBy, invitee: a.userId, emailDigest: emailBidx, resendCount: a.resendCount, reinvite: true,
       }).catch(() => undefined);
-      // A re-invite is a resend: its email goes out at once when a deal already names the invitee.
+      // A re-invite is a resend: its email goes out at once (naming the latest live deal, else no reference).
       const emailQueued = await this.queueReissuedInviteEmail(input.invitedBy, a);
       return { token: a.token, userId: a.userId, name: a.name, email, role: a.role, expiresAt: a.expiresAt, reused: true, emailQueued };
     }
@@ -3388,12 +3400,13 @@ export class DealRepository {
 
   /** The reference of the most recent deal between the two, or null. An erased deal has none to read. */
   private async latestDealReference(a: string, b: string): Promise<string | null> {
-    const [deal] = await db.select().from(schema.deals)
+    const deals = await db.select().from(schema.deals)
       .where(and(
         or(and(eq(schema.deals.buyerId, a), eq(schema.deals.sellerId, b)), and(eq(schema.deals.buyerId, b), eq(schema.deals.sellerId, a))),
         isNull(schema.deals.erasedAt),
       ))
-      .orderBy(desc(schema.deals.createdAt)).limit(1);
+      .orderBy(desc(schema.deals.createdAt)).limit(20);
+    const deal = (deals as any[]).find(liveDealForInvite);
     if (!deal) return null;
     return ((await openRow(keys(), 'deals', deal)) as any)?.reference ?? null;
   }

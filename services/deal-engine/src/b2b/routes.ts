@@ -155,9 +155,10 @@ export function registerB2bRoutes(app: FastifyInstance, d: B2bRouteDeps): void {
       return sendRefusal(reply, SALE_NOT_LINKABLE);
     }
     // Both deals in one line: the platform log only, never either deal's own history (each party reads theirs).
-    await d.repo.recordAudit(null, actorOf(u), 'B2B_LINKED', { saleDealId: sale.id, purchaseDealId: purchase.id, traderId: u.userId, b2bFeeBps });
-    // The link stands: the purchase is the deal the invitation email of an invited supplier may name (never throws).
+    // The link stands, so the purchase is live: the invitation email of an invited supplier may name it. Queued before
+    // the audit write, so an audit failure cannot skip it (it never throws).
     await d.repo.queueInviteEmailsForDeal(purchase);
+    await d.repo.recordAudit(null, actorOf(u), 'B2B_LINKED', { saleDealId: sale.id, purchaseDealId: purchase.id, traderId: u.userId, b2bFeeBps });
     return reply.code(201).send(await d.repo.get(purchase.id));
   });
 

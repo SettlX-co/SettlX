@@ -86,7 +86,7 @@ describe('POST /v1/deals/:id/purchase', () => {
 
   const SUPPLIER = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92';
 
-  function world(over: { trader?: boolean; linkOk?: boolean; sale?: Record<string, unknown>; milestonesFail?: boolean } = {}) {
+  function world(over: { trader?: boolean; linkOk?: boolean; sale?: Record<string, unknown>; milestonesFail?: boolean; auditFails?: boolean } = {}) {
     const calls: Array<[string, ...unknown[]]> = [];
     const deps = {
       repo: {
@@ -106,7 +106,10 @@ describe('POST /v1/deals/:id/purchase', () => {
         queueInviteEmailsForDeal: async (deal: any) => { calls.push(['queueInvite', deal.id]); },
         linkPurchase: async (i: unknown) => { calls.push(['link', i]); return over.linkOk ?? true; },
         cancelDeal: async (id: string) => { calls.push(['cancel', id]); },
-        recordAudit: async (dealId: string | null, _a: string, type: string) => { calls.push(['audit', dealId, type]); },
+        recordAudit: async (dealId: string | null, _a: string, type: string) => {
+          if (over.auditFails) throw new Error('audit down');
+          calls.push(['audit', dealId, type]);
+        },
         get: async () => ({ id: 'purchase-1', state: 'DRAFT' }),
       },
       requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'trader', party: 'SELLER', sub: 'c-1' }; },
@@ -182,7 +185,14 @@ describe('POST /v1/deals/:id/purchase', () => {
     const names = w.calls.map((c) => c[0]);
     expect(names).toContain('queueInvite');
     expect(names.indexOf('queueInvite')).toBeGreaterThan(names.indexOf('link'));
-    expect(names.indexOf('queueInvite')).toBeGreaterThan(names.lastIndexOf('audit'));
+    // Before the audit write: once the link stands the purchase is live, and an audit failure must not skip the email.
+    expect(names.indexOf('queueInvite')).toBeLessThan(names.lastIndexOf('audit'));
+  });
+
+  it('an audit failure after the link does not skip the email of a purchase that is live', async () => {
+    const w = world({ auditFails: true });
+    await post(w.deps, BODY);
+    expect(w.calls.map((c) => c[0])).toContain('queueInvite');
   });
 
   it('queues nothing for a purchase the route cancels after losing the link race', async () => {

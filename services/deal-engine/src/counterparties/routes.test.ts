@@ -83,9 +83,9 @@ describe('POST /v1/counterparties/invite', () => {
       expect(res.json().devLink).toBeUndefined();
     }
     const cap = await call(harness({ mailTransport: 'capture' }).deps, 'POST', '/v1/counterparties/invite', { email: 'ada@example.com', name: 'Ada', role: 'SELLER' });
-    expect(cap.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', emailQueued: false, devLink: 'https://app.example/register?token=tok' });
+    expect(cap.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', emailQueued: false, devLink: 'https://app.example/register#token=tok' });
     const old = await call(harness({ mailTransport: 'capture' }).deps, 'POST', '/v1/sellers/invite', { email: 'ada@example.com', name: 'Ada' });
-    expect(old.json().devLink).toBe('https://app.example/register?token=tok');
+    expect(old.json().devLink).toBe('https://app.example/register#token=tok');
   });
 
   it('a re-invite that queued the email at once says so', async () => {
@@ -196,7 +196,7 @@ describe('POST /v1/counterparties/invite/:userId/resend', () => {
 
   it('carries devLink only in capture mode', async () => {
     const h = harness({ mailTransport: 'capture' });
-    expect((await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`)).json().devLink).toBe('https://app.example/register?token=tok2');
+    expect((await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`)).json().devLink).toBe('https://app.example/register#token=tok2');
   });
 
   it('answers a refusal with its code', async () => {
@@ -214,17 +214,28 @@ describe('POST /v1/counterparties/invite/:userId/resend', () => {
 });
 
 describe('the invitee side', () => {
-  it('GET /v1/counterparties/invite/:token shows who invited them', async () => {
+  it('POST /v1/counterparties/invite/view shows who invited them, the token in the body', async () => {
     const h = harness();
-    const res = await call(h.deps, 'GET', '/v1/counterparties/invite/good');
+    const res = await call(h.deps, 'POST', '/v1/counterparties/invite/view', { token: 'good' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER' });
-    expect((await call(h.deps, 'GET', '/v1/counterparties/invite/bad')).statusCode).toBe(404);
   });
 
-  it('GET /v1/sellers/invite/:token keeps answering email and name', async () => {
-    const res = await call(harness().deps, 'GET', '/v1/sellers/invite/good');
-    expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada' });
+  it('answers an unknown, used or expired token, and a missing or non-string one, with the one reply', async () => {
+    const h = harness();
+    for (const payload of [{ token: 'bad' }, {}, { token: 42 }, { token: ['good'] }, undefined]) {
+      const res = await call(h.deps, 'POST', '/v1/counterparties/invite/view', payload);
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+    }
+  });
+
+  it('the token never travels in a URL: the GET views are gone', async () => {
+    for (const url of ['/v1/counterparties/invite/good', '/v1/sellers/invite/good']) {
+      const res = await call(harness().deps, 'GET', url);
+      expect(res.statusCode).toBe(404);
+      expect(res.body).not.toContain('ada@example.com');
+    }
   });
 
   it('POST /v1/counterparties/accept creates the account with its rails and signs it in', async () => {
@@ -346,22 +357,20 @@ describe('rate limits', () => {
     await app.close();
   });
 
-  it.each([
-    ['/v1/counterparties/invite/good'],
-    ['/v1/sellers/invite/good'],
-  ] as const)('GET %s tolerates a person reloading, and still stops guessing', async (url) => {
+  it('POST /v1/counterparties/invite/view tolerates a person reloading, and still stops guessing', async () => {
     const { max, timeWindow } = COUNTERPARTY_RATE_LIMITS.view.rateLimit;
     expect(max).toBe(30);
     expect(timeWindow).toBe('15 minutes');
     const app = await limited(harness({ user: null }).deps);
-    for (let i = 0; i < max; i++) expect((await app.inject({ method: 'GET', url })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(429);
+    const view = () => app.inject({ method: 'POST', url: '/v1/counterparties/invite/view', payload: { token: 'good' } });
+    for (let i = 0; i < max; i++) expect((await view()).statusCode).toBe(200);
+    expect((await view()).statusCode).toBe(429);
     await app.close();
   });
 
   it('viewing the invitation, however often, never uses up the accept', async () => {
     const app = await limited(harness({ user: null }).deps);
-    for (let i = 0; i < 40; i++) await app.inject({ method: 'GET', url: '/v1/counterparties/invite/good' });
+    for (let i = 0; i < 40; i++) await app.inject({ method: 'POST', url: '/v1/counterparties/invite/view', payload: { token: 'good' } });
     const res = await app.inject({ method: 'POST', url: '/v1/counterparties/accept', payload: { token: 'good', password: 'longenough' } });
     expect(res.statusCode).toBe(200);
     await app.close();

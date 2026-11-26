@@ -39,6 +39,7 @@ import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
 import { startMail } from './mail/runtime';
 import { mailConfig } from './mail/sender';
+import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
@@ -167,9 +168,11 @@ const inspectionCtx: inspections.MachineCtx = {
 const TRUST_PROXY_HOPS = Number(process.env.TRUST_PROXY_HOPS ?? 0);
 
 const app = Fastify({
-  logger: true,
+  // The request log redacts an invitation token in a path or a query (log-redact.ts), and so does the 404 below.
+  logger: LOGGER_OPTIONS,
   ...(TRUST_PROXY_HOPS > 0 ? { trustProxy: TRUST_PROXY_HOPS } : {}),
 });
+app.setNotFoundHandler(redactedNotFound);
 
 // Cross-site deployments (frontend and API on different registrable domains, e.g.
 // Vercel + a bare API host) need sameSite:'none'+secure — which only works over HTTPS.
@@ -7753,14 +7756,15 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
       content: Uint8Array.from(Buffer.from(String(b.content ?? ''), 'base64')),
     });
     if (row) {
+      // The deal is recorded, has its milestone and is on chain, so it is live: the email of a pending invitee may name
+      // it. Queued before the escrow attach and the audit, so neither failing can skip it (it never throws).
+      await repo.queueInviteEmailsForDeal(row as any);
       // The row now points at the escrow it actually has. `escrowContractId`
       // held Stellar's contract id; on SecureX the equivalent identifier is
       // the deal id inside one shared escrow, so it carries that. Same column,
       // same meaning -- "which on-chain thing is this row".
       await repo.attachSecurexEscrow(row.id, cfg.escrow, chainDealId);
       await repo.recordAudit(row.id, u.userId, 'SECUREX_DEAL_CREATED', { dealId: chainDealId, txHash });
-      // The deal is recorded, has its milestone and is on chain: the email of a pending invitee may name it (never throws).
-      await repo.queueInviteEmailsForDeal(row as any);
     }
     return reply.code(201).send({
       txHash, dealId: chainDealId, dealRowId: row!.id,

@@ -15,14 +15,16 @@ const handler = (route: string) => {
 };
 
 describe('the invitation email on the deal creation routes', () => {
-  it('POST /v1/securex/deals opts out of the hook in create and queues after milestones, the chain and the escrow link', () => {
+  it('POST /v1/securex/deals opts out of the hook in create and queues after milestones and the chain, before the attach and the audit', () => {
     const body = handler('/v1/securex/deals');
     expect(body).toMatch(/repo\.create\(\{[\s\S]*?\}, \{ queueInviteEmail: false \}\)/);
     const at = (m: string) => { const i = body.indexOf(m); expect([m, i]).not.toEqual([m, -1]); return i; };
     const queued = at('repo.queueInviteEmailsForDeal(');
     expect(queued).toBeGreaterThan(at('repo.replaceMilestones('));
     expect(queued).toBeGreaterThan(at('cfg.sx.createDeal('));
-    expect(queued).toBeGreaterThan(at('repo.attachSecurexEscrow('));
+    // Right after the chain call: the deal is then live, and the escrow attach or the audit failing must not skip it.
+    expect(queued).toBeLessThan(at('repo.attachSecurexEscrow('));
+    expect(queued).toBeLessThan(at("'SECUREX_DEAL_CREATED'"));
     // Once, and only on the success path: not in a catch that answers a failure.
     expect(body.split('repo.queueInviteEmailsForDeal(').length).toBe(2);
     const reply201 = body.indexOf('reply.code(201)');

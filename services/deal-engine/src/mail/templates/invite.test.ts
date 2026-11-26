@@ -2,7 +2,7 @@ import { inviteEmail } from './invite';
 
 const base = {
   inviterName: 'Acme Trading', role: 'SELLER' as const, dealRef: 'DL-2026-0042',
-  link: 'https://app.settlx.co/register?token=abc_DEF-123', expiresAt: new Date('2026-12-03T10:00:00Z'),
+  link: 'https://app.settlx.co/register#token=abc_DEF-123', expiresAt: new Date('2026-12-03T10:00:00Z'),
 };
 
 describe('inviteEmail', () => {
@@ -69,6 +69,12 @@ describe('inviteEmail refuses what it cannot render safely', () => {
   it.each(['javascript:alert(1)', 'data:text/html,x', '//evil.example/x', 'app.settlx.co/register', ''])('a link that is not http(s): %p', (link) => {
     expect(() => inviteEmail({ ...base, link })).toThrow(/link/i);
   });
+  it('keeps the token in the fragment of the link, in the text and the href', () => {
+    const m = inviteEmail(base);
+    expect(m.text).toContain('https://app.settlx.co/register#token=abc_DEF-123');
+    expect(m.html).toContain('href="https://app.settlx.co/register#token=abc_DEF-123"');
+  });
+
   it('accepts http and https', () => {
     expect(() => inviteEmail({ ...base, link: 'http://localhost:5173/register?token=a' })).not.toThrow();
   });

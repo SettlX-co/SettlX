@@ -1466,8 +1466,10 @@ export const api = {
   inviteSeller: (b: { email: string; name: string; productTypes?: string[] }) =>
     // No link: the invitation is emailed to the invitee. devLink only when the engine captures mail (the devnet).
     req<{ userId: string; name: string; email: string; emailQueued: boolean; devLink?: string }>('POST', '/v1/sellers/invite', b),
+  // The token goes in the body, never in a URL: a URL is logged by the servers it passes through.
   inviteInfo: (token: string) =>
-    req<{ email: string; name: string }>('GET', `/v1/sellers/invite/${token}`),
+    req<{ email: string; name: string; inviterName: string; role: 'SELLER' | 'BUYER'; dealRef?: string }>(
+      'POST', '/v1/counterparties/invite/view', { token }),
   registerSeller: (b: { token: string; password: string }) =>
     req<{ ok: boolean; email: string }>('POST', '/v1/sellers/register', b),
   // milestone & document reads

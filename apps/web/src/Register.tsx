@@ -10,7 +10,10 @@ import { Sun, Moon } from 'lucide-react';
 export function Register() {
   const { t, i18n } = useTranslation();
   const { theme, toggle } = useTheme();
-  const token = new URLSearchParams(window.location.search).get('token') ?? '';
+  // The invitation link carries the token in the fragment (#token=), which no server ever receives or logs; an
+  // older link's ?token= still works.
+  const token = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('token')
+    ?? new URLSearchParams(window.location.search).get('token') ?? '';
   const [info, setInfo] = useState<{ email: string; name: string } | null>(null);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');

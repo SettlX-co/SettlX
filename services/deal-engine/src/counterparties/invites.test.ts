@@ -110,8 +110,8 @@ describe('what a lookup answers', () => {
 
 describe('the invitation link', () => {
   it('is the register page with the token, on the app origin', () => {
-    expect(inviteLink('https://app.settlx.co', 'abc_-1')).toBe('https://app.settlx.co/register?token=abc_-1');
-    expect(inviteLink('https://app.settlx.co/', 'abc')).toBe('https://app.settlx.co/register?token=abc');
+    expect(inviteLink('https://app.settlx.co', 'abc_-1')).toBe('https://app.settlx.co/register#token=abc_-1');
+    expect(inviteLink('https://app.settlx.co/', 'abc')).toBe('https://app.settlx.co/register#token=abc');
   });
 });
 

@@ -162,9 +162,13 @@ export function classifyLookup<C>(i: {
   return { kind: 'invitable' };
 }
 
-/** The invitation link: the register page on the app's origin, carrying the token (D4). */
+/**
+ * The invitation link: the register page on the app's origin, carrying the token (D4) in the fragment. A browser
+ * never sends the fragment to a server, so no web server or engine access log holds the token; the register page
+ * reads it from the location's hash.
+ */
 export function inviteLink(appOrigin: string, token: string): string {
-  return `${appOrigin.replace(/\/+$/, '')}/register?token=${token}`;
+  return `${appOrigin.replace(/\/+$/, '')}/register#token=${token}`;
 }
 
 /** What the inviter's deal view shows of a counterparty still invited (D7). No mode, address or token. */

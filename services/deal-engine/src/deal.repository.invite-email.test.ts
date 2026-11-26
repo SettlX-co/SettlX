@@ -120,7 +120,8 @@ const createDeal = (over: Record<string, any> = {}) => repo.create({
 const outbox = () => inserted.filter((i) => i.table === 'outboundEmails');
 const inviteUpdates = () => updates.filter((u) => u.table === 'sellerInvites');
 const opened = async (v: Record<string, any>) => (await openRow(keys(), 'outbound_emails', v)) as any;
-const tokenOf = (text: string) => /register\?token=([A-Za-z0-9_-]+)/.exec(text)?.[1];
+// The link carries the token in the fragment, which a browser never sends to a server (so no access log holds it).
+const tokenOf = (text: string) => /register#token=([A-Za-z0-9_-]+)/.exec(text)?.[1];
 
 function nothingInTheClear(...secrets: string[]) {
   const all = JSON.stringify({ inserted, updates, audits, logged });
@@ -141,7 +142,7 @@ describe('the first deal naming a pending invitee', () => {
     expect(mail.subject).toBe('Acme Imports invited you to deal on SettlX');
     expect(mail.textBody).toContain('Deal reference: SX-261126-K7J2');
     expect(mail.textBody).toContain('Your role: seller');
-    expect(mail.textBody).toContain(`${ORIGIN}/register?token=${TOKEN}`);
+    expect(mail.textBody).toContain(`${ORIGIN}/register#token=${TOKEN}`);
     expect(mail.htmlBody).toContain('SX-261126-K7J2');
 
     // The invitation records the reference (sealed) and the time, and its sealed token is blanked.
@@ -284,6 +285,40 @@ describe('resending', () => {
     const out = await repo.resendInvite(BUYER, INVITEE);
     expect(out.emailQueued).toBe(true);
     expect((await opened(outbox()[0].v)).textBody).toContain('Deal reference: SX-LATEST-9');
+  });
+
+  it('the latest deal skips a cancelled deal and an orphan SecureX DRAFT (never put on chain)', async () => {
+    selects.sellerInvites = [[await storedInvite({ lastSentAt: new Date(Date.now() - 2 * DAY), mailToken: null })]];
+    const deal = async (id: string, reference: string, over: Record<string, any>) => ({
+      ...(await sealRow(keys(), 'deals', { id, reference })), state: 'DRAFT', settlementChain: 'stellar', b2bRole: null, escrowContractId: null, ...over,
+    });
+    selects.deals = [[
+      await deal('d1d1d1d1-1c5e-4b8a-9f4e-2f7b5a1d3c01', 'SX-CANCELLED', { state: 'CANCELLED' }),
+      await deal('d1d1d1d1-1c5e-4b8a-9f4e-2f7b5a1d3c02', 'SX-ORPHAN', { settlementChain: 'securex', context: { chain: 'securex' } }),
+      await deal('d1d1d1d1-1c5e-4b8a-9f4e-2f7b5a1d3c03', 'SX-LIVE-1', { settlementChain: 'securex', escrowContractId: '0xabc' }),
+    ]];
+    await repo.resendInvite(BUYER, INVITEE);
+    expect((await opened(outbox()[0].v)).textBody).toContain('Deal reference: SX-LIVE-1');
+  });
+
+  it('a DRAFT made by POST /v1/deals on a SecureX deployment (no escrow yet) still counts', async () => {
+    selects.sellerInvites = [[await storedInvite({ lastSentAt: new Date(Date.now() - 2 * DAY), mailToken: null })]];
+    selects.deals = [[{
+      ...(await sealRow(keys(), 'deals', { id: 'd1d1d1d1-1c5e-4b8a-9f4e-2f7b5a1d3c05', reference: 'SX-DRAFT' })),
+      state: 'DRAFT', settlementChain: 'securex', b2bRole: null, escrowContractId: null, context: {},
+    }]];
+    await repo.resendInvite(BUYER, INVITEE);
+    expect((await opened(outbox()[0].v)).textBody).toContain('Deal reference: SX-DRAFT');
+  });
+
+  it('a draft purchase (b2b, no escrow by design) and a public draft still count as live deals', async () => {
+    selects.sellerInvites = [[await storedInvite({ lastSentAt: new Date(Date.now() - 2 * DAY), mailToken: null })]];
+    selects.deals = [[{
+      ...(await sealRow(keys(), 'deals', { id: 'd1d1d1d1-1c5e-4b8a-9f4e-2f7b5a1d3c04', reference: 'SX-PURCHASE' })),
+      state: 'DRAFT', settlementChain: 'securex', b2bRole: 'PURCHASE', escrowContractId: null,
+    }]];
+    await repo.resendInvite(BUYER, INVITEE);
+    expect((await opened(outbox()[0].v)).textBody).toContain('Deal reference: SX-PURCHASE');
   });
 
   it('with no deal reference at all, queues the email without a reference', async () => {
