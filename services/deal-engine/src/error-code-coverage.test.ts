@@ -43,6 +43,8 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 at finalisation when the buyer\'s account was debited for this deal at one amount and the '
     + 'funding now needs another. Nothing more moved; the sentence says SettlX settles the difference '
     + 'by hand, which no screen of the app can do.',
+  // The six invite-by-email codes (COUNTERPARTY_NOT_INVITABLE, INVITE_*, ONLY_TRADERS_INVITE_BUYERS) are handled:
+  // apps/web/src/invite-refusal.ts words each one in the reader's language.
 };
 
 function webClientSource(): string {
@@ -68,7 +70,8 @@ const LITERAL_CODE_SOURCES = [
   join(__dirname, 'inspections', 'routes.ts'), join(__dirname, 'securex', 'top-up.ts'), join(__dirname, 'securex', 'relay.ts'),
   join(__dirname, 'b2b', 'refusals.ts'), join(__dirname, 'b2b', 'routes.ts'), join(__dirname, 'loans', 'funding-gate.ts'),
   join(__dirname, 'loans', 'routes.ts'), join(__dirname, 'loans', 'refusals.ts'), join(__dirname, 'loans', 'interest.ts'),
-  join(__dirname, 'loans', 'store.ts'),
+  join(__dirname, 'loans', 'store.ts'), join(__dirname, 'counterparties', 'invites.ts'),
+  join(__dirname, 'counterparties', 'routes.ts'),
 ];
 const MODES = join(__dirname, 'modes.ts');
 

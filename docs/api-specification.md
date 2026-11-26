@@ -464,6 +464,46 @@ to the platform log, not the deal's.
   buyer brings.
 - `GET /v1/account` entries include `LOAN_REPAY`.
 
+## Inviting a counterparty
+
+A buyer or a trader invites someone with no SettlX account by email; the invitee
+registers from the emailed link and is signed in. See
+`docs/superpowers/specs/2026-11-26-invite-by-email-design.md` and `Technical
+Architecture.md`, *Inviting a counterparty by email*. Every refusal is
+`{ error, code? }`; an address is always sent in a POST body, never in a URL.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| POST | `/v1/counterparties/lookup` | customer | `{ email, role }`, role `SELLER` or `BUYER` (checked, does not change the answer). `{ kind: 'contact', contact }` for a contact the caller already sees (their own invitee too, with `registered: false`); `{ kind: 'invitable' }` for an address no account or invitation holds. `409 COUNTERPARTY_NOT_INVITABLE` ("this address cannot be invited") for an operator, a customer the caller cannot see, the caller themself, or another inviter's invitation: one identical reply. `400` for a malformed address or role; `403` for an operator. 30 per 15 minutes per user. |
+| POST | `/v1/counterparties/invite` | whoever acts as a buyer (`SELLER`); a trader (`BUYER`) | `{ email, name, role, productTypes? }`. Provisions the invitee's wallet, creates their contact and a 7-day single-use invitation. `{ userId, name, email, emailQueued }`: `emailQueued` is true when the email went out now (a `BUYER`, a secure inviter's seller, a re-invite), false when it goes out with the first deal naming the invitee. Refusals, in this order: `400` for a role other than `SELLER` or `BUYER`, `403 ONLY_TRADERS_INVITE_BUYERS` (a `BUYER` by a non-trader), `403` "only buyers can invite sellers", `400` (missing name or email, malformed address), `429 INVITE_RATE_LIMITED` (20 invitations created in the last 24 hours, checked before anything about the address), `409 COUNTERPARTY_NOT_INVITABLE`. The caller's own earlier invitation of the address is a resend (same limits and codes as the resend route). Audited `COUNTERPARTY_INVITED` (re-invite: `COUNTERPARTY_INVITE_RESENT`). One budget with the alias: 20 per 15 minutes per user. |
+| POST | `/v1/sellers/invite` | whoever acts as a buyer | Alias for role `SELLER`: `{ email, name, productTypes? }`, the same reply (no `link`), the same refusals. |
+| POST | `/v1/counterparties/invite/:userId/resend` | the inviter | A new token (the old link void), the expiry 7 days from now, emailed at once naming the stored deal reference, else the latest live deal between the two, else none. `{ userId, emailQueued, expiresAt, resendsLeft }`. `429 INVITE_RESEND_TOO_SOON` (less than 24 hours since the last send), `409 INVITE_RESEND_LIMIT` (3 resends made), `404 INVITE_NOT_FOUND` (not the caller's invitation, or accepted). Works on an EXPIRED invitation. Audited `COUNTERPARTY_INVITE_RESENT`. 20 per 15 minutes per user. |
+| POST | `/v1/counterparties/invite/view` | public, the token's holder | `{ token }`. `{ email, name, inviterName, role, cryptoOnly, dealRef? }`: the invitee's own address and name, the inviter's display name, the role, whether the invitation is for crypto only (a secure inviter's), and the deal reference when a deal names them. No amount. An unknown, used, revoked or expired token, or none: `404 { error: 'invalid or expired invite', code: 'INVITE_INVALID' }`. 30 per 15 minutes per IP. |
+| POST | `/v1/counterparties/accept` | public, the token's holder | `{ token, password, rails? }`, password at least 8 characters, rails `FIAT`, `CRYPTO` (default) or `BOTH`; a secure inviter's invitation takes `CRYPTO` only (`400`). Opens the account, public, with the invited role as its party, and answers the session exactly as `POST /v1/auth/register` does (the `settlx_session` cookie and the claims), plus `dealId`, the latest deal naming the invitee, when there is one. A dead token: `400 INVITE_INVALID`, the same sentence, checked before the password is hashed. Audited `COUNTERPARTY_REGISTERED`. 5 an hour per IP. |
+| POST | `/v1/sellers/register` | public | Alias of accept for the old register page: `{ token, password }`, rails `CRYPTO`; `400` "password too short"; the same session, plus `ok: true`. |
+
+**Removed.** `GET /v1/counterparties/invite/:token` and `GET /v1/sellers/invite/:token`:
+the token is never in a request URL. The view is the POST above.
+
+**No link in any reply.** The link is the invitee's credential and goes to them by
+email only. Under `MAIL_TRANSPORT=capture` (the devnet, where nothing is posted and
+the outbox row is the capture), the invite, alias and resend replies add `devLink`,
+`APP_ORIGIN/register#token=…`, so the devnet can be driven without a mailbox. The
+token is in the fragment, so no server receives it; the engine's request log writes
+any path segment after `/invite/` and any `token` query parameter as `[redacted]`.
+
+**Existing routes with an invitation.**
+
+- `GET /v1/deals/:id`, to the inviter only, while their invitation of the other party is
+  PENDING or EXPIRED: `counterpartyInvite: { status, resendsLeft, resendAvailableAt? }`
+  (`resendAvailableAt` while a resend is left and not yet allowed). No address, mode or
+  token.
+- `GET /v1/contacts`: each of the caller's own invitees not registered yet carries the
+  same `invite` object.
+- `POST /v1/deals`: a pending invitee can be named as the seller (they deal as the
+  public crypto account the invitation will open); the first such deal of their
+  inviter queues the invitation email with its reference. The reply is unchanged.
+
 ## Known gaps / TODO
 
 - `/release` currently defaults the amount; should derive from `totalAmount` minus fee.

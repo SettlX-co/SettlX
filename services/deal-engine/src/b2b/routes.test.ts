@@ -86,7 +86,7 @@ describe('POST /v1/deals/:id/purchase', () => {
 
   const SUPPLIER = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92';
 
-  function world(over: { trader?: boolean; linkOk?: boolean; sale?: Record<string, unknown> } = {}) {
+  function world(over: { trader?: boolean; linkOk?: boolean; sale?: Record<string, unknown>; milestonesFail?: boolean; auditFails?: boolean } = {}) {
     const calls: Array<[string, ...unknown[]]> = [];
     const deps = {
       repo: {
@@ -98,11 +98,18 @@ describe('POST /v1/deals/:id/purchase', () => {
         listBankAccounts: async () => [],
         listContacts: async () => [{ userId: SUPPLIER, country: 'CI' }],
         getFeeSettings: async () => ({ dealFeeSecureBps: 200, dealFeePublicBps: 100, b2bFeeBps: 100 }),
-        create: async (input: any) => { calls.push(['create', input]); return { id: 'purchase-1', ...input }; },
-        createPurchaseMilestones: async (id: string, lines: any[]) => { calls.push(['milestones', id, lines.map((l) => [l.seq, l.amount, l.pct])]); },
+        create: async (input: any, opts?: unknown) => { calls.push(['create', input, opts]); return { id: 'purchase-1', ...input }; },
+        createPurchaseMilestones: async (id: string, lines: any[]) => {
+          if (over.milestonesFail) throw new Error('milestones failed');
+          calls.push(['milestones', id, lines.map((l) => [l.seq, l.amount, l.pct])]);
+        },
+        queueInviteEmailsForDeal: async (deal: any) => { calls.push(['queueInvite', deal.id]); },
         linkPurchase: async (i: unknown) => { calls.push(['link', i]); return over.linkOk ?? true; },
         cancelDeal: async (id: string) => { calls.push(['cancel', id]); },
-        recordAudit: async (dealId: string | null, _a: string, type: string) => { calls.push(['audit', dealId, type]); },
+        recordAudit: async (dealId: string | null, _a: string, type: string) => {
+          if (over.auditFails) throw new Error('audit down');
+          calls.push(['audit', dealId, type]);
+        },
         get: async () => ({ id: 'purchase-1', state: 'DRAFT' }),
       },
       requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'trader', party: 'SELLER', sub: 'c-1' }; },
@@ -167,6 +174,37 @@ describe('POST /v1/deals/:id/purchase', () => {
     const res = await post(w.deps, BODY);
     expect(res.json().code).toBe('B2B_SALE_NOT_LINKABLE');
     expect(w.calls).toContainEqual(['cancel', 'purchase-1']);
+  });
+
+  // The invitation email of an invited supplier names this purchase, so it goes out only once the purchase can no
+  // longer be cancelled by the route: after the link stands (D4, review I-3).
+  it('queues the invitation email of an invited supplier only after the link stands, never inside create', async () => {
+    const w = world();
+    expect((await post(w.deps, BODY)).statusCode).toBe(201);
+    expect(w.calls.find((c) => c[0] === 'create')![2]).toEqual({ queueInviteEmail: false });
+    const names = w.calls.map((c) => c[0]);
+    expect(names).toContain('queueInvite');
+    expect(names.indexOf('queueInvite')).toBeGreaterThan(names.indexOf('link'));
+    // Before the audit write: once the link stands the purchase is live, and an audit failure must not skip the email.
+    expect(names.indexOf('queueInvite')).toBeLessThan(names.lastIndexOf('audit'));
+  });
+
+  it('an audit failure after the link does not skip the email of a purchase that is live', async () => {
+    const w = world({ auditFails: true });
+    await post(w.deps, BODY);
+    expect(w.calls.map((c) => c[0])).toContain('queueInvite');
+  });
+
+  it('queues nothing for a purchase the route cancels after losing the link race', async () => {
+    const w = world({ linkOk: false });
+    await post(w.deps, BODY);
+    expect(w.calls.map((c) => c[0])).not.toContain('queueInvite');
+  });
+
+  it('queues nothing when the purchase milestones cannot be written', async () => {
+    const w = world({ milestonesFail: true });
+    expect((await post(w.deps, BODY)).statusCode).toBe(500);
+    expect(w.calls.map((c) => c[0])).not.toContain('queueInvite');
   });
 });
 

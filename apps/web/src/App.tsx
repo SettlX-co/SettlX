@@ -21,6 +21,7 @@ import { Templates } from './Templates';
 import { Admin } from './Admin';
 import { BankAccounts } from './BankAccounts';
 import { Register } from './Register';
+import { OPEN_DEAL_KEY } from './invite-refusal';
 import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
@@ -68,6 +69,13 @@ type View =
   | { name: 'vault' }
   | { name: 'howto' };
 
+/** Read when the app opens; Shell clears it once mounted, so a reload or a later sign-in lands on the home page. */
+function dealToOpen(): string | null {
+  try { return sessionStorage.getItem(OPEN_DEAL_KEY) || null; } catch { return null; }
+}
+/** The register page, at the root or under the app's base path (SETTLX_BASE). */
+const isRegisterPath = (path: string) => path === '/register' || path === `${import.meta.env.BASE_URL}register`;
+
 function Shell() {
   const { session, logout, webauthnRequired } = useSession();
 
@@ -79,7 +87,11 @@ function Shell() {
   const isController = session?.role === 'CUSTOMER' && session?.party === 'INSPECTOR';
   const isOperator = session?.role === 'OPERATOR';
   // An inspector account from the retired in-house flow lands on the deals it can still read.
-  const [view, setView] = useState<View>(isOperator ? { name: 'dashboard' } : { name: 'deals' });
+  const [view, setView] = useState<View>(() => {
+    const dealId = isOperator ? null : dealToOpen();
+    return dealId ? { name: 'deal', id: dealId } : isOperator ? { name: 'dashboard' } : { name: 'deals' };
+  });
+  useEffect(() => { try { sessionStorage.removeItem(OPEN_DEAL_KEY); } catch { /* storage blocked: nothing to clear */ } }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
   // Desktop only — the mobile drawer is already an open/closed affordance of
   // its own, collapsing it too would be a toggle on top of a toggle.
@@ -482,7 +494,7 @@ function Shell() {
 
 function Gate() {
   const { session, loading } = useSession();
-  if (window.location.pathname === '/register') return <Register />;
+  if (isRegisterPath(window.location.pathname)) return <Register />;
   if (loading) return <AppShellSkeleton />;
   if (!session) return <Login />;
   return <Shell />;

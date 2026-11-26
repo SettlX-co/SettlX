@@ -58,6 +58,7 @@ import { PublicFiatPanel } from './PublicFiatPanel';
 import { ComplianceRecord } from './ComplianceRecord';
 import { usePolling } from './usePolling';
 import { railLabel } from './rail-names';
+import { ResendInvite } from './components/WaitingInvites';
 
 type Approval = { approver: string; at: string; rationale?: string };
 type Proposal = {
@@ -497,6 +498,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     ? (session?.displayName ?? session?.email ?? nameFor(deal.buyerId))
     : nameFor(deal.buyerId);
   const beneficiaryName = nameFor(deal.sellerId);
+  // The other party, when I am one: the one an invitation of mine would be waiting for.
+  const invitedId = session?.userId === deal.buyerId ? deal.sellerId : session?.userId === deal.sellerId ? deal.buyerId : null;
 
   const buyerCanSubmit = isBuyer && state === 'DRAFT';
   const sellerCanRespond = isSeller && state === 'PROPOSED';
@@ -948,6 +951,13 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
           <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-cream-dim">
             <span>{t('inspections.siteMissingAccept')}</span>
             <button className="btn text-sm" onClick={() => setActiveTab('milestones')}>{t('inspections.goToSites')}</button>
+          </div>
+        )}
+        {/* The counterparty I invited has not registered yet: the deal waits for them, and I can resend the email. */}
+        {deal.counterpartyInvite && invitedId && (
+          <div className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-ink-600/60 p-3 text-sm">
+            <span className="text-cream-dim">{t('invite.dealWaiting', { name: nameFor(invitedId) })}</span>
+            <ResendInvite userId={invitedId} invite={deal.counterpartyInvite} onResent={reload} compact />
           </div>
         )}
         <div className="mt-5">

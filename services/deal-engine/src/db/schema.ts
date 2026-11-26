@@ -439,7 +439,8 @@ export const contacts = pgTable('contacts', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().unique(),
   name: text('name').notNull(),
-  nameBidx: text('name_bidx').notNull().unique(),
+  // Not unique (0043): two invitees may share a name, and an inviter must not learn that one does.
+  nameBidx: text('name_bidx').notNull(),
   role: text('role').notNull().default('BOTH'),
   publicKey: text('public_key').notNull(),
   country: text('country'),
@@ -453,7 +454,9 @@ export const contacts = pgTable('contacts', {
   ratingSum: integer('rating_sum').notNull().default(0),
   ratingCount: integer('rating_count').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  byName: index('contacts_name_bidx_idx').on(t.nameBidx),
+}));
 
 export const customers = pgTable('customers', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -582,8 +585,42 @@ export const sellerInvites = pgTable('seller_invites', {
   // The inviting buyer's mode when the invitation was sent (platform modes):
   // SECURE means the invitee waits for SettlX to make them secure.
   forMode: text('for_mode'),
+  // PENDING | ACCEPTED | EXPIRED | REVOKED. A PENDING row past expires_at reads as EXPIRED (counterparties/invites.ts).
   status: text('status').notNull().default('PENDING'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  // Invite by email (0043): the invitee's party once registered, SELLER or BUYER.
+  role: text('role').notNull().default('SELLER'),
+  // The reference of the first deal naming the invitee, as the invitation email names it. Sealed (crypto/schema-map.ts).
+  dealRef: text('deal_ref'),
+  // When the invitation email for the current token was queued; null until the first deal names the invitee.
+  emailQueuedAt: timestamp('email_queued_at', { withTimezone: true }),
+  resendCount: integer('resend_count').notNull().default(0),
+  lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+  // The current token, sealed (crypto/schema-map.ts), kept only until its invitation email is queued (the email is
+  // built when the first deal naming the invitee exists, long after the invite). Null once the email is queued, the
+  // invitation is accepted, or it has ended; it is never read back but into the sealed outbox body.
+  mailToken: text('mail_token'),
+}, (t) => ({
+  // The daily cap counts an inviter's invitations created in the last 24 hours.
+  byInviter: index('seller_invites_invited_by_created_idx').on(t.invitedBy, t.createdAt),
+}));
+
+// The engine's outbound email queue (mail/outbox.ts). The address, subject and bodies are sealed like other
+// personal data; `last_error` never holds an address. Scope is global: a row belongs to no one account.
+export const outboundEmails = pgTable('outbound_emails', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  kind: text('kind').notNull(),
+  toEmail: text('to_email').notNull(),
+  subject: text('subject').notNull(),
+  textBody: text('text_body').notNull(),
+  htmlBody: text('html_body').notNull(),
+  dedupeKey: text('dedupe_key').unique(),
+  status: text('status').notNull().default('PENDING'), // PENDING | SENDING (claimed) | SENT | FAILED (retry) | DEAD
+  attempts: integer('attempts').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  lastError: text('last_error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

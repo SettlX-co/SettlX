@@ -37,6 +37,9 @@ import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBp
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
+import { startMail } from './mail/runtime';
+import { mailConfig } from './mail/sender';
+import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
@@ -87,10 +90,11 @@ import {
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   legacyLifecycleRefused,
-  contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
+  parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
+import { registerCounterpartyRoutes } from './counterparties/routes';
 import { releaseTxRefusal } from './b2b/release-proof';
 import { paySupplierRow } from './b2b/supplier-pay';
 import { liveSupplierPayDeps } from './b2b/supplier-pay-live';
@@ -164,9 +168,11 @@ const inspectionCtx: inspections.MachineCtx = {
 const TRUST_PROXY_HOPS = Number(process.env.TRUST_PROXY_HOPS ?? 0);
 
 const app = Fastify({
-  logger: true,
+  // The request log redacts an invitation token in a path or a query (log-redact.ts), and so does the 404 below.
+  logger: LOGGER_OPTIONS,
   ...(TRUST_PROXY_HOPS > 0 ? { trustProxy: TRUST_PROXY_HOPS } : {}),
 });
+app.setNotFoundHandler(redactedNotFound);
 
 // Cross-site deployments (frontend and API on different registrable domains, e.g.
 // Vercel + a bare API host) need sameSite:'none'+secure — which only works over HTTPS.
@@ -787,7 +793,7 @@ app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
  */
 async function completeLogin(reply: any, subject: {
   id: string; kind: 'OPERATOR' | 'CUSTOMER'; claims: Record<string, unknown>; userId: string;
-}) {
+}, extra: Record<string, unknown> = {}) {
   const enrolled = await mfa.hasFactor(subject.id);
   const demandFactor = MFA_ENFORCEMENT !== 'off' && enrolled;
 
@@ -815,6 +821,9 @@ async function completeLogin(reply: any, subject: {
     // than the user discovering the requirement when it is switched on.
     mfaEnrolled: enrolled,
     mfaRequired: false,
+    // What a caller adds to the reply alone, never to the token: the accepted
+    // invitation's `dealId` the app lands on, the old seller register's `ok`.
+    ...extra,
   });
 }
 
@@ -1793,6 +1802,9 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
   const financed = seesLoan((req as any).user, deal) ? await loanStore.financedPrincipal(deal.id) : 0n;
   const loanFields = financed > 0n ? loanDueFields(buyerTotalDue.toFixed(7), financed, (await securexEnv()).decimals) : {};
+  // The counterparty this viewer invited and who has not registered yet (D7): the inviter only, PENDING or EXPIRED.
+  // The invitee, an operator or an inspector never gets it. A failure to read it does not fail the view.
+  const counterpartyInvite = await repo.counterpartyInviteFor(deal, (req as any).user).catch(() => null);
   return {
     // A back-to-back sale's end buyer is not told where the trader is paid (b2b/view.ts dealForViewer).
     ...dealForViewer(deal, viewer),
@@ -1806,6 +1818,7 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
     ...loanFields,
+    ...(counterpartyInvite ? { counterpartyInvite } : {}),
   };
 });
 
@@ -4125,27 +4138,8 @@ app.post('/v1/transfers/bank/:id/reject', { preHandler: requireOperator }, async
 app.get('/v1/contacts', { preHandler: requireAuth }, async (req) => {
   const u = (req as any).user;
   const customer = u?.role === 'CUSTOMER';
-  const contacts = await repo.listContacts();
-  const viewer: string | null = customer && u.userId ? u.userId : null;
-  const ids = [...contacts.map((c: any) => c.userId).filter(Boolean), ...(viewer ? [viewer] : [])];
-  const [modes, invites, counterparties] = await Promise.all([
-    repo.customerModes(ids), repo.invitesFor(ids),
-    viewer ? repo.counterpartiesOf(viewer) : Promise.resolve(new Set<string>()),
-  ]);
-  const book = contacts.map((c: any) => {
-    const invite = invites.get(c.userId) ?? null;
-    const own = modes.get(c.userId);
-    const party = own ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
-    return {
-      ...c,
-      mode: party?.mode ?? null,
-      rails: party?.rails ?? null,
-      ...(own || !invite ? {} : { registered: false }),
-      pendingSecure: !!viewer && !!party && secureInvitePending(invite, viewer, party.mode),
-    };
-  });
-  if (!customer) return book;
-  return contactsVisibleTo(book, viewer ? modes.get(viewer)?.mode ?? null : null, counterparties);
+  // Built in the repository (visibleContacts), where the counterparty lookup reads the same list.
+  return repo.visibleContacts(customer && u.userId ? u.userId : null, customer);
 });
 
 // ===========================================================================
@@ -4463,53 +4457,21 @@ app.get('/v1/deals/:id/audit', { preHandler: requireAuth }, async (req, reply) =
 
 const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173';
 
-// buyer invites a new seller; a trader, a buyer on their purchases, invites their supplier
-app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  if (!(await actsAs(u, 'BUYER'))) {
-    return reply.code(403).send({ error: 'only buyers can invite sellers' });
-  }
-  const { email, name, productTypes } = (req.body as any) ?? {};
-  if (!email || !name) return reply.code(400).send({ error: 'email and name required' });
-
-  // Platform modes: the invitee registers public. A secure buyer's invitation
-  // is recorded as one for secure dealing, so both sides see it waiting for
-  // SettlX to make the seller secure (SECURE_PENDING_FOR_SELLER at creation).
-  const inviter = await repo.customerByUserId(u.userId);
-  const inv = await repo.inviteSeller({
-    email, name, invitedBy: u.userId, forMode: inviter?.mode,
-    productTypes: Array.isArray(productTypes) ? productTypes.filter((p: unknown) => typeof p === 'string') : undefined,
-  });
-  const link = `${APP_ORIGIN}/register?token=${inv.token}`;
-
-  // MAGIC LINK: log it instead of emailing. Swap this for a real send later.
-  app.log.info({ to: inv.email, link }, 'SELLER INVITE LINK');
-
-  // returned to the buyer's UI so it can be shown/copied during the demo
-  return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, link });
-});
-
-// public: validate a token (so the register page can show who it's for)
-app.get('/v1/sellers/invite/:token', async (req, reply) => {
-  const inv = await repo.getInvite((req.params as any).token);
-  if (!inv || inv.status !== 'PENDING' || new Date(inv.expiresAt) < new Date()) {
-    return reply.code(404).send({ error: 'invalid or expired invite' });
-  }
-  return reply.send({ email: inv.email, name: inv.name });
-});
-
-// public: complete registration
-app.post('/v1/sellers/register', async (req, reply) => {
-  const { token, password } = (req.body as any) ?? {};
-  if (!token || !password) return reply.code(400).send({ error: 'token and password required' });
-  if (String(password).length < 8) return reply.code(400).send({ error: 'password too short' });
-  try {
-    const hash = await hashPassword(keys(), password);
-    const out = await repo.acceptInvite(token, hash);
-    return reply.send({ ok: true, email: out.email });
-  } catch (e: any) {
-    return reply.code(400).send({ error: e.message });
-  }
+// Inviting a counterparty by email, and the old seller invitation routes, which delegate to it
+// (counterparties/routes.ts, docs/superpowers/specs/2026-11-26-invite-by-email-design.md).
+// The invitation email is queued by the repository when the first deal naming a pending invitee is created (every
+// creation path goes through repo.create); its link points here, and a failure to queue it is logged without the
+// address or the token.
+repo.configureInviteMail({ appOrigin: APP_ORIGIN, log: (msg, detail) => app.log.warn(detail, msg) });
+registerCounterpartyRoutes(app, {
+  repo,
+  requireAuth,
+  actsAs,
+  completeLogin,
+  hashPassword: (password: string) => hashPassword(keys(), password),
+  appOrigin: APP_ORIGIN,
+  // Only whether mail is captured (the devnet) matters here: the replies then carry the link as devLink.
+  mailTransport: mailConfig(process.env).transport,
 });
 
 // ===========================================================================
@@ -7767,7 +7729,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         rail: 'CRYPTO',
         context: { chain: 'securex' } as any,
         settlementChain: 'securex',
-      });
+      // An invitation email naming this deal is queued only once it is on chain (below): a failure before that
+      // leaves an orphan DRAFT, which no email must name.
+      }, { queueInviteEmail: false });
       // Paid in one release of the whole price: milestone 1, which the
       // release relay below takes as the only release this deal has.
       await repo.replaceMilestones(row.id, [{ seq: 1, title: 'Settlement', pct: 100 }]);
@@ -7792,6 +7756,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
       content: Uint8Array.from(Buffer.from(String(b.content ?? ''), 'base64')),
     });
     if (row) {
+      // The deal is recorded, has its milestone and is on chain, so it is live: the email of a pending invitee may name
+      // it. Queued before the escrow attach and the audit, so neither failing can skip it (it never throws).
+      await repo.queueInviteEmailsForDeal(row as any);
       // The row now points at the escrow it actually has. `escrowContractId`
       // held Stellar's contract id; on SecureX the equivalent identifier is
       // the deal id inside one shared escrow, so it carries that. Same column,
@@ -8385,6 +8352,9 @@ async function start() {
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
     const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg));
     if (rails.length) app.log.info(`rails running: ${rails.join(', ')}`);
+
+    // Queued email (invitations): sent through Resend, or captured on the devnet (mail/runtime.ts).
+    startMail(repo, (msg, detail) => app.log.info({ detail }, msg), { ...process.env, RESEND_API_KEY: secretOrUndefined('RESEND_API_KEY') });
   } catch (err) {
     app.log.error(err);
     process.exit(1);

@@ -1,9 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { COUNTRIES } from '../api';
+import { COUNTRIES, api } from '../api';
 import type { Contact, Mode } from '../api';
 import { Modal } from './Modal';
-import { Search, Star, CheckCircle2, ChevronDown, UserPlus } from 'lucide-react';
+import { Search, Star, CheckCircle2, ChevronDown, UserPlus, Mail } from 'lucide-react';
+import { inviteRefusal, looksLikeEmail } from '../invite-refusal';
+
+/** What typing an email in the search box found (POST /v1/counterparties/lookup). */
+type Lookup =
+  | { email: string; state: 'loading' }
+  | { email: string; state: 'contact'; contact: Contact }
+  | { email: string; state: 'invitable' }
+  | { email: string; state: 'refused'; message: string };
 
 /**
  * Seller picker as a searchable modal rather than a plain <select> — once a
@@ -20,7 +28,8 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
   buyerMode?: Mode | null;
   value: string;
   onChange: (userId: string) => void;
-  onInvite: () => Promise<string | null>;
+  /** Opens the invitation; `email` prefills it when the person was found by the address typed here. */
+  onInvite: (prefill?: { email: string }) => Promise<string | null>;
   // sellers[] is expected to already be filtered to this category by the
   // caller — category/categoryLabel are only used here to explain *why* the
   // list looks the way it does (subtitle, empty state).
@@ -46,11 +55,35 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
     ? sellers.filter((s) => s.name.toLowerCase().includes(q) || (countryLabel(s.country) ?? '').toLowerCase().includes(q))
     : sellers;
 
-  const invite = async () => {
+  const invite = async (prefill?: { email: string }) => {
     setOpen(false);
-    const id = await onInvite();
+    const id = await onInvite(prefill);
     if (id) onChange(id);
   };
+
+  // Typing an email: once it is a valid address and the typing pauses, ask the engine whether it is a contact I can
+  // see (selectable), someone not on SettlX (invitable), or an address that cannot be invited (its one sentence).
+  const emailQuery = looksLikeEmail(query) ? query.trim().toLowerCase() : '';
+  const [lookup, setLookup] = useState<Lookup | null>(null);
+  useEffect(() => {
+    if (!emailQuery) { setLookup(null); return; }
+    let live = true;
+    setLookup({ email: emailQuery, state: 'loading' });
+    const timer = setTimeout(() => {
+      api.lookupCounterparty({ email: emailQuery, role: 'SELLER' })
+        .then((r) => {
+          if (!live) return;
+          setLookup(r.kind === 'contact' ? { email: emailQuery, state: 'contact', contact: r.contact } : { email: emailQuery, state: 'invitable' });
+        })
+        .catch((e: any) => { if (live) setLookup({ email: emailQuery, state: 'refused', message: inviteRefusal(e, t) ?? e.message }); });
+    }, 400);
+    return () => { live = false; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emailQuery]);
+  // A contact found by address is one the book already has; it is selectable only when it can sell, in my mode.
+  const found = lookup?.state === 'contact' ? lookup.contact : null;
+  const foundSeller = found && (found.role === 'SELLER' || found.role === 'BOTH') ? found : null;
+  const foundPickable = !!foundSeller && inMode(foundSeller) && !foundSeller.pendingSecure;
 
   const initials = (name: string) => name.trim().slice(0, 2).toUpperCase();
 
@@ -87,12 +120,38 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
           )}
           <div className="relative">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-cream-dim/50 pointer-events-none" />
-            <input autoFocus className="field !pl-9" placeholder={t('deals.searchSellerPlaceholder')}
+            <input autoFocus className="field !pl-9" placeholder={t('invite.searchPlaceholder')}
               value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
 
+          {lookup && (
+            <div className="rounded-xl border border-gold/30 bg-gold/[0.04] p-3 text-sm space-y-2" aria-live="polite">
+              {lookup.state === 'loading' && <p className="text-cream-dim">{t('invite.lookingUp')}</p>}
+              {lookup.state === 'refused' && <p className="text-red-600 dark:text-red-400">{lookup.message}</p>}
+              {lookup.state === 'invitable' && (
+                <button type="button" onClick={() => invite({ email: lookup.email })}
+                  className="flex items-center gap-2 w-full text-left text-gold hover:text-gold-soft">
+                  <Mail size={14} className="shrink-0" />
+                  <span className="truncate">{t('invite.inviteByEmail', { email: lookup.email })}</span>
+                </button>
+              )}
+              {lookup.state === 'contact' && (foundPickable ? (
+                <button type="button" onClick={() => { onChange(foundSeller!.userId); setOpen(false); }}
+                  className="flex items-center gap-2 w-full text-left text-cream hover:text-gold">
+                  <CheckCircle2 size={14} className="text-gold shrink-0" />
+                  <span className="truncate">{t('invite.selectFound', { name: lookup.contact.name })}</span>
+                </button>
+              ) : (
+                <p className="text-cream-dim">
+                  {foundSeller?.pendingSecure ? t('deals.sellerPendingSecure')
+                    : foundSeller ? t('deals.noSellersInMode') : t('invite.foundNotSeller', { name: lookup.contact.name })}
+                </p>
+              ))}
+            </div>
+          )}
+
           <div className="max-h-80 overflow-y-auto -mx-1 px-1 space-y-1.5">
-            {filtered.length === 0 ? (
+            {lookup ? null : filtered.length === 0 ? (
               <p className="text-cream-dim/60 text-sm text-center py-8">
                 {emptiedByMode ? t('deals.noSellersInMode')
                   : categoryLabel ? t('deals.noSellersForCategory', { category: categoryLabel }) : t('deals.noSellersFound')}
@@ -133,7 +192,7 @@ export function SellerPicker({ sellers, value, onChange, onInvite, category, cat
             })}
           </div>
 
-          <button type="button" onClick={invite}
+          <button type="button" onClick={() => invite()}
             className="flex items-center justify-center gap-1.5 w-full text-gold hover:text-gold-soft text-sm pt-1">
             <UserPlus size={14} />{categoryLabel ? t('deals.newSellerForCategory', { category: categoryLabel }) : t('deals.newSeller')}
           </button>

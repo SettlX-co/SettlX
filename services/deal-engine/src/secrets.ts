@@ -190,6 +190,8 @@ export const PLATFORM_SECRETS: readonly string[] = [
   'SECUREX_HOT_WALLET_KEY',
   'DOC_ENCRYPTION_KEY',
   'JWT_SECRET',
+  // mail
+  'RESEND_API_KEY',
   // storage
   'S3_SECRET_ACCESS_KEY',
 ];

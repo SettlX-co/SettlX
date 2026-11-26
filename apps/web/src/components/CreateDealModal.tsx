@@ -81,8 +81,9 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   onClose: () => void;
   onCreated: (dealId: string) => void;
   // returns new seller's userId, or null if cancelled — the current category
-  // is passed through so an invited seller is tagged with it right away.
-  onInviteSeller: (productTypes?: string[]) => Promise<string | null>;
+  // is passed through so an invited seller is tagged with it right away, and
+  // the address typed in the picker prefills the invitation.
+  onInviteSeller: (productTypes?: string[], prefill?: { email: string }) => Promise<string | null>;
   /**
    * Take the user to identity verification.
    *
@@ -387,7 +388,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                 <SellerPicker sellers={sellersForCategory} value={form.sellerId} buyerMode={profile?.mode}
                   category={form.productType} categoryLabel={t(`deals.product.${form.productType}`)}
                   onChange={(sellerId) => { setRefusal(null); setForm({ ...form, sellerId }); }}
-                  onInvite={() => onInviteSeller([form.productType])} />
+                  onInvite={(prefill) => onInviteSeller([form.productType], prefill)} />
                 {selectedSeller?.pendingSecure && (
                   <p className="text-gold text-xs mt-1">{t('deals.sellerPendingSecure')}</p>
                 )}

@@ -810,6 +810,97 @@ pass in `loans/tick.ts`); migrations `0040_deal_loans.sql` and
   are in `loan_repayments` and the platform log. Loan audit events are written to the
   platform log, never the deal's, since the deal's log is erased with it.
 
+## Inviting a counterparty by email
+
+A buyer or a trader can name a counterparty who has no SettlX account by typing their
+email address. SettlX emails them an invitation; they register from the link, are
+signed in at once, and find the deal that was created for them waiting. The design is
+`docs/superpowers/specs/2026-11-26-invite-by-email-design.md`; the code is
+`services/deal-engine/src/counterparties/` (the rules in `invites.ts`, the routes in
+`routes.ts`), `src/mail/` (sender, outbox, pass, template) and the invitation methods
+of `deal.repository.ts`; migration `0043_invite_by_email.sql`. The devnet scenario is
+`src/e2e-invites.ts`.
+
+- *The flow.* Typing an address in the counterparty picker calls
+  `POST /v1/counterparties/lookup`: a contact the inviter already sees is offered for
+  selection, an unknown address is `invitable`, anything else is
+  `COUNTERPARTY_NOT_INVITABLE`. `POST /v1/counterparties/invite` then provisions the
+  invitee's wallet, creates their contact (so a deal can name them at once) and a
+  single-use invitation valid 7 days. The deal is created as for any counterparty and
+  waits for them. The invitee opens the link; the register page shows who invited
+  them, their role and the deal reference (`POST /v1/counterparties/invite/view`);
+  `POST /v1/counterparties/accept` sets their password and rails, opens the account
+  with the invited role as its party (public mode) and answers with the same session
+  as self-registration, plus the `dealId` of the latest deal naming them.
+- *When the email goes.* A plain public seller's invitation is emailed when the first
+  deal naming them is created, with that deal's reference (the hook is in
+  `DealRepository.create`; the back-to-back purchase and the SecureX relay opt out of
+  it and queue the email after their own last step that can fail). A later deal sends
+  nothing more. An invitation no deal can name before the invitee registers is emailed
+  at once, without a reference: a trader's end buyer (role BUYER), and a secure
+  inviter's seller (whose deal waits as `SECURE_PENDING_FOR_SELLER`). A resend, or a
+  re-invite of the same address by the same inviter, is emailed at once, naming the
+  stored reference, else the latest live deal between the two, else none.
+- *The outbox.* Email is never sent inline. It is queued in `outbound_emails`,
+  deduplicated by key (`invite:<invitation id>:<resend count>`), and a pass every 15
+  seconds claims each due row (SENDING, leased 10 minutes) and sends it. A failure is
+  retried after 1 minute, 5 minutes, 30 minutes, 2 hours and then every 6 hours; after
+  the 8th failure the row is DEAD and `EMAIL_FAILED` goes to the platform log (outbox
+  id, kind, attempts, the error with anything address-shaped removed). The outbox id
+  is Resend's `Idempotency-Key`, so a reclaimed row is not delivered twice. The pass
+  is not locked across processes: one engine process is assumed, as for the other
+  passes.
+- *Transports.* `MAIL_TRANSPORT=capture` (the devnet) posts nothing: the outbox row is
+  the capture, marked SENT and kept readable for the e2e scripts (`readCaptured`).
+  Otherwise `RESEND_API_KEY` sends through Resend's HTTPS API from `MAIL_FROM`
+  (default `SettlX <no-reply@settlx.co>`), and a SENT row's address, subject and
+  bodies are replaced by sealed empty strings. With neither, the engine runs and the
+  queue waits.
+- *Sealed storage.* The outbox row's address, subject and bodies are sealed like other
+  personal data (global scope). The invitation row (`seller_invites`) keeps the
+  address sealed under the invitee's key and found by its blind index, the deal
+  reference sealed, and its role, status, resend count and send times in the clear.
+- *The token.* 24 random bytes. At rest it is only an HMAC digest (`token_digest`),
+  plus a sealed copy (`mail_token`) kept only until its email is queued: it is blanked
+  when the email is queued, when the invitation is accepted, and by a sweep with every
+  outbox pass for any invitation that ended. A new token (a resend) replaces the
+  digest, which voids the old link. The link is `APP_ORIGIN/register#token=…`: the
+  token is in the fragment, which a browser never sends to a server, so no web or
+  engine access log holds it. The register page reads it, drops it from the address
+  bar, and sends it to the engine only in a POST body (view and accept). The engine's
+  request log, and its 404 handler, write any path segment after `/invite/` and any
+  `token` query parameter as `[redacted]`. No reply to the inviter carries the link;
+  only under capture do the invite and resend replies add it, as `devLink`.
+- *Limits.* At most 20 invitations created per inviter in a rolling 24 hours
+  (`INVITE_RATE_LIMITED`), counted under a per-inviter lock before anything about the
+  address is read. A resend at most once per 24 hours (`INVITE_RESEND_TOO_SOON`) and
+  3 times in all (`INVITE_RESEND_LIMIT`), each one extending the expiry to 7 days from
+  then. Request limits: lookup 30 per 15 minutes per user; the invite route and its
+  alias one shared budget of 20 per 15 minutes per user; resend 20 per 15 minutes per
+  user; the view 30 per 15 minutes per IP; accept 5 an hour per IP, as
+  self-registration.
+- *Roles.* Whoever acts as a buyer (a buyer, or a trader on a purchase) may invite a
+  SELLER; only a trader may invite a BUYER, their end buyer
+  (`ONLY_TRADERS_INVITE_BUYERS`). Trader status on an invitee is still granted by an
+  operator. `POST /v1/sellers/invite` and `POST /v1/sellers/register` remain as aliases
+  for a seller's invitation.
+- *What an inviter sees.* Their invitee's contact (`registered: false`) and, for their
+  own invitees only, the invitation's state: PENDING or EXPIRED, resends left, and when
+  the next resend is allowed (on the deal view as `counterpartyInvite`, and in the
+  contact book). Never the link or the token, and nothing of another inviter's
+  invitation. An address that is an operator, a customer the inviter cannot see, the
+  inviter themself, or another inviter's invitation gets the one identical
+  `COUNTERPARTY_NOT_INVITABLE` reply, and the lookup does the same reads in the same
+  order on every branch, so neither the answer nor its timing tells them apart. The
+  invitee, holding the token, sees only their own address, the inviter's display name,
+  the role and the deal reference; the email names no amount, goods or terms.
+- *Audit.* `COUNTERPARTY_INVITED`, `COUNTERPARTY_INVITE_RESENT` and
+  `COUNTERPARTY_REGISTERED` in the platform log carry the inviter, the invitee's user
+  id and the email's blind index, never the address.
+- *Contact names.* Contact names are no longer unique (two invitees may bear the same
+  name): the unique index on `contacts.name_bidx` became a plain index. The operator's
+  create-person route and the `create-account` CLI still refuse an ambiguous name.
+
 ## Compliance and confidentiality
 
 - KYC is a gate: a party must be verified before it can create deals.
@@ -865,6 +956,7 @@ pass in `loans/tick.ts`); migrations `0040_deal_loans.sql` and
 | Inspections ordered through Outspection, carried by SettlX's operator; fees charged from the guaranty fund | Built on devnet; the API integration with Outspection is open |
 | Back-to-back deals: trader status, private purchase deal linked to the sale, the supplier's share of each release paid by the escrow to SettlX for the supplier (the rider), 1% back-to-back fee | Built + verified end to end on devnet (November 2026; the rider since 2026-11-26) |
 | Deal loans from SettlX's lender wallet: crypto deals on SecureX only, operator's offer, paid in at funding, repaid first from the deal's returns | Built + verified end to end on devnet (November 2026); fiat loans out of scope |
+| Inviting a counterparty by email: lookup, invitation of a seller or (by a trader) an end buyer, emailed through an outbox via Resend, a register link that signs the invitee in, resend | Built (November 2026); devnet scenario `e2e-invites.ts`, mail captured until the Resend sender is verified |
 | The bank's API or arrival notice, replacing manual confirmation of arrivals | To confirm with bank |
 | Fiat Escrow with Delubac as *tiers de confiance* | To confirm with bank |
 | Mainnet operation | Not started; see `docs/Mainnet-Readiness.md` |

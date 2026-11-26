@@ -16,7 +16,8 @@ const SEED = [
 
 async function main() {
   for (const c of SEED) {
-    const existing = await repo.findContactByName(c.name);
+    // The seed's own contact: never an invitee who happens to bear the name (names are not unique).
+    const existing = await repo.findSeedContact(c.name, c.role);
     if (existing) {
       // Re-running the seed after adding productTypes shouldn't require a
       // manual admin edit for accounts that already exist.
