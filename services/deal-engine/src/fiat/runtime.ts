@@ -86,13 +86,13 @@ export async function settleWireOrder(
     if (!o.burnedAt) {
       const { txHash } = await burnSentOrder(chain, order);
       await repo.setWireOrderBurned(o.id, o.attempt, txHash);
-      await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_BURNED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
+      await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', 'FIAT_WIRE_BURNED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
     }
     if (o.status === 'RETURNED' && !o.reissuedAt) {
       if (!hot) throw new Error('this deployment has no hot wallet to issue the returned wire to');
       const { txHash } = await reissueReturnedOrder(chain, { ...order, hotWallet: hot });
       await repo.setWireOrderReissued(o.id, txHash);
-      await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_REISSUED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
+      await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', 'FIAT_WIRE_REISSUED', { orderId: o.id, attempt: o.attempt, gross: o.gross, txHash });
     }
   } catch (e) {
     log('could not move a wire order\'s tokens; the next pass tries again', { orderId: o.id, error: String(e) });
@@ -102,7 +102,8 @@ export async function settleWireOrder(
 /** The payout pass (fiat/payouts.ts), wired to the live hot wallet and SecureX in each currency's token. Null without them. */
 export function fiatPayoutDeps(repo: DealRepository, log: Log): FiatPayoutDeps | null {
   const hw = hotWallet();
-  if (!securex() || !hw) return null;
+  const cfg = securex();
+  if (!cfg || !hw) return null;
   return {
     repo,
     forCurrency: async (currency) => {
@@ -162,7 +163,8 @@ export async function fiatTick(repo: DealRepository, log: Log, deps: FiatTickDep
       if (!next || (next.status === o.status && next.heldReason === o.heldReason)) continue;
       // Only between QUEUED and HELD: an order sent meanwhile stays sent.
       if (!(await repo.setWireOrderState(o.id, next.status, next.heldReason))) continue;
-      await repo.recordAudit(o.dealId, 'system', next.status === 'HELD' ? 'FIAT_WIRE_ORDER_HELD' : 'FIAT_WIRE_ORDER_REQUEUED', {
+      // For the order's party: a back-to-back sale's trader's goes to the platform log, never the sale's history.
+      await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', next.status === 'HELD' ? 'FIAT_WIRE_ORDER_HELD' : 'FIAT_WIRE_ORDER_REQUEUED', {
         orderId: o.id, party: o.party, ...(problem ? { problem } : {}),
       });
     } catch (e) {

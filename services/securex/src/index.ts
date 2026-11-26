@@ -30,7 +30,7 @@
 
 export { connect, type Securex, type SecurexConfig } from './escrow';
 export type { CreateArgs, DealState, DealStateName } from './escrow';
-export { makeProvider, awaitReceipt, ZERO_GAS } from './provider';
+export { makeProvider, awaitReceipt, ZERO_GAS, GAS_PURGE, gasForRider } from './provider';
 // What a guaranty-fund charge took, read from its transaction: the escrow's events carry no amounts.
 export { findCharge, type FoundCharge, type ChargeReader } from './charges';
 export { ESCROW_ABI, ERC20_ABI, ISSUER_ABI } from './abi';
@@ -46,6 +46,11 @@ export {
   refundPayload,
   chargeBufferPayload,
   topUpBufferPayload,
+  riderPayload,
+  riderTableHash,
+  assertRiderTable,
+  RiderTableError,
+  MAX_RIDER_ENTRIES,
   permitPayload,
   destroyPayload,
   DESTROY_TYPES,
@@ -54,6 +59,7 @@ export {
   REFUND_TYPES,
   CHARGE_BUFFER_TYPES,
   TOP_UP_BUFFER_TYPES,
+  APPROVE_RIDER_TYPES,
   PERMIT_TYPES,
   ESCROW_OP,
   type EscrowOp,

@@ -5,7 +5,7 @@ import {
 } from './order-machine';
 import { InspectionRefused } from './refusals';
 import { inspectionReleaseRefusal } from './release-gate';
-import { owedOnInspectionsOrTopUps } from '../rails/eraser';
+import { owedBeforeErase } from '../rails/eraser';
 import type {
   InspectionFileRow, InspectionOffer, InspectionOrder, InspectionResult, InspectionStore, MilestoneInspection,
 } from './types';
@@ -1080,7 +1080,7 @@ describe("SettlX settling an order whose charge nonce paid someone else", () => 
   it('lets the eraser go on, and the milestone be waived or ordered again like after any cancellation', async () => {
     const h = harness();
     const { order, f } = await stuckAccepted(h);
-    const owed = () => owedOnInspectionsOrTopUps({ orders: h.orders, topUps: [] });
+    const owed = () => owedBeforeErase({ orders: h.orders, topUps: [] });
     expect(owed()).toBe('an inspection order is still open');
     await settleForeignCharge(h.ctx, order.id, f.port, 'op');
     expect(owed()).toBeNull();

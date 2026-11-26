@@ -83,6 +83,8 @@ with step-up assertions on money-moving operations.
 - **Settlement Orchestrator** — deploys escrows, assembles approvals, submits.
 - **Document Vault** — encrypted storage with hash anchoring.
 - **Inspection Gateway** — Vallis / Outspection integration.
+- **Trade finance** — back-to-back deals (`b2b/`) and deal loans (`loans/`); see
+  *Trade finance*.
 - **Audit Ledger** — hash-chained, tamper-evident event log over Postgres.
 
 ### 3. Settlement layer
@@ -190,7 +192,7 @@ sign for them. `DealEscrow` enforces:
 | Step | Who must sign |
 |---|---|
 | Activate | Buyer and seller. SettlX is not a signer here; the deal fee is paid out of the guaranty fund at this moment. |
-| Release a tranche | Any two of the three, distinct. The destination must be the buyer or the seller, and releases can never exceed the price. |
+| Release a tranche | Any two of the three, distinct. The destination must be the buyer or the seller, and releases can never exceed the price. On a back-to-back sale, a release to the seller pays the supplier's carve-out to the payee the seller approved in the deal's rider, and the rest to the seller (*Trade finance*). |
 | Pay a cost from the guaranty fund | Any two, **one of whom must be the buyer**. The payee and amount are bound into the signatures, and the fund is the ceiling. |
 | Refund | Any two. Everything not yet released, and the unspent fund, goes to the buyer. |
 | Dispute | Either party alone. SettlX cannot open one. |
@@ -344,7 +346,9 @@ deposit addresses, vaults and backing line. 0.2% is taken each way.
   (`account_entries`, one row per movement, `(kind, ref)` unique so each movement is
   recorded once). The money itself is in the platform's SecureX hot wallet
   (`SECUREX_HOT_WALLET_KEY`, its own key, never the relay's). Between deals the
-  balance is held by SettlX; inside a deal it is in the two-of-three escrow.
+  balance is held by SettlX; inside a deal it is in the two-of-three escrow. SettlX's
+  own money for deal loans is in a separate lender wallet (`SECUREX_LENDER_KEY`,
+  never the hot wallet's key; *Trade finance*).
 - *Bringing money in.* From the Wallet, the company picks a chain and an amount.
   Stellar: SettlX opens a Stellar account for that one deposit (reserves paid by a
   sponsor, its key derived on the server from a seed and the deposit's id).
@@ -499,7 +503,14 @@ Ethereum wallet, and create a Stellar test account to withdraw to. The Stellar
 accounts are made on the server by `pnpm rails:stellar:setup`; the Sepolia contracts
 by the chain repo's `scripts/deploy-origin-sepolia.ts`, run on the server. No key
 leaves the server. A background loop in the deal engine (every 15 s) credits, sweeps,
-burns and pays on each rail; one rail being down does not stop the other.
+burns and pays on each rail; one rail being down does not stop the other. Each pass
+(`railsTick`, `rails/runtime.ts`) runs in this order, each step on its own so one
+failing does not stop the next: the erase pass (which first repairs half-closed
+back-to-back pairs), each rail's deposits and withdrawals, back-to-back suppliers
+(`payDueSuppliers`, then the watch for a sale release on chain that the database
+never recorded), company accounts (`accountsTick`, with the automatic loan
+repayment), public payouts (`publicPayoutsTick`, likewise for public crypto deals),
+deal loans (`loansTick`), public fiat (`fiatTick`), then the reserves pass.
 
 **The escrow.** One `DealEscrow` contract holds every SecureX deal. As on Stellar,
 the signer set is buyer, seller and SettlX, and money only moves on two of the three
@@ -541,6 +552,263 @@ fixed in the bridge contracts and can only change by redeploying them.
 **Keys.** Parties sign with keys generated in their browser and kept in a key vault
 that only their passkey can open. SettlX cannot open it. The user is shown a
 recovery share once, to keep outside the browser.
+
+## Trade finance
+
+Two features built on the SecureX path, both on the devnet since November 2026:
+back-to-back deals, where a trader buys from a supplier and sells to an end buyer
+with one escrow, and deal loans, where SettlX finances part of a buyer's deal from
+its own money. Deal loans work through the deal addresses, the hot wallet and the
+rails loop around the escrow, and change nothing in it. Back-to-back deals add one
+thing to `DealEscrow` (since 2026-11-26): a per-deal **rider** that makes the escrow
+pay the supplier's share of each released sale milestone to SettlX in the release
+itself. The designs are in
+`docs/superpowers/specs/2026-11-24-back-to-back-deals-design.md`,
+`docs/superpowers/specs/2026-11-26-escrow-supplier-carveout-design.md` (the rider,
+which replaced the first design's split at collection) and
+`docs/superpowers/specs/2026-11-24-deal-loans-design.md`. This section describes the
+code as built, which departs from them in places (a loan is paid in after the buyer's
+own part, not before it, for one).
+
+### Back-to-back deals
+
+The module is `services/deal-engine/src/b2b/` (routes in `b2b/routes.ts`; the
+carve-out table and its checks in `b2b/carve-out.ts` and `b2b/rider.ts`; the
+supplier's payment in `b2b/supplier-pay.ts`, wired in `b2b/supplier-pay-live.ts`; the
+release watch in `b2b/unrecorded.ts`); migrations `0039_back_to_back.sql` and
+`0042_b2b_carveout.sql`. The rider is `DealEscrow.setRider` in the chain repository
+(`contracts/DealEscrow.sol`).
+
+- *The trader.* A status on the customer (`customers.trader`) that only a SettlX
+  operator grants or removes, with a passkey (step-up `admin-trader`), audited as
+  `CUSTOMER_TRADER_CHANGED`. It needs approved KYC (`TRADER_KYC_REQUIRED`) and is not
+  removed while a pair of the trader's is open (`TRADER_HAS_OPEN_PAIRS`). A trader
+  passes the buyer and seller party checks of the deal routes on either side of a
+  pair; the checks that compare the caller with the deal's buyer or seller are
+  unchanged.
+- *The pair.* The end buyer creates the **sale** deal with the trader as seller, as
+  any deal. While the sale is PROPOSED, the trader buys for it
+  (`POST /v1/deals/:id/purchase`): a **purchase** deal with the supplier, one amount
+  per sale milestone, each above zero and at most the sale's tranche for that
+  milestone, stored in `milestones.tranche_amount`. The purchase is always private
+  (`privacy = 'SECURE'`), copies the sale's rail and currency, and has no fee, no
+  escrow, no inspections and no deal addresses. `deal_links` joins the two
+  (`LINKED`, then `ACTIVE`, then `CLOSED`; `CANCELLED` if undone before activation),
+  and `deals.b2b_role` (`SALE`, `PURCHASE`) marks each side and outlives the link.
+- *Acceptance.* The supplier accepts the purchase with where they are paid,
+  recorded as `deal_links.supplier_channel`: `ACCOUNT` (a private supplier's SecureX
+  account), `WALLET` (a public supplier's wallet, on the sale's chain for a public
+  sale) or `WIRE` (a verified bank account in the currency, on a fiat sale). The
+  trader accepts the sale only once the purchase is ACCEPTED
+  (`B2B_PURCHASE_NOT_ACCEPTED`), on a private sale only with the return permit
+  SettlX collects their deal address with (`B2B_RETURN_PERMIT_REQUIRED`), and only
+  with their signature over the supplier's carve-out (`B2B_RIDER_SIGNATURE_REQUIRED`,
+  below).
+  Activating the sale (`FINALISE`) moves the purchase to ACTIVE and the link to
+  ACTIVE in the same database transaction. Before that, the trader cancelling the
+  purchase, or the sale being cancelled or sent back to DRAFT, cancels the purchase
+  and undoes the link and the fee; a supplier who rejects sends the purchase back to
+  DRAFT, for the trader to change the amounts or cancel.
+- *The fee.* Linking sets `deals.b2b_fee_bps` on the sale to the setting
+  `b2bFeeBps` (100, 1%, by default; the whole fee is capped at 10%) and adds it to the
+  sale's `fee_bps`. The escrow takes the whole fee at activation out of the guaranty
+  fund, like any deal fee, so the back-to-back part needs no new money path. The
+  compliance record and the generated documents show the base fee and the
+  back-to-back fee on separate lines.
+- *The carve-out, signed once.* The supplier's share of a sale milestone is its
+  **carve-out**: the purchase amount for that milestone. The trader approves the
+  whole table with one EIP-712 signature when accepting the sale,
+  `ApproveRider(dealId, payee, tableHash, nonce)`. `b2b/carve-out.ts riderTable`
+  builds the table from the purchase milestones' `tranche_amount`, each converted to
+  the deal token's base units exactly as the supplier's `DUE` row will be, keyed by
+  the sale milestone's release nonce (`100 + seq`) in milestone order; the payee is
+  SettlX's collection address, the SecureX hot wallet. Only the trader can fetch it
+  (`GET /v1/deals/:id/securex/sign/rider`; `403` to anyone else, before anything is
+  read). The browser signs only when the table hashes to the message's `tableHash`,
+  its amounts are exactly the purchase amounts the trader is shown, the token's
+  decimals are the ones it pins for the currency, the deal id and signing domain are
+  the deal's, and, when the web build lists SettlX's collection addresses
+  (`VITE_SETTLX_COLLECTION_ADDRESSES`), the payee is the one listed for that chain. No
+  other signer in the app signs an `ApproveRider` message. The accept route checks
+  the signature against the trader's key for the deal and keeps it
+  (`riderAcceptGate`). The end buyer neither signs nor sees the table.
+- *The rider, set before any money moves.* `SecurexSettlement.fund` first runs
+  `ensureRider`: it rebuilds the table, checks the stored signature against it,
+  reads `riderOf`, sends `setRider` when the escrow has none, and reads it back. A
+  payee or table on the escrow other than the expected one stops the funding
+  (`RiderMismatchError`, platform alarm `B2B_CARVEOUT_MISMATCH`); a rider set is
+  logged `B2B_RIDER_SET`. Only then are the buyer's own part, a loan and the escrow's
+  pull made, so a rider failure moves no money. Every engine path that funds or
+  activates a linked sale runs it first: finalisation and cosign (through `fund`),
+  the legacy inspection route (through `fund`), and the relay's activate route
+  (`POST /v1/securex/deals/:dealId/activate`), which can meet an escrow funded
+  outside the engine, since `DealEscrow.fund` is open to anyone holding the buyer's
+  allowance. The escrow takes a rider only while the deal is Created or Funded. The
+  one other way to make a linked sale Active is an on-chain `activate` by someone
+  holding both activate signatures, which needs node access no party has.
+- *Each release.* The release routes and signatures are unchanged: the escrow
+  releases the sale tranche to the trader under the milestone's release nonce.
+  Because that nonce carries a carve-out, the escrow pays the carve-out to the hot
+  wallet and the rest to the trader's sale deal address, in the same transaction
+  (`CarveOutPaid`, which names neither). It keeps the carve-outs of the milestones
+  not yet released reserved, so no release to either party can reach them.
+  Recording the release (`markMilestoneReleased`) writes, in the same database
+  transaction, the supplier's `DUE` row in `b2b_supplier_payouts` and marks the
+  matching purchase milestone RELEASED.
+- *Paying the supplier.* `b2b/supplier-pay.ts` pays a `DUE` row right after the
+  release is recorded, and on every rails pass for whatever is still `DUE`
+  (`payDueSuppliers`). Its proof is the escrow's state, not its logs: the release
+  nonce is spent, `carveOut` for that nonce equals the row's amount, and the rider's
+  payee is the hot wallet. It then pays from the hot wallet by the supplier's
+  channel: an account credit of kind `B2B_SUPPLIER` on the purchase (ledger ref
+  `b2b:<row id>`, no transaction hash), a payout from the hot wallet to a public
+  supplier's wallet, or a wire order with party `SUPPLIER`; the last two carry the
+  reference `carveout:<escrowDealId>:<releaseNonce>`, and the unique `collect_ref`
+  of withdrawals and wire orders makes a second write a no-op. Each row is paid in
+  one database transaction on the locked link and row, still `DUE`: the row becomes
+  `PAID` under that reference and its purchase milestone PAID, so the call after the
+  release and the rails pass never both pay. A carve-out on chain that differs from
+  the row is not paid and is alarmed once (`B2B_CARVEOUT_MISMATCH`); a row that
+  fails on 20 passes in a row is alarmed once with its reason
+  (`B2B_SUPPLIER_UNPAID`); each payment is logged `B2B_CARVE_OUT_PAID`. Nothing the
+  supplier can read names the sale's release transaction.
+- *The trader's share.* The sale's deal address now holds only the trader's money
+  and is collected like any seller's: the account sweep credits it as `DEAL_RETURN`,
+  the public pass queues the trader's payout, the fiat pass orders the trader's
+  wire. The guards those passes have against a collection another deal holds stay,
+  and so do the loan rules (only the buyer's returns repay a loan). Money events
+  about the trader of a sale (payouts queued, blocked, retried or returned, wire
+  orders, collection conflicts) go to the platform log, never to the sale's history,
+  which the end buyer reads (`recordPartyMoneyAudit`).
+- *Reconciliation.* The bridge map's "hot wallet equals accounts" check counts the
+  `DUE` supplier rows of sales that are not fiat (`b2bSupplierDue`, shown as
+  `b2bSupplierDueInHotWallet`): carve-outs the escrow paid into the hot wallet that
+  no supplier was paid from yet.
+- *What the trader cannot do.* Withdraw from the sale's deal address
+  (`B2B_SALE_WITHDRAWAL_REFUSED`): the trader is paid by SettlX's collection, so
+  that the trader's amounts never enter the sale's history, where tranche minus them
+  would give the supplier's price. A purchase takes no deal key, deposit, permit or
+  withdrawal (`B2B_PURCHASE_MANAGED`).
+- *Disputes.* The trader disputes a purchase milestone through the usual dispute
+  route. While it is DISPUTED, SettlX does not sign the matching sale release
+  (`B2B_PURCHASE_DISPUTED`; the end buyer is told only `B2B_RELEASE_HELD`); the end
+  buyer and the trader can still release together. A SettlX operator closes the
+  dispute from the purchase (step-up `b2b-resolve`). No money moves on a purchase.
+- *A release the database missed.* A crash between a release on chain and its
+  bookkeeping leaves the carve-out in the hot wallet with no `DUE` row. Each pass,
+  `b2b/unrecorded.ts` reads the release nonce of every sale milestone not recorded
+  as RELEASED, for each sale whose link is ACTIVE or CLOSED (a release can land just
+  before a refund); one spent but unrecorded for 20 passes raises
+  `B2B_RELEASE_UNRECORDED` once. A sale that has ended (refunded, completed,
+  cancelled) is read until one pass finds nothing unrecorded, then not again until
+  a restart. A SettlX operator answers the alarm from the sale's page
+  (`record-release`, step-up `b2b-record-release`) once the chain shows that
+  milestone's release nonce spent and the transaction named is that milestone's
+  release, mined by the escrow with its `Released` log; recording it also pays the
+  supplier.
+- *Signing the carve-out again.* An accepted sale cannot be accepted again. When
+  the table at funding no longer matches the trader's signature (the hot wallet or
+  the escrow changed since acceptance, or an acceptance failed after the signature
+  was kept), the funding is refused with a message asking the trader to sign again
+  on the sale's page: `POST /v1/deals/:id/rider`, the trader only, the sale ACCEPTED
+  and not funded, its link LINKED, checked exactly as at acceptance, audited
+  `B2B_RIDER_RESIGNED` on the platform log. A new signature does not cure a token
+  whose decimals no longer match the supplier rows' (the table cannot be built:
+  cancelling the sale is the exit), nor a rider already on the escrow that differs
+  (the escrow takes one rider: SettlX must settle it).
+- *Limits.* (1) Until SettlX's collection address on each chain is published and
+  pinned in the web build (`VITE_SETTLX_COLLECTION_ADDRESSES`, unset on the devnet),
+  the trader's browser checks every amount but takes the payee from SettlX's own
+  answer. (2) The payee is the hot wallet as it was at acceptance and funding.
+  Rotating the hot wallet before funding makes the funding refuse until the trader
+  signs again. Rotating it after funding sends that sale's later carve-outs to the
+  old address, its supplier rows stay `DUE` (a mismatch), and no operator route
+  pays them yet (`Mainnet-Readiness.md` D12). So the runbook keeps the old key until
+  every rider naming it is settled or refunded (`docs/runbooks/reserve-custody.md`
+  §9.21). (3) The rider protects released money only: a refund returns every
+  unreleased carve-out to the end buyer, and the supplier is not paid for those
+  milestones.
+- *Closing and erasure.* The purchase COMPLETES, and the link CLOSES, once the sale
+  is COMPLETED and every supplier row is PAID. A refunded sale marks the purchase's
+  unreleased milestones REFUNDED, the purchase REFUNDED and the link CLOSED; rows
+  already `DUE` are still paid. The erase pass first repairs half-closed pairs (a
+  refunded sale's purchase is closed, a cancelled sale's purchase cancelled, a
+  completed sale's paid purchase completed), then erases a closed purchase on its own
+  branch (compliance record first) once nothing is due or moving for the supplier
+  and no release of its sale is on chain unrecorded (one read of the sale's release
+  nonces, failing closed). The sale is erased only after its purchase. `eraseDeal`
+  deletes the link and the supplier payouts; the escrow's `purge` erases the rider
+  with the deal's other amounts.
+
+### Deal loans
+
+The module is `services/deal-engine/src/loans/` (routes in `loans/routes.ts`, the
+pass in `loans/tick.ts`); migrations `0040_deal_loans.sql` and
+`0041_deal_fund_transfer.sql`.
+
+- *The lender wallet.* SettlX's own capital on SecureX, with its own key
+  (`SECUREX_LENDER_KEY`). Without it, or when it is the hot wallet's key, lending is
+  off and the routes that ask for, offer, accept or repay a loan answer
+  `LENDING_DISABLED`: the hot
+  wallet holds exactly the client balances and is never lent. The key is never
+  rotated while a loan is paid out and not seen delivered (the runbook note in
+  `loans/lender-wallet.ts`).
+- *Data.* `deal_loans` (one live loan per deal; the operator's note sealed under the
+  borrower's key) and `loan_repayments` (interest part, principal part, what came in
+  beyond the loan as `excess`, the source, and the hot wallet's transfer to the
+  lender). `deposit_intents.loan_id` marks a deposit that repays a loan. Ledger kind
+  `LOAN_REPAY`. Settings `loanMaxPct` (8000 bps, 80% of the price) and
+  `loanMaxTermDays` (365).
+- *The decision.* Crypto deals on SecureX only, while the deal is DRAFT, PROPOSED or
+  ACCEPTED and its funding has not begun; never a back-to-back purchase. The buyer
+  asks for an amount and a term; a SettlX operator offers a principal, a yearly rate
+  in basis points and a term, or declines, with a passkey; the buyer accepts the
+  terms they read, with a passkey, under the deal row's lock. Interest is simple,
+  actual/365, on the principal unpaid, rounded down; a repayment pays interest first.
+- *What the buyer brings.* Once a loan is ACCEPTED, every figure of what the buyer
+  must bring subtracts the principal not paid in yet (`accountStillShort`, the
+  deposit amount, `buyerTotalDue` on the deal page).
+- *Disbursement,* inside `SecurexSettlement.fund`. The buyer's own part comes first
+  (from the account, or the deposit on a public deal). The loan is paid in last,
+  just before the escrow pulls the funding, and only for what the deal address still
+  lacks: nothing short cancels it as not needed, less than the principal short
+  writes the principal down first (`LOAN_PRINCIPAL_REDUCED`). The loan is claimed
+  ACCEPTED to DISBURSED, its transfer's hash and nonce written down before it is
+  broadcast, and a retry reads that transfer's receipt before sending anything. The
+  balance is read again before the pull. The buyer's approval of finalisation is
+  refused while the lender wallet cannot pay (`LOAN_LENDER_SHORT`), and needs at
+  least 15 minutes left on the funding permit; the funding needs 10. The hot
+  wallet's transfer for the buyer's own part is also written on its `DEAL_FUND`
+  entry before it is broadcast (`account_entries.tx_nonce`).
+- *Delivery.* Once the loan's own transfer is read paying the buyer's deal address,
+  `deal_loans.delivered_at` is written, never cleared. Money returning from the deal
+  repays the loan only once it is delivered, and waits uncredited until then; a
+  repayment by hand or by deposit is refused before (`LOAN_NOT_DELIVERED`).
+- *Repayment.* Automatic, and on the buyer's side only: in `accountsTick`, a `DEAL_RETURN` credit of the financed deal to its buyer is
+  debited `LOAN_REPAY` in the same transaction for what is owed; in
+  `publicPayoutsTick`, a public buyer's collected refund goes to the lender for what
+  is owed and only the rest to the buyer. Never the seller's money, nor a trader's or
+  supplier's share. By hand from the account (step-up `loan-repay`). By deposit,
+  minted on SecureX straight to the lender wallet, after the buyer is screened
+  against the sanctions lists; what it brings beyond the loan is recorded as excess
+  for an operator to return.
+- *The loans pass* (`loansTick`, in each rails pass): hourly it marks loans past their
+  due date OVERDUE (also run when an operator opens the queue); it cancels loans their
+  deal left behind; it closes a paid-out loan whose transfer is proven never to land
+  on a deal that moved on, but only one with no repayment on it (otherwise it writes
+  `LOAN_UNDELIVERED_WITH_REPAYMENTS` for an operator); it records deposits minted to
+  the lender; and it moves each repayment from the hot wallet to the lender wallet,
+  written down before it is broadcast.
+- *Reconciliation.* The bridge map's "hot wallet equals accounts" check also counts
+  repayments not yet moved to the lender and returns waiting on an undelivered
+  loan; the map shows the lender wallet. A public financed deal's reserve on its
+  chain counts the principal as funding and its `PUBLIC_RETURN` repayments as paid
+  out.
+- *Erasure.* The eraser waits while a deal's loan is ACCEPTED. Erasure keeps the loan
+  and its repayments, pointing at the blanked deal row. The compliance record carries
+  the loan as it stood at erasure and is not refreshed afterwards; later repayments
+  are in `loan_repayments` and the platform log. Loan audit events are written to the
+  platform log, never the deal's, since the deal's log is erased with it.
 
 ## Compliance and confidentiality
 
@@ -594,7 +862,9 @@ recovery share once, to keep outside the browser.
 | Erasure of closed private deals' commercial content | Built, on where compliance records are kept |
 | KYC in house, checked on the server: document OCR and check digits, selfie liveness and face match, sanctions lists | Built |
 | KYB: company documents, beneficial owners and directors (each identified and screened), registry check (GLEIF, SIRENE, Companies House); PEP screening (OpenSanctions) | Built on devnet (October 2026) |
-| Inspection gateway (Vallis / Outspection) | Stubbed |
+| Inspections ordered through Outspection, carried by SettlX's operator; fees charged from the guaranty fund | Built on devnet; the API integration with Outspection is open |
+| Back-to-back deals: trader status, private purchase deal linked to the sale, the supplier's share of each release paid by the escrow to SettlX for the supplier (the rider), 1% back-to-back fee | Built + verified end to end on devnet (November 2026; the rider since 2026-11-26) |
+| Deal loans from SettlX's lender wallet: crypto deals on SecureX only, operator's offer, paid in at funding, repaid first from the deal's returns | Built + verified end to end on devnet (November 2026); fiat loans out of scope |
 | The bank's API or arrival notice, replacing manual confirmation of arrivals | To confirm with bank |
 | Fiat Escrow with Delubac as *tiers de confiance* | To confirm with bank |
 | Mainnet operation | Not started; see `docs/Mainnet-Readiness.md` |

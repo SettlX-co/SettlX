@@ -16,6 +16,9 @@ const selectResults: unknown[][] = [];
 const updates: Array<{ set: Record<string, unknown>; where?: unknown }> = [];
 let updateResult: unknown[] = [];
 const log: string[] = [];
+/** What raw statements (db.execute) answer, in order, and the statements themselves. */
+const executeResults: unknown[][] = [];
+const executed: unknown[] = [];
 
 jest.mock('drizzle-orm', () => {
   const actual = jest.requireActual('drizzle-orm');
@@ -60,7 +63,8 @@ jest.mock('./db/client', () => {
     get: (t, col) => (col === '__table' ? t.__table : `${table}.${String(col)}`),
   });
   const schema = new Proxy({}, { get: (_t, table) => tableProxy(String(table)) });
-  return { db: { select, update, transaction, delete: () => { log.push('delete'); return { where: async () => {} }; } }, schema };
+  const execute = async (q: unknown) => { executed.push(q); return executeResults.shift() ?? []; };
+  return { db: { select, update, transaction, execute, delete: () => { log.push('delete'); return { where: async () => {} }; } }, schema };
 });
 
 jest.mock('./crypto', () => ({
@@ -75,6 +79,7 @@ import { DealRepository, DEPOSIT_WATCH_DAYS } from './deal.repository';
 const repo = new DealRepository();
 beforeEach(() => {
   selects.length = 0; selectResults.length = 0; updates.length = 0; updateResult = []; log.length = 0;
+  executeResults.length = 0; executed.length = 0;
 });
 
 /** Every condition in a where clause, flattened through and/or. */
@@ -117,6 +122,92 @@ describe('the eraser sweep', () => {
     // Combined with and, never or: a public deal cannot slip through another branch.
     expect((w as Cond).op).toBe('and');
     expect(conds(w).some((c) => c.op === 'eq' && c.args[0] === 'deals.privacy' && c.args[1] !== 'SECURE')).toBe(false);
+  });
+});
+
+describe('the purchase eraser (b2b/eraser.ts)', () => {
+  it('leaves purchase deals off the escrow eraser: they have no escrow to read', async () => {
+    selectResults.push([]);
+    await repo.closedUnerasedSecurexDeals();
+    expect(JSON.stringify((selects[0].where as Cond).args)).toContain("IS DISTINCT FROM 'PURCHASE'");
+  });
+  it('picks closed, unerased purchase deals', async () => {
+    selectResults.push([]);
+    await repo.closedUnerasedPurchaseDeals();
+    const w = selects[0].where;
+    expect((w as Cond).op).toBe('and');
+    expect(has(w, 'eq', 'deals.b2bRole', 'PURCHASE')).toBe(true);
+    expect(has(w, 'isNull', 'deals.erasedAt')).toBe(true);
+    expect(has(w, 'inArray', 'deals.state', ['COMPLETED', 'REFUNDED', 'CANCELLED'])).toBe(true);
+  });
+  it("counts a deal's wire orders the bank has not sent", async () => {
+    selectResults.push([{ n: 2 }]);
+    expect(await repo.unsentWireOrderCount('p1')).toBe(2);
+    expect(has(selects[0].where, 'eq', 'fiatWireOrders.dealId', 'p1')).toBe(true);
+    expect(JSON.stringify(selects[0].where)).toContain("<> 'SENT'");
+  });
+  it('reads the pair from either side: its supplier payouts and every link, never the sale\'s trader address', async () => {
+    selectResults.push([], [], [{ status: 'DUE' }]);
+    executeResults.push([{ side: 'PURCHASE', state: 'CLOSED' }]);
+    const x = await repo.owedBeforeEraseOf('d1');
+    expect(x.supplierPayouts).toEqual([{ status: 'DUE' }]);
+    expect(x.links).toEqual([{ side: 'PURCHASE', state: 'CLOSED' }]);
+    // The trader's address holds only the trader's money: nothing about it is read (spec 2026-11-26 D14).
+    expect(x).not.toHaveProperty('saleAddressOpen');
+    expect(executed).toHaveLength(1);
+    const w = selects[2].where as Cond;
+    expect(w.op).toBe('or');
+    expect(has(w, 'eq', 'b2bSupplierPayouts.saleDealId', 'd1') && has(w, 'eq', 'b2bSupplierPayouts.purchaseDealId', 'd1')).toBe(true);
+    // Every link, a cancelled one too: a sale waits until each of its purchases is erased.
+    const links = JSON.stringify(executed[0]);
+    expect(links).not.toContain('CANCELLED');
+    expect(links).not.toContain('FOR UPDATE');
+    // deal_links.b2b_held is gone (migration 0042): no collected money is held on a link.
+    expect(links).not.toContain('b2b_held');
+  });
+  it("reads a purchase's sale for the eraser's release check: its escrow and its milestones not recorded as released", async () => {
+    executeResults.push([{ escrow: '0xe', seqs: ['2', 3] }]);
+    expect(await repo.saleReleasesOfPurchase('p1')).toEqual({ escrowDealId: '0xe', seqs: [2, 3] });
+    const q = JSON.stringify(executed[0]);
+    // The purchase's link, unless cancelled: a cancelled link's sale is no longer this purchase's.
+    expect(q).toContain('l.purchase_deal_id = ');
+    expect(q).toContain('"p1"');
+    expect(q).toContain("l.state <> 'CANCELLED'");
+    expect(q).toContain('s.escrow_contract_id');
+    expect(q).toContain("m.state <> 'RELEASED'");
+  });
+  it('reads no sale for a purchase without a live link or whose sale has no escrow', async () => {
+    executeResults.push([]);
+    expect(await repo.saleReleasesOfPurchase('p1')).toBeNull();
+  });
+  it('watches the sales of pairs not erased yet, with their escrow and their milestones not recorded as released', async () => {
+    executeResults.push([{ sale: 's1', escrow: '0xe', seqs: [1, '2'], terminal: false }, { sale: 's2', escrow: '0xf', seqs: [1], terminal: true }]);
+    expect(await repo.salesToWatchForReleases()).toEqual([
+      { saleDealId: 's1', escrowDealId: '0xe', seqs: [1, 2], terminal: false },
+      { saleDealId: 's2', escrowDealId: '0xf', seqs: [1], terminal: true },
+    ]);
+    const q = JSON.stringify(executed[0]);
+    expect(q).toContain("l.state IN ('ACTIVE', 'CLOSED')");
+    // An escrow refunded, settled or never funded releases nothing more (b2b/unrecorded.ts reads it once more only).
+    expect(q).toContain("s.state IN ('REFUNDED', 'COMPLETED', 'CANCELLED')");
+    expect(q).toContain('s.escrow_contract_id IS NOT NULL');
+    expect(q).toContain("m.state <> 'RELEASED'");
+  });
+  it('finds the completed sales whose purchase is still active', async () => {
+    selectResults.push([{ saleDealId: 's1' }]);
+    expect(await repo.completedSalesWithActivePurchase()).toEqual(['s1']);
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'deals.state', 'COMPLETED')).toBe(true);
+    expect(has(w, 'eq', 'dealLinks.state', 'ACTIVE')).toBe(true);
+    expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
+  });
+  it('finds the refunded sales whose purchase is still active', async () => {
+    selectResults.push([{ saleDealId: 's1' }]);
+    expect(await repo.refundedSalesWithActivePurchase()).toEqual(['s1']);
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'deals.state', 'REFUNDED')).toBe(true);
+    expect(has(w, 'eq', 'dealLinks.state', 'ACTIVE')).toBe(true);
+    expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
   });
 });
 
@@ -286,5 +377,51 @@ describe('verifyBankAccount', () => {
     updateResult = [{ id: 'a1', userId: 'u1', verifiedBy: 'op-1' }];
     expect(await repo.verifyBankAccount('a1', 'op-1', new Date())).toMatchObject({ id: 'a1', verifiedBy: 'op-1' });
     expect(updates[0].set).toMatchObject({ verifiedBy: 'op-1' });
+  });
+});
+
+describe('disputing a milestone', () => {
+  // The route read the milestone's state, then writes DISPUTED: a release recorded in between must never be overwritten.
+  it('writes DISPUTED only on a milestone still in a state it may be disputed from', async () => {
+    updateResult = [{ id: 'm1' }];
+    const at = new Date();
+    expect(await repo.disputeMilestone('m1', ['PENDING', 'CLAIMED', 'ACCEPTED'], { disputeReason: 'docs', disputedAt: at, preDisputeState: 'PENDING' })).toBe(true);
+    expect(updates[0].set).toMatchObject({ state: 'DISPUTED', disputeReason: 'docs', disputedAt: at, preDisputeState: 'PENDING' });
+    expect(has(updates[0].where, 'eq', 'milestones.id', 'm1')).toBe(true);
+    expect(has(updates[0].where, 'inArray', 'milestones.state', ['PENDING', 'CLAIMED', 'ACCEPTED'])).toBe(true);
+  });
+
+  it('answers false when the milestone moved on meanwhile (no row written)', async () => {
+    updateResult = [];
+    expect(await repo.disputeMilestone('m1', ['CLAIMED'], { disputeReason: '', disputedAt: new Date() })).toBe(false);
+  });
+});
+
+describe('the repair of a sale cancelled or sent back with its purchase still live', () => {
+  it('finds the sales CANCELLED or back in DRAFT whose link is still LINKED', async () => {
+    selectResults.push([{ saleDealId: 's1' }]);
+    expect(await repo.endedSalesWithLivePurchase()).toEqual(['s1']);
+    const w = selects[0].where;
+    expect(has(w, 'eq', 'dealLinks.state', 'LINKED')).toBe(true);
+    expect(has(w, 'inArray', 'deals.state', ['CANCELLED', 'DRAFT'])).toBe(true);
+    expect(has(selects[0].join?.on, 'eq', 'deals.id', 'dealLinks.saleDealId')).toBe(true);
+  });
+});
+
+describe('whether the platform log already holds an event', () => {
+  it('reads the platform rows of that type and compares their opened payloads', async () => {
+    selectResults.push([
+      { id: 1, dealId: null, eventType: 'B2B_RELEASE_UNRECORDED', payload: { saleDealId: 's1', chainReleased: '900', dbReleased: '600' } },
+      { id: 2, dealId: null, eventType: 'B2B_RELEASE_UNRECORDED', payload: { saleDealId: 's1', chainReleased: '1000', dbReleased: '600' } },
+    ]);
+    expect(await repo.platformAuditHas('B2B_RELEASE_UNRECORDED', { saleDealId: 's1', chainReleased: '1000', dbReleased: '600' })).toBe(true);
+    const w = selects[0].where;
+    expect(has(w, 'isNull', 'auditEvents.dealId')).toBe(true);
+    expect(has(w, 'eq', 'auditEvents.eventType', 'B2B_RELEASE_UNRECORDED')).toBe(true);
+  });
+
+  it('answers false when no row matches every field', async () => {
+    selectResults.push([{ id: 1, dealId: null, eventType: 'B2B_RELEASE_UNRECORDED', payload: { saleDealId: 's1', chainReleased: '900', dbReleased: '600' } }]);
+    expect(await repo.platformAuditHas('B2B_RELEASE_UNRECORDED', { saleDealId: 's1', chainReleased: '1000', dbReleased: '600' })).toBe(false);
   });
 });

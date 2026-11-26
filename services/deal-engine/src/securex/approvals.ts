@@ -1,5 +1,7 @@
 import { chainOf } from '../chain-wallets';
-import { payloadFor, type DealForSigning, type SecurexAction, type SecurexEnv } from './actions';
+import {
+  FUNDING_PERMIT_MARGIN_SECS, payloadFor, type DealForSigning, type RiderTable, type SecurexAction, type SecurexEnv,
+} from './actions';
 import { verifyPartySignature } from './seats';
 
 /**
@@ -36,8 +38,13 @@ export interface ApprovalDeps {
   now?: () => number;
 }
 
-/** A permit must still be good when the funding runs, and not for long after. */
-const PERMIT_MIN_SECS = 120;
+/**
+ * A permit must still be good when the funding runs, and not for long after.
+ * The funding refuses one with under FUNDING_PERMIT_MARGIN_SECS left
+ * (settlement.ts); an approval asks for 5 minutes more, the time for the other
+ * approver to finalise, so a permit accepted here is not refused there.
+ */
+export const APPROVAL_PERMIT_MIN_SECS = FUNDING_PERMIT_MARGIN_SECS + 300;
 const PERMIT_MAX_SECS = 2 * 3600;
 
 export async function checkApprovalSignature(
@@ -46,7 +53,7 @@ export async function checkApprovalSignature(
   approver: Approver,
   action: SecurexAction,
   body: { signature?: unknown; permitDeadline?: unknown },
-  extra: { chargeAmount?: bigint } = {},
+  extra: { chargeAmount?: bigint; rider?: RiderTable } = {},
 ): Promise<SignatureVerdict> {
   if (chainOf(deal) !== 'securex') return { ok: true };
   if (approver === 'DELUBAC') {
@@ -56,6 +63,10 @@ export async function checkApprovalSignature(
     };
   }
   if (approver === 'SETTLX') return { ok: true };
+  // The rider divides the seller's own proceeds: the seller alone approves it, and the buyer never sees its table.
+  if (action.kind === 'rider' && approver !== 'SELLER') {
+    return { ok: false, status: 403, code: 'SIGNATURE_INVALID', error: "only the sale's seller approves its supplier's carve-out" };
+  }
 
   const party = approver;
   const userId = party === 'BUYER' ? deal.buyerId : deal.sellerId;
@@ -76,7 +87,7 @@ export async function checkApprovalSignature(
   if (action.kind === 'permit') {
     const now = Math.floor((deps.now?.() ?? Date.now()) / 1000);
     const d = Number(body.permitDeadline);
-    if (!Number.isInteger(d) || d < now + PERMIT_MIN_SECS || d > now + PERMIT_MAX_SECS) {
+    if (!Number.isInteger(d) || d < now + APPROVAL_PERMIT_MIN_SECS || d > now + PERMIT_MAX_SECS) {
       return { ok: false, status: 400, code: 'SIGNATURE_INVALID', error: 'the funding permit has expired or runs too long; sign it again' };
     }
     permitDeadline = BigInt(d);
@@ -92,7 +103,7 @@ export async function checkApprovalSignature(
   let payload;
   try {
     payload = await payloadFor(await deps.env(), { ...deal, buyer, seller }, action, {
-      chargeAmount: extra.chargeAmount, permitDeadline,
+      chargeAmount: extra.chargeAmount, permitDeadline, rider: extra.rider,
     });
   } catch (e) {
     return { ok: false, status: 409, code: 'DEAL_KEY_REQUIRED', error: (e as Error).message };

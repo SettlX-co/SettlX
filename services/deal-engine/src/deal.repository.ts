@@ -1,5 +1,10 @@
 import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt } from 'drizzle-orm';
+import { ethers } from 'ethers';
 import { db, schema } from './db/client';
+import type { PurchaseLine } from './b2b/purchase';
+import { purchaseCancelRefusal, saleAcceptRefusal, type SupplierChannel } from './b2b/lifecycle';
+import type { SupplierPayContext } from './b2b/supplier-pay';
+import { moneyAuditTarget } from './b2b/view';
 import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
@@ -8,7 +13,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { provisionAddress, activeChain } from './chain-wallets';
 import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
-import { FEE_DEFAULTS, FEE_KEYS, type FeeKey } from './settings';
+import { FEE_DEFAULTS, FEE_KEYS, LENDING_DEFAULTS, LENDING_KEYS, type FeeKey, type LendingKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
@@ -18,9 +23,10 @@ import { moneyToBase } from './fiat/amounts';
 import type { InspectionSite, InspectionWindow } from '@settlx/shared';
 import { inspectionColumns } from './inspections/milestone-terms';
 import type { LedgerTx } from './accounts/ledger';
+import { displayToBase } from './securex/actions';
 import { TopUpClaimLostError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
-import { owedOnInspectionsOrTopUps } from './rails/eraser';
+import { owedBeforeErase } from './rails/eraser';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -33,6 +39,8 @@ export class FundingClaimRefused extends Error {}
  * set — an existing contract's buyer and seller addresses are immutable.
  */
 const PER_DEAL_ADDRESSES = (process.env.PER_DEAL_ADDRESSES ?? 'off').toLowerCase() === 'on';
+
+export type DealLink = typeof schema.dealLinks.$inferSelect;
 
 /**
  * The Postgres error code (e.g. '23505' for a unique violation) from a
@@ -195,6 +203,8 @@ export class DealRepository {
     buyerRefundWallet?: string;
     bufferAmount?: string;
     settlementChain?: 'stellar' | 'securex';
+    /** A back-to-back purchase deal (b2b/): no escrow, private, erased when it closes. */
+    b2bRole?: 'PURCHASE';
   }) {
     const fxMode = input.fundingCurrency === input.payoutCurrency ? 'NONE' : 'PATH_PAYMENT';
     // `deals` is scoped to its OWN id, and the id is bound into the AAD, so it
@@ -249,6 +259,7 @@ export class DealRepository {
       destinationCountry: input.destinationCountry,
       context: input.context,
       settlementChain: input.settlementChain ?? 'stellar',
+      b2bRole: input.b2bRole ?? null,
       refundDeadline: input.refundDeadline,
     }).returning();
     await this.writeAudit(deal.id, 'system', 'DEAL_CREATED', {
@@ -291,25 +302,35 @@ export class DealRepository {
       .set({ ...set, state: next, updatedAt: new Date() })
       .where(eq(schema.deals.id, id));
 
-    // chained audit, inside the same tx
-    const [last] = await tx.select().from(schema.auditEvents)
-      .where(eq(schema.auditEvents.dealId, id))
-      .orderBy(desc(schema.auditEvents.id)) 
-      .limit(1);
-    const prevHash = last?.thisHash ?? null;
-    const payload = { event, from: deal.state, to: next };
-    const thisHash = computeHash({ dealId: id, actor, eventType: 'STATE_TRANSITION', payload, prevHash });
     // Every deal's every state transition goes through here — by far the
     // highest-frequency audit write in the system — and it inserted
     // `payload` raw instead of sealing it like writeAudit() does. db:verify
     // flagged the result: audit_events.payload sitting unencrypted for most
     // of the table.
-    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId: id, payload });
-    await tx.insert(schema.auditEvents).values({
-      dealId: id, actor, eventType: 'STATE_TRANSITION', payload: sealed.payload, prevHash, thisHash,
-    });
+    await this.chainAuditInTx(tx, id, actor, { event, from: deal.state, to: next });
 
     return { ...deal, ...set, state: next };
+  }
+
+  /** Append one event to a deal's audit chain inside the caller's transaction (sealed like writeAudit). */
+  private async chainAuditInTx(tx: any, dealId: string, actor: string, payload: unknown, eventType = 'STATE_TRANSITION') {
+    const [last] = await tx.select().from(schema.auditEvents)
+      .where(eq(schema.auditEvents.dealId, dealId))
+      .orderBy(desc(schema.auditEvents.id))
+      .limit(1);
+    const prevHash = last?.thisHash ?? null;
+    const thisHash = computeHash({ dealId, actor, eventType, payload, prevHash });
+    const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId, payload });
+    await tx.insert(schema.auditEvents).values({ dealId, actor, eventType, payload: sealed.payload, prevHash, thisHash });
+  }
+
+  /**
+   * A state written directly, outside the state machine, with its audit line: for a purchase deal, which has no
+   * escrow, so FINALISE (escrowFunded), COMPLETE and the refund events cannot apply. `why` names the reason.
+   */
+  private async forceStateInTx(tx: any, deal: { id: string; state: string }, to: DealState, actor: string, why: string, set: Record<string, unknown> = {}) {
+    await tx.update(schema.deals).set({ ...set, state: to, updatedAt: new Date() }).where(eq(schema.deals.id, deal.id));
+    await this.chainAuditInTx(tx, deal.id, actor, { event: why, from: deal.state, to });
   }
 
   async recordFxSwap(id: string, fx: {
@@ -363,7 +384,8 @@ export class DealRepository {
     return openRows(keys(), 'audit_events', rows);
   }
 
-  private async writeAudit(dealId: string | null, actor: string, eventType: string, payload: unknown) {
+  /** `q`: the database, or a caller's transaction the event is written in (recordAuditWithin). */
+  private async writeAudit(dealId: string | null, actor: string, eventType: string, payload: unknown, q: typeof db | LedgerTx = db) {
     // An erased deal stays erased: nothing new is written about it.
     if (dealId && (await dealSecretStore.secretFor(dealId)) === 'erased') return;
     // `isNull` for platform-level events, not `eq(col, null)`. SQL `= NULL` is
@@ -371,7 +393,7 @@ export class DealRepository {
     // every platform event a chain root — leaving the log for signups, factor
     // removals and key rotations with no tamper-evidence at all, while looking
     // exactly like a working chain.
-    const [last] = await db.select().from(schema.auditEvents)
+    const [last] = await q.select().from(schema.auditEvents)
         .where(dealId === null ? isNull(schema.auditEvents.dealId) : eq(schema.auditEvents.dealId, dealId))
         .orderBy(desc(schema.auditEvents.id))   // newest first
         .limit(1);
@@ -384,7 +406,7 @@ export class DealRepository {
     // rather than something anyone with database read can check.
     const thisHash = computeHash({ dealId, actor, eventType, payload, prevHash });
     const sealed = await sealRow(keys(), 'audit_events', { thisHash, dealId, payload });
-    await db.insert(schema.auditEvents).values({
+    await q.insert(schema.auditEvents).values({
       dealId, actor, eventType, payload: sealed.payload, prevHash, thisHash,
     });
   }
@@ -405,13 +427,15 @@ export class DealRepository {
 
   async list(opts: {
     limit?: number; offset?: number; state?: string; search?: string;
-    buyerId?: string; sellerId?: string;
+    buyerId?: string; sellerId?: string; partyId?: string;
   } = {}) {
-    const { limit = 50, offset = 0, state, search, buyerId, sellerId } = opts;
+    const { limit = 50, offset = 0, state, search, buyerId, sellerId, partyId } = opts;
     const conditions = [];
     if (state) conditions.push(eq(schema.deals.state, state));
     if (buyerId) conditions.push(eq(schema.deals.buyerId, buyerId));
     if (sellerId) conditions.push(eq(schema.deals.sellerId, sellerId));
+    // A trader is buyer on some deals and seller on others: both, in one list.
+    if (partyId) conditions.push(or(eq(schema.deals.buyerId, partyId), eq(schema.deals.sellerId, partyId))!);
     if (search) {
       // `assetDescription` is encrypted at rest, so it can no longer be reached
       // by a SQL substring match — see docs/Confidentiality-Spec.md §R12. This
@@ -538,11 +562,24 @@ export class DealRepository {
   }
 
   async setMilestoneState(milestoneId: string, patch: {
-    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; releasedAt?: Date; txHash?: string;
+    state: string; claimedBy?: string; claimedAt?: Date; acceptedAt?: Date; disputeReason?: string; disputedAt?: Date; releasedAt?: Date; txHash?: string; preDisputeState?: string | null;
   }) {
     await db.update(schema.milestones)
       .set({ ...patch, updatedAt: new Date() })
       .where(eq(schema.milestones.id, milestoneId));
+  }
+
+  /**
+   * A milestone DISPUTED, only while it is still in one of `from` (b2b/lifecycle.ts disputableFrom). The route read
+   * its state first: a release recorded in between (markMilestoneReleased) must not be overwritten, which would leave a
+   * purchase milestone DISPUTED that its sale released and paid, and the pair never closed. False when it moved on.
+   */
+  async disputeMilestone(milestoneId: string, from: string[], patch: { disputeReason: string; disputedAt: Date; preDisputeState?: string }): Promise<boolean> {
+    const rows = await db.update(schema.milestones)
+      .set({ state: 'DISPUTED', ...patch, updatedAt: new Date() })
+      .where(and(eq(schema.milestones.id, milestoneId), inArray(schema.milestones.state, from)))
+      .returning({ id: schema.milestones.id });
+    return rows.length > 0;
   }
 
   async maybeComplete(dealId: string) {
@@ -1416,12 +1453,12 @@ export class DealRepository {
 
   // --- Platform modes, part A ---------------------------------------------
 
-  async customerByUserId(userId: string): Promise<{ userId: string; mode: Mode; rails: Rails; party: string } | null> {
+  async customerByUserId(userId: string): Promise<{ userId: string; mode: Mode; rails: Rails; party: string; trader: boolean } | null> {
     const [c] = await db.select({
       userId: schema.customers.userId, mode: schema.customers.mode,
-      rails: schema.customers.rails, party: schema.customers.party,
+      rails: schema.customers.rails, party: schema.customers.party, trader: schema.customers.trader,
     }).from(schema.customers).where(eq(schema.customers.userId, userId)).limit(1);
-    return c ? { userId: c.userId, mode: c.mode as Mode, rails: c.rails as Rails, party: c.party } : null;
+    return c ? { userId: c.userId, mode: c.mode as Mode, rails: c.rails as Rails, party: c.party, trader: !!c.trader } : null;
   }
 
   /** A secure user deals in crypto only, so going secure also sets the rails. */
@@ -1437,6 +1474,24 @@ export class DealRepository {
     if (!c) throw new Error('customer not found');
     if (!railsAllowed(c.mode, rails)) throw new Error('RAIL_NOT_ALLOWED_SECURE: a secure account deals in crypto only');
     await db.update(schema.customers).set({ rails }).where(eq(schema.customers.userId, userId));
+  }
+
+  /** Whether this customer is a trader (b2b/trader.ts): read on every check, so a grant or revocation holds at once. */
+  async isTrader(userId: string): Promise<boolean> {
+    const [c] = await db.select({ trader: schema.customers.trader }).from(schema.customers)
+      .where(eq(schema.customers.userId, userId)).limit(1);
+    return !!c?.trader;
+  }
+
+  async setCustomerTrader(userId: string, trader: boolean): Promise<void> {
+    await db.update(schema.customers).set({ trader }).where(eq(schema.customers.userId, userId));
+  }
+
+  /** The trader's pairs that are not closed: linked, or active. */
+  async openPairCountOfTrader(userId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.traderId, userId), inArray(schema.dealLinks.state, ['LINKED', 'ACTIVE'])));
+    return n;
   }
 
   async listBankAccounts(userId: string): Promise<BankAccount[]> {
@@ -1957,6 +2012,26 @@ export class DealRepository {
     });
   }
 
+  /** The lending settings SettlX has set; the default for any that has no row. */
+  async getLendingSettings(): Promise<Record<LendingKey, number>> {
+    const rows = await db.select().from(schema.platformSettings).where(inArray(schema.platformSettings.key, LENDING_KEYS));
+    const out = { ...LENDING_DEFAULTS };
+    for (const r of rows) out[r.key as LendingKey] = r.value;
+    return out;
+  }
+
+  /** Set one lending setting, reading the one it replaces in the same transaction. */
+  async setLendingSetting(key: LendingKey, value: number, operatorId: string): Promise<{ from: number; to: number }> {
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(schema.platformSettings)
+        .where(eq(schema.platformSettings.key, key)).for('update');
+      await tx.insert(schema.platformSettings)
+        .values({ key, value, updatedBy: operatorId })
+        .onConflictDoUpdate({ target: schema.platformSettings.key, set: { value, updatedAt: new Date(), updatedBy: operatorId } });
+      return { from: before?.value ?? LENDING_DEFAULTS[key], to: value };
+    });
+  }
+
   /** How many secure deals this user is a party to that are not over yet. */
   async openSecureDealCount(userId: string): Promise<number> {
     const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.deals)
@@ -2224,6 +2299,388 @@ export class DealRepository {
     return openRows(keys(), 'deal_documents', rows);
   }
 
+  // --- back-to-back (b2b/) ----------------------------------------------------
+
+  /** A purchase deal's milestones: the sale's seq and title, its own amount in tranche_amount, no inspection. */
+  async createPurchaseMilestones(purchaseId: string, lines: PurchaseLine[]): Promise<void> {
+    await db.transaction(async (tx) => {
+      await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, purchaseId));
+      for (const l of lines) {
+        await tx.insert(schema.milestones).values((await sealRow(keys(), 'milestones', {
+          dealId: purchaseId, seq: l.seq, title: l.title, pct: l.pct, trancheAmount: l.amount, inspectionRequired: false,
+        })) as any);
+      }
+    });
+  }
+
+  /**
+   * Link a purchase deal to its sale, on the locked sale row: only while the sale is PROPOSED with no live link.
+   * The sale's fee becomes its base fee plus the back-to-back fee, in the same transaction. False when the sale
+   * moved on or was linked meanwhile (the caller cancels the purchase it just made).
+   */
+  async linkPurchase(i: { saleId: string; purchaseId: string; traderId: string; b2bFeeBps: number }): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, i.saleId)).for('update');
+      // A purchase deal is never made a sale: its supplier may be a trader too (b2b/purchase.ts checkPurchase).
+      if (!sale || sale.state !== 'PROPOSED' || sale.b2bRole === 'PURCHASE') return false;
+      const [live] = await tx.select({ id: schema.dealLinks.id }).from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, i.saleId), sql`${schema.dealLinks.state} <> 'CANCELLED'`)).limit(1);
+      if (live) return false;
+      await tx.insert(schema.dealLinks).values({ saleDealId: i.saleId, purchaseDealId: i.purchaseId, traderId: i.traderId });
+      const baseFee = sale.feeBps - sale.b2bFeeBps;
+      await tx.update(schema.deals).set({ feeBps: baseFee + i.b2bFeeBps, b2bFeeBps: i.b2bFeeBps, b2bRole: 'SALE', updatedAt: new Date() })
+        .where(eq(schema.deals.id, i.saleId));
+      await this.chainAuditInTx(tx, i.saleId, 'system', { b2bFeeBps: i.b2bFeeBps, feeBps: baseFee + i.b2bFeeBps }, 'B2B_FEE_APPLIED');
+      return true;
+    });
+  }
+
+  /**
+   * A sale milestone released on chain, recorded (milestone-released.ts). On a back-to-back sale, in the same
+   * transaction: the supplier's payout for the matching purchase milestone DUE (its tranche_amount in base units,
+   * once: ON CONFLICT DO NOTHING), because the escrow paid that carve-out into the hot wallet in this release, and that
+   * purchase milestone RELEASED. `decimals` is only read for a linked sale and
+   * must not need the network (server.ts): the chain already released, so recording it cannot depend on an RPC.
+   */
+  async markMilestoneReleased(dealId: string, m: { id: string; seq: number }, patch: { txHash: string; releasedAt: Date }, decimals: () => Promise<number>) {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, dealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).limit(1);
+    const dec = link ? await decimals() : 0;
+    await db.transaction(async (tx) => {
+      await tx.update(schema.milestones).set({ state: 'RELEASED', txHash: patch.txHash, releasedAt: patch.releasedAt, updatedAt: new Date() })
+        .where(eq(schema.milestones.id, m.id));
+      if (!link) return;
+      const [pm] = await tx.select({ id: schema.milestones.id, trancheAmount: schema.milestones.trancheAmount }).from(schema.milestones)
+        .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, m.seq))).for('update');
+      // Both sides were made with the same seqs (b2b/purchase.ts checkAmounts): a gap is a bug, not a state.
+      if (!pm || pm.trancheAmount == null) throw new Error(`purchase ${link.purchaseDealId} has no milestone ${m.seq}`);
+      // An activated link always has the channel the supplier accepted with: a gap is a bug, not an ACCOUNT payout.
+      if (!link.supplierChannel) throw new Error(`link ${link.id} has no supplier channel`);
+      await tx.insert(schema.b2bSupplierPayouts).values({
+        linkId: link.id, saleDealId: dealId, purchaseDealId: link.purchaseDealId, seq: m.seq,
+        amount: displayToBase(String(pm.trancheAmount), dec).toString(), channel: link.supplierChannel,
+      }).onConflictDoNothing({ target: [schema.b2bSupplierPayouts.purchaseDealId, schema.b2bSupplierPayouts.seq] });
+      await tx.update(schema.milestones).set({ state: 'RELEASED', releasedAt: patch.releasedAt, updatedAt: new Date() })
+        .where(and(eq(schema.milestones.id, pm.id), notInArray(schema.milestones.state, ['PAID', 'REFUNDED'])));
+    });
+  }
+
+  /**
+   * The sale was refunded (spec §4): every purchase milestone not released yet REFUNDED, the purchase REFUNDED and
+   * the link CLOSED. No money moves on the purchase; payouts already DUE are still paid (released before). Answers
+   * the purchase it closed, or null.
+   */
+  async closePurchaseOnSaleRefund(saleId: string): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'ACTIVE'))).for('update').limit(1);
+      if (!link) return null;
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+      await tx.update(schema.milestones).set({ state: 'REFUNDED', updatedAt: new Date() })
+        .where(and(eq(schema.milestones.dealId, link.purchaseDealId), notInArray(schema.milestones.state, ['RELEASED', 'PAID', 'REFUNDED'])));
+      if (purchase && purchase.state === 'ACTIVE') {
+        await this.forceStateInTx(tx, purchase, 'REFUNDED', 'system', 'B2B_SALE_REFUNDED');
+      }
+      await tx.update(schema.dealLinks).set({ state: 'CLOSED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+      return link.purchaseDealId;
+    });
+  }
+
+  /** A linked sale's supplier payments (b2b/supplier-pay.ts); null when the sale has no active or closed link. */
+  async supplierPayContext(saleDealId: string): Promise<SupplierPayContext | null> {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).limit(1);
+    if (!link?.supplierChannel) return null;
+    const d = schema.deals;
+    const [sale] = await db.select({ currency: d.currency, bankId: d.bankId, escrowContractId: d.escrowContractId }).from(d).where(eq(d.id, saleDealId));
+    const [purchase] = await db.select({
+      sellerId: d.sellerId, sellerPayoutWallet: d.sellerPayoutWallet, chain: d.chain, sellerBankAccountId: d.sellerBankAccountId,
+    }).from(d).where(eq(d.id, link.purchaseDealId));
+    if (!sale?.escrowContractId || !purchase?.sellerId) return null;
+    const p = schema.b2bSupplierPayouts;
+    const rows = await db.select().from(p).where(and(eq(p.saleDealId, saleDealId), eq(p.status, 'DUE'))).orderBy(asc(p.seq));
+    const m = schema.milestones;
+    const ms = await db.select({ seq: m.seq, txHash: m.txHash }).from(m).where(eq(m.dealId, saleDealId));
+    return {
+      linkId: link.id, saleDealId, purchaseDealId: link.purchaseDealId, supplierId: purchase.sellerId,
+      channel: link.supplierChannel as SupplierChannel,
+      supplierWallet: purchase.sellerPayoutWallet ?? null, supplierChain: purchase.chain ?? null,
+      supplierBankAccountId: purchase.sellerBankAccountId ?? null, currency: sale.currency ?? null, bankId: sale.bankId ?? null,
+      escrowDealId: sale.escrowContractId,
+      due: rows.map((r) => ({ id: r.id, seq: r.seq, amount: BigInt(r.amount), releaseTx: ms.find((x) => x.seq === r.seq)?.txHash ?? null })),
+    };
+  }
+
+  /**
+   * Pay one DUE supplier row (b2b/supplier-pay.ts), in one transaction on the locked link and row: `write` records the
+   * money by the supplier's channel, the row becomes PAID under its reference, its purchase milestone PAID (from
+   * RELEASED only: a purchase refunded meanwhile keeps REFUNDED), and the purchase completes if its sale has and every
+   * purchase milestone is PAID. False when the row is no longer DUE or the link is gone: written by another caller.
+   */
+  async paySupplierRow(saleDealId: string, row: { id: string; seq: number }, collectRef: string, write: (tx: LedgerTx) => Promise<string>): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleDealId), inArray(schema.dealLinks.state, ['ACTIVE', 'CLOSED']))).for('update').limit(1);
+      if (!link) return false;
+      const p = schema.b2bSupplierPayouts;
+      const [due] = await tx.select().from(p).where(and(eq(p.id, row.id), eq(p.saleDealId, saleDealId), eq(p.status, 'DUE'))).for('update').limit(1);
+      if (!due) return false;
+      const ref = await write(tx);
+      const now = new Date();
+      await tx.update(p).set({ status: 'PAID', ref, collectRef, paidAt: now }).where(and(eq(p.id, row.id), eq(p.status, 'DUE')));
+      await tx.update(schema.milestones).set({ state: 'PAID', updatedAt: now })
+        .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, due.seq), eq(schema.milestones.state, 'RELEASED')));
+      await this.completePurchaseIfPaidInTx(tx, link);
+      return true;
+    });
+  }
+
+  /** Sales with a supplier row still DUE: what the rails pass pays (b2b/supplier-pay.ts payDueSuppliers). */
+  async salesWithDueSupplierRows(): Promise<string[]> {
+    const p = schema.b2bSupplierPayouts;
+    const rows = await db.selectDistinct({ saleDealId: p.saleDealId }).from(p).where(eq(p.status, 'DUE'));
+    return rows.map((r) => r.saleDealId);
+  }
+
+  /**
+   * Carve-outs the escrow paid into the hot wallet that no supplier was paid from yet: the DUE rows (one exists only
+   * once its release is recorded). A public fiat sale's are in its currency's mirror token, not the USDC mirror's.
+   */
+  async b2bSupplierDueInHotWallet(): Promise<bigint> {
+    const rows = await db.execute(sql`
+      SELECT coalesce(sum(p.amount::numeric), 0)::text AS due
+      FROM b2b_supplier_payouts p JOIN deals d ON d.id = p.sale_deal_id
+      WHERE p.status = 'DUE' AND d.rail <> 'FIAT'`);
+    const [r] = rows as unknown as Array<{ due: string | null }>;
+    return BigInt(r?.due ?? '0');
+  }
+
+  /**
+   * The sale COMPLETED (milestone-released.ts, after maybeComplete; b2b/eraser.ts completePurchasesOfCompletedSales
+   * each pass): its purchase completes too if the supplier was already paid for every milestone, since the supplier
+   * of an earlier milestone may have been paid before the sale's completion. True when it completed the purchase.
+   */
+  async completePurchaseOfSale(saleDealId: string): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleDealId), eq(schema.dealLinks.state, 'ACTIVE'))).for('update').limit(1);
+      return link ? this.completePurchaseIfPaidInTx(tx, link) : false;
+    });
+  }
+
+  /**
+   * The pair is over once the sale COMPLETED and the supplier was paid for every milestone (spec §4 "Completion").
+   * True when it completed the purchase.
+   */
+  private async completePurchaseIfPaidInTx(tx: any, link: DealLink): Promise<boolean> {
+    const [sale] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, link.saleDealId));
+    if (sale?.state !== 'COMPLETED') return false;
+    const ms = await tx.select({ state: schema.milestones.state }).from(schema.milestones).where(eq(schema.milestones.dealId, link.purchaseDealId));
+    if (!ms.length || ms.some((m: { state: string }) => m.state !== 'PAID')) return false;
+    const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+    // The link closes with its purchase's completion only: a purchase in any other state keeps its link as it is.
+    if (purchase?.state !== 'ACTIVE') return false;
+    await this.forceStateInTx(tx, purchase, 'COMPLETED', 'system', 'B2B_SUPPLIER_PAID', { completedAt: new Date() });
+    await tx.update(schema.dealLinks).set({ state: 'CLOSED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+    return true;
+  }
+
+  /** The state of the purchase milestone matching a sale milestone, or null when the sale has no live link. */
+  async purchaseMilestoneStateOfSale(saleId: string, seq: number): Promise<string | null> {
+    const link = await this.liveLinkOfSale(saleId);
+    if (!link) return null;
+    const [m] = await db.select({ state: schema.milestones.state }).from(schema.milestones)
+      .where(and(eq(schema.milestones.dealId, link.purchaseDealId), eq(schema.milestones.seq, seq))).limit(1);
+    return m?.state ?? null;
+  }
+
+  /** SettlX closes a purchase milestone's dispute: back to the state it had before. Null when it is not DISPUTED. */
+  async resolvePurchaseDispute(purchaseId: string, seq: number): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [m] = await tx.select({ id: schema.milestones.id, state: schema.milestones.state, before: schema.milestones.preDisputeState })
+        .from(schema.milestones).where(and(eq(schema.milestones.dealId, purchaseId), eq(schema.milestones.seq, seq))).for('update');
+      if (!m || m.state !== 'DISPUTED') return null;
+      const to = m.before ?? 'PENDING';
+      await tx.update(schema.milestones).set({ state: to, preDisputeState: null, updatedAt: new Date() }).where(eq(schema.milestones.id, m.id));
+      return to;
+    });
+  }
+
+  /** The sale's link that is not cancelled, if any. */
+  async liveLinkOfSale(saleId: string): Promise<DealLink | null> {
+    const [l] = await db.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleId), sql`${schema.dealLinks.state} <> 'CANCELLED'`)).limit(1);
+    return l ?? null;
+  }
+
+  async linkOfPurchase(purchaseId: string): Promise<DealLink | null> {
+    const [l] = await db.select().from(schema.dealLinks).where(eq(schema.dealLinks.purchaseDealId, purchaseId)).limit(1);
+    return l ?? null;
+  }
+
+  /** A pair as b2b/view.ts reads it, from either of its deals; null when the deal has no link. */
+  async b2bLinkRead(dealId: string): Promise<import('./b2b/view').LinkRead | null> {
+    const [link] = await db.select().from(schema.dealLinks)
+      .where(or(
+        and(eq(schema.dealLinks.saleDealId, dealId), sql`${schema.dealLinks.state} <> 'CANCELLED'`),
+        eq(schema.dealLinks.purchaseDealId, dealId),
+      )).limit(1);
+    if (!link) return null;
+    const [sale] = await db.select().from(schema.deals).where(eq(schema.deals.id, link.saleDealId));
+    const [purchase] = await db.select({ id: schema.deals.id, state: schema.deals.state }).from(schema.deals)
+      .where(eq(schema.deals.id, link.purchaseDealId));
+    if (!sale || !purchase) return null;
+    const m = schema.milestones;
+    const [saleMs, purchaseMs, payouts] = await Promise.all([
+      db.select({ seq: m.seq, pct: m.pct, state: m.state }).from(m).where(eq(m.dealId, sale.id)).orderBy(asc(m.seq)),
+      db.select({ seq: m.seq, state: m.state, trancheAmount: m.trancheAmount }).from(m).where(eq(m.dealId, purchase.id)).orderBy(asc(m.seq)),
+      db.select().from(schema.b2bSupplierPayouts).where(eq(schema.b2bSupplierPayouts.linkId, link.id)).orderBy(asc(schema.b2bSupplierPayouts.seq)),
+    ]);
+    return {
+      link: { id: link.id, saleDealId: link.saleDealId, purchaseDealId: link.purchaseDealId, traderId: link.traderId, state: link.state, supplierChannel: link.supplierChannel },
+      sale: { id: sale.id, state: sale.state, totalAmount: String(sale.totalAmount), privacy: sale.privacy, rail: sale.rail, chain: sale.chain ?? null, milestones: saleMs },
+      purchase: { id: purchase.id, state: purchase.state, milestones: purchaseMs.map((x) => ({ ...x, trancheAmount: x.trancheAmount == null ? null : String(x.trancheAmount) })) },
+      payouts: payouts.map((p) => ({ seq: p.seq, amount: p.amount, status: p.status, channel: p.channel, ref: p.ref, paidAt: p.paidAt })),
+    };
+  }
+
+  /**
+   * The trader forwards one of the purchase's documents to the sale (spec §3 "Documents"): a new row on the sale,
+   * sealed under the sale's own key, with the same SHA-256. deal_documents keeps no file, only its name and hash.
+   */
+  async forwardDocument(purchaseId: string, docId: string, saleId: string, actor: string) {
+    const [row] = await db.select().from(schema.dealDocuments)
+      .where(and(eq(schema.dealDocuments.id, docId), eq(schema.dealDocuments.dealId, purchaseId))).limit(1);
+    if (!row) return null;
+    const doc = (await openRow(keys(), 'deal_documents', row))!;
+    const copy = await this.addDocument(saleId, { filename: doc.filename, sha256: doc.sha256, uploadedBy: actor });
+    await this.writeAudit(purchaseId, actor, 'B2B_DOCUMENT_FORWARDED', { documentId: docId, sha256: doc.sha256 });
+    return copy;
+  }
+
+  /** New amounts for a purchase the supplier sent back (DRAFT only), and its total. False when it is not DRAFT. */
+  async replacePurchaseAmounts(purchaseId: string, lines: PurchaseLine[], total: string): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [p] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      if (!p || p.state !== 'DRAFT') return false;
+      for (const l of lines) {
+        await tx.update(schema.milestones).set({ trancheAmount: l.amount, pct: l.pct, updatedAt: new Date() })
+          .where(and(eq(schema.milestones.dealId, purchaseId), eq(schema.milestones.seq, l.seq)));
+      }
+      await tx.update(schema.deals).set({ totalAmount: total, fundedAmount: total, updatedAt: new Date() }).where(eq(schema.deals.id, purchaseId));
+      return true;
+    });
+  }
+
+  /**
+   * The supplier accepts a purchase (spec §2): the stamp of where they are paid, the acceptance and the transition,
+   * on the locked row, only from PROPOSED; the channel on the link in the same transaction.
+   */
+  async acceptPurchase(purchaseId: string, channel: string, stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string; chain?: string }) {
+    await db.transaction(async (tx) => {
+      const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      if (!deal) throw new Error(`Deal ${purchaseId} not found`);
+      if (deal.state !== 'PROPOSED') throw new Error('deal not in PROPOSED state');
+      const context = { ...(deal.context as DealContext), sellerAccepted: true };
+      await this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
+        context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp), ...(stamp.chain ? { chain: stamp.chain } : {}),
+      });
+      await tx.update(schema.dealLinks).set({ supplierChannel: channel, updatedAt: new Date() })
+        .where(eq(schema.dealLinks.purchaseDealId, purchaseId));
+    });
+  }
+
+  /**
+   * Locks of a pair are taken in one order everywhere: the sale row, then its link, then the purchase row.
+   * FINALISE on a sale and, if it is linked, its purchase to ACTIVE and the link to ACTIVE, in one transaction
+   * (spec §2 "Activating the pair"). An unlinked deal is finalised exactly as repo.apply did.
+   */
+  async finaliseWithLinkedPurchase(saleId: string, actor: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, saleId)).for('update');
+      if (!sale) throw new Error(`Deal ${saleId} not found`);
+      await this.transitionInTx(tx, sale, 'FINALISE', actor, {});
+      const [link] = await tx.select().from(schema.dealLinks)
+        .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+      if (!link) return;
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+      // Backstop: the accept gate (saleAcceptRefusal) keeps a sale from getting here before its purchase is accepted.
+      if (purchase?.state !== 'ACCEPTED') throw new Error('B2B_PURCHASE_NOT_ACCEPTED');
+      await this.forceStateInTx(tx, purchase, 'ACTIVE', 'system', 'B2B_SALE_ACTIVATED', { activatedAt: new Date() });
+      await tx.update(schema.dealLinks).set({ state: 'ACTIVE', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+    });
+  }
+
+  /** Undo a link before activation: the link CANCELLED, the sale an ordinary deal again with its base fee. */
+  private async unlinkInTx(tx: any, link: DealLink) {
+    await tx.update(schema.dealLinks).set({ state: 'CANCELLED', updatedAt: new Date() }).where(eq(schema.dealLinks.id, link.id));
+    const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.saleDealId)).for('update');
+    if (sale) {
+      await tx.update(schema.deals).set({ feeBps: sale.feeBps - sale.b2bFeeBps, b2bFeeBps: 0, b2bRole: null, updatedAt: new Date() })
+        .where(eq(schema.deals.id, sale.id));
+      await this.chainAuditInTx(tx, sale.id, 'system', { b2bFeeBps: 0, feeBps: sale.feeBps - sale.b2bFeeBps }, 'B2B_FEE_REMOVED');
+    }
+  }
+
+  /**
+   * The trader (or SettlX) cancels a purchase on its own (spec §2 "Before activation"): only while the sale is DRAFT
+   * or PROPOSED, and the purchase cancellable. Throws 'B2B_PAIR_LOCKED' or 'DEAL_NOT_CANCELLABLE'.
+   */
+  async cancelPurchase(purchaseId: string, actor: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      // Sale first (the order of every pair lock): the sale's accept holds the same row, so a cancel cannot slip in
+      // after the trader accepted a sale whose fee carries the back-to-back part. A link's sale never changes.
+      const [found] = await tx.select().from(schema.dealLinks).where(eq(schema.dealLinks.purchaseDealId, purchaseId)).limit(1);
+      const sale = found ? (await tx.select().from(schema.deals).where(eq(schema.deals.id, found.saleDealId)).for('update'))[0] : undefined;
+      const [link] = found ? await tx.select().from(schema.dealLinks).where(eq(schema.dealLinks.id, found.id)).for('update') : [];
+      const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      if (!purchase) throw new Error(`Deal ${purchaseId} not found`);
+      if (link && link.state !== 'CANCELLED' && sale && purchaseCancelRefusal(sale.state)) throw new Error('B2B_PAIR_LOCKED');
+      if (!['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) throw new Error('DEAL_NOT_CANCELLABLE');
+      await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
+      if (link && link.state !== 'CANCELLED') await this.unlinkInTx(tx, link);
+    });
+  }
+
+  /**
+   * The sale went back to DRAFT (the trader rejected it) or was cancelled: its purchase is cancelled with it and the
+   * link undone. Answers the purchase it cancelled, or null when the sale had no live link. Idempotent.
+   */
+  async cancelPurchaseOfSale(saleId: string, actor: string): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      await tx.select({ id: schema.deals.id }).from(schema.deals).where(eq(schema.deals.id, saleId)).for('update');
+      return this.cancelLinkedPurchaseInTx(tx, saleId, actor);
+    });
+  }
+
+  /** The body of cancelPurchaseOfSale, in a transaction that already holds the sale row. */
+  private async cancelLinkedPurchaseInTx(tx: any, saleId: string, actor: string): Promise<string | null> {
+    const [link] = await tx.select().from(schema.dealLinks)
+      .where(and(eq(schema.dealLinks.saleDealId, saleId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+    if (!link) return null;
+    const [purchase] = await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update');
+    if (purchase && ['DRAFT', 'PROPOSED', 'ACCEPTED'].includes(purchase.state)) {
+      await this.transitionInTx(tx, purchase, 'CANCEL', actor, {});
+    }
+    await this.unlinkInTx(tx, link);
+    return link.purchaseDealId;
+  }
+
+  /**
+   * The trader sends a sale back to the buyer (SELLER_REJECT) and, if it is linked, its purchase is cancelled and the
+   * link undone in the same transaction: a failure between the two cannot leave a DRAFT sale with a live link and the
+   * raised fee. Answers the purchase it cancelled, or null.
+   */
+  async rejectSale(saleId: string): Promise<string | null> {
+    return db.transaction(async (tx) => {
+      const [sale] = await tx.select().from(schema.deals).where(eq(schema.deals.id, saleId)).for('update');
+      if (!sale) throw new Error(`Deal ${saleId} not found`);
+      const context = { ...(sale.context as DealContext), sellerAccepted: false };
+      await this.transitionInTx(tx, sale, 'SELLER_REJECT', 'seller', { context, proposedAt: null });
+      return sale.b2bRole === 'SALE' ? this.cancelLinkedPurchaseInTx(tx, saleId, 'seller') : null;
+    });
+  }
+
   // --- handshake ---
   async submitProposal(dealId: string) {
     await db.update(schema.deals).set({ proposedAt: new Date(), updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
@@ -2240,6 +2697,14 @@ export class DealRepository {
       const [deal] = await tx.select().from(schema.deals).where(eq(schema.deals.id, dealId)).for('update');
       if (!deal) throw new Error(`Deal ${dealId} not found`);
       if (deal.state !== 'PROPOSED') throw new Error('deal not in PROPOSED state');
+      // A linked sale: the purchase must still be accepted, checked here under the sale's lock (the route's read
+      // is outside any lock, and a purchase cancel locks the sale first, so one of the two wins whole).
+      if (deal.b2bRole === 'SALE') {
+        const [link] = await tx.select().from(schema.dealLinks)
+          .where(and(eq(schema.dealLinks.saleDealId, dealId), eq(schema.dealLinks.state, 'LINKED'))).for('update').limit(1);
+        const [purchase] = link ? await tx.select().from(schema.deals).where(eq(schema.deals.id, link.purchaseDealId)).for('update') : [];
+        if (saleAcceptRefusal(link ?? null, purchase?.state ?? null)) throw new Error('B2B_PURCHASE_NOT_ACCEPTED');
+      }
       const context = { ...(deal.context as DealContext), sellerAccepted: true };
       return this.transitionInTx(tx, deal, 'SELLER_ACCEPT', 'seller', {
         context, sellerAcceptedAt: new Date(), ...acceptStampColumns(stamp),
@@ -2314,11 +2779,6 @@ export class DealRepository {
     });
   }
 
-  async sellerReject(dealId: string) {
-    await this.updateContext(dealId, { sellerAccepted: false });
-    await db.update(schema.deals).set({ proposedAt: null, updatedAt: new Date() }).where(eq(schema.deals.id, dealId));
-    return this.apply(dealId, 'SELLER_REJECT', 'seller');
-  }
   // Timestamps for the deal lifecycle tracker — set right before the
   // corresponding apply() call, same pattern as proposedAt/sellerAcceptedAt.
   async markActivated(dealId: string) {
@@ -2977,6 +3437,33 @@ export class DealRepository {
     return this.writeAudit(dealId, actor, eventType, payload);
   }
 
+  /** A money event about `party` on `dealId`, where b2b/view.ts moneyAuditTarget puts it: a sale's trader's on the platform log. */
+  async recordPartyMoneyAudit(dealId: string, party: string, actor: string, eventType: string, payload: Record<string, unknown>) {
+    const [d] = await db.select({ b2bRole: schema.deals.b2bRole }).from(schema.deals).where(eq(schema.deals.id, dealId));
+    const t = moneyAuditTarget(dealId, d?.b2bRole, party);
+    return this.recordAudit(t.dealId, actor, eventType, { ...payload, ...t.extra });
+  }
+
+  /** An audit event written in the caller's transaction `tx`: it commits with the movement it records, or not at all. */
+  async recordAuditWithin(tx: LedgerTx, dealId: string | null, actor: string, eventType: string, payload: unknown) {
+    return this.writeAudit(dealId, actor, eventType, payload, tx);
+  }
+
+  /**
+   * Whether the platform log (dealId null) already holds an `eventType` event whose payload has every field of
+   * `match`, compared strictly (a number matches a number only). The payload is sealed, so the rows of that type are
+   * opened and compared here: an alarm type is rare.
+   */
+  async platformAuditHas(eventType: string, match: Record<string, string | number>): Promise<boolean> {
+    const rows = await db.select().from(schema.auditEvents)
+      .where(and(isNull(schema.auditEvents.dealId), eq(schema.auditEvents.eventType, eventType)));
+    for (const row of rows) {
+      const open: any = await openRow(keys(), 'audit_events', row);
+      if (Object.entries(match).every(([k, v]) => open?.payload?.[k] === v)) return true;
+    }
+    return false;
+  }
+
   // --- officially generated documents (contract, LC, deposit certificate) ---
   async addGeneratedDocument(input: {
     id: string; dealId: string; docType: string; lang: string; filename: string; sha256: string; generatedBy: string;
@@ -3199,10 +3686,10 @@ export class DealRepository {
   /** Open a deposit for a deal. `id` is chosen by the caller: it names the deposit account's key. */
   async createDealDeposit(input: {
     id: string; userId: string; dealId: string | null; recipient: string; network: string;
-    account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date;
+    account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date; loanId?: string | null;
   }) {
     const [row] = await db.insert(schema.depositIntents).values({
-      id: input.id, userId: input.userId, dealId: input.dealId, recipient: input.recipient,
+      id: input.id, userId: input.userId, dealId: input.dealId, loanId: input.loanId ?? null, recipient: input.recipient,
       network: input.network, accountRef: input.account, origin: input.origin, currency: 'USDC',
       declaredAmount: input.gross, quotedFee: input.fee, quotedNet: input.net, expiresAt: input.expiresAt,
     }).returning();
@@ -3213,12 +3700,14 @@ export class DealRepository {
    * SecureX deal addresses not closed yet: what the account pass collects
    * from (secure deals) and the public payout passes pay out of (public ones,
    * with the deal's chain, stamped wallets and latest released milestone; a
-   * fiat one's currency, bank and stamped bank accounts).
+   * fiat one's currency, bank and stamped bank accounts), and the deal's
+   * back-to-back role: a sale's seller money events go to the platform log,
+   * never to the sale's history (b2b/view.ts moneyAuditTarget).
    */
   async openSecurexDealKeys() {
     const rows = await db.execute(sql`
       SELECT sk.id, sk.subject_id, sk.deal_id, sk.public_key_jwk, d.state, d.buyer_id, d.seller_id, d.escrow_contract_id, d.privacy,
-        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet,
+        d.rail, d.chain, d.seller_payout_wallet, d.buyer_refund_wallet, d.b2b_role,
         d.currency, d.bank_id, d.seller_bank_account_id, d.buyer_bank_account_id,
         (SELECT max(m.seq) FROM milestones m WHERE m.deal_id = d.id AND m.released_at IS NOT NULL) AS released_seq
       FROM signing_keys sk JOIN deals d ON d.id = sk.deal_id
@@ -3230,6 +3719,7 @@ export class DealRepository {
       rail: string | null; chain: string | null; seller_payout_wallet: string | null; buyer_refund_wallet: string | null;
       currency: string | null; bank_id: string | null; seller_bank_account_id: string | null; buyer_bank_account_id: string | null;
       released_seq: number | null;
+      b2b_role: string | null;
     }>;
   }
 
@@ -3291,7 +3781,7 @@ export class DealRepository {
   async accountDeposits(userId: string) {
     return db.select().from(schema.depositIntents)
       .where(and(eq(schema.depositIntents.userId, userId), sql`${schema.depositIntents.dealId} IS NULL`,
-        sql`${schema.depositIntents.recipient} IS NOT NULL`))
+        sql`${schema.depositIntents.loanId} IS NULL`, sql`${schema.depositIntents.recipient} IS NOT NULL`))
       .orderBy(desc(schema.depositIntents.createdAt));
   }
 
@@ -3300,7 +3790,7 @@ export class DealRepository {
     const rows = await db.execute(sql`
       SELECT c.deposit_ref, c.net, c.mint_tx, i.user_id, i.network
       FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
-      WHERE i.deal_id IS NULL AND i.recipient IS NOT NULL
+      WHERE i.deal_id IS NULL AND i.loan_id IS NULL AND i.recipient IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM account_entries e WHERE e.kind = 'DEPOSIT' AND e.ref = c.deposit_ref)`);
     return rows as unknown as Array<{ deposit_ref: string; net: string; mint_tx: string | null; user_id: string; network: string }>;
   }
@@ -3331,6 +3821,13 @@ export class DealRepository {
   async dealDeposits(dealId: string) {
     return db.select().from(schema.depositIntents)
       .where(eq(schema.depositIntents.dealId, dealId))
+      .orderBy(desc(schema.depositIntents.createdAt));
+  }
+
+  /** Deposits opened to repay a loan (minted to the lender wallet). */
+  async loanDeposits(loanId: string) {
+    return db.select().from(schema.depositIntents)
+      .where(eq(schema.depositIntents.loanId, loanId))
       .orderBy(desc(schema.depositIntents.createdAt));
   }
 
@@ -3446,19 +3943,33 @@ export class DealRepository {
     return rows.length > 0;
   }
 
-  /** The deal whose public payout row holds this collect reference, if any. */
-  async collectRefOwner(ref: string): Promise<string | null> {
+  /**
+   * Which deal holds this collect reference, and in what: its public payout row (PUBLIC_PAYOUT), else the repayment
+   * of its loan that a public buyer's collection under it made (LOAN_REPAYMENT: loan_repayments PUBLIC_RETURN, ref
+   * loan:<collect ref>; one repaid in full has no payout row). Null when none: a collection is only ever one deal's.
+   */
+  async collectRefOwner(ref: string): Promise<{ dealId: string; heldBy: 'PUBLIC_PAYOUT' | 'LOAN_REPAYMENT' } | null> {
     const [row] = await db.select({ dealId: schema.securexWithdrawals.dealId }).from(schema.securexWithdrawals)
       .where(eq(schema.securexWithdrawals.collectRef, ref)).limit(1);
-    return row?.dealId ?? null;
+    if (row?.dealId) return { dealId: row.dealId, heldBy: 'PUBLIC_PAYOUT' };
+    const loans = await db.execute(sql`
+      SELECT l.deal_id FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
+      WHERE r.ref = ${`loan:${ref}`} AND r.source = 'PUBLIC_RETURN' LIMIT 1`);
+    const dealId = (loans as unknown as Array<{ deal_id: string }>)[0]?.deal_id;
+    return dealId ? { dealId, heldBy: 'LOAN_REPAYMENT' } : null;
   }
 
-  /** Which of these transfer refs are already a public payout's collect reference. */
+  /**
+   * Which of these transfer refs are already a public deal's: a payout's collect reference, or a public buyer's
+   * collection that repaid a deal loan (in full it has no payout row). The secure sweep never credits them.
+   */
   async publicCollectRefsAmong(refs: string[]): Promise<Set<string>> {
     if (!refs.length) return new Set();
     const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)
       .where(inArray(schema.securexWithdrawals.collectRef, refs));
-    return new Set(rows.map((r) => r.ref!));
+    const repaid = await db.select({ ref: schema.loanRepayments.ref }).from(schema.loanRepayments)
+      .where(and(eq(schema.loanRepayments.source, 'PUBLIC_RETURN'), inArray(schema.loanRepayments.ref, refs.map((r) => `loan:${r}`))));
+    return new Set([...rows.map((r) => r.ref!), ...repaid.map((r) => r.ref.slice('loan:'.length))]);
   }
 
   /** Which of these transfer refs the account ledger already holds as DEAL_RETURN credits. */
@@ -3509,11 +4020,11 @@ export class DealRepository {
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
-  /** Public payouts collected into the hot wallet and not burned yet: there, but no account's. */
+  /** Public payouts, and back-to-back supplier payouts, collected into the hot wallet and not burned yet: there, but no account's. */
   async publicPayoutsInHotWallet(): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
       .where(and(
-        sql`${schema.securexWithdrawals.purpose} IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')`,
+        inArray(schema.securexWithdrawals.purpose, ['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER']),
         sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
       ));
     return rows.reduce((t, r) => t + BigInt(r.gross), 0n);
@@ -3532,7 +4043,16 @@ export class DealRepository {
    *   is collected into the hot wallet, after which `queued` / `railOwed`
    *   carry it. So an over-payment still on the buyer's deal address, or a
    *   deposit that pays after the funding, stays reserved until its refund
-   *   row exists.
+   *   row exists. A back-to-back sale's supplier payouts (b2b/) sit on the
+   *   purchase deal but come out of this deal's funding: counted here
+   *   through their payout rows, a wallet payout by its withdrawal (not
+   *   FAILED) and a payout into a SecureX account once PAID. A carve-out in
+   *   the hot wallet whose supplier row is still DUE stays reserved: it is
+   *   still owed out of this deal.
+   *
+   * A SettlX loan paid into the deal counts as funding, and what its buyer's
+   * returns repaid to the lender as paid out (deal loans, loans/repay.ts):
+   * the chain keeps what the deal will pay out there.
    *
    * A deal counts while it runs, and once it is over for as long as a party's
    * deal key is still open: money released or returned to a deal address and
@@ -3543,11 +4063,21 @@ export class DealRepository {
     const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
     const rows = await db.execute(sql`
       SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
-        COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
-          WHERE i.deal_id = d.id AND i.network = d.chain), 0)::text AS credited,
-        COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+        (COALESCE((SELECT SUM(c.net::numeric) FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
+          WHERE i.deal_id = d.id AND i.network = d.chain), 0)
+         + COALESCE((SELECT SUM(l.principal::numeric) FROM deal_loans l
+          WHERE l.deal_id = d.id AND l.disburse_tx IS NOT NULL
+            AND l.status IN ('DISBURSED', 'OVERDUE', 'REPAID', 'WRITTEN_OFF')), 0))::text AS credited,
+        (COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
           WHERE w.deal_id = d.id AND w.purpose IN ('PUBLIC_PAYOUT', 'PUBLIC_REFUND')
-            AND w.status <> 'FAILED'), 0)::text AS public_rows
+            AND w.status <> 'FAILED'), 0)
+         + COALESCE((SELECT SUM(r.amount::numeric) FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
+          WHERE l.deal_id = d.id AND r.source = 'PUBLIC_RETURN'), 0)
+         + COALESCE((SELECT SUM(w.gross::numeric) FROM securex_withdrawals w
+          JOIN b2b_supplier_payouts p ON p.ref = w.id::text
+          WHERE p.sale_deal_id = d.id AND w.purpose = 'B2B_SUPPLIER' AND w.status <> 'FAILED'), 0)
+         + COALESCE((SELECT SUM(p.amount::numeric) FROM b2b_supplier_payouts p
+          WHERE p.sale_deal_id = d.id AND p.channel = 'ACCOUNT' AND p.status = 'PAID'), 0))::text AS public_rows
       FROM deals d
       WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
         AND d.erased_at IS NULL
@@ -3588,7 +4118,8 @@ export class DealRepository {
    *   - every record that exists only because of the deal: deposits and
    *     their credits, withdrawals, signatures and the deal keys parties
    *     registered, proposals, amendments, documents (and stored files),
-   *     inspection missions, buffer movements, bank transfer requests;
+   *     inspection missions, buffer movements, bank transfer requests, and a
+   *     back-to-back pair's link and supplier payouts, from either side;
    *   - every amount and free-text field on the deal and its milestones,
    *     overwritten -- which is what erases a deal created before deals had
    *     their own secret;
@@ -3599,6 +4130,8 @@ export class DealRepository {
    * What stays: the deal's id, state and dates -- not who its parties were,
    * nor any amount. Its milestones and its audit chain are deleted (the chain
    * is per deal); the platform log records only that the deal id was erased.
+   * Also its loan (deal_loans, loan_repayments): SettlX's receivable, kept
+   * pointing at the blanked row (deal loans §4).
    *
    * Not reversible, by anyone. That is the point, and it is also why this
    * runs only on a deal that is closed and owes nobody anything.
@@ -3630,7 +4163,14 @@ export class DealRepository {
         .where(eq(o.dealId, dealId));
       const topUps = await tx.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps)
         .where(eq(schema.fundTopUps.dealId, dealId));
-      const owed = owedOnInspectionsOrTopUps({ orders, topUps });
+      // A back-to-back pair, from either side: its links locked as a supplier payment locks them (paySupplierRow), so a
+      // payment made meanwhile is seen in its payouts.
+      const links = await this.pairLinksForErase(tx, dealId, true);
+      const sp = schema.b2bSupplierPayouts;
+      const supplierPayouts = await tx.select({ status: sp.status }).from(sp)
+        .where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
+      const loans = await tx.select({ status: schema.dealLoans.status }).from(schema.dealLoans).where(eq(schema.dealLoans.dealId, dealId));
+      const owed = owedBeforeErase({ orders, topUps, supplierPayouts, links, loans });
       if (owed) throw new Error(`not erasing deal ${dealId}: ${owed}`);
       if (intents.length) {
         await tx.delete(schema.railDepositCredits).where(inArray(schema.railDepositCredits.intentId, intents.map((i) => i.id)));
@@ -3656,6 +4196,11 @@ export class DealRepository {
       // The deal's own audit chain goes too: event names, actors and times
       // are history. The chain is per deal, so no other chain is broken.
       await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.dealId, dealId));
+      // The pair goes with its purchase, which is erased first: a secure sale waits for it (owedBeforeErase), so
+      // the purchase's compliance record still reads the pair. A kept public sale keeps its b2b_fee_bps and its role,
+      // and loses its link once the purchase is erased (spec §5).
+      await tx.delete(sp).where(or(eq(sp.saleDealId, dealId), eq(sp.purchaseDealId, dealId)));
+      await tx.delete(schema.dealLinks).where(or(eq(schema.dealLinks.saleDealId, dealId), eq(schema.dealLinks.purchaseDealId, dealId)));
       await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
       await tx.update(schema.deals).set({
         totalAmount: '0', feeAmount: null, fundedAmount: null, bufferAmount: null, bufferUsed: '0', partialPct: '0',
@@ -3819,14 +4364,93 @@ export class DealRepository {
     return rows.length;
   }
 
-  /** The status, refund owed and refund paid of a deal's inspection orders, and the status of its top-ups (rails/eraser.ts). None of these is sealed. */
-  async inspectionsAndTopUpsOf(dealId: string) {
+  /**
+   * What the erasers wait on (rails/eraser.ts owedBeforeErase): inspection orders, top-ups, and the back-to-back
+   * pair seen from either side, its supplier payouts and its links, and the deal's loans. None is sealed.
+   */
+  async owedBeforeEraseOf(dealId: string) {
     const o = schema.inspectionOrders;
-    const [orders, topUps] = await Promise.all([
+    const p = schema.b2bSupplierPayouts;
+    const [orders, topUps, supplierPayouts, links, loans] = await Promise.all([
       db.select({ status: o.status, refundDue: o.refundDue, refundPaidAt: o.refundPaidAt }).from(o).where(eq(o.dealId, dealId)),
       db.select({ status: schema.fundTopUps.status }).from(schema.fundTopUps).where(eq(schema.fundTopUps.dealId, dealId)),
+      db.select({ status: p.status }).from(p).where(or(eq(p.saleDealId, dealId), eq(p.purchaseDealId, dealId))),
+      this.pairLinksForErase(db, dealId, false),
+      db.select({ status: schema.dealLoans.status }).from(schema.dealLoans).where(eq(schema.dealLoans.dealId, dealId)),
     ]);
-    return { orders, topUps };
+    return { orders, topUps, supplierPayouts, links, loans };
+  }
+
+  /**
+   * A deal's back-to-back links, every state, from either side, as owedBeforeErase reads them: which side the deal is
+   * and each link's state. `lock` holds them as a supplier payment does (paySupplierRow), for eraseDeal's transaction.
+   */
+  private async pairLinksForErase(q: any, dealId: string, lock: boolean) {
+    const rows = await q.execute(sql`
+      SELECT CASE WHEN l.sale_deal_id = ${dealId} THEN 'SALE' ELSE 'PURCHASE' END AS side, l.state
+      FROM deal_links l
+      WHERE l.sale_deal_id = ${dealId} OR l.purchase_deal_id = ${dealId}
+      ${lock ? sql`FOR UPDATE` : sql``}`);
+    return rows as unknown as Array<{ side: 'SALE' | 'PURCHASE'; state: string }>;
+  }
+
+  /**
+   * b2b/unrecorded.ts: sales of pairs not erased yet, their escrow id, their milestones not recorded as released, and
+   * whether the sale has ended (`terminal`), after which its escrow releases nothing more and it is read once more only.
+   */
+  async salesToWatchForReleases(): Promise<Array<{ saleDealId: string; escrowDealId: string; seqs: number[]; terminal: boolean }>> {
+    const rows = await db.execute(sql`
+      SELECT s.id AS sale, s.escrow_contract_id AS escrow, array_agg(m.seq ORDER BY m.seq) AS seqs,
+        (s.state IN ('REFUNDED', 'COMPLETED', 'CANCELLED')) AS terminal
+      FROM deal_links l JOIN deals s ON s.id = l.sale_deal_id JOIN milestones m ON m.deal_id = s.id
+      WHERE l.state IN ('ACTIVE', 'CLOSED') AND s.escrow_contract_id IS NOT NULL AND m.state <> 'RELEASED'
+      GROUP BY s.id, s.escrow_contract_id, s.state`);
+    return (rows as unknown as Array<{ sale: string; escrow: string; seqs: number[]; terminal: boolean }>)
+      .map((r) => ({ saleDealId: r.sale, escrowDealId: r.escrow, seqs: r.seqs.map(Number), terminal: r.terminal === true }));
+  }
+
+  /** The purchase eraser's check (b2b/eraser.ts): its sale's escrow and milestones not recorded as released, or null. */
+  async saleReleasesOfPurchase(purchaseId: string): Promise<{ escrowDealId: string; seqs: number[] } | null> {
+    const rows = await db.execute(sql`
+      SELECT s.escrow_contract_id AS escrow, coalesce(array_agg(m.seq) FILTER (WHERE m.state <> 'RELEASED'), '{}') AS seqs
+      FROM deal_links l JOIN deals s ON s.id = l.sale_deal_id LEFT JOIN milestones m ON m.deal_id = s.id
+      WHERE l.purchase_deal_id = ${purchaseId} AND l.state <> 'CANCELLED' AND s.escrow_contract_id IS NOT NULL
+      GROUP BY s.escrow_contract_id`);
+    const [r] = rows as unknown as Array<{ escrow: string; seqs: number[] }>;
+    return r ? { escrowDealId: r.escrow, seqs: r.seqs.map(Number) } : null;
+  }
+
+  /**
+   * COMPLETED sales whose link is still ACTIVE: the purchase completes once its supplier is paid for every milestone,
+   * and the sale's own completion asks only best effort (b2b/eraser.ts completePurchasesOfCompletedSales asks again).
+   */
+  async completedSalesWithActivePurchase(): Promise<string[]> {
+    const rows = await db.select({ saleDealId: schema.dealLinks.saleDealId }).from(schema.dealLinks)
+      .innerJoin(schema.deals, eq(schema.deals.id, schema.dealLinks.saleDealId))
+      .where(and(eq(schema.dealLinks.state, 'ACTIVE'), eq(schema.deals.state, 'COMPLETED')));
+    return rows.map((r) => r.saleDealId);
+  }
+
+  /**
+   * REFUNDED sales whose link is still ACTIVE: the refund route records the refund, then closes the purchase, and a
+   * crash between the two leaves it open (b2b/eraser.ts closePurchasesOfRefundedSales closes it again).
+   */
+  async refundedSalesWithActivePurchase(): Promise<string[]> {
+    const rows = await db.select({ saleDealId: schema.dealLinks.saleDealId }).from(schema.dealLinks)
+      .innerJoin(schema.deals, eq(schema.deals.id, schema.dealLinks.saleDealId))
+      .where(and(eq(schema.dealLinks.state, 'ACTIVE'), eq(schema.deals.state, 'REFUNDED')));
+    return rows.map((r) => r.saleDealId);
+  }
+
+  /**
+   * Sales CANCELLED or back in DRAFT whose link is still LINKED: the cancel route cancels the sale, then its purchase,
+   * and a crash between the two leaves it live (b2b/eraser.ts cancelPurchasesOfEndedSales cancels it again).
+   */
+  async endedSalesWithLivePurchase(): Promise<string[]> {
+    const rows = await db.select({ saleDealId: schema.dealLinks.saleDealId }).from(schema.dealLinks)
+      .innerJoin(schema.deals, eq(schema.deals.id, schema.dealLinks.saleDealId))
+      .where(and(eq(schema.dealLinks.state, 'LINKED'), inArray(schema.deals.state, ['CANCELLED', 'DRAFT'])));
+    return rows.map((r) => r.saleDealId);
   }
 
   /** Closed SecureX deals not yet erased: candidates for the eraser. */
@@ -3841,7 +4465,26 @@ export class DealRepository {
         eq(schema.deals.settlementChain, 'securex'),
         isNull(schema.deals.erasedAt),
         inArray(schema.deals.state, ['COMPLETED', 'RELEASED', 'REFUNDED']),
+        // A purchase deal has no escrow to read: b2b/eraser.ts erases it on its own path.
+        sql`${schema.deals.b2bRole} IS DISTINCT FROM 'PURCHASE'`,
       ));
+  }
+
+  /** Closed purchase deals not yet erased (b2b/eraser.ts): completed, refunded or cancelled. */
+  async closedUnerasedPurchaseDeals() {
+    return db.select({ id: schema.deals.id, updatedAt: schema.deals.updatedAt }).from(schema.deals)
+      .where(and(
+        eq(schema.deals.b2bRole, 'PURCHASE'),
+        isNull(schema.deals.erasedAt),
+        inArray(schema.deals.state, ['COMPLETED', 'REFUNDED', 'CANCELLED']),
+      ));
+  }
+
+  /** A deal's wire orders the bank has not sent yet (queued, held or returned). */
+  async unsentWireOrderCount(dealId: string): Promise<number> {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.fiatWireOrders)
+      .where(and(eq(schema.fiatWireOrders.dealId, dealId), sql`${schema.fiatWireOrders.status} <> 'SENT'`));
+    return n;
   }
 
 }

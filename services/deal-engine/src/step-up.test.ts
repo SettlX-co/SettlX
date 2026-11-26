@@ -71,6 +71,14 @@ describe('reconstructing an operation from request input', () => {
       .toBe(stepUpAction({ op: 'milestone-release', dealId: 'a', milestoneSeq: 2 }));
   });
 
+  it('reads an operator recording a back-to-back release, bound to the sale and the milestone, apart from resolving a dispute', () => {
+    const op = parseStepUpOperation({ op: 'b2b-record-release', dealId: 'a', milestoneSeq: '2', txHash: '0x1' });
+    expect(op).toEqual({ op: 'b2b-record-release', dealId: 'a', milestoneSeq: 2 });
+    expect(parseStepUpOperation({ op: 'b2b-record-release', dealId: 'a' })).toBeNull();
+    expect(stepUpAction(op!)).not.toBe(stepUpAction({ op: 'b2b-resolve', dealId: 'a', milestoneSeq: 2 }));
+    expect(stepUpAction(op!)).not.toBe(stepUpAction({ op: 'b2b-record-release', dealId: 'a', milestoneSeq: 1 }));
+  });
+
   it('reads a deal cancel, bound to its deal, and tells it apart from a refund of the same deal', () => {
     expect(parseStepUpOperation({ op: 'deal-cancel', dealId: 'a', extra: 1 })).toEqual({ op: 'deal-cancel', dealId: 'a' });
     expect(parseStepUpOperation({ op: 'deal-cancel' })).toBeNull();
@@ -119,5 +127,23 @@ describe('the bank desk operations', () => {
     expect(parseStepUpOperation({ op: 'wire-returned', orderId: 'o1', bankRef: 'x' })).toEqual({ op: 'wire-returned', orderId: 'o1' });
     expect(parseStepUpOperation({ op: 'wire-returned' })).toBeNull();
     expect(stepUpAction({ op: 'wire-returned', orderId: 'o1' })).not.toBe(stepUpAction({ op: 'wire-sent', orderId: 'o1', bankRef: '' }));
+  });
+});
+
+describe('the loan operations', () => {
+  it('binds an offer and an acceptance to their terms, a repayment to its amount', () => {
+    expect(parseStepUpOperation({ op: 'loan-offer', loanId: 'l1', principal: '400.0', aprBps: '1200', termDays: 30, extra: 1 }))
+      .toEqual({ op: 'loan-offer', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 });
+    expect(parseStepUpOperation({ op: 'loan-accept', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 }))
+      .toEqual({ op: 'loan-accept', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 });
+    expect(parseStepUpOperation({ op: 'loan-repay', loanId: 'l1', amount: '10.5' })).toEqual({ op: 'loan-repay', loanId: 'l1', amount: '10.5' });
+    expect(parseStepUpOperation({ op: 'loan-decline', loanId: 'l1' })).toEqual({ op: 'loan-decline', loanId: 'l1' });
+    expect(parseStepUpOperation({ op: 'loan-write-off', loanId: 'l1' })).toEqual({ op: 'loan-write-off', loanId: 'l1' });
+    expect(stepUpAction({ op: 'loan-accept', loanId: 'l1', principal: '400.0', aprBps: 1200, termDays: 30 }))
+      .not.toBe(stepUpAction({ op: 'loan-accept', loanId: 'l1', principal: '500.0', aprBps: 1200, termDays: 30 }));
+  });
+  it('refuses one missing its binding', () => {
+    expect(parseStepUpOperation({ op: 'loan-repay', loanId: 'l1' })).toBeNull();
+    expect(parseStepUpOperation({ op: 'loan-offer', loanId: 'l1', principal: '1' })).toBeNull();
   });
 });

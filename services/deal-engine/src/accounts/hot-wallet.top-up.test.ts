@@ -64,6 +64,14 @@ describe('a recorded hot-wallet transfer', () => {
     expect(events.map((e) => e.split(' ')[0])).toEqual(['increment', 'record', 'broadcast', 'increment', 'record', 'broadcast']);
   });
 
+  it('sent again at the nonce it was written down with, is the very same transaction, and the counter is read again after it', async () => {
+    const first = wallet();
+    const tx = await transferFromHotRecorded(first.hw, to, 40_000_000n, first.record);
+    const again = wallet();
+    expect(await transferFromHotRecorded(again.hw, to, 40_000_000n, again.record, { nonce: 7 })).toBe(tx);
+    expect(again.events).toEqual([`record ${tx} 7`, `broadcast ${tx}`, 'reset']);
+  });
+
   it('is never broadcast when it cannot be written down, and gives its nonce back', async () => {
     const { hw, events, record } = wallet({ recordFails: true });
     await expect(transferFromHotRecorded(hw, to, 40_000_000n, record)).rejects.toThrow(/database/);

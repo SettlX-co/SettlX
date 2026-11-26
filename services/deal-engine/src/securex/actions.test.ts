@@ -3,6 +3,7 @@ import { NONCE, MAX_CHARGE_SLOT, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './non
 import {
   parseAction, payloadFor, amountsOf, trancheOf, chainDealId, displayToBase, chargeActionName, type SecurexEnv, type DealForSigning,
 } from './actions';
+import { APPROVE_RIDER_TYPES, riderTableHash } from '@settlx/securex';
 
 const env: SecurexEnv = {
   chainId: 90210n,
@@ -178,5 +179,18 @@ describe('display amounts', () => {
     expect(displayToBase('150.0000000', 6)).toBe(150_000_000n);
     expect(displayToBase('12.3456789', 6)).toBe(12_345_678n);
     expect(displayToBase('7', 6)).toBe(7_000_000n);
+  });
+});
+
+describe('the rider step', () => {
+  it("parses 'rider' and builds the ApproveRider payload over the table's hash, with the rider nonce", async () => {
+    expect(parseAction('rider')).toEqual({ kind: 'rider' });
+    const rider = { payee: '0x' + 'ab'.repeat(20), nonces: [101n], amounts: [5n] };
+    const p = await payloadFor(env, deal, { kind: 'rider' }, { rider });
+    expect(p.types).toEqual(APPROVE_RIDER_TYPES);
+    expect(p.value).toEqual({ dealId: chainDealId(deal.id), payee: rider.payee, tableHash: riderTableHash([101n], [5n]), nonce: 1n });
+  });
+  it('refuses to build it without a table', async () => {
+    await expect(payloadFor(env, deal, { kind: 'rider' })).rejects.toThrow(/table/);
   });
 });

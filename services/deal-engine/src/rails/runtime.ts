@@ -7,6 +7,12 @@ import { creditEvmDeposits } from './evm-deposits';
 import { eraseClosedDeals } from './eraser';
 import { evmVaultsOn, reserveNetworks, reservesPass } from './reserves';
 import { accountsTick } from '../accounts/sweep';
+import {
+  cancelPurchasesOfEndedSales, closePurchasesOfRefundedSales, completePurchasesOfCompletedSales, eraseClosedPurchases,
+} from '../b2b/eraser';
+import { payDueSuppliers, withTimeout } from '../b2b/supplier-pay';
+import { liveSupplierPayDeps, liveUnrecordedDeps } from '../b2b/supplier-pay-live';
+import { RELEASE_READ_TIMEOUT_MS, unrecordedReleases, watchUnrecordedReleases } from '../b2b/unrecorded';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
 import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
@@ -14,6 +20,10 @@ import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
 } from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
+import { loanDeliveredTo, LoanReturnWaitingError, repayFromPublicReturn } from '../loans/repay';
+import { collectRefsRepaid } from '../loans/store';
+import { liveLoansTickDeps } from '../loans/live';
+import { loansTick } from '../loans/tick';
 import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
@@ -196,7 +206,14 @@ async function evmTick(repo: DealRepository, sx: Sx, rail: EvmRail, log: Log) {
 const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 1000;
 
 /**
- * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts).
+ * Erase SecureX deals that are closed and owe nobody anything (see eraser.ts),
+ * then closed back-to-back purchases, which have no escrow (b2b/eraser.ts).
+ * First, whether erasing is on or not, the purchase of a refunded sale the
+ * refund route left open is closed (b2b/eraser.ts closePurchasesOfRefundedSales),
+ * the purchase of a completed sale whose supplier was paid is completed
+ * (completePurchasesOfCompletedSales), and the purchase of a sale cancelled or
+ * sent back that its route left live is cancelled and unlinked
+ * (cancelPurchasesOfEndedSales).
  *
  * OFF unless SECUREX_ERASE=on and compliance records are kept. Anti-money-
  * laundering rules require who, when and how much to be kept for the legal
@@ -204,6 +221,26 @@ const ERASE_AFTER_MS = Number(process.env.SECUREX_ERASE_AFTER_SECS ?? 300) * 100
  * before the deal goes, and a deal whose record cannot be kept is not erased.
  */
 export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
+  const repaired = await closePurchasesOfRefundedSales({
+    refundedSales: () => repo.refundedSalesWithActivePurchase(),
+    closePurchase: (id) => repo.closePurchaseOnSaleRefund(id),
+    log,
+  });
+  if (repaired.closed) log('refunded sales: purchases closed', repaired);
+  const finished = await completePurchasesOfCompletedSales({
+    completedSales: () => repo.completedSalesWithActivePurchase(),
+    completePurchase: (id) => repo.completePurchaseOfSale(id),
+    log,
+  });
+  if (finished.completed) log('completed sales: purchases completed', finished);
+  const undone = await cancelPurchasesOfEndedSales({
+    endedSales: () => repo.endedSalesWithLivePurchase(),
+    cancelPurchase: (id) => repo.cancelPurchaseOfSale(id, 'system'),
+    // As the cancel route records it: the platform log, which alone may name both deals.
+    unlinked: (saleDealId, purchaseDealId) => repo.recordAudit(null, 'system', 'B2B_UNLINKED', { purchaseDealId, saleDealId, by: 'REPAIR' }),
+    log,
+  });
+  if (undone.cancelled) log('cancelled sales: purchases cancelled', undone);
   if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
   const r = await eraseClosedDeals({
     candidates: async () => (await repo.closedUnerasedSecurexDeals())
@@ -212,7 +249,7 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     balance: (address) => sx.tokenBalance(address),
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
     unissuedArrivals: (id) => repo.unissuedArrivalCount(id),
-    inspectionsAndTopUps: (id) => repo.inspectionsAndTopUpsOf(id),
+    owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),
     partyAttestation: async (id) => {
       const sigs = await repo.partySignatures(id, 'destroy');
       const party = sigs.SELLER ? 'SELLER' : sigs.BUYER ? 'BUYER' : null;
@@ -234,6 +271,29 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     log,
   });
   if (r.erased) log('erase pass', r);
+  // A purchase deal of a back-to-back pair has no escrow: its own path, same compliance rule (b2b/eraser.ts).
+  const p = await eraseClosedPurchases({
+    candidates: async () => (await repo.closedUnerasedPurchaseDeals()).map((x) => ({ id: x.id, closedAt: x.updatedAt })),
+    owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),
+    // Its sale's release nonces, read here, outside any transaction, each bounded: a chain read that fails or hangs
+    // throws, and the purchase waits.
+    saleReleaseUnrecorded: async (id) => {
+      const s = await repo.saleReleasesOfPurchase(id);
+      const releaseNonceUsed = (e: string, seq: number) =>
+        withTimeout(sx.nonceUsed(e, 'Release', NONCE.release(seq)), RELEASE_READ_TIMEOUT_MS, 'nonceUsed');
+      return !!s && (await unrecordedReleases({ releaseNonceUsed }, s.escrowDealId, s.seqs)).length > 0;
+    },
+    pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
+    unsentWireOrders: (id) => repo.unsentWireOrderCount(id),
+    erase: async (id) => {
+      if (!(await recordCompliance(repo, id))) throw new Error('compliance record could not be kept: not erasing');
+      await repo.eraseDeal(id);
+      await forgetDeal(id);
+    },
+    graceMs: ERASE_AFTER_MS,
+    log,
+  });
+  if (p.erased) log('purchase erase pass', p);
 }
 
 /** The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails. */
@@ -259,6 +319,23 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
       if (!rail) return null;
       const nonce = publicPayoutNonce(collectRef);
       return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
+    },
+    // Deal loans (loans/repay.ts): a financed deal's buyer repays SettlX first from what comes back. LOAN_REPAID is
+    // written platform-level (the loan outlives the deal's erasure), in the repayment's own transaction.
+    loans: {
+      repayFromReturn: async (dealId, collectRef, amount, buyerAddress) => {
+        try {
+          const r = await repayFromPublicReturn(dealId, collectRef, amount, {
+            delivered: loanDeliveredTo(buyerAddress),
+            audit: (tx, payload) => repo.recordAuditWithin(tx, null, 'system', 'LOAN_REPAID', payload),
+          });
+          return r.amount;
+        } catch (e) {
+          if (e instanceof LoanReturnWaitingError) return 'waiting';
+          throw e;
+        }
+      },
+      collectRefsRepaid: (dealId) => collectRefsRepaid(dealId),
     },
     log,
   };
@@ -287,14 +364,31 @@ export async function railsTick(repo: DealRepository, log: Log) {
       log(`rails pass failed: ${name}`, String(e));
     }
   }
+  // Back-to-back suppliers: pay each DUE row from the carve-out the escrow paid into the hot wallet (b2b/supplier-pay.ts).
+  try {
+    const pay = liveSupplierPayDeps(repo, log, decimals, publicPayoutDeps(repo, sx, log).redemption);
+    if (pay) {
+      const r = await payDueSuppliers(pay);
+      if (r.paid) log('back-to-back suppliers paid', r);
+    }
+  } catch (e) { log('supplier payment pass failed', String(e)); }
+  // A back-to-back release on chain whose bookkeeping failed: told to the operators (b2b/unrecorded.ts).
+  try {
+    const w = liveUnrecordedDeps(repo, log);
+    if (w) await watchUnrecordedReleases(w);
+  } catch (e) { log('release-unrecorded watch failed', String(e)); }
   // Company accounts: credit what arrived, collect what deals paid out, close finished deal addresses.
   // A pending guaranty-fund top-up of a deal it finds closed is settled there, so its buyer's address is swept.
+  // A secure back-to-back sale's trader address is collected and credited there as any seller's.
   try {
     await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)));
   } catch (e) { log('accounts pass failed', String(e)); }
   // Public deals: what they released or returned goes to the parties' own
   // wallets on the deal's chain, queued for the payer above (next pass).
   try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }
+  // Deal loans: overdue loans (hourly), loans their deal left behind or whose transfer never landed, deposits minted
+  // to the lender wallet, repayments moved from the hot wallet to it.
+  try { await loansTick(liveLoansTickDeps(repo, log)); } catch (e) { log('loans pass failed', String(e)); }
   // Public fiat deals: issue what the banks confirmed, wire out what the deals
   // released or returned, burn or re-issue what the banks sent or got back (fiat/runtime).
   try { await fiatTick(repo, log); } catch (e) { log('fiat pass failed', String(e)); }

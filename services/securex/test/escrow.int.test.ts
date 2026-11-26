@@ -39,6 +39,7 @@ describe('the EIP-712 definitions', () => {
       Refund: [core.REFUND_TYPES, 'Refund(bytes32 dealId,uint256 nonce)'],
       ChargeBuffer: [core.CHARGE_BUFFER_TYPES, 'ChargeBuffer(bytes32 dealId,address to,uint256 amount,uint256 nonce)'],
       TopUpBuffer: [core.TOP_UP_BUFFER_TYPES, 'TopUpBuffer(bytes32 dealId,uint256 amount,uint256 nonce)'],
+      ApproveRider: [core.APPROVE_RIDER_TYPES, 'ApproveRider(bytes32 dealId,address payee,bytes32 tableHash,uint256 nonce)'],
       DestroyShare: [core.DESTROY_TYPES, 'DestroyShare(bytes32 dealId,uint256 nonce)'],
     };
     expect(Object.keys(ESCROW_OP).sort()).toEqual(Object.keys(types).sort());

@@ -1,9 +1,9 @@
 import { INSPECTION_ORDER_STATUSES } from '@settlx/shared';
-import { eraseClosedDeals, owedOnInspectionsOrTopUps, type EraserDeps, type InspectionsAndTopUps, type OnChainDeal } from './eraser';
+import { eraseClosedDeals, owedBeforeErase, type EraserDeps, type OwedBeforeErase, type OnChainDeal } from './eraser';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-function world(over: Partial<{ id: string; shreds: boolean; attestThrows: boolean; state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: InspectionsAndTopUps }> = {}) {
+function world(over: Partial<{ id: string; shreds: boolean; attestThrows: boolean; state: string; balances: Record<string, bigint>; pending: number; partySig: boolean; closedAgoMs: number; privacy: string | null; unissued: number; inspections: OwedBeforeErase }> = {}) {
   const calls: string[] = [];
   const attested = new Set<bigint>();
   let chain: OnChainDeal = { state: over.state ?? 'Settled', buyer: '0xB', seller: '0xS' };
@@ -17,7 +17,7 @@ function world(over: Partial<{ id: string; shreds: boolean; attestThrows: boolea
     balance: async (a) => balances[a] ?? 0n,
     pendingWithdrawals: async () => over.pending ?? 0,
     unissuedArrivals: async () => over.unissued ?? 0,
-    inspectionsAndTopUps: async () => over.inspections ?? { orders: [], topUps: [] },
+    owedBeforeErase: async () => over.inspections ?? { orders: [], topUps: [] },
     partyAttestation: async () => (over.partySig === false ? null : { nonce: 702n, signature: '0xseller' }),
     platformAttestation: async () => ({ nonce: 703n, signature: '0xplatform' }),
     attest: async (_id, nonce) => {
@@ -92,30 +92,30 @@ describe('erasing closed deals', () => {
 
 describe('a deal that still owes on its inspections or top-ups', () => {
   const order = (status: string, refundDue: string | null = null, refundPaidAt: Date | null = null) => ({ status, refundDue, refundPaidAt });
-  const owing: Array<[string, InspectionsAndTopUps]> = [
-    ...['SIGNED', 'UNCONFIRMED'].map((status): [string, InspectionsAndTopUps] => [`a ${status} top-up`, { orders: [], topUps: [{ status: 'DONE' }, { status }] }]),
-    ...INSPECTION_ORDER_STATUSES.filter((st) => st !== 'CLOSED' && st !== 'CANCELLED').map((status): [string, InspectionsAndTopUps] => [`a ${status} order`, { orders: [order('CLOSED'), order(status)], topUps: [] }]),
+  const owing: Array<[string, OwedBeforeErase]> = [
+    ...['SIGNED', 'UNCONFIRMED'].map((status): [string, OwedBeforeErase] => [`a ${status} top-up`, { orders: [], topUps: [{ status: 'DONE' }, { status }] }]),
+    ...INSPECTION_ORDER_STATUSES.filter((st) => st !== 'CLOSED' && st !== 'CANCELLED').map((status): [string, OwedBeforeErase] => [`a ${status} order`, { orders: [order('CLOSED'), order(status)], topUps: [] }]),
     ['a cancelled order whose refund is not paid', { orders: [order('CANCELLED', '400.00')], topUps: [] }],
   ];
 
   // Erasing deletes the orders and top-ups, and with them a refund SettlX
   // owes the buyer or a debit no one reversed.
   it.each(owing)('is not erased, nor shredded on chain, while it has %s', async (_what, inspections) => {
-    expect(owedOnInspectionsOrTopUps(inspections)).not.toBeNull();
+    expect(owedBeforeErase(inspections)).not.toBeNull();
     const w = world({ inspections });
     expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
     expect(w.calls.filter((c) => c !== 'read')).toEqual([]);
   });
 
   it('owes nothing once its orders are closed or cancelled with any refund paid and its top-ups done, failed or void', () => {
-    expect(owedOnInspectionsOrTopUps({
+    expect(owedBeforeErase({
       orders: [order('CLOSED'), order('CANCELLED'), order('CANCELLED', '0.00'), order('CANCELLED', '400.00', new Date())],
       topUps: [{ status: 'DONE' }, { status: 'FAILED' }, { status: 'VOID' }],
     })).toBeNull();
   });
 
   it('is erased on a later pass once what it owed is settled', async () => {
-    const inspections: InspectionsAndTopUps = { orders: [order('CANCELLED', '400.00')], topUps: [{ status: 'UNCONFIRMED' }] };
+    const inspections: OwedBeforeErase = { orders: [order('CANCELLED', '400.00')], topUps: [{ status: 'UNCONFIRMED' }] };
     const w = world({ inspections });
     expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
     inspections.topUps = [{ status: 'VOID' }];
@@ -155,7 +155,7 @@ describe('why a deal is not erased yet', () => {
   });
 
   it('says it again when the reason changes, and when an earlier reason comes back', async () => {
-    const inspections: InspectionsAndTopUps = { orders: [{ status: 'REPORTED', refundDue: null, refundPaidAt: null }], topUps: [] };
+    const inspections: OwedBeforeErase = { orders: [{ status: 'REPORTED', refundDue: null, refundPaidAt: null }], topUps: [] };
     const { w, lines } = logged({ id: 'changes', inspections });
     await eraseClosedDeals(w.deps);
     await eraseClosedDeals(w.deps);
@@ -216,5 +216,55 @@ describe('why a deal is not erased yet', () => {
     const { w, lines } = logged({ privacy: 'PUBLIC' });
     await eraseClosedDeals(w.deps);
     expect(lines).toEqual([]);
+  });
+});
+
+describe('a back-to-back supplier payout still due', () => {
+  it('keeps either deal of the pair from being erased', () => {
+    expect(owedBeforeErase({ orders: [], topUps: [], supplierPayouts: [{ status: 'PAID' }, { status: 'DUE' }] }))
+      .toBe('a back-to-back supplier payout is still due');
+    expect(owedBeforeErase({ orders: [], topUps: [], supplierPayouts: [{ status: 'PAID' }] })).toBeNull();
+    expect(owedBeforeErase({ orders: [], topUps: [] })).toBeNull();
+  });
+});
+
+describe('a back-to-back pair not over', () => {
+  const asPurchase = { side: 'PURCHASE' as const, state: 'CLOSED' };
+  const asSale = { side: 'SALE' as const, state: 'CLOSED' };
+  it("lets a purchase go once nothing is due on it: the trader's sale address is not waited on (spec 2026-11-26 D14)", () => {
+    // A link is read as its side and state, as before: nothing else of it counts.
+    expect(owedBeforeErase({ orders: [], topUps: [], supplierPayouts: [{ status: 'PAID' }], links: [asPurchase] })).toBeNull();
+    expect(owedBeforeErase({ orders: [], topUps: [], supplierPayouts: [{ status: 'DUE' }], links: [asPurchase] }))
+      .toBe('a back-to-back supplier payout is still due');
+  });
+  it('keeps a sale while any link of it is there: its purchase goes first and takes the link with it', () => {
+    // The purchase's compliance record reads the pair from the link: erased first, the sale would take it away.
+    for (const state of ['ACTIVE', 'CLOSED', 'CANCELLED']) {
+      expect(owedBeforeErase({ orders: [], topUps: [], links: [{ ...asSale, state }] }))
+        .toBe('its back-to-back purchase is not erased yet');
+    }
+    expect(owedBeforeErase({ orders: [], topUps: [], links: [] })).toBeNull();
+  });
+  it('keeps a closed sale whose supplier is owed, or whose purchase is still there, from being erased', async () => {
+    for (const inspections of [
+      { orders: [], topUps: [], supplierPayouts: [{ status: 'DUE' }], links: [] },
+      { orders: [], topUps: [], supplierPayouts: [{ status: 'PAID' }], links: [asSale] },
+    ]) {
+      const w = world({ inspections });
+      expect(await eraseClosedDeals(w.deps)).toEqual({ erased: 0 });
+      expect(w.calls).not.toContain('erase');
+    }
+  });
+});
+
+describe('a deal with a loan', () => {
+  const nothing = { orders: [], topUps: [] };
+  it('waits while a loan is accepted and not paid in yet', () => {
+    expect(owedBeforeErase({ ...nothing, loans: [{ status: 'ACCEPTED' }] } as any)).toBe('a loan on the deal is accepted and not paid in yet');
+  });
+  it('does not wait on a loan paid in, repaid, or never taken', () => {
+    for (const status of ['DISBURSED', 'OVERDUE', 'REPAID', 'WRITTEN_OFF', 'DECLINED', 'CANCELLED']) {
+      expect(owedBeforeErase({ ...nothing, loans: [{ status }] } as any)).toBeNull();
+    }
   });
 });

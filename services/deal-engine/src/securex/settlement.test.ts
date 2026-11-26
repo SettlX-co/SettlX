@@ -1,10 +1,13 @@
 import { ethers } from 'ethers';
 import {
-  DepositPendingError, SecurexSettlement, TopUpFundingError, TopUpRefusedError, TopUpRelayError, TopUpSettlingError,
-  type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
+  DepositPendingError, FUNDING_PERMIT_MARGIN_SECS, FundingPermitStaleError, RiderMismatchError, RiderUnavailableError, SecurexSettlement,
+  TopUpFundingError, TopUpRefusedError, TopUpRelayError, TopUpSettlingError, type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
 } from './settlement';
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
 import { NONCE } from './nonces';
+import { AccountShortError } from '../accounts/ledger';
+import { LoanNotCoveredError } from '../loans/disburse';
+import { RiderPlanError } from '../b2b/rider';
 
 const buyerKey = ethers.Wallet.createRandom();
 const sellerKey = ethers.Wallet.createRandom();
@@ -26,7 +29,12 @@ const deal: SettlementDeal = {
 };
 const milestones = [{ id: 'm1', seq: 1, pct: 60 }, { id: 'm2', seq: 2, pct: 40 }];
 
-function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance = 0n) {
+/** The rider the fake escrow holds (DealEscrow.riderOf): none until setRider. */
+const NO_RIDER = { payee: ethers.ZeroAddress, outstanding: 0n, nonces: [] as bigint[], amounts: [] as bigint[] };
+const rider = { on: NO_RIDER };
+beforeEach(() => { rider.on = NO_RIDER; });
+
+function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buyerBalance: bigint | (() => bigint) = 0n) {
   const calls: Array<[string, ...any[]]> = [];
   const stored: Record<string, Record<string, { signature: string; meta: any }>> = {};
   const sx = {
@@ -39,7 +47,9 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buye
     nonceUsed: async () => false,
     refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
     devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
-    tokenBalance: async () => buyerBalance,
+    tokenBalance: async () => (typeof buyerBalance === 'function' ? buyerBalance() : buyerBalance),
+    riderOf: async () => rider.on,
+    setRider: async (...a: any[]) => { calls.push(['setRider', ...a]); rider.on = { payee: a[1], outstanding: 0n, nonces: a[2], amounts: a[3] }; return { txHash: '0xs' }; },
     readDeal: async () => ({
       buyer: buyerKey.address, state: chainState, total: 1_000_000_000n, released: 0n, buffer: 100_000_000n, bufferSpent: 20_000_000n,
       deadline: BigInt(Math.floor(Date.now() / 1000) + 86400),
@@ -110,14 +120,197 @@ describe('funding and activating', () => {
     expect(calls[2][2]).toBe(NONCE.activate);
   });
 
-  async function signedFunding(stored: Record<string, any>) {
-    const deadline = Math.floor(Date.now() / 1000) + 3600;
+  async function signedFunding(stored: Record<string, any>, secsLeft = 3600) {
+    const deadline = Math.floor(Date.now() / 1000) + secsLeft;
     stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
     stored.activate = {
       BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
       SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
     };
   }
+
+  describe('the buyer\'s funding permit, checked before anything moves', () => {
+    // A permit that lapses (or no longer matches the deal address's permit nonce) would let the buyer's part and a
+    // SettlX loan reach the deal address and then the escrow pull revert, leaving SettlX's money on a key the buyer holds.
+    function watched(over: Partial<SettlementDeps> = {}) {
+      const moved: string[] = [];
+      const h = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async () => { moved.push('disburse'); },
+        fundFromAccount: async () => { moved.push('account'); },
+        ...over,
+      });
+      return { ...h, moved };
+    }
+
+    it('refuses a permit that has expired, or expires within the margin, before the buyer\'s part or the loan', async () => {
+      for (const secsLeft of [-30, 60, FUNDING_PERMIT_MARGIN_SECS - 5]) {
+        const { s, stored, calls, moved } = watched();
+        await signedFunding(stored, secsLeft);
+        const e = await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) }).catch((x) => x);
+        expect(e).toBeInstanceOf(FundingPermitStaleError);
+        expect(e.message).toMatch(/approves? the funding again/);
+        expect(moved).toEqual([]);
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it('refuses a permit the deal address no longer matches (its permit nonce moved)', async () => {
+      const { s, stored, calls, moved } = watched({
+        env: async () => ({ ...env, permitPayload: (owner, value, deadline) => env.permitPayload(owner, value + 1n, deadline) }),
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toBeInstanceOf(FundingPermitStaleError);
+      expect(moved).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('fails closed when the permit cannot be checked', async () => {
+      const { s, stored, calls, moved } = watched({
+        env: async () => ({ ...env, permitPayload: async () => { throw new Error('rpc down'); } }),
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow('rpc down');
+      expect(moved).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('lets a permit with time to spare through', async () => {
+      let balance = 0n;
+      const moved: string[] = [];
+      const { s, stored } = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async () => { moved.push('disburse'); },
+        fundFromAccount: async (_d, _a, missing) => { moved.push('account'); balance += missing; },
+      }, 'Active', () => balance);
+      await signedFunding(stored, FUNDING_PERMIT_MARGIN_SECS + 60);
+      // The loan here delivers nothing, so the funding stops at the re-read after it: both steps ran.
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/not funded/);
+      expect(moved).toEqual(['account', 'disburse']);
+    });
+  });
+
+  describe('with an accepted SettlX loan of 500', () => {
+    // The ruling on spec §2.5 (Decision 7): the buyer's own part is brought first, the loan is paid in last,
+    // just before the escrow pulls the funding, and the balance is read again to cover all of it.
+    function financed(over: Partial<SettlementDeps> = {}, start = 0n, delivers?: bigint) {
+      let balance = start;
+      const order: string[] = [];
+      const fromAccount: Array<[string, bigint]> = [];
+      /** What the funding told the loan the deal address still lacked. */
+      const shorts: bigint[] = [];
+      const h = harness({
+        loanToPayIn: async () => 500_000_000n,
+        // The loan pays in what it is asked for (as loans/disburse.ts does), unless a test fixes what it delivers.
+        disburseLoan: async (_d, addr, short) => { order.push(`disburse ${addr === buyerKey.address}`); shorts.push(short); balance += delivers ?? short; },
+        fundFromAccount: async (_d, addr, missing) => { order.push('account'); fromAccount.push([addr, missing]); balance += missing; },
+        ...over,
+      }, 'Active', () => balance);
+      return { ...h, order, fromAccount, shorts };
+    }
+
+    // The final review's I1: the address loses money between the read the buyer's part was worked out from and the read
+    // before the loan (the buyer moved some off their own key). The loan cannot cover that, so SettlX lends nothing.
+    it('lends nothing when the deal address dropped below the buyer\'s part between its two reads', async () => {
+      let balance = 0n;
+      const order: string[] = [];
+      const { s, stored, calls } = harness({
+        loanToPayIn: async () => 500_000_000n,
+        disburseLoan: async () => { order.push('disburse'); },
+        fundFromAccount: async (_d, _addr, missing) => { order.push('account'); balance += missing - 100_000_000n; },
+      }, 'Active', () => balance);
+      await signedFunding(stored);
+      const e = await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) }).catch((x) => x);
+      expect(e).toBeInstanceOf(LoanNotCoveredError);
+      expect(order).toEqual(['account']);
+      expect(calls).toEqual([]);
+    });
+
+    it('asks the loan for what the deal address lacks once the buyer\'s part is in: the principal', async () => {
+      const { s, stored, shorts } = financed();
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+      expect(shorts).toEqual([500_000_000n]);
+    });
+
+    it('asks the loan for nothing when a public buyer\'s deposit brought the whole funding before the loan was accepted', async () => {
+      const { s, stored, calls, order, shorts } = financed({}, 1_100_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['disburse true']);
+      expect(shorts).toEqual([0n]);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('asks the loan only for the rest when a deposit brought more than the buyer\'s part', async () => {
+      const { s, stored, calls, shorts } = financed({}, 800_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+      expect(shorts).toEqual([300_000_000n]);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('brings the buyer\'s part from the account first, then pays the loan in, then funds', async () => {
+      const { s, stored, calls, order, fromAccount } = financed();
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['account', 'disburse true']);
+      expect(fromAccount).toEqual([[buyerKey.address, 600_000_000n]]);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('pays nothing in when the account cannot bring the buyer\'s part', async () => {
+      const { s, stored, calls, order } = financed({
+        fundFromAccount: async () => { order.push('account'); throw new AccountShortError('100', '600'); },
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toBeInstanceOf(AccountShortError);
+      expect(order).toEqual(['account']);
+      expect(calls).toEqual([]);
+    });
+
+    it('pays nothing in while a public buyer\'s deposit has not brought their part', async () => {
+      const { s, stored, calls, order } = financed({}, 100_000_000n);
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) }))
+        .rejects.toMatchObject({ code: 'DEPOSIT_PENDING', shortfall: 500_000_000n });
+      expect(order).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it('funds a public deal whose deposit brought the buyer\'s part, paying the loan in last', async () => {
+      const { s, stored, calls, order } = financed({}, 600_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'PUBLIC', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['disburse true']);
+      expect(calls.map((c) => c[0])).toEqual(['permitAndFund', 'activateDeal']);
+    });
+
+    it('does not fund when the loan cannot be paid in after the buyer\'s part', async () => {
+      const { s, stored, calls, order } = financed({
+        disburseLoan: async () => { order.push('disburse'); throw new Error('the lender wallet is short'); },
+      });
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/lender/);
+      expect(order).toEqual(['account', 'disburse']);
+      expect(calls).toEqual([]);
+    });
+
+    it('reads the balance again after the loan, and does not fund when it falls short', async () => {
+      const { s, stored, calls } = financed({}, 0n, 0n);
+      await signedFunding(stored);
+      await expect(s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/holds 600/);
+      expect(calls).toEqual([]);
+    });
+
+    it('asks nothing of the loan once it is on the deal address', async () => {
+      const { s, stored, order, fromAccount } = financed({ loanToPayIn: async () => 0n }, 500_000_000n);
+      await signedFunding(stored);
+      await s.fund({ ...deal, privacy: 'SECURE', escrowContractId: chainDealId(deal.id) });
+      expect(order).toEqual(['account']);
+      expect(fromAccount).toEqual([[buyerKey.address, 600_000_000n]]);
+    });
+  });
 
   it('funds from what a deposit brought, with no test money', async () => {
     const { s, calls, stored } = harness({ depositOpened: async () => true }, 'Active', 1_100_000_000n);
@@ -174,6 +367,154 @@ describe('funding and activating', () => {
   it('refuses to fund before the buyer has signed the permit', async () => {
     const { s } = harness();
     await expect(s.fund({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/permit/);
+  });
+});
+
+describe('funding a back-to-back sale', () => {
+  const plan = { payee: '0x' + 'ab'.repeat(20), nonces: [101n, 102n], amounts: [5n, 7n], signature: '0xsig' };
+  const sale = { ...deal, escrowContractId: chainDealId(deal.id), b2bRole: 'SALE' };
+
+  async function signed(stored: Record<string, any>) {
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    stored.permit = { BUYER: { signature: await sig(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) }), meta: { permitDeadline: deadline } } };
+    stored.activate = {
+      BUYER: { signature: await sig(buyerKey, { kind: 'activate' }), meta: null },
+      SELLER: { signature: await sig(sellerKey, { kind: 'activate' }), meta: null },
+    };
+  }
+
+  it('sets the rider before any money moves, once, and records it', async () => {
+    const set: string[] = [];
+    const { s, calls, stored } = harness({ riderPlan: async () => plan, riderSet: async (_d, tx) => { set.push(tx); } });
+    await signed(stored);
+    await s.fund(sale);
+    expect(calls.map((c) => c[0])).toEqual(['setRider', 'devnetIssue', 'permitAndFund', 'activateDeal']);
+    expect(calls[0].slice(1)).toEqual([sale.escrowContractId, plan.payee, plan.nonces, plan.amounts, NONCE.rider, plan.signature]);
+    expect(set).toEqual(['0xs']);
+  });
+
+  it('sets it even before the funding permit is looked at: a finalisation that stops there leaves the rider in place', async () => {
+    const { s, calls } = harness({ riderPlan: async () => plan });
+    await expect(s.fund(sale)).rejects.toThrow(/permit/);
+    expect(calls.map((c) => c[0])).toEqual(['setRider']);
+  });
+
+  it('does not set it again when the escrow already holds the same rider', async () => {
+    rider.on = { payee: plan.payee.toUpperCase().replace('0X', '0x'), outstanding: 12n, nonces: plan.nonces, amounts: plan.amounts };
+    const { s, calls, stored } = harness({ riderPlan: async () => plan });
+    await signed(stored);
+    await s.fund(sale);
+    expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
+  });
+
+  it('funds nothing when the escrow holds another rider, and raises the alarm with the reason only', async () => {
+    for (const [other, reason] of [
+      [{ payee: plan.payee, outstanding: 12n, nonces: plan.nonces, amounts: [5n, 8n] }, 'TABLE'],
+      [{ payee: '0x' + 'cd'.repeat(20), outstanding: 12n, nonces: plan.nonces, amounts: plan.amounts }, 'PAYEE'],
+      [{ payee: plan.payee, outstanding: 5n, nonces: [101n], amounts: [5n] }, 'TABLE'],
+    ] as const) {
+      rider.on = other as any;
+      const alarms: unknown[] = [];
+      const { s, calls, stored } = harness({ riderPlan: async () => plan, riderMismatch: async (d, r) => { alarms.push([d.id, r]); } });
+      await signed(stored);
+      const e = await s.fund(sale).catch((x) => x);
+      expect(e).toBeInstanceOf(RiderMismatchError);
+      expect(e.reason).toBe(reason);
+      expect(alarms).toEqual([[sale.id, reason]]);
+      expect(calls.map((c) => c[0])).toEqual([]);
+    }
+  });
+
+  it('refuses the mismatch even when its alarm cannot be written', async () => {
+    rider.on = { payee: plan.payee, outstanding: 12n, nonces: plan.nonces, amounts: [5n, 8n] };
+    const { s, stored } = harness({ riderPlan: async () => plan, riderMismatch: async () => { throw new Error('db down'); } });
+    await signed(stored);
+    await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+  });
+
+  it('settles a setRider that lost a race at once, by reading the rider back', async () => {
+    // Another finalisation's setRider landed first: this one reverts, and the rider on chain decides now.
+    for (const [landed, outcome] of [
+      [{ payee: plan.payee, outstanding: 0n, nonces: plan.nonces, amounts: plan.amounts }, 'funded'],
+      [{ payee: plan.payee, outstanding: 0n, nonces: plan.nonces, amounts: [5n, 9n] }, 'mismatch'],
+    ] as const) {
+      rider.on = NO_RIDER;
+      const h = harness({ riderPlan: async () => plan });
+      (h.s as any).d.sx.setRider = async (...a: any[]) => {
+        h.calls.push(['setRider', ...a]);
+        rider.on = landed as any;
+        throw new Error('execution reverted: RiderAlreadySet');
+      };
+      await signed(h.stored);
+      if (outcome === 'funded') {
+        await h.s.fund(sale);
+        expect(h.calls.map((c) => c[0])).toEqual(['setRider', 'devnetIssue', 'permitAndFund', 'activateDeal']);
+      } else {
+        await expect(h.s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+        expect(h.calls.map((c) => c[0])).toEqual(['setRider']);
+      }
+    }
+  });
+
+  it('sets a missing rider on an escrow already funded, when asked before its activation, once', async () => {
+    const { s, calls } = harness({ riderPlan: async () => plan });
+    await s.ensureRider(sale);
+    await s.ensureRider(sale);
+    expect(calls.map((c) => c[0])).toEqual(['setRider']);
+  });
+
+  it('funds nothing when the rider read back after setting it is not the plan', async () => {
+    // An escrow that takes setRider and then reads back another table (a concurrent setter, a node out of step).
+    const h = harness({ riderPlan: async () => plan });
+    const sx = (h.s as any).d.sx;
+    const setRider = sx.setRider;
+    sx.setRider = async (...a: any[]) => { const r = await setRider(...a); rider.on = { ...rider.on, amounts: [5n, 6n] }; return r; };
+    await signed(h.stored);
+    await expect(h.s.fund(sale)).rejects.toBeInstanceOf(RiderMismatchError);
+    expect(h.calls.map((c) => c[0])).toEqual(['setRider']);
+  });
+
+  it('funds nothing, and sets nothing, when the plan cannot be had: the trader signs the carve-out again', async () => {
+    const { s, calls, stored } = harness({ riderPlan: async () => { throw new RiderPlanError('the trader signs the carve-out again'); } });
+    await signed(stored);
+    await expect(s.fund(sale)).rejects.toBeInstanceOf(RiderPlanError);
+    expect(calls).toEqual([]);
+  });
+
+  it('funds nothing when the escrow cannot be read or the rider not set, and says so in general terms', async () => {
+    const boom = new Error('connect ECONNREFUSED http://10.0.0.5:8545');
+    for (const over of [{ riderOf: async () => { throw boom; } }, { setRider: async () => { throw boom; } }]) {
+      const h = harness({ riderPlan: async () => plan });
+      Object.assign((h.s as any).d.sx, over);
+      await signed(h.stored);
+      const e = await h.s.fund(sale).catch((x) => x);
+      expect(e).toBeInstanceOf(RiderUnavailableError);
+      expect(e.message).not.toContain('10.0.0.5');
+      expect(e.cause).toBe(boom);
+      expect(h.calls.map((c) => c[0])).toEqual([]);
+    }
+    // A plan that failed on a read, not on the trader: the same.
+    const h = harness({ riderPlan: async () => { throw boom; } });
+    await signed(h.stored);
+    await expect(h.s.fund(sale)).rejects.toBeInstanceOf(RiderUnavailableError);
+    expect(h.calls).toEqual([]);
+  });
+
+  it('funds on when the audit of the rider fails: the rider is on the escrow either way', async () => {
+    const { s, calls, stored } = harness({ riderPlan: async () => plan, riderSet: async () => { throw new Error('db down'); } });
+    await signed(stored);
+    await s.fund(sale);
+    expect(calls.map((c) => c[0])).toEqual(['setRider', 'devnetIssue', 'permitAndFund', 'activateDeal']);
+  });
+
+  it('funds an ordinary deal without asking the escrow for a rider', async () => {
+    const asked: string[] = [];
+    const { s, calls, stored } = harness({ riderPlan: async () => null });
+    (s as any).d.sx.riderOf = async () => { asked.push('riderOf'); return NO_RIDER; };
+    await signed(stored);
+    await s.fund({ ...deal, escrowContractId: chainDealId(deal.id) });
+    expect(calls.map((c) => c[0])).toEqual(['devnetIssue', 'permitAndFund', 'activateDeal']);
+    expect(asked).toEqual([]);
   });
 });
 

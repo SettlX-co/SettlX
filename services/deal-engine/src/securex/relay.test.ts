@@ -124,8 +124,31 @@ describe('the relay routes in server.ts', () => {
 
   it('activate: a party of a deal in the database or SettlX, with the activation nonce only', () => {
     const body = handler('/v1/securex/deals/:dealId/activate');
-    order(body, ['await relayedDeal(', 'resolveApprover(', 'activateNonceRefusal(', 'cfg.sx.activateDeal(']);
+    order(body, ['await relayedDeal(', 'resolveApprover(', 'activateNonceRefusal(', 'riderBeforeActivation(', 'cfg.sx.activateDeal(']);
     expect(body).toContain('cfg.sx.activateDeal(dealId, NONCE.activate,');
+  });
+
+  // A linked sale's escrow funded outside the engine gets its rider here or is not activated (spec D1); the refusal is
+  // answered before the try whose catch echoes the relay's own message.
+  it("activate: a linked sale's rider is made sure of before the escrow is activated, and refused on its own", () => {
+    const body = handler('/v1/securex/deals/:dealId/activate');
+    order(body, ['riderBeforeActivation(', 'if (riderRefusal) return reply.code(riderRefusal.status).send(riderRefusal.body);', 'try {']);
+  });
+
+  // Final review M6: the escrow's parties, total and released amount are a party's or SettlX's to read.
+  it('read: a party of a deal in the database or SettlX, before the escrow is read', () => {
+    const start = server.indexOf("app.get('/v1/securex/deals/:dealId'");
+    expect(start).toBeGreaterThan(-1);
+    const body = server.slice(start, server.indexOf('\napp.', start + 1));
+    order(body, ['await relayedDeal(', "resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER'])", 'cfg.sx.readDeal(']);
+  });
+
+  // Final review I1: the trader signs the carve-out again on an accepted sale; nothing is kept before the gate passes,
+  // and the audit is on the platform log with the sale alone.
+  it('rider: the caller and the sale checked by the gate before the signature is kept, the audit on the platform log', () => {
+    const body = handler('/v1/deals/:id/rider');
+    order(body, ['loadDealForCaller(', 'riderResignGate(', 'repo.savePartySignature(', "repo.recordAudit(null, u.userId, 'B2B_RIDER_RESIGNED', { saleDealId: id })"]);
+    expect(body).not.toContain('tableHash');
   });
 
   it("release: a party or SettlX, a milestone's release nonce, the inspection gate, then exactly that milestone's release", () => {
@@ -161,6 +184,6 @@ describe('the relay routes in server.ts', () => {
     const fn = server.slice(start, server.indexOf('\n}\n', start));
     order(fn, ["deal.state === 'ACCEPTED'", 'await finalizeActivation(deal.id)', "setSecurexDealState(chainDealId, 'ACTIVE')", 'await openInspectionOrders(deal.id)']);
     const finalize = server.slice(server.indexOf('async function finalizeActivation('), server.indexOf('async function activateDeal('));
-    order(finalize, ["repo.apply(dealId, 'FINALISE'", 'await openInspectionOrders(dealId)']);
+    order(finalize, ["repo.finaliseWithLinkedPurchase(dealId, 'settlx+delubac')", 'await openInspectionOrders(dealId)']);
   });
 });

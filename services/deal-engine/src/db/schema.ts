@@ -85,6 +85,13 @@ export const deals = pgTable('deals', {
   hsCode: text('hs_code'),
   originCountry: text('origin_country'),
   destinationCountry: text('destination_country'),
+  /** The back-to-back part of fee_bps on a linked sale (fee_bps = base fee + this); 0 on any other deal. */
+  b2bFeeBps: integer('b2b_fee_bps').notNull().default(0),
+  /**
+   * 'SALE' on a sale from its back-to-back link on, kept after the link is erased with its purchase and cleared only
+   * when the link is cancelled before activation; 'PURCHASE' on a purchase deal for good (b2b/); else null.
+   */
+  b2bRole: text('b2b_role'),
 });
 
 // Line-item ledger for every debit against a deal's slice of the pooled
@@ -335,7 +342,7 @@ export const fiatWireOrders = pgTable('fiat_wire_orders', {
   dealId: uuid('deal_id').notNull(),
   bankId: uuid('bank_id').notNull(),
   currency: text('currency').notNull(),
-  party: text('party').notNull(),              // SELLER | BUYER
+  party: text('party').notNull(),              // SELLER | BUYER | SUPPLIER (b2b/, on the purchase deal)
   userId: uuid('user_id').notNull(),
   bankAccountId: uuid('bank_account_id').notNull(),
   purpose: text('purpose').notNull(),          // PAYOUT | REFUND
@@ -462,6 +469,8 @@ export const customers = pgTable('customers', {
   rails: text('rails').notNull().default('CRYPTO'),
   /** As on `operators`. A customer can be issued a temporary password too. */
   mustChangePassword: boolean('must_change_password').notNull().default(false),
+  /** A trader: seller on a sale, buyer on its purchase (b2b/). Set only by a SettlX operator. */
+  trader: boolean('trader').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -492,6 +501,8 @@ export const milestones = pgTable('milestones', {
   inspectionSite: jsonb('inspection_site'),             // sealed: crypto/schema-map.ts
   inspectionWindow: jsonb('inspection_window'),         // { from, to }, ISO dates
   inspectionWaivedAt: timestamp('inspection_waived_at', { withTimezone: true }),
+  /** A disputed purchase milestone's state before the dispute, set back when SettlX resolves it (b2b/). */
+  preDisputeState: text('pre_dispute_state'),
 });
 
 export const dealDocuments = pgTable('deal_documents', {
@@ -837,6 +848,48 @@ export const fundTopUps = pgTable('fund_top_ups', {
   onePending: uniqueIndex('fund_top_ups_pending_uniq').on(t.dealId).where(sql`status in ('SIGNED', 'UNCONFIRMED')`),
 }));
 
+/**
+ * A back-to-back pair (b2b/): the trader's sale to an end buyer and purchase from a supplier. One live link per
+ * sale (any state but CANCELLED). supplierChannel: how the supplier is paid, fixed when they accept the purchase.
+ */
+export const dealLinks = pgTable('deal_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  saleDealId: uuid('sale_deal_id').notNull(),
+  purchaseDealId: uuid('purchase_deal_id').notNull().unique('deal_links_purchase_unique'),
+  traderId: uuid('trader_id').notNull(),
+  state: text('state').notNull().default('LINKED'),            // LINKED | ACTIVE | CLOSED | CANCELLED
+  supplierChannel: text('supplier_channel'),                    // ACCOUNT | WALLET | WIRE
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  liveSale: uniqueIndex('deal_links_live_sale_unique').on(t.saleDealId).where(sql`state <> 'CANCELLED'`),
+  byTrader: index('deal_links_trader_idx').on(t.traderId),
+}));
+
+/**
+ * What the supplier is owed for each released sale milestone of a pair, in the deal token's base units. DUE when the
+ * sale milestone is released (the escrow paid the carve-out into the hot wallet in that release); PAID once its ledger
+ * entry, withdrawal or wire order is written (b2b/supplier-pay.ts), `collectRef` the carve-out's reference.
+ */
+export const b2bSupplierPayouts = pgTable('b2b_supplier_payouts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  linkId: uuid('link_id').notNull(),
+  saleDealId: uuid('sale_deal_id').notNull(),
+  purchaseDealId: uuid('purchase_deal_id').notNull(),
+  seq: integer('seq').notNull(),
+  amount: text('amount').notNull(),
+  channel: text('channel').notNull(),                           // ACCOUNT | WALLET | WIRE
+  status: text('status').notNull().default('DUE'),              // DUE | PAID
+  ref: text('ref'),
+  collectRef: text('collect_ref'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  paidAt: timestamp('paid_at', { withTimezone: true }),
+}, (t) => ({
+  purchaseSeq: unique('b2b_supplier_payouts_purchase_seq_unique').on(t.purchaseDealId, t.seq),
+  bySale: index('b2b_supplier_payouts_sale_idx').on(t.saleDealId, t.status),
+  byCollect: index('b2b_supplier_payouts_collect_idx').on(t.collectRef),
+}));
+
 export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   id: uuid('id').primaryKey().defaultRandom(),
   presentationId: uuid('presentation_id').notNull(),
@@ -1096,10 +1149,13 @@ export const depositIntents = pgTable('deposit_intents', {
   network: text('network'),
   /** How far the watcher has read this deposit account's payments. */
   cursor: text('cursor'),
+  /** The loan this deposit repays: minted to the lender wallet, never credited to an account (deal loans). */
+  loanId: uuid('loan_id'),
 }, (t) => ({
   byAccountRef: index('deposit_intents_account_ref_idx').on(t.accountRef),
   byUserStatus: index('deposit_intents_user_status_idx').on(t.userId, t.status),
   byDeal: index('deposit_intents_deal_idx').on(t.dealId),
+  byLoan: index('deposit_intents_loan_idx').on(t.loanId),
 }));
 
 /**
@@ -1270,13 +1326,19 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
   burnTx: text('burn_tx'),
   payTx: text('pay_tx'),
   error: text('error'),
-  /** ACCOUNT, or PUBLIC_PAYOUT / PUBLIC_REFUND: a public deal paying a party's stamped wallet (rails/public-payouts.ts). */
+  /**
+   * ACCOUNT, or PUBLIC_PAYOUT / PUBLIC_REFUND: a public deal paying a party's stamped wallet (rails/public-payouts.ts),
+   * or B2B_SUPPLIER: a back-to-back supplier's share of a sale's tranche, on the purchase deal (b2b/writers.ts).
+   */
   purpose: text('purpose').notNull().default('ACCOUNT'),
-  /** PUBLIC_PAYOUT: the latest milestone released when it was collected. */
+  /** PUBLIC_PAYOUT: the latest milestone released when it was collected; B2B_SUPPLIER: the milestone it pays for. */
   milestoneSeq: integer('milestone_seq'),
   /** PUBLIC_REFUND: OVERPAYMENT, BUFFER or REFUND, best effort from the escrow's state when collected; else null. */
   reason: text('reason'),
-  /** PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each. */
+  /**
+   * PUBLIC_*: the transfer that collected it from the deal address (`tx:logIndex`), one row each; B2B_SUPPLIER: the
+   * carve-out's reference (b2b/carve-out.ts carveOutRef), one per supplier row.
+   */
   collectRef: text('collect_ref').unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1294,7 +1356,7 @@ export const securexWithdrawals = pgTable('securex_withdrawals', {
 export const accountEntries = pgTable('account_entries', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull(),
-  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP. */
+  /** DEPOSIT, DEAL_FUND, DEAL_TOPUP, DEAL_TOPUP_REVERSED, DEAL_RETURN, WITHDRAW, WITHDRAW_REVERSED, DEVNET_TOPUP, LOAN_REPAY (and B2B_SUPPLIER, back-to-back). */
   kind: text('kind').notNull(),
   amount: numeric('amount', { precision: 38, scale: 6 }).notNull(),
   currency: text('currency').notNull().default('USDC'),
@@ -1302,9 +1364,63 @@ export const accountEntries = pgTable('account_entries', {
   dealId: uuid('deal_id'),
   network: text('network'),
   tx: text('tx'),
+  /** A DEAL_FUND entry's hot-wallet transfer nonce, written with `tx` before it is broadcast (accounts/deal-fund.ts; migration 0041). */
+  txNonce: integer('tx_nonce'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   kindRef: uniqueIndex('account_entries_kind_ref_unique').on(t.kind, t.ref),
   byUser: index('account_entries_user_idx').on(t.userId),
   byDeal: index('account_entries_deal_idx').on(t.dealId),
+}));
+
+/** Deal loans: SettlX lends part of a crypto deal's price from its lender wallet (see drizzle/0040_deal_loans.sql). */
+export const dealLoans = pgTable('deal_loans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dealId: uuid('deal_id').notNull(),
+  borrowerId: uuid('borrower_id').notNull(),
+  requestedAmount: text('requested_amount').notNull(),
+  principal: text('principal'),
+  aprBps: integer('apr_bps'),
+  termDays: integer('term_days').notNull(),
+  status: text('status').notNull().default('REQUESTED'),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  offeredAt: timestamp('offered_at', { withTimezone: true }),
+  offeredBy: uuid('offered_by'),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  disbursedAt: timestamp('disbursed_at', { withTimezone: true }),
+  dueAt: timestamp('due_at', { withTimezone: true }),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  disburseTx: text('disburse_tx'),
+  disburseNonce: integer('disburse_nonce'),
+  /** Once disburse_tx is read paying the buyer's deal address (its receipt): returns repay the loan without reading the chain again. */
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  note: text('note'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  oneLive: uniqueIndex('deal_loans_live_uniq').on(t.dealId).where(sql`status NOT IN ('DECLINED', 'CANCELLED')`),
+  byBorrower: index('deal_loans_borrower_idx').on(t.borrowerId),
+  byStatus: index('deal_loans_status_idx').on(t.status),
+}));
+
+/** Each repayment of a deal loan, interest first. */
+export const loanRepayments = pgTable('loan_repayments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  loanId: uuid('loan_id').notNull().references(() => dealLoans.id),
+  amount: text('amount').notNull(),
+  interestPart: text('interest_part').notNull(),
+  principalPart: text('principal_part').notNull(),
+  excess: text('excess').notNull().default('0'),
+  source: text('source').notNull(),          // ACCOUNT | DEAL_RETURN | DEPOSIT | PUBLIC_RETURN
+  ref: text('ref').notNull(),
+  transfer: text('transfer').notNull().default('QUEUED'), // QUEUED | SENDING | DONE | NONE
+  tx: text('tx'),
+  txNonce: integer('tx_nonce'),
+  claim: uuid('claim'),
+  claimedAt: timestamp('claimed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  refUniq: unique('loan_repayments_ref_unique').on(t.ref),
+  byLoan: index('loan_repayments_loan_idx').on(t.loanId),
+  // The transfers the loans pass still has to send (migration 0040).
+  toTransfer: index('loan_repayments_transfer_idx').on(t.transfer).where(sql`transfer IN ('QUEUED', 'SENDING')`),
 }));

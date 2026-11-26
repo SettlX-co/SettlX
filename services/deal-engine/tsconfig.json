@@ -12,5 +12,5 @@
     { "path": "../settlement" }
   ],
   "include": ["src"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.spec.ts", "dist", "node_modules"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.spec.ts", "src/**/*.fixture.ts", "dist", "node_modules"]
 }

@@ -33,15 +33,17 @@ export interface MyProfile {
   pendingSecure?: boolean;
   /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
   dealFeeBps?: number; transferFeeBps?: number;
+  /** SettlX made this account a trader: it can buy for the sales proposed to it. */
+  trader?: boolean;
 }
 /** The platform's fees (SettlX operators): the deal fees are settings, the transfer fee is fixed in the Ethereum contracts. */
 export interface AdminFees {
-  dealFeeSecureBps: number; dealFeePublicBps: number;
+  dealFeeSecureBps: number; dealFeePublicBps: number; b2bFeeBps: number;
   /** The server's bounds for a deal fee, in basis points. */
   minBps: number; maxBps: number;
   transferFeeBps: number; transferFeeFixed: boolean;
 }
-export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps';
+export type FeeKey = 'dealFeeSecureBps' | 'dealFeePublicBps' | 'b2bFeeBps';
 /** One person as a SettlX operator sees them. */
 export interface AdminPerson {
   person: {
@@ -51,6 +53,8 @@ export interface AdminPerson {
   /** Null when the person has no customer account (a directory entry only). */
   mode: Mode | null;
   rails: Rails | null;
+  /** A trader is seller on its sales and buyer on their purchases (set only by SettlX). */
+  trader: boolean;
   bankAccounts: BankAccount[];
   kycStatus: string | null;
   /** From the person's KYC submission: what a bank account's holder is compared with. */
@@ -79,7 +83,15 @@ export type StepUpOperation =
   | { op: 'withdrawal-return'; withdrawalId: string }
   | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
   | { op: 'wire-sent'; orderId: string; bankRef: string }
-  | { op: 'wire-returned'; orderId: string };
+  | { op: 'wire-returned'; orderId: string }
+  | { op: 'admin-trader'; userId: string; trader: string }
+  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number }
+  | { op: 'b2b-record-release'; dealId: string; milestoneSeq: number }
+  | { op: 'loan-offer'; loanId: string; principal: string; aprBps: number; termDays: number }
+  | { op: 'loan-decline'; loanId: string }
+  | { op: 'loan-accept'; loanId: string; principal: string; aprBps: number; termDays: number }
+  | { op: 'loan-repay'; loanId: string; amount: string }
+  | { op: 'loan-write-off'; loanId: string };
 
 // A 401 from most endpoints means the session cookie died (expired, or the
 // server restarted) — every caller just did setErr(ex.message), so a stale
@@ -410,7 +422,7 @@ export interface WithdrawalLeg { network: RailNetwork; destination: string; amou
 /** A company's SecureX account: a balance on the platform's books, the money in its SecureX hot wallet. */
 export interface AccountEntry {
   id: string;
-  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP';
+  kind: 'DEPOSIT' | 'DEAL_FUND' | 'DEAL_TOPUP' | 'DEAL_TOPUP_REVERSED' | 'DEAL_RETURN' | 'WITHDRAW' | 'WITHDRAW_REVERSED' | 'DEVNET_TOPUP' | 'B2B_SUPPLIER';
   amount: string; network: RailNetwork | null; tx: string | null; at: string;
   deal: { id: string; reference: string | null } | null;
 }
@@ -536,6 +548,25 @@ export interface WithdrawalTerms {
   destroy?: TypedMessage | null;
 }
 
+// ---- Back-to-back deals (services/deal-engine/src/b2b/view.ts)
+export type SaleStatus = 'WAITING' | 'RELEASED' | 'PAID' | 'REFUNDED';
+export type B2bChannel = 'ACCOUNT' | 'WALLET' | 'WIRE';
+/** Per milestone, money as the server prints it: what the sale pays, what the trader pays, the difference. */
+export interface B2bMargin { seq: number; sale: string; purchase: string; margin: string }
+export interface B2bPayout { seq: number; amount: string; status: 'DUE' | 'PAID'; channel: B2bChannel }
+/** The trader's (and SettlX's) view of a sale's purchase. `margins` is null when the sale's percentages do not add up to 100. */
+export interface B2bSaleView {
+  side: 'SALE'; purchaseDealId: string; purchaseState: string; linkState: string;
+  supplierChannel: B2bChannel | null; margins: B2bMargin[] | null; payouts: B2bPayout[];
+}
+/** A purchase as its supplier sees it; the trader and SettlX also get the sale's id, state and the margins. */
+export interface B2bPurchaseView {
+  side: 'PURCHASE'; covered: boolean; requiredChain: string | null; supplierChannel: B2bChannel | null;
+  milestones: Array<{ seq: number; saleStatus: SaleStatus; inspectionOutcome: 'PASS' | 'FAIL' | 'CONDITIONAL' | null }>;
+  payouts: B2bPayout[];
+  saleDealId?: string; saleState?: string; margins?: B2bMargin[] | null;
+}
+
 export interface Deal {
   /** Set once a closed deal has been erased for good: nothing else about it remains. */
   erasedAt?: string | null;
@@ -565,8 +596,19 @@ export interface Deal {
   bufferUsed?: string;
   feeBps: number;
   feeAmount?: string;
+  /** A back-to-back sale: the part of feeBps that is the back-to-back fee, and its amount (`feeAmount` is then the base fee only). */
+  b2bFeeBps?: number;
+  b2bFeeAmount?: string;
+  /** 'SALE' on a back-to-back sale, 'PURCHASE' on a purchase deal. */
+  b2bRole?: 'SALE' | 'PURCHASE' | null;
+  /** The end buyer is told their sale is back-to-back; the other side of the pair stays hidden from them. */
+  backToBack?: boolean;
+  b2b?: B2bSaleView | B2bPurchaseView;
   fundedAmount?: string;
   buyerTotalDue?: string;
+  /** Deal loans: shown to the buyer and SettlX only. buyerTotalDue is then what the buyer brings. */
+  dealTotalDue?: string;
+  loanFinanced?: string;
   /**
    * Where the platform fee comes from, which decides what `buyerTotalDue` is
    * made of. `BUFFER_AT_COMPLETION`: the fee is paid out of the 10% guaranty
@@ -895,6 +937,37 @@ export interface FundTopUp {
   source: string | null; txHash: string | null; createdAt: string;
 }
 export interface FundTopUps { left: string | null; topUps: FundTopUp[] }
+
+export type LoanStatus = 'REQUESTED' | 'OFFERED' | 'DECLINED' | 'ACCEPTED' | 'DISBURSED' | 'REPAID' | 'OVERDUE' | 'WRITTEN_OFF' | 'CANCELLED';
+export interface LoanRepaymentView {
+  id: string; amount: string; interestPart: string; principalPart: string; excess: string;
+  source: 'ACCOUNT' | 'DEAL_RETURN' | 'DEPOSIT' | 'PUBLIC_RETURN'; transfer: string; tx: string | null; createdAt: string;
+}
+/** A SettlX loan on a deal (deal loans): amounts in the token's units. */
+export interface LoanView {
+  id: string; dealId: string; borrowerId: string; status: LoanStatus; currency: string;
+  requestedAmount: string; principal: string | null; aprBps: number | null; termDays: number; interestAtTerm: string | null;
+  requestedAt: string; offeredAt: string | null; acceptedAt: string | null; disbursedAt: string | null; dueAt: string | null;
+  closedAt: string | null; disburseTx: string | null;
+  principalUnpaid: string; interestUnpaid: string; owed: string; interestPaid: string;
+  repayments: LoanRepaymentView[]; note: string | null;
+}
+/** A loan in SettlX's queue: the view plus the deal's reference and the borrower's name. */
+export interface AdminLoanRow extends LoanView { dealReference: string | null; borrowerName: string | null }
+export interface LendingOverview {
+  enabled: boolean; devnet: boolean; lenderAddress: string | null; lenderBalance: string;
+  outstandingPrincipal: string; interestEarned: string; acceptedPrincipal: string; depositExcess: string;
+}
+export type LendingKey = 'loanMaxPct' | 'loanMaxTermDays';
+export interface LendingSettings { loanMaxPct: number; loanMaxTermDays: number; bounds: Record<LendingKey, { min: number; max: number }> }
+export interface LoanDeposit {
+  id: string; network: string | null; address: string; amount: string; fee: string; net: string; status: string;
+  receiveAddress?: string | null; escrow?: string; credited?: string;
+}
+export interface DealFinancing {
+  enabled: boolean; canRequest: boolean; maxAmount: string; maxPct: number; maxTermDays: number;
+  networks: string[]; devnet: boolean; loan: LoanView | null; deposits: LoanDeposit[];
+}
 type SignablePayload = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
 export interface TopUpSignPayload {
   seq: number; retry: boolean; amount: string; decimals: number; permitDeadline: string | number; permit: SignablePayload; topUp: SignablePayload;
@@ -1090,8 +1163,11 @@ export const api = {
     req<{ id: string }>('POST', '/v1/signing-keys', { dealId, publicKeyJwk }),
   /** The exact message to sign for one step of a SecureX deal. */
   securexSignPayload: (dealId: string, action: string) =>
-    req<{ payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; party: 'BUYER' | 'SELLER' }>(
-      'GET', `/v1/deals/${dealId}/securex/sign/${action}`),
+    req<{
+      payload: { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> }; address: string; party: 'BUYER' | 'SELLER';
+      /** Only for `rider`: the carve-out table the message hashes (payee, a release nonce and a base-unit amount per milestone, the token's decimals). */
+      rider?: { payee: string; nonces: string[]; amounts: string[]; decimals: number };
+    }>('GET', `/v1/deals/${dealId}/securex/sign/${action}`),
   // ---- Rails: real money onto a SecureX deal and back off it (RailsPanel.tsx)
   securexDeposits: (dealId: string) => req<DealFunding>('GET', `/v1/deals/${dealId}/securex/deposits`),
   openSecurexDeposit: (dealId: string, network: RailNetwork, amount?: string) =>
@@ -1344,6 +1420,13 @@ export const api = {
   adminPerson: (userId: string) => req<AdminPerson>('GET', `/v1/admin/people/${encodeURIComponent(userId)}`),
   setPersonMode: (userId: string, mode: Mode) =>
     req<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/mode`, { mode }),
+  /** SettlX: grant or revoke the trader status (step-up). TRADER_KYC_REQUIRED, TRADER_HAS_OPEN_PAIRS: 409. */
+  setPersonTrader: (userId: string, trader: boolean) => withStepUp<AdminPerson>('PUT', `/v1/admin/people/${encodeURIComponent(userId)}/trader`, { trader }),
+  /** SettlX: close a dispute on a purchase milestone (step-up); it goes back to its earlier state. */
+  resolvePurchaseDispute: (dealId: string, seq: number) => withStepUp<{ seq: number; state: string }>('POST', `/v1/deals/${dealId}/milestones/${seq}/resolve`, {}),
+  /** SettlX: record a sale release the escrow made whose bookkeeping failed (step-up), checked against the chain. */
+  recordSaleRelease: (dealId: string, seq: number, txHash: string) =>
+    withStepUp<{ seq: number; state: string }>('POST', `/v1/admin/deals/${dealId}/milestones/${seq}/record-release`, { txHash }),
   /**
    * Verify an account as the page showed it: `updatedAt` is the one the page
    * was given. Changed since: 409 BANK_ACCOUNT_CHANGED. Owner's KYC not
@@ -1395,6 +1478,17 @@ export const api = {
   // handshake
   submitDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/submit`, {}),
   acceptDeal: (id: string, signed: Record<string, unknown> = {}) => req<Deal>('POST', `/v1/deals/${id}/accept`, signed),
+  /** The trader signs the supplier's carve-out again on an accepted back-to-back sale not yet funded (signRider). */
+  resignRider: (id: string, riderSignature: string) => req<{ ok: true }>('POST', `/v1/deals/${id}/rider`, { riderSignature }),
+  /** A trader buys for a sale proposed to them: B2B_* refusals, TRADER_REQUIRED, CURRENCY_NOT_OFFERED (mode-refusal.ts b2bRefusal). */
+  createPurchase: (saleId: string, b: { supplierId: string; assetDescription?: string; amounts: Array<{ seq: number; amount: string }> }) =>
+    req<Deal>('POST', `/v1/deals/${saleId}/purchase`, b),
+  /** New amounts for a purchase the supplier sent back to draft. */
+  updatePurchase: (saleId: string, amounts: Array<{ seq: number; amount: string }>) => req<Deal>('PUT', `/v1/deals/${saleId}/purchase`, { amounts }),
+  forwardDocument: (purchaseId: string, docId: string) => req<DealDocument>('POST', `/v1/deals/${purchaseId}/documents/${docId}/forward`, {}),
+  /** The supplier accepts a purchase: no signature, only where they are paid. */
+  acceptPurchase: (id: string, b: { sellerBankAccountId?: string; sellerPayoutWallet?: string; chain?: string }) =>
+    req<Deal>('POST', `/v1/deals/${id}/accept`, b),
   rejectDeal: (id: string) => req<Deal>('POST', `/v1/deals/${id}/reject`, {}),
   /**
    * Cancel a deal whose escrow is not funded yet: its buyer, or SettlX (with
@@ -1477,6 +1571,24 @@ export const api = {
     req<TopUpSignPayload>('GET', `/v1/deals/${dealId}/securex/top-ups/sign?amount=${encodeURIComponent(amount)}`),
   topUpFund: (dealId: string, body: { amount: string; seq: number; permitDeadline: number; permitSignature: string; topUpSignature: string }) =>
     req<{ txHash: string; seq: number; left: string | null }>('POST', `/v1/deals/${dealId}/securex/top-ups`, body),
+  // ---- Deal loans: the buyer's Financing panel (repayLoan stays ABOVE repayLoanDeposit: the step-up coverage test takes the first line holding a route's segments)
+  dealFinancing: (dealId: string) => req<DealFinancing>('GET', `/v1/deals/${dealId}/loan`),
+  requestLoan: (dealId: string, amount: string, termDays: number) => req<LoanView>('POST', `/v1/deals/${dealId}/loan`, { amount, termDays }),
+  acceptLoan: (dealId: string, terms: { principal: string; aprBps: number; termDays: number }) => withStepUp<LoanView>('POST', `/v1/deals/${dealId}/loan/accept`, terms),
+  cancelLoan: (dealId: string) => req<LoanView>('POST', `/v1/deals/${dealId}/loan/cancel`, {}),
+  repayLoan: (loanId: string, amount: string) => withStepUp<LoanView>('POST', `/v1/loans/${loanId}/repay`, { amount }),
+  repayLoanDeposit: (loanId: string, network: string) => req<LoanDeposit>('POST', `/v1/loans/${loanId}/repay/deposit`, { network }),
+  devnetPayLoanDeposit: (loanId: string, depositId: string) => req<{ txHash: string }>('POST', `/v1/loans/${loanId}/repay/deposit/${depositId}/devnet-pay`, {}),
+  // ---- Deal loans: SettlX's decisions, with a passkey (the rest of the Lending page's calls come with it)
+  // `note`: SettlX's own, never shown to the buyer unless the loan is declined.
+  offerLoan: (loanId: string, b: { principal: string; aprBps: number; termDays: number; note?: string }) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/offer`, b),
+  declineLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/decline`, { note }),
+  writeOffLoan: (loanId: string, note: string) => withStepUp<LoanView>('POST', `/v1/admin/loans/${loanId}/write-off`, { note }),
+  adminLoans: (statuses: LoanStatus[]) => req<{ loans: AdminLoanRow[] }>('GET', `/v1/admin/loans?status=${statuses.join(',')}`),
+  lendingOverview: () => req<LendingOverview>('GET', '/v1/admin/lending'),
+  lendingSettings: () => req<LendingSettings>('GET', '/v1/admin/lending/settings'),
+  setLendingSetting: (key: LendingKey, value: number) => req<LendingSettings>('PUT', '/v1/admin/lending/settings', { key, value }),
+  devnetFundLender: (amount: string) => req<{ txHash: string; amount: string }>('POST', '/v1/admin/lending/devnet-fund', { amount }),
 
   // operator treasury overview: live escrow TVL + platform fee account balances
   treasuryOverview: () => req<{

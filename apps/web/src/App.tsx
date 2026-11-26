@@ -16,6 +16,7 @@ import { Dashboard } from './Dashboard';
 import { BankTransfers } from './BankTransfers';
 import { BankDesk } from './BankDesk';
 import { Inspections } from './Inspections';
+import { Lending } from './Lending';
 import { Templates } from './Templates';
 import { Admin } from './Admin';
 import { BankAccounts } from './BankAccounts';
@@ -24,7 +25,7 @@ import { useTheme } from './theme';
 import {
   Menu, X, LayoutDashboard, FileText, GitPullRequest, AlertTriangle,
   Landmark, FileEdit, Wallet as WalletIcon, ClipboardCheck, Sun, Moon, LogOut, Building2, Users,
-  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen, Landmark as BankIcon, Banknote,
+  ShieldCheck, KeyRound, MoreVertical, ChevronLeft, BookOpen, Landmark as BankIcon, Banknote, HandCoins,
 } from 'lucide-react';
 import { AppShellSkeleton, Skeleton } from './components/Loading';
 import { Logomark } from './components/Logomark';
@@ -56,6 +57,7 @@ type View =
   | { name: 'bankTransfers' }
   | { name: 'bankDesk' }
   | { name: 'inspections' }
+  | { name: 'lending' }
   | { name: 'templates' }
   | { name: 'admin' }
   | { name: 'verification' }
@@ -97,7 +99,7 @@ function Shell() {
       dashboard: 'nav.dashboard', deals: 'nav.deals', wallet: 'nav.wallet',
       approvals: 'nav.approvals', disputes: 'nav.disputes', treasury: 'nav.treasury',
       bankTransfers: 'nav.bankTransfers', bankDesk: 'nav.bankDesk', inspections: 'nav.inspections',
-      templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
+      lending: 'lending.nav', templates: 'nav.templates', admin: 'nav.admin', security: 'nav.security',
       verification: 'nav.verification', kyc: 'nav.kyc', securex: 'nav.securex', vault: 'nav.vault',
       howto: 'nav.howto', profile: 'nav.profile',
     };
@@ -208,6 +210,7 @@ function Shell() {
     { name: 'disputes', labelKey: 'nav.disputes', icon: AlertTriangle, show: isOperator, count: navCounts.disputes },
     // SettlX's operator carries inspection orders to Outspection by hand (Inspections.tsx).
     { name: 'inspections', labelKey: 'nav.inspections', icon: ClipboardCheck, show: isSettlxOperator, count: navCounts.inspections },
+    { name: 'lending', labelKey: 'lending.nav', icon: HandCoins, show: isSettlxOperator },
     { name: 'treasury', labelKey: 'nav.treasury', icon: Landmark, show: isOperator },
     { name: 'bankTransfers', labelKey: 'nav.bankTransfers', icon: Building2, show: isOperator },
     // A partner bank's operators act on their bank's wires here; SettlX reads every bank's.
@@ -439,7 +442,7 @@ function Shell() {
               onGo={(screen) => setView({ name: screen } as View)}
             />
           )}
-          {view.name === 'deal' && <DealDetail id={view.id} onBack={() => setView({ name: 'deals' })} onProfile={() => setView({ name: 'profile' })} />}
+          {view.name === 'deal' && <DealDetail key={view.id} id={view.id} onBack={() => setView({ name: 'deals' })} onProfile={() => setView({ name: 'profile' })} onOpenDeal={(dealId) => setView({ name: 'deal', id: dealId })} />}
           {view.name === 'approvals' && isOperator && !isCustodian && <Approvals onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'disputes' && isOperator && <Disputes onOpen={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'treasury' && isOperator && <Treasury />}
@@ -450,6 +453,7 @@ function Shell() {
           {view.name === 'verification' && isCustomer && <Verification />}
           {view.name === 'kyc' && isOperator && <KycQueue readOnly={isCustodian} />}
           {view.name === 'inspections' && isSettlxOperator && <Inspections onOpenDeal={(id) => setView({ name: 'deal', id })} />}
+          {view.name === 'lending' && isSettlxOperator && <Lending onOpenDeal={(id) => setView({ name: 'deal', id })} />}
           {view.name === 'templates' && isSettlxOperator && <Templates />}
           {view.name === 'admin' && isSettlxOperator && <Admin />}
           {view.name === 'securex' && <SecurexSettlement />}

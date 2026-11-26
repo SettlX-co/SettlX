@@ -9,7 +9,8 @@ import { securex } from '../securex.service';
  * Bridge-in mints land here, deals are funded from here, payouts are swept
  * back here, and account withdrawals burn from here. Each company's share of
  * it is a ledger in the database (accounts/ledger.ts), so the ledger's total
- * must always equal this wallet's balance (the global map checks it).
+ * must always equal this wallet's balance, less what passes through it as no
+ * account's money (the global map checks it: accounts/hot-wallet-check.ts).
  *
  * Its own key (SECUREX_HOT_WALLET_KEY), never the registrar's: the registrar
  * relays signatures and cannot spend; this one holds company balances. Gas is
@@ -38,16 +39,23 @@ export interface HotWallet {
 
 let cached: HotWallet | null | undefined;
 
-export function hotWallet(): HotWallet | null {
-  if (cached !== undefined) return cached;
-  const key = secretOrUndefined('SECUREX_HOT_WALLET_KEY');
+/**
+ * A SecureX wallet in the deployment's USDC mirror from a key: its own
+ * NonceManager, zero gas. The hot wallet (SECUREX_HOT_WALLET_KEY) and the
+ * lender wallet (SECUREX_LENDER_KEY, loans/lender-wallet.ts) are each one.
+ */
+export function securexWalletFromKey(key: string | undefined): HotWallet | null {
   const cfg = securex();
-  if (!key || !cfg || !process.env.SECUREX_RPC) return (cached = null);
+  if (!key || !cfg || !process.env.SECUREX_RPC) return null;
   const provider = makeProvider(process.env.SECUREX_RPC, cfg.chainId);
   const wallet = new ethers.Wallet(key, provider);
   const signer = new ethers.NonceManager(wallet);
-  cached = { address: wallet.address, token: new ethers.Contract(cfg.token, TOKEN_ABI, signer), provider, chainId: cfg.chainId };
-  return cached;
+  return { address: wallet.address, token: new ethers.Contract(cfg.token, TOKEN_ABI, signer), provider, chainId: cfg.chainId };
+}
+
+export function hotWallet(): HotWallet | null {
+  if (cached !== undefined) return cached;
+  return (cached = securexWalletFromKey(secretOrUndefined('SECUREX_HOT_WALLET_KEY')));
 }
 
 /**
@@ -121,14 +129,20 @@ export interface SentTransfer { tx: string; nonce: number }
  * sendTransaction does -- the nonce asked for and the counter moved on before
  * anything is awaited -- inside oneHotSendAtATime, and resets it on any
  * failure, as every send must.
+ *
+ * `at.nonce` sends a recorded transfer the node never got again AT ITS OWN
+ * NONCE (loans/disburse.ts): signing is deterministic, so it is the same
+ * transaction, and in any case one nonce is mined once, so only one copy can
+ * ever pay. The counter, which did not hand that nonce out, is read again
+ * after it.
  */
 export async function transferFromHotRecorded(
-  hw: HotWallet, to: string, amount: bigint, record: (s: SentTransfer) => Promise<void>,
+  hw: HotWallet, to: string, amount: bigint, record: (s: SentTransfer) => Promise<void>, at: { nonce?: number } = {},
 ): Promise<string> {
   const manager = hw.token.runner as ethers.NonceManager;
   const tx = await oneHotSendAtATime(async () => {
-    const asked = manager.getNonce('pending');
-    manager.increment();
+    const asked = at.nonce ?? manager.getNonce('pending');
+    if (at.nonce === undefined) manager.increment();
     try {
       const nonce = await asked;
       const populated = await manager.signer.populateTransaction({
@@ -138,6 +152,7 @@ export async function transferFromHotRecorded(
       const hash = ethers.Transaction.from(raw).hash!;
       await record({ tx: hash, nonce });
       await hw.provider.broadcastTransaction(raw);
+      if (at.nonce !== undefined) manager.reset();
       return hash;
     } catch (e) {
       manager.reset();
@@ -162,6 +177,29 @@ export async function transferStanding(hw: HotWallet, s: SentTransfer): Promise<
     if (!receipt) return 'FAILED';
   }
   return receipt.status === 1 ? 'MINED' : 'FAILED';
+}
+
+/**
+ * What one transaction of wallet `w` paid `to`: w's Transfer logs to it, in
+ * w's token, in that transaction's own receipt; 0n when it is not mined or
+ * reverted. Throws when the node cannot be read. Like transferStanding, it
+ * trusts one consistent node (SECUREX_RPC), never a load-balanced set.
+ */
+export async function walletPaidIn(w: HotWallet, tx: string, to: string): Promise<bigint> {
+  const receipt = await w.provider.getTransactionReceipt(tx);
+  if (!receipt || receipt.status !== 1) return 0n;
+  const token = (await w.token.getAddress()).toLowerCase();
+  const sender = w.address.toLowerCase();
+  let paid = 0n;
+  for (const log of receipt.logs) {
+    if (log.address.toLowerCase() !== token) continue;
+    let parsed: ethers.LogDescription | null;
+    try { parsed = w.token.interface.parseLog({ topics: [...log.topics], data: log.data }); } catch { continue; }
+    if (parsed?.name !== 'Transfer') continue;
+    const [from, dest, value] = parsed.args as unknown as [string, string, bigint];
+    if (from.toLowerCase() === sender && dest.toLowerCase() === to.toLowerCase()) paid += value;
+  }
+  return paid;
 }
 
 /**
@@ -198,8 +236,21 @@ export async function collect(hw: HotWallet, from: string, amount: bigint): Prom
   return sent(hw, () => hw.token.transferFrom(from, hw.address, amount, GAS));
 }
 
-/** Every transfer from `from` into the hot wallet: what the ledger must have credited. */
+/** Every transfer from `from` into the hot wallet, with its block: what the ledger must have credited. */
 export async function collectedFrom(hw: HotWallet, from: string) {
   const logs = await hw.token.queryFilter(hw.token.filters.Transfer(from, hw.address), 0, 'latest');
-  return logs.map((l) => ({ ref: `${l.transactionHash}:${l.index}`, tx: l.transactionHash, amount: (l as ethers.EventLog).args[2] as bigint }));
+  return logs.map((l) => ({
+    ref: `${l.transactionHash}:${l.index}`, tx: l.transactionHash, amount: (l as ethers.EventLog).args[2] as bigint, block: l.blockNumber,
+  }));
+}
+
+/**
+ * A hot-wallet transaction the node holds and has not mined (its pending nonce is above its latest): a send whose
+ * receipt timed out (sent) may still land, so a pass does not decide another collect on top of it.
+ */
+export async function hotWalletSendPending(hw: HotWallet): Promise<boolean> {
+  const [pending, latest] = await Promise.all([
+    hw.provider.getTransactionCount(hw.address, 'pending'), hw.provider.getTransactionCount(hw.address, 'latest'),
+  ]);
+  return pending > latest;
 }

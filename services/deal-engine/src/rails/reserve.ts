@@ -24,7 +24,7 @@ export interface PublicReserveRow {
   chain: string;
   /** What the deal's deposits brought, less the deal fee once the escrow is funded, in base units. */
   funded: bigint;
-  /** Its PUBLIC_PAYOUT / PUBLIC_REFUND rows that are not FAILED, in base units. */
+  /** Its PUBLIC_PAYOUT / PUBLIC_REFUND rows that are not FAILED, and a back-to-back sale's supplier payouts, in base units. */
   paidOut: bigint;
 }
 
@@ -91,7 +91,10 @@ export interface PublicReserveFacts {
   fee: bigint;
   /** What the deal's deposits brought in: the credited net of its deposit intents, on its chain. */
   credited: bigint;
-  /** Every PUBLIC_PAYOUT / PUBLIC_REFUND row not FAILED, whatever its reason: what has gone back out. */
+  /**
+   * Every PUBLIC_PAYOUT / PUBLIC_REFUND row not FAILED, whatever its reason, and a back-to-back sale's supplier
+   * payouts (deal.repository.ts publicReserveRows): what has gone back out.
+   */
   publicRows: bigint;
 }
 

@@ -53,3 +53,21 @@ export function modeRefusal(e: unknown, t: T, step: ModeStep): ModeRefusal | nul
 }
 
 const MODE_CODES = new Set(Object.keys(FIELD_OF));
+
+/**
+ * The back-to-back refusals (services/deal-engine/src/b2b/refusals.ts), in plain words. Matched on the code,
+ * never on the English sentence. CURRENCY_NOT_OFFERED, BANK_ACCOUNT_*, WALLET_* keep their platform-modes words.
+ */
+const B2B_CODES = new Set([
+  'TRADER_KYC_REQUIRED', 'TRADER_HAS_OPEN_PAIRS', 'TRADER_REQUIRED', 'B2B_SALE_NOT_LINKABLE', 'B2B_SUPPLIER_INVALID',
+  'B2B_MILESTONES_MISMATCH', 'B2B_MARGIN_NEGATIVE', 'B2B_PURCHASE_NOT_ACCEPTED', 'B2B_PURCHASE_DISPUTED', 'B2B_RELEASE_HELD',
+  'B2B_PURCHASE_MANAGED', 'B2B_PAIR_LOCKED', 'B2B_SALE_WITHDRAWAL_REFUSED', 'B2B_RETURN_PERMIT_REQUIRED',
+  'B2B_RELEASE_NOT_ON_CHAIN', 'B2B_RELEASE_TX_MISMATCH', 'B2B_RIDER_SIGNATURE_REQUIRED',
+]);
+
+/** The sentence for a back-to-back refusal, a platform-modes one, or null. */
+export function b2bRefusal(e: unknown, t: T): string | null {
+  const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
+  if (typeof code === 'string' && B2B_CODES.has(code)) return t(`b2b.refusal.${code}`);
+  return modeRefusal(e, t, 'accept')?.text ?? null;
+}

@@ -7,7 +7,10 @@ import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReas
 import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
-import { hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, returnPermitPayload, applyReturnPermit } from './accounts/hot-wallet';
+import {
+  hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, collectedFrom, returnPermitPayload, applyReturnPermit,
+} from './accounts/hot-wallet';
+import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
@@ -34,7 +37,7 @@ import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBp
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
-import { startRails, availableRails, RAILS_EVERY_MS, type Network } from './rails/runtime';
+import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRails, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -87,6 +90,22 @@ import {
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
+import { registerB2bRoutes } from './b2b/routes';
+import { releaseTxRefusal } from './b2b/release-proof';
+import { paySupplierRow } from './b2b/supplier-pay';
+import { liveSupplierPayDeps } from './b2b/supplier-pay-live';
+import { registerDealDocumentRoutes } from './deal-documents';
+import { partyAllows, sidesOnDeal } from './b2b/trader';
+import { b2bExtras, dealForViewer, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
+import { feeLines } from './b2b/purchase';
+import {
+  checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
+  settlxReleaseRefusal,
+} from './b2b/lifecycle';
+import { PURCHASE_NOT_ACCEPTED, RELEASE_HELD, sendRefusal, type B2bRefusal } from './b2b/refusals';
+import {
+  NoCollectionAddressError, carveOutDecimals, riderAcceptGate, riderResignGate, riderSignGate, riderTable, type RiderTable,
+} from './b2b/carve-out';
 import { DepositPendingError, TopUpRefusedError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ, MAX_TOP_UP_SEQ } from './securex/nonces';
 import { TOP_UP_PERMIT_SECS, parseTopUpAmount, permitDeadlineOk, runTopUp, topUpPayloads, topUpSignedBy, topUpSlot } from './securex/top-up';
@@ -98,6 +117,19 @@ import { inspectionReleaseRefusal, siteRefusal } from './inspections/release-gat
 import { toMilestoneInspection } from './inspections/milestone-terms';
 import { InspectionRefused } from './inspections/refusals';
 import { chargeOverrides, feeBaseUnits, securexFund } from './inspections/securex-fund';
+import { dealsWithUndeliveredLoans, loanStore, loanTransfersInFlight } from './loans/store';
+import { returnsWaitingOnLoans } from './loans/waiting';
+import { lenderWallet } from './loans/lender-wallet';
+import { LoanLenderShortError } from './loans/disburse';
+import {
+  depositsFigures, fundingErrorReply, fundingPositionOf, loanFundingRefusal, loanFundingReply, logRiderFailure, riderBeforeActivation,
+} from './loans/funding-gate';
+import { liveDisburseDeps, loanAudit } from './loans/live';
+import { isStatus, OUTSTANDING, type DealLoan } from './loans/types';
+import { registerLoanRoutes, seesLoan } from './loans/routes';
+import { loanDueFields } from './loans/view';
+import { repayFromAccount } from './loans/repay';
+import { markOverdueLoans } from './loans/tick';
 
 const repo = new DealRepository();
 const orch = new ReleaseOrchestrator(repo);
@@ -386,6 +418,32 @@ async function approvalDeal(deal: any) {
   };
 }
 
+/**
+ * The decimals a back-to-back supplier's DUE row is converted with (markMilestoneReleased), and so its carve-out
+ * (riderTableOf): one read for both. Mirror tokens share the USDC mirror's decimals (fiat/deploy-token.ts), so one
+ * read serves every deal token; the escrow client's cached read, warmed at start-up, with no RPC.
+ */
+async function supplierRowDecimals(): Promise<number> {
+  const sx = securex();
+  if (!sx) throw new Error('this deployment has no SecureX configuration');
+  return sx.sx.tokenDecimals();
+}
+
+/**
+ * The supplier's carve-out of a linked sale (b2b/carve-out.ts): its purchase's amounts, paid to the hot wallet out of
+ * each release. Null when the sale has no live link.
+ */
+async function riderTableOf(deal: any): Promise<RiderTable | null> {
+  if (deal.b2bRole !== 'SALE') return null;
+  const link = await repo.liveLinkOfSale(deal.id);
+  if (!link || link.state === 'CANCELLED') return null;
+  const hw = hotWallet();
+  if (!hw) throw new NoCollectionAddressError();
+  const { env } = await dealChain(deal);
+  const decimals = carveOutDecimals({ saleToken: env.decimals, dueRows: await supplierRowDecimals() });
+  return riderTable(await repo.listMilestones(link.purchaseDealId), decimals, hw.address);
+}
+
 function actionName(a: SecurexAction): string {
   if (a.kind === 'charge') return chargeActionName(a.seq, a.slot ?? 0);
   return a.kind === 'release' ? `release-${a.seq}` : a.kind;
@@ -448,6 +506,21 @@ async function accountStillShort(reply: any, deal: any): Promise<boolean> {
     error: `your SecureX account holds ${ethers.formatUnits(have, pos.env.decimals)}; this deal needs ${ethers.formatUnits(pos.shortfall, pos.env.decimals)}. Bring money in from your Wallet, then approve.`,
     code: 'ACCOUNT_SHORT',
   });
+  return true;
+}
+
+/**
+ * The buyer approving finalisation of a deal whose accepted loan the lender
+ * wallet cannot pay in now: refused, audited and logged, so SettlX refills it
+ * (loans/funding-gate.ts, which builds the reply).
+ */
+async function loanFundingRefused(reply: any, deal: any): Promise<boolean> {
+  const refused = await loanFundingRefusal(
+    liveDisburseDeps(repo, (m, x) => app.log.warn({ detail: x }, m)), deal.id, (ctx, msg) => app.log.warn(ctx, msg),
+  );
+  const r = refused && loanFundingReply(refused);
+  if (!r) return false;
+  reply.code(r.status).send(r.body);
   return true;
 }
 
@@ -567,7 +640,25 @@ async function closeInspectionOnRelease(dealId: string, seq: number): Promise<vo
 
 /** What a released milestone leaves in the database (milestone-released.ts), for every route that releases one. */
 const milestoneReleasedDeps: MilestoneReleasedDeps = {
-  repo, orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
+  repo: {
+    // The same decimals the sale's rider was built with (riderTableOf): a DUE row's amount is its carve-out exactly.
+    markMilestoneReleased: (dealId, m, patch) => repo.markMilestoneReleased(dealId, m, patch, supplierRowDecimals),
+    markMilestoneProposalExecuted: (dealId, id, txHash) => repo.markMilestoneProposalExecuted(dealId, id, txHash),
+    recordSettlement: (dealId, txHash) => repo.recordSettlement(dealId, txHash),
+    maybeComplete: (dealId) => repo.maybeComplete(dealId),
+    completePurchaseOfSale: (dealId) => repo.completePurchaseOfSale(dealId),
+    recordBufferRefund: (dealId, amount, txHash) => repo.recordBufferRefund(dealId, amount, txHash),
+    setRefundDeadline: (dealId, at) => repo.setRefundDeadline(dealId, at),
+  },
+  // A linked sale's release paid its supplier's carve-out into the hot wallet: the supplier is paid now, from there.
+  paySupplier: async (dealId, seq) => {
+    const deal = await repo.get(dealId);
+    const cfg = securex();
+    if (deal?.b2bRole !== 'SALE' || !cfg) return;
+    const d = liveSupplierPayDeps(repo, (m, x) => app.log.warn({ x }, m), await supplierRowDecimals(), publicPayoutDeps(repo, cfg.sx, () => {}).redemption);
+    if (d) await paySupplierRow(d, dealId, seq);
+  },
+  orch, closeInspectionOnRelease, warn: (detail, message) => app.log.warn(detail, message),
 };
 
 function approverActor(p: any): string {
@@ -1456,7 +1547,7 @@ function generateDealReference(): string {
 // Create a bare DRAFT deal (buyer only; milestones/docs/terms added after).
 app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+  if (!(await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only a buyer can create a deal' });
   }
   // KYC gate. A verified counterparty is the whole premise of an escrow that a
@@ -1633,11 +1724,17 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
     }
     return { items, total: page.total };
   }
+  // Each row as its reader may see it: a back-to-back sale's end buyer is not told where the trader is paid (b2b/view.ts).
+  const asSeenBy = (page: { items: any[]; total: number }) => ({ ...page, items: page.items.map((d) => dealForViewer(d, viewerOf(u, d))) });
+  // A trader is buyer on its purchases and seller on its sales: both lists in one.
+  if (u.role === 'CUSTOMER' && u.userId && await repo.isTrader(u.userId)) {
+    return asSeenBy(await repo.list({ limit, offset, state, search, partyId: u.userId }));
+  }
   if (u.role === 'CUSTOMER' && u.party === 'BUYER') {
-    return repo.list({ limit, offset, state, search, buyerId: u.userId });
+    return asSeenBy(await repo.list({ limit, offset, state, search, buyerId: u.userId }));
   }
   if (u.role === 'CUSTOMER' && u.party === 'SELLER') {
-    return repo.list({ limit, offset, state, search, sellerId: u.userId });
+    return asSeenBy(await repo.list({ limit, offset, state, search, sellerId: u.userId }));
   }
   // Inspectors see only the deals they are actually assigned to.
   if (u.role === 'CUSTOMER' && u.userId) {
@@ -1650,6 +1747,25 @@ app.get('/v1/deals', { preHandler: requireAuth }, async (req, reply) => {
   }
   return reply.code(403).send({ error: 'forbidden' });
 });
+
+/** Who is reading a deal, for what b2b/view.ts lets them see. */
+function viewerOf(u: any, deal: any): Viewer {
+  if (u?.role === 'OPERATOR') return u.institution === 'SETTLX' ? 'SETTLX' : 'OTHER';
+  if (u?.userId && u.userId === deal.buyerId) return 'BUYER';
+  if (u?.userId && u.userId === deal.sellerId) return 'SELLER';
+  return 'OTHER';
+}
+
+/** A back-to-back deal's fee lines and pair view (b2b/view.ts); the inspection outcomes come from the sale's orders. */
+async function b2bDealExtras(deal: any, viewer: Viewer) {
+  const read = await repo.b2bLinkRead(deal.id);
+  const verdicts = read && deal.b2bRole === 'PURCHASE' ? verdictsOf(await inspectionStore.ordersOf(read.link.saleDealId)) : new Map<number, string | null>();
+  const decimals = read ? (await securexEnv()).decimals : 6;
+  return b2bExtras({
+    deal: { id: deal.id, b2bRole: deal.b2bRole ?? null, totalAmount: String(deal.totalAmount), feeBps: Number(deal.feeBps), b2bFeeBps: Number(deal.b2bFeeBps ?? 0) },
+    viewer, read, decimals, verdicts,
+  });
+}
 
 app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
@@ -1671,14 +1787,25 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   const buyerTotalDue = deal.bufferLocation === 'ESCROW'
     ? Number(deal.totalAmount) + Number(bufferAmount)
     : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
+  // A back-to-back deal: the fee on two lines, and what this viewer sees of the pair (b2b/view.ts).
+  const viewer = viewerOf((req as any).user, deal);
+  const pair = deal.b2bRole ? await b2bDealExtras(deal, viewer) : null;
+  // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
+  const financed = seesLoan((req as any).user, deal) ? await loanStore.financedPrincipal(deal.id) : 0n;
+  const loanFields = financed > 0n ? loanDueFields(buyerTotalDue.toFixed(7), financed, (await securexEnv()).decimals) : {};
   return {
-    ...deal,
-    feeAmount,
+    // A back-to-back sale's end buyer is not told where the trader is paid (b2b/view.ts dealForViewer).
+    ...dealForViewer(deal, viewer),
+    feeAmount: pair ? pair.fee.feeAmount : feeAmount,
+    b2bFeeAmount: pair ? pair.fee.b2bFeeAmount : feeLines(String(deal.totalAmount), Number(deal.feeBps), 0).b2bFeeAmount,
+    backToBack: pair?.backToBack ?? false,
+    ...(pair?.b2b ? { b2b: pair.b2b } : {}),
     bufferAmount,
     sellerPayout: Number(deal.totalAmount).toFixed(7),
     buyerTotalDue: buyerTotalDue.toFixed(7),
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
+    ...loanFields,
   };
 });
 
@@ -1738,11 +1865,14 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const env = await securexEnv();
   const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.listPublicPayouts(id);
+  // On a back-to-back sale the end buyer sees their own refunds only (b2b/view.ts hidesSellerMoney).
+  const hide = hidesSellerMoney(viewerOf((req as any).user, deal), deal.b2bRole);
+  const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
   return reply.send({
     network: deal.chain ?? null,
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
-    waitingForWallet: await publicMoneyWaitingForWallet(deal),
-    payouts: rows.map((w) => ({
+    waitingForWallet: (await publicMoneyWaitingForWallet(deal)).filter((w) => !hide || w.party === 'BUYER'),
+    payouts: shown.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
       // HELD: the wallet cannot receive, or the payment itself keeps failing.
@@ -1758,6 +1888,8 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(deal);
+  if (managed) return sendRefusal(reply, managed);
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer can edit milestones' });
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'milestones editable only in DRAFT' });
   const items = ((req.body as any)?.milestones ?? []) as Array<{ seq: number; title: string; description?: string; pct: number; inspection?: unknown }>;
@@ -1781,19 +1913,8 @@ app.get('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   return repo.listMilestones(id);
 });
 
-// --- documents (hash-anchored) ---
-app.post('/v1/deals/:id/documents', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  const { id } = req.params as any;
-  const { filename, sha256 } = (req.body as any) ?? {};
-  if (!filename || !sha256) return reply.code(400).send({ error: 'filename and sha256 required' });
-  const row = await repo.addDocument(id, { filename, sha256, uploadedBy: u.userId ?? u.sub });
-  return reply.code(201).send(row);
-});
-app.get('/v1/deals/:id/documents', { preHandler: requireAuth }, async (req) => {
-  const { id } = req.params as any;
-  return repo.listDocuments(id);
-});
+// --- documents (hash-anchored): the deal's parties only (deal-documents.ts) ---
+registerDealDocumentRoutes(app, { repo, requireAuth, loadDealForCaller, isDealParty });
 
 // ===========================================================================
 // CONTRACT AMENDMENTS — bilateral, off-chain paper trail (no state-machine
@@ -1810,9 +1931,11 @@ app.post('/v1/deals/:id/amendments', { preHandler: requireAuth }, async (req, re
   if (deal.state === 'DRAFT' || deal.state === 'PROPOSED') {
     return reply.code(409).send({ error: 'edit the deal directly while it is still in DRAFT/PROPOSED; amendments apply once accepted' });
   }
+  // A trader is the buyer of their purchase and the seller of their sale, whatever their session party.
+  const sides = await sidesOf(u, deal);
   let party: 'BUYER' | 'SELLER';
-  if (u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId) party = 'BUYER';
-  else if (u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId) party = 'SELLER';
+  if (sides.buyer) party = 'BUYER';
+  else if (sides.seller) party = 'SELLER';
   else return reply.code(403).send({ error: 'only the buyer or seller of this deal can propose an amendment' });
 
   const row = await repo.proposeAmendment(id, party, String(description).trim(), u.userId);
@@ -1835,8 +1958,7 @@ async function respondToAmendment(id: string, amendmentId: string, status: 'ACCE
   if (!amendment) return reply.code(404).send({ error: 'amendment not found' });
   if (amendment.status !== 'PROPOSED') return reply.code(409).send({ error: `amendment already ${amendment.status}` });
 
-  const isBuyer = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId;
-  const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  const { buyer: isBuyer, seller: isSeller } = await sidesOf(u, deal);
   if (!isBuyer && !isSeller) return reply.code(403).send({ error: 'only the buyer or seller of this deal can respond' });
   const responderParty = isBuyer ? 'BUYER' : 'SELLER';
   if (responderParty === amendment.proposedBy) {
@@ -2022,6 +2144,25 @@ function isDealParty(u: any, deal: any): boolean {
 }
 
 /**
+ * The caller is a customer acting as `want`: their own party, or a trader, who is both (b2b/trader.ts). The
+ * trader flag is read from the database rather than the session, so a grant or a revocation holds at once.
+ */
+async function actsAs(u: any, want: 'BUYER' | 'SELLER'): Promise<boolean> {
+  if (u?.role !== 'CUSTOMER' || !u.userId) return false;
+  return partyAllows(u, want, u.party === want ? false : await repo.isTrader(u.userId));
+}
+
+/**
+ * Which side of `deal` the caller acts on (b2b/trader.ts sidesOnDeal), as actsAs decides it: the trader flag is read
+ * from the database only for a customer of this deal whose session party is not the side they are on.
+ */
+async function sidesOf(u: any, deal: any): Promise<{ buyer: boolean; seller: boolean }> {
+  const side = u?.role === 'CUSTOMER' && u.userId
+    ? (u.userId === deal.buyerId ? 'BUYER' : u.userId === deal.sellerId ? 'SELLER' : null) : null;
+  return sidesOnDeal(u, deal, !!side && u.party !== side && await repo.isTrader(u.userId));
+}
+
+/**
  * Resolve a deal and assert the caller may see it. Returns the deal, or null
  * after having already sent the response.
  *
@@ -2076,8 +2217,8 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
 
   const owner = DOC_TYPE_OWNER[docType];
   if (!owner) return reply.code(400).send({ error: 'invalid docType' });
-  const isBuyerUser = u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId;
-  const isSellerUser = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  // A trader issues the buyer's documents of their purchase and the seller's of their sale (sidesOf).
+  const { buyer: isBuyerUser, seller: isSellerUser } = await sidesOf(u, deal);
   if (owner === 'BUYER' && !isBuyerUser) {
     return reply.code(403).send({ error: 'only the buyer can generate this document' });
   }
@@ -2143,6 +2284,12 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
   // Country-specific overrides SettlX has configured for this docType — falls
   // back to a docType-wide default, then to nothing (generic document).
   const template = await repo.resolveTemplate(docType, deal.sellerCountry);
+  // A back-to-back sale: fee_amount holds the base fee written at creation, the escrow takes fee_bps (base plus the
+  // back-to-back fee). The document says the whole fee and the back-to-back part of it.
+  const b2bFeeBps = Number(deal.b2bFeeBps ?? 0);
+  const fee = b2bFeeBps > 0
+    ? { feeAmount: feeLines(String(deal.totalAmount), Number(deal.feeBps), 0).feeAmount, b2bFeeAmount: feeLines(String(deal.totalAmount), Number(deal.feeBps), b2bFeeBps).b2bFeeAmount }
+    : { feeAmount: deal.feeAmount ?? undefined };
 
   const { buffer, sha256 } = await generateDocumentPdf(docType as DocType, {
     lang: chosenLang,
@@ -2155,7 +2302,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     totalAmount: String(deal.totalAmount),
     fundingCurrency: deal.fundingCurrency,
     payoutCurrency: deal.payoutCurrency,
-    feeAmount: deal.feeAmount ?? undefined,
+    ...fee,
     milestones: milestones.map((m) => ({
       seq: m.seq, title: m.title, pct: m.pct,
       amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2),
@@ -2295,6 +2442,8 @@ app.post('/v1/deals/:id/terms', { preHandler: requireAuth }, async (req, reply) 
   const { id } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(deal);
+  if (managed) return sendRefusal(reply, managed);
   if (u.role !== 'CUSTOMER' || u.userId !== deal.buyerId) return reply.code(403).send({ error: 'only the buyer' });
   if (deal.state !== 'DRAFT') return reply.code(409).send({ error: 'terms editable only in DRAFT' });
   const { timelockWindowSecs, inspectorId, governingLawCountry, incoterm } = (req.body as any) ?? {};
@@ -2331,6 +2480,79 @@ app.post('/v1/deals/:id/submit', { preHandler: requireAuth }, async (req, reply)
   return reply.send(await repo.get(id));
 });
 
+/**
+ * The supplier accepts a purchase deal (spec §2 "Supplier acceptance"): the payout channel, checked as a public
+ * seller's is (b2b/lifecycle.ts), stored on the deal and the link. A Stellar wallet must exist and trust USDC.
+ */
+async function answerPurchaseAccept(req: any, reply: any, deal: any) {
+  const u = req.user;
+  const body = (req.body as any) ?? {};
+  const [supplier, link] = await Promise.all([repo.customerByUserId(u.userId), repo.linkOfPurchase(deal.id)]);
+  if (!supplier || !link) return reply.code(404).send({ error: 'not_found' });
+  const sale = await repo.get(link.saleDealId);
+  const account = typeof body.sellerBankAccountId === 'string' && UUID_RE.test(body.sellerBankAccountId)
+    ? await repo.getBankAccount(body.sellerBankAccountId) : null;
+  const checked = checkPurchaseAccept({
+    rail: deal.rail, currency: deal.currency ?? null, supplier: { userId: u.userId, mode: supplier.mode },
+    requiredChain: requiredChainOf({ privacy: sale.privacy, rail: sale.rail, chain: sale.chain ?? null }),
+    availableChains: availableRails(),
+    account: account ? { id: account.id, userId: account.userId, currency: account.currency, verified: !!account.verifiedAt } : undefined,
+    wallet: typeof body.sellerPayoutWallet === 'string' ? body.sellerPayoutWallet : undefined,
+    chain: typeof body.chain === 'string' ? body.chain.trim() : undefined,
+  });
+  if (!checked.ok) return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
+  if (checked.stamp.chain && checked.stamp.sellerPayoutWallet
+    && await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.sellerPayoutWallet)) return;
+  try { await repo.acceptPurchase(deal.id, checked.channel, checked.stamp); }
+  catch (e: any) {
+    if (String(e?.message) === 'deal not in PROPOSED state') return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+    throw e;
+  }
+  return reply.send(await repo.get(deal.id));
+}
+
+/**
+ * What the rider gates (b2b/carve-out.ts riderAcceptGate, riderResignGate) read and check with: the table rebuilt now,
+ * the trader's ApproveRider signature checked as every signed step is, against the seller's key for this deal.
+ */
+function riderGateDeps(req: any, deal: any) {
+  return {
+    readTable: () => riderTableOf(deal),
+    verify: async (rider: RiderTable, signature: string) => {
+      const token = await dealToken(repo, deal);
+      return checkApprovalSignature(
+        { env: () => securexEnv(token), dealKey: dealKeyAddress }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
+      );
+    },
+    warn: (detail: Record<string, unknown>, message: string) => req.log.warn({ dealId: deal.id, ...detail }, message),
+  };
+}
+
+/**
+ * The trader signs the supplier's carve-out again on an accepted sale not yet funded (final review I1): the signature
+ * given at acceptance no longer matches the table as it stands (a hot wallet or an escrow that changed), so the funding
+ * refuses the sale (b2b/rider.ts), and an accepted sale cannot be accepted again. The new one replaces it, checked as at
+ * acceptance. Its audit is on the platform log, naming the sale alone: the sale's history is its end buyer's to read.
+ */
+app.post('/v1/deals/:id/rider', { preHandler: requireAuth }, async (req, reply) => {
+  const u = (req as any).user;
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  const party = u.role === 'CUSTOMER' && u.userId === deal.sellerId ? 'SELLER'
+    : u.role === 'CUSTOMER' && u.userId === deal.buyerId ? 'BUYER' : null;
+  const g = await riderResignGate(
+    party, { state: deal.state, funded: !!(deal.context as any)?.escrowFunded },
+    async () => (await repo.liveLinkOfSale(id))?.state ?? null,
+    ((req.body as any) ?? {}).riderSignature, riderGateDeps(req, deal),
+  );
+  if (!g.ok) return sendRefusal(reply, g.refusal);
+  await repo.savePartySignature({ dealId: id, action: actionName({ kind: 'rider' }), ...g.save });
+  await repo.recordAudit(null, u.userId, 'B2B_RIDER_RESIGNED', { saleDealId: id });
+  return reply.send({ ok: true });
+});
+
 app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id } = req.params as any;
@@ -2340,6 +2562,12 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // Once. Accepting again would rewrite what the seller is paid to after the
   // deal was agreed (repo.sellerAccept checks again, on the locked row).
   if (acceptRefusedInState(deal.state)) return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+  // A purchase deal (b2b/): no escrow to sign for and no mode match, only where the supplier is paid.
+  if (deal.b2bRole === 'PURCHASE') return answerPurchaseAccept(req, reply, deal);
+  // A linked sale: the trader accepts it only once the supplier accepted the purchase.
+  const link = await repo.liveLinkOfSale(id);
+  const noPurchase = saleAcceptRefusal(link, link ? (await repo.get(link.purchaseDealId))?.state ?? null : null);
+  if (noPurchase) return sendRefusal(reply, noPurchase);
   // The inspection site is a deal term: the seller names it for each inspected milestone before agreeing.
   const noSite = siteRefusal(await repo.listMilestones(id));
   if (noSite) return reply.code(noSite.status).send({ error: noSite.error, code: noSite.code });
@@ -2371,12 +2599,19 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // moment to give theirs. Accepting moves no money: funding comes at
   // finalisation.
   if (!(await gateSecurexApproval(reply, deal, 'SELLER', { kind: 'activate' }, body))) return;
-  // A public crypto deal: the seller's payout permit, given once, now.
+  // A linked sale: the trader's approval of the supplier's carve-out, which the escrow is given before funding
+  // (DealEscrow.setRider, securex/settlement.ts ensureRider). Checked and kept now, as the activate signature is.
+  const riderGate = await riderAcceptGate(link?.state ?? null, body.riderSignature, riderGateDeps(req, deal));
+  if (!riderGate.ok) return sendRefusal(reply, riderGate.refusal);
+  if (riderGate.save) await repo.savePartySignature({ dealId: id, action: actionName({ kind: 'rider' }), ...riderGate.save });
+  // A public deal: the seller's payout permit, given once, now. A back-to-back sale, secure too: the trader's
+  // return permit, without which SettlX could never collect the trader's share of a tranche (modes-guards.ts).
   if (!(await gatePartyPermit(reply, deal, sellerId, 'SELLER', body.payoutPermit))) return;
   // The payout stamp, the acceptance and the transition, in one transaction.
   try { await repo.sellerAccept(id, accepted.stamp); }
   catch (e: any) {
     if (String(e?.message) === 'deal not in PROPOSED state') return reply.code(409).send({ error: 'deal not in PROPOSED state' });
+    if (String(e?.message) === 'B2B_PURCHASE_NOT_ACCEPTED') return sendRefusal(reply, PURCHASE_NOT_ACCEPTED);
     throw e;
   }
   return reply.send(await repo.get(id));
@@ -2387,7 +2622,8 @@ app.post('/v1/deals/:id/reject', { preHandler: requireAuth }, async (req, reply)
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (u.role !== 'CUSTOMER' || u.userId !== deal.sellerId) return reply.code(403).send({ error: 'only the seller' });
-  await repo.sellerReject(id);
+  // A linked sale sent back to the buyer takes its purchase and the link with it, in the same transaction (b2b/).
+  await repo.rejectSale(id);
   return reply.send(await repo.get(id));
 });
 
@@ -2410,6 +2646,31 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   // Who may cancel is settled before anything is read off the chain.
   if (!deal) return reply.code(404).send({ error: 'not_found' });
   if (!cancelActor(u, deal)) return reply.code(403).send({ error: 'only the buyer of this deal or SettlX can cancel it' });
+  // A purchase deal: cancelled alone only before the trader accepted the sale; the link undone with it.
+  if (deal.b2bRole === 'PURCHASE') {
+    const link = await repo.linkOfPurchase(id);
+    const locked = link && link.state !== 'CANCELLED' ? purchaseCancelRefusal((await repo.get(link.saleDealId))!.state) : null;
+    if (locked) return sendRefusal(reply, locked);
+    const actor = cancelActor(u, deal)!;
+    if (actor === 'SETTLX') {
+      if (MFA_ENFORCEMENT === 'on' && !sessionUsedWebAuthn(u)) {
+        return reply.code(403).send({
+          error: 'this session was not established with a security key; operator actions require WebAuthn',
+          code: 'WEBAUTHN_REQUIRED',
+        });
+      }
+      if (!(await requireStepUp(req, reply, { op: 'deal-cancel', dealId: id }))) return;
+    }
+    try { await repo.cancelPurchase(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
+    catch (e: any) {
+      const m = String(e?.message);
+      if (m === 'B2B_PAIR_LOCKED') return sendRefusal(reply, purchaseCancelRefusal('ACCEPTED')!);
+      if (m === 'DEAL_NOT_CANCELLABLE') return reply.code(409).send({ error: 'this purchase is active with its sale: it ends with the sale', code: 'DEAL_NOT_CANCELLABLE' });
+      throw e;
+    }
+    await repo.recordAudit(null, u.sub ?? u.userId, 'B2B_UNLINKED', { purchaseDealId: id, saleDealId: link?.saleDealId ?? null, by: actor });
+    return reply.send(await repo.get(id));
+  }
   const proposal = await repo.getProposal(id, 'FINALISE');
   let onChain: string | null = null;
   if (deal.escrowContractId && chainOf(deal) === 'securex') {
@@ -2453,6 +2714,10 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   await repo.recordAudit(id, u.sub ?? u.userId, 'DEAL_CANCELLED', {
     by: actor, from: deal!.state, privacy: deal!.privacy, rail: deal!.rail, chain: deal!.chain ?? null,
   });
+  if (deal.b2bRole === 'SALE') {
+    const purchaseId = await repo.cancelPurchaseOfSale(id, 'system');
+    if (purchaseId) await repo.recordAudit(null, 'system', 'B2B_UNLINKED', { purchaseDealId: purchaseId, saleDealId: id, by: 'SALE_CANCELLED' });
+  }
   // An escrow created on chain and never funded is cancelled there too, best
   // effort: it holds nothing, so a failure is logged and never undoes the cancel.
   if (onChain === 'Created' && deal.escrowContractId) {
@@ -2520,14 +2785,16 @@ function refusePublicFunding(reply: any, deal: { privacy: string; rail?: string 
 /**
  * State-transition half of activation: assumes the escrow is already funded
  * (by whichever path got it there — automatic mint or a confirmed bank wire)
- * and flips the deal to ACTIVE, then opens an inspection order for each
- * inspected milestone (inspections/order-machine.ts requestOrders): the deal
- * is validated, so the operator can ask Outspection for quotes.
+ * and flips the deal to ACTIVE (and a linked purchase with it), then opens
+ * an inspection order for each inspected milestone (inspections/order-machine.ts
+ * requestOrders): the deal is validated, so the operator can ask Outspection
+ * for quotes.
  */
 async function finalizeActivation(dealId: string): Promise<{ state: string; inspectionOrders: number }> {
   await repo.updateContext(dealId, { escrowFunded: true, fullyFunded: true });
   await repo.markActivated(dealId);
-  await repo.apply(dealId, 'FINALISE', 'settlx+delubac');
+  // A linked sale takes its purchase to ACTIVE in the same transaction (b2b/): the purchase has no escrow to fund.
+  await repo.finaliseWithLinkedPurchase(dealId, 'settlx+delubac');
   const inspectionOrders = await openInspectionOrders(dealId);
 
   const deal = await repo.get(dealId);
@@ -2605,6 +2872,8 @@ async function claimFundingOr409(reply: any, dealId: string): Promise<boolean> {
 app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
   const deal = await repo.get(id);
+  const managed = managedRefusal(deal);
+  if (managed) return sendRefusal(reply, managed);
   if (deal?.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
   // Finalisation funds the deal: refused for a public one before any approval is taken.
   if (refusePublicFunding(reply, deal)) return;
@@ -2624,6 +2893,7 @@ app.post('/v1/deals/:id/finalise/propose', { preHandler: requireAuth }, async (r
     if (!(await gateSecurexApproval(reply, deal, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, deal)) return;
     if (await accountStillShort(reply, deal)) return;
+    if (await loanFundingRefused(reply, deal)) return;
   }
   const p = await repo.createProposal(id, 'FINALISE', approver);
   return reply.code(201).send({
@@ -2636,6 +2906,8 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   // Only an accepted deal is finalised: not one cancelled meanwhile (whose
   // open finalisation the cancel closed, so addApproval would refuse too).
   if (dealForApproval.state !== 'ACCEPTED') return reply.code(409).send({ error: 'deal not in ACCEPTED state' });
@@ -2657,6 +2929,7 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
     if (!(await gateSecurexApproval(reply, dealForApproval, 'BUYER', { kind: 'permit' }, { signature: b.permitSignature, permitDeadline: b.permitDeadline }))) return;
     if (await depositStillComing(reply, dealForApproval)) return;
     if (await accountStillShort(reply, dealForApproval)) return;
+    if (await loanFundingRefused(reply, dealForApproval)) return;
   }
   let p;
   try { p = await repo.addApproval(id, 'FINALISE', approver); }
@@ -2693,7 +2966,21 @@ app.post('/v1/deals/:id/finalise/cosign', { preHandler: requireAuth }, async (re
   // Every deal is funded here, a public fiat one too: from what its wires
   // issued to the buyer's deal address, as a public crypto deal is from its
   // deposit (depositStillComing refused the buyer's approval while short).
-  const { state, inspectionOrders, fundTxHash } = await activateDeal(id);
+  let activated: Awaited<ReturnType<typeof activateDeal>>;
+  try { activated = await activateDeal(id); }
+  catch (e) {
+    // activateDeal gave the funding claim back: the deal can be funded again once this is resolved, by finalising again.
+    // A short lender was audited where it was found (loans/disburse.ts); it is logged here, as at approval.
+    if (e instanceof LoanLenderShortError) app.log.warn({ dealId: id, needed: e.needed.toString(), balance: e.balance.toString() }, 'the lender wallet cannot pay an accepted loan in');
+    // A back-to-back sale's rider: what failed is for the log, never the answer, and never its message (calldata).
+    logRiderFailure(app.log, id, e);
+    // A stale funding permit: the buyer approves again (a new permit is stored), and the quorum met runs the funding.
+    // An operator whose approval met the quorum is told it is the buyer's to do.
+    const r = fundingErrorReply(e, approver);
+    if (r) return reply.code(r.status).send(r.body);
+    throw e;
+  }
+  const { state, inspectionOrders, fundTxHash } = activated;
   await repo.markProposalExecuted(id, 'FINALISE', fundTxHash ?? '');
   return reply.send({ status: 'EXECUTED', state, escrowContractId: contractId, inspectionOrders });
 });
@@ -3906,11 +4193,25 @@ app.post('/v1/deals/:id/inspection', { preHandler: requireOperator }, async (req
   const legacy = await repo.get(id);
   if (!legacy) return reply.code(404).send({ error: 'not_found' });
   if (refuseLegacyForPublic(reply, legacy)) return;
+  // It funds without the deal's funding claim: a deal SettlX finances is funded through finalisation only, under
+  // that claim, so its loan is never paid in twice at once (loans/disburse.ts).
+  const loan = await loanStore.ofDeal(id);
+  if (loan && isStatus(loan.status, ['ACCEPTED', ...OUTSTANDING])) {
+    return reply.code(409).send({ error: 'SettlX finances this deal: it is funded through its finalisation only' });
+  }
   await repo.apply(id, 'REQUEST_INSPECTION', 'system');
   await repo.updateContext(id, { inspectionPassed: true });
   await repo.apply(id, 'INSPECTION_PASS', 'inspection-gateway');
 
-  const funding = await orch.fundEscrow(id);
+  let funding: Awaited<ReturnType<typeof orch.fundEscrow>>;
+  try { funding = await orch.fundEscrow(id); }
+  catch (e) {
+    // A back-to-back sale's rider (SecurexSettlement.fund ensureRider), answered as at finalisation, not a raw 500.
+    logRiderFailure(app.log, id, e);
+    const r = fundingErrorReply(e);
+    if (r) return reply.code(r.status).send(r.body);
+    throw e;
+  }
 
   if (funding.swapTxHash) {
     const deal0 = await repo.get(id);
@@ -4005,6 +4306,8 @@ app.post('/v1/deals/:id/refund/propose', { preHandler: requireAuth }, async (req
   const { id } = req.params as any;
   const dealForApproval = await repo.get(id);
   if (!dealForApproval) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   const { rationale } = (req.body as any) ?? {};
@@ -4022,6 +4325,8 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
   const { id } = req.params as any;
   const dealForRefund = await repo.get(id);
   if (!dealForRefund) return reply.code(404).send({ error: 'not_found' });
+  const managed = managedRefusal(dealForRefund);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForRefund, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
   if (!(await gateSecurexApproval(reply, dealForRefund, approver, { kind: 'refund' }, (req.body as any) ?? {}))) return;
@@ -4044,6 +4349,9 @@ app.post('/v1/deals/:id/refund/cosign', { preHandler: requireAuth }, async (req,
     txHash, amount: refunded, currency: dealBefore?.payoutCurrency ?? 'USDC',
     mode: 'DISPUTE', recipient: 'BUYER',
   });
+  // A refunded sale ends its purchase: nothing not released yet is owed to the supplier (b2b/, spec §4). After the
+  // refund record, so a failure here cannot lose it.
+  if (dealBefore?.b2bRole === 'SALE') await repo.closePurchaseOnSaleRefund(id);
   const deal = await repo.get(id);
   return reply.send({
     status: 'EXECUTED', state: deal!.state, refundedAmount: refunded, refundRecipient: 'BUYER',
@@ -4155,10 +4463,10 @@ app.get('/v1/deals/:id/audit', { preHandler: requireAuth }, async (req, reply) =
 
 const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173';
 
-// buyer invites a new seller
+// buyer invites a new seller; a trader, a buyer on their purchases, invites their supplier
 app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  if (u.role !== 'CUSTOMER' || u.party !== 'BUYER') {
+  if (!(await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only buyers can invite sellers' });
   }
   const { email, name, productTypes } = (req.body as any) ?? {};
@@ -4225,6 +4533,8 @@ async function profileOf(userId: string) {
   const fees = await repo.getFeeSettings();
   return {
     mode: c.mode, rails: c.rails, bankAccounts,
+    // A trader buys for the sales proposed to them (b2b/): the sale page offers "Buy for this sale".
+    trader: c.trader,
     // What a deal I propose will cost: the deal fee for my mode (a deal is in
     // the shared mode of its parties) and the transfer fee on every deposit and payout.
     dealFeeBps: dealFeeFor(c.mode === 'PUBLIC' ? 'PUBLIC' : 'SECURE', fees),
@@ -4338,6 +4648,7 @@ async function adminPersonView(userId: string) {
     },
     mode: cust?.mode ?? null,
     rails: cust?.rails ?? null,
+    trader: !!cust?.trader,
     bankAccounts: cust ? await repo.listBankAccounts(userId) : [],
     kycStatus: (kyc as any)?.status ?? null,
     // What the operator compares a bank account's holder against before verifying it.
@@ -4643,7 +4954,7 @@ app.post('/v1/deals/:id/milestones/:seq/claim', { preHandler: requireAuth }, asy
   if (!deal) return reply.code(404).send({ error: 'deal not found' });
   if (deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'deal not active' });
 
-  const isSeller = u.role === 'CUSTOMER' && u.party === 'SELLER' && u.userId === deal.sellerId;
+  const isSeller = u.userId === deal.sellerId && await actsAs(u, 'SELLER');
   if (!isSeller) {
     return reply.code(403).send({ error: 'only the seller can claim a milestone as delivered' });
   }
@@ -4662,7 +4973,7 @@ app.post('/v1/deals/:id/milestones/:seq/accept', { preHandler: requireAuth }, as
   const { id, seq } = req.params as any;
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'deal not found' });
-  if (!(u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId)) {
+  if (!(u.userId === deal.buyerId && await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only the buyer can accept' });
   }
 
@@ -4681,16 +4992,23 @@ app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, a
   const { reason } = (req.body as any) ?? {};
   const deal = await repo.get(id);
   if (!deal) return reply.code(404).send({ error: 'deal not found' });
-  if (!(u.role === 'CUSTOMER' && u.party === 'BUYER' && u.userId === deal.buyerId)) {
+  if (!(u.userId === deal.buyerId && await actsAs(u, 'BUYER'))) {
     return reply.code(403).send({ error: 'only the buyer can dispute' });
   }
 
   const m = await repo.getMilestone(id, Number(seq));
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
-  if (m.state !== 'CLAIMED') return reply.code(409).send({ error: `milestone is ${m.state}` });
+  // A purchase milestone is disputed by the trader whether or not the supplier claimed it (b2b/lifecycle.ts).
+  const purchase = deal.b2bRole === 'PURCHASE';
+  if (!disputableFrom(purchase).includes(m.state)) return reply.code(409).send({ error: `milestone is ${m.state}` });
+  if (purchase && deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'a purchase milestone is disputed while its pair is active' });
 
   const disputedAt = new Date();
-  await repo.setMilestoneState(m.id, { state: 'DISPUTED', disputeReason: reason ?? '', disputedAt });
+  // Only from the state just read: a release recorded meanwhile stays RELEASED (repo.disputeMilestone).
+  const disputed = await repo.disputeMilestone(m.id, [m.state], {
+    disputeReason: reason ?? '', disputedAt, ...(purchase ? { preDisputeState: m.state } : {}),
+  });
+  if (!disputed) return reply.code(409).send({ error: 'this milestone moved on meanwhile: read it again' });
   await repo.recordAudit(id, u.userId, 'MILESTONE_DISPUTED', { seq: m.seq, title: m.title, reason: reason ?? '' });
   return reply.send({ ok: true, seq: m.seq, state: 'DISPUTED' });
 });
@@ -4699,6 +5017,14 @@ app.post('/v1/deals/:id/milestones/:seq/dispute', { preHandler: requireAuth }, a
 app.get('/v1/disputes', { preHandler: requireOperator }, async () => {
   return repo.listDisputes();
 });
+
+/**
+ * The refusal a held sale release gets: the trader (who disputed, the sale's seller) and SettlX are told why; the end buyer (BUYER) only that SettlX
+ * cannot sign yet, as the purchase dispute is the supplier side of the pair (spec §3).
+ */
+function heldFor(held: B2bRefusal, approver: string): B2bRefusal {
+  return approver === 'BUYER' ? RELEASE_HELD : held;
+}
 
 // validators propose release of an ACCEPTED (or DISPUTED, as arbitration
 // resolution in the seller's favor) milestone (2-of-3)
@@ -4711,8 +5037,14 @@ app.post('/v1/deals/:id/milestones/:seq/release/propose', { preHandler: requireA
     return reply.code(409).send({ error: `milestone is ${m.state}, must be ACCEPTED or DISPUTED` });
   }
   const dealForApproval = await repo.get(id);
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (dealForApproval?.b2bRole === 'SALE') {
+    const held = settlxReleaseRefusal([approver], await repo.purchaseMilestoneStateOfSale(id, m.seq));
+    if (held) return sendRefusal(reply, heldFor(held, approver));
+  }
   // After the approver: the gate's answer tells a milestone's inspection outcome, which only the deal's approvers may learn.
   if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
@@ -4728,8 +5060,17 @@ app.post('/v1/deals/:id/milestones/:seq/release/cosign', { preHandler: requireAu
   if (!m) return reply.code(404).send({ error: 'milestone not found' });
 
   const dealForApproval = await repo.get(id);
+  const managed = managedRefusal(dealForApproval);
+  if (managed) return sendRefusal(reply, managed);
   const approver = await resolveApprover(req, reply, dealForApproval, ['SETTLX', 'BUYER', 'SELLER']);
   if (!approver) return;
+  if (dealForApproval?.b2bRole === 'SALE') {
+    // SettlX's seat signs in quorum() whenever SettlX approved, here or on the proposal.
+    const before = await repo.getMilestoneProposal(id, m.id);
+    const signers = [approver, ...(((before?.approvals as Array<{ approver: string }>) ?? []).map((a) => a.approver))];
+    const held = settlxReleaseRefusal(signers, await repo.purchaseMilestoneStateOfSale(id, m.seq));
+    if (held) return sendRefusal(reply, heldFor(held, approver));
+  }
   // After the approver, as on propose: the gate's answer tells the inspection outcome.
   if (await inspectionBlocksRelease(reply, id, m.seq)) return;
   if (!(await gateSecurexApproval(reply, dealForApproval, approver, { kind: 'release', seq: m.seq }, (req.body as any) ?? {}))) return;
@@ -4782,6 +5123,118 @@ registerInspectionRoutes(app, {
   fund: inspectionFund,
   isSecurex: (deal) => chainOf(deal) === 'securex',
   contentDisposition,
+});
+
+// ===========================================================================
+// BACK-TO-BACK — a trader's sale and its private purchase (b2b/routes.ts)
+// ===========================================================================
+
+registerB2bRoutes(app, {
+  repo, requireAuth, requireSettlx, requireStepUp,
+  personView: adminPersonView,
+  loadDealForCaller,
+  // Mirror tokens are deployed with the USDC mirror's decimals (fiat/deploy-token.ts).
+  decimals: async () => (await securexEnv()).decimals,
+  newReference: generateDealReference,
+  emptyContext,
+  // The escrow's own record of which milestone was released: its release nonce, in the Release domain (securex/nonces.ts).
+  releaseNonceUsed: async (sale, seq) => {
+    const cfg = securex();
+    if (!cfg) throw new Error('this deployment has no SecureX configuration');
+    if (!sale.escrowContractId) throw new Error('the sale has no escrow on chain');
+    return cfg.sx.nonceUsed(sale.escrowContractId, 'Release', NONCE.release(seq));
+  },
+  // The operator's hash, read from the SecureX chain: that milestone's release of this sale (b2b/release-proof.ts).
+  releaseTxRefusal: async (sale, seq, txHash) => {
+    const hw = hotWallet();
+    const cfg = securex();
+    if (!hw || !cfg) throw new Error('this deployment has no SecureX hot wallet');
+    if (!sale.escrowContractId) throw new Error('the sale has no escrow on chain');
+    const [tx, receipt] = await Promise.all([hw.provider.getTransaction(txHash), hw.provider.getTransactionReceipt(txHash)]);
+    return releaseTxRefusal(
+      tx ? { to: tx.to, data: tx.data } : null,
+      receipt ? { status: receipt.status, to: receipt.to, logs: receipt.logs.map((l) => ({ address: l.address, topics: l.topics })) } : null,
+      { escrow: cfg.escrow, dealId: sale.escrowContractId, nonce: NONCE.release(seq) },
+    );
+  },
+  // As the relay route records a release: whether the escrow is Settled is read back, not assumed.
+  recordRelease: async (sale, m, txHash) => {
+    const allReleased = (await securex()!.sx.readDeal(sale.escrowContractId)).state === 'Settled';
+    await recordMilestoneReleased(milestoneReleasedDeps, sale.id, m, txHash, allReleased);
+  },
+});
+
+// ===========================================================================
+// DEAL LOANS — SettlX finances part of a crypto deal's price (loans/routes.ts)
+// ===========================================================================
+
+/**
+ * A deposit that repays a loan: minted, less 0.2%, to the lender wallet, never to an account. It names the loan
+ * and no deal, so neither the account crediting nor a deal's funding ever counts it (deal.repository.ts
+ * accountDeposits and uncreditedAccountDeposits read only intents with no loan).
+ */
+async function openLoanRepayDeposit(loan: DealLoan, caller: { userId: string; sub: string }, asked: unknown, amount: bigint) {
+  const network = railNetwork(asked);
+  if (!network) return { status: 409, body: { error: 'deposits are not available on that rail here', code: 'RAIL_UNAVAILABLE' } };
+  const lw = lenderWallet();
+  if (!lw) return { status: 503, body: { error: 'lending is not available on this deployment', code: 'LENDING_DISABLED' } };
+  const { decimals } = await securexEnv();
+  const units = await railUnitsOf(network);
+  const gross = depositGrossOn(amount, units);
+  const depositId = randomUUID();
+  let opened: { account: string; origin: string };
+  try { opened = await openRailDeposit(network, depositId); } catch (e: any) {
+    app.log.error({ err: e?.message }, 'could not open a loan repayment deposit');
+    return { status: 502, body: { error: 'the network did not accept the new deposit address; try again', code: 'RAIL_UNAVAILABLE' } };
+  }
+  await repo.createDealDeposit({
+    id: depositId, userId: caller.userId, dealId: null, loanId: loan.id, recipient: lw.address, network,
+    account: opened.account, origin: opened.origin,
+    gross: ethers.formatUnits(gross, decimals),
+    fee: ethers.formatUnits(gross - depositNetOn(gross, units), decimals),
+    net: ethers.formatUnits(depositNetOn(gross, units), decimals),
+    expiresAt: new Date(Date.now() + 7 * 86_400_000),
+  });
+  await repo.recordAudit(null, caller.sub, 'LOAN_REPAY_DEPOSIT_OPENED', {
+    loanId: loan.id, dealId: loan.dealId, network, amount: ethers.formatUnits(gross, decimals),
+  });
+  return { status: 201, body: (await depositsOf(await repo.loanDeposits(loan.id), decimals)).find((x) => x.id === depositId) };
+}
+
+/** DEVNET: make the loan's repayment deposit with SettlX's own test USDC. */
+async function devnetPayLoanDeposit(loan: DealLoan, depositId: string) {
+  const dep = (await repo.loanDeposits(loan.id)).find((x) => x.id === depositId);
+  if (!dep) return { status: 404, body: { error: 'no such deposit on this loan' } };
+  const env = await securexEnv();
+  const rail = await describeRail(dep.network as Network).catch(() => null);
+  if (!rail?.devnet) return { status: 409, body: { error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' } };
+  const amount = displayToBase(String(dep.declaredAmount), env.decimals);
+  const r = railOf(dep.network as Network);
+  const txHash = r.kind === 'stellar' ? await devnetPay(r.rail, dep.accountRef, amount) : await devnetDeposit(r.rail, amount, dep.accountRef);
+  return { status: 200, body: { txHash } };
+}
+
+registerLoanRoutes(app, {
+  store: loanStore, repo, requireAuth, requireSettlx, requireStepUp, loadDealForCaller, refusePublicAccount,
+  decimals: async () => (await securexEnv()).decimals,
+  enabled: () => lenderWallet() !== null,
+  settings: { get: () => repo.getLendingSettings(), set: (k, v, op) => repo.setLendingSetting(k, v, op) },
+  repayFromAccount: (i) => repayFromAccount(i),
+  markOverdue: () => markOverdueLoans({
+    markOverdue: (n) => loanStore.markOverdue(n), audit: loanAudit(repo), now: () => new Date(),
+    log: (m, x) => app.log.warn({ detail: x }, m),
+  }),
+  lender: {
+    address: () => lenderWallet()?.address ?? null,
+    balance: async () => { const lw = lenderWallet(); return lw ? hotBalance(lw) : 0n; },
+    devnetFund: async (amount) => (await securex()!.sx.devnetIssue(lenderWallet()!.address, amount, ethers.id(`lender-devnet:${randomUUID()}`))).txHash,
+  },
+  isDevnet: async () => (await securexEnv()).chainId === DEVNET_CHAIN_ID,
+  networks: () => availableRails(),
+  screenBeforeMoney: (reply, userId) => screenUserBeforeMoney(reply, userId),
+  openRepayDeposit: openLoanRepayDeposit,
+  devnetPayRepayDeposit: devnetPayLoanDeposit,
+  loanDeposits: async (loanId) => depositsOf(await repo.loanDeposits(loanId), (await securexEnv()).decimals),
 });
 
 // ===========================================================================
@@ -4931,6 +5384,10 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
       replacesLockedKey: replacing && dealKeyLocked(deal!, await holdsMoney(current!), await wireExpected()),
     });
     if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
+    // After the party check: a purchase deal's existence is its parties' to learn. It has no escrow and holds no money,
+    // so it has no deal address (b2b/lifecycle.ts).
+    const managed = dealAddressRefusal(deal, null, 'KEY');
+    if (managed) return sendRefusal(reply, managed);
   }
   const row = await repo.registerSigningKey({
     // The validated, checksummed record -- never the caller's object. Storing
@@ -5003,13 +5460,19 @@ async function describeRail(network: Network) {
   };
 }
 
-/** What the buyer's deal address holds against what funding the deal takes. */
+/**
+ * What the buyer's deal address holds against what funding the deal takes,
+ * and what the buyer still brings: `shortfall`, less an accepted loan's
+ * principal not paid in yet. Once paid in it is part of `balance`, and
+ * `undisbursed` is 0n, so it is never counted twice (loans/funding-gate.ts).
+ */
 async function fundingPosition(deal: any) {
   const { env, sx } = await dealChain(deal);
   const { toFund } = amountsOf(deal, env.decimals);
   const buyer = deal.buyerId ? await dealKeyAddress(deal.buyerId, deal.id) : null;
   const balance = buyer ? await sx.tokenBalance(buyer) : 0n;
-  return { env, buyer, toFund, balance, shortfall: toFund > balance ? toFund - balance : 0n };
+  // An accepted SettlX loan pays in its principal at funding (loans/disburse.ts): the buyer brings the rest.
+  return { env, buyer, toFund, balance, ...fundingPositionOf(toFund, balance, await loanStore.undisbursedPrincipal(deal.id)) };
 }
 
 async function depositsView(deal: any, decimals: number) {
@@ -5052,7 +5515,10 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
 
 /**
  * Where the deal's funding stands, the rails it can be funded through, and
- * the deposits opened for it. Readable by anyone who can see the deal.
+ * the deposits opened for it. Readable by anyone who can see the deal: an
+ * accepted loan's principal counts as coming only for a viewer who sees the
+ * loan (its buyer, SettlX); the seller and anyone else read the figures as if
+ * there were none (loans/funding-gate.ts depositsFigures).
  */
 app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as any;
@@ -5060,25 +5526,28 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   const pos = await fundingPosition(deal);
+  const deposits = await depositsView(deal, pos.env.decimals);
+  // Still on its way through open deposits: what another rail need not bring.
+  const onItsWay = deposits.filter((d) => d.status !== 'CREDITED').reduce((s, d) => {
+    const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
+    return s + (left > 0n ? left : 0n);
+  }, 0n);
+  const fig = depositsFigures(
+    { toFund: pos.toFund, balance: pos.balance, undisbursed: pos.undisbursed, onItsWay }, seesLoan((req as any).user, deal),
+  );
+  const f = (v: bigint) => ethers.formatUnits(v, pos.env.decimals);
   return reply.send({
     // A public deal is funded on its own chain only.
     rails: await Promise.all(depositNetworksFor(deal, availableRails()).map(describeRail)),
     eraseEnabled: eraseEnabled(),
     buyerAddress: pos.buyer,
     // Still missing once every open deposit has fully arrived: what another rail may bring.
-    missing: await (async () => {
-      const open = (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
-      const onItsWay = open.reduce((s, d) => {
-        const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
-        return s + (left > 0n ? left : 0n);
-      }, 0n);
-      return ethers.formatUnits(pos.shortfall > onItsWay ? pos.shortfall - onItsWay : 0n, pos.env.decimals);
-    })(),
-    needed: ethers.formatUnits(pos.toFund, pos.env.decimals),
-    balance: ethers.formatUnits(pos.balance, pos.env.decimals),
-    shortfall: ethers.formatUnits(pos.shortfall, pos.env.decimals),
+    missing: f(fig.missing),
+    needed: f(fig.needed),
+    balance: f(fig.balance),
+    shortfall: f(fig.shortfall),
     depositFeeBps: Number(DEPOSIT_FEE_BPS),
-    deposits: await depositsView(deal, pos.env.decimals),
+    deposits,
   });
 });
 
@@ -5099,6 +5568,9 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   if (partyOf(u, deal) !== 'BUYER') return reply.code(403).send({ error: 'only the buyer funds the deal' });
+  // A purchase holds no money: its sale's escrow pays the supplier (b2b/lifecycle.ts).
+  const managed = dealAddressRefusal(deal, 'BUYER', 'DEPOSIT');
+  if (managed) return sendRefusal(reply, managed);
   if (deal.state === 'CANCELLED') return reply.code(409).send({ error: 'this deal is cancelled: nothing more can be paid into it' });
   // A fiat deal is funded by wire only, never by a crypto deposit.
   if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
@@ -5266,7 +5738,7 @@ async function dealWire(deal: any, viewer: 'SELLER' | 'BUYER' | null) {
       id: a.id, amount: String(a.amount), issued: a.issued ? ethers.formatUnits(BigInt(a.issued), decimals) : null,
       valueDate: String(a.valueDate), bankRef: a.bankRef, issuedAt: iso(a.issuedAt), createdAt: iso(a.createdAt)!,
     })),
-    orders: orders.map((o) => ({
+    orders: (hidesSellerMoney(viewer, deal.b2bRole) ? orders.filter((o) => o.party === 'BUYER') : orders).map((o) => ({
       id: o.id, party: o.party, purpose: o.purpose, reason: o.reason, milestoneSeq: o.milestoneSeq,
       gross: ethers.formatUnits(BigInt(o.gross), decimals), fee: ethers.formatUnits(BigInt(o.fee), decimals),
       net: baseToMoney(BigInt(o.net), decimals),
@@ -5441,7 +5913,7 @@ async function wireOrderProblem(o: { bankAccountId: string; userId: string; curr
  */
 async function holdForAccount(o: { id: string; dealId: string; party: string }, problem: AccountProblem): Promise<void> {
   if (await repo.setWireOrderState(o.id, 'HELD', 'ACCOUNT')) {
-    await repo.recordAudit(o.dealId, 'system', 'FIAT_WIRE_ORDER_HELD', { orderId: o.id, party: o.party, problem });
+    await repo.recordPartyMoneyAudit(o.dealId, o.party, 'system', 'FIAT_WIRE_ORDER_HELD', { orderId: o.id, party: o.party, problem });
   }
 }
 
@@ -5656,7 +6128,7 @@ app.post('/v1/bank/wire-orders/:id/sent', { preHandler: requireOperator }, async
     return refuse(reply, sentRefusal({ caller: u, bank, order: { status: (now?.status ?? 'SENT') as WireStatus }, problem: changed })
       ?? { status: 409, code: 'WIRE_ORDER_NOT_QUEUED', error: 'this wire order changed meanwhile: reload the desk' });
   }
-  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_SENT', {
+  await repo.recordPartyMoneyAudit(order.dealId, order.party, u.sub, 'FIAT_WIRE_SENT', {
     orderId: order.id, bankRef: parsed.value.bankRef, sentDate: parsed.value.sentDate, net: baseToMoney(BigInt(order.net), decimals),
     // Where it went, as SettlX had verified it (account number masked).
     destination: destinationSnapshot({ ...account, currency: order.currency }),
@@ -5688,7 +6160,7 @@ app.post('/v1/bank/wire-orders/:id/returned', { preHandler: requireOperator }, a
     return refuse(reply, returnedRefusal({ caller: u, bank, order: { status: (now?.status ?? 'RETURNED') as WireStatus } })
       ?? { status: 409, code: 'WIRE_ORDER_NOT_SENT', error: 'this wire order changed meanwhile: reload the desk' });
   }
-  await repo.recordAudit(order.dealId, u.sub, 'FIAT_WIRE_RETURNED', {
+  await repo.recordPartyMoneyAudit(order.dealId, order.party, u.sub, 'FIAT_WIRE_RETURNED', {
     orderId: order.id, bankRef: order.bankRef, attempt: order.attempt, net: baseToMoney(BigInt(order.net), decimals),
   });
   await settleWireOrder(repo, returned, (m, d) => req.log.warn({ d }, m));
@@ -6207,10 +6679,13 @@ app.get('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asyn
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
   const party = partyOf(u, deal);
+  const managed = dealAddressRefusal(deal, party, 'PERMIT');
+  if (managed) return sendRefusal(reply, managed);
   if (chainOf(deal) !== 'securex' || !hotWallet() || !party) return reply.send({ needed: false });
   // The permit is in the deal's token: a fiat deal's address holds its currency's mirror.
   const hw = (await dealChain(deal)).hw!;
-  const kind = permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
+  // A secure back-to-back sale's trader is credited their share of each tranche to their account: a return, as on any secure deal.
+  const kind = deal.privacy === 'PUBLIC' && permitRequired(deal, party, false) ? (party === 'SELLER' ? 'PAYOUT' : 'REFUND') : 'RETURN';
   const holder = await dealKeyAddress(u.userId, deal.id);
   if (!holder) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   if (await canCollect(hw, holder)) return reply.send({ needed: false, kind, address: holder });
@@ -6222,6 +6697,8 @@ app.post('/v1/deals/:id/securex/return-permit', { preHandler: requireAuth }, asy
   const u = (req as any).user;
   const deal = await loadDealForCaller(req, reply, (req.params as any).id);
   if (!deal) return;
+  const managed = dealAddressRefusal(deal, partyOf(u, deal), 'PERMIT');
+  if (managed) return sendRefusal(reply, managed);
   if (chainOf(deal) !== 'securex' || !hotWallet() || !partyOf(u, deal)) return reply.code(409).send({ error: 'this deal has no SecureX account to return to' });
   const hw = (await dealChain(deal)).hw!;
   const holder = await dealKeyAddress(u.userId, deal.id);
@@ -6345,12 +6822,19 @@ app.get('/v1/securex/escrow/:escrowId', { preHandler: requireAuth }, async (req,
   });
 });
 
-/** What withdrawing from my deal address would take, for me to sign. */
-async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown) {
+/**
+ * What withdrawing from my deal address would take, for me to sign. `moving`: the terms, the signature and the
+ * withdrawal itself; the listing (my balance and withdrawals) moves nothing.
+ */
+async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown, moving = true) {
   const u = req.user;
   const { id } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return null;
+  // A pair (b2b/lifecycle.ts): a purchase's addresses hold nothing; the trader's sale address is collected by SettlX,
+  // never withdrawn by the trader, so the trader's amounts never enter the sale's history.
+  const paired = dealAddressRefusal(deal, partyOf(u, deal), moving ? 'WITHDRAW' : 'KEY');
+  if (paired) { sendRefusal(reply, paired); return null; }
   // A public deal's money leaves only as its payouts and refunds, to the
   // stamped wallets on its own chain: never to a destination or rail chosen here.
   if (dealWithdrawalRefused(deal)) {
@@ -6441,7 +6925,8 @@ async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigi
 
 /** My balance on this deal, what each rail can take, the split to propose, and my withdrawals. */
 app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async (req, reply) => {
-  const t = await withdrawalTerms(req, reply);
+  // A listing: the trader of a back-to-back sale still reads their address (its balance says when it may be erased).
+  const t = await withdrawalTerms(req, reply, undefined, false);
   if (!t) return;
   const rows = (await repo.dealWithdrawals(t.deal.id)).filter((w) => w.userId === t.u.userId);
   const f = (x: string | bigint) => ethers.formatUnits(BigInt(x), t.env.decimals);
@@ -6616,7 +7101,8 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
       batchId, permitValue: batchId ? m.total.toString() : null,
     });
     ids.push(row.id);
-    await repo.recordAudit(t.deal.id, t.u.sub, 'WITHDRAWAL_REQUESTED', {
+    // For the withdrawing party (a back-to-back sale's trader never gets here: B2B_SALE_WITHDRAWAL_REFUSED).
+    await repo.recordPartyMoneyAudit(t.deal.id, t.party, t.u.sub, 'WITHDRAWAL_REQUESTED', {
       network: l.network, destination: l.destination, amount: ethers.formatUnits(l.amount, t.env.decimals),
     });
   }
@@ -6711,8 +7197,23 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // A public deal's payout passes through the hot wallet between its
   // collection and its burn (rails/public-payouts.ts): no account's money.
   const publicInFlight = await repo.publicPayoutsInHotWallet();
+  // And the back-to-back carve-outs not paid to a supplier yet (b2b/supplier-pay.ts).
+  const b2bSupplierDue = await repo.b2bSupplierDueInHotWallet();
+  // And loan repayments taken from accounts or collections, not yet moved to the lender wallet (loans/transfers.ts).
+  const loansInFlight = await loanTransfersInFlight();
+  const lw = lenderWallet();
+  const openKeys = await repo.openSecurexDealKeys();
+  // And what was collected from a financed deal's buyer and waits, recorded nowhere, on a loan not seen delivered
+  // (loans/waiting.ts): no account's money until it is credited, refunded or repaid.
+  const undelivered = await dealsWithUndeliveredLoans();
+  const waiting = await returnsWaitingOnLoans({
+    keys: openKeys, undelivered, addressOf: (jwk) => keyAddress(jwk as any),
+    collectedFrom: (address) => collectedFrom(hw, address),
+    recordedAmong: async (refs) => new Set([...await repo.dealReturnRefsAmong(refs), ...await repo.publicCollectRefsAmong(refs)]),
+  });
+  const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bSupplierDue, loansInFlight, loanReturnsWaiting: waiting.amount });
   let onDealAddresses = 0n;
-  for (const k of await repo.openSecurexDealKeys()) {
+  for (const k of openKeys) {
     const a = keyAddress(k.public_key_jwk as any);
     if (a) onDealAddresses += await sx.tokenBalance(a);
   }
@@ -6741,6 +7242,11 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
       inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
       publicPayoutsInHotWallet: f(publicInFlight),
+      b2bSupplierDueInHotWallet: f(b2bSupplierDue),
+      loanRepaymentsInHotWallet: f(loansInFlight),
+      loanReturnsWaitingInHotWallet: f(waiting.amount),
+      // SettlX's own capital, lent to financed deals (loans/lender-wallet.ts): no account's money, never in the check.
+      ...(lw ? { lenderWallet: { address: lw.address, balance: f(await hotBalance(lw)) } } : {}),
       earlierOrigins: f(earlierOrigins),
       // Minted without going through the Issuer (the devnet faucet): backed by nothing.
       mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),
@@ -6750,8 +7256,13 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       noStuckPayouts: stuckAll.length === 0,
       // Not a fault: public payouts held until the party's wallet can receive.
       heldPublicPayouts: heldAll.length,
-      hotWalletEqualsAccounts: inHot === accounts + publicInFlight,
-      hotWalletMinusAccounts: f(inHot - accounts - publicInFlight),
+      hotWalletEqualsAccounts: hotCheck.equal,
+      hotWalletMinusAccounts: f(hotCheck.difference),
+      // Why money in the hot wallet is no account's yet: a financed buyer's returns held until their loan is seen delivered.
+      ...(waiting.transfers ? {
+        hotWalletNote: `${waiting.transfers} collection(s) from financed deals' buyers, ${f(waiting.amount)} in all, wait in the hot wallet, `
+          + 'uncredited and unrefunded, until their loan is seen on the deal address (counted above)',
+      } : {}),
     },
   });
 });
@@ -6786,7 +7297,9 @@ app.post('/v1/rails/withdrawals/:id/retry', { preHandler: requireSettlx }, async
   const w = await repo.withdrawalById((req.params as any).id);
   if (!w || w.status !== 'STUCK') return reply.code(409).send({ error: 'only a stuck payout can be retried' });
   await repo.updateWithdrawal(w.id, { status: 'BURNED', attempts: 0, error: null });
-  await repo.recordAudit(w.dealId, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
+  // For the payout's party: a back-to-back sale's trader's goes to the platform log, never the sale's history.
+  if (w.dealId) await repo.recordPartyMoneyAudit(w.dealId, w.party, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
+  else await repo.recordAudit(null, (req as any).user.sub, 'PAYOUT_RETRY', { withdrawalId: w.id, network: w.network });
   return reply.send({ ok: true });
 });
 
@@ -6864,6 +7377,20 @@ app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async
   if (!action) return reply.code(400).send({ error: `unknown step ${raw}` });
   // Nothing is signed for a release the milestone's inspection has not cleared.
   if (action.kind === 'release' && await inspectionBlocksRelease(reply, id, action.seq)) return;
+  // The supplier's carve-out: the trader's alone to see and sign (spec 2026-11-26 D19); the table comes with it so the
+  // browser checks every figure before signing.
+  if (action.kind === 'rider') {
+    const g = await riderSignGate(party, () => riderTableOf(deal), (detail, message) => req.log.warn({ dealId: id, ...detail }, message));
+    if (!g.ok) return sendRefusal(reply, g.refusal);
+    const { rider } = g;
+    const own = await dealKeyAddress(u.userId, id);
+    if (!own) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+    const { env } = await dealChain(deal);
+    const d = await approvalDeal(deal);
+    const payload = await payloadFor(env, { ...d, buyer: null, seller: own }, action, { rider });
+    const plain = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x)));
+    return reply.send(plain({ payload, address: own, party, rider: { ...rider, decimals: env.decimals } }));
+  }
 
   const own = await dealKeyAddress(u.userId, id);
   if (!own) {
@@ -7343,6 +7870,15 @@ app.post('/v1/securex/deals/:dealId/activate', { preHandler: requireAuth }, asyn
   if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
   const refusal = activateNonceRefusal(nonce);
   if (refusal) return reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
+  // A linked sale's escrow may have been funded outside the engine (DealEscrow.fund is open to anyone holding the
+  // buyer's allowance), so its rider is made sure of here, while the escrow still takes one (spec 2026-11-26 D1):
+  // once Active it never can, and every release would pay the trader the whole tranche. Answered on its own, never
+  // through the catch below, which echoes the relay's message.
+  const riderRefusal = await riderBeforeActivation(
+    async () => securexSettlement(repo, await dealToken(repo, deal)).ensureRider({ ...deal, escrowContractId: dealId }),
+    req.log, deal.id,
+  );
+  if (riderRefusal) return reply.code(riderRefusal.status).send(riderRefusal.body);
   try {
     const { txHash } = await cfg.sx.activateDeal(dealId, NONCE.activate, sigs);
     await repo.recordAudit(deal.id, u.userId, 'SECUREX_DEAL_ACTIVATED', { dealId, txHash });
@@ -7406,6 +7942,11 @@ app.get('/v1/securex/deals/:dealId', { preHandler: requireAuth }, async (req, re
   const cfg = securexOr503(reply);
   if (!cfg) return;
   const { dealId } = req.params as any;
+  // Its parties' addresses, total and what was released: a party's or SettlX's to read, as the relay routes are
+  // (final review M6), never anyone's who learned the escrow id.
+  const deal = await relayedDeal(reply, dealId);
+  if (!deal) return;
+  if (!(await resolveApprover(req, reply, deal, ['SETTLX', 'BUYER', 'SELLER']))) return;
   try {
     const d = await cfg.sx.readDeal(dealId);
     return reply.send({
@@ -7811,6 +8352,8 @@ async function start() {
     };
     await checkEvmTokens(startLog);
     if (securex() && evmRails().length) await checkMirrorDecimals(async () => (await securexEnv()).decimals, startLog);
+    // Warms the decimals cache the release bookkeeping reads (milestoneReleasedDeps); a failure here is retried on use.
+    await securex()?.sx.tokenDecimals().catch(() => null);
     await app.register(cors, {
       origin: ALLOWED_ORIGINS,
       credentials: true,

@@ -274,6 +274,34 @@
       "when": 1793610000000,
       "tag": "0038_fund_top_ups",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1793696400000,
+      "tag": "0039_back_to_back",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793782800000,
+      "tag": "0040_deal_loans",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1793869200000,
+      "tag": "0041_deal_fund_transfer",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1793955600000,
+      "tag": "0042_b2b_carveout",
+      "breakpoints": true
     }
   ]
 }

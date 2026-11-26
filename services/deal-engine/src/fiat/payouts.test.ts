@@ -140,7 +140,8 @@ type Account = { id: string; userId: string; currency: string; verifiedAt: Date 
 /** A fake SecureX in the EUR token, hot wallet and repository: transfers are logged like the token's Transfer events. */
 function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowState = 'Funded') {
   const bal = new Map(Object.entries(balances));
-  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint }> = [];
+  /** `block`: where the transfer was mined; 1 unless a test says otherwise. */
+  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint; block?: number }> = [];
   const rows: WireOrderRow[] = [];
   const audits: Array<{ dealId: string | null; type: string; payload: any }> = [];
   const closed: string[] = [];
@@ -194,7 +195,7 @@ function world(keys: FiatDealKey[], balances: Record<string, bigint>, escrowStat
           transfers.push({ from, ref: `${tx}:0`, tx, amount });
           return tx;
         },
-        collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+        collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ block: 1, ...t })),
       },
     } : null),
     addressOf: (jwk) => String(jwk),
@@ -430,5 +431,43 @@ describe('fiatPayoutsTick', () => {
     await fiatPayoutsTick(w.deps);
     expect(w.rows).toEqual([]);
     expect(w.closed).toEqual(['k-buyer']);
+  });
+});
+
+describe('a public fiat back-to-back sale in the fiat payout pass', () => {
+  it("orders the trader's wire from their sale address as any seller's, and writes it to the platform log, never the sale's", async () => {
+    const w = world([key({ b2b_role: 'SALE' })], { '0xSellerAddr': 1_000_000n });
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.dealId, r.party, r.purpose, r.gross])).toEqual([['d1', 'SELLER', 'PAYOUT', '1000000']]);
+    expect(w.audits.filter((a) => a.type === 'FIAT_PAYOUT_QUEUED').map((a) => [a.dealId, (a.payload as any).saleDealId]))
+      .toEqual([[null, 'd1']]);
+  });
+
+  it("keeps the end buyer's refund on the sale's own history", async () => {
+    const w = world([buyerKey({ b2b_role: 'SALE' })], { '0xBuyerAddr': 500_000n }, 'Refunded');
+    await fiatPayoutsTick(w.deps);
+    expect(w.audits.filter((a) => a.type === 'FIAT_REFUND_QUEUED').map((a) => a.dealId)).toEqual(['d1']);
+  });
+
+  it("writes the trader's dust, an account it waits for, and a conflict on their address to the platform log too", async () => {
+    const dust = world([key({ b2b_role: 'SALE', deal_id: 'd-dust' })], { '0xSellerAddr': 1n });
+    await fiatPayoutsTick(dust.deps);
+    expect(dust.audits.map((a) => [a.dealId, a.type, (a.payload as any).saleDealId])).toEqual([[null, 'FIAT_WIRE_DUST_KEPT', 'd-dust']]);
+    const waiting = world([key({ b2b_role: 'SALE', deal_id: 'd-wait' })], { '0xSellerAddr': 1_000_000n });
+    waiting.accounts.get(SELLER_ACCOUNT)!.verifiedAt = null;
+    await fiatPayoutsTick(waiting.deps);
+    expect(waiting.audits.map((a) => [a.dealId, a.type, (a.payload as any).saleDealId])).toEqual([[null, 'FIAT_PAYOUT_WAITING_FOR_ACCOUNT', 'd-wait']]);
+    const conflict = world([key({ b2b_role: 'SALE', deal_id: 'd-conflict-sale' })], {}, 'Settled');
+    conflict.rows.push({ dealId: 'd-other', collectRef: '0xdup:0' } as WireOrderRow);
+    conflict.transfers.push({ from: '0xSellerAddr', ref: '0xdup:0', tx: '0xdup', amount: 5_000_000n });
+    await fiatPayoutsTick(conflict.deps);
+    expect(conflict.audits.map((a) => [a.dealId, a.type, (a.payload as any).saleDealId])).toEqual([[null, 'FIAT_COLLECT_CONFLICT', 'd-conflict-sale']]);
+    expect(conflict.closed).toEqual([]);
+  });
+
+  it("closes the trader's address once the sale is over and it is empty, as any seller's", async () => {
+    const w = world([key({ b2b_role: 'SALE', state: 'COMPLETED' })], { '0xSellerAddr': 1_000_000n }, 'Settled');
+    await fiatPayoutsTick(w.deps);
+    expect(w.closed).toEqual(['k-seller']);
   });
 });

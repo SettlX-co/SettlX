@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, COUNTRIES } from './api';
 import { bpsOfPercent } from './fee-percent';
-import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey, AdminCurrency, BankPartnerRef } from './api';
+import type { Person, CreatedPerson, ImportResult, AdminFees, FeeKey, AdminCurrency, BankPartnerRef, LendingKey, LendingSettings } from './api';
 import { useTranslation } from 'react-i18next';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
@@ -253,11 +253,11 @@ function Fees() {
   const { t } = useTranslation();
   const toast = useToast();
   const [fees, setFees] = useState<AdminFees | null>(null);
-  const [draft, setDraft] = useState<Record<FeeKey, string>>({ dealFeeSecureBps: '', dealFeePublicBps: '' });
+  const [draft, setDraft] = useState<Record<FeeKey, string>>({ dealFeeSecureBps: '', dealFeePublicBps: '', b2bFeeBps: '' });
   const [busy, setBusy] = useState<FeeKey | ''>('');
   const adopt = (f: AdminFees) => {
     setFees(f);
-    setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100) });
+    setDraft({ dealFeeSecureBps: String(f.dealFeeSecureBps / 100), dealFeePublicBps: String(f.dealFeePublicBps / 100), b2bFeeBps: String(f.b2bFeeBps / 100) });
   };
   useEffect(() => { api.adminFees().then(adopt).catch((e) => toast.error(e.message)); }, []);
 
@@ -298,7 +298,7 @@ function Fees() {
 
   return (
     <section className="panel p-6 space-y-4">
-      <h3 className="text-lg inline-flex items-center gap-2"><Percent size={18} className="text-gold" />{t('admin.fees.title')}</h3>
+      <h3 className="text-lg inline-flex items-center gap-2"><Percent size={18} className="text-gold" />{t('lending.feesTitle')}</h3>
       <p className="text-cream-dim text-sm">{t('admin.fees.hint')}</p>
       {fees === null ? (
         <div className="panel-flat h-10 animate-pulse" />
@@ -306,6 +306,7 @@ function Fees() {
         <div className="space-y-4">
           {row('dealFeeSecureBps', t('admin.fees.secure'), t('admin.fees.secureHint'))}
           {row('dealFeePublicBps', t('admin.fees.public'), t('admin.fees.publicHint'))}
+          {row('b2bFeeBps', t('admin.fees.b2b'), t('admin.fees.b2bHint'))}
           <div>
             <span className="label block mb-1.5">{t('admin.fees.transfer')}</span>
             <p className="text-cream">{fees.transferFeeBps / 100}%</p>
@@ -313,7 +314,60 @@ function Fees() {
           </div>
         </div>
       )}
+      <LendingSettingsRows />
     </section>
+  );
+}
+
+/** The lending limits (deal loans): the most of a price SettlX finances, and the longest term. */
+function LendingSettingsRows() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [s, setS] = useState<LendingSettings | null>(null);
+  const [pct, setPct] = useState('');
+  const [term, setTerm] = useState('');
+  const [busy, setBusy] = useState<LendingKey | ''>('');
+  const adopt = (v: LendingSettings) => { setS(v); setPct(String(v.loanMaxPct / 100)); setTerm(String(v.loanMaxTermDays)); };
+  useEffect(() => { api.lendingSettings().then(adopt).catch((e) => toast.error(e.message)); }, []);
+  if (!s) return null;
+  const pctBps = bpsOfPercent(pct, s.bounds.loanMaxPct.min, s.bounds.loanMaxPct.max);
+  const termOk = /^\d+$/.test(term) && Number(term) >= s.bounds.loanMaxTermDays.min && Number(term) <= s.bounds.loanMaxTermDays.max;
+  const save = async (key: LendingKey, value: number) => {
+    setBusy(key);
+    try { adopt(await api.setLendingSetting(key, value)); toast.success(t('lending.saved')); }
+    catch (e: any) { toast.error(e?.body?.error ?? e.message); }
+    finally { setBusy(''); }
+  };
+  return (
+    <div className="space-y-4 pt-2">
+      <form className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end" onSubmit={(e) => { e.preventDefault(); if (pctBps !== null) void save('loanMaxPct', pctBps); }}>
+        <label className="block">
+          <span className="label block mb-1.5">{t('lending.maxPct')}</span>
+          <span className="flex items-center gap-2">
+            <input className="field w-28" inputMode="decimal" value={pct} aria-invalid={pctBps === null} onChange={(e) => setPct(e.target.value)} />
+            <span className="text-cream-dim text-sm">%</span>
+          </span>
+          <span className={`text-xs mt-1 block ${pctBps === null ? 'text-red-600 dark:text-red-400' : 'text-cream-dim/60'}`}>
+            {pctBps === null ? t('lending.invalidPct', { min: s.bounds.loanMaxPct.min / 100, max: s.bounds.loanMaxPct.max / 100 }) : t('lending.maxPctHint')}
+          </span>
+        </label>
+        <button type="submit" className="btn text-sm" disabled={pctBps === null || pctBps === s.loanMaxPct || busy !== ''}>
+          {busy === 'loanMaxPct' ? <Spinner size={13} /> : t('admin.fees.save')}
+        </button>
+      </form>
+      <form className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end" onSubmit={(e) => { e.preventDefault(); if (termOk) void save('loanMaxTermDays', Number(term)); }}>
+        <label className="block">
+          <span className="label block mb-1.5">{t('lending.maxTerm')}</span>
+          <input className="field w-28" inputMode="numeric" value={term} aria-invalid={!termOk} onChange={(e) => setTerm(e.target.value.replace(/\D/g, ''))} />
+          <span className={`text-xs mt-1 block ${!termOk ? 'text-red-600 dark:text-red-400' : 'text-cream-dim/60'}`}>
+            {!termOk ? t('lending.invalidTerm', { min: s.bounds.loanMaxTermDays.min, max: s.bounds.loanMaxTermDays.max }) : t('lending.maxTermHint')}
+          </span>
+        </label>
+        <button type="submit" className="btn text-sm" disabled={!termOk || Number(term) === s.loanMaxTermDays || busy !== ''}>
+          {busy === 'loanMaxTermDays' ? <Spinner size={13} /> : t('admin.fees.save')}
+        </button>
+      </form>
+    </div>
   );
 }
 

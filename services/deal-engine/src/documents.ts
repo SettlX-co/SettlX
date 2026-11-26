@@ -23,7 +23,10 @@ export interface DocContext {
   totalAmount: string;
   fundingCurrency: string;
   payoutCurrency: string;
+  /** The whole fee the escrow takes: on a back-to-back sale, the base fee and the back-to-back fee together. */
   feeAmount?: string;
+  /** The back-to-back part of `feeAmount`, on a back-to-back sale (b2b/purchase.ts feeLines). */
+  b2bFeeAmount?: string;
   milestones: MilestoneLine[];
   refundDeadline?: Date | null;
   timelockWindowDays: number;
@@ -120,6 +123,19 @@ function labelValue(doc: PDFKit.PDFDocument, label: string, value: string) {
   doc.font('Times-Bold').fontSize(9).fillColor('#555').text(label.toUpperCase());
   doc.font('Times-Roman').fontSize(11).fillColor('#111').text(value || '—');
   doc.moveDown(0.6);
+}
+
+/**
+ * The fee lines a document shows, as [label, value]: the whole fee the escrow takes from the guaranty fund, and on a
+ * back-to-back sale the back-to-back part of it, which its end buyer is told of (the deal page's own fee line). None
+ * without a fee.
+ */
+export function feeRows(c: Pick<DocContext, 'lang' | 'feeAmount' | 'b2bFeeAmount' | 'fundingCurrency'>): Array<[string, string]> {
+  if (!c.feeAmount) return [];
+  const fr = c.lang === 'fr';
+  const rows: Array<[string, string]> = [[fr ? 'Frais de plateforme (à la charge de l\'acheteur)' : 'Platform fee (borne by the buyer)', `${c.feeAmount} ${c.fundingCurrency}`]];
+  if (c.b2bFeeAmount && /[1-9]/.test(c.b2bFeeAmount)) rows.push([fr ? 'dont frais adossés' : 'of which back-to-back fee', `${c.b2bFeeAmount} ${c.fundingCurrency}`]);
+  return rows;
 }
 
 function partyLine(name: string, iso2: string | undefined, lang: Lang): string {
@@ -250,9 +266,7 @@ function renderPurchaseContract(doc: PDFKit.PDFDocument, c: DocContext) {
     [fr ? 'Prix total' : 'Total price', `${c.totalAmount} ${c.fundingCurrency}`],
     [fr ? 'Devise de paiement au vendeur' : 'Seller payout currency', c.payoutCurrency]);
 
-  if (c.feeAmount) {
-    labelValue(doc, fr ? 'Frais de plateforme (à la charge de l\'acheteur)' : 'Platform fee (borne by the buyer)', `${c.feeAmount} ${c.fundingCurrency}`);
-  }
+  for (const [label, value] of feeRows(c)) labelValue(doc, label, value);
 
   doc.moveDown(0.4);
   doc.font('Times-Bold').fontSize(12).fillColor('#111').text(fr ? 'Échéancier de livraison et de paiement' : 'Delivery and payment schedule');

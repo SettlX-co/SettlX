@@ -83,6 +83,7 @@ export function depositNetworksFor<N extends string>(deal: { privacy?: string | 
 const PERMIT_REFUSAL = {
   SELLER: { code: 'PAYOUT_PERMIT_REQUIRED' },
   BUYER: { code: 'REFUND_PERMIT_REQUIRED' },
+  B2B_SALE: { code: 'B2B_RETURN_PERMIT_REQUIRED' },
 } as const;
 export type PermitCode = (typeof PERMIT_REFUSAL)[keyof typeof PERMIT_REFUSAL]['code'];
 
@@ -92,14 +93,19 @@ export type PermitCode = (typeof PERMIT_REFUSAL)[keyof typeof PERMIT_REFUSAL]['c
  * by wire): the hot wallet must be allowed to collect from the address first
  * (the one-time permit, signed with the party's key vault). The seller gives
  * it when accepting (payout), the buyer when approving funding (refund).
+ * The trader of a back-to-back sale, secure or public, gives it when
+ * accepting too: SettlX's collection is the only way the trader's share
+ * leaves the sale address, so the trader's amounts never enter the sale's
+ * history, which the end buyer reads (spec 2026-11-26 D15).
  * `collectable` is whether the hot wallet already may. Null when nothing is
  * missing.
  */
 export function permitRequired(
-  deal: { privacy?: string | null; rail?: string | null }, party: 'BUYER' | 'SELLER', collectable: boolean,
+  deal: { privacy?: string | null; rail?: string | null; b2bRole?: string | null }, party: 'BUYER' | 'SELLER', collectable: boolean,
 ): PermitCode | null {
-  if (deal.privacy !== 'PUBLIC' || collectable) return null;
-  return PERMIT_REFUSAL[party].code;
+  if (collectable) return null;
+  if (deal.privacy === 'PUBLIC') return PERMIT_REFUSAL[party].code;
+  return party === 'SELLER' && deal.b2bRole === 'SALE' ? PERMIT_REFUSAL.B2B_SALE.code : null;
 }
 
 /**

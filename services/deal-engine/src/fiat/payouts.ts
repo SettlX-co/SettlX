@@ -1,3 +1,4 @@
+import { moneyAuditTarget } from '../b2b/view';
 import { refundReason, type PublicDealKey, type RefundReason } from '../rails/public-payouts';
 import { wireOrderAmounts } from './amounts';
 
@@ -31,6 +32,12 @@ import { wireOrderAmounts } from './amounts';
  * transfer itself (`tx:logIndex`, read back from the chain, unique in the
  * database), so a crash between collecting and recording is repaired on the
  * next pass, and a collection never becomes two orders.
+ *
+ * A back-to-back sale's seller address is the trader's, collected and wired
+ * as any seller's: the escrow paid the supplier's share straight to the
+ * collection address (DealEscrow rider). Its payout events are written to the
+ * platform log, never to the sale, whose history the end buyer reads
+ * (b2b/view.ts moneyAuditTarget).
  */
 
 export type WirePurpose = 'PAYOUT' | 'REFUND';
@@ -152,7 +159,10 @@ export interface FiatDealKey extends PublicDealKey {
  * by SYSTEM_SENT; any other QUEUED or HELD, attempt 0, sent by nobody yet.
  */
 export interface WireOrderRow {
-  dealId: string; bankId: string; currency: string; party: 'SELLER' | 'BUYER'; userId: string; bankAccountId: string;
+  dealId: string; bankId: string; currency: string;
+  /** SUPPLIER: a back-to-back supplier's share of a sale's tranche, on the purchase deal (b2b/writers.ts). */
+  party: 'SELLER' | 'BUYER' | 'SUPPLIER';
+  userId: string; bankAccountId: string;
   purpose: WirePurpose; reason: RefundReason | null; milestoneSeq: number | null;
   gross: string; fee: string; net: string; status: 'QUEUED' | 'HELD' | 'SENT'; heldReason: HeldReason | null;
   attempt: number; sentBy: string | null; collectRef: string; collectTx: string;
@@ -187,8 +197,8 @@ export interface FiatPayoutDeps {
       address: string;
       canCollect(owner: string): Promise<boolean>;
       collect(from: string, amount: bigint): Promise<string>;
-      /** Every transfer from `from` into the hot wallet in this token, keyed `tx:logIndex`. */
-      collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint }>>;
+      /** Every transfer from `from` into the hot wallet in this token, keyed `tx:logIndex`, with the block it was mined in. */
+      collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint; block: number }>>;
     };
   } | null>;
   /** The deal address a key controls. */
@@ -248,9 +258,14 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
         const address = deps.addressOf(k.public_key_jwk);
         return address ? [{ key: k, party, address }] : [];
       });
+      // A party's money event, where moneyAuditTarget puts it: a back-to-back sale's trader's on the platform log.
+      const audited = (party: string, type: string, payload: Record<string, unknown>) => {
+        const t = moneyAuditTarget(dealId, head.b2b_role, party);
+        return repo.recordAudit(t.dealId, 'system', type, { ...payload, ...t.extra });
+      };
       const alarm = (ref: string, party: string, detail: Record<string, unknown>) => once(`conflict:${dealId}:${ref}`, () => {
         log('fiat payout: ALARM, a collection from this deal address is already another deal\'s wire order; not recorded, address kept open', { dealId, ref, ...detail });
-        void repo.recordAudit(dealId, 'system', 'FIAT_COLLECT_CONFLICT', { ref, party, ...detail }).catch(() => {});
+        void audited(party, 'FIAT_COLLECT_CONFLICT', { ref, party, ...detail }).catch(() => {});
       });
       /** The stamped account and why it cannot be paid now (null: it can). */
       const stampedProblem = async (accountId: string, owner: string) =>
@@ -299,22 +314,23 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           known.add(t.ref);
           if (dust) {
             // Burned by the pass (fiat/runtime.ts settleWireOrder), as any sent order.
-            await repo.recordAudit(dealId, 'system', 'FIAT_WIRE_DUST_KEPT', { orderId: inserted, gross: a.gross.toString() });
+            await audited(p.party, 'FIAT_WIRE_DUST_KEPT', { orderId: inserted, gross: a.gross.toString() });
             continue;
           }
           queued++;
-          await repo.recordAudit(dealId, 'system', p.party === 'SELLER' ? 'FIAT_PAYOUT_QUEUED' : 'FIAT_REFUND_QUEUED', {
+          await audited(p.party, p.party === 'SELLER' ? 'FIAT_PAYOUT_QUEUED' : 'FIAT_REFUND_QUEUED', {
             bankAccountId, gross: a.gross.toString(), net: a.net.toString(), status: problem ? 'HELD' : 'QUEUED', collectTx: t.tx,
           });
         }
         return unrecorded;
       };
+
+      const seller = parties.find((p) => p.party === 'SELLER');
+      const buyer = parties.find((p) => p.party === 'BUYER');
       const unrecorded = new Map<string, number>();
       for (const p of parties) unrecorded.set(p.address, await recordCollected(p));
 
       const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
-      const seller = parties.find((p) => p.party === 'SELLER');
-      const buyer = parties.find((p) => p.party === 'BUYER');
       // Read before the balances: what the buyer's address may still be
       // issued is judged against this when it closes (buyerKeyMayClose).
       const reading = buyer ? await repo.arrivalReading(dealId) : null;
@@ -341,7 +357,7 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           // again every pass, and the deal is marked once.
           once(`waiting:${dealId}:${m.party}:${problem}`, () => {
             log('fiat payout: the stamped bank account cannot be paid now; left on the deal address', { dealId, party: m.party, problem });
-            void repo.recordAudit(dealId, 'system', 'FIAT_PAYOUT_WAITING_FOR_ACCOUNT', { party: m.party, problem }).catch(() => {});
+            void audited(m.party, 'FIAT_PAYOUT_WAITING_FOR_ACCOUNT', { party: m.party, problem }).catch(() => {});
           });
           continue;
         }

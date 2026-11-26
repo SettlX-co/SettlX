@@ -82,6 +82,44 @@ export const TOP_UP_BUFFER_TYPES: TypedTypes = {
   ],
 };
 
+/** The seller approving a deal's rider (DealEscrow.setRider): a payee and the table of carve-outs, as one hash. */
+export const APPROVE_RIDER_TYPES: TypedTypes = {
+  ApproveRider: [
+    { name: 'dealId', type: 'bytes32' },
+    { name: 'payee', type: 'address' },
+    { name: 'tableHash', type: 'bytes32' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+};
+
+/** DealEscrow.MAX_RIDER_ENTRIES: the most release nonces a rider may name. */
+export const MAX_RIDER_ENTRIES = 99;
+
+/** A rider table the escrow would refuse. Thrown before anything is sent, so a bad table never costs a transaction. */
+export class RiderTableError extends Error {
+  readonly code = 'RIDER_TABLE';
+  constructor(message: string) {
+    super(message);
+    this.name = 'RiderTableError';
+  }
+}
+
+/** The escrow's own table rules (setRider), checked ahead of it: 1 to 99 entries, paired, no zero amount, no repeated nonce, a real payee. */
+export function assertRiderTable(payee: string, nonces: bigint[], amounts: bigint[]): void {
+  if (payee === ethers.ZeroAddress) throw new RiderTableError('the rider needs a payee');
+  if (nonces.length !== amounts.length) throw new RiderTableError('the rider names a different number of nonces and amounts');
+  if (nonces.length === 0 || nonces.length > MAX_RIDER_ENTRIES) {
+    throw new RiderTableError(`a rider has 1 to ${MAX_RIDER_ENTRIES} entries, not ${nonces.length}`);
+  }
+  if (amounts.some((a) => a <= 0n)) throw new RiderTableError('a rider carve-out must be more than zero');
+  if (new Set(nonces).size !== nonces.length) throw new RiderTableError('a rider names a release nonce twice');
+}
+
+/** keccak256(abi.encode(uint256[] nonces, uint256[] amounts)): the table as DealEscrow.setRider hashes it. */
+export function riderTableHash(nonces: bigint[], amounts: bigint[]): string {
+  return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['uint256[]', 'uint256[]'], [nonces, amounts]));
+}
+
 /**
  * The tag of each operation's nonce domain on DealEscrow: its struct's
  * typehash, keccak256 of the type string, which the contract exposes as a
@@ -103,6 +141,7 @@ export const ESCROW_OP = {
   ChargeBuffer: '0x08e4ff3be0480802e337c29bb52fb20a6ab32ef97b0c1d36262ca7acf833b945',
   TopUpBuffer: '0x8015f852b1beb754b8b06ad4b2d8513fdf89ec3a8e52c49a50b362cede8d8703',
   DestroyShare: '0x5a7649751dfe999bf14e85a0e9fb465639d918de0776153c451a709c81fb808c',
+  ApproveRider: '0xcadfd7defcb4b07385ab3897ad352769f16368c61ea156006c24fbcd45542481',
 } as const;
 
 /** An operation whose nonces the escrow keeps in a domain of their own, named by its struct. */
@@ -186,6 +225,12 @@ export function topUpBufferPayload(
   return { domain: escrowDomain(chainId, escrow), types: TOP_UP_BUFFER_TYPES, value: { dealId, amount, nonce } };
 }
 
+export function riderPayload(
+  chainId: bigint | number, escrow: string, dealId: string, payee: string, tableHash: string, nonce: bigint,
+): TypedPayload {
+  return { domain: escrowDomain(chainId, escrow), types: APPROVE_RIDER_TYPES, value: { dealId, payee, tableHash, nonce } };
+}
+
 export function permitPayload(
   chainId: bigint | number, token: string, tokenName: string,
   owner: string, spender: string, value: bigint, nonce: bigint, deadline: bigint,
@@ -213,6 +258,7 @@ export function assertMatchesCore(core: {
   CHARGE_BUFFER_TYPES?: unknown;
   DESTROY_TYPES?: unknown;
   TOP_UP_BUFFER_TYPES?: unknown;
+  APPROVE_RIDER_TYPES?: unknown;
 }): void {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   if (core.ESCROW_DOMAIN_NAME !== ESCROW_DOMAIN_NAME) {
@@ -245,5 +291,8 @@ export function assertMatchesCore(core: {
   }
   if (!same(core.TOP_UP_BUFFER_TYPES, TOP_UP_BUFFER_TYPES)) {
     throw new Error(`TopUpBuffer struct drifted from @securex/core: ${JSON.stringify(core.TOP_UP_BUFFER_TYPES)}`);
+  }
+  if (!same(core.APPROVE_RIDER_TYPES, APPROVE_RIDER_TYPES)) {
+    throw new Error(`ApproveRider struct drifted from @securex/core: ${JSON.stringify(core.APPROVE_RIDER_TYPES)}`);
   }
 }

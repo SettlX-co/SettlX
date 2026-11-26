@@ -1,5 +1,5 @@
 import {
-  planPublicMoves, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicDealKey, type PublicPayoutDeps, type PublicPayoutRow, type PublicPlanInput,
+  isPublicPurpose, planPublicMoves, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicDealKey, type PublicPayoutDeps, type PublicPayoutRow, type PublicPlanInput,
 } from './public-payouts';
 import { withdrawNet } from './fees';
 
@@ -15,6 +15,13 @@ function input(over: Partial<PublicPlanInput> = {}, deal: Partial<PublicPlanInpu
     sellerBalance: 0n, buyerBalance: 0n, buyerStillFunding: false, ...over,
   };
 }
+
+describe('isPublicPurpose', () => {
+  it("is a public deal's payout or refund, or a back-to-back supplier's wallet payout, and never an account withdrawal", () => {
+    expect(['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER', 'ACCOUNT', null, undefined].map(isPublicPurpose))
+      .toEqual([true, true, true, false, false, false]);
+  });
+});
 
 describe('planPublicMoves', () => {
   it('pays everything on the seller deal address to the payout wallet, on the deal chain', () => {
@@ -92,14 +99,17 @@ const buyerKey = (over: Partial<PublicDealKey> = {}) => key({ id: 'k-buyer', sub
 /** A fake SecureX, hot wallet and repository: transfers are logged like the token's Transfer events. */
 function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowState = 'Funded') {
   const bal = new Map(Object.entries(balances));
-  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint }> = [];
+  /** `block`: where the transfer was mined; 1 unless a test says otherwise. */
+  const transfers: Array<{ from: string; ref: string; tx: string; amount: bigint; block?: number }> = [];
   const rows: PublicPayoutRow[] = [];
-  const audits: Array<{ type: string; payload: any }> = [];
+  const audits: Array<{ dealId: string | null; type: string; payload: any }> = [];
   const closed: string[] = [];
   const calls: string[] = [];
   const permitted = new Set(['0xSellerAddr', '0xBuyerAddr']);
   /** account_entries refs of kind DEAL_RETURN. */
   const dealReturns = new Set<string>();
+  /** Collect refs another deal's loan repayment holds (loan_repayments PUBLIC_RETURN), with that deal. */
+  const loanHeld = new Map<string, { dealId: string; heldBy: 'LOAN_REPAYMENT' }>();
   const deps: PublicPayoutDeps = {
     repo: {
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
@@ -109,10 +119,13 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
         rows.push(row);
         return true;
       },
-      collectRefOwner: async (ref) => rows.find((r) => r.collectRef === ref)?.dealId ?? null,
+      collectRefOwner: async (ref) => {
+        const row = rows.find((r) => r.collectRef === ref);
+        return row ? { dealId: row.dealId, heldBy: 'PUBLIC_PAYOUT' as const } : loanHeld.get(ref) ?? null;
+      },
       dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
-      recordAudit: async (_d, _a, type, payload) => { audits.push({ type, payload }); },
+      recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
     },
     sx: {
       tokenBalance: async (a) => bal.get(a) ?? 0n,
@@ -129,7 +142,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
         transfers.push({ from, ref: `${tx}:0`, tx, amount });
         return tx;
       },
-      collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+      collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ block: 1, ...t })),
     },
     addressOf: (jwk) => String(jwk),
     canReceive: async () => true,
@@ -137,7 +150,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
     log: () => {},
     now: () => 1_000_000_000_000,
   };
-  return { deps, bal, transfers, rows, audits, closed, calls, permitted, dealReturns };
+  return { deps, bal, transfers, rows, audits, closed, calls, permitted, dealReturns, loanHeld };
 }
 const collects = (calls: string[]) => calls.filter((c) => c.startsWith('collect'));
 
@@ -329,6 +342,103 @@ describe('publicPayoutsTick', () => {
     w.deps.hotWallet = null;
     expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
   });
+
+  it("takes what a financed deal's buyer gets back for the loan first, and refunds only the rest", async () => {
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900n }, 'Funded');
+    const repaid: Array<[string, string, bigint, string]> = [];
+    w.deps.loans = {
+      repayFromReturn: async (dealId, ref, amount, address) => { repaid.push([dealId, ref, amount, address]); return 600n; },
+      collectRefsRepaid: async () => [],
+    };
+    await publicPayoutsTick(w.deps);
+    expect(repaid).toHaveLength(1);
+    expect(repaid[0][2]).toBe(900n);
+    // The loan is checked against the buyer's own deal address.
+    expect(repaid[0][3]).toBe('0xBuyerAddr');
+    expect(w.rows.map((r) => [r.purpose, r.gross, r.collectRef])).toEqual([['PUBLIC_REFUND', '300', repaid[0][1]]]);
+    expect(w.rows[0].fee).toBe((300n - withdrawNet(300n)).toString());
+    expect(w.rows[0].net).toBe(withdrawNet(300n).toString());
+    expect(w.audits.find((a) => a.type === 'PUBLIC_REFUND_QUEUED')?.payload.gross).toBe('300');
+  });
+
+  it('writes no refund row when the whole return went to the loan, and does not try again', async () => {
+    // 'Funded' keeps the deal's keys open, so the second pass reads the collection again.
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900n }, 'Funded');
+    const fully = new Set<string>();
+    let calls = 0;
+    w.deps.loans = {
+      repayFromReturn: async (_d, ref) => { calls++; fully.add(ref); return 900n; },
+      collectRefsRepaid: async () => [...fully],
+    };
+    await publicPayoutsTick(w.deps);
+    await publicPayoutsTick(w.deps);
+    expect(w.rows).toEqual([]);
+    expect(calls).toBe(1);
+  });
+
+  it("never sends a seller's payout to the loan", async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000n });
+    const repaid: string[] = [];
+    w.deps.loans = { repayFromReturn: async (_d, ref) => { repaid.push(ref); return 0n; }, collectRefsRepaid: async () => [] };
+    await publicPayoutsTick(w.deps);
+    expect(repaid).toEqual([]);
+    expect(w.rows.map((r) => r.purpose)).toEqual(['PUBLIC_PAYOUT']);
+  });
+
+  it("leaves a buyer's collection unrecorded, and the address open, while its loan cannot be repaid yet; the seller is still paid", async () => {
+    const w = world([key({ state: 'CANCELLED', deal_id: 'dW' }), buyerKey({ state: 'CANCELLED', deal_id: 'dW' })], { '0xBuyerAddr': 900n, '0xSellerAddr': 50n }, 'Refunded');
+    const logs: string[] = [];
+    w.deps.log = (m) => { logs.push(m); };
+    let wait = true;
+    w.deps.loans = {
+      repayFromReturn: async () => (wait ? 'waiting' : 100n),
+      collectRefsRepaid: async () => [],
+    };
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.purpose, r.gross])).toEqual([['PUBLIC_PAYOUT', '50']]);
+    expect(w.closed).toEqual(['k-seller']);
+    expect(logs.filter((m) => /waits on its loan/.test(m))).toHaveLength(1);
+    wait = false;
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.purpose, r.gross])).toEqual([['PUBLIC_PAYOUT', '50'], ['PUBLIC_REFUND', '800']]);
+    expect(w.closed).toEqual(['k-seller', 'k-buyer']);
+  });
+
+  it('says a repayment that failed failed, not that it waits on its loan, and keeps that collection unrecorded', async () => {
+    const w = world([key({ deal_id: 'dE' }), buyerKey({ deal_id: 'dE' })], { '0xBuyerAddr': 900n }, 'Funded');
+    const logs: string[] = [];
+    w.deps.log = (m) => { logs.push(m); };
+    w.deps.loans = { repayFromReturn: async () => { throw new Error('connection reset'); }, collectRefsRepaid: async () => [] };
+    await publicPayoutsTick(w.deps);
+    expect(w.rows).toEqual([]);
+    expect(logs.some((m) => /waits on its loan/.test(m))).toBe(false);
+    expect(logs.some((m) => /repaying the loan from a collection failed/.test(m))).toBe(true);
+  });
+
+  it("never repays a loan from a collection that is already another deal's payout: one address shared by two deals", async () => {
+    const w = world([key(), buyerKey()], {}, 'Funded');
+    w.transfers.push({ from: '0xBuyerAddr', ref: '0xshared:0', tx: '0xshared', amount: 900n });
+    w.rows.push({ dealId: 'd-other', collectRef: '0xshared:0' } as PublicPayoutRow);
+    let asked = 0;
+    w.deps.loans = { repayFromReturn: async () => { asked++; return 900n; }, collectRefsRepaid: async () => [] };
+    await publicPayoutsTick(w.deps);
+    expect(asked).toBe(0);
+    expect(w.rows.filter((r) => r.dealId === 'd1')).toEqual([]);
+    expect(w.audits.map((a) => [a.type, a.payload.ref, a.payload.heldBy])).toEqual([['PUBLIC_COLLECT_CONFLICT', '0xshared:0', 'PUBLIC_PAYOUT of another deal']]);
+  });
+
+  it("never pays a seller out of a collection another deal's loan took in full: it has no payout row, and the alarm names the loan", async () => {
+    // Deal d1's seller address is shared with deal dA's financed buyer, whose loan took this collection whole.
+    const w = world([key({ state: 'CANCELLED' }), buyerKey({ state: 'CANCELLED' })], {}, 'Refunded');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xfull:0', tx: '0xfull', amount: 900n });
+    w.loanHeld.set('0xfull:0', { dealId: 'dA', heldBy: 'LOAN_REPAYMENT' });
+    await publicPayoutsTick(w.deps);
+    expect(w.rows).toEqual([]);
+    expect(w.audits.map((a) => [a.type, a.payload.ref, a.payload.party, a.payload.heldBy, a.payload.otherDealId]))
+      .toEqual([['PUBLIC_COLLECT_CONFLICT', '0xfull:0', 'SELLER', 'a loan repayment of another deal', 'dA']]);
+    // Kept open for an operator: the deal is over and the address empty, but a collection from it is unaccounted for.
+    expect(w.closed).toEqual(['k-buyer']);
+  });
 });
 
 describe('publicWalletReceives', () => {
@@ -360,5 +470,50 @@ describe('public payout references', () => {
     expect(publicRedemptionSeed('0xa:0')).not.toBe(publicRedemptionSeed('0xa:1'));
     expect(publicPayoutNonce('0xa:0')).toBe(publicPayoutNonce('0xa:0'));
     expect(publicPayoutNonce('0xa:0') < 2n ** 64n).toBe(true);
+  });
+});
+
+describe('a public back-to-back sale in the public payout pass', () => {
+  it("pays the trader's sale address out to their wallet as any seller's, and writes that payout to the platform log, never the sale's", async () => {
+    const w = world([key({ b2b_role: 'SALE' })], { '0xSellerAddr': 100_000n });
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.party, r.purpose, r.gross])).toEqual([['SELLER', 'PUBLIC_PAYOUT', '100000']]);
+    expect(w.audits.filter((a) => a.type === 'PUBLIC_PAYOUT_QUEUED').map((a) => [a.dealId, (a.payload as any).saleDealId]))
+      .toEqual([[null, 'd1']]);
+  });
+
+  it("keeps the end buyer's refund on the sale's own history", async () => {
+    const w = world([buyerKey({ b2b_role: 'SALE' })], { '0xBuyerAddr': 50_000n }, 'Refunded');
+    await publicPayoutsTick(w.deps);
+    expect(w.audits.filter((a) => a.type === 'PUBLIC_REFUND_QUEUED').map((a) => a.dealId)).toEqual(['d1']);
+  });
+
+  it("writes a trader's blocked payout and a conflict on their address to the platform log too", async () => {
+    const blocked = world([key({ b2b_role: 'SALE', deal_id: 'd-sale-blocked' })], { '0xSellerAddr': 100_000n });
+    blocked.deps.canReceive = async () => false;
+    await publicPayoutsTick(blocked.deps);
+    expect(blocked.audits.map((a) => [a.dealId, a.type, (a.payload as any).saleDealId])).toEqual([[null, 'PUBLIC_PAYOUT_BLOCKED', 'd-sale-blocked']]);
+    const conflict = world([key({ b2b_role: 'SALE', deal_id: 'd-conflict-sale' })], {}, 'Settled');
+    conflict.rows.push({ dealId: 'd-other', collectRef: '0xdup:0' } as PublicPayoutRow);
+    conflict.transfers.push({ from: '0xSellerAddr', ref: '0xdup:0', tx: '0xdup', amount: 5n });
+    await publicPayoutsTick(conflict.deps);
+    expect(conflict.audits.map((a) => [a.dealId, a.type, (a.payload as any).saleDealId])).toEqual([[null, 'PUBLIC_COLLECT_CONFLICT', 'd-conflict-sale']]);
+    // The collection another deal holds is never paid again, and the address stays open for an operator.
+    expect(conflict.closed).toEqual([]);
+  });
+
+  it("never repays the end buyer's loan from the trader's money: only the buyer's returns go to it", async () => {
+    const w = world([key({ b2b_role: 'SALE' }), buyerKey({ b2b_role: 'SALE' })], { '0xSellerAddr': 1_000n });
+    const repaid: string[] = [];
+    w.deps.loans = { repayFromReturn: async (_d, ref) => { repaid.push(ref); return 0n; }, collectRefsRepaid: async () => [] };
+    await publicPayoutsTick(w.deps);
+    expect(repaid).toEqual([]);
+    expect(w.rows.map((r) => [r.party, r.purpose, r.gross])).toEqual([['SELLER', 'PUBLIC_PAYOUT', '1000']]);
+  });
+
+  it("closes the trader's address once the sale is over and it is empty, as any seller's", async () => {
+    const w = world([key({ b2b_role: 'SALE', state: 'COMPLETED' })], { '0xSellerAddr': 1_000n }, 'Settled');
+    await publicPayoutsTick(w.deps);
+    expect(w.closed).toEqual(['k-seller']);
   });
 });

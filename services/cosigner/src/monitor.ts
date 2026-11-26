@@ -79,8 +79,8 @@ import { DEFAULT_MAX_HEAD_AGE_SECS } from './config';
  * A watch-only monitor (a guardian's second watcher) has no audit log of
  * what the co-signer signed, so it cannot tell a co-signed proposal from one
  * the co-signer never saw: it pages every proposal at low priority, marked
- * "co-signature not checked (watch-only)". Everything else pages as above,
- * and so does an execution: low priority, marked "co-signature not checked (watch-only)".
+ * "Co-signed by us: not checked (watch-only)". Everything else pages as above,
+ * and so does an execution: low priority, marked "Co-signed by us: not checked (watch-only)".
  *
  * Liveness: after every pass in which every watch was healthy, the monitor
  * pings HEARTBEAT_URL, a dead-man check that pages when the pings stop. A
@@ -227,8 +227,14 @@ export function ticker(name: string, step: () => Promise<boolean>, page: Page, m
       }
     }
     try {
-      if (problem && !paged) { await page(`${name} monitor stalled: ${problem}`, true); paged = true; }
-      else if (!problem && paged) { await page(`${name} monitor recovered`, true); paged = false; }
+      if (problem && !paged) {
+        await page(`${name} monitor stalled: ${problem}. Until it recovers nobody is watching ${name}, and the heartbeat stops. `
+          + actionNeeded(STALLED_ADVICE), true);
+        paged = true;
+      } else if (!problem && paged) {
+        await page(`${name} monitor recovered: it is watching ${name} again. The pages that follow cover the gap; read them.`, true);
+        paged = false;
+      }
     } catch (e) {
       console.error(`${name} stall page not delivered:`, e instanceof Error ? e.message : e);
     }
@@ -272,10 +278,31 @@ const fmt = (v: unknown): string => {
   if (v && typeof v === 'object') return `{${Object.entries(v).map(([k, x]) => `${k}: ${fmt(x)}`).join(', ')}}`;
   return String(v);
 };
-const when = (seconds: unknown) => {
+/** A unix time as "2026-11-26 16:12:48 UTC" (a value that is not a time is printed as it is). */
+export const when = (seconds: unknown) => {
   const n = Number(seconds);
-  return Number.isFinite(n) ? new Date(n * 1000).toISOString() : String(seconds);
+  return Number.isFinite(n) ? `${new Date(n * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC` : String(seconds);
 };
+
+/** The reserve token a chain's pages talk about: its decimals and the symbol its amounts are shown with. */
+export interface TokenFormat { decimals: number; symbol: string }
+/** EVM chains' reserve token: 6 decimals, shown as USDC (EvmWatch.decimals / symbol default to this). */
+export const EVM_TOKEN: TokenFormat = { decimals: 6, symbol: 'USDC' };
+/** Stellar's reserve asset: 7 decimals, shown as USDC (StellarWatch.decimals / symbol default to this). */
+export const STELLAR_TOKEN: TokenFormat = { decimals: 7, symbol: 'USDC' };
+
+/** A base-unit amount as a plain decimal, trailing zeros trimmed: 60000000 at 6 decimals is "60", 50016439 is "50.016439". */
+export function trimmedUnits(value: bigint, decimals: number): string {
+  return ethers.formatUnits(value, decimals).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+}
+
+/** "60 USDC (60000000 base units)": the amount in tokens, and the raw base units beside it so it can be matched with the chain. */
+export function tokenAmount(value: bigint, token: TokenFormat = EVM_TOKEN): string {
+  return `${trimmedUnits(value, token.decimals)} ${token.symbol} (${value} base units)`;
+}
+
+/** An address with its role: "the escrow 0x...", "vault 0x...", "unknown address 0x...". The address is always whole, so it can be copied. */
+const named = (role: string | null, address: string) => `${role ?? 'unknown address'} ${address}`;
 
 // ---------------- EVM ----------------
 
@@ -333,7 +360,7 @@ export const UNKNOWN_SENDER_PAGES = 5;
  * owed: it is kept and sent by the next flush.
  */
 export type UnknownSenders = ReturnType<typeof unknownSenders>;
-export function unknownSenders(page: Page, chain: string) {
+export function unknownSenders(page: Page, chain: string, token: TokenFormat = EVM_TOKEN) {
   let paged = 0; let more = 0; let total = 0n; let unread = 0;
   const plural = (n: number) => (n === 1 ? 'transfer' : 'transfers');
   return {
@@ -344,13 +371,20 @@ export function unknownSenders(page: Page, chain: string) {
     },
     async flush(): Promise<void> {
       if (more > 0) {
-        await page(`${chain}: ${more} more ${plural(more)} from unknown senders to vaults this pass, totalling ${total}`
-          + `${unread > 0 ? ` (excluding ${unread} ${plural(unread)} whose amount could not be read)` : ''}; see the chain`, true);
+        await page(`${chain}: ${more} more ${plural(more)} from unknown senders into watched vaults this pass (only the first ${UNKNOWN_SENDER_PAGES} `
+          + `are paged one by one), totalling ${tokenAmount(total, token)}`
+          + `${unread > 0 ? ` (excluding ${unread} ${plural(unread)} whose amount could not be read)` : ''}. ${actionNeeded(RECEIVED_ADVICE)} `
+          + 'The chain explorer lists every one of these transfers.', true);
       }
       paged = 0; more = 0; total = 0n; unread = 0;
     },
   };
 }
+/** Said with every stall: nobody is watching the chain until the recovery page (runbook §8, the monitor itself). */
+export const STALLED_ADVICE = 'check the chain RPC and the co-signer host (runbook §8), and until the recovered page arrives have a guardian watch the contracts on the chain explorer';
+/** Said with every transfer of the float out of the payout above the alert threshold (runbook §8). */
+export const FLOAT_ADVICE = 'tie it to a redemption the deal-engine made, a planned park or an announced drain; if you cannot, '
+  + 'a guardian pauses the payout and the Safe then revokes the key that moved it (runbook §8)';
 /** Said with every receipt from a sender that is not the escrow, the payout or a vault (runbook §8). */
 export const RECEIVED_ADVICE = 'a stranger funding a vault is not expected: investigate the sender (runbook §8)';
 /** Said with every vault cancel (runbook §4.4). */
@@ -403,12 +437,36 @@ const ROLES = new Map<string, string>([
     .map((r) => [ethers.id(r), r] as [string, string]),
 ]);
 
-/** null: a watch-only monitor, which cannot know. */
-const signedBy = (ours: boolean | null) => (ours === null ? ' -- co-signature not checked (watch-only)' : ours ? '' : ' -- NOT co-signed by us');
+/** Said with every vault proposal the co-signer did not sign: two other owners proposed it (runbook §4.2, §8). */
+export const PROPOSED_ADVICE = 'two other owners proposed this move without the co-signer, which should never happen unattended: '
+  + 'unless it is an announced manual move, the cold key cancels it, and two guardians declare the destination before it runs (runbook §4.2)';
+/** Said with every vault proposal or execution a watch-only monitor cannot check against the co-signer's audit log (runbook §8, §9). */
+export const WATCH_ONLY_ADVICE = "Compare with the co-signer's own page for the same proposal id: if that one is routine, this is routine; "
+  + 'if there is none and nobody announced the move, treat it as not co-signed (runbook §8).';
+/** Said with every urgent registry, factory, payout or escrow event that has no advice of its own (runbook §8). */
+export const CHECK_ANNOUNCED_ADVICE = 'check that it was planned and announced (runbook §8)';
+/** Said with every rescue event on a vault: rescues are manual incident procedures (runbook §4.2). */
+export const RESCUE_ADVICE = 'a rescue is a manual incident procedure the co-signer never signs: unless it was announced, a guardian vetoes its target (runbook §4.2)';
 
-function describe(ev: ethers.LogDescription): string {
+/**
+ * How a page ends. `ours` is whether the co-signer signed the proposal: true is routine, false is urgent
+ * with `advice`, null is a watch-only monitor, which cannot know. `advice` is the existing text said when it was not.
+ */
+function coSigned(ours: boolean | null, advice: string): string {
+  if (ours === null) return `Co-signed by us: not checked (watch-only). ${WATCH_ONLY_ADVICE}`;
+  return ours ? 'Co-signed by us: yes. Routine: no action needed.' : `Co-signed by us: NO. ACTION NEEDED: ${advice}.`;
+}
+
+/** What a page that needs a human says: the advice it carries, introduced so it cannot be missed. */
+const actionNeeded = (advice: string) => `ACTION NEEDED: ${advice}.`;
+
+/** Event arguments that hold a token amount: shown in tokens with the base units beside them. */
+const AMOUNT_ARGS = new Set(['amount', 'value', 'previous', 'current', 'gross', 'fee', 'net']);
+
+function describe(ev: ethers.LogDescription, token?: TokenFormat): string {
   return `${ev.name}(${ev.fragment.inputs.map((p, i) => {
     const v = ev.args[i];
+    if (token && p.type === 'uint256' && AMOUNT_ARGS.has(p.name) && typeof v === 'bigint') return `${p.name}=${tokenAmount(v, token)}`;
     return `${p.name}=${p.type === 'bytes32' && ROLES.has(v) ? ROLES.get(v) : fmt(v)}`;
   }).join(', ')})`;
 }
@@ -488,6 +546,9 @@ export interface EvmWatch {
   payoutFeeBps: bigint;
   /** A guardian's watcher: no audit log of what the co-signer signed. */
   watchOnly?: boolean;
+  /** The reserve token's decimals and the symbol its amounts are shown with (<PREFIX>_DECIMALS); 6 and USDC when unset. */
+  decimals?: number;
+  symbol?: string;
   /** The chain's network id, which the audit log files its signatures under; Sepolia when unset. */
   network?: string;
   /** How its pages name it; Sepolia's when unset. */
@@ -605,6 +666,21 @@ function learnVault(w: EvmWatch, l: ethers.Log): void {
   }
 }
 
+/** The reserve token as this chain's pages show it. */
+const evmToken = (w: EvmWatch): TokenFormat => ({ decimals: w.decimals ?? EVM_TOKEN.decimals, symbol: w.symbol ?? EVM_TOKEN.symbol });
+
+/** The role an address plays in this watch, for the pages: null when the monitor has no name for it. */
+function evmRole(w: EvmWatch, address: string): string | null {
+  const a = address.toLowerCase();
+  if (a === w.escrow.toLowerCase()) return 'the escrow';
+  if (a === w.payout.toLowerCase()) return 'the payout wallet';
+  if (w.vaults.addresses.has(a)) return 'vault';
+  if (a === w.registry.toLowerCase()) return 'the registry';
+  if (a === w.factory.toLowerCase()) return 'the factory';
+  if (a === w.token.toLowerCase()) return 'the reserve token contract';
+  return null;
+}
+
 /**
  * Page on everything in blocks [fromBlock, toBlock] (`shared`: the pass's unknown-sender counter, flushed by the caller). Throws (cursor must not
  * move) if any read or page fails. Every log of the range is read before the
@@ -614,6 +690,8 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
   shared?: UnknownSenders): Promise<void> {
   const n = w.names ?? SEPOLIA_NAMES;
   const network = w.network ?? EVM_NETWORK;
+  const token = evmToken(w);
+  const who = (address: unknown) => named(evmRole(w, String(address)), String(address));
   const contracts = new Map<string, [string, ethers.Interface]>([
     [w.registry.toLowerCase(), ['registry', REGISTRY]],
     [w.factory.toLowerCase(), ['factory', FACTORY]],
@@ -643,11 +721,16 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     const [name, iface] = known;
     const ev = iface.parseLog(l);
     const where = `${n.label} ${name}`;
-    if (!ev) { await page(`${where} unrecognised event ${l.topics[0]} (tx ${l.transactionHash})`, true); continue; }
+    if (!ev) {
+      await page(`${where} emitted an unrecognised event (topic ${l.topics[0]}): this monitor cannot read it. `
+        + `${actionNeeded('look the transaction up on the chain explorer and check what it did')} (tx ${l.transactionHash})`, true);
+      continue;
+    }
     if (TRAFFIC.has(ev.name)) continue;
-    const advice = name === 'factory' && ev.name === 'KeysChanged' ? ` -- ${KEYS_CHANGED_ADVICE}`
-      : name === 'escrow' && ev.name === 'RoleChangeScheduled' ? ` -- ${ESCROW_ROLE_CHANGE_ADVICE}` : '';
-    await page(`${where} ${describe(ev)} (tx ${l.transactionHash})${advice}`, !ROUTINE.has(ev.name));
+    const advice = name === 'factory' && ev.name === 'KeysChanged' ? KEYS_CHANGED_ADVICE
+      : name === 'escrow' && ev.name === 'RoleChangeScheduled' ? ESCROW_ROLE_CHANGE_ADVICE : CHECK_ANNOUNCED_ADVICE;
+    const routine = ROUTINE.has(ev.name);
+    await page(`${where} ${describe(ev, token)}. ${routine ? 'Routine: no action needed.' : actionNeeded(advice)} (tx ${l.transactionHash})`, !routine);
     if (name === 'payout' && (ev.name === 'MaxPayoutSet' || ev.name === 'MaxPayoutScheduled')) {
       const max = (ev.name === 'MaxPayoutSet' ? ev.args.current : ev.args.value) as bigint;
       const problem = payoutAlertProblem(w.payoutAlertAbove, max, w.payoutFeeBps, n);
@@ -662,11 +745,12 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     if (!ev || String(ev.args.from).toLowerCase() !== w.payout.toLowerCase()) continue;
     const value = ev.args.value as bigint;
     if (value <= w.payoutAlertAbove) continue;
-    await page(`${n.label} payout float sent ${value} to ${ev.args.to} (above ${n.alertVar}, ${w.payoutAlertAbove}) (tx ${l.transactionHash})`, true);
+    await page(`${n.label}: the payout wallet ${ev.args.from} sent ${tokenAmount(value, token)} to ${who(ev.args.to)}, above the ${n.alertVar} `
+      + `threshold of ${tokenAmount(w.payoutAlertAbove, token)}. ${actionNeeded(FLOAT_ADVICE)} (tx ${l.transactionHash})`, true);
   }
 
   // One counter per pass: evmStep passes its own across every window it reads; a direct call is one pass.
-  const strangers = shared ?? unknownSenders(page, n.label);
+  const strangers = shared ?? unknownSenders(page, n.label, token);
   for (const l of vaultLogs) {
     const addr = l.address.toLowerCase();
     if (addr === w.token.toLowerCase()) {
@@ -674,10 +758,12 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
       const to = t ? String(t.args.to).toLowerCase() : '';
       if (!t || !w.vaults.addresses.has(to)) continue; // the RPC answered beyond the filter
       const from = String(t.args.from).toLowerCase();
-      const source = from === w.escrow.toLowerCase() ? 'the escrow' : from === w.payout.toLowerCase() ? 'the payout'
-        : w.vaults.addresses.has(from) ? 'another watched vault' : null;
-      const text = `${n.label} vault ${t.args.to} received ${t.args.value} from ${t.args.from} (${source ?? 'unknown sender'})`
-        + ` (tx ${l.transactionHash})${source ? '' : ` -- ${RECEIVED_ADVICE}`}`;
+      const source = from === w.escrow.toLowerCase() ? 'the escrow' : from === w.payout.toLowerCase() ? 'the payout wallet'
+        : w.vaults.addresses.has(from) ? 'vault' : null;
+      const text = source
+        ? `${n.label}: vault ${t.args.to} received ${tokenAmount(t.args.value, token)} from ${named(source, t.args.from)}. Routine: no action needed. (tx ${l.transactionHash})`
+        : `${n.label}: vault ${t.args.to} received ${tokenAmount(t.args.value, token)} from ${who(t.args.from)}, which is not the escrow, the payout wallet or a watched vault. `
+          + `${actionNeeded(RECEIVED_ADVICE)} (tx ${l.transactionHash})`;
       if (source === null) await strangers.page(text, t.args.value);
       else await page(text, false);
       continue;
@@ -687,16 +773,18 @@ export async function pollEvm(src: EvmLogSource, w: EvmWatch, audit: AuditLog, p
     if (!ev) continue;
     if (ev.name === 'Proposed') {
       const ours = w.watchOnly ? null : audit.proposalsSigned(network).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
-      await page(`${n.label} vault ${l.address} proposed ${ev.args.amount} to ${ev.args.to}, runs at ${when(ev.args.readyAt)}`
-        + `${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
+      await page(`${n.label}: vault ${l.address} proposed to move ${tokenAmount(ev.args.amount, token)} to ${who(ev.args.to)}. `
+        + `It runs at ${when(ev.args.readyAt)} unless it is cancelled before then. ${coSigned(ours, PROPOSED_ADVICE)} `
+        + `(proposal id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
     } else if (ev.name === 'Executed') {
       const ours = w.watchOnly ? null : audit.proposalsSigned(network).has(`${addr}:${String(ev.args.id).toLowerCase()}`);
-      await page(`${n.label} vault ${l.address} executed ${ev.args.amount} to ${ev.args.to}${signedBy(ours)} (id ${ev.args.id}, tx ${l.transactionHash})`
-        + `${ours === false ? ` -- ${EXECUTED_ADVICE}` : ''}`, ours === false);
+      await page(`${n.label}: vault ${l.address} moved ${tokenAmount(ev.args.amount, token)} to ${who(ev.args.to)}. ${coSigned(ours, EXECUTED_ADVICE)} `
+        + `(proposal id ${ev.args.id}, tx ${l.transactionHash})`, ours === false);
     } else if (ev.name === 'Cancelled') {
-      await page(`${n.label} vault ${l.address} Cancelled(id=${ev.args.id}) (tx ${l.transactionHash}) -- ${CANCELLED_ADVICE}`, true);
+      await page(`${n.label}: a pending transfer was cancelled in vault ${l.address}. ${actionNeeded(CANCELLED_ADVICE)} `
+        + `(proposal id ${ev.args.id}, tx ${l.transactionHash})`, true);
     } else {
-      await page(`${n.label} vault ${l.address} ${describe(ev)} (tx ${l.transactionHash})`, true);
+      await page(`${n.label}: vault ${l.address} ${describe(ev)}. ${actionNeeded(RESCUE_ADVICE)} (tx ${l.transactionHash})`, true);
     }
   }
   if (!shared) await strangers.flush();
@@ -725,7 +813,7 @@ const EVM_CHUNKS_PER_STEP = 20;
  */
 export async function evmStep(src: EvmHeadSource, w: EvmWatch, audit: AuditLog, page: Page,
   cur: { lastDone: number }, onCursor: (block: number) => void, pending: string[] = [],
-  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS), strangers: UnknownSenders = unknownSenders(page, (w.names ?? SEPOLIA_NAMES).label)): Promise<boolean> {
+  head: HeadCheck = headWatch(DEFAULT_MAX_HEAD_AGE_SECS), strangers: UnknownSenders = unknownSenders(page, (w.names ?? SEPOLIA_NAMES).label, evmToken(w))): Promise<boolean> {
   const span = Math.min(EVM_SPAN, w.span ?? EVM_SPAN);
   while (pending.length > 0) {
     await page(pending[0], true);
@@ -799,7 +887,7 @@ export function evmTick(provider: EvmHeadSource, w: EvmWatch, audit: AuditLog, p
   const cur = { lastDone };
   const head = headWatch(maxHeadAgeSecs);
   const label = (w.names ?? SEPOLIA_NAMES).label;
-  const strangers = unknownSenders(page, label); // kept across passes: a summary owed stays owed
+  const strangers = unknownSenders(page, label, evmToken(w)); // kept across passes: a summary owed stays owed
   return ticker(label, () => evmStep(provider, w, audit, page, cur, onCursor, pending, head, strangers), page, stallMs, Date.now, failGraceMs);
 }
 
@@ -819,7 +907,32 @@ export interface StellarWatch {
   hot: string;
   /** A guardian's watcher: no audit log of what the co-signer signed. */
   watchOnly?: boolean;
+  /** The asset's decimals (STELLAR_DECIMALS) and the symbol its amounts are shown with; 7 and USDC when unset. */
+  decimals?: number;
+  symbol?: string;
 }
+
+/** What each registry event means, in the words of the runbook's Stellar registry table. */
+const STELLAR_REGISTRY_MEANING: Record<string, string> = {
+  announced: 'a vault or a destination was announced',
+  removed: 'a vault or a destination was removed',
+  compromis: 'an address was declared compromised',
+  cmp_vote: 'a guardian voted to declare an address compromised; nothing changes until the declaration completes',
+  veto: 'a vault was vetoed as a rescue target',
+  crt_add: 'a vault creator was added',
+  crt_rm: 'a vault creator was removed',
+  grd_add: 'a guardian was added',
+  grd_rm: 'a guardian removal was scheduled',
+  grd_lapse: 'a scheduled guardian removal lapsed and was cleared',
+  grd_out: 'a scheduled guardian removal became final',
+  keys: 'the co-signer and cold keys stamped into every new vault were changed',
+};
+/** What each vault event that is not a proposal or an execution means. */
+const STELLAR_VAULT_MEANING: Record<string, string> = {
+  rescue: 'a rescue was proposed',
+  cosigned: 'a guardian co-signed an admin rescue',
+  cancelled: 'a pending transfer was cancelled',
+};
 
 const sym = (s: string) => nativeToScVal(s, { type: 'symbol' }).toXDR('base64');
 const native = (v: xdr.ScVal | undefined) => (v === undefined ? undefined : scValToNative(v));
@@ -862,20 +975,33 @@ async function* eventsIn(src: StellarEventSource, filters: rpc.Api.EventFilter[]
 export async function pollStellar(src: StellarEventSource, w: StellarWatch, audit: AuditLog, page: Page,
   startLedger: number, head: number, pageSize = 200): Promise<number> {
   const seen = { latest: Infinity };
+  const token: TokenFormat = { decimals: w.decimals ?? STELLAR_TOKEN.decimals, symbol: w.symbol ?? STELLAR_TOKEN.symbol };
   for await (const e of eventsIn(src, [{ type: 'contract', contractIds: [w.registry] }], startLedger, head, pageSize, seen)) {
     const name = String(native(e.topic[0]));
     const who = e.topic[1] ? ` ${fmt(native(e.topic[1]))}` : '';
-    const advice = name === 'keys' ? ` -- ${KEYS_CHANGED_ADVICE}` : '';
-    await page(`Stellar registry ${name}:${who} ${fmt(native(e.value))} (tx ${e.txHash})${advice}`, true);
+    const meaning = STELLAR_REGISTRY_MEANING[name] ?? 'this monitor does not recognise this event';
+    await page(`Stellar registry ${name}:${who} ${fmt(native(e.value))} (${meaning}). `
+      + `${actionNeeded(name === 'keys' ? KEYS_CHANGED_ADVICE : CHECK_ANNOUNCED_ADVICE)} (tx ${e.txHash})`, true);
   }
 
   // stellar-rpc takes at most 5 topic filters per filter (tests pin this): a sixth vault event needs a second filter.
   const vaultTopics = ['proposed', 'rescue', 'cosigned', 'executed', 'cancelled'].map((n) => [sym(n), '*']);
   const built = new Map<string, boolean>();
+  /** The role an address plays, for the pages; only what is already known (no extra read): a registry-built vault is one the pass has checked. */
+  const role = (a: string, vault?: string): string | null => (a === w.hot ? 'the hot wallet' : a === w.registry ? 'the registry'
+    : a === w.asset ? 'the reserve asset contract' : a === vault || built.get(a) === true ? 'vault' : null);
   /** A failed read aborts the pass rather than skipping the contract's events. */
   const isBuilt = async (contract: string) => {
     if (!built.has(contract)) built.set(contract, await rpcRead(w.fromRegistry(contract), 'from_registry'));
     return built.get(contract)!;
+  };
+  /** A destination's role: what the pass already knows, else (for a contract) one best-effort registry read; a failed read only leaves it unnamed. */
+  const destination = async (a: string, vault: string): Promise<string> => {
+    let r = role(a, vault);
+    if (r === null && a.startsWith('C')) {
+      try { r = (await isBuilt(a)) ? 'vault' : null; } catch { r = null; }
+    }
+    return named(r, a);
   };
   for await (const e of eventsIn(src, [{ type: 'contract', topics: vaultTopics }], startLedger, head, pageSize, seen)) {
     const vault = e.contractId?.contractId() ?? '';
@@ -886,22 +1012,24 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
     if (name === 'proposed') {
       const [to, amount, readyAt] = native(e.value) as [string, bigint, bigint];
       const ours = w.watchOnly ? null : audit.proposalsSigned(STELLAR_NETWORK).has(`${vault}:${id}`);
-      await page(`Stellar vault ${vault} proposed ${amount} to ${to}, runs at ${when(readyAt)}`
-        + `${signedBy(ours)} (id ${id}, tx ${e.txHash})`, ours === false);
+      await page(`Stellar: vault ${vault} proposed to move ${tokenAmount(amount, token)} to ${await destination(to, vault)}. `
+        + `It runs at ${when(readyAt)} unless it is cancelled before then. ${coSigned(ours, PROPOSED_ADVICE)} `
+        + `(proposal id ${id}, tx ${e.txHash})`, ours === false);
     } else if (name === 'executed') {
       const [to, amount] = native(e.value) as [string, bigint];
       const ours = w.watchOnly ? null : audit.proposalsSigned(STELLAR_NETWORK).has(`${vault}:${id}`);
-      await page(`Stellar vault ${vault} executed ${amount} to ${to}${signedBy(ours)} (id ${id}, tx ${e.txHash})`
-        + `${ours === false ? ` -- ${EXECUTED_ADVICE}` : ''}`, ours === false);
+      await page(`Stellar: vault ${vault} moved ${tokenAmount(amount, token)} to ${await destination(to, vault)}. ${coSigned(ours, EXECUTED_ADVICE)} `
+        + `(proposal id ${id}, tx ${e.txHash})`, ours === false);
     } else {
-      const advice = name === 'cancelled' ? ` -- ${CANCELLED_ADVICE}` : '';
-      await page(`Stellar vault ${vault} ${name} id=${id} by=${fmt(native(e.value))} (tx ${e.txHash})${advice}`, true);
+      const meaning = STELLAR_VAULT_MEANING[name] ?? `the vault reported ${name}`;
+      const advice = name === 'cancelled' ? CANCELLED_ADVICE : RESCUE_ADVICE;
+      await page(`Stellar: vault ${vault}: ${meaning} (id ${id}, by ${fmt(native(e.value))}). ${actionNeeded(advice)} (tx ${e.txHash})`, true);
     }
   }
 
   // The rail asset arriving in a vault: the SAC's transfer events (topics "transfer", from, to[, asset]; data the
   // amount, or a map holding it when the recipient is muxed), read by asset and kept when `to` is a registry-built contract.
-  const strangers = unknownSenders(page, 'Stellar');
+  const strangers = unknownSenders(page, 'Stellar', token);
   const move = sym('transfer');
   const arrivals = [{ type: 'contract' as const, contractIds: [w.asset], topics: [[move, '*', '*'], [move, '*', '*', '*']] }];
   for await (const e of eventsIn(src, arrivals, startLedger, head, pageSize, seen)) {
@@ -911,9 +1039,12 @@ export async function pollStellar(src: StellarEventSource, w: StellarWatch, audi
     if (!await isBuilt(to)) continue;
     const data = native(e.value);
     const amount = typeof data === 'bigint' ? data : (data as { amount?: bigint } | undefined)?.amount;
-    const source = from === w.hot ? 'the hot wallet' : from.startsWith('C') && await isBuilt(from) ? 'another registry-built vault' : null;
-    const text = `Stellar vault ${to} received ${amount === undefined ? fmt(data) : amount} from ${from} (${source ?? 'unknown sender'})`
-      + ` (tx ${e.txHash})${source ? '' : ` -- ${RECEIVED_ADVICE}`}`;
+    const source = from === w.hot ? 'the hot wallet' : from.startsWith('C') && await isBuilt(from) ? 'vault' : null;
+    const shown = amount === undefined ? `an amount this monitor could not read (${fmt(data)})` : tokenAmount(amount, token);
+    const text = source
+      ? `Stellar: vault ${to} received ${shown} from ${named(source, from)}. Routine: no action needed. (tx ${e.txHash})`
+      : `Stellar: vault ${to} received ${shown} from ${named(role(from), from)}, which is not the hot wallet or a registry-built vault. `
+        + `${actionNeeded(RECEIVED_ADVICE)} (tx ${e.txHash})`;
     if (source === null) await strangers.page(text, amount); // an unreadable amount is counted, not summed
     else await page(text, false);
   }
@@ -937,7 +1068,8 @@ export async function stellarStep(src: StellarHeadSource, w: StellarWatch, audit
   const { oldestLedger } = await rpcRead(src.getHealth(), 'getHealth');
   if (cur.lastDone + 1 < oldestLedger) {
     await page(`Stellar monitor: ledgers ${cur.lastDone + 1}..${oldestLedger - 1} were never watched `
-      + `(older than the RPC retains); resuming at ${oldestLedger}. Check those ledgers by hand.`, true);
+      + `(older than the RPC retains), so nothing that happened in them was paged; it resumes at ledger ${oldestLedger}. `
+      + actionNeeded('check those ledgers by hand'), true);
     cur.lastDone = oldestLedger - 1;
     onCursor(cur.lastDone);
   }

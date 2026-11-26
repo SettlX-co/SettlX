@@ -13,12 +13,14 @@
  * hot wallet from the vaults for it, and it is paid as soon as that lands.
  * Requests are only accepted up to what a rail's reserves hold in total.
  */
+import { isPublicPurpose } from './public-payouts';
 import { HELD_WALLET_ERROR } from './public-views';
 
 export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STUCK' | 'RETURNED' | 'HELD';
 
 /**
- * A public deal's payout or refund (rails/public-payouts.ts) is owed to the
+ * A public deal's payout or refund (rails/public-payouts.ts), or a
+ * back-to-back supplier's payout (b2b/), is owed to the
  * wallet stamped on the deal and to nobody else: there is no account to give
  * it back to. So where an account withdrawal would be FAILED (refused burn)
  * or STUCK (payout keeps failing), a public one is HELD instead -- shown to
@@ -29,7 +31,7 @@ export type WithdrawalStatus = 'REQUESTED' | 'BURNED' | 'PAID' | 'FAILED' | 'STU
  * cannot receive holds it. Its burn needs no permit (it burns from the hot
  * wallet, which has approved the Issuer), so it never expires either.
  */
-const isPublic = (w: { purpose?: string | null }) => w.purpose === 'PUBLIC_PAYOUT' || w.purpose === 'PUBLIC_REFUND';
+const isPublic = (w: { purpose?: string | null }) => isPublicPurpose(w.purpose);
 /** What a public row's burnTx says when the Issuer had already burned it: burned, with no new transaction. */
 export const BURNED_EARLIER = 'burned-earlier';
 /** A HELD public payout is tried again at most this often (its updatedAt is the last try). */

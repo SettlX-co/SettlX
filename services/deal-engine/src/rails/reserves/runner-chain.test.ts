@@ -22,6 +22,21 @@ const DELAY = 3600_000;
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const old = (ms: number) => new Date(T0.getTime() - ms);
 
+// The pass reads the wall clock (reservesPass's hot target, reservesTick's default `now`), and the vaults' ages
+// and the moves' deadlines here are set against T0: the clock is pinned to each world's own clock (T0, then what
+// `advance` adds), so no test depends on the day it runs. Only Date is faked; every timer stays real.
+beforeAll(() => {
+  jest.useFakeTimers({
+    now: T0,
+    doNotFake: [
+      'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame',
+      'requestIdleCallback', 'cancelIdleCallback', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval',
+      'setTimeout', 'clearTimeout',
+    ],
+  });
+});
+afterAll(() => { jest.useRealTimers(); });
+
 /** `stamped`: the vault's owner 1 and owner 2 on the chain ([o1, o2], SettlX's pair, unless set). */
 type Row = VaultRow & { owner1Declared?: boolean; owner2Declared?: boolean; stamped?: [string, string] };
 
@@ -41,6 +56,8 @@ function world(init: {
   const moves: Array<MoveRow & { network: string; error?: string | null; executeTx?: string }> = [];
   const log: string[] = [];
   let clock = T0;
+  // The wall clock is this world's: a pass that reads `new Date()` (reservesPass) sees what its own ticks see.
+  jest.setSystemTime(clock);
   let inflow = init.inflow ?? 0n;
   let n = 0;
   /** Vaults (by id) whose owner 0 is declared; how the next cancels end (default: they land). */
@@ -150,7 +167,7 @@ function world(init: {
   const tick = (policy = DEFAULT_POLICY(U)) => reservesTick(driver, store, policy, (m, x) => log.push(`LOG ${m} ${x ?? ''}`), clock);
   return {
     driver, store, bal, vaults, moves, pending, spent, listed, log, tick, declared, cancels, cancelled, failAddVault, factoryKeys, stampedOf,
-    advance: (ms: number) => { clock = new Date(clock.getTime() + ms); },
+    advance: (ms: number) => { clock = new Date(clock.getTime() + ms); jest.setSystemTime(clock); },
   };
 }
 
@@ -215,7 +232,14 @@ describe('DE:M-3: one reserves pass at a time per rail (PoC A)', () => {
 
     for (let i = 0; i < 3; i++) { w.advance(DELAY + 1); await w.tick(); }
     expect(w.bal.get('X')).toBe(0n);
-    expect(w.bal.get('R')! + w.bal.get('HOT')!).toBe(300n * K); // R refills the hot wallet to its target
+    // X was drained once over the whole run, into its replacement R.
+    expect(drains[0].toVault).toBe('R');
+    expect(w.moves.filter((m) => m.fromVault === 'X')).toHaveLength(1);
+    // Everything X held is in the hot wallet (refilled to its target) and the newest vault. The rotate endpoint's pass
+    // replaces every vault active when it runs (rotateNow), R included, so the rest may sit in R's replacement.
+    const inVaults = [...w.bal.entries()].filter(([k]) => k !== 'HOT' && k !== 'X').reduce((t, [, v]) => t + v, 0n);
+    expect(inVaults + w.bal.get('HOT')!).toBe(300n * K);
+    expect(w.bal.get('HOT')).toBeGreaterThan(0n);
     expect(w.moves.filter((m) => m.status === 'PROPOSED')).toHaveLength(0);
     expect(w.vaults.find((v) => v.id === 'X')!.status).toBe('RETIRED');
   });

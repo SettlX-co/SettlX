@@ -7,7 +7,8 @@ import { AuditLog } from './audit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  alert, CANCELLED_ADVICE, UNKNOWN_SENDER_PAGES, unknownSenders, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, EXECUTED_ADVICE, RECEIVED_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
+  alert, CANCELLED_ADVICE, CHECK_ANNOUNCED_ADVICE, FLOAT_ADVICE, PROPOSED_ADVICE, RESCUE_ADVICE, STALLED_ADVICE, WATCH_ONLY_ADVICE,
+  tokenAmount, trimmedUnits, when, UNKNOWN_SENDER_PAGES, unknownSenders, checkPayout, ESCROW_ROLE_CHANGE_ADVICE, EXECUTED_ADVICE, RECEIVED_ADVICE, evmStep, evmTick, headWatch, heartbeat, isOverfull, KEYS_CHANGED_ADVICE, knownVaults, monitorPass,
   payoutAlertProblem, pollEvm, pollStellar, stellarStep, stellarTick, ticker, type EvmWatch, type KnownVaults,
 } from './monitor';
 
@@ -129,7 +130,7 @@ test('a factory KeysChanged page says to stop the deal-engine and have two guard
   const co = a(); const cold = a();
   const { pages, page } = pager();
   await pollEvm(evmSource([log(FAC, factory, 'KeysChanged', [co, cold])]), W(), audit(), page, 1, 10);
-  expect(pages).toEqual([{ urgent: true, text: `Sepolia factory KeysChanged(cosigner=${co}, cold=${cold}) (tx ${'0x' + 'ee'.repeat(32)}) -- ${KEYS_CHANGED_ADVICE}` }]);
+  expect(pages).toEqual([{ urgent: true, text: `Sepolia factory KeysChanged(cosigner=${co}, cold=${cold}). ACTION NEEDED: ${KEYS_CHANGED_ADVICE}. (tx ${'0x' + 'ee'.repeat(32)})` }]);
   expect(KEYS_CHANGED_ADVICE).toBe('If this key change was not planned (runbook §4.4, §4.9): stop the deal-engine now, and two guardians declare '
     + 'every vault built since and every address announced since (the new keys are protected: only the admin can declare them) (runbook §8)');
 });
@@ -140,7 +141,7 @@ test('a Cancelled from a factory-built vault pages urgently, saying an unplanned
   const src = evmSource([log(VAULT, vault, 'Cancelled', [id]), log(VAULT, stranger, 'Cancelled', [id])]);
   const { pages, page } = pager();
   await pollEvm(src, W(), audit(), page, 1, 10);
-  expect(pages).toEqual([{ urgent: true, text: `Sepolia vault ${vault} Cancelled(id=${id}) (tx ${'0x' + 'ee'.repeat(32)}) -- ${CANCELLED_ADVICE}` }]);
+  expect(pages).toEqual([{ urgent: true, text: `Sepolia: a pending transfer was cancelled in vault ${vault}. ACTION NEEDED: ${CANCELLED_ADVICE}. (proposal id ${id}, tx ${'0x' + 'ee'.repeat(32)})` }]);
   expect(CANCELLED_ADVICE).toMatch(/^a cancel nobody planned means a stolen stamped key/);
 });
 
@@ -158,9 +159,9 @@ test.each([
 test.each([
   ['RoleChangeScheduled', [ethers.id('PAYER_ROLE'), a(), true, 1_700_000_000n], /RoleChangeScheduled\(role=PAYER_ROLE, account=0x\w+, grant=true, at=1700000000\)/],
   ['RoleChangeCancelled', [ethers.ZeroHash, a(), false], /RoleChangeCancelled\(role=DEFAULT_ADMIN_ROLE, account=0x\w+, grant=false\)/],
-  ['MaxPayoutScheduled', [50_000n, 1_700_000_000n], /MaxPayoutScheduled\(value=50000, at=1700000000\)/],
-  ['MaxPayoutCancelled', [50_000n], /MaxPayoutCancelled\(value=50000\)/],
-  ['Drained', [a(), 123n], /Drained\(to=0x\w+, amount=123\)/],
+  ['MaxPayoutScheduled', [50_000n, 1_700_000_000n], /MaxPayoutScheduled\(value=0\.05 USDC \(50000 base units\), at=1700000000\)/],
+  ['MaxPayoutCancelled', [50_000n], /MaxPayoutCancelled\(value=0\.05 USDC \(50000 base units\)\)/],
+  ['Drained', [a(), 123n], /Drained\(to=0x\w+, amount=0\.000123 USDC \(123 base units\)\)/],
 ] as const)('payout %s pages urgently', async (name, args, text) => {
   const { pages, page } = pager();
   await pollEvm(evmSource([log(PAY, payout, name, [...args])]), W(), audit(), page, 1, 10);
@@ -173,7 +174,7 @@ test('an escrow RoleChangeScheduled pages urgently, naming the escrow, with what
   await pollEvm(evmSource([log(ESC, escrow, 'RoleChangeScheduled', [ethers.id('SWEEPER_ROLE'), who, true, 1_700_000_000n])]), W(), audit(), page, 1, 10);
   expect(pages).toEqual([{
     urgent: true,
-    text: `Sepolia escrow RoleChangeScheduled(role=SWEEPER_ROLE, account=${who}, grant=true, at=1700000000) (tx ${'0x' + 'ee'.repeat(32)}) -- ${ESCROW_ROLE_CHANGE_ADVICE}`,
+    text: `Sepolia escrow RoleChangeScheduled(role=SWEEPER_ROLE, account=${who}, grant=true, at=1700000000). ACTION NEEDED: ${ESCROW_ROLE_CHANGE_ADVICE}. (tx ${'0x' + 'ee'.repeat(32)})`,
   }]);
   expect(ESCROW_ROLE_CHANGE_ADVICE).toMatch(/one guardian pauses the escrow now/);
   expect(ESCROW_ROLE_CHANGE_ADVICE).toMatch(/two guardians declare any vault the admin listed/);
@@ -186,7 +187,8 @@ test("an escrow RoleChangeCancelled pages urgently, naming the escrow; the payou
     log(PAY, payout, 'RoleChangeScheduled', [ethers.id('PAYER_ROLE'), a(), true, 1_700_000_000n]),
   ]), W(), audit(), page, 1, 10);
   expect(pages.map((x) => x.urgent)).toEqual([true, true]);
-  expect(pages[0].text).toMatch(/^Sepolia escrow RoleChangeCancelled\(role=PAUSER_ROLE, account=0x\w+, grant=false\) \(tx 0x\w+\)$/);
+  expect(pages[0].text).toMatch(/^Sepolia escrow RoleChangeCancelled\(role=PAUSER_ROLE, account=0x\w+, grant=false\)\. ACTION NEEDED: check that it was planned and announced \(runbook §8\)\. \(tx 0x\w+\)$/);
+  expect(pages[0].text).toContain(CHECK_ANNOUNCED_ADVICE);
   expect(pages[1].text).toMatch(/^Sepolia payout RoleChangeScheduled\(/);
   expect(pages[1].text).not.toContain(ESCROW_ROLE_CHANGE_ADVICE);
 });
@@ -213,9 +215,9 @@ test('a vault proposal is paged; one this co-signer did not sign, and every resc
   ]);
   const { pages, page } = pager();
   await pollEvm(src, W(), log1, page, 1, 10);
-  expect(pages.map((p) => [p.urgent, /NOT co-signed/.test(p.text), p.text.split(' ')[3].split('(')[0]])).toEqual([
-    [false, false, 'proposed'],
-    [true, true, 'proposed'],
+  expect(pages.map((p) => [p.urgent, /Co-signed by us: NO/.test(p.text), p.text.match(/proposed to move|RescueProposed|AdminRescueCosigned/)![0]])).toEqual([
+    [false, false, 'proposed to move'],
+    [true, true, 'proposed to move'],
     [true, false, 'RescueProposed'],
     [true, false, 'AdminRescueCosigned'],
   ]);
@@ -228,7 +230,7 @@ test('a proposal signed for one vault does not cover the same id on another vaul
   log1.append({ at: 1, network: 'ethereum-sepolia', kind: 'evm', reason: 'REFILL', vault, to: a(), amount: '5', id: `${vault.toLowerCase()}:${id}`, decision: 'signed' });
   const { pages, page } = pager();
   await pollEvm(evmSource([log(VAULT, other, 'Proposed', [id, a(), 5n, 1n])]), W({ vaults: known([vault, other]) }), log1, page, 1, 10);
-  expect(pages).toEqual([{ text: expect.stringContaining('NOT co-signed'), urgent: true }]);
+  expect(pages).toEqual([{ text: expect.stringContaining('Co-signed by us: NO'), urgent: true }]);
 });
 
 // Review rr2 M3: vault logs are read by address, and an over-full range is split, never retried whole for ever.
@@ -291,7 +293,7 @@ test('when the vault list is behind the cursor, the watch first reads the vaults
   expect(vaults.addresses.has(old.toLowerCase())).toBe(true);
   expect([vaults.syncedTo, cur.lastDone]).toEqual([3_000, 3_000]);
   expect(saves).toBeGreaterThan(0);
-  expect(pages).toEqual([{ urgent: true, text: expect.stringContaining(`vault ${old} proposed 9`) }]);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringContaining(`vault ${old} proposed to move 0.000009 USDC (9 base units)`) }]);
 });
 
 test('PoC inverted: an over-full block range is split until it can be read, and the watch goes on past it', async () => {
@@ -447,11 +449,12 @@ test('payout and escrow admin events page urgently; their routine events do not 
     'Sepolia payout RoleGranted', 'Sepolia payout RoleRevoked', 'Sepolia payout RoleAdminChanged', 'Sepolia payout MaxPayoutSet',
     'Sepolia payout Paused', 'Sepolia payout Unpaused', 'Sepolia payout GuardSet',
     'Sepolia escrow RoleGranted', 'Sepolia escrow Paused', 'Sepolia escrow Unpaused', 'Sepolia escrow RegistrySet',
-    expect.stringMatching(/^Sepolia payout unrecognised event 0x/),
+    expect.stringMatching(/^Sepolia payout emitted an unrecognised event/),
   ]);
   expect(pages[0].text).toContain('role=PAYER_ROLE');
   expect(pages[2].text).toMatch(/role=PAYER_ROLE, previousAdminRole=DEFAULT_ADMIN_ROLE, newAdminRole=FUNDER_ROLE/);
-  expect(pages[3].text).toContain('MaxPayoutSet(previous=10, current=10000000)');
+  expect(pages[3].text).toContain('MaxPayoutSet(previous=0.00001 USDC (10 base units), current=10 USDC (10000000 base units))');
+  expect(pages[11].text).toMatch(/^Sepolia payout emitted an unrecognised event \(topic 0x\w+\): this monitor cannot read it\. ACTION NEEDED: look the transaction up on the chain explorer and check what it did\. \(tx 0x\w+\)$/);
   expect(pages[7].text).toContain('role=SWEEPER_ROLE');
 });
 
@@ -468,8 +471,8 @@ test('every transfer of the reserve token out of the payout contract above the t
   const { pages, page } = pager();
   await pollEvm(src, W(), audit(), page, 1, 10);
   expect(pages).toEqual([
-    { urgent: true, text: `Sepolia payout float sent 1001 to ${to} (above PAYOUT_ALERT_ABOVE, 1000) (tx 0x${'ee'.repeat(32)})` },
-    { urgent: true, text: expect.stringContaining(`sent 5000000 to ${other}`) },
+    { urgent: true, text: `Sepolia: the payout wallet ${payout} sent 0.001001 USDC (1001 base units) to unknown address ${to}, above the PAYOUT_ALERT_ABOVE threshold of 0.001 USDC (1000 base units). ACTION NEEDED: ${FLOAT_ADVICE}. (tx 0x${'ee'.repeat(32)})` },
+    { urgent: true, text: expect.stringContaining(`sent 5 USDC (5000000 base units) to unknown address ${other}`) },
   ]);
 });
 
@@ -477,8 +480,9 @@ test('a watch-only monitor cannot tell who co-signed a proposal and says so, at 
   const src = evmSource([log(VAULT, vault, 'Proposed', ['0x' + '44'.repeat(32), a(), 5n, 1n]), log(VAULT, vault, 'RescueProposed', ['0x' + '44'.repeat(32), a()])]);
   const { pages, page } = pager();
   await pollEvm(src, W({ watchOnly: true }), audit(), page, 1, 10);
-  expect(pages[0]).toEqual({ urgent: false, text: expect.stringMatching(/proposed 5 .* -- co-signature not checked \(watch-only\)/) });
-  expect(pages[0].text).not.toContain('NOT co-signed');
+  expect(pages[0]).toEqual({ urgent: false, text: expect.stringMatching(/proposed to move 0\.000005 USDC \(5 base units\) .* Co-signed by us: not checked \(watch-only\)\./) });
+  expect(pages[0].text).toContain(WATCH_ONLY_ADVICE);
+  expect(pages[0].text).not.toMatch(/Co-signed by us: NO|Routine/);
   expect(pages[1].urgent).toBe(true);
 });
 
@@ -498,14 +502,14 @@ test('an EVM Executed of a vault pages: routine when the co-signer signed it, ur
   const { pages, page } = pager();
   await pollEvm(src, W(), l, page, 1, 10);
   expect(pages).toEqual([
-    { urgent: false, text: `Sepolia vault ${vault} executed 7 to ${to} (id ${mine}, tx ${TX})` },
-    { urgent: true, text: `Sepolia vault ${vault} executed 8 to ${to} -- NOT co-signed by us (id ${theirs}, tx ${TX}) -- ${EXECUTED_ADVICE}` },
+    { urgent: false, text: `Sepolia: vault ${vault} moved 0.000007 USDC (7 base units) to unknown address ${to}. Co-signed by us: yes. Routine: no action needed. (proposal id ${mine}, tx ${TX})` },
+    { urgent: true, text: `Sepolia: vault ${vault} moved 0.000008 USDC (8 base units) to unknown address ${to}. Co-signed by us: NO. ACTION NEEDED: ${EXECUTED_ADVICE}. (proposal id ${theirs}, tx ${TX})` },
   ]);
   expect(EXECUTED_ADVICE).toContain('runbook §4.4');
   const w = pager();
   await pollEvm(src, W({ watchOnly: true }), l, w.page, 1, 10);
   expect(w.pages.map((p) => p.urgent)).toEqual([false, false]);
-  expect(w.pages[0].text).toBe(`Sepolia vault ${vault} executed 7 to ${to} -- co-signature not checked (watch-only) (id ${mine}, tx ${TX})`);
+  expect(w.pages[0].text).toBe(`Sepolia: vault ${vault} moved 0.000007 USDC (7 base units) to unknown address ${to}. Co-signed by us: not checked (watch-only). ${WATCH_ONLY_ADVICE} (proposal id ${mine}, tx ${TX})`);
   expect(w.pages.every((p) => !p.text.includes(EXECUTED_ADVICE))).toBe(true);
 });
 
@@ -517,10 +521,10 @@ test('an incoming transfer of the rail token to a vault pages: routine from the 
   const { pages, page } = pager();
   await pollEvm(src, W({ vaults: known([vault, other]) }), audit(), page, 1, 10);
   expect(pages).toEqual([
-    { urgent: false, text: `Sepolia vault ${vault} received 10 from ${escrow} (the escrow) (tx ${TX})` },
-    { urgent: false, text: `Sepolia vault ${vault} received 20 from ${payout} (the payout) (tx ${TX})` },
-    { urgent: false, text: `Sepolia vault ${vault} received 30 from ${other} (another watched vault) (tx ${TX})` },
-    { urgent: true, text: `Sepolia vault ${vault} received 40 from ${sender} (unknown sender) (tx ${TX}) -- ${RECEIVED_ADVICE}` },
+    { urgent: false, text: `Sepolia: vault ${vault} received 0.00001 USDC (10 base units) from the escrow ${escrow}. Routine: no action needed. (tx ${TX})` },
+    { urgent: false, text: `Sepolia: vault ${vault} received 0.00002 USDC (20 base units) from the payout wallet ${payout}. Routine: no action needed. (tx ${TX})` },
+    { urgent: false, text: `Sepolia: vault ${vault} received 0.00003 USDC (30 base units) from vault ${other}. Routine: no action needed. (tx ${TX})` },
+    { urgent: true, text: `Sepolia: vault ${vault} received 0.00004 USDC (40 base units) from unknown address ${sender}, which is not the escrow, the payout wallet or a watched vault. ACTION NEEDED: ${RECEIVED_ADVICE}. (tx ${TX})` },
   ]);
   const w = pager(); // a watch-only watcher pages receipts the same way
   await pollEvm(src, W({ vaults: known([vault, other]), watchOnly: true }), audit(), w.page, 1, 10);
@@ -536,7 +540,7 @@ test('a transfer to a non-vault address, or of another token, is not paged; tran
   const big = evmSource([transferTo(escrow, many[249], 5n)]);
   const b = pager();
   await pollEvm(big, W({ vaults: known(many) }), audit(), b.page, 1, 10);
-  expect(b.pages).toEqual([{ urgent: false, text: `Sepolia vault ${many[249]} received 5 from ${escrow} (the escrow) (tx ${TX})` }]);
+  expect(b.pages).toEqual([{ urgent: false, text: `Sepolia: vault ${many[249]} received 0.000005 USDC (5 base units) from the escrow ${escrow}. Routine: no action needed. (tx ${TX})` }]);
   const reads = big.filters.filter((f) => f.address === token && (f.topics ?? [])[2] !== undefined);
   expect(reads).toHaveLength(3); // 250 vaults, 100 per query
   for (const f of reads) {
@@ -601,6 +605,7 @@ test('every Stellar registry event pages the guardians urgently', async () => {
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async () => true }, audit(), page, 1, 50);
   expect(pages.map((p) => [p.urgent, p.text.split(' ')[2].replace(':', '')])).toEqual([...names, 'keys'].map((n) => [true, n]));
+  expect(pages.every((p) => /\(\w[^)]*\)\. ACTION NEEDED: /.test(p.text))).toBe(true); // each says what it means and that someone must check
 });
 
 test('a Stellar registry keys page says what to do if the change was not planned (final review I-1)', async () => {
@@ -608,7 +613,7 @@ test('a Stellar registry keys page says what to do if the change was not planned
   const { pages, page } = pager();
   await pollStellar(stellarSource([ev(sreg, [sym('keys')], nativeToScVal([new Address(co), new Address(cold)]))]),
     { registry: sreg, asset: sasset, hot: shot, fromRegistry: async () => true }, audit(), page, 1, 50);
-  expect(pages).toEqual([{ urgent: true, text: `Stellar registry keys: [${co}, ${cold}] (tx ${'ab'.repeat(32)}) -- ${KEYS_CHANGED_ADVICE}` }]);
+  expect(pages).toEqual([{ urgent: true, text: `Stellar registry keys: [${co}, ${cold}] (the co-signer and cold keys stamped into every new vault were changed). ACTION NEEDED: ${KEYS_CHANGED_ADVICE}. (tx ${'ab'.repeat(32)})` }]);
 });
 
 test('a Stellar cancelled from a registry-built vault pages urgently with the same words; one from another contract is not paged (final review Minor 4)', async () => {
@@ -618,18 +623,20 @@ test('a Stellar cancelled from a registry-built vault pages urgently with the sa
     ev(svault, [sym('cancelled'), nativeToScVal(id)], addr(owner)),
     ev(sstranger, [sym('cancelled'), nativeToScVal(id)], addr(owner)),
   ]), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
-  expect(pages).toEqual([{ urgent: true, text: `Stellar vault ${svault} cancelled id=${id.toString('hex')} by=${owner} (tx ${'ab'.repeat(32)}) -- ${CANCELLED_ADVICE}` }]);
+  expect(pages).toEqual([{ urgent: true, text: `Stellar: vault ${svault}: a pending transfer was cancelled (id ${id.toString('hex')}, by ${owner}). ACTION NEEDED: ${CANCELLED_ADVICE}. (tx ${'ab'.repeat(32)})` }]);
 });
 
 // Fix wave 2: topic ("veto" | "cmp_vote", who) -> by, and ("grd_lapse", who) -> ().
 test.each([
-  ['veto', true], ['cmp_vote', true], ['grd_lapse', false],
-] as const)('Stellar registry %s pages urgently, naming who and by whom', async (name, hasBy) => {
+  ['veto', true, 'a vault was vetoed as a rescue target'],
+  ['cmp_vote', true, 'a guardian voted to declare an address compromised; nothing changes until the declaration completes'],
+  ['grd_lapse', false, 'a scheduled guardian removal lapsed and was cleared'],
+] as const)('Stellar registry %s pages urgently, naming who and by whom', async (name, hasBy, meaning) => {
   const who = Keypair.random().publicKey(); const by = Keypair.random().publicKey();
   const { pages, page } = pager();
   await pollStellar(stellarSource([ev(sreg, [sym(name), addr(who)], hasBy ? addr(by) : xdr.ScVal.scvVoid())]),
     { registry: sreg, asset: sasset, hot: shot, fromRegistry: async () => true }, audit(), page, 1, 50);
-  expect(pages).toEqual([{ urgent: true, text: `Stellar registry ${name}: ${who} ${hasBy ? by : 'null'} (tx ${'ab'.repeat(32)})` }]);
+  expect(pages).toEqual([{ urgent: true, text: `Stellar registry ${name}: ${who} ${hasBy ? by : 'null'} (${meaning}). ACTION NEEDED: ${CHECK_ANNOUNCED_ADVICE}. (tx ${'ab'.repeat(32)})` }]);
 });
 
 test('Stellar vault proposals and rescues from registry vaults are paged', async () => {
@@ -647,12 +654,13 @@ test('Stellar vault proposals and rescues from registry vaults are paged', async
   ];
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, log1, page, 1, 50);
-  expect(pages.map((p) => [p.urgent, /NOT co-signed/.test(p.text), p.text.split(' ')[3]])).toEqual([
-    [false, false, 'proposed'],
-    [true, true, 'proposed'],
-    [true, false, 'rescue'],
-    [true, false, 'cosigned'],
+  expect(pages.map((p) => [p.urgent, /Co-signed by us: NO/.test(p.text), p.text.match(/proposed to move|a rescue was proposed|co-signed an admin rescue/)![0]])).toEqual([
+    [false, false, 'proposed to move'],
+    [true, true, 'proposed to move'],
+    [true, false, 'a rescue was proposed'],
+    [true, false, 'co-signed an admin rescue'],
   ]);
+  expect(pages[2].text).toBe(`Stellar: vault ${svault}: a rescue was proposed (id ${theirs.toString('hex')}, by ${to}). ACTION NEEDED: ${RESCUE_ADVICE}. (tx ${'ab'.repeat(32)})`);
 });
 
 test('a Stellar watch-only monitor marks proposals as not checked, at low priority', async () => {
@@ -661,7 +669,7 @@ test('a Stellar watch-only monitor marks proposals as not checked, at low priori
     nativeToScVal([new Address(to), nativeToScVal(5n, { type: 'i128' }), nativeToScVal(1n, { type: 'u64' })]));
   const { pages, page } = pager();
   await pollStellar(stellarSource([e]), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async () => true, watchOnly: true }, audit(), page, 1, 50);
-  expect(pages).toEqual([{ urgent: false, text: expect.stringMatching(/proposed 5 to .* -- co-signature not checked \(watch-only\)/) }]);
+  expect(pages).toEqual([{ urgent: false, text: expect.stringMatching(/proposed to move 0\.0000005 USDC \(5 base units\) to unknown address .* Co-signed by us: not checked \(watch-only\)\./) }]);
 });
 
 test('Stellar events are read page by page up to the head, and nothing past it', async () => {
@@ -687,13 +695,13 @@ test('a Stellar executed of a registry-built vault pages: routine when the co-si
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), w(), l, page, 1, 50);
   expect(pages).toEqual([
-    { urgent: false, text: `Stellar vault ${svault} executed 7 to ${to} (id ${mine.toString('hex')}, tx ${'ab'.repeat(32)})` },
-    { urgent: true, text: `Stellar vault ${svault} executed 8 to ${to} -- NOT co-signed by us (id ${theirs.toString('hex')}, tx ${'ab'.repeat(32)}) -- ${EXECUTED_ADVICE}` },
+    { urgent: false, text: `Stellar: vault ${svault} moved 0.0000007 USDC (7 base units) to unknown address ${to}. Co-signed by us: yes. Routine: no action needed. (proposal id ${mine.toString('hex')}, tx ${'ab'.repeat(32)})` },
+    { urgent: true, text: `Stellar: vault ${svault} moved 0.0000008 USDC (8 base units) to unknown address ${to}. Co-signed by us: NO. ACTION NEEDED: ${EXECUTED_ADVICE}. (proposal id ${theirs.toString('hex')}, tx ${'ab'.repeat(32)})` },
   ]);
   const o = pager();
   await pollStellar(stellarSource(events), w(true), l, o.page, 1, 50);
   expect(o.pages.map((p) => p.urgent)).toEqual([false, false]);
-  expect(o.pages[0].text).toContain('-- co-signature not checked (watch-only)');
+  expect(o.pages[0].text).toContain('Co-signed by us: not checked (watch-only).');
   expect(o.pages.every((x) => !x.text.includes(EXECUTED_ADVICE))).toBe(true);
 });
 
@@ -709,10 +717,10 @@ test('a SAC transfer of the rail asset to a registry-built vault pages: routine 
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), watch(), audit(), page, 1, 50);
   expect(pages).toEqual([
-    { urgent: false, text: `Stellar vault ${svault} received 10 from ${shot} (the hot wallet) (tx ${tx})` },
-    { urgent: false, text: `Stellar vault ${svault} received 20 from ${vault2} (another registry-built vault) (tx ${tx})` },
-    { urgent: true, text: `Stellar vault ${svault} received 30 from ${sender} (unknown sender) (tx ${tx}) -- ${RECEIVED_ADVICE}` },
-    { urgent: true, text: `Stellar vault ${svault} received 40 from ${csender} (unknown sender) (tx ${tx}) -- ${RECEIVED_ADVICE}` },
+    { urgent: false, text: `Stellar: vault ${svault} received 0.000001 USDC (10 base units) from the hot wallet ${shot}. Routine: no action needed. (tx ${tx})` },
+    { urgent: false, text: `Stellar: vault ${svault} received 0.000002 USDC (20 base units) from vault ${vault2}. Routine: no action needed. (tx ${tx})` },
+    { urgent: true, text: `Stellar: vault ${svault} received 0.000003 USDC (30 base units) from unknown address ${sender}, which is not the hot wallet or a registry-built vault. ACTION NEEDED: ${RECEIVED_ADVICE}. (tx ${tx})` },
+    { urgent: true, text: `Stellar: vault ${svault} received 0.000004 USDC (40 base units) from unknown address ${csender}, which is not the hot wallet or a registry-built vault. ACTION NEEDED: ${RECEIVED_ADVICE}. (tx ${tx})` },
   ]);
   const o = pager();
   await pollStellar(stellarSource(events), watch(true), audit(), o.page, 1, 50);
@@ -725,7 +733,7 @@ test('a SAC transfer to a non-vault contract or an account is not paged, and onl
   const src = stellarSource([sxfer(shot, sstranger, 10n), sxfer(sender, dest, 11n), sxfer(shot, svault, 12n, [], sasset, 11)]);
   const { pages, page } = pager();
   await pollStellar(src, { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => { asked.push(c); return c === svault; } }, audit(), page, 1, 50);
-  expect(pages.map((p) => p.text)).toEqual([expect.stringContaining(`vault ${svault} received 12 from ${shot}`)]);
+  expect(pages.map((p) => p.text)).toEqual([expect.stringContaining(`vault ${svault} received 0.0000012 USDC (12 base units) from the hot wallet ${shot}`)]);
   expect(asked.every((c) => c.startsWith('C'))).toBe(true);
   expect(asked.filter((c) => c === svault)).toHaveLength(1); // asked once per pass
   const f = src.reqs.flatMap((r) => r.filters).find((x) => x.contractIds?.includes(sasset))!;
@@ -736,7 +744,7 @@ test('a SAC transfer whose data is a map holding the amount (a muxed recipient) 
   const e = ev(sasset, [sym('transfer'), addr(shot), addr(svault)], nativeToScVal({ amount: nativeToScVal(77n, { type: 'i128' }), to_muxed_id: nativeToScVal(5n, { type: 'u64' }) }));
   const { pages, page } = pager();
   await pollStellar(stellarSource([e]), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
-  expect(pages).toEqual([{ urgent: false, text: `Stellar vault ${svault} received 77 from ${shot} (the hot wallet) (tx ${'ab'.repeat(32)})` }]);
+  expect(pages).toEqual([{ urgent: false, text: `Stellar: vault ${svault} received 0.0000077 USDC (77 base units) from the hot wallet ${shot}. Routine: no action needed. (tx ${'ab'.repeat(32)})` }]);
 });
 
 test('the Stellar vault event filter stays within the 5-topic cap of stellar-rpc', async () => {
@@ -755,12 +763,12 @@ test('a flood of unknown-sender receipts pages the first few, then one urgent su
   ]);
   const e = pager();
   await pollEvm(evm, W(), audit(), e.page, 1, 10);
-  const stranger1 = e.pages.filter((p) => p.text.includes('(unknown sender)'));
+  const stranger1 = e.pages.filter((p) => p.text.includes('from unknown address'));
   expect(stranger1).toHaveLength(UNKNOWN_SENDER_PAGES);
   expect(e.pages.filter((p) => !p.urgent)).toHaveLength(n); // every routine receipt still pages
-  expect(e.pages.filter((p) => p.text.includes('Cancelled'))).toHaveLength(1); // other urgent pages are not buried
+  expect(e.pages.filter((p) => p.text.includes('a pending transfer was cancelled'))).toHaveLength(1); // other urgent pages are not buried
   const sum = (UNKNOWN_SENDER_PAGES + 1 + n) * (n - UNKNOWN_SENDER_PAGES) / 2; // amounts 6..8
-  expect(e.pages[e.pages.length - 1]).toEqual({ urgent: true, text: `Sepolia: 3 more transfers from unknown senders to vaults this pass, totalling ${sum}; see the chain` });
+  expect(e.pages[e.pages.length - 1]).toEqual({ urgent: true, text: `Sepolia: 3 more transfers from unknown senders into watched vaults this pass (only the first ${UNKNOWN_SENDER_PAGES} are paged one by one), totalling 0.000021 USDC (${sum} base units). ACTION NEEDED: ${RECEIVED_ADVICE}. The chain explorer lists every one of these transfers.` });
   const few = pager(); // at the cap, no summary
   await pollEvm(evmSource(Array.from({ length: UNKNOWN_SENDER_PAGES }, () => transferTo(a(), vault, 1n))), W(), audit(), few.page, 1, 10);
   expect(few.pages).toHaveLength(UNKNOWN_SENDER_PAGES);
@@ -770,7 +778,7 @@ test('a flood of unknown-sender receipts pages the first few, then one urgent su
   await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), st.page, 1, 50);
   expect(st.pages).toHaveLength(UNKNOWN_SENDER_PAGES + 1);
   expect(st.pages.every((p) => p.urgent)).toBe(true);
-  expect(st.pages[st.pages.length - 1].text).toBe(`Stellar: 3 more transfers from unknown senders to vaults this pass, totalling ${sum}; see the chain`);
+  expect(st.pages[st.pages.length - 1].text).toBe(`Stellar: 3 more transfers from unknown senders into watched vaults this pass (only the first ${UNKNOWN_SENDER_PAGES} are paged one by one), totalling 0.0000021 USDC (${sum} base units). ACTION NEEDED: ${RECEIVED_ADVICE}. The chain explorer lists every one of these transfers.`);
 });
 
 test('the unknown-sender cap is per pass on EVM: one step reading several windows pages 5 receipts and one summary, not 5 per window', async () => {
@@ -788,7 +796,8 @@ test('the unknown-sender cap is per pass on EVM: one step reading several window
   expect(src.filters.filter((f) => f.fromBlock !== undefined && f.address === token && (f.topics ?? [])[2] !== undefined).length).toBeGreaterThanOrEqual(3); // several windows were read
   expect(pages).toHaveLength(UNKNOWN_SENDER_PAGES + 1);
   expect(pages.slice(0, UNKNOWN_SENDER_PAGES).every((p) => p.urgent && p.text.includes('received'))).toBe(true);
-  expect(pages[UNKNOWN_SENDER_PAGES]).toEqual({ urgent: true, text: 'Sepolia: 3 more transfers from unknown senders to vaults this pass, totalling 21; see the chain' });
+  expect(pages[UNKNOWN_SENDER_PAGES].urgent).toBe(true);
+  expect(pages[UNKNOWN_SENDER_PAGES].text).toMatch(/^Sepolia: 3 more transfers from unknown senders into watched vaults this pass .*, totalling 0\.000021 USDC \(21 base units\)\. ACTION NEEDED: /);
 });
 
 test('an unknown-sender summary that cannot be delivered stays owed and goes out with the next pass; the next pass has a fresh cap', async () => {
@@ -803,7 +812,7 @@ test('an unknown-sender summary that cannot be delivered stays owed and goes out
   await expect(u.flush()).rejects.toThrow('webhook down');
   down = false;
   await u.flush();
-  expect(sent.map((x) => x.text)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'Sepolia: 1 more transfer from unknown senders to vaults this pass, totalling 1; see the chain']);
+  expect(sent.map((x) => x.text)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', `Sepolia: 1 more transfer from unknown senders into watched vaults this pass (only the first ${UNKNOWN_SENDER_PAGES} are paged one by one), totalling 0.000001 USDC (1 base units). ACTION NEEDED: ${RECEIVED_ADVICE}. The chain explorer lists every one of these transfers.`]);
   await u.page('fresh', 1n);
   expect(sent[sent.length - 1].text).toBe('fresh'); // the cap started again
 });
@@ -815,7 +824,7 @@ test('a Stellar transfer whose amount cannot be read is counted in the summary, 
   const { pages, page } = pager();
   await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
   expect(pages[pages.length - 1]).toEqual({ urgent: true,
-    text: 'Stellar: 2 more transfers from unknown senders to vaults this pass, totalling 10 (excluding 1 transfer whose amount could not be read); see the chain' });
+    text: expect.stringMatching(/^Stellar: 2 more transfers from unknown senders into watched vaults this pass .*, totalling 0\.000001 USDC \(10 base units\) \(excluding 1 transfer whose amount could not be read\)\. ACTION NEEDED: / ) });
 });
 
 // ---------------- delivery and stalls ----------------
@@ -889,7 +898,7 @@ test('a Stellar cursor older than the RPC keeps is paged as a gap, then the watc
   const cur = { lastDone: 100 };
   const { pages, page } = pager();
   await stellarStep(src, { registry: sreg, asset: sasset, hot: shot, fromRegistry: async () => true }, audit(), page, cur, () => undefined);
-  expect(pages[0]).toEqual({ urgent: true, text: expect.stringMatching(/ledgers 101\.\.499 .*never watched/) });
+  expect(pages[0]).toEqual({ urgent: true, text: expect.stringMatching(/ledgers 101\.\.499 were never watched .*resumes at ledger 500\. ACTION NEEDED: check those ledgers by hand\.$/) });
   expect(src.reqs[0].startLedger).toBe(500);
   expect(pages[1].text).toContain('grd_add');
   expect(cur.lastDone).toBe(700);
@@ -901,10 +910,10 @@ test('a failing poll pages a stall once per episode, and once more on recovery',
   let fail = true;
   const tick = ticker('Sepolia', async () => { if (fail) throw new Error('rpc down'); return true; }, page, 30 * 60_000);
   await tick(); await tick(); await tick();
-  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(/Sepolia monitor stalled: poll failed: rpc down/) }]);
+  expect(pages).toEqual([{ urgent: true, text: `Sepolia monitor stalled: poll failed: rpc down. Until it recovers nobody is watching Sepolia, and the heartbeat stops. ACTION NEEDED: ${STALLED_ADVICE}.` }]);
   fail = false;
   await tick(); await tick();
-  expect(pages.slice(1)).toEqual([{ urgent: true, text: expect.stringMatching(/Sepolia monitor recovered/) }]);
+  expect(pages.slice(1)).toEqual([{ urgent: true, text: 'Sepolia monitor recovered: it is watching Sepolia again. The pages that follow cover the gap; read them.' }]);
   fail = true;
   await tick();
   expect(pages).toHaveLength(3); // a new episode pages again
@@ -917,7 +926,7 @@ test('a poll that throws a plain object pages what the object says, not [object 
   const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   const tick = ticker('Stellar', async () => { throw { code: -32603, message: 'internal error' }; }, page, 30 * 60_000);
   await tick();
-  expect(pages).toEqual([{ urgent: true, text: 'Stellar monitor stalled: poll failed: {"code":-32603,"message":"internal error"}' }]);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(/^Stellar monitor stalled: poll failed: \{"code":-32603,"message":"internal error"\}\. Until it recovers /) }]);
   quiet.mockRestore();
 });
 
@@ -940,10 +949,10 @@ test('failing polls page only once they have failed without a break for the grac
   t = 9.5 * 60_000; await tick();
   expect(pages).toEqual([]); // the grace period restarted with the new run of failures
   t = 10 * 60_000; await tick();
-  expect(pages).toEqual([{ urgent: true, text: 'Stellar monitor stalled: poll failed: timed out (failing for 5 min)' }]);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(/^Stellar monitor stalled: poll failed: timed out \(failing for 5 min\)\. Until it recovers /) }]);
   fail = false;
   t = 11 * 60_000; await tick();
-  expect(pages.slice(1)).toEqual([{ urgent: true, text: 'Stellar monitor recovered' }]);
+  expect(pages.slice(1)).toEqual([{ urgent: true, text: expect.stringMatching(/^Stellar monitor recovered: /) }]);
   quiet.mockRestore();
 });
 
@@ -954,13 +963,13 @@ test('a poll failure inside the grace period does not page a recovery from an ea
   let step: () => Promise<boolean> = async () => false;
   const tick = ticker('Sepolia', () => step(), page, 60_000, () => t, 5 * 60_000);
   t = 2 * 60_000; await tick(); // behind the head for too long
-  expect(pages).toEqual([{ urgent: true, text: 'Sepolia monitor stalled: behind the head for more than 1 min' }]);
+  expect(pages).toEqual([{ urgent: true, text: expect.stringMatching(/^Sepolia monitor stalled: behind the head for more than 1 min\. Until it recovers /) }]);
   step = async () => { throw new Error('rpc down'); };
   t = 3 * 60_000; await tick();
   expect(pages).toHaveLength(1);
   step = async () => true;
   t = 4 * 60_000; await tick();
-  expect(pages.slice(1)).toEqual([{ urgent: true, text: 'Sepolia monitor recovered' }]);
+  expect(pages.slice(1)).toEqual([{ urgent: true, text: expect.stringMatching(/^Sepolia monitor recovered: /) }]);
   quiet.mockRestore();
 });
 
@@ -1116,14 +1125,14 @@ test.each([false, true])('an RPC whose head never moves pages a stall once per w
     // 48 hours of passes, 30 s apart, while the real chains move on.
     for (let i = 0; i < 48 * 120; i++) { clock += 30_000; await monitorPass(ticks, beat); }
     expect(beats).toBe(20); // only while the head was at most 600 s old
-    expect(pages.sort()).toEqual([
-      'Sepolia monitor stalled: chain head 1000 is 630 s old by its own time (limit 600 s)',
-      'Stellar monitor stalled: chain head 5000 is 630 s old by its own time (limit 600 s)',
+    expect(pages.map((p) => p.split(' Until it recovers')[0]).sort()).toEqual([
+      'Sepolia monitor stalled: chain head 1000 is 630 s old by its own time (limit 600 s).',
+      'Stellar monitor stalled: chain head 5000 is 630 s old by its own time (limit 600 s).',
     ]);
     // The chains come back: each watch pages its recovery and the heartbeat resumes.
     head.evm += 1; head.ledger += 1; head.time = clock / 1000;
     await monitorPass(ticks, beat);
-    expect(pages.filter((p) => /recovered/.test(p))).toHaveLength(2);
+    expect(pages.filter((p) => /monitor recovered/.test(p))).toHaveLength(2);
     expect(beats).toBe(21);
     expect(reads).toBeGreaterThan(0);
   } finally {
@@ -1213,4 +1222,200 @@ test('a start-up warning is paged by the first EVM pass, and again on the next i
   expect(pending).toEqual([]);
   await evmStep(src, W(), audit(), page, cur, () => undefined, pending);
   expect(pages).toHaveLength(1);
+});
+
+// ---------------- plain-English pages: amounts, roles, what to do ----------------
+
+describe('amounts in tokens', () => {
+  test('trailing zeros are trimmed and the base units stay beside the amount', () => {
+    expect(trimmedUnits(60_000_000n, 6)).toBe('60');
+    expect(trimmedUnits(50_016_439n, 6)).toBe('50.016439');
+    expect(trimmedUnits(50_100_000n, 6)).toBe('50.1');
+    expect(trimmedUnits(1n, 6)).toBe('0.000001');
+    expect(trimmedUnits(0n, 6)).toBe('0');
+    expect(tokenAmount(60_000_000n)).toBe('60 USDC (60000000 base units)');
+    expect(tokenAmount(50_016_439n)).toBe('50.016439 USDC (50016439 base units)');
+    expect(tokenAmount(3_000_000n)).toBe('3 USDC (3000000 base units)');
+  });
+
+  test('18 decimals (Binance-Peg style) and Stellar\'s 7, with another symbol', () => {
+    expect(trimmedUnits(10n ** 18n, 18)).toBe('1');
+    expect(trimmedUnits(1_500_000_000_000_000_000n, 18)).toBe('1.5');
+    expect(trimmedUnits(123_456_789_000_000_000_000n, 18)).toBe('123.456789');
+    expect(trimmedUnits(1n, 18)).toBe('0.000000000000000001');
+    expect(tokenAmount(2_500_000_000_000_000_000n, { decimals: 18, symbol: 'USDT' })).toBe('2.5 USDT (2500000000000000000 base units)');
+    expect(tokenAmount(10_000_000n, { decimals: 7, symbol: 'USDC' })).toBe('1 USDC (10000000 base units)');
+    expect(trimmedUnits(7n, 0)).toBe('7');
+  });
+
+  test('a time reads as a date and UTC', () => {
+    expect(when(BigInt(Date.UTC(2026, 10, 26, 16, 12, 48) / 1000))).toBe('2026-11-26 16:12:48 UTC');
+    expect(when(0)).toBe('1970-01-01 00:00:00 UTC');
+    expect(when('soon')).toBe('soon');
+  });
+
+  test('a chain with 18 decimals and its own symbol shows its pages in those', async () => {
+    const to = a();
+    const src = evmSource([
+      log(ERC20, token, 'Transfer', [payout, to, 2n * 10n ** 18n]),
+      transferTo(escrow, vault, 1_500_000_000_000_000_000n),
+      log(VAULT, vault, 'Proposed', ['0x' + '12'.repeat(32), to, 10n ** 18n, 1_795_709_568n]),
+    ]);
+    const { pages, page } = pager();
+    await pollEvm(src, W({ decimals: 18, symbol: 'USDT', payoutAlertAbove: 10n ** 18n }), audit(), page, 1, 10);
+    expect(pages.map((p) => p.text)).toEqual([
+      expect.stringMatching(/sent 2 USDT \(2000000000000000000 base units\) to unknown address .*above the PAYOUT_ALERT_ABOVE threshold of 1 USDT \(1000000000000000000 base units\)/),
+      expect.stringContaining('proposed to move 1 USDT (1000000000000000000 base units) to unknown address'),
+      expect.stringContaining('received 1.5 USDT (1500000000000000000 base units) from the escrow'),
+    ]);
+  });
+
+  test('the unknown-sender summary is in tokens too, and says what could not be read', async () => {
+    const sent: string[] = [];
+    const u = unknownSenders(async (t) => { sent.push(t); }, 'Base Sepolia', { decimals: 18, symbol: 'USDT' });
+    for (let i = 0; i < UNKNOWN_SENDER_PAGES + 2; i++) await u.page(`r${i}`, i === UNKNOWN_SENDER_PAGES ? 'unreadable' : 10n ** 18n);
+    await u.flush();
+    expect(sent[sent.length - 1]).toBe(`Base Sepolia: 2 more transfers from unknown senders into watched vaults this pass (only the first ${UNKNOWN_SENDER_PAGES} are paged one by one), `
+      + `totalling 1 USDT (1000000000000000000 base units) (excluding 1 transfer whose amount could not be read). ACTION NEEDED: ${RECEIVED_ADVICE}. The chain explorer lists every one of these transfers.`);
+  });
+});
+
+describe('addresses named by their role, whole', () => {
+  // Real alerts from the devnet: the same two shapes, now spelled out.
+  const REAL_VAULT = '0xBaD285724A7c51637568FB479c37db4134089894';
+  const REAL_ESCROW = '0x27f8def4aF172001fa70434f287646C064F184Cb';
+  const REAL_VAULT2 = '0x0307097918D8836F4C35C91a237F0266ff29d778';
+  const REAL_PAYOUT = '0xaEaB1Cb71738da4052f6c49CfAdfc3b6b572c76C';
+
+  test('a receipt from the escrow, and a proposal to the payout wallet, as the devnet alerts read', async () => {
+    const real = W({ escrow: REAL_ESCROW, payout: REAL_PAYOUT, vaults: known([REAL_VAULT, REAL_VAULT2]) });
+    const id = '0x' + 'b0'.repeat(32);
+    const src = evmSource([
+      transferTo(REAL_ESCROW, REAL_VAULT, 60_000_000n),
+      log(VAULT, REAL_VAULT2, 'Proposed', [id, REAL_PAYOUT, 3_000_000n, BigInt(Date.UTC(2026, 10, 26, 16, 12, 48) / 1000)]),
+    ]);
+    const l = audit();
+    l.append({ at: 1, network: 'ethereum-sepolia', kind: 'evm', reason: 'REFILL', vault: REAL_VAULT2, to: REAL_PAYOUT, amount: '3', id: `${REAL_VAULT2.toLowerCase()}:${id}`, decision: 'signed' });
+    const { pages, page } = pager();
+    await pollEvm(src, real, l, page, 1, 10);
+    expect(pages).toEqual([
+      { urgent: false, text: `Sepolia: vault ${REAL_VAULT2} proposed to move 3 USDC (3000000 base units) to the payout wallet ${REAL_PAYOUT}. `
+        + `It runs at 2026-11-26 16:12:48 UTC unless it is cancelled before then. Co-signed by us: yes. Routine: no action needed. (proposal id ${id}, tx ${TX})` },
+      { urgent: false, text: `Sepolia: vault ${REAL_VAULT} received 60 USDC (60000000 base units) from the escrow ${REAL_ESCROW}. Routine: no action needed. (tx ${TX})` },
+    ]);
+  });
+
+  test('the escrow, the payout wallet, a watched vault and an unknown address are each named, with the full address', async () => {
+    const other = a(); const to = a();
+    const w = W({ vaults: known([vault, other]) });
+    const proposeTo = (dest: string, n: number) => log(VAULT, vault, 'Proposed', ['0x' + n.toString(16).padStart(2, '0').repeat(32), dest, 1_000_000n, 1_700_000_000n]);
+    const src = evmSource([proposeTo(escrow, 1), proposeTo(payout, 2), proposeTo(other, 3), proposeTo(to, 4)]);
+    const { pages, page } = pager();
+    await pollEvm(src, w, audit(), page, 1, 10);
+    const dest = pages.map((p) => p.text.match(/proposed to move 1 USDC \(1000000 base units\) to (.*?)\. It runs at/)![1]);
+    expect(dest).toEqual([`the escrow ${escrow}`, `the payout wallet ${payout}`, `vault ${other}`, `unknown address ${to}`]);
+  });
+
+  test('a stranger paying a vault is named unknown, and a payout float sent to a vault names it', async () => {
+    const sender = a();
+    const src = evmSource([transferTo(sender, vault, 5_000_000n), log(ERC20, token, 'Transfer', [payout, vault, 5_000_000n])]);
+    const { pages, page } = pager();
+    await pollEvm(src, W(), audit(), page, 1, 10);
+    const received = pages.find((p) => p.text.includes('from unknown address'))!.text;
+    const sent = pages.find((p) => p.text.includes('sent 5 USDC'))!.text;
+    expect(received).toContain(`received 5 USDC (5000000 base units) from unknown address ${sender}, which is not the escrow, the payout wallet or a watched vault. ACTION NEEDED: ${RECEIVED_ADVICE}.`);
+    expect(sent).toContain(`the payout wallet ${payout} sent 5 USDC (5000000 base units) to vault ${vault}`);
+  });
+
+  test('on Stellar the hot wallet, the registry, a registry-built vault and anything else are named', async () => {
+    const to = Keypair.random().publicKey();
+    const vault2 = C(5);
+    const sproposed = (dest: string, n: number) => ev(svault, [sym('proposed'), nativeToScVal(Buffer.alloc(32, n))],
+      nativeToScVal([new Address(dest), nativeToScVal(10_000_000n, { type: 'i128' }), nativeToScVal(1_700_000_000n, { type: 'u64' })]));
+    const events = [sxfer(Keypair.random().publicKey(), vault2, 1n), sproposed(shot, 1), sproposed(sreg, 2), sproposed(vault2, 3), sproposed(to, 4)];
+    const { pages, page } = pager();
+    await pollStellar(stellarSource(events), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault || c === vault2 }, audit(), page, 1, 50);
+    const dest = pages.filter((p) => p.text.includes('proposed to move')).map((p) => p.text.match(/proposed to move 1 USDC \(10000000 base units\) to (.*?)\. It runs at/)![1]);
+    expect(dest).toEqual([`the hot wallet ${shot}`, `the registry ${sreg}`, `vault ${vault2}`, `unknown address ${to}`]);
+  });
+
+  test('a Stellar transfer whose amount cannot be read still names who sent it', async () => {
+    const sender = Keypair.random().publicKey();
+    const odd = ev(sasset, [sym('transfer'), addr(sender), addr(svault)], nativeToScVal({ to_muxed_id: nativeToScVal(5n, { type: 'u64' }) }));
+    const { pages, page } = pager();
+    await pollStellar(stellarSource([odd]), { registry: sreg, asset: sasset, hot: shot, fromRegistry: async (c) => c === svault }, audit(), page, 1, 50);
+    expect(pages[0].urgent).toBe(true);
+    expect(pages[0].text).toContain(`vault ${svault} received an amount this monitor could not read (`);
+    expect(pages[0].text).toContain(`from unknown address ${sender}, which is not the hot wallet`);
+  });
+});
+
+describe('who co-signed, in words', () => {
+  const id = '0x' + '77'.repeat(32);
+  const dest = a();
+  const proposal = log(VAULT, vault, 'Proposed', [id, dest, 3_000_000n, 1_700_000_000n]);
+  const execution = log(VAULT, vault, 'Executed', [id, dest, 3_000_000n]);
+  const mine = () => signedLog('evm', `${vault.toLowerCase()}:${id}`);
+  const when1 = '2023-11-14 22:13:20 UTC'; // 1_700_000_000
+
+  test('a proposal the co-signer signed is routine', async () => {
+    const { pages, page } = pager();
+    await pollEvm(evmSource([proposal]), W(), mine(), page, 1, 10);
+    expect(pages).toEqual([{ urgent: false, text: `Sepolia: vault ${vault} proposed to move 3 USDC (3000000 base units) to unknown address ${dest}. `
+      + `It runs at ${when1} unless it is cancelled before then. Co-signed by us: yes. Routine: no action needed. (proposal id ${id}, tx ${TX})` }]);
+  });
+
+  test('a proposal the co-signer did not sign is urgent and says what to do', async () => {
+    const { pages, page } = pager();
+    await pollEvm(evmSource([proposal]), W(), audit(), page, 1, 10);
+    expect(pages).toEqual([{ urgent: true, text: `Sepolia: vault ${vault} proposed to move 3 USDC (3000000 base units) to unknown address ${dest}. `
+      + `It runs at ${when1} unless it is cancelled before then. Co-signed by us: NO. ACTION NEEDED: ${PROPOSED_ADVICE}. (proposal id ${id}, tx ${TX})` }]);
+    expect(PROPOSED_ADVICE).toContain('runbook §4.2');
+  });
+
+  test('a watch-only watcher says it did not check, at low priority, and says how to check', async () => {
+    const { pages, page } = pager();
+    await pollEvm(evmSource([proposal, execution]), W({ watchOnly: true }), mine(), page, 1, 10);
+    expect(pages.map((p) => p.urgent)).toEqual([false, false]);
+    expect(pages[0].text).toContain(`unless it is cancelled before then. Co-signed by us: not checked (watch-only). ${WATCH_ONLY_ADVICE} (proposal id ${id}`);
+    expect(pages[1].text).toBe(`Sepolia: vault ${vault} moved 3 USDC (3000000 base units) to unknown address ${dest}. Co-signed by us: not checked (watch-only). ${WATCH_ONLY_ADVICE} (proposal id ${id}, tx ${TX})`);
+    expect(pages.some((p) => /Routine|ACTION NEEDED|Co-signed by us: (yes|NO)/.test(p.text))).toBe(false);
+  });
+
+  test('an execution says yes, or NO with what to do', async () => {
+    const yes = pager(); const no = pager();
+    await pollEvm(evmSource([execution]), W(), mine(), yes.page, 1, 10);
+    await pollEvm(evmSource([execution]), W(), audit(), no.page, 1, 10);
+    expect(yes.pages).toEqual([{ urgent: false, text: expect.stringContaining('Co-signed by us: yes. Routine: no action needed.') }]);
+    expect(no.pages).toEqual([{ urgent: true, text: expect.stringContaining(`Co-signed by us: NO. ACTION NEEDED: ${EXECUTED_ADVICE}.`) }]);
+  });
+});
+
+describe('the other pages say what they mean', () => {
+  test('urgency is what it always was: routine pages are low priority, everything else is urgent', async () => {
+    const id = '0x' + '55'.repeat(32);
+    const src = evmSource([
+      log(FAC, factory, 'VaultCreated', [a(), a(), a(), a(), 100]),
+      log(REG, registry, 'Removed', [a()]),
+      log(VAULT, vault, 'RescueProposed', [id, a()]),
+      log(VAULT, vault, 'AdminRescueCosigned', [id, a()]),
+    ]);
+    const { pages, page } = pager();
+    await pollEvm(src, W(), audit(), page, 1, 10);
+    expect(pages.map((p) => [p.urgent, p.text.includes('Routine: no action needed.'), p.text.includes('ACTION NEEDED: ')])).toEqual([
+      [false, true, false], [true, false, true], [true, false, true], [true, false, true],
+    ]);
+    expect(pages[2].text.startsWith(`Sepolia: vault ${vault} RescueProposed(id=0x`)).toBe(true);
+    expect(pages[2].text).toMatch(/\)\. ACTION NEEDED: a rescue is a manual incident procedure/);
+    expect(pages[2].text).toContain(RESCUE_ADVICE);
+  });
+
+  test('the Stellar ledger gap and a stall name what was missed and what to do', async () => {
+    expect(STALLED_ADVICE).toMatch(/^check the chain RPC and the co-signer host/);
+    const { pages, page } = pager();
+    const quiet = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    await ticker('Stellar', async () => { throw new Error('rpc down'); }, page, 1000)();
+    expect(pages[0].text).toBe(`Stellar monitor stalled: poll failed: rpc down. Until it recovers nobody is watching Stellar, and the heartbeat stops. ACTION NEEDED: ${STALLED_ADVICE}.`);
+    quiet.mockRestore();
+  });
 });

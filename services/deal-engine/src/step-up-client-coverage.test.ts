@@ -24,6 +24,9 @@ import { join } from 'node:path';
 const SERVER = join(__dirname, 'server.ts');
 const API_CLIENT = join(__dirname, '..', '..', '..', 'apps', 'web', 'src', 'api.ts');
 
+const B2B_ROUTES = join(__dirname, 'b2b', 'routes.ts');
+const LOAN_ROUTES = join(__dirname, 'loans', 'routes.ts');
+
 /**
  * Every route whose handler calls `requireStepUp`, read out of the source.
  *
@@ -32,19 +35,25 @@ const API_CLIENT = join(__dirname, '..', '..', '..', 'apps', 'web', 'src', 'api.
  * worth having.
  */
 function stepUpRoutes(): string[] {
-  const src = readFileSync(SERVER, 'utf8');
   const routes: string[] = [];
-  let current: string | null = null;
-
-  for (const line of src.split('\n')) {
-    const declared = line.match(/^app\.(?:post|put|delete|patch)\('([^']+)'/);
-    if (declared) current = declared[1];
-    // The helper's own DEFINITION also reads `requireStepUp(req` -- and sits
-    // below a route it has nothing to do with, so a naive match hands this
-    // test a route that is not guarded and a failure that is not real. It
-    // did exactly that on the first run.
-    if (/^async function requireStepUp/.test(line)) continue;
-    if (/requireStepUp\(req/.test(line) && current) routes.push(current);
+  // server.ts declares its routes at the start of a line; the route modules registered from it that take
+  // requireStepUp as a dependency (b2b/routes.ts, loans/routes.ts) inside their register function, indented.
+  for (const [file, declares] of [
+    [SERVER, /^app\.(?:post|put|delete|patch)\('([^']+)'/],
+    [B2B_ROUTES, /^\s*app\.(?:post|put|delete|patch)\('([^']+)'/],
+    [LOAN_ROUTES, /^\s*app\.(?:post|put|delete|patch)\('([^']+)'/],
+  ] as const) {
+    let current: string | null = null;
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      const declared = line.match(declares);
+      if (declared) current = declared[1];
+      // The helper's own DEFINITION also reads `requireStepUp(req` -- and sits
+      // below a route it has nothing to do with, so a naive match hands this
+      // test a route that is not guarded and a failure that is not real. It
+      // did exactly that on the first run.
+      if (/^async function requireStepUp/.test(line)) continue;
+      if (/requireStepUp\(req/.test(line) && current) routes.push(current);
+    }
   }
   return [...new Set(routes)];
 }
@@ -69,6 +78,7 @@ describe('step-up routes and the client that has to satisfy them', () => {
     expect(routes.length).toBeGreaterThanOrEqual(7);
     expect(routes).toContain('/v1/deals/:id/release/cosign');
     expect(routes).toContain('/v1/wallets/:userId/withdraw');
+    expect(routes).toContain('/v1/deals/:id/loan/accept');
   });
 
   it.each(stepUpRoutes())('the web client calls %s through withStepUp', (route) => {

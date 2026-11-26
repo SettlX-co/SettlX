@@ -6,6 +6,8 @@ import { encryptJson, decryptJson, type KeyService } from '../crypto';
 import { secretOrUndefined } from '../secrets';
 import { ethers } from 'ethers';
 import { securex } from '../securex.service';
+import { feeLines } from '../b2b/purchase';
+import { loanStore } from '../loans/store';
 
 /**
  * The compliance record of a deal: what anti-money-laundering rules require
@@ -78,6 +80,7 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
   const credits = await repo.depositCredits(deposits.map((d) => d.id));
   const withdrawals = await repo.dealWithdrawals(dealId);
   const milestones = await repo.listMilestones(dealId);
+  const pair = deal.b2bRole ? await repo.b2bLinkRead(dealId) : null;
   // The accounts a public fiat deal pays out to and refunds to, as they stand
   // now: an account can be removed once its deal is over, so the record keeps
   // its details, not only its id.
@@ -89,9 +92,22 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
       bankName: a.bankName, currency: a.currency, verifiedAt: a.verifiedAt, verifiedBy: a.verifiedBy,
     } : { id };
   };
+  const b2bFeeBps = Number(deal.b2bFeeBps ?? 0);
+  const fees = b2bFeeBps > 0 ? feeLines(String(deal.totalAmount), Number(deal.feeBps ?? 0), b2bFeeBps) : null;
   // Rail amounts are kept in the SecureX token's base units; the record says them in money.
   const decimals = await securex()?.sx.tokenDecimals().catch(() => null);
   const money = (v: string | null | undefined) => (v == null || decimals == null ? v ?? null : ethers.formatUnits(BigInt(v), decimals));
+  // A SettlX loan on the deal and every repayment (deal loans §4): the loan outlives the deal's erasure.
+  const loans = await Promise.all((await loanStore.allOfDeal(dealId)).map(async (l) => ({
+    id: l.id, borrowerId: l.borrowerId, status: l.status,
+    requestedAmount: money(l.requestedAmount.toString()), principal: l.principal == null ? null : money(l.principal.toString()),
+    aprBps: l.aprBps, termDays: l.termDays, requestedAt: l.requestedAt, offeredAt: l.offeredAt, offeredBy: l.offeredBy,
+    acceptedAt: l.acceptedAt, disbursedAt: l.disbursedAt, dueAt: l.dueAt, closedAt: l.closedAt, disburseTx: l.disburseTx,
+    repayments: (await loanStore.repayments(l.id)).map((r) => ({
+      amount: money(r.amount.toString()), interestPart: money(r.interestPart.toString()), principalPart: money(r.principalPart.toString()),
+      excess: money(r.excess.toString()), source: r.source, ref: r.ref, tx: r.tx, at: r.createdAt,
+    })),
+  })));
   return {
     deal: {
       id: deal.id, reference: deal.reference, state: deal.state, settlementChain: deal.settlementChain,
@@ -111,7 +127,13 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
     },
     amounts: {
       currency: deal.fundingCurrency, payoutCurrency: deal.payoutCurrency, total: String(deal.totalAmount),
-      fee: deal.feeAmount, guarantyFund: deal.bufferAmount, funded: deal.fundedAmount,
+      // The escrow takes fee_bps from the guaranty fund; on a back-to-back sale that is the base fee plus the
+      // back-to-back fee (b2b_fee_bps, kept on the sale after its link is erased), while fee_amount was written at
+      // creation with the base fee alone. So both lines, from the rates.
+      feeBps: Number(deal.feeBps ?? 0), b2bFeeBps,
+      fee: fees ? fees.feeAmount : deal.feeAmount,
+      b2bFee: fees?.b2bFeeAmount ?? null,
+      guarantyFund: deal.bufferAmount, funded: deal.fundedAmount,
       // Each tranche paid out: how much and when, not what the milestone was.
       tranches: milestones.filter((m: any) => m.releasedAt || m.txHash)
         .map((m: any) => ({ seq: m.seq, amount: m.trancheAmount, releasedAt: m.releasedAt, txHash: m.txHash })),
@@ -121,16 +143,27 @@ export async function complianceSnapshot(repo: DealRepository, dealId: string) {
       destinationCountry: deal.destinationCountry,
       buyerCountry: deal.buyerCountry, sellerCountry: deal.sellerCountry,
     },
+    // A back-to-back pair (b2b/): which side this deal is, its other deal, how the supplier was paid, and each
+    // supplier payout. The purchase is erased when it closes, its link and payout rows with it, so this is where who
+    // was paid what is kept. A payout's ref is its ledger entry's (ACCOUNT), its wire order (WIRE, kept with the
+    // bank's records) or its withdrawal (WALLET, kept below under transactions, by id).
+    backToBack: deal.b2bRole ? {
+      role: deal.b2bRole,
+      saleDealId: pair?.link.saleDealId ?? null, purchaseDealId: pair?.link.purchaseDealId ?? null,
+      traderId: pair?.link.traderId ?? null, supplierChannel: pair?.link.supplierChannel ?? null,
+      supplierPayouts: (pair?.payouts ?? []).map((p) => ({ seq: p.seq, amount: money(p.amount), channel: p.channel, status: p.status, ref: p.ref ?? null, paidAt: p.paidAt ?? null })),
+    } : null,
     transactions: {
       deposits: deposits.map((d) => ({
         network: d.network, account: d.accountRef, recipient: d.recipient, openedAt: d.createdAt, declared: d.declaredAmount,
         payments: credits.filter((c) => c.intentId === d.id).map((c) => ({ ref: c.depositRef, gross: money(c.gross), fee: money(c.fee), net: money(c.net), mintTx: c.mintTx, sweepTx: c.sweepTx, at: c.createdAt })),
       })),
       withdrawals: withdrawals.map((w) => ({
-        network: w.network, party: w.party, holder: w.holder, destination: w.destination, gross: money(w.gross), fee: money(w.fee), net: money(w.net),
+        id: w.id, network: w.network, party: w.party, holder: w.holder, destination: w.destination, gross: money(w.gross), fee: money(w.fee), net: money(w.net),
         status: w.status, burnTx: w.burnTx, payTx: w.payTx, ref: w.redemptionRef, requestedAt: w.createdAt,
       })),
     },
+    loans,
     takenAt: new Date().toISOString(),
   };
 }
@@ -168,7 +201,10 @@ export async function staleComplianceDeals(limit = 50): Promise<string[]> {
         OR EXISTS (SELECT 1 FROM deposit_intents i WHERE i.deal_id = d.id AND i.created_at > c.updated_at)
         OR EXISTS (SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits r ON r.intent_id = i.id
                    WHERE i.deal_id = d.id AND r.created_at > c.updated_at)
-        OR EXISTS (SELECT 1 FROM securex_withdrawals w WHERE w.deal_id = d.id AND w.updated_at > c.updated_at))))
+        OR EXISTS (SELECT 1 FROM securex_withdrawals w WHERE w.deal_id = d.id AND w.updated_at > c.updated_at)
+        OR EXISTS (SELECT 1 FROM deal_loans l WHERE l.deal_id = d.id AND l.updated_at > c.updated_at)
+        OR EXISTS (SELECT 1 FROM loan_repayments r JOIN deal_loans l ON l.id = r.loan_id
+                   WHERE l.deal_id = d.id AND r.created_at > c.updated_at))))
     LIMIT ${limit}`);
   return (rows as any[]).map((r) => r.id);
 }

@@ -4,8 +4,12 @@
  * A deal is erased once it is closed on the escrow (Settled or Refunded),
  * nothing is left on either party's deal address, no withdrawal is still
  * running, no wire the bank confirmed is still to be issued to it, nothing is
- * owed on its inspections or guaranty-fund top-ups, and a short grace period
- * has passed so the parties see the end.
+ * owed on its inspections, guaranty-fund top-ups or back-to-back supplier
+ * payouts, and a short grace period has passed so the parties see the end.
+ * A back-to-back purchase has no escrow: b2b/eraser.ts erases it, on the
+ * same guard. A deal loan does not block erasure once paid in: the loan and
+ * its repayments are SettlX's receivable and stay, pointing at the blanked
+ * deal row.
  *
  * On the chain first: SettlX's seat and one party attest they destroyed
  * their share -- two of three, so the escrow marks the deal Shredded -- and
@@ -29,10 +33,20 @@ const CLOSED = ['Settled', 'Refunded', 'Shredded'];
  */
 const toldWhy = new Map<string, Map<string, string>>();
 
-/** What the eraser reads of a deal's inspection orders and guaranty-fund top-ups. */
-export interface InspectionsAndTopUps {
+/** What the erasers read of a deal's inspection orders, guaranty-fund top-ups, back-to-back pair and loans. */
+export interface OwedBeforeErase {
   orders: Array<{ status: string; refundDue: string | null; refundPaidAt: Date | null }>;
   topUps: Array<{ status: string }>;
+  /** The deal's back-to-back supplier payouts, from either side of the pair (b2b/): one still DUE is money owed. */
+  supplierPayouts?: Array<{ status: string }>;
+  /**
+   * The deal's back-to-back links, every state, from either side (b2b/). A sale waits while any link of it is there:
+   * its purchase is erased first and takes the link with it, so the purchase's compliance record still reads the pair
+   * (a sale erased first would delete the link and the payout rows that record is taken from).
+   */
+  links?: Array<{ side: 'SALE' | 'PURCHASE'; state: string }>;
+  /** The deal's loans, every status (loans/): one ACCEPTED may be claimed and paid in at any moment. */
+  loans?: Array<{ status: string }>;
 }
 
 /** Where a top-up stands once nothing more will happen to it. */
@@ -41,12 +55,20 @@ const TOP_UP_SETTLED = ['DONE', 'FAILED', 'VOID'];
 const ORDER_ENDED = ['CLOSED', 'CANCELLED'];
 
 /**
- * Why the deal must wait on its inspections or top-ups, or null. Erasing
- * deletes the orders and the top-ups (eraseDeal), and with them what is owed:
- * an order still to be inspected or reported, a cancellation's refund SettlX
- * has not paid, a top-up whose account debit is not yet settled or reversed.
+ * Why the deal must wait on its inspections, top-ups or back-to-back supplier
+ * payouts, or null. Erasing deletes the orders, the top-ups, the pair's link
+ * and its payout rows (eraseDeal), and with them what is owed: an order still
+ * to be inspected or reported, a cancellation's refund SettlX has not paid, a
+ * top-up whose account debit is not yet settled or reversed, a supplier
+ * payout not paid, a sale whose purchase is not erased yet. A loan accepted and not
+ * paid in yet waits too: its disbursement needs the deal address erasing
+ * deletes.
  */
-export function owedOnInspectionsOrTopUps(x: InspectionsAndTopUps): string | null {
+export function owedBeforeErase(x: OwedBeforeErase): string | null {
+  // A disbursement claimed between the eraser's look and the erase would lose track of its deal address (deal loans §4).
+  if ((x.loans ?? []).some((l) => l.status === 'ACCEPTED')) return 'a loan on the deal is accepted and not paid in yet';
+  if (x.supplierPayouts?.some((p) => p.status === 'DUE')) return 'a back-to-back supplier payout is still due';
+  if (x.links?.some((l) => l.side === 'SALE')) return 'its back-to-back purchase is not erased yet';
   if (x.topUps.some((t) => !TOP_UP_SETTLED.includes(t.status))) return 'a guaranty-fund top-up is not settled';
   if (x.orders.some((o) => !ORDER_ENDED.includes(o.status))) return 'an inspection order is still open';
   if (x.orders.some((o) => o.status === 'CANCELLED' && o.refundDue !== null && Number(o.refundDue) > 0 && !o.refundPaidAt)) {
@@ -73,8 +95,8 @@ export interface EraserDeps {
    * deal address that no balance shows yet.
    */
   unissuedArrivals(dealId: string): Promise<number>;
-  /** The deal's inspection orders and guaranty-fund top-ups (owedOnInspectionsOrTopUps). */
-  inspectionsAndTopUps(dealId: string): Promise<InspectionsAndTopUps>;
+  /** The deal's inspection orders, guaranty-fund top-ups and back-to-back pair (owedBeforeErase). */
+  owedBeforeErase(dealId: string): Promise<OwedBeforeErase>;
   /** A party's signed attestation, kept from their withdrawal. */
   partyAttestation(dealId: string): Promise<{ nonce: bigint; signature: string } | null>;
   /** SettlX's seat's attestation, signed now. */
@@ -116,7 +138,7 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
       // address: neither the escrow nor the deal's keys may go before it lands.
       if ((await d.unissuedArrivals(c.id)) > 0) { waits(c.id, 'a confirmed wire is not issued yet'); continue; }
       // Retried each pass: the deal goes once the order is closed, the refund recorded, the top-up settled.
-      const owed = owedOnInspectionsOrTopUps(await d.inspectionsAndTopUps(c.id));
+      const owed = owedBeforeErase(await d.owedBeforeErase(c.id));
       if (owed) { waits(c.id, owed); continue; }
       if (on.buyer !== ZERO) {
         // Not purged yet: nothing may be left to withdraw.

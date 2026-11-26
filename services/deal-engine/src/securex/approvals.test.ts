@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
-import { checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from './approvals';
-import { payloadFor, type SecurexEnv } from './actions';
+import { APPROVAL_PERMIT_MIN_SECS, checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from './approvals';
+import { FUNDING_PERMIT_MARGIN_SECS, payloadFor, type SecurexEnv } from './actions';
 
 const buyerKey = ethers.Wallet.createRandom();
 const sellerKey = ethers.Wallet.createRandom();
@@ -87,6 +87,41 @@ describe('approvals on a SecureX deal', () => {
     const s2 = await sign(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(stale) });
     const no = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'permit' }, { signature: s2, permitDeadline: stale });
     expect(no).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+  });
+
+  it('refuse a permit the funding would refuse: it must outlive the funding\'s own floor, with time to spare', async () => {
+    const atApproval = async (secsLeft: number) => {
+      const deadline = Math.floor(NOW / 1000) + secsLeft;
+      const signature = await sign(buyerKey, { kind: 'permit' }, { permitDeadline: BigInt(deadline) });
+      return checkApprovalSignature(deps, deal, 'BUYER', { kind: 'permit' }, { signature, permitDeadline: deadline });
+    };
+    expect(APPROVAL_PERMIT_MIN_SECS).toBeGreaterThan(FUNDING_PERMIT_MARGIN_SECS);
+    expect(await atApproval(FUNDING_PERMIT_MARGIN_SECS + 60)).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+    expect(await atApproval(APPROVAL_PERMIT_MIN_SECS - 1)).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+    expect(await atApproval(APPROVAL_PERMIT_MIN_SECS)).toMatchObject({ ok: true });
+  });
+});
+
+describe("a back-to-back sale's rider approval", () => {
+  const rider = { payee: ethers.getAddress('0x' + 'ab'.repeat(20)), nonces: [101n, 102n], amounts: [500_000_000n, 300_000_000n] };
+
+  it("takes the seller's signature over the table, and hands it back", async () => {
+    const signature = await sign(sellerKey, { kind: 'rider' }, { rider });
+    const v = await checkApprovalSignature(deps, deal, 'SELLER', { kind: 'rider' }, { signature }, { rider });
+    expect(v).toEqual({ ok: true, party: 'SELLER', signature, meta: {} });
+  });
+
+  // The carve-out divides the seller's proceeds: the buyer neither signs it nor sees its table, even with a good signature.
+  it('refuses the buyer, whatever they sign', async () => {
+    const signature = await sign(buyerKey, { kind: 'rider' }, { rider });
+    const v = await checkApprovalSignature(deps, deal, 'BUYER', { kind: 'rider' }, { signature }, { rider });
+    expect(v).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it('refuses a signature over another table', async () => {
+    const signature = await sign(sellerKey, { kind: 'rider' }, { rider: { ...rider, amounts: [500_000_000n, 300_000_001n] } });
+    const v = await checkApprovalSignature(deps, deal, 'SELLER', { kind: 'rider' }, { signature }, { rider });
+    expect(v).toMatchObject({ ok: false, status: 400, code: 'SIGNATURE_INVALID' });
   });
 });
 

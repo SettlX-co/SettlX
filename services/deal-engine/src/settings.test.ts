@@ -1,4 +1,5 @@
-import { dealFeeFor, FEE_DEFAULTS, relayFeeBps, validFeeBps } from './settings';
+import { dealFeeFor, FEE_DEFAULTS, FEE_KEYS, relayFeeBps, validFeeBps } from './settings';
+import { LENDING_BOUNDS, LENDING_DEFAULTS, validLendingSetting } from './settings';
 
 it('bounds', () => {
   for (const ok of [0, 1, 100, 1000]) expect(validFeeBps(ok)).toBe(true);
@@ -28,5 +29,25 @@ describe('relayFeeBps: the fee of a SecureX relay deal', () => {
     expect(relayFeeBps(0, customer, true, 200)).toBe(0);
     // Still checked by the route afterwards: a bad value passes through to be refused.
     expect(relayFeeBps('x', settlx, false, 200)).toBe('x');
+  });
+});
+
+describe('the back-to-back fee setting', () => {
+  it('defaults to 1% and is one of the fee keys the admin panel edits', () => {
+    expect(FEE_DEFAULTS.b2bFeeBps).toBe(100);
+    expect(FEE_KEYS).toContain('b2bFeeBps');
+  });
+});
+
+describe('lending settings', () => {
+  it('defaults to 80% of the price for up to 365 days', () => {
+    expect(LENDING_DEFAULTS).toEqual({ loanMaxPct: 8000, loanMaxTermDays: 365 });
+  });
+  it('bounds each one', () => {
+    expect(LENDING_BOUNDS.loanMaxPct).toEqual({ min: 0, max: 10_000 });
+    for (const ok of [0, 8000, 10_000]) expect(validLendingSetting('loanMaxPct', ok)).toBe(true);
+    for (const bad of [-1, 10_001, 1.5, '8000']) expect(validLendingSetting('loanMaxPct', bad)).toBe(false);
+    for (const ok of [1, 365, 3650]) expect(validLendingSetting('loanMaxTermDays', ok)).toBe(true);
+    for (const bad of [0, 3651, 30.5]) expect(validLendingSetting('loanMaxTermDays', bad)).toBe(false);
   });
 });

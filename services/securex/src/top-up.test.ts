@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import {
   ACTIVATE_TYPES, CHARGE_BUFFER_TYPES, DESTROY_TYPES, ESCROW_DOMAIN_NAME, ESCROW_DOMAIN_VERSION, REFUND_TYPES, RELEASE_TYPES,
-  TOP_UP_BUFFER_TYPES, assertMatchesCore, topUpBufferPayload,
+  TOP_UP_BUFFER_TYPES, APPROVE_RIDER_TYPES, assertMatchesCore, topUpBufferPayload,
 } from './typed-data';
 
 const escrow = ethers.getAddress('0x' + 'ee'.repeat(20));
@@ -28,7 +28,7 @@ describe('the top-up a buyer signs', () => {
 describe('the drift check', () => {
   const core = {
     ESCROW_DOMAIN_NAME, ESCROW_DOMAIN_VERSION, ACTIVATE_TYPES, RELEASE_TYPES, REFUND_TYPES, CHARGE_BUFFER_TYPES,
-    DESTROY_TYPES, TOP_UP_BUFFER_TYPES,
+    DESTROY_TYPES, TOP_UP_BUFFER_TYPES, APPROVE_RIDER_TYPES,
   };
 
   it('passes literals that match', () => {
@@ -39,5 +39,11 @@ describe('the drift check', () => {
     expect(() => assertMatchesCore({ ...core, TOP_UP_BUFFER_TYPES: undefined })).toThrow(/TopUpBuffer/);
     expect(() => assertMatchesCore({ ...core, TOP_UP_BUFFER_TYPES: { TopUpBuffer: [{ name: 'dealId', type: 'bytes32' }] } }))
       .toThrow(/TopUpBuffer/);
+  });
+
+  it('refuses a core without the rider struct, or with another one', () => {
+    expect(() => assertMatchesCore({ ...core, APPROVE_RIDER_TYPES: undefined })).toThrow(/ApproveRider/);
+    expect(() => assertMatchesCore({ ...core, APPROVE_RIDER_TYPES: { ApproveRider: [{ name: 'dealId', type: 'bytes32' }] } }))
+      .toThrow(/ApproveRider/);
   });
 });

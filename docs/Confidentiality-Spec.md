@@ -439,7 +439,7 @@ wallets, operators). Four scopes cover everything:
 | Scope | Covers | Rationale |
 |---|---|---|
 | **Per-deal DEK** | Deal content, milestones, missions, documents, amendments, audit payloads, proposals | Reading deal X unwraps exactly deal X — one blast radius, one authorization, one audit entry |
-| **Per-user DEK** | Identity and PII: display names, contact details, country, inspector coverage | Survives a deal being closed; scoped to a data subject, which is also what a GDPR erasure request needs |
+| **Per-user DEK** | Identity and PII: display names, contact details, country, inspector coverage; a deal loan's operator note | Survives a deal being closed; scoped to a data subject, which is also what a GDPR erasure request needs |
 | **Compliance record key** | Per deal: who, when, how much (parties' verified identities, screening, amounts, dates, tranches, HS code, countries, on-chain transactions) | Derived from its own root (`COMPLIANCE_ROOT_KEY`) and the record's own secret, never from the deal's key, so erasing a deal leaves it readable by compliance; opened only by SettlX operators with a reason and a passkey, every opening logged; destroyed at the end of the retention period by deleting its secret |
 | **Global HSM key** | Blind-index HMAC key; password-hash pepper | Never leaves the HSM; used for computation, never to recover a value |
 
@@ -475,6 +475,15 @@ wallets, operators). Four scopes cover everything:
 - The compliance access log, `compliance_access` (`actor`, `reason`, `at`): who
   opened which record and why. It names an operator and a stated reason, not the
   record's content.
+- Trade finance (November 2026, §3c.6): `customers.trader`; `deals.b2b_role` and
+  `deals.b2b_fee_bps`; `milestones.pre_dispute_state`; every column of `deal_links`
+  and `b2b_supplier_payouts` (ids, states, the supplier's channel, amounts in base
+  units, refs), deleted when either deal of the pair is erased; every column of
+  `deal_loans` but `note`, every column of `loan_repayments`, and
+  `deposit_intents.loan_id`. Unlike a deal's own amounts, a loan's are **not**
+  overwritten when its deal is erased: the loan is SettlX's receivable and outlives
+  the deal, so its amounts, rate, dates and transfer hashes stay in plaintext,
+  pointing at the blanked deal row by id.
 
 **(B) Deterministic — blind index for lookup, ciphertext for the value**
 
@@ -505,6 +514,9 @@ Everything else that carries content:
   `contacts.country`, `controller_profiles.home_ports` / `.zones` /
   `.product_types` (an inspector's coverage map is commercially sensitive and
   identifies them), `withdrawal_destinations.label`.
+- *A deal loan's note* (the borrower's per-user key): `deal_loans.note`, the
+  operator's reason for a decline or a write-off. Under the borrower's key, never
+  the deal's, because the loan outlives the deal's erasure.
 - *Banking narrative*: `bank_transfer_requests.note`, `.review_note`,
   `.reviewed_by`.
 - `signing_keys.public_key_jwk` — public key material, low sensitivity, but it
@@ -549,6 +561,7 @@ in `schema-map.ts`, which declares intent rather than wiring.
 | `operators` | `createOperator`, `findOperatorByEmail` (blind index only — no encrypted columns) |
 | `contacts` | `listContacts` |
 | `seller_invites` | token digest (migration 0004) |
+| `deal_loans` | `note`, sealed and opened in `loans/store.ts` (every read through `openRow`) |
 
 **Not yet wired — declared in the registry, still reading and writing plaintext:**
 `deal_documents`, `lc_presented_documents`, `deal_amendments`,
@@ -656,6 +669,99 @@ All of these must be closed alongside:
 - **Generated PDFs** (`documents.ts`) render deal content to disk in
   `generated-documents/`. Those files are plaintext on the filesystem and must
   move into the same encrypted object storage as everything else (§R7).
+
+### 3c.6 Back-to-back deals and deal loans: who sees what
+
+Two features added in November 2026 (`Technical Architecture.md`, *Trade finance*).
+What each stores is classified in §3c.3; this section says who may read it.
+
+**Back-to-back deals.** A trader is the seller of a **sale** deal with an end buyer
+and the buyer of a **purchase** deal with a supplier. Each outside party sees only
+their own deal (`services/deal-engine/src/b2b/view.ts`):
+
+| | Sale deal | Purchase deal | The link |
+|---|---|---|---|
+| End buyer | Everything; the back-to-back fee on its own line | Nothing | That the sale is back-to-back (`backToBack`) |
+| Supplier | Per matched milestone only: waiting, released, paid or refunded, and the outcome of the inspection that governs its release | Everything; whether it is covered once the sale is active | Their payouts and channel |
+| Trader | Everything | Everything | Margin per milestone, the supplier's payouts |
+| SettlX operators | As for any deal | As for any private deal | Yes |
+
+- No sale amount, name or deal id reaches the supplier, and no purchase field reaches
+  the end buyer. On a sale, the end buyer's lists of payouts and wire orders show
+  only their own: the trader's would tell the supplier's price (tranche minus the
+  trader's part). For the same reason the end buyer's view of a sale omits where the
+  trader is paid (`sellerPayoutWallet`, `sellerBankAccountId`; `b2b/view.ts
+  dealForViewer`), and every money event about the trader of a sale (payouts queued,
+  blocked, retried or returned, wire orders, collection conflicts) is written to the
+  platform log, never to the sale's history (`recordPartyMoneyAudit`). The trader
+  cannot withdraw from the sale's deal address (`B2B_SALE_WITHDRAWAL_REFUSED`), so
+  no withdrawal amount enters that history either.
+- **The purchase deal is always private**, whatever the supplier's mode: encrypted
+  under its own deal key like any private deal, and erased once it closes and
+  nothing is owed or moving for the supplier. Its compliance record keeps the
+  pair: which sale it served, the trader, the supplier's channel and each supplier
+  payout.
+- `eraseDeal` deletes the `deal_links` row and the `b2b_supplier_payouts` rows,
+  whichever side is erased first; the purchase is erased before its sale. A public
+  sale, which is kept, keeps `b2b_role` and `b2b_fee_bps` and loses its link once
+  the purchase is erased.
+- **Forwarding a document.** The trader may copy a purchase document's record to the
+  sale (`POST /v1/deals/:id/documents/:docId/forward`): a new `deal_documents` row on
+  the sale, with the same filename and SHA-256, sealed under the sale's deal key,
+  audited `B2B_DOCUMENT_FORWARDED` in the purchase's history. The end buyer can then
+  read it. The web app warns the trader first that the document may name the
+  supplier: that is the trader's call.
+- **The public-crypto trace.** On a public crypto sale, the supplier's share is paid
+  by a separate payout from the chain's hot wallet to the supplier's wallet. Nothing
+  on the chain names the supplier or the deal, but anyone reading that chain can see
+  a second payout reach a second wallet around the time of the trader's. This was
+  accepted when the feature was designed. **The residual:** the trader's own payout
+  (the tranche less the carve-out, less the 0.2% out) is a payment on that public
+  chain too. Someone who knows the tranche and finds the trader's payment, because
+  they learned the trader's wallet some other way, can work out the supplier's share
+  of that milestone. SettlX no longer hands the end buyer that wallet, but cannot stop
+  them learning it elsewhere. Batching or delaying the trader's public payouts would
+  close it; that is not built.
+- **The escrow's rider.** The supplier's carve-outs and SettlX's collection address
+  are in `DealEscrow`'s storage (`riderOf`, `carveOut`) until the escrow deal is
+  purged, and in the `setRider` transaction's calldata for good, as `create`'s total
+  and `release`'s amount already are. The rider's events (`RiderSet`,
+  `CarveOutPaid`) name no payee and no amount. The token's own `Transfer` logs of a
+  rider release do show the carve-out (escrow to hot wallet) and the trader's part
+  (escrow to trader) as two amounts, the first being the supplier's price; so no
+  route, view or payload ever shows a release receipt or its token logs to the end
+  buyer. Nothing the supplier can read carries the sale's release transaction hash
+  either (their account credit has none; their wire order's reference is the
+  carve-out reference). The boundary is that no party has access to a SecureX node:
+  every node is run by SettlX and serves no RPC outside the platform
+  (`api-specification.md`, "The SecureX ledger is read by the platform alone").
+- The pair's alarms, links, riders, supplier payments and repairs are written to the
+  platform log (`audit_events` with no deal), not to either deal's history, so
+  neither party reads the other side of the pair there. The rider's events and the
+  supplier payment's (`B2B_RIDER_SET`, `B2B_RIDER_RESIGNED`, `B2B_CARVE_OUT_PAID`,
+  `B2B_CARVEOUT_MISMATCH`, `B2B_SUPPLIER_UNPAID`, `B2B_RELEASE_UNRECORDED`) carry no
+  amount and no table hash.
+
+**Deal loans.** A loan is between a deal's buyer and SettlX.
+
+- The seller learns nothing of it. `GET /v1/deals/:id/loan` answers only the buyer and
+  SettlX operators, and `GET /v1/deals/:id` adds the loan fields (`dealTotalDue`,
+  `loanFinanced`) only for them; the seller's view of the deal is unchanged. The
+  escrow cannot tell borrowed money from the buyer's own (`Escrow-Transactions-Reference.md`
+  §7).
+- The operator's note (a decline's reason, a write-off's) is `deal_loans.note`, sealed
+  under the borrower's key; the buyer reads it only on a declined loan.
+- Loan events (`LOAN_REQUESTED` to `LOAN_WRITTEN_OFF`) are written to the platform
+  log, never the deal's history: the deal's history is deleted when the deal is
+  erased, and the loan outlives it.
+- **A loan survives the deal's erasure.** It is SettlX's receivable. `deal_loans` and
+  `loan_repayments` are kept, pointing at the blanked `deals` row by its id, with
+  their amounts, rate, dates and transfer hashes in plaintext (§3c.3 (A)). What stays
+  readable after erasure is therefore that a deal (by id only) had a loan of a given
+  size, to a given borrower, and how it was repaid; nothing of the deal's content.
+- The deal's compliance record carries the loan and its repayments. It is refreshed
+  while the deal lives and is frozen at erasure; repayments after that are in
+  `loan_repayments` and the platform log, not the record.
 
 ---
 

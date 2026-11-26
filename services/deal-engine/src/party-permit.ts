@@ -28,14 +28,20 @@ export interface PermitGateDeps {
 export type PermitGate = { ok: true } | { ok: false; status: number; code: string; error: string };
 
 export async function checkPartyPermit(
-  deal: { privacy?: string | null; rail?: string | null; chain?: string | null },
+  deal: { privacy?: string | null; rail?: string | null; chain?: string | null; b2bRole?: string | null },
   party: 'BUYER' | 'SELLER', given: unknown, d: PermitGateDeps,
 ): Promise<PermitGate> {
-  if (!permitRequired(deal, party, false)) return { ok: true };
-  const what = party === 'SELLER' ? 'payout' : 'refund';
+  const asked = permitRequired(deal, party, false);
+  if (!asked) return { ok: true };
+  // A secure back-to-back sale: the trader's return permit, which SettlX's collection needs (modes-guards.ts).
+  const b2b = asked === 'B2B_RETURN_PERMIT_REQUIRED';
+  const what = b2b ? 'return' : party === 'SELLER' ? 'payout' : 'refund';
   if (!d.payoutReady) {
-    // Not the party's to fix: nothing here can pay a public deal out.
-    return { ok: false, status: 409, code: 'PUBLIC_FUNDING_NOT_READY', error: 'this deployment cannot pay out a public deal yet' };
+    // Not the party's to fix: nothing here can pay a public deal out, or collect a back-to-back sale's tranches.
+    return {
+      ok: false, status: 409, code: 'PUBLIC_FUNDING_NOT_READY',
+      error: b2b ? "this deployment cannot collect a back-to-back sale's tranches yet" : 'this deployment cannot pay out a public deal yet',
+    };
   }
   const holder = await d.holder();
   if (!holder) return { ok: false, status: 409, code: 'DEAL_KEY_REQUIRED', error: 'register your key for this deal first' };
@@ -48,6 +54,13 @@ export async function checkPartyPermit(
   }
   const missing = permitRequired(deal, party, collectable);
   if (!missing) return { ok: true };
+  if (b2b) {
+    return {
+      ok: false, status: 409, code: missing,
+      // The trader's share leaves the sale address only by this collection, never by a withdrawal (spec 2026-11-26 D15).
+      error: 'sign the return permit before accepting: it lets SettlX collect your share of each tranche of this sale and pay it to you',
+    };
+  }
   const onward = deal.rail === 'FIAT'
     ? 'to your bank account by wire'
     : `to your ${party === 'SELLER' ? 'payout wallet' : 'refund wallet'} on ${deal.chain}`;

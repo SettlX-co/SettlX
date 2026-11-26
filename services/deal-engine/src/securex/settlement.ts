@@ -1,9 +1,15 @@
 import { ethers } from 'ethers';
 import type { Securex } from '@settlx/securex';
-import { amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv } from './actions';
+import {
+  FUNDING_PERMIT_MARGIN_SECS, amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv,
+} from './actions';
 import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
 import { AccountShortError } from '../accounts/ledger';
+import { LoanNotCoveredError } from '../loans/disburse';
+import { verifyPartySignature } from './seats';
+import { sameRider } from '../b2b/carve-out';
+import { RiderPlanError, type RiderPlan } from '../b2b/rider';
 
 /**
  * A SettlX deal's settlement on SecureX: the steps `ReleaseOrchestrator`
@@ -27,6 +33,8 @@ export interface SettlementDeal {
   privacy?: string | null;
   timelockWindowSecs?: number | null;
   escrowContractId: string | null;
+  /** SALE or PURCHASE on a back-to-back pair (b2b/); a linked sale is funded only with its rider (ensureRider). */
+  b2bRole?: string | null;
 }
 
 type Party = 'BUYER' | 'SELLER';
@@ -90,23 +98,47 @@ export type TopUpResolution =
 const TOP_UP_STATES = new Set(['Active', 'Disputed']);
 
 export interface SettlementDeps {
-  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'permitAndTopUp' | 'nonceUsed' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance'>;
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'permitAndTopUp' | 'nonceUsed' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance' | 'setRider' | 'riderOf'>;
   /** Has the buyer opened a real deposit for this deal? Then no test money. */
   depositOpened?: (dealId: string) => Promise<boolean>;
   /**
    * Fund the buyer's deal address from their SecureX account: debit the
    * account once for this deal, then pay `missing` from the platform's hot
-   * wallet. Throws AccountShortError when the account cannot cover it. When
-   * set, it is the only way a secure deal is topped up: no test money ever
-   * goes straight to its deal address. Never called for a public deal, which
-   * waits for its own deposit (DepositPendingError).
+   * wallet. Throws AccountShortError when the account cannot cover it, and
+   * refuses a debit already made for another amount (accounts/deal-fund.ts).
+   * When set, it is the only way a secure deal is topped up: no test money
+   * ever goes straight to its deal address. Never called for a public deal,
+   * which waits for its own deposit (DepositPendingError).
    */
   fundFromAccount?: (deal: SettlementDeal, buyerAddress: string, missing: bigint) => Promise<void>;
+  /**
+   * What the deal's SettlX loan still has to pay into the buyer's deal
+   * address (loans/disburse.ts loanStillToPayIn): the buyer's own part is the
+   * funding less this and the balance. Set together with disburseLoan.
+   */
+  loanToPayIn?: (deal: SettlementDeal, buyerAddress: string) => Promise<bigint>;
+  /**
+   * Pay the deal's SettlX loan into the buyer's deal address (loans/disburse.ts),
+   * after the buyer's own part has arrived and just before the escrow pulls
+   * the funding. `short` is what the deal address still lacks of the funding
+   * then: the loan pays in no more than that, and is cancelled when nothing is
+   * short. Throws when the lender cannot pay.
+   */
+  disburseLoan?: (deal: SettlementDeal, buyerAddress: string, short: bigint) => Promise<void>;
   /**
    * The buyer's account paying for a guaranty-fund top-up, step by step, so
    * a retry can tell what already moved. Set exactly when fundFromAccount is.
    */
   topUpAccount?: TopUpAccount;
+  /**
+   * A back-to-back sale's rider (b2b/rider.ts riderPlanOf); null for any other deal. Throws RiderPlanError when it
+   * cannot be had for a reason someone acts on, anything else when a read failed.
+   */
+  riderPlan?: (deal: SettlementDeal) => Promise<RiderPlan | null>;
+  /** The rider was just set on the escrow: its platform audit (best effort), never the sale's own history. */
+  riderSet?: (deal: SettlementDeal, txHash: string) => Promise<unknown>;
+  /** The escrow holds another rider than the plan: the platform alarm, once per sale and reason (best effort). */
+  riderMismatch?: (deal: SettlementDeal, reason: RiderMismatchReason) => Promise<unknown>;
   env: () => Promise<SecurexEnv>;
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
   signatures: (dealId: string, action: string) => Promise<StoredSigs>;
@@ -121,6 +153,28 @@ export class DepositPendingError extends Error {
   readonly code = 'DEPOSIT_PENDING';
   constructor(readonly shortfall: bigint, decimals: number) {
     super(`the deposit has not arrived yet: ${ethers.formatUnits(shortfall, decimals)} still to come`);
+  }
+}
+
+/**
+ * How long the buyer's funding permit must still run when a funding starts
+ * (actions.ts, shared with the approval that stores it). A permit lives at most
+ * 2 hours (approvals.ts PERMIT_MAX_SECS).
+ */
+export { FUNDING_PERMIT_MARGIN_SECS };
+
+/**
+ * The buyer's stored funding permit would not carry the escrow pull: it runs
+ * out within FUNDING_PERMIT_MARGIN_SECS, or no longer matches the deal
+ * address's permit nonce. Thrown before anything moves; the buyer approves the
+ * funding again, which stores a new permit (finalise/cosign maps it to
+ * SIGNATURE_INVALID, on which the app has the buyer sign again).
+ */
+export class FundingPermitStaleError extends Error {
+  readonly code = 'SIGNATURE_INVALID';
+  constructor(message: string) {
+    super(message);
+    this.name = 'FundingPermitStaleError';
   }
 }
 
@@ -169,8 +223,77 @@ export class TopUpRefusedError extends Error {
   }
 }
 
+/** How the escrow's rider differs from the plan: its payee, or its table. The alarm names only this. */
+export type RiderMismatchReason = 'PAYEE' | 'TABLE';
+
+/**
+ * The escrow holds a rider other than the one this sale is funded with: it is neither funded nor activated (spec
+ * 2026-11-26 D1, D9).
+ */
+export class RiderMismatchError extends Error {
+  constructor(message: string, readonly reason: RiderMismatchReason) { super(message); this.name = 'RiderMismatchError'; }
+}
+
+/**
+ * The rider could not be read or set (a node, a relay, a database read): nothing moves, and the next attempt tries
+ * again. Its message is general; the failure is its `cause`, for the log only (funding-gate.ts logRiderFailure).
+ */
+export class RiderUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super("the supplier's carve-out could not be set on the escrow just now: nothing moved, try again", { cause });
+    this.name = 'RiderUnavailableError';
+  }
+}
+
 export class SecurexSettlement {
   constructor(private readonly d: SettlementDeps) {}
+
+  /**
+   * A linked sale's rider on the escrow before any money moves and before it is activated (DealEscrow.setRider allows
+   * Created and Funded, never Active). Set when absent, then read back: a rider other than the plan stops the funding
+   * or the activation, so no back-to-back sale is ever funded or made Active without its supplier's carve-out. Run on
+   * every funding attempt (a crash after the escrow was created is repaired by the next finalisation) and by the relay
+   * before it activates an escrow funded outside the engine (DealEscrow.fund is open to anyone: server.ts).
+   * RiderPlanError, RiderMismatchError or RiderUnavailableError; nothing else.
+   */
+  async ensureRider(deal: SettlementDeal): Promise<void> {
+    if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    const id = deal.escrowContractId;
+    let plan: RiderPlan | null | undefined;
+    let on: Awaited<ReturnType<SettlementDeps['sx']['riderOf']>>;
+    try {
+      plan = await this.d.riderPlan?.(deal);
+      if (!plan) return;
+      on = await this.d.sx.riderOf(id);
+      if (BigInt(on.payee) === 0n) on = await this.setRider(deal, id, plan);
+    } catch (e) {
+      if (e instanceof RiderPlanError) throw e;
+      throw new RiderUnavailableError(e);
+    }
+    if (!sameRider(on, plan)) {
+      const reason: RiderMismatchReason = on.payee.toLowerCase() === plan.payee.toLowerCase() ? 'TABLE' : 'PAYEE';
+      // Best effort: the refusal stands whether or not the alarm could be written.
+      await Promise.resolve(this.d.riderMismatch?.(deal, reason)).catch(() => undefined);
+      throw new RiderMismatchError("the escrow holds another carve-out than this sale's purchase: SettlX must settle it before the sale goes ahead", reason);
+    }
+  }
+
+  /**
+   * Set the rider and read it back. A send that fails is read back once too: another attempt's setRider that landed
+   * first (two finalisations, a finalisation and the relay) makes this one revert, and the rider it left is compared
+   * now rather than answered "try again". With no rider on chain the failure stands.
+   */
+  private async setRider(deal: SettlementDeal, id: string, plan: RiderPlan) {
+    try {
+      const { txHash } = await this.d.sx.setRider(id, plan.payee, plan.nonces, plan.amounts, NONCE.rider, plan.signature);
+      await Promise.resolve(this.d.riderSet?.(deal, txHash)).catch(() => undefined);
+    } catch (e) {
+      const on = await this.d.sx.riderOf(id).catch(() => null);
+      if (on && BigInt(on.payee) !== 0n) return on;
+      throw e;
+    }
+    return this.d.sx.riderOf(id);
+  }
 
   private async parties(deal: SettlementDeal) {
     const [buyer, seller] = await Promise.all([
@@ -242,9 +365,22 @@ export class SecurexSettlement {
    * relayed and `fund` pulls the money, with the buyer sending nothing; then
    * both parties' activation signatures activate it, and the escrow pays
    * SettlX its fee out of the fund.
+   *
+   * A deal SettlX finances (deal loans): the buyer's own part is brought
+   * first, against the funding less the principal still to come; the loan is
+   * paid in last, just before the escrow pulls the funding (Decision 7: never
+   * sooner than it must sit on a key the buyer holds), and the balance is read
+   * again to cover all of it. If the buyer's part fails, nothing is lent.
+   * Before any of it, the buyer's funding permit must still carry the escrow
+   * pull: running FUNDING_PERMIT_MARGIN_SECS more at least, over the deal
+   * address's current permit nonce (FundingPermitStaleError otherwise).
+   * Before even that, a back-to-back sale's escrow is given its rider (ensureRider).
    */
   async fund(deal: SettlementDeal): Promise<{ fundTxHash: string; activateTxHash: string; invoiceFunded: string; feeCollected: string }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    // First, before the permit and the signatures are looked at: setting the rider moves no money, and the funding
+    // never starts without it.
+    await this.ensureRider(deal);
     const permit = (await this.d.signatures(deal.id, 'permit')).BUYER;
     if (!permit) throw new Error('the buyer has not signed the funding permit');
     const act = await this.d.signatures(deal.id, 'activate');
@@ -254,23 +390,57 @@ export class SecurexSettlement {
     const env = await this.d.env();
     const { toFund, total, fee } = amountsOf(deal, env.decimals);
 
+    // The escrow pull is the last step and runs on the buyer's permit: one that would not carry it stops the funding
+    // here, before the buyer's part or a SettlX loan reaches the deal address.
+    const permitDeadline = BigInt(permit.meta?.permitDeadline);
+    const nowSecs = BigInt(Math.floor(Date.now() / 1000));
+    if (permitDeadline < nowSecs + BigInt(FUNDING_PERMIT_MARGIN_SECS)) {
+      throw new FundingPermitStaleError('the buyer\'s funding permit has expired or is about to: the buyer approves the funding again');
+    }
+    // Rebuilt over the deal address's permit nonce as the token reads it now (a read that fails throws): a permit
+    // used or replaced since no longer recovers to the buyer.
+    if (!verifyPartySignature(await env.permitPayload(buyer, toFund, permitDeadline), permit.signature, buyer)) {
+      throw new FundingPermitStaleError('the buyer\'s funding permit no longer matches their deal address: the buyer approves the funding again');
+    }
+
     // The buyer's deal address pays. What a deposit brought is used first;
     // test money tops it up only on the devnet, and only for a buyer who
     // has not opened a real deposit -- one who has waits for it to arrive.
+    // A loan's principal still to come is not the buyer's to bring.
     const have = await this.d.sx.tokenBalance(buyer);
-    if (have < toFund) {
+    const lent = (await this.d.loanToPayIn?.(deal, buyer)) ?? 0n;
+    const own = toFund > have + lent ? toFund - have - lent : 0n;
+    if (own > 0n) {
       // A public deal: its deposit on its own chain is the only money that
       // funds it. No account (a public user has none) and no test money.
-      if (!accountMayFund(deal)) throw new DepositPendingError(toFund - have, env.decimals);
+      if (!accountMayFund(deal)) throw new DepositPendingError(own, env.decimals);
       if (this.d.fundFromAccount) {
-        await this.d.fundFromAccount(deal, buyer, toFund - have);
+        await this.d.fundFromAccount(deal, buyer, own);
       } else {
-        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(toFund - have, env.decimals);
-        await this.d.sx.devnetIssue(buyer, toFund, ethers.id(`settlx-test-funds:${deal.id}`));
+        if (await this.d.depositOpened?.(deal.id)) throw new DepositPendingError(own, env.decimals);
+        await this.d.sx.devnetIssue(buyer, toFund - lent, ethers.id(`settlx-test-funds:${deal.id}`));
+      }
+    }
+    if (lent > 0n) {
+      if (!this.d.disburseLoan) throw new Error('this deal\'s loan cannot be paid in here');
+      // Read once the buyer's part is in: SettlX's money never sits on the buyer's key beyond what the escrow pulls,
+      // so the loan is asked for what is still short (a deposit may have brought more than the buyer's part).
+      const held = await this.d.sx.tokenBalance(buyer);
+      const short = toFund > held ? toFund - held : 0n;
+      // The address lost money since the buyer's part was worked out: the loan cannot make the funding up, and
+      // SettlX's money is never sent to sit on the buyer's key with the pull bound to fail (loans/disburse.ts checks
+      // this again on every path that sends).
+      if (short > lent) throw new LoanNotCoveredError(short, lent);
+      await this.d.disburseLoan(deal, buyer, short);
+      const after = await this.d.sx.tokenBalance(buyer);
+      if (after < toFund) {
+        throw new Error(
+          `the deal address holds ${ethers.formatUnits(after, env.decimals)} of the ${ethers.formatUnits(toFund, env.decimals)} to fund: not funded`,
+        );
       }
     }
     const funded = await this.d.sx.permitAndFund(
-      deal.escrowContractId, buyer, BigInt(permit.meta?.permitDeadline), permit.signature,
+      deal.escrowContractId, buyer, permitDeadline, permit.signature,
     );
     const activated = await this.d.sx.activateDeal(deal.escrowContractId, NONCE.activate, [act.BUYER.signature, act.SELLER.signature]);
     return {

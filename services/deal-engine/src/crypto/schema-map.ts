@@ -179,6 +179,13 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     scope: { kind: 'deal', column: 'dealId' },
     json: ['approvals'],
   },
+  // A loan is SettlX's receivable and outlives its deal's erasure: the operator's note (a decline's reason, a
+  // write-off's) is under the borrower's key, never the deal's. Amounts, rate, term, status, dates are structural.
+  deal_loans: {
+    idColumn: 'id',
+    scope: { kind: 'user', column: 'borrowerId' },
+    text: ['note'],
+  },
   bank_transfer_requests: {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },

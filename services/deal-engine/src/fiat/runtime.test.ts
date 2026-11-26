@@ -6,6 +6,7 @@ import { SYSTEM_SENT, buyerKeyMayClose, type FiatDealKey, type FiatPayoutDeps, t
 import { deskShows } from './desk';
 import { bankOrigin } from './banks';
 import { arrivalDepositRef, wireRedemptionRef, wireReissueRef } from './amounts';
+import { moneyAuditTarget } from '../b2b/view';
 
 const EUR = '0x00000000000000000000000000000000000000E1';
 const HOT = '0x00000000000000000000000000000000000000F0';
@@ -17,7 +18,9 @@ const BUYER_ACCOUNT = '00000000-0000-0000-0000-0000000000b2';
 function world() {
   const balances = new Map<string, bigint>();
   const calls: unknown[][] = [];
-  const audits: Array<{ type: string; payload: any }> = [];
+  const audits: Array<{ type: string; payload: any; party?: string; dealId?: string | null }> = [];
+  /** deals.b2b_role by deal id: what recordPartyMoneyAudit reads (a back-to-back sale's is 'SALE'). */
+  const roles = new Map<string, string>();
   const arrivals: any[] = [];
   const orders: any[] = [];
   // Deal key ids the payout pass closed; reopenDealKey opens the buyer's again.
@@ -67,9 +70,14 @@ function world() {
       return true;
     },
     getBankAccount: async (id: string) => accounts.get(id) ?? null,
-    recordAudit: async (_d: string | null, _a: string, type: string, payload: unknown) => { audits.push({ type, payload }); },
+    recordAudit: async (dealId: string | null, _a: string, type: string, payload: unknown) => { audits.push({ type, payload, dealId }); },
+    // A party's money event: the repository decides where it goes (b2b/view.ts moneyAuditTarget); here, for whom.
+    recordPartyMoneyAudit: async (dealId: string, party: string, _a: string, type: string, payload: Record<string, unknown>) => {
+      const at = moneyAuditTarget(dealId, roles.get(dealId), party);
+      audits.push({ type, payload: { ...payload, ...at.extra }, party, dealId: at.dealId });
+    },
   };
-  return { balances, calls, audits, arrivals, orders, accounts, closedKeys, chain, repo };
+  return { balances, calls, audits, arrivals, orders, accounts, closedKeys, chain, repo, roles };
 }
 
 const order = (over: Record<string, unknown> = {}) => ({
@@ -127,7 +135,7 @@ describe('fiatTick', () => {
             transfers.push({ from, ref: `0xc${transfers.length}:0`, tx: `0xc${transfers.length}`, amount });
             return 'tx';
           },
-          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
       }),
       addressOf: (jwk) => String(jwk),
@@ -180,7 +188,7 @@ describe('fiatTick', () => {
             transfers.push({ from, ref: `0xr${transfers.length}:0`, tx: `0xr${transfers.length}`, amount });
             return 'tx';
           },
-          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
       }),
       addressOf: (jwk) => String(jwk),
@@ -209,7 +217,8 @@ describe('fiatTick', () => {
     await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
     expect(w.calls).toEqual([['redeem', EUR, 1_000_000_000n, bankOrigin('DELUBAC'), wireRedemptionRef('o-1', 1)]]);
     expect(w.orders[0].burnTx).toBe('0xburned');
-    expect(w.audits.map((a) => a.type)).toEqual(['FIAT_WIRE_BURNED']);
+    // Written for the order's party: a back-to-back sale's trader's goes to the platform log, never the sale's history.
+    expect(w.audits.map((a) => [a.type, a.party])).toEqual([['FIAT_WIRE_BURNED', 'BUYER']]);
   });
 
   it('issues a returned order\'s gross again to the hot wallet once, and holds the order', async () => {
@@ -267,7 +276,7 @@ describe('fiatTick', () => {
             transfers.push({ from, ref: `0xd${transfers.length}:0`, tx: `0xd${transfers.length}`, amount });
             return 'tx';
           },
-          collectedFrom: async (from) => transfers.filter((t) => t.from === from),
+          collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
       }),
       addressOf: (jwk) => String(jwk),
@@ -309,6 +318,24 @@ describe('fiatTick', () => {
     await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
     expect(w.orders[0]).toMatchObject({ status: 'QUEUED', heldReason: null });
     expect(w.audits.map((a) => [a.type, a.payload.problem ?? null])).toEqual([['FIAT_WIRE_ORDER_HELD', 'UNVERIFIED'], ['FIAT_WIRE_ORDER_REQUEUED', null]]);
+  });
+
+  it("writes a back-to-back sale's trader order held or queued again to the platform log, and the end buyer's to the sale", async () => {
+    const w = world();
+    w.roles.set('d1', 'SALE');
+    // The trader's (SELLER) account is not one SettlX holds: held. The end buyer's goes unverified, then verified again.
+    w.orders.push(order({ id: 'o-t', party: 'SELLER', userId: 'u-trader', bankAccountId: 'acc-trader' }), order({ id: 'o-b' }));
+    w.accounts.get(BUYER_ACCOUNT).verifiedAt = null;
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
+    w.accounts.set('acc-trader', { id: 'acc-trader', userId: 'u-trader', currency: 'EUR', verifiedAt: new Date() });
+    w.accounts.get(BUYER_ACCOUNT).verifiedAt = new Date();
+    await fiatTick(w.repo, () => {}, { chain: w.chain, hot: HOT, payouts: null });
+    expect(w.audits.map((a) => [a.type, a.payload.orderId, a.dealId, a.payload.saleDealId ?? null])).toEqual([
+      ['FIAT_WIRE_ORDER_HELD', 'o-t', null, 'd1'],
+      ['FIAT_WIRE_ORDER_HELD', 'o-b', 'd1', null],
+      ['FIAT_WIRE_ORDER_REQUEUED', 'o-t', null, 'd1'],
+      ['FIAT_WIRE_ORDER_REQUEUED', 'o-b', 'd1', null],
+    ]);
   });
 
   it('keeps a returned order held until the account is verified after the return', async () => {

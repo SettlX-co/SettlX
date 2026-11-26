@@ -38,12 +38,13 @@ describe('the watch of a chain other than Sepolia', () => {
     const page = async (t: string, urgent: boolean) => { pages.push([t, urgent]); };
     await pollEvm(source([proposed()]), watch(), signedOn('base-sepolia'), page, 1, 10);
     expect(pages).toHaveLength(1);
-    expect(pages[0][0]).toMatch(new RegExp(`^Base Sepolia vault ${vault} proposed 5 to `));
+    expect(pages[0][0]).toMatch(new RegExp(`^Base Sepolia: vault ${vault} proposed to move 0\\.000005 USDC \\(5 base units\\) to `));
+    expect(pages[0][0]).toContain('Co-signed by us: yes. Routine: no action needed.');
     expect(pages[0][1]).toBe(false);
     pages.length = 0;
     // Signed on Sepolia, proposed on Base: not ours on Base.
     await pollEvm(source([proposed()]), watch(), signedOn('ethereum-sepolia'), page, 1, 10);
-    expect(pages[0][0]).toContain('NOT co-signed by us');
+    expect(pages[0][0]).toContain('Co-signed by us: NO. ACTION NEEDED: ');
     expect(pages[0][1]).toBe(true);
   });
 
@@ -78,7 +79,7 @@ describe('the watch of a chain other than Sepolia', () => {
     const beats: number[] = [];
     await monitorPass([async () => true, base], async () => { beats.push(1); });
     expect(beats).toEqual([]);
-    expect(pages).toEqual(['Base Sepolia monitor stalled: poll failed: rpc down']);
+    expect(pages).toEqual([expect.stringMatching(/^Base Sepolia monitor stalled: poll failed: rpc down\. Until it recovers nobody is watching Base Sepolia/)]);
     err.mockRestore();
   });
 });

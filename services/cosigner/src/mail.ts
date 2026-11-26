@@ -89,9 +89,18 @@ export class MailSpool {
   }
 }
 
+/**
+ * A long address or hash shortened for the subject line only, so that a page's long line is not cut in the middle
+ * of one: 0xBaD285724A7c...089894 becomes 0xBaD2…9894, a Stellar G... or C... key becomes GABCD…WXYZ.
+ * The body keeps every one whole.
+ */
+const shorten = (s: string) => s
+  .replace(/\b0x[0-9a-fA-F]{40,}\b/g, (x) => `${x.slice(0, 6)}…${x.slice(-4)}`)
+  .replace(/\b[GC][A-Z2-7]{55}\b/g, (x) => `${x.slice(0, 5)}…${x.slice(-4)}`);
+
 /** Subject and body of a page's email. */
 export function mailContent(m: Mail, host = hostname()): { subject: string; text: string } {
-  const first = m.text.split('\n')[0];
+  const first = shorten(m.text.split('\n')[0]);
   const short = first.length > SUBJECT_MAX ? `${first.slice(0, SUBJECT_MAX - 1)}…` : first;
   return {
     subject: `[SettlX custody] ${m.urgent ? 'URGENT ' : ''}${short}`,

@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { hotWalletFor, transferFromHot, type HotWallet } from './hot-wallet';
+import { collectedFrom, hotWalletFor, hotWalletSendPending, transferFromHot, type HotWallet } from './hot-wallet';
 it('the hot wallet in another token keeps its address and its signer', async () => {
   const provider = new ethers.JsonRpcProvider('http://127.0.0.1:9', 90210, { staticNetwork: true });
   const signer = new ethers.NonceManager(new ethers.Wallet(ethers.Wallet.createRandom().privateKey, provider));
@@ -57,5 +57,27 @@ describe('a hot-wallet send that fails before it is broadcast', () => {
     const { hw, events } = wallet(0);
     await transferFromHot(hw, '0x' + 'b1'.repeat(20), 1n);
     expect(events).toEqual(['sent 7']);
+  });
+});
+
+describe('what the back-to-back sweep asks of the hot wallet', () => {
+  it('answers each collected transfer with the block it was mined in', async () => {
+    const hw = {
+      address: '0x' + 'a1'.repeat(20),
+      token: {
+        filters: { Transfer: () => ({}) },
+        queryFilter: async () => [{ transactionHash: '0xt', index: 3, blockNumber: 77, args: ['0xa', '0xb', 5n] }],
+      },
+    } as unknown as HotWallet;
+    expect(await collectedFrom(hw, '0xa')).toEqual([{ ref: '0xt:3', tx: '0xt', amount: 5n, block: 77 }]);
+  });
+
+  it('a send is pending while the pending nonce is above the latest', async () => {
+    const at = (pending: number, latest: number) => ({
+      address: '0x' + 'a1'.repeat(20),
+      provider: { getTransactionCount: async (_a: string, tag: string) => (tag === 'pending' ? pending : latest) },
+    } as unknown as HotWallet);
+    expect(await hotWalletSendPending(at(8, 7))).toBe(true);
+    expect(await hotWalletSendPending(at(7, 7))).toBe(false);
   });
 });

@@ -84,7 +84,21 @@ export type StepUpOperation =
   /** A bank's operator saying a wire order went out: it burns the tokens behind it. */
   | { op: 'wire-sent'; orderId: string; bankRef: string }
   /** A bank's operator saying a wire order came back: it issues the tokens again. */
-  | { op: 'wire-returned'; orderId: string };
+  | { op: 'wire-returned'; orderId: string }
+  /** A SettlX operator granting or revoking the trader status: bound to the person and to which way it goes. */
+  | { op: 'admin-trader'; userId: string; trader: string }
+  /** A SettlX operator closing a dispute on a purchase deal's milestone (b2b/routes.ts). */
+  | { op: 'b2b-resolve'; dealId: string; milestoneSeq: number }
+  /** A SettlX operator recording a sale release the escrow made and its bookkeeping missed (b2b/routes.ts). */
+  | { op: 'b2b-record-release'; dealId: string; milestoneSeq: number }
+  /** SettlX offering a loan: bound to the terms it offers. */
+  | { op: 'loan-offer'; loanId: string; principal: string; aprBps: number; termDays: number }
+  | { op: 'loan-decline'; loanId: string }
+  /** The buyer accepting an offer: bound to the terms they read, so an offer revised since cannot be accepted with it. */
+  | { op: 'loan-accept'; loanId: string; principal: string; aprBps: number; termDays: number }
+  /** Repaying from the account: the amount is the caller's. */
+  | { op: 'loan-repay'; loanId: string; amount: string }
+  | { op: 'loan-write-off'; loanId: string };
 
 /**
  * Canonical binding for an operation.
@@ -164,6 +178,28 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
     }
     case 'wire-returned':
       return raw.orderId ? { op: 'wire-returned', orderId: String(raw.orderId) } : null;
+    case 'admin-trader':
+      return raw.userId && (raw.trader === 'true' || raw.trader === 'false')
+        ? { op: 'admin-trader', userId: String(raw.userId), trader: String(raw.trader) }
+        : null;
+    case 'b2b-resolve':
+      return raw.dealId && raw.milestoneSeq != null && Number.isFinite(Number(raw.milestoneSeq))
+        ? { op: 'b2b-resolve', dealId: String(raw.dealId), milestoneSeq: Number(raw.milestoneSeq) }
+        : null;
+    case 'b2b-record-release':
+      return raw.dealId && raw.milestoneSeq != null && Number.isFinite(Number(raw.milestoneSeq))
+        ? { op: 'b2b-record-release', dealId: String(raw.dealId), milestoneSeq: Number(raw.milestoneSeq) }
+        : null;
+    case 'loan-offer':
+    case 'loan-accept':
+      return raw.loanId && raw.principal && Number.isInteger(Number(raw.aprBps)) && Number.isInteger(Number(raw.termDays))
+        ? { op: raw.op, loanId: String(raw.loanId), principal: String(raw.principal), aprBps: Number(raw.aprBps), termDays: Number(raw.termDays) }
+        : null;
+    case 'loan-repay':
+      return raw.loanId && raw.amount ? { op: 'loan-repay', loanId: String(raw.loanId), amount: String(raw.amount) } : null;
+    case 'loan-decline':
+    case 'loan-write-off':
+      return raw.loanId ? { op: raw.op, loanId: String(raw.loanId) } : null;
     default:
       return null;
   }

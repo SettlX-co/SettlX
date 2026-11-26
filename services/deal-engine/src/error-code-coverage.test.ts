@@ -39,6 +39,10 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 when an operator presses "rotate now" while a reserves pass already '
     + 'runs on that rail. Nothing was done; the sentence says to try again once '
     + 'the pass ends, and there is no other screen to route to.',
+  DEAL_FUND_MISMATCH:
+    'A 409 at finalisation when the buyer\'s account was debited for this deal at one amount and the '
+    + 'funding now needs another. Nothing more moved; the sentence says SettlX settles the difference '
+    + 'by hand, which no screen of the app can do.',
 };
 
 function webClientSource(): string {
@@ -54,7 +58,7 @@ function webClientSource(): string {
 /**
  * Codes reach the wire two ways: written as `code: 'X'` (server.ts, and any
  * helper module that writes a reply or a refusal: modes-guards.ts, deal-cancel.ts, fiat/desk.ts, inspections/,
- * securex/top-up.ts, securex/relay.ts), or passed through from the platform
+ * securex/top-up.ts, securex/relay.ts, b2b/, loans/), or passed through from the platform
  * modes rules as `refusal.code`, whose values are the `ModeCode` union in
  * modes.ts. Both are collected, so a rule's code cannot hide behind a variable.
  */
@@ -62,6 +66,9 @@ const LITERAL_CODE_SOURCES = [
   SERVER, join(__dirname, 'modes-guards.ts'), join(__dirname, 'deal-cancel.ts'), join(__dirname, 'fiat', 'desk.ts'),
   join(__dirname, 'inspections', 'release-gate.ts'), join(__dirname, 'inspections', 'order-machine.ts'),
   join(__dirname, 'inspections', 'routes.ts'), join(__dirname, 'securex', 'top-up.ts'), join(__dirname, 'securex', 'relay.ts'),
+  join(__dirname, 'b2b', 'refusals.ts'), join(__dirname, 'b2b', 'routes.ts'), join(__dirname, 'loans', 'funding-gate.ts'),
+  join(__dirname, 'loans', 'routes.ts'), join(__dirname, 'loans', 'refusals.ts'), join(__dirname, 'loans', 'interest.ts'),
+  join(__dirname, 'loans', 'store.ts'),
 ];
 const MODES = join(__dirname, 'modes.ts');
 

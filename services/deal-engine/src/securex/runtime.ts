@@ -1,14 +1,18 @@
 import { ethers } from 'ethers';
 import { makeProvider, type Securex } from '@settlx/securex';
-import { hotWallet, transferFromHot, transferFromHotRecorded, transferStanding } from '../accounts/hot-wallet';
-import { credit, debit, entryAmount, type LedgerGuard } from '../accounts/ledger';
+import { hotWallet, transferFromHotRecorded, transferStanding, walletPaidIn } from '../accounts/hot-wallet';
+import { credit, debit, entryAmount, entryTransfer, recordEntryTransfer, type LedgerGuard } from '../accounts/ledger';
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
+import { fundDealFromAccount } from '../accounts/deal-fund';
+import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
+import { liveDisburseDeps } from '../loans/live';
 import { displayToBase, type SecurexEnv } from './actions';
 import { keyAddress, platformAddress, platformSigner } from './seats';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
 import { topUpRef } from './top-up';
+import { riderMismatchAlarm, riderPlanOf } from '../b2b/rider';
 
 /**
  * The live wiring for SecureX settlement: the deployment's chain client and
@@ -88,12 +92,46 @@ export function securexSettlement(
     // deal is never funded from an account.
     fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
       const hw = hotWallet()!;
-      // Debited once per deal (the ref is the deal); a retry after a crash
-      // finds the debit done and only completes the transfer.
-      await debitBuyer(deal, 'DEAL_FUND', deal.id, missing);
-      await transferFromHot(hw, buyerAddress, missing);
+      const { decimals } = await securexEnv();
+      // Debited once per deal (the ref is the deal); the transfer is written on
+      // that debit before it is broadcast, so a retry after a crash resolves it
+      // first and sends the very amount debited at most once (accounts/deal-fund.ts).
+      await fundDealFromAccount({
+        debited: async () => {
+          const stored = await entryAmount('DEAL_FUND', deal.id);
+          return stored === null ? null : displayToBase(stored.replace(/^-/, ''), decimals);
+        },
+        debit: (amount) => debitBuyer(deal, 'DEAL_FUND', deal.id, amount),
+        sent: () => entryTransfer('DEAL_FUND', deal.id),
+        paid: (tx) => walletPaidIn(hw, tx, buyerAddress),
+        standing: (s) => transferStanding(hw, s),
+        record: (s, previous) => recordEntryTransfer('DEAL_FUND', deal.id, s, previous),
+        transfer: async (amount, record) => { await transferFromHotRecorded(hw, buyerAddress, amount, record); },
+        pause: (ms) => new Promise((r) => setTimeout(r, ms)),
+        format: (amount) => ethers.formatUnits(amount, decimals),
+      }, missing);
     } : undefined,
     topUpAccount: !token && hotWallet() ? topUpAccount(repo) : undefined,
+    // A crypto deal's loan is paid in from the lender wallet (loans/); a fiat deal is never financed. A
+    // back-to-back purchase with a loan on it is refused there (it holds no money).
+    loanToPayIn: !token ? (deal, buyer) => loanStillToPayIn(liveDisburseDeps(repo), deal.id, buyer) : undefined,
+    disburseLoan: !token ? async (deal, buyer, short) => { await disburseLoan(liveDisburseDeps(repo), deal.id, buyer, short); } : undefined,
+    // A linked sale's rider, rebuilt as acceptance built it (server.ts riderTableOf) and checked against the
+    // trader's stored signature (b2b/rider.ts).
+    riderPlan: (deal) => riderPlanOf({
+      liveLink: (id) => repo.liveLinkOfSale(id),
+      purchaseMilestones: async (id) => (await repo.listMilestones(id)).map((m: any) => ({ seq: m.seq, trancheAmount: m.trancheAmount })),
+      collectionAddress: () => hotWallet()?.address ?? null,
+      env: () => securexEnv(token),
+      // The DUE rows' decimals (server.ts supplierRowDecimals): the USDC mirror's.
+      dueRowDecimals: () => securexClient().tokenDecimals(),
+      signature: async (id) => (await repo.partySignatures(id, 'rider')).SELLER?.signature ?? null,
+      sellerAddress: async () => (deal.sellerId ? dealKeyLookup(repo)(deal.sellerId, deal.id) : null),
+    }, deal),
+    // On the platform log (dealId null): the sale's own history is its end buyer's to read, and the rider's
+    // transaction carries the supplier's amounts.
+    riderSet: (deal, txHash) => repo.recordAudit(null, 'system', 'B2B_RIDER_SET', { saleDealId: deal.id, txHash }),
+    riderMismatch: (deal, reason) => riderMismatchAlarm(repo)(deal.id, reason),
     ...overrides,
   });
 }
