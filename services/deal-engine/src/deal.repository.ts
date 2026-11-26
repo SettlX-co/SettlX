@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt, lte } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt, lte, gte } from 'drizzle-orm';
 import { ethers } from 'ethers';
 import { db, schema } from './db/client';
 import type { PurchaseLine } from './b2b/purchase';
@@ -28,6 +28,12 @@ import { TopUpClaimLostError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
 import { owedBeforeErase } from './rails/eraser';
 import type { NewEmail, OutboundEmail, OutboxStore } from './mail/outbox';
+import { INVITED_SELLER, contactsVisibleTo, secureInvitePending } from './modes-guards';
+import {
+  INVITE_CAP_WINDOW_MS, INVITE_NOT_FOUND, INVITE_RATE_LIMITED, INVITE_TTL_MS, InviteError, NOT_INVITABLE, RESEND_TOO_SOON,
+  acceptRails, classifyLookup, existingInviteRefusal, inviteCapReached, inviteStatus, normaliseInviteEmail, resendRefusal,
+  type InviteRole, type LookupResult,
+} from './counterparties/invites';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -2106,6 +2112,36 @@ export class DealRepository {
     return new Map(rows.map((r) => [r.userId, { invitedBy: r.invitedBy, forMode: r.forMode, status: r.status }]));
   }
 
+  /**
+   * The contact book as GET /v1/contacts answers it to `viewer`. Each contact carries its mode and rails; an invited
+   * counterparty who has not registered yet shows as the account the invitation will open (public, crypto), with
+   * `registered: false`; `pendingSecure` marks one the viewer invited for secure dealing whom SettlX has not made
+   * secure yet. A customer (`customer`) sees only what contactsVisibleTo lets them; anyone else the whole book.
+   * The counterparty lookup reads the same list, so it can never answer a contact the book would not show.
+   */
+  async visibleContacts(viewer: string | null, customer: boolean): Promise<any[]> {
+    const contacts = await this.listContacts();
+    const ids = [...contacts.map((c: any) => c.userId).filter(Boolean), ...(viewer ? [viewer] : [])];
+    const [modes, invites, counterparties] = await Promise.all([
+      this.customerModes(ids), this.invitesFor(ids),
+      viewer ? this.counterpartiesOf(viewer) : Promise.resolve(new Set<string>()),
+    ]);
+    const book = contacts.map((c: any) => {
+      const invite = invites.get(c.userId) ?? null;
+      const own = modes.get(c.userId);
+      const party = own ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
+      return {
+        ...c,
+        mode: party?.mode ?? null,
+        rails: party?.rails ?? null,
+        ...(own || !invite ? {} : { registered: false }),
+        pendingSecure: !!viewer && !!party && secureInvitePending(invite, viewer, party.mode),
+      };
+    });
+    if (!customer) return book;
+    return contactsVisibleTo(book, viewer ? modes.get(viewer)?.mode ?? null : null, counterparties);
+  }
+
 
   async addMilestone(dealId: string, m: { seq: number; title: string; description?: string; pct: number }) {
     if (!isMilestoneSeq(m.seq)) throw new Error(`milestone number ${m.seq} must be a whole number from 1 to ${MAX_MILESTONE_SEQ}`);
@@ -3050,39 +3086,145 @@ export class DealRepository {
     return openRows(keys(), 'outbound_emails', rows) as Promise<OutboundEmail[]>;
   }
 
-  async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[]; forMode?: Mode }) {
-    const email = input.email.trim().toLowerCase();
+  /**
+   * Invite a counterparty by email (docs/superpowers/specs/2026-11-26-invite-by-email-design.md, D3, D7, D8): a wallet
+   * and a contact of `role` now, so the inviter can name them in a deal at once, and a single-use 7-day token whose
+   * holder opens the account. The route has already checked that the inviter may invite `role`.
+   *
+   * An address that is an account (customer or operator), or that another inviter has invited, is refused with the
+   * one NOT_INVITABLE error, whichever it is. The inviter's own earlier invitation of the address is reused in place
+   * (the email_bidx is unique): a new token and expiry, pending again, the old link void, and no email queued yet for
+   * the new link. At most INVITE_CAP new invitations per inviter in a rolling 24 hours; a reuse is not a new one.
+   * Nothing is emailed here: the invitation email goes out when the first deal naming the invitee exists.
+   */
+  async inviteCounterparty(input: {
+    email: string; name: string; role: InviteRole; invitedBy: string; productTypes?: string[]; forMode?: Mode;
+  }) {
+    const email = normaliseInviteEmail(input.email);
+    if (!email) throw new Error('that does not look like an email address');
     const name = input.name.trim();
+    const role = input.role;
+    if (await this.findOperatorByEmail(email) || await this.findCustomerByEmail(email)) throw new InviteError(NOT_INVITABLE);
 
-    // 1. provision a wallet for the future seller now (idempotent)
+    const emailBidx = await blindIndex(keys(), email, 'ci');
+    const [existing] = await db.select().from(schema.sellerInvites).where(eq(schema.sellerInvites.emailBidx, emailBidx)).limit(1);
+    // Only a one-way digest of the token is stored. The token is a bearer credential that lets its holder claim this
+    // account and set its password, so the plaintext exists only in the returned value and the emailed link.
+    const token = randomBytes(24).toString('base64url');
+    const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
+
+    if (existing) {
+      const refusal = existingInviteRefusal({ invitedBy: existing.invitedBy, status: existing.status }, input.invitedBy);
+      if (refusal) throw new InviteError(refusal);
+      await db.update(schema.sellerInvites).set({
+        tokenDigest: await tokenDigest(keys(), token), expiresAt, status: 'PENDING', role, emailQueuedAt: null,
+      }).where(eq(schema.sellerInvites.id, existing.id));
+      if ((existing.role ?? 'SELLER') !== role) {
+        // Not registered yet, so nothing but the contact book reads the role; the account opens with this one.
+        await db.update(schema.contacts).set({ role }).where(eq(schema.contacts.userId, existing.userId));
+      }
+      const opened = await openRow(keys(), 'seller_invites', existing);
+      await this.recordAudit(null, input.invitedBy, 'COUNTERPARTY_INVITED', {
+        inviter: input.invitedBy, invitee: existing.userId, emailDigest: emailBidx, role, reused: true,
+      }).catch(() => undefined);
+      return { token, userId: existing.userId as string, name: String(opened?.name ?? name), email, role, expiresAt, reused: true };
+    }
+
+    const [count] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.sellerInvites).where(and(
+      eq(schema.sellerInvites.invitedBy, input.invitedBy),
+      gte(schema.sellerInvites.createdAt, new Date(Date.now() - INVITE_CAP_WINDOW_MS)),
+    ));
+    if (inviteCapReached(Number(count?.n ?? 0))) throw new InviteError(INVITE_RATE_LIMITED);
+
+    // The future account's wallet, provisioned now (idempotent per user id).
     const userId = randomUUID();
     const publicKey = await this.provisionWalletForUser(userId);
 
-    // 2. create the contact so the buyer can select them immediately
+    // The invitation first: the unique email_bidx settles a race with another inviter before any contact exists.
+    try {
+      await db.insert(schema.sellerInvites).values({
+        ...(await sealRow(keys(), 'seller_invites', { userId, email, name })),
+        tokenDigest: await tokenDigest(keys(), token),
+        emailBidx,
+        invitedBy: input.invitedBy, forMode: input.forMode ?? null, role, expiresAt,
+      } as any);
+    } catch (e) {
+      if (pgErrorCode(e) === '23505') throw new InviteError(NOT_INVITABLE);
+      throw e;
+    }
+
+    // The contact, so the inviter can select them at once.
     await db.insert(schema.contacts).values({
       ...(await sealRow(keys(), 'contacts', { userId, name })),
       nameBidx: await blindIndex(keys(), name, 'ci'),
-      role: 'SELLER', publicKey,
+      role, publicKey,
       productTypes: input.productTypes ?? [],
     } as any).onConflictDoNothing();
 
-    // 3. create the single-use invite token
-    //
-    // Only a one-way digest is stored. The token is a bearer credential that
-    // lets its holder claim this seller account and set its password — keeping
-    // the plaintext in the database meant anyone with read access (a dump, a
-    // replica, a support query) could claim any pending invite. The plaintext
-    // exists only in the returned value and the emailed link.
-    const token = randomBytes(24).toString('base64url');
-    const expiresAt = new Date(Date.now() + 7 * 86400 * 1000); // 7 days
-    await db.insert(schema.sellerInvites).values({
-      ...(await sealRow(keys(), 'seller_invites', { userId, email, name })),
-      tokenDigest: await tokenDigest(keys(), token),
-      emailBidx: await blindIndex(keys(), email, 'ci'),
-      invitedBy: input.invitedBy, forMode: input.forMode ?? null, expiresAt,
-    } as any);
+    await this.recordAudit(null, input.invitedBy, 'COUNTERPARTY_INVITED', {
+      inviter: input.invitedBy, invitee: userId, emailDigest: emailBidx, role, reused: false,
+    }).catch(() => undefined);
+    return { token, userId, name, email, role, expiresAt, reused: false };
+  }
 
-    return { token, userId, name, email, expiresAt };
+  /**
+   * What typing `email` in the counterparty picker answers `viewer` (D2): the contact when it is one the viewer sees
+   * by the contact book's own rule (visibleContacts), `invitable` when no account or invitation holds the address,
+   * else `refused`. See counterparties/invites.ts classifyLookup.
+   */
+  async lookupCounterparty(viewer: string, email: string): Promise<LookupResult<any>> {
+    const e = normaliseInviteEmail(email);
+    if (!e) return { kind: 'refused' };
+    if (await this.findOperatorByEmail(e)) return { kind: 'refused' };
+    const customer: any = await this.findCustomerByEmail(e);
+    let invite: { userId: string; invitedBy: string | null; status: string } | null = null;
+    if (!customer) {
+      const [row] = await db.select({
+        userId: schema.sellerInvites.userId, invitedBy: schema.sellerInvites.invitedBy,
+        status: schema.sellerInvites.status, expiresAt: schema.sellerInvites.expiresAt,
+      }).from(schema.sellerInvites).where(eq(schema.sellerInvites.emailBidx, await blindIndex(keys(), e, 'ci'))).limit(1);
+      invite = row ? { userId: row.userId, invitedBy: row.invitedBy, status: inviteStatus(row) } : null;
+    }
+    const target: string | null = customer?.userId ?? invite?.userId ?? null;
+    const asks = target && target !== viewer && (customer || invite?.invitedBy === viewer);
+    const visible = asks ? (await this.visibleContacts(viewer, true)).find((c: any) => c.userId === target) : undefined;
+    return classifyLookup({ viewer, operator: false, customerUserId: customer?.userId ?? null, invite, visible });
+  }
+
+  /**
+   * Resend `inviter`'s invitation of `invitee` (D7): a new token, the old one void, the expiry 7 days from now, at most
+   * once per 24 hours and MAX_RESENDS times. An expired invitation is resent the same way. The caller queues the email.
+   */
+  async resendInvite(inviter: string, invitee: string) {
+    const [row] = await db.select().from(schema.sellerInvites)
+      .where(and(eq(schema.sellerInvites.userId, invitee), eq(schema.sellerInvites.invitedBy, inviter)))
+      .orderBy(desc(schema.sellerInvites.createdAt)).limit(1);
+    if (!row) throw new InviteError(INVITE_NOT_FOUND);
+    const now = new Date();
+    const refusal = resendRefusal({
+      resendCount: row.resendCount ?? 0, lastSentAt: row.lastSentAt ?? null, emailQueuedAt: row.emailQueuedAt ?? null,
+      status: inviteStatus(row, now),
+    }, now);
+    if (refusal) throw new InviteError(refusal);
+
+    const token = randomBytes(24).toString('base64url');
+    const expiresAt = new Date(now.getTime() + INVITE_TTL_MS);
+    const resendCount = (row.resendCount ?? 0) + 1;
+    // Keyed on the count read: a concurrent resend that won the row leaves this one nothing to update.
+    const won = await db.update(schema.sellerInvites)
+      .set({ tokenDigest: await tokenDigest(keys(), token), expiresAt, status: 'PENDING', resendCount, lastSentAt: now })
+      .where(and(eq(schema.sellerInvites.id, row.id), eq(schema.sellerInvites.resendCount, row.resendCount ?? 0)))
+      .returning({ id: schema.sellerInvites.id });
+    if (!won.length) throw new InviteError(RESEND_TOO_SOON);
+
+    await this.recordAudit(null, inviter, 'COUNTERPARTY_INVITE_RESENT', {
+      inviter, invitee, emailDigest: row.emailBidx, resendCount,
+    }).catch(() => undefined);
+    const opened: any = await openRow(keys(), 'seller_invites', row);
+    return {
+      token, inviteId: row.id as string, userId: invitee, email: String(opened.email), name: String(opened.name),
+      role: (row.role ?? 'SELLER') as InviteRole, dealRef: (opened.dealRef ?? null) as string | null, expiresAt, resendCount,
+    };
   }
 
   /** Looks up by digest — the plaintext token is never stored, so never compared. */
@@ -3093,29 +3235,71 @@ export class DealRepository {
     return openRow(keys(), 'seller_invites', row);
   }
 
-  async acceptInvite(token: string, passwordHash: string) {
-    const inv = await this.getInvite(token);
+  /**
+   * What the register page shows the holder of a valid token (D6, D9): their own email and name, who invited them
+   * (the inviter's display name, else their contact name), the role and the deal reference. Null when the token is
+   * unknown, used or expired.
+   */
+  async inviteView(token: string) {
+    const inv: any = await this.getInvite(token);
+    if (!inv || inviteStatus(inv) !== 'PENDING') return null;
+    let inviterName: string | null = null;
+    if (inv.invitedBy) {
+      const cu: any = await this.findCustomerByUserId(inv.invitedBy).catch(() => null);
+      inviterName = cu?.displayName || null;
+      if (!inviterName) inviterName = ((await this.findContactByUserId(inv.invitedBy).catch(() => null)) as any)?.name || null;
+    }
+    return {
+      email: String(inv.email), name: String(inv.name), inviterName: inviterName ?? 'A SettlX customer',
+      role: (inv.role ?? 'SELLER') as InviteRole, dealRef: (inv.dealRef ?? null) as string | null,
+    };
+  }
+
+  /**
+   * Open the invited account (D6): a public customer whose party is the invitation's role, on the rails chosen
+   * (crypto by default; crypto only for an invitation for secure dealing, which SettlX still has to make secure).
+   * The invitation is claimed before the account is written, so two concurrent accepts open one account; an account
+   * created meanwhile for the address puts the invitation back and refuses. Returns what the session needs, and the
+   * latest deal naming the invitee so the app can land them on it.
+   */
+  async acceptInvite(token: string, passwordHash: string, railsIn: Rails = 'CRYPTO') {
+    const inv: any = await this.getInvite(token);
     if (!inv) throw new Error('invite not found');
     if (inv.status !== 'PENDING') throw new Error('invite already used');
     if (new Date(inv.expiresAt) < new Date()) throw new Error('invite expired');
+    const chosen = acceptRails(railsIn, inv.forMode);
+    if ('error' in chosen) throw new Error(chosen.error);
+    const rails = chosen.rails;
+    const party = (inv.role ?? 'SELLER') as InviteRole;
 
-    // create the customer login bound to the pre-provisioned userId.
-    // `inv` came back decrypted from getInvite, so these are plaintext values
-    // being re-sealed under the customer row's own scope and id.
-    await db.insert(schema.customers).values({
-      ...(await sealRow(keys(), 'customers', {
-        userId: inv.userId, email: inv.email, displayName: inv.name,
-      })),
-      emailBidx: await blindIndex(keys(), inv.email, 'ci'),
-      passwordHash, party: 'SELLER',
-    } as any).onConflictDoNothing();
-
-    // Keyed on the row id, not the token — the token may not be stored at all.
-    await db.update(schema.sellerInvites)
+    // Keyed on the row id, not the token — the token may not be stored at all — and on PENDING, so one accept wins.
+    const claimed = await db.update(schema.sellerInvites)
       .set({ status: 'ACCEPTED' })
-      .where(eq(schema.sellerInvites.id, inv.id));
+      .where(and(eq(schema.sellerInvites.id, inv.id), eq(schema.sellerInvites.status, 'PENDING')))
+      .returning({ id: schema.sellerInvites.id });
+    if (!claimed.length) throw new Error('invite already used');
 
-    return { email: inv.email, userId: inv.userId, party: 'SELLER' as const };
+    // `inv` came back decrypted from getInvite, so these are plaintext values re-sealed under the customer row's scope.
+    const customer: any = await this.createCustomer({
+      email: inv.email, passwordHash, userId: inv.userId, party, displayName: inv.name, mode: 'PUBLIC', rails,
+    });
+    if (!customer) {
+      await db.update(schema.sellerInvites).set({ status: 'PENDING' }).where(eq(schema.sellerInvites.id, inv.id));
+      throw new Error('an account already exists for that address');
+    }
+
+    const [deal] = await db.select({ id: schema.deals.id }).from(schema.deals)
+      .where(or(eq(schema.deals.buyerId, inv.userId), eq(schema.deals.sellerId, inv.userId)))
+      .orderBy(desc(schema.deals.createdAt)).limit(1);
+
+    await this.recordAudit(null, inv.userId, 'COUNTERPARTY_REGISTERED', {
+      inviter: inv.invitedBy ?? null, invitee: inv.userId, emailDigest: inv.emailBidx, party, rails,
+    }).catch(() => undefined);
+
+    return {
+      email: String(inv.email), userId: String(inv.userId), party, customerId: String(customer.id),
+      displayName: String(inv.name), ...(deal?.id ? { dealId: String(deal.id) } : {}),
+    };
   }
 
   /**

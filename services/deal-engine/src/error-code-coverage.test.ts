@@ -43,6 +43,25 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 at finalisation when the buyer\'s account was debited for this deal at one amount and the '
     + 'funding now needs another. Nothing more moved; the sentence says SettlX settles the difference '
     + 'by hand, which no screen of the app can do.',
+  COUNTERPARTY_NOT_INVITABLE:
+    'A 409 from the counterparty lookup or invitation: the address is an account the inviter cannot see, an '
+    + 'operator, or an invitation by another inviter, deliberately one sentence for all. The picker shows it under the '
+    + 'email; there is nothing to route to.',
+  INVITE_RATE_LIMITED:
+    'A 429 on the 21st invitation an inviter creates in 24 hours. Nothing was created; the sentence says to try '
+    + 'later and no screen can lift the cap.',
+  ONLY_TRADERS_INVITE_BUYERS:
+    'A 403 when a customer who is not a trader invites a buyer. The invite modal offers the buyer role only to a '
+    + 'trader, so reaching this is a bug report, not a flow.',
+  INVITE_RESEND_TOO_SOON:
+    'A 429 on resending an invitation within 24 hours of the last send. The Resend control is disabled until then, '
+    + 'so the sentence is only for a client that skipped it.',
+  INVITE_RESEND_LIMIT:
+    'A 409 on a fourth resend of an invitation. The sentence says the limit is reached; there is no screen that '
+    + 'raises it.',
+  INVITE_NOT_FOUND:
+    'A 404 on resending an invitation that the caller did not send or was already accepted. The Resend control '
+    + 'shows only on an invitee the caller waits for, so reaching this is a stale page.',
 };
 
 function webClientSource(): string {
@@ -68,7 +87,8 @@ const LITERAL_CODE_SOURCES = [
   join(__dirname, 'inspections', 'routes.ts'), join(__dirname, 'securex', 'top-up.ts'), join(__dirname, 'securex', 'relay.ts'),
   join(__dirname, 'b2b', 'refusals.ts'), join(__dirname, 'b2b', 'routes.ts'), join(__dirname, 'loans', 'funding-gate.ts'),
   join(__dirname, 'loans', 'routes.ts'), join(__dirname, 'loans', 'refusals.ts'), join(__dirname, 'loans', 'interest.ts'),
-  join(__dirname, 'loans', 'store.ts'),
+  join(__dirname, 'loans', 'store.ts'), join(__dirname, 'counterparties', 'invites.ts'),
+  join(__dirname, 'counterparties', 'routes.ts'),
 ];
 const MODES = join(__dirname, 'modes.ts');
 

@@ -582,10 +582,22 @@ export const sellerInvites = pgTable('seller_invites', {
   // The inviting buyer's mode when the invitation was sent (platform modes):
   // SECURE means the invitee waits for SettlX to make them secure.
   forMode: text('for_mode'),
+  // PENDING | ACCEPTED | EXPIRED | REVOKED. A PENDING row past expires_at reads as EXPIRED (counterparties/invites.ts).
   status: text('status').notNull().default('PENDING'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+  // Invite by email (0043): the invitee's party once registered, SELLER or BUYER.
+  role: text('role').notNull().default('SELLER'),
+  // The reference of the first deal naming the invitee, as the invitation email names it. Sealed (crypto/schema-map.ts).
+  dealRef: text('deal_ref'),
+  // When the invitation email for the current token was queued; null until the first deal names the invitee.
+  emailQueuedAt: timestamp('email_queued_at', { withTimezone: true }),
+  resendCount: integer('resend_count').notNull().default(0),
+  lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+}, (t) => ({
+  // The daily cap counts an inviter's invitations created in the last 24 hours.
+  byInviter: index('seller_invites_invited_by_created_idx').on(t.invitedBy, t.createdAt),
+}));
 
 // The engine's outbound email queue (mail/outbox.ts). The address, subject and bodies are sealed like other
 // personal data; `last_error` never holds an address. Scope is global: a row belongs to no one account.

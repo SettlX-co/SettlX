@@ -267,7 +267,8 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
   seller_invites: {
     idColumn: 'id',
     scope: { kind: 'user', column: 'userId' },
-    text: ['name', 'email'],
+    // dealRef: a deal's reference is sealed on the deal, so its copy here is too.
+    text: ['name', 'email', 'dealRef'],
   },
   // Queued mail belongs to no one account: the address, subject and bodies are personal data, sealed under the global scope.
   outbound_emails: {

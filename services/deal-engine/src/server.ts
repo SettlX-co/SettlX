@@ -88,10 +88,11 @@ import {
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   legacyLifecycleRefused,
-  contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
+  parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
 import { registerB2bRoutes } from './b2b/routes';
+import { registerCounterpartyRoutes } from './counterparties/routes';
 import { releaseTxRefusal } from './b2b/release-proof';
 import { paySupplierRow } from './b2b/supplier-pay';
 import { liveSupplierPayDeps } from './b2b/supplier-pay-live';
@@ -788,7 +789,7 @@ app.get('/health', async () => ({ status: 'ok', service: 'deal-engine' }));
  */
 async function completeLogin(reply: any, subject: {
   id: string; kind: 'OPERATOR' | 'CUSTOMER'; claims: Record<string, unknown>; userId: string;
-}) {
+}, extra: Record<string, unknown> = {}) {
   const enrolled = await mfa.hasFactor(subject.id);
   const demandFactor = MFA_ENFORCEMENT !== 'off' && enrolled;
 
@@ -816,6 +817,9 @@ async function completeLogin(reply: any, subject: {
     // than the user discovering the requirement when it is switched on.
     mfaEnrolled: enrolled,
     mfaRequired: false,
+    // What a caller adds to the reply alone, never to the token: the accepted
+    // invitation's `dealId` the app lands on, the old seller register's `ok`.
+    ...extra,
   });
 }
 
@@ -828,6 +832,13 @@ const loginRateLimit = {
     timeWindow: '15 minutes',
     keyGenerator: (req: any) => `${req.ip}:${String((req.body as any)?.email ?? '').toLowerCase()}`,
   },
+};
+
+// The counterparty lookup (counterparties/routes.ts) answers whether an address
+// is a contact, invitable or refused, so it is limited like login: per IP, a
+// burst a person typing in the picker never reaches.
+const lookupRateLimit = {
+  rateLimit: { max: 30, timeWindow: '15 minutes', keyGenerator: (req: any) => req.ip },
 };
 
 app.post('/v1/auth/login', { config: loginRateLimit }, async (req, reply) => {
@@ -4126,27 +4137,8 @@ app.post('/v1/transfers/bank/:id/reject', { preHandler: requireOperator }, async
 app.get('/v1/contacts', { preHandler: requireAuth }, async (req) => {
   const u = (req as any).user;
   const customer = u?.role === 'CUSTOMER';
-  const contacts = await repo.listContacts();
-  const viewer: string | null = customer && u.userId ? u.userId : null;
-  const ids = [...contacts.map((c: any) => c.userId).filter(Boolean), ...(viewer ? [viewer] : [])];
-  const [modes, invites, counterparties] = await Promise.all([
-    repo.customerModes(ids), repo.invitesFor(ids),
-    viewer ? repo.counterpartiesOf(viewer) : Promise.resolve(new Set<string>()),
-  ]);
-  const book = contacts.map((c: any) => {
-    const invite = invites.get(c.userId) ?? null;
-    const own = modes.get(c.userId);
-    const party = own ?? (invite?.status === 'PENDING' ? INVITED_SELLER : null);
-    return {
-      ...c,
-      mode: party?.mode ?? null,
-      rails: party?.rails ?? null,
-      ...(own || !invite ? {} : { registered: false }),
-      pendingSecure: !!viewer && !!party && secureInvitePending(invite, viewer, party.mode),
-    };
-  });
-  if (!customer) return book;
-  return contactsVisibleTo(book, viewer ? modes.get(viewer)?.mode ?? null : null, counterparties);
+  // Built in the repository (visibleContacts), where the counterparty lookup reads the same list.
+  return repo.visibleContacts(customer && u.userId ? u.userId : null, customer);
 });
 
 // ===========================================================================
@@ -4464,53 +4456,16 @@ app.get('/v1/deals/:id/audit', { preHandler: requireAuth }, async (req, reply) =
 
 const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173';
 
-// buyer invites a new seller; a trader, a buyer on their purchases, invites their supplier
-app.post('/v1/sellers/invite', { preHandler: requireAuth }, async (req, reply) => {
-  const u = (req as any).user;
-  if (!(await actsAs(u, 'BUYER'))) {
-    return reply.code(403).send({ error: 'only buyers can invite sellers' });
-  }
-  const { email, name, productTypes } = (req.body as any) ?? {};
-  if (!email || !name) return reply.code(400).send({ error: 'email and name required' });
-
-  // Platform modes: the invitee registers public. A secure buyer's invitation
-  // is recorded as one for secure dealing, so both sides see it waiting for
-  // SettlX to make the seller secure (SECURE_PENDING_FOR_SELLER at creation).
-  const inviter = await repo.customerByUserId(u.userId);
-  const inv = await repo.inviteSeller({
-    email, name, invitedBy: u.userId, forMode: inviter?.mode,
-    productTypes: Array.isArray(productTypes) ? productTypes.filter((p: unknown) => typeof p === 'string') : undefined,
-  });
-  const link = `${APP_ORIGIN}/register?token=${inv.token}`;
-
-  // MAGIC LINK: log it instead of emailing. Swap this for a real send later.
-  app.log.info({ to: inv.email, link }, 'SELLER INVITE LINK');
-
-  // returned to the buyer's UI so it can be shown/copied during the demo
-  return reply.send({ userId: inv.userId, name: inv.name, email: inv.email, link });
-});
-
-// public: validate a token (so the register page can show who it's for)
-app.get('/v1/sellers/invite/:token', async (req, reply) => {
-  const inv = await repo.getInvite((req.params as any).token);
-  if (!inv || inv.status !== 'PENDING' || new Date(inv.expiresAt) < new Date()) {
-    return reply.code(404).send({ error: 'invalid or expired invite' });
-  }
-  return reply.send({ email: inv.email, name: inv.name });
-});
-
-// public: complete registration
-app.post('/v1/sellers/register', async (req, reply) => {
-  const { token, password } = (req.body as any) ?? {};
-  if (!token || !password) return reply.code(400).send({ error: 'token and password required' });
-  if (String(password).length < 8) return reply.code(400).send({ error: 'password too short' });
-  try {
-    const hash = await hashPassword(keys(), password);
-    const out = await repo.acceptInvite(token, hash);
-    return reply.send({ ok: true, email: out.email });
-  } catch (e: any) {
-    return reply.code(400).send({ error: e.message });
-  }
+// Inviting a counterparty by email, and the old seller invitation routes, which delegate to it
+// (counterparties/routes.ts, docs/superpowers/specs/2026-11-26-invite-by-email-design.md).
+registerCounterpartyRoutes(app, {
+  repo,
+  requireAuth,
+  actsAs,
+  completeLogin,
+  hashPassword: (password: string) => hashPassword(keys(), password),
+  appOrigin: APP_ORIGIN,
+  lookupRateLimit,
 });
 
 // ===========================================================================

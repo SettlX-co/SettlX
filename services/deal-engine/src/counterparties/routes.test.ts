@@ -1,0 +1,225 @@
+import Fastify from 'fastify';
+import { registerCounterpartyRoutes, type CounterpartyRouteDeps } from './routes';
+import { InviteError, INVITE_RATE_LIMITED, NOT_INVITABLE, RESEND_TOO_SOON } from './invites';
+
+const ME = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
+const THEM = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';
+const EXPIRES = new Date('2026-12-03T12:00:00Z');
+
+type Who = { party?: 'BUYER' | 'SELLER'; trader?: boolean; role?: string } | null;
+
+function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const who = over.user === undefined ? { party: 'BUYER' as const } : over.user;
+  const repo = {
+    customerByUserId: async (id: string) => (id === ME && who ? { userId: ME, mode: 'PUBLIC', rails: 'CRYPTO', party: who.party ?? 'BUYER', trader: !!who.trader } : null),
+    inviteCounterparty: async (input: any) => {
+      calls.push(['inviteCounterparty', input]);
+      return { token: 'tok', userId: THEM, name: input.name, email: input.email, role: input.role, expiresAt: EXPIRES, reused: false };
+    },
+    lookupCounterparty: async (viewer: string, email: string) => { calls.push(['lookup', viewer, email]); return { kind: 'invitable' }; },
+    resendInvite: async (inviter: string, invitee: string) => {
+      calls.push(['resend', inviter, invitee]);
+      return { token: 'tok2', userId: THEM, expiresAt: EXPIRES, resendCount: 1 };
+    },
+    inviteView: async (token: string) => (token === 'good'
+      ? { email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', dealRef: null }
+      : null),
+    getInvite: async (token: string) => (token === 'good'
+      ? { email: 'ada@example.com', name: 'Ada', status: 'PENDING', expiresAt: EXPIRES.toISOString() }
+      : null),
+    acceptInvite: async (token: string, hash: string, rails: string) => {
+      calls.push(['accept', token, hash, rails]);
+      if (token !== 'good') throw new Error('invite not found');
+      return { email: 'ada@example.com', userId: THEM, party: 'SELLER', customerId: 'cust-1', displayName: 'Ada', dealId: 'deal-1' };
+    },
+    ...over.repo,
+  };
+  const deps = {
+    repo,
+    requireAuth: async (req: any) => {
+      req.user = who ? { role: who.role ?? 'CUSTOMER', userId: ME, sub: 'c-me', party: who.party ?? 'BUYER' } : { role: 'OPERATOR', sub: 'op' };
+    },
+    actsAs: async (u: any, want: string) => u?.role === 'CUSTOMER' && (u.party === want || !!who?.trader),
+    completeLogin: async (reply: any, subject: any, extra?: Record<string, unknown>) => {
+      calls.push(['completeLogin', subject, extra]);
+      return reply.send({ ...subject.claims, mfaRequired: false, ...(extra ?? {}) });
+    },
+    hashPassword: async (p: string) => `hash(${p})`,
+    appOrigin: 'https://app.example',
+    lookupRateLimit: {},
+  } as unknown as CounterpartyRouteDeps;
+  return { deps, calls };
+}
+
+async function call(deps: CounterpartyRouteDeps, method: 'GET' | 'POST', url: string, payload?: unknown) {
+  const app = Fastify();
+  registerCounterpartyRoutes(app, deps);
+  const res = await app.inject({ method, url, payload: payload as any });
+  await app.close();
+  return res;
+}
+
+describe('POST /v1/counterparties/invite', () => {
+  it('a buyer invites a seller: the invitation is answered with its link and no email queued', async () => {
+    const h = harness();
+    const res = await call(h.deps, 'POST', '/v1/counterparties/invite', { email: ' Ada@Example.com ', name: 'Ada', role: 'SELLER' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', link: 'https://app.example/register?token=tok', emailQueued: false });
+    expect(h.calls[0]).toEqual(['inviteCounterparty', expect.objectContaining({ email: 'ada@example.com', role: 'SELLER', invitedBy: ME, forMode: 'PUBLIC' })]);
+  });
+
+  it('only a trader invites a buyer', async () => {
+    const plain = harness();
+    const res = await call(plain.deps, 'POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'BUYER' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().code).toBe('ONLY_TRADERS_INVITE_BUYERS');
+    expect(plain.calls).toEqual([]);
+
+    const trader = harness({ user: { party: 'SELLER', trader: true } });
+    expect((await call(trader.deps, 'POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'BUYER' })).statusCode).toBe(200);
+    expect(trader.calls[0][1]).toMatchObject({ role: 'BUYER' });
+  });
+
+  it('a plain seller invites nobody', async () => {
+    const h = harness({ user: { party: 'SELLER' } });
+    expect((await call(h.deps, 'POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'SELLER' })).statusCode).toBe(403);
+    expect(h.calls).toEqual([]);
+  });
+
+  it('answers the repository refusals with their code, the same message for every not-invitable address', async () => {
+    const h = harness({ repo: { inviteCounterparty: async () => { throw new InviteError(NOT_INVITABLE); } } });
+    const res = await call(h.deps, 'POST', '/v1/counterparties/invite', { email: 'taken@example.com', name: 'A', role: 'SELLER' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: NOT_INVITABLE.message, code: 'COUNTERPARTY_NOT_INVITABLE' });
+    expect(res.body).not.toContain('taken@example.com');
+
+    const capped = harness({ repo: { inviteCounterparty: async () => { throw new InviteError(INVITE_RATE_LIMITED); } } });
+    const r2 = await call(capped.deps, 'POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'SELLER' });
+    expect(r2.statusCode).toBe(429);
+    expect(r2.json().code).toBe('INVITE_RATE_LIMITED');
+  });
+
+  it('refuses a bad email, a missing name and an unknown role', async () => {
+    const h = harness();
+    expect((await call(h.deps, 'POST', '/v1/counterparties/invite', { email: 'nope', name: 'A', role: 'SELLER' })).statusCode).toBe(400);
+    expect((await call(h.deps, 'POST', '/v1/counterparties/invite', { email: 'a@b.co', role: 'SELLER' })).statusCode).toBe(400);
+    expect((await call(h.deps, 'POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'INSPECTOR' })).statusCode).toBe(400);
+    expect(h.calls).toEqual([]);
+  });
+});
+
+describe('POST /v1/sellers/invite (the seller alias)', () => {
+  it('keeps its body and adds emailQueued', async () => {
+    const h = harness();
+    const res = await call(h.deps, 'POST', '/v1/sellers/invite', { email: 'ada@example.com', name: 'Ada', productTypes: ['steel', 3] });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ userId: THEM, name: 'Ada', email: 'ada@example.com', link: 'https://app.example/register?token=tok', emailQueued: false });
+    expect(h.calls[0][1]).toMatchObject({ role: 'SELLER', productTypes: ['steel'] });
+  });
+
+  it('still answers a non-buyer with the old 403', async () => {
+    const h = harness({ user: { party: 'SELLER' } });
+    const res = await call(h.deps, 'POST', '/v1/sellers/invite', { email: 'ada@example.com', name: 'Ada' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toBe('only buyers can invite sellers');
+  });
+});
+
+describe('POST /v1/counterparties/lookup', () => {
+  it('answers the repository verdict for a normalised email', async () => {
+    const h = harness();
+    const res = await call(h.deps, 'POST', '/v1/counterparties/lookup', { email: 'ADA@example.com', role: 'SELLER' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ kind: 'invitable' });
+    expect(h.calls).toEqual([['lookup', ME, 'ada@example.com']]);
+  });
+
+  it('answers a visible contact as the contact', async () => {
+    const contact = { userId: THEM, name: 'Acme', mode: 'PUBLIC' };
+    const h = harness({ repo: { lookupCounterparty: async () => ({ kind: 'contact', contact }) } });
+    expect((await call(h.deps, 'POST', '/v1/counterparties/lookup', { email: 'a@b.co', role: 'SELLER' })).json()).toEqual({ kind: 'contact', contact });
+  });
+
+  it('refuses with the one not-invitable reply', async () => {
+    const h = harness({ repo: { lookupCounterparty: async () => ({ kind: 'refused' }) } });
+    const res = await call(h.deps, 'POST', '/v1/counterparties/lookup', { email: 'op@settlx.co', role: 'SELLER' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: NOT_INVITABLE.message, code: 'COUNTERPARTY_NOT_INVITABLE' });
+  });
+
+  it('is for customers only, and checks the email and role', async () => {
+    expect((await call(harness({ user: null }).deps, 'POST', '/v1/counterparties/lookup', { email: 'a@b.co', role: 'SELLER' })).statusCode).toBe(403);
+    expect((await call(harness().deps, 'POST', '/v1/counterparties/lookup', { email: 'x', role: 'SELLER' })).statusCode).toBe(400);
+    expect((await call(harness().deps, 'POST', '/v1/counterparties/lookup', { email: 'a@b.co', role: 'X' })).statusCode).toBe(400);
+  });
+});
+
+describe('POST /v1/counterparties/invite/:userId/resend', () => {
+  it('resends the caller own invitation', async () => {
+    const h = harness();
+    const res = await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ userId: THEM, link: 'https://app.example/register?token=tok2', emailQueued: false, resendsLeft: 2 });
+    expect(h.calls).toEqual([['resend', ME, THEM]]);
+  });
+
+  it('answers a refusal with its code', async () => {
+    const h = harness({ repo: { resendInvite: async () => { throw new InviteError(RESEND_TOO_SOON); } } });
+    const res = await call(h.deps, 'POST', `/v1/counterparties/invite/${THEM}/resend`);
+    expect(res.statusCode).toBe(429);
+    expect(res.json().code).toBe('INVITE_RESEND_TOO_SOON');
+  });
+
+  it('refuses a malformed user id as not found', async () => {
+    const res = await call(harness().deps, 'POST', '/v1/counterparties/invite/nope/resend');
+    expect(res.statusCode).toBe(404);
+    expect(res.json().code).toBe('INVITE_NOT_FOUND');
+  });
+});
+
+describe('the invitee side', () => {
+  it('GET /v1/counterparties/invite/:token shows who invited them', async () => {
+    const h = harness();
+    const res = await call(h.deps, 'GET', '/v1/counterparties/invite/good');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER' });
+    expect((await call(h.deps, 'GET', '/v1/counterparties/invite/bad')).statusCode).toBe(404);
+  });
+
+  it('GET /v1/sellers/invite/:token keeps answering email and name', async () => {
+    const res = await call(harness().deps, 'GET', '/v1/sellers/invite/good');
+    expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada' });
+  });
+
+  it('POST /v1/counterparties/accept creates the account with its rails and signs it in', async () => {
+    const h = harness({ user: null });
+    const res = await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough', rails: 'both' });
+    expect(res.statusCode).toBe(200);
+    expect(h.calls[0]).toEqual(['accept', 'good', 'hash(longenough)', 'BOTH']);
+    expect(h.calls[1]).toEqual(['completeLogin', {
+      id: 'cust-1', kind: 'CUSTOMER', userId: THEM,
+      claims: { sub: 'cust-1', role: 'CUSTOMER', userId: THEM, party: 'SELLER', email: 'ada@example.com', displayName: 'Ada' },
+    }, { dealId: 'deal-1' }]);
+    expect(res.json()).toMatchObject({ role: 'CUSTOMER', party: 'SELLER', dealId: 'deal-1' });
+  });
+
+  it('accept defaults the rails to crypto and refuses unknown rails and short passwords', async () => {
+    const h = harness({ user: null });
+    await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' });
+    expect(h.calls[0][3]).toBe('CRYPTO');
+    expect((await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough', rails: 'GOLD' })).statusCode).toBe(400);
+    expect((await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'short' })).statusCode).toBe(400);
+    expect((await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: 'invite not found' });
+  });
+
+  it('POST /v1/sellers/register still answers ok and the email, and now the session', async () => {
+    const h = harness({ user: null });
+    const res = await call(h.deps, 'POST', '/v1/sellers/register', { token: 'good', password: 'longenough' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, email: 'ada@example.com', role: 'CUSTOMER', userId: THEM });
+    expect(h.calls[0][3]).toBe('CRYPTO');
+    expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'good', password: 'short' })).json()).toEqual({ error: 'password too short' });
+    expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: 'invite not found' });
+  });
+});

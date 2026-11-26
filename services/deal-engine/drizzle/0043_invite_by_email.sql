@@ -19,3 +19,19 @@ CREATE TABLE outbound_emails (
 );
 --> statement-breakpoint
 CREATE INDEX outbound_emails_due_idx ON outbound_emails (next_attempt_at) WHERE status IN ('PENDING', 'FAILED', 'SENDING');
+--> statement-breakpoint
+-- The invitation domain: an invitation has a role (the invitee's party once registered), the reference of the deal its
+-- email names (sealed, as deals.reference is), when that email was queued, and its resends. status is PENDING,
+-- ACCEPTED, EXPIRED or REVOKED; a PENDING row past expires_at reads as expired.
+ALTER TABLE seller_invites ADD COLUMN role text NOT NULL DEFAULT 'SELLER';
+--> statement-breakpoint
+ALTER TABLE seller_invites ADD COLUMN deal_ref text;
+--> statement-breakpoint
+ALTER TABLE seller_invites ADD COLUMN email_queued_at timestamptz;
+--> statement-breakpoint
+ALTER TABLE seller_invites ADD COLUMN resend_count integer NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE seller_invites ADD COLUMN last_sent_at timestamptz;
+--> statement-breakpoint
+-- The daily cap counts an inviter's invitations created in the last 24 hours.
+CREATE INDEX seller_invites_invited_by_created_idx ON seller_invites (invited_by, created_at);
