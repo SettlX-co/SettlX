@@ -35,3 +35,12 @@ ALTER TABLE seller_invites ADD COLUMN last_sent_at timestamptz;
 --> statement-breakpoint
 -- The daily cap counts an inviter's invitations created in the last 24 hours.
 CREATE INDEX seller_invites_invited_by_created_idx ON seller_invites (invited_by, created_at);
+--> statement-breakpoint
+-- Contact names stop being unique: an invitee whose name another contact bears gets their own contact (before, the
+-- contact insert did nothing on the clash and the invitee had none), and an inviter never learns that another contact
+-- has that name. The name stays indexed for the operator tools and seeds that look a contact up by it.
+DROP INDEX IF EXISTS "contacts_name_bidx_key";
+--> statement-breakpoint
+ALTER TABLE "contacts" DROP CONSTRAINT IF EXISTS "contacts_name_bidx_unique";
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "contacts_name_bidx_idx" ON "contacts" ("name_bidx");

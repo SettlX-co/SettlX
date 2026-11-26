@@ -1,6 +1,6 @@
 import {
   INVITE_CAP, MAX_RESENDS, NOT_INVITABLE, acceptRails, classifyLookup, existingInviteRefusal, inviteCapReached,
-  inviteRoleRefusal, normaliseInviteEmail, parseInviteRole, resendAvailableAt, resendRefusal,
+  inviteRoleRefusal, normaliseInviteEmail, parseInviteRole, resendAvailableAt, resendRefusal, REISSUABLE,
 } from './invites';
 
 const DAY = 86_400_000;
@@ -80,10 +80,11 @@ describe('resending', () => {
     expect(MAX_RESENDS).toBe(3);
     expect(resendRefusal({ resendCount: 3, lastSentAt: new Date(0), emailQueuedAt: null, status: 'PENDING' }, NOW)?.code).toBe('INVITE_RESEND_LIMIT');
   });
-  it('resends an expired invitation, never an accepted or revoked one', () => {
+  it('reissues a pending, expired or revoked invitation, never an accepted one', () => {
     expect(resendRefusal({ resendCount: 0, lastSentAt: null, emailQueuedAt: null, status: 'EXPIRED' }, NOW)).toBeNull();
+    expect(resendRefusal({ resendCount: 0, lastSentAt: null, emailQueuedAt: null, status: 'REVOKED' }, NOW)).toBeNull();
     expect(resendRefusal({ resendCount: 0, lastSentAt: null, emailQueuedAt: null, status: 'ACCEPTED' }, NOW)?.code).toBe('INVITE_NOT_FOUND');
-    expect(resendRefusal({ resendCount: 0, lastSentAt: null, emailQueuedAt: null, status: 'REVOKED' }, NOW)?.code).toBe('INVITE_NOT_FOUND');
+    expect(REISSUABLE).toEqual(['PENDING', 'EXPIRED', 'REVOKED']);
   });
 });
 

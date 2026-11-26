@@ -439,7 +439,8 @@ export const contacts = pgTable('contacts', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().unique(),
   name: text('name').notNull(),
-  nameBidx: text('name_bidx').notNull().unique(),
+  // Not unique (0043): two invitees may share a name, and an inviter must not learn that one does.
+  nameBidx: text('name_bidx').notNull(),
   role: text('role').notNull().default('BOTH'),
   publicKey: text('public_key').notNull(),
   country: text('country'),
@@ -453,7 +454,9 @@ export const contacts = pgTable('contacts', {
   ratingSum: integer('rating_sum').notNull().default(0),
   ratingCount: integer('rating_count').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  byName: index('contacts_name_bidx_idx').on(t.nameBidx),
+}));
 
 export const customers = pgTable('customers', {
   id: uuid('id').primaryKey().defaultRandom(),

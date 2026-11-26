@@ -834,13 +834,6 @@ const loginRateLimit = {
   },
 };
 
-// The counterparty lookup (counterparties/routes.ts) answers whether an address
-// is a contact, invitable or refused, so it is limited like login: per IP, a
-// burst a person typing in the picker never reaches.
-const lookupRateLimit = {
-  rateLimit: { max: 30, timeWindow: '15 minutes', keyGenerator: (req: any) => req.ip },
-};
-
 app.post('/v1/auth/login', { config: loginRateLimit }, async (req, reply) => {
   const { email, password } = (req.body as any) ?? {};
   if (!email || !password) return reply.code(400).send({ error: 'email and password required' });
@@ -4465,7 +4458,6 @@ registerCounterpartyRoutes(app, {
   completeLogin,
   hashPassword: (password: string) => hashPassword(keys(), password),
   appOrigin: APP_ORIGIN,
-  lookupRateLimit,
 });
 
 // ===========================================================================

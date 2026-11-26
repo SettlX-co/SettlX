@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
-import { registerCounterpartyRoutes, type CounterpartyRouteDeps } from './routes';
-import { InviteError, INVITE_RATE_LIMITED, NOT_INVITABLE, RESEND_TOO_SOON } from './invites';
+import rateLimit from '@fastify/rate-limit';
+import { COUNTERPARTY_RATE_LIMITS, registerCounterpartyRoutes, type CounterpartyRouteDeps } from './routes';
+import { AcceptRefused, INVALID_INVITE_MESSAGE, InviteError, INVITE_RATE_LIMITED, NOT_INVITABLE, RESEND_TOO_SOON } from './invites';
 
 const ME = '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90';
 const THEM = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';
@@ -12,7 +13,7 @@ function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
   const calls: Array<[string, ...unknown[]]> = [];
   const who = over.user === undefined ? { party: 'BUYER' as const } : over.user;
   const repo = {
-    customerByUserId: async (id: string) => (id === ME && who ? { userId: ME, mode: 'PUBLIC', rails: 'CRYPTO', party: who.party ?? 'BUYER', trader: !!who.trader } : null),
+    customerByUserId: async (id: string) => (who ? { userId: id, mode: 'PUBLIC', rails: 'CRYPTO', party: who.party ?? 'BUYER', trader: !!who.trader } : null),
     inviteCounterparty: async (input: any) => {
       calls.push(['inviteCounterparty', input]);
       return { token: 'tok', userId: THEM, name: input.name, email: input.email, role: input.role, expiresAt: EXPIRES, reused: false };
@@ -28,9 +29,13 @@ function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
     getInvite: async (token: string) => (token === 'good'
       ? { email: 'ada@example.com', name: 'Ada', status: 'PENDING', expiresAt: EXPIRES.toISOString() }
       : null),
+    inviteForAccept: async (token: string) => {
+      calls.push(['inviteForAccept', token]);
+      return token === 'good' ? { forMode: 'PUBLIC' } : token === 'secure' ? { forMode: 'SECURE' } : null;
+    },
     acceptInvite: async (token: string, hash: string, rails: string) => {
       calls.push(['accept', token, hash, rails]);
-      if (token !== 'good') throw new Error('invite not found');
+      if (token !== 'good') throw new AcceptRefused(INVALID_INVITE_MESSAGE);
       return { email: 'ada@example.com', userId: THEM, party: 'SELLER', customerId: 'cust-1', displayName: 'Ada', dealId: 'deal-1' };
     },
     ...over.repo,
@@ -38,16 +43,16 @@ function harness(over: { user?: Who; repo?: Record<string, unknown> } = {}) {
   const deps = {
     repo,
     requireAuth: async (req: any) => {
-      req.user = who ? { role: who.role ?? 'CUSTOMER', userId: ME, sub: 'c-me', party: who.party ?? 'BUYER' } : { role: 'OPERATOR', sub: 'op' };
+      const userId = String(req.headers['x-user'] ?? ME);
+      req.user = who ? { role: who.role ?? 'CUSTOMER', userId, sub: 'c-me', party: who.party ?? 'BUYER' } : { role: 'OPERATOR', sub: 'op' };
     },
     actsAs: async (u: any, want: string) => u?.role === 'CUSTOMER' && (u.party === want || !!who?.trader),
     completeLogin: async (reply: any, subject: any, extra?: Record<string, unknown>) => {
       calls.push(['completeLogin', subject, extra]);
       return reply.send({ ...subject.claims, mfaRequired: false, ...(extra ?? {}) });
     },
-    hashPassword: async (p: string) => `hash(${p})`,
+    hashPassword: async (p: string) => { calls.push(['hash']); return `hash(${p})`; },
     appOrigin: 'https://app.example',
-    lookupRateLimit: {},
   } as unknown as CounterpartyRouteDeps;
   return { deps, calls };
 }
@@ -196,8 +201,9 @@ describe('the invitee side', () => {
     const h = harness({ user: null });
     const res = await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough', rails: 'both' });
     expect(res.statusCode).toBe(200);
-    expect(h.calls[0]).toEqual(['accept', 'good', 'hash(longenough)', 'BOTH']);
-    expect(h.calls[1]).toEqual(['completeLogin', {
+    expect(h.calls.map((c) => c[0])).toEqual(['inviteForAccept', 'hash', 'accept', 'completeLogin']);
+    expect(h.calls[2]).toEqual(['accept', 'good', 'hash(longenough)', 'BOTH']);
+    expect(h.calls[3]).toEqual(['completeLogin', {
       id: 'cust-1', kind: 'CUSTOMER', userId: THEM,
       claims: { sub: 'cust-1', role: 'CUSTOMER', userId: THEM, party: 'SELLER', email: 'ada@example.com', displayName: 'Ada' },
     }, { dealId: 'deal-1' }]);
@@ -207,10 +213,34 @@ describe('the invitee side', () => {
   it('accept defaults the rails to crypto and refuses unknown rails and short passwords', async () => {
     const h = harness({ user: null });
     await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' });
-    expect(h.calls[0][3]).toBe('CRYPTO');
+    expect(h.calls.find((c) => c[0] === 'accept')![3]).toBe('CRYPTO');
     expect((await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough', rails: 'GOLD' })).statusCode).toBe(400);
     expect((await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'short' })).statusCode).toBe(400);
-    expect((await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: 'invite not found' });
+  });
+
+  it('refuses a bad, used or expired token with one reply, before hashing the password', async () => {
+    const h = harness({ user: null });
+    const res = await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'bad', password: 'longenough' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+    expect(h.calls.map((c) => c[0])).toEqual(['inviteForAccept']);
+  });
+
+  it('refuses fiat on a secure invitation before hashing', async () => {
+    const h = harness({ user: null });
+    const res = await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'secure', password: 'longenough', rails: 'FIAT' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/crypto only/);
+    expect(h.calls.map((c) => c[0])).toEqual(['inviteForAccept']);
+  });
+
+  it('a refusal raised inside the accept is the same one reply; any other failure is a 500 without its message', async () => {
+    const raced = harness({ user: null, repo: { acceptInvite: async () => { throw new AcceptRefused(INVALID_INVITE_MESSAGE); } } });
+    expect((await call(raced.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' })).json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+    const broken = harness({ user: null, repo: { acceptInvite: async () => { throw new Error('connection to 10.0.0.5 refused'); } } });
+    const res = await call(broken.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' });
+    expect(res.statusCode).toBe(500);
+    expect(res.body).not.toContain('10.0.0.5');
   });
 
   it('POST /v1/sellers/register still answers ok and the email, and now the session', async () => {
@@ -218,8 +248,55 @@ describe('the invitee side', () => {
     const res = await call(h.deps, 'POST', '/v1/sellers/register', { token: 'good', password: 'longenough' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ ok: true, email: 'ada@example.com', role: 'CUSTOMER', userId: THEM });
-    expect(h.calls[0][3]).toBe('CRYPTO');
+    expect(h.calls.find((c) => c[0] === 'accept')![3]).toBe('CRYPTO');
     expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'good', password: 'short' })).json()).toEqual({ error: 'password too short' });
-    expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: 'invite not found' });
+    expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+  });
+});
+
+describe('rate limits', () => {
+  /** One app with the plugin as server.ts registers it (global: false), so each route's own limit applies. */
+  async function limited(deps: CounterpartyRouteDeps) {
+    const app = Fastify();
+    await app.register(rateLimit, { global: false });
+    registerCounterpartyRoutes(app, deps);
+    await app.ready();
+    return app;
+  }
+  const OTHER = '1a9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c92';
+
+  it.each([
+    ['POST', '/v1/counterparties/invite', { email: 'a@b.co', name: 'A', role: 'SELLER' }, 'invite'],
+    ['POST', '/v1/sellers/invite', { email: 'a@b.co', name: 'A' }, 'invite'],
+    ['POST', `/v1/counterparties/invite/${THEM}/resend`, undefined, 'invite'],
+    ['POST', '/v1/counterparties/lookup', { email: 'a@b.co', role: 'SELLER' }, 'lookup'],
+  ] as const)('%s %s is limited per signed-in user', async (method, url, payload, which) => {
+    const app = await limited(harness().deps);
+    const max = COUNTERPARTY_RATE_LIMITS[which].rateLimit.max;
+    for (let i = 0; i < max; i++) {
+      expect((await app.inject({ method, url, payload: payload as any })).statusCode).not.toBe(429);
+    }
+    const over = await app.inject({ method, url, payload: payload as any });
+    expect(over.statusCode).toBe(429);
+    expect(over.json().code).not.toBe('INVITE_RATE_LIMITED');
+    // Another user from the same address has their own budget.
+    expect((await app.inject({ method, url, payload: payload as any, headers: { 'x-user': OTHER } })).statusCode).not.toBe(429);
+    await app.close();
+  });
+
+  it.each([
+    ['POST', '/v1/counterparties/accept', { token: 'bad', password: 'longenough' }],
+    ['POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' }],
+    ['GET', '/v1/counterparties/invite/bad', undefined],
+    ['GET', '/v1/sellers/invite/bad', undefined],
+  ] as const)('%s %s is limited like self-registration', async (method, url, payload) => {
+    const app = await limited(harness({ user: null }).deps);
+    const max = COUNTERPARTY_RATE_LIMITS.public.rateLimit.max;
+    expect(max).toBe(5);
+    for (let i = 0; i < max; i++) {
+      expect((await app.inject({ method, url, payload: payload as any })).statusCode).not.toBe(429);
+    }
+    expect((await app.inject({ method, url, payload: payload as any })).statusCode).toBe(429);
+    await app.close();
   });
 });

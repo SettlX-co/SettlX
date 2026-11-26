@@ -44,6 +44,15 @@ export class InviteError extends Error {
   }
 }
 
+/**
+ * The one reply to an accept, and to the token view, for a token that is unknown, used, revoked, expired, or whose
+ * address an account took meanwhile: the holder of a dead link learns nothing about why.
+ */
+export const INVALID_INVITE_MESSAGE = 'invalid or expired invite';
+
+/** An accept refused for a reason its caller may be told (the message is safe to answer as is). */
+export class AcceptRefused extends Error {}
+
 export const INVITE_TTL_MS = 7 * 86_400_000;
 export const INVITE_CAP = 20;
 export const INVITE_CAP_WINDOW_MS = 86_400_000;
@@ -102,9 +111,15 @@ export function resendAvailableAt(inv: Pick<ResendState, 'lastSentAt' | 'emailQu
   return last ? new Date(new Date(last).getTime() + RESEND_GAP_MS) : null;
 }
 
-/** Why the invitation may not be resent now, or null. `status` is as `inviteStatus` reads it. */
+/** The statuses an invitation may be reissued from (resent, or re-invited): anything but ACCEPTED. */
+export const REISSUABLE = ['PENDING', 'EXPIRED', 'REVOKED'] as const;
+
+/**
+ * Why the invitation may not be reissued now, or null: a resend, and a re-invite of an address the inviter already
+ * invited, which is the same thing. `status` is as `inviteStatus` reads it.
+ */
 export function resendRefusal(inv: ResendState, now = new Date()): InviteRefusal | null {
-  if (inv.status !== 'PENDING' && inv.status !== 'EXPIRED') return INVITE_NOT_FOUND;
+  if (!(REISSUABLE as readonly string[]).includes(inv.status)) return INVITE_NOT_FOUND;
   if (inv.resendCount >= MAX_RESENDS) return RESEND_LIMIT;
   const at = resendAvailableAt(inv);
   if (at && at.getTime() > now.getTime()) return RESEND_TOO_SOON;
