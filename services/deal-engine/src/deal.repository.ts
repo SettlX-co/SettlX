@@ -1,4 +1,4 @@
-import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt } from 'drizzle-orm';
+import { eq, and, or, asc, desc, isNull, isNotNull, ilike, sql, inArray, notInArray, lt, lte } from 'drizzle-orm';
 import { ethers } from 'ethers';
 import { db, schema } from './db/client';
 import type { PurchaseLine } from './b2b/purchase';
@@ -27,6 +27,7 @@ import { displayToBase } from './securex/actions';
 import { TopUpClaimLostError } from './securex/settlement';
 import { isMilestoneSeq, MAX_MILESTONE_SEQ } from './securex/nonces';
 import { owedBeforeErase } from './rails/eraser';
+import type { NewEmail, OutboundEmail, OutboxStore } from './mail/outbox';
 
 /** The funding of a deal could not be claimed (deal-cancel.ts fundingClaimRefusal): the message says why. */
 export class FundingClaimRefused extends Error {}
@@ -2975,6 +2976,47 @@ export class DealRepository {
         ? { passwordHash, mustChangePassword: false }
         : { passwordHash })
       .where(eq(schema.customers.id, id));
+  }
+
+  // ---- outbound email (mail/outbox.ts): sealed, global scope ----
+
+  /** Queues a sealed email and returns its id; a repeated `dedupeKey` returns the existing row's id. */
+  async queueOutboundEmail(m: NewEmail): Promise<string> {
+    if (m.dedupeKey) {
+      const [hit] = await db.select({ id: schema.outboundEmails.id }).from(schema.outboundEmails)
+        .where(eq(schema.outboundEmails.dedupeKey, m.dedupeKey));
+      if (hit) return hit.id;
+    }
+    const sealed = await sealRow(keys(), 'outbound_emails', {
+      toEmail: m.to, subject: m.subject, textBody: m.text, htmlBody: m.html,
+    });
+    const [row] = await db.insert(schema.outboundEmails).values({
+      ...sealed, kind: m.kind, dedupeKey: m.dedupeKey ?? null,
+    } as any).onConflictDoNothing().returning({ id: schema.outboundEmails.id });
+    if (row) return row.id;
+    // Lost a race on the dedupe key: the winner's row is the one.
+    const [won] = await db.select({ id: schema.outboundEmails.id }).from(schema.outboundEmails)
+      .where(eq(schema.outboundEmails.dedupeKey, m.dedupeKey!));
+    if (!won) throw new Error('outbound email could not be queued');
+    return won.id;
+  }
+
+  async dueOutboundEmails(now: Date, limit: number): Promise<OutboundEmail[]> {
+    const rows = await db.select().from(schema.outboundEmails)
+      .where(and(inArray(schema.outboundEmails.status, ['PENDING', 'FAILED']), lte(schema.outboundEmails.nextAttemptAt, now)))
+      .orderBy(asc(schema.outboundEmails.createdAt))
+      .limit(limit);
+    return openRows(keys(), 'outbound_emails', rows) as Promise<OutboundEmail[]>;
+  }
+
+  async updateOutboundEmail(id: string, patch: Parameters<OutboxStore['updateOutboundEmail']>[1]): Promise<void> {
+    await db.update(schema.outboundEmails).set(patch).where(eq(schema.outboundEmails.id, id));
+  }
+
+  async outboundEmails(kind?: string): Promise<OutboundEmail[]> {
+    const q = db.select().from(schema.outboundEmails);
+    const rows = await (kind ? q.where(eq(schema.outboundEmails.kind, kind)) : q).orderBy(asc(schema.outboundEmails.createdAt));
+    return openRows(keys(), 'outbound_emails', rows) as Promise<OutboundEmail[]>;
   }
 
   async inviteSeller(input: { email: string; name: string; invitedBy?: string; productTypes?: string[]; forMode?: Mode }) {

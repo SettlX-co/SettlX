@@ -37,6 +37,7 @@ import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBp
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
 import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled } from './compliance/record';
+import { startMail } from './mail/runtime';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
 import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
@@ -8385,6 +8386,9 @@ async function start() {
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
     const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg));
     if (rails.length) app.log.info(`rails running: ${rails.join(', ')}`);
+
+    // Queued email (invitations): sent through Resend, or captured on the devnet (mail/runtime.ts).
+    startMail(repo, (msg, detail) => app.log.info({ detail }, msg), { ...process.env, RESEND_API_KEY: secretOrUndefined('RESEND_API_KEY') });
   } catch (err) {
     app.log.error(err);
     process.exit(1);

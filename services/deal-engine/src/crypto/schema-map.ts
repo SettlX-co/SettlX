@@ -269,6 +269,12 @@ export const ENCRYPTED_COLUMNS: Record<string, TableCrypto> = {
     scope: { kind: 'user', column: 'userId' },
     text: ['name', 'email'],
   },
+  // Queued mail belongs to no one account: the address, subject and bodies are personal data, sealed under the global scope.
+  outbound_emails: {
+    idColumn: 'id',
+    scope: { kind: 'global' },
+    text: ['toEmail', 'subject', 'textBody', 'htmlBody'],
+  },
 };
 
 /**

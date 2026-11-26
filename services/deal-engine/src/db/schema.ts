@@ -587,6 +587,24 @@ export const sellerInvites = pgTable('seller_invites', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+// The engine's outbound email queue (mail/outbox.ts). The address, subject and bodies are sealed like other
+// personal data; `last_error` never holds an address. Scope is global: a row belongs to no one account.
+export const outboundEmails = pgTable('outbound_emails', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  kind: text('kind').notNull(),
+  toEmail: text('to_email').notNull(),
+  subject: text('subject').notNull(),
+  textBody: text('text_body').notNull(),
+  htmlBody: text('html_body').notNull(),
+  dedupeKey: text('dedupe_key').unique(),
+  status: text('status').notNull().default('PENDING'), // PENDING | SENT | FAILED (retry) | DEAD
+  attempts: integer('attempts').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // What buyer and seller signed for each step of a SecureX deal -- see
 // drizzle/0024_securex_signatures.sql and securex/actions.ts.
 export const securexSignatures = pgTable('securex_signatures', {

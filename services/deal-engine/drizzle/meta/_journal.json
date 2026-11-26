@@ -302,6 +302,13 @@
       "when": 1793955600000,
       "tag": "0042_b2b_carveout",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1794042000000,
+      "tag": "0043_invite_by_email",
+      "breakpoints": true
     }
   ]
 }

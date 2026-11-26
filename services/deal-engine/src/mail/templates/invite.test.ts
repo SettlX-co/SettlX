@@ -1,0 +1,42 @@
+import { inviteEmail } from './invite';
+
+const base = {
+  inviterName: 'Acme Trading', role: 'SELLER' as const, dealRef: 'DL-2026-0042',
+  link: 'https://app.settlx.co/register?token=abc_DEF-123', expiresAt: new Date('2026-12-03T10:00:00Z'),
+};
+
+describe('inviteEmail', () => {
+  it('names the inviter, the reference, the role, the link and the expiry', () => {
+    const m = inviteEmail(base);
+    expect(m.subject).toBe('Acme Trading invited you to deal on SettlX');
+    for (const body of [m.text, m.html]) {
+      expect(body).toContain('Acme Trading');
+      expect(body).toContain('DL-2026-0042');
+      expect(body).toContain('seller');
+      expect(body).toContain('3 December 2026');
+      expect(body).toContain(base.link);
+    }
+    expect(inviteEmail({ ...base, role: 'BUYER' }).text).toContain('buyer');
+  });
+
+  it('escapes the inviter name and every other value in the HTML', () => {
+    const m = inviteEmail({
+      ...base, inviterName: '<script>alert(1)</script>', dealRef: '"><img src=x onerror=1>',
+      link: 'https://app.settlx.co/register?token=a"b&c=<d>',
+    });
+    expect(m.html).not.toContain('<script>');
+    expect(m.html).not.toContain('<img');
+    expect(m.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(m.html).toContain('token=a&quot;b&amp;c=&lt;d&gt;');
+    expect(m.subject).toContain('<script>alert(1)</script>'); // a subject is plain text, not HTML
+  });
+
+  it('keeps a header-injecting name on one line in the subject', () => {
+    expect(inviteEmail({ ...base, inviterName: 'A\r\nBcc: x@y.z' }).subject).not.toMatch(/[\r\n]/);
+  });
+
+  it('says nothing about amounts, goods or terms', () => {
+    const m = inviteEmail(base);
+    expect(`${m.subject} ${m.text} ${m.html}`).not.toMatch(/\d[\d,.]*\s?(USD|EUR|USDC|SXUSD|\$|€)|amount|price|goods|\bpay\b/i);
+  });
+});
