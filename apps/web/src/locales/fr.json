@@ -718,13 +718,18 @@
     "asRoleSeller": "vendeur",
     "asRoleBuyer": "acheteur",
     "dealRef": "Référence du deal :",
+    "signedInAs": "Vous êtes connecté en tant que {{who}}. Déconnectez-vous pour accepter cette invitation.",
+    "signOutToAccept": "Se déconnecter et continuer",
+    "cryptoOnlyHint": "Cette invitation concerne uniquement les opérations en crypto.",
+    "tooManyTries": "Trop de tentatives depuis cette connexion. Patientez un moment puis réessayez.",
     "refusal": {
       "COUNTERPARTY_NOT_INVITABLE": "Cette adresse ne peut pas être invitée.",
       "INVITE_RATE_LIMITED": "Vous avez envoyé le nombre maximal d'invitations autorisé sur 24 heures. Réessayez plus tard.",
       "ONLY_TRADERS_INVITE_BUYERS": "Seul un trader peut inviter un acheteur.",
       "INVITE_RESEND_TOO_SOON": "Cette invitation a été envoyée il y a moins de 24 heures. Vous pourrez la renvoyer plus tard.",
       "INVITE_RESEND_LIMIT": "Cette invitation a déjà été renvoyée le nombre maximal de fois.",
-      "INVITE_NOT_FOUND": "Cette invitation n'est plus en attente. Rechargez la page."
+      "INVITE_NOT_FOUND": "Cette invitation n'est plus en attente. Rechargez la page.",
+      "INVITE_INVALID": "Ce lien d'invitation n'est pas valide ou a expiré. Demandez à la personne qui vous a invité de le renvoyer."
     }
   },
   "register": {

@@ -718,13 +718,18 @@
     "asRoleSeller": "a seller",
     "asRoleBuyer": "a buyer",
     "dealRef": "Deal reference:",
+    "signedInAs": "You are signed in as {{who}}. Sign out to accept this invitation.",
+    "signOutToAccept": "Sign out and continue",
+    "cryptoOnlyHint": "This invitation is for crypto dealing only.",
+    "tooManyTries": "Too many attempts from this connection. Wait a while and try again.",
     "refusal": {
       "COUNTERPARTY_NOT_INVITABLE": "This address cannot be invited.",
       "INVITE_RATE_LIMITED": "You have sent the most invitations allowed in 24 hours. Try again later.",
       "ONLY_TRADERS_INVITE_BUYERS": "Only a trader can invite a buyer.",
       "INVITE_RESEND_TOO_SOON": "This invitation was sent less than 24 hours ago. You can resend it later.",
       "INVITE_RESEND_LIMIT": "This invitation has been resent the most times allowed.",
-      "INVITE_NOT_FOUND": "This invitation is no longer waiting. Reload the page."
+      "INVITE_NOT_FOUND": "This invitation is no longer waiting. Reload the page.",
+      "INVITE_INVALID": "This invitation link is invalid or has expired. Ask the person who invited you to resend it."
     }
   },
   "register": {

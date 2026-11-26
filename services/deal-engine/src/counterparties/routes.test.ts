@@ -24,8 +24,10 @@ function harness(over: { user?: Who; repo?: Record<string, unknown>; mailTranspo
       return { token: 'tok2', userId: THEM, expiresAt: EXPIRES, resendCount: 1, emailQueued: true };
     },
     inviteView: async (token: string) => (token === 'good'
-      ? { email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', dealRef: null }
-      : null),
+      ? { email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', dealRef: null, cryptoOnly: false }
+      : token === 'secure'
+        ? { email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', dealRef: 'SX-1', cryptoOnly: true }
+        : null),
     getInvite: async (token: string) => (token === 'good'
       ? { email: 'ada@example.com', name: 'Ada', status: 'PENDING', expiresAt: EXPIRES.toISOString() }
       : null),
@@ -218,7 +220,14 @@ describe('the invitee side', () => {
     const h = harness();
     const res = await call(h.deps, 'POST', '/v1/counterparties/invite/view', { token: 'good' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER' });
+    expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', cryptoOnly: false });
+  });
+
+  it('POST /v1/counterparties/invite/view says a secure invitation is crypto only, as a boolean and not the mode', async () => {
+    const res = await call(harness().deps, 'POST', '/v1/counterparties/invite/view', { token: 'secure' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ email: 'ada@example.com', name: 'Ada', inviterName: 'Acme', role: 'SELLER', dealRef: 'SX-1', cryptoOnly: true });
+    expect(res.body).not.toMatch(/SECURE|PUBLIC|forMode/);
   });
 
   it('answers an unknown, used or expired token, and a missing or non-string one, with the one reply', async () => {
@@ -226,7 +235,7 @@ describe('the invitee side', () => {
     for (const payload of [{ token: 'bad' }, {}, { token: 42 }, { token: ['good'] }, undefined]) {
       const res = await call(h.deps, 'POST', '/v1/counterparties/invite/view', payload);
       expect(res.statusCode).toBe(404);
-      expect(res.json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+      expect(res.json()).toEqual({ error: INVALID_INVITE_MESSAGE, code: 'INVITE_INVALID' });
     }
   });
 
@@ -263,7 +272,7 @@ describe('the invitee side', () => {
     const h = harness({ user: null });
     const res = await call(h.deps, 'POST', '/v1/counterparties/accept', { token: 'bad', password: 'longenough' });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+    expect(res.json()).toEqual({ error: INVALID_INVITE_MESSAGE, code: 'INVITE_INVALID' });
     expect(h.calls.map((c) => c[0])).toEqual(['inviteForAccept']);
   });
 
@@ -277,7 +286,7 @@ describe('the invitee side', () => {
 
   it('a refusal raised inside the accept is the same one reply; any other failure is a 500 without its message', async () => {
     const raced = harness({ user: null, repo: { acceptInvite: async () => { throw new AcceptRefused(INVALID_INVITE_MESSAGE); } } });
-    expect((await call(raced.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' })).json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+    expect((await call(raced.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' })).json()).toEqual({ error: INVALID_INVITE_MESSAGE, code: 'INVITE_INVALID' });
     const broken = harness({ user: null, repo: { acceptInvite: async () => { throw new Error('connection to 10.0.0.5 refused'); } } });
     const res = await call(broken.deps, 'POST', '/v1/counterparties/accept', { token: 'good', password: 'longenough' });
     expect(res.statusCode).toBe(500);
@@ -291,7 +300,7 @@ describe('the invitee side', () => {
     expect(res.json()).toMatchObject({ ok: true, email: 'ada@example.com', role: 'CUSTOMER', userId: THEM });
     expect(h.calls.find((c) => c[0] === 'accept')![3]).toBe('CRYPTO');
     expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'good', password: 'short' })).json()).toEqual({ error: 'password too short' });
-    expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: INVALID_INVITE_MESSAGE });
+    expect((await call(h.deps, 'POST', '/v1/sellers/register', { token: 'bad', password: 'longenough' })).json()).toEqual({ error: INVALID_INVITE_MESSAGE, code: 'INVITE_INVALID' });
   });
 });
 

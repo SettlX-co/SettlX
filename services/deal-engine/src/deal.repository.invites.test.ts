@@ -343,6 +343,19 @@ describe('inviteForAccept', () => {
   });
 });
 
+describe('inviteView', () => {
+  it('tells the token holder whether the account will be crypto only, never the mode', async () => {
+    jest.spyOn(repo as any, 'inviterDisplayName').mockResolvedValue('Acme');
+    selectResults.push([await storedInvite({ forMode: 'SECURE' })]);
+    const secure = await repo.inviteView('the-token');
+    expect(secure).toMatchObject({ email: EMAIL, inviterName: 'Acme', cryptoOnly: true });
+    selectResults.push([await storedInvite({ forMode: 'PUBLIC' })]);
+    const plain = await repo.inviteView('the-token');
+    expect(plain).toMatchObject({ cryptoOnly: false });
+    for (const v of [secure, plain]) expect(Object.keys(v!).sort()).toEqual(['cryptoOnly', 'dealRef', 'email', 'inviterName', 'name', 'role']);
+  });
+});
+
 describe('acceptInvite', () => {
   it('claims the invitation and creates the customer in one transaction, then lands on the latest deal', async () => {
     selectResults.push([await storedInvite({ role: 'BUYER' })]); // the read before the claim

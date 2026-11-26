@@ -709,7 +709,7 @@
     "noResendsLeft": "已无重新发送次数。",
     "waitingTitle": "待处理的邀请",
     "inviteEndBuyer": "邀请终端买方",
-    "noneWaiting": "您邀请的人都已注册。",
+    "noneWaiting": "您邀请的人中没有仍在等待注册的。",
     "roleSeller": "卖方",
     "roleBuyer": "买方",
     "dealWaiting": "{{name}} 已受邀但尚未注册。交易正在等待对方。",
@@ -718,13 +718,18 @@
     "asRoleSeller": "卖方",
     "asRoleBuyer": "买方",
     "dealRef": "交易编号：",
+    "signedInAs": "您当前以 {{who}} 的身份登录。请先退出登录，再接受此邀请。",
+    "signOutToAccept": "退出登录并继续",
+    "cryptoOnlyHint": "此邀请仅限加密货币交易。",
+    "tooManyTries": "此连接的尝试次数过多，请稍后再试。",
     "refusal": {
       "COUNTERPARTY_NOT_INVITABLE": "无法邀请该地址。",
       "INVITE_RATE_LIMITED": "您已达到 24 小时内允许发送的邀请上限，请稍后再试。",
       "ONLY_TRADERS_INVITE_BUYERS": "只有贸易商可以邀请买方。",
       "INVITE_RESEND_TOO_SOON": "该邀请发送未满 24 小时，请稍后再重新发送。",
       "INVITE_RESEND_LIMIT": "该邀请的重新发送次数已达上限。",
-      "INVITE_NOT_FOUND": "该邀请已不再处于等待状态，请刷新页面。"
+      "INVITE_NOT_FOUND": "该邀请已不再处于等待状态，请刷新页面。",
+      "INVITE_INVALID": "此邀请链接无效或已过期。请让邀请您的人重新发送。"
     }
   },
   "register": {

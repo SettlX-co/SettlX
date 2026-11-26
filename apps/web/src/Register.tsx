@@ -9,7 +9,7 @@ import { RailsChoice } from './components/RailsChoice';
 import { useTheme } from './theme';
 import { useSession } from './session';
 import { Sun, Moon } from 'lucide-react';
-import { OPEN_DEAL_KEY } from './invite-refusal';
+import { OPEN_DEAL_KEY, registerRefusal } from './invite-refusal';
 
 /**
  * The invitation page (the emailed link): who invited them, as what, and the deal reference when a deal names them;
@@ -19,12 +19,13 @@ import { OPEN_DEAL_KEY } from './invite-refusal';
 export function Register() {
   const { t, i18n } = useTranslation();
   const { theme, toggle } = useTheme();
-  const { acceptInvite } = useSession();
+  const { session, loading, logout, acceptInvite } = useSession();
   // The invitation link carries the token in the fragment (#token=), which no server ever receives or logs; an
-  // older link's ?token= still works.
-  const token = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('token')
-    ?? new URLSearchParams(window.location.search).get('token') ?? '';
-  const [info, setInfo] = useState<{ email: string; name: string; inviterName: string; role: InviteRole; dealRef?: string } | null>(null);
+  // older link's ?token= still works. Read once into state: the address bar drops it as soon as the invitation shows.
+  const [token] = useState(() => new URLSearchParams(window.location.hash.replace(/^#/, '')).get('token')
+    ?? new URLSearchParams(window.location.search).get('token') ?? '');
+  const [info, setInfo] = useState<{ email: string; name: string; inviterName: string; role: InviteRole; dealRef?: string; cryptoOnly?: boolean } | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   // Crypto unless they choose otherwise, as the engine defaults it (an invitation for secure dealing is crypto only).
@@ -34,8 +35,22 @@ export function Register() {
 
   useEffect(() => {
     if (!token) { setErr(t('register.missingToken')); return; }
-    api.inviteInfo(token).then(setInfo).catch((e) => setErr(e.message));
+    api.inviteInfo(token).then((v) => {
+      setInfo(v);
+      // The link is a live credential until it is used: out of the address bar and the history entry (and, for an
+      // old ?token= link, out of any later reload's request line). The path stays, so a reload keeps this page.
+      window.history.replaceState(null, '', window.location.pathname);
+      // A secure invitation opens a crypto-only account.
+      if (v.cryptoOnly) setRails('CRYPTO');
+    }).catch((e) => setErr(registerRefusal(e, t)));
   }, [token]);
+
+  // Someone is signed in on this browser. Accepting would put the new account's session cookie under that person's
+  // open tabs (their vault still open there), so the page asks them to sign out first.
+  const signOutFirst = async () => {
+    setSigningOut(true);
+    try { await logout(); } finally { setSigningOut(false); }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,7 +67,7 @@ export function Register() {
         window.history.replaceState(null, '', import.meta.env.BASE_URL);
       });
     } catch (e: any) {
-      setErr(e.message);
+      setErr(registerRefusal(e, t));
       setBusy(false);
     }
   };
@@ -82,6 +97,14 @@ export function Register() {
           <p className="text-cream-dim text-sm mt-2">{t('invite.registerTitle')}</p>
         </div>
         <div className="hr-gold !mx-0" />
+        {loading ? null : session ? (
+          <div className="space-y-4 text-sm" role="alert">
+            <p className="text-cream">{t('invite.signedInAs', { who: session.email || session.displayName || '' })}</p>
+            <button type="button" onClick={signOutFirst} disabled={signingOut} className="btn-gold w-full">
+              {t('invite.signOutToAccept')}
+            </button>
+          </div>
+        ) : (
         <form onSubmit={submit} className="space-y-4">
           {info && (
             <div className="space-y-1.5 text-sm">
@@ -108,13 +131,15 @@ export function Register() {
           </div>
           <div className="space-y-1.5">
             <span id="invite-rails-label" className="label block">{t('modes.iDealIn')}</span>
-            <RailsChoice value={rails} onChange={setRails} labelledBy="invite-rails-label" busy={busy} />
+            <RailsChoice value={rails} onChange={setRails} labelledBy="invite-rails-label" busy={busy}
+              disabled={info?.cryptoOnly ? ['FIAT', 'BOTH'] : []} disabledHint={t('invite.cryptoOnlyHint')} />
           </div>
           {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
           <button type="submit" disabled={busy || !info} className="btn-gold w-full">
             {busy ? t('register.creating') : t('register.createAccount')}
           </button>
         </form>
+        )}
       </div>
     </div>
   );

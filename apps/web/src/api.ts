@@ -1492,7 +1492,7 @@ export const api = {
       'POST', `/v1/counterparties/invite/${encodeURIComponent(userId)}/resend`, {}),
   // The token goes in the body, never in a URL: a URL is logged by the servers it passes through.
   inviteInfo: (token: string) =>
-    req<{ email: string; name: string; inviterName: string; role: InviteRole; dealRef?: string }>(
+    req<{ email: string; name: string; inviterName: string; role: InviteRole; dealRef?: string; cryptoOnly?: boolean }>(
       'POST', '/v1/counterparties/invite/view', { token }),
   /** The invitee sets a password and the rails and is signed in: the session as /v1/auth/register gives it, and the deal naming them. */
   acceptInvite: (b: { token: string; password: string; rails: Rails }) =>

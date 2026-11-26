@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MailCheck, Send, UserPlus } from 'lucide-react';
 import { api } from '../api';
@@ -27,6 +27,16 @@ export function ResendInvite({ userId, invite, onResent, compact }: {
   const [devLink, setDevLink] = useState('');
 
   const at = invite.resendAvailableAt ? new Date(invite.resendAvailableAt) : null;
+  // Re-rendered when the wait ends, so the button opens on time without a reload (a timeout past the timer's
+  // maximum just fires early and sets the next one).
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!invite.resendAvailableAt) return;
+    const ms = new Date(invite.resendAvailableAt).getTime() - Date.now();
+    if (ms <= 0) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.min(ms + 250, 2_147_000_000));
+    return () => clearTimeout(timer);
+  });
   const tooSoon = !!at && at.getTime() > Date.now();
   const none = invite.resendsLeft <= 0;
   const disabled = busy || tooSoon || none;

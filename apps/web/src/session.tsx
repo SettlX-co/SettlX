@@ -103,11 +103,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(await api.register(input));
   };
 
-  const acceptInvite = async (input: { token: string; password: string; rails: Rails }, beforeSignIn?: (dealId: string | undefined) => void) => {
-    const { dealId, ...s } = await api.acceptInvite(input);
-    beforeSignIn?.(dealId);
-    setSession(s);
-  };
 
   const logout = async () => {
     // The key vault is open for this tab, not for this person: whoever signs
@@ -121,6 +116,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // to whoever signs in next -- including the operator who just did it
     // correctly.
     try { await api.logout(); } finally { setSession(null); setWebauthnRequired(false); }
+  };
+
+  // The register page refuses to run while someone is signed in (it offers to sign them out first); this signs out
+  // anyway if a session is still here, so another account's open tabs never find their cookie swapped under them
+  // with the vault still open.
+  const acceptInvite = async (input: { token: string; password: string; rails: Rails }, beforeSignIn?: (dealId: string | undefined) => void) => {
+    if (sessionRef.current) await logout();
+    const { dealId, ...s } = await api.acceptInvite(input);
+    beforeSignIn?.(dealId);
+    setSession(s);
   };
 
   return (

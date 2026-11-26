@@ -3574,6 +3574,9 @@ export class DealRepository {
     return {
       email: String(inv.email), name: String(inv.name), inviterName,
       role: (inv.role ?? 'SELLER') as InviteRole, dealRef: (inv.dealRef ?? null) as string | null,
+      // An invitation for secure dealing opens a crypto-only account (acceptRails): the page greys out the other rails.
+      // A boolean, never the mode itself.
+      cryptoOnly: inv.forMode === 'SECURE',
     };
   }
 

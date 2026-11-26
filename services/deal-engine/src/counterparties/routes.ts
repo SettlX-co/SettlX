@@ -66,6 +66,13 @@ function sendInviteError(reply: any, e: unknown) {
   throw e;
 }
 
+/**
+ * A dead invitation link: one reply, whatever made it dead. The code lets the register page say it in the reader's
+ * language; it tells nothing the sentence does not.
+ */
+const invalidInvite = (reply: any, status: 400 | 404) =>
+  reply.code(status).send({ error: INVALID_INVITE_MESSAGE, code: 'INVITE_INVALID' });
+
 const notInvitable = (reply: any) => reply.code(NOT_INVITABLE.status).send({ error: NOT_INVITABLE.message, code: 'COUNTERPARTY_NOT_INVITABLE' });
 
 /**
@@ -176,7 +183,7 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
   app.post('/v1/counterparties/invite/view', { config: COUNTERPARTY_RATE_LIMITS.view }, async (req, reply) => {
     const token = (req.body as any)?.token;
     const view = typeof token === 'string' && token ? await repo.inviteView(token) : null;
-    if (!view) return reply.code(404).send({ error: INVALID_INVITE_MESSAGE });
+    if (!view) return invalidInvite(reply, 404);
     const { dealRef, ...rest } = view;
     return reply.send(dealRef ? { ...rest, dealRef } : rest);
   });
@@ -189,13 +196,15 @@ export function registerCounterpartyRoutes(app: FastifyInstance, d: Counterparty
   async function accept(reply: any, token: string, password: string, rails: unknown, extra: Record<string, unknown>) {
     let out: Awaited<ReturnType<DealRepository['acceptInvite']>>;
     const pending = await repo.inviteForAccept(token);
-    if (!pending) return reply.code(400).send({ error: INVALID_INVITE_MESSAGE });
+    if (!pending) return invalidInvite(reply, 400);
     const chosen = acceptRails(rails, pending.forMode);
     if ('error' in chosen) return reply.code(400).send({ error: chosen.error });
     try {
       out = await repo.acceptInvite(token, await d.hashPassword(password), chosen.rails);
     } catch (e) {
-      if (e instanceof AcceptRefused) return reply.code(400).send({ error: e.message });
+      if (e instanceof AcceptRefused) {
+        return e.message === INVALID_INVITE_MESSAGE ? invalidInvite(reply, 400) : reply.code(400).send({ error: e.message });
+      }
       reply.log.error({ err: e }, 'invitation accept failed');
       return reply.code(500).send({ error: 'registration failed, please try again' });
     }
