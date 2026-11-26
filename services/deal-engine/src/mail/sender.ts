@@ -6,7 +6,11 @@
  * Resend's error name and nothing else: never the key, never the address, never Resend's free-text message (which
  * echoes the address it refused).
  */
-export interface MailMessage { to: string; subject: string; text: string; html: string }
+export interface MailMessage {
+  to: string; subject: string; text: string; html: string;
+  /** Sent to Resend as `Idempotency-Key`, so a message sent twice for one key is delivered once. */
+  idempotencyKey?: string;
+}
 
 export interface MailSender {
   /** Throws on a refusal or a network error. */
@@ -29,7 +33,10 @@ export function mailConfig(env: Record<string, string | undefined>): MailConfig 
   return { transport: 'none', from };
 }
 
-export function resendSender(cfg: MailConfig, fetchImpl: typeof fetch = fetch): MailSender {
+/** How long one request to Resend may take. */
+export const RESEND_TIMEOUT_MS = 10_000;
+
+export function resendSender(cfg: MailConfig, fetchImpl: typeof fetch = fetch, timeoutMs: number = RESEND_TIMEOUT_MS): MailSender {
   const apiKey = cfg.apiKey;
   if (!apiKey) throw new Error('resendSender needs an API key');
   return {
@@ -38,7 +45,11 @@ export function resendSender(cfg: MailConfig, fetchImpl: typeof fetch = fetch): 
       try {
         res = await fetchImpl(RESEND_URL, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          headers: {
+            Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json',
+            ...(m.idempotencyKey ? { 'Idempotency-Key': m.idempotencyKey } : {}),
+          },
+          signal: AbortSignal.timeout(timeoutMs),
           body: JSON.stringify({ from: cfg.from, to: [m.to], subject: m.subject, text: m.text, html: m.html }),
         });
       } catch (e) {

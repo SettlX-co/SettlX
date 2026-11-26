@@ -79,3 +79,32 @@ describe('captureSender', () => {
     await expect(captureSender().send(MSG)).resolves.toBeUndefined();
   });
 });
+
+describe('resendSender, idempotency and time limit', () => {
+  it('sends the idempotency key as the Idempotency-Key header, and none when there is none', async () => {
+    const a = fakeFetch({ status: 200 });
+    await resendSender({ transport: 'resend', apiKey: KEY, from: 'S <s@settlx.co>' }, a.f).send({ ...MSG, idempotencyKey: 'outbox-id-1' });
+    expect(a.calls[0].init.headers['Idempotency-Key']).toBe('outbox-id-1');
+    expect(JSON.parse(a.calls[0].init.body)).not.toHaveProperty('idempotencyKey');
+    const b = fakeFetch({ status: 200 });
+    await resendSender({ transport: 'resend', apiKey: KEY, from: 'S <s@settlx.co>' }, b.f).send(MSG);
+    expect(b.calls[0].init.headers).not.toHaveProperty('Idempotency-Key');
+  });
+
+  it('gives up on a request that hangs, with a message that names neither key nor address', async () => {
+    const hang = ((_url: string, init: any) => new Promise((_res, rej) => {
+      init.signal.addEventListener('abort', () => rej(Object.assign(new Error(`aborted ${MSG.to} ${KEY}`), { name: 'TimeoutError' })));
+    })) as unknown as typeof fetch;
+    const err = await resendSender({ transport: 'resend', apiKey: KEY, from: 'S <s@settlx.co>' }, hang, 20).send(MSG).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('TimeoutError');
+    expect(err.message).not.toContain(KEY);
+    expect(err.message).not.toContain('example.com');
+  });
+
+  it('allows 10 seconds by default', async () => {
+    const f = fakeFetch({ status: 200 });
+    await resendSender({ transport: 'resend', apiKey: KEY, from: 'S <s@settlx.co>' }, f.f).send(MSG);
+    expect(f.calls[0].init.signal).toBeInstanceOf(AbortSignal);
+  });
+});

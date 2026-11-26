@@ -3001,16 +3001,47 @@ export class DealRepository {
     return won.id;
   }
 
+  /** Due rows, opened one by one: a row that cannot be opened is marked DEAD and does not block the others. */
   async dueOutboundEmails(now: Date, limit: number): Promise<OutboundEmail[]> {
     const rows = await db.select().from(schema.outboundEmails)
-      .where(and(inArray(schema.outboundEmails.status, ['PENDING', 'FAILED']), lte(schema.outboundEmails.nextAttemptAt, now)))
+      .where(and(
+        inArray(schema.outboundEmails.status, ['PENDING', 'FAILED', 'SENDING']),
+        lte(schema.outboundEmails.nextAttemptAt, now),
+      ))
       .orderBy(asc(schema.outboundEmails.createdAt))
       .limit(limit);
-    return openRows(keys(), 'outbound_emails', rows) as Promise<OutboundEmail[]>;
+    const out: OutboundEmail[] = [];
+    for (const row of rows) {
+      try { out.push((await openRow(keys(), 'outbound_emails', row)) as unknown as OutboundEmail); }
+      catch {
+        await db.update(schema.outboundEmails)
+          .set({ status: 'DEAD', lastError: 'unreadable' }).where(eq(schema.outboundEmails.id, row.id));
+      }
+    }
+    return out;
+  }
+
+  /** One statement: only a row still due is taken, so of two passes exactly one wins it. */
+  async claimOutboundEmail(id: string, now: Date, leaseMs: number): Promise<number | null> {
+    const rows = await db.update(schema.outboundEmails)
+      .set({ status: 'SENDING', attempts: sql`${schema.outboundEmails.attempts} + 1`, nextAttemptAt: new Date(now.getTime() + leaseMs) })
+      .where(and(
+        eq(schema.outboundEmails.id, id),
+        inArray(schema.outboundEmails.status, ['PENDING', 'FAILED', 'SENDING']),
+        lte(schema.outboundEmails.nextAttemptAt, now),
+      ))
+      .returning({ attempts: schema.outboundEmails.attempts });
+    return rows[0]?.attempts ?? null;
   }
 
   async updateOutboundEmail(id: string, patch: Parameters<OutboxStore['updateOutboundEmail']>[1]): Promise<void> {
-    await db.update(schema.outboundEmails).set(patch).where(eq(schema.outboundEmails.id, id));
+    const { toEmail, subject, textBody, htmlBody, ...plain } = patch;
+    const sealed = await sealRow(keys(), 'outbound_emails', {
+      id, ...(toEmail !== undefined ? { toEmail } : {}), ...(subject !== undefined ? { subject } : {}),
+      ...(textBody !== undefined ? { textBody } : {}), ...(htmlBody !== undefined ? { htmlBody } : {}),
+    });
+    const { id: _id, ...sealedFields } = sealed;
+    await db.update(schema.outboundEmails).set({ ...plain, ...sealedFields }).where(eq(schema.outboundEmails.id, id));
   }
 
   async outboundEmails(kind?: string): Promise<OutboundEmail[]> {

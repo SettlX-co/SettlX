@@ -15,7 +15,7 @@ export function mailSenderFor(cfg: MailConfig): MailSender | null {
 
 /** One pass. Logs counts, never an address. */
 export async function mailTick(store: OutboxStore, cfg: MailConfig, log: Log): Promise<void> {
-  const r = await runOutboxPass(store, mailSenderFor(cfg));
+  const r = await runOutboxPass(store, mailSenderFor(cfg), new Date(), { blankOnSent: cfg.transport === 'resend', log });
   if (r.sent || r.failed || r.gaveUp) log('mail pass', { sent: r.sent, failed: r.failed, gaveUp: r.gaveUp });
 }
 

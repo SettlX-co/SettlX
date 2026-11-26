@@ -597,7 +597,7 @@ export const outboundEmails = pgTable('outbound_emails', {
   textBody: text('text_body').notNull(),
   htmlBody: text('html_body').notNull(),
   dedupeKey: text('dedupe_key').unique(),
-  status: text('status').notNull().default('PENDING'), // PENDING | SENT | FAILED (retry) | DEAD
+  status: text('status').notNull().default('PENDING'), // PENDING | SENDING (claimed) | SENT | FAILED (retry) | DEAD
   attempts: integer('attempts').notNull().default(0),
   nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp('sent_at', { withTimezone: true }),

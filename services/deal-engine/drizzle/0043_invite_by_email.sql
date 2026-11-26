@@ -18,4 +18,4 @@ CREATE TABLE outbound_emails (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 --> statement-breakpoint
-CREATE INDEX outbound_emails_due_idx ON outbound_emails (next_attempt_at) WHERE status IN ('PENDING', 'FAILED');
+CREATE INDEX outbound_emails_due_idx ON outbound_emails (next_attempt_at) WHERE status IN ('PENDING', 'FAILED', 'SENDING');

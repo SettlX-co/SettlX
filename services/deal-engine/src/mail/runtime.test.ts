@@ -64,3 +64,16 @@ describe('startMail', () => {
     } finally { jest.useRealTimers(); }
   });
 });
+
+describe('mailTick under Resend', () => {
+  it('blanks the sealed address and bodies of a row once Resend has it', async () => {
+    const spy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, status: 200, json: async () => ({}) } as any);
+    try {
+      const { store, rows } = fakeOutboxStore();
+      await enqueueEmail(store, M);
+      await mailTick(store, { transport: 'resend', apiKey: 'k', from: 'f' }, () => {});
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(rows[0]).toMatchObject({ status: 'SENT', toEmail: '', subject: '', textBody: '', htmlBody: '' });
+    } finally { spy.mockRestore(); }
+  });
+});

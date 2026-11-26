@@ -16,10 +16,13 @@ const esc = (v: string) => v.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 function day(d: Date | string): string {
   const t = new Date(d);
+  if (Number.isNaN(t.getTime())) throw new Error('inviteEmail: the expiry is not a valid date');
   return `${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]} ${t.getUTCFullYear()}`;
 }
 
 export function inviteEmail(i: InviteEmailInput): { subject: string; text: string; html: string } {
+  // The link goes into an href and a mail body: only a web link is allowed there.
+  if (!/^https?:\/\/\S+$/i.test(i.link)) throw new Error('inviteEmail: the link must be an http or https URL');
   const role = i.role === 'BUYER' ? 'buyer' : 'seller';
   const expires = day(i.expiresAt);
   // A subject is one plain-text line: a name with a line break must not add a header.

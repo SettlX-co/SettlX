@@ -40,3 +40,16 @@ describe('inviteEmail', () => {
     expect(`${m.subject} ${m.text} ${m.html}`).not.toMatch(/\d[\d,.]*\s?(USD|EUR|USDC|SXUSD|\$|€)|amount|price|goods|\bpay\b/i);
   });
 });
+
+describe('inviteEmail refuses what it cannot render safely', () => {
+  it.each(['javascript:alert(1)', 'data:text/html,x', '//evil.example/x', 'app.settlx.co/register', ''])('a link that is not http(s): %p', (link) => {
+    expect(() => inviteEmail({ ...base, link })).toThrow(/link/i);
+  });
+  it('accepts http and https', () => {
+    expect(() => inviteEmail({ ...base, link: 'http://localhost:5173/register?token=a' })).not.toThrow();
+  });
+  it('an invalid expiry', () => {
+    expect(() => inviteEmail({ ...base, expiresAt: new Date('nope') })).toThrow(/expir/i);
+    expect(() => inviteEmail({ ...base, expiresAt: 'garbage' })).toThrow(/expir/i);
+  });
+});
