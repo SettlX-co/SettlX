@@ -79,7 +79,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS "bitcoin_sweeps_one_open" ON "bitcoin_sweeps" 
 --> statement-breakpoint
 -- A Bitcoin withdrawal's payment (payments.ts, design D8), one per redemption reference: PLANNED -> SIGNED ->
 -- BROADCAST -> CONFIRMED, REORGED_AFTER_PAY (confirmed, then left the best chain: raised, never paid again) and
--- ABANDONED (an operator, only while never signed). The signed transaction and its txid are written before any
+-- ABANDONED (an operator, only while never signed) and ABANDONED_CONFLICTED (an operator, only on the chain's proof that no
+-- version can ever confirm: none known to any backend, an input spent N deep by another transaction). The signed transaction and its txid are written before any
 -- broadcast; a replacement by fee keeps the earlier versions in "replaced". "version" is the compare-and-set key.
 CREATE TABLE IF NOT EXISTS "bitcoin_payments" (
   "id" uuid PRIMARY KEY NOT NULL,
@@ -105,7 +106,7 @@ CREATE TABLE IF NOT EXISTS "bitcoin_payments" (
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
   "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
   CONSTRAINT "bitcoin_payments_redemption_ref_unique" UNIQUE ("redemption_ref"),
-  CONSTRAINT "bitcoin_payments_state_check" CHECK ("state" IN ('PLANNED', 'SIGNED', 'BROADCAST', 'CONFIRMED', 'ABANDONED', 'REORGED_AFTER_PAY')),
+  CONSTRAINT "bitcoin_payments_state_check" CHECK ("state" IN ('PLANNED', 'SIGNED', 'BROADCAST', 'CONFIRMED', 'ABANDONED', 'REORGED_AFTER_PAY', 'ABANDONED_CONFLICTED')),
   CONSTRAINT "bitcoin_payments_amounts_check" CHECK ("net_sats" > 0 AND "fee_sats" > 0 AND "fee_sats" <= "ceiling_sats" AND "change_sats" >= 0),
   -- Signed from SIGNED on: a payment past PLANNED always has the bytes it is sent as.
   CONSTRAINT "bitcoin_payments_signed_check" CHECK ("state" IN ('PLANNED', 'ABANDONED') OR ("txid" IS NOT NULL AND "raw_tx" IS NOT NULL)),
@@ -115,7 +116,8 @@ CREATE TABLE IF NOT EXISTS "bitcoin_payments" (
 CREATE INDEX IF NOT EXISTS "bitcoin_payments_state_idx" ON "bitcoin_payments" ("network", "state");
 --> statement-breakpoint
 -- A treasury output claimed by a payment, in the same transaction as its record: the primary key is the outpoint, so
--- no two payments ever spend one. Released (deleted) only when the payment is ABANDONED or re-planned while unsigned.
+-- no two payments ever spend one. Released (deleted) only when the payment is ABANDONED, ABANDONED_CONFLICTED, or re-planned
+-- while unsigned.
 CREATE TABLE IF NOT EXISTS "bitcoin_payment_claims" (
   "network" text NOT NULL,
   "txid" text NOT NULL,

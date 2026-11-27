@@ -107,7 +107,7 @@ import { btcDepositSplit } from './fees';
  */
 
 /** What the rail asks of an Esplora: the same calls, so a test can stand in for it. */
-export type BitcoinChain = Pick<Esplora, 'tip' | 'blockHash' | 'addressTxs' | 'tx' | 'utxos' | 'feeEstimates' | 'broadcast'>;
+export type BitcoinChain = Pick<Esplora, 'tip' | 'blockHash' | 'addressTxs' | 'tx' | 'txAnywhere' | 'outspend' | 'utxos' | 'feeEstimates' | 'broadcast'>;
 
 declare const VERIFIED: unique symbol;
 /** A chain view whose every backend answered the network's genesis block: only `verifiedChain` makes one. */

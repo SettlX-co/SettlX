@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Address, Transaction, utils } from '@scure/btc-signer';
+import { Address, OutScript, Transaction, utils } from '@scure/btc-signer';
 import { bitcoinNetwork, bitcoinOriginId } from '@settlx/shared';
 import { WITHDRAW_FEE_BPS, feeOf } from '../fees';
 import type { WithdrawalDeps, WithdrawalRow } from '../withdrawals';
@@ -20,7 +20,11 @@ import { TAPROOT_DUST_SATS, treasuryAddress } from './sweep';
  *
  *   PLANNED -> SIGNED -> BROADCAST -> CONFIRMED <-> REORGED_AFTER_PAY
  *   PLANNED -> ABANDONED (an operator, only while nothing was ever signed and stored)
- *   ABANDONED -> PLANNED (the withdrawal is paid again by an operator's retry: re-planned in place)
+ *   SIGNED | BROADCAST | REORGED_AFTER_PAY -> ABANDONED_CONFLICTED (an operator, only
+ *                      with the chain's proof that no version can ever confirm:
+ *                      abandonConflictedBitcoinPayment)
+ *   ABANDONED | ABANDONED_CONFLICTED -> PLANNED (the withdrawal is paid again by an
+ *                      operator's retry: re-planned in place)
  *
  *   PLANNED            the treasury outputs it spends are chosen and CLAIMED (a
  *                      claim row per outpoint, unique, written in the same
@@ -38,6 +42,10 @@ import { TAPROOT_DUST_SATS, treasuryAddress } from './sweep';
  *                      once a version is N deep.
  *   ABANDONED          never signed and stored, given up by an operator: the
  *                      claims are released, `findBitcoinPayment` says NOT_FOUND.
+ *   ABANDONED_CONFLICTED  signed, but proven never to confirm: every version is
+ *                      unknown to every backend and an input is spent N deep in
+ *                      the best chain by a transaction that is none of them.
+ *                      Claims released, `findBitcoinPayment` says NOT_FOUND.
  *
  * Every write is a compare-and-set on (state, version): two passes at once
  * can never both sign, replace or confirm the same record, and only the pass
@@ -92,8 +100,12 @@ import { TAPROOT_DUST_SATS, treasuryAddress } from './sweep';
  * carries a key or a signature.
  */
 
-export const BITCOIN_PAYMENT_STATES = ['PLANNED', 'SIGNED', 'BROADCAST', 'CONFIRMED', 'ABANDONED', 'REORGED_AFTER_PAY'] as const;
+export const BITCOIN_PAYMENT_STATES = [
+  'PLANNED', 'SIGNED', 'BROADCAST', 'CONFIRMED', 'ABANDONED', 'REORGED_AFTER_PAY', 'ABANDONED_CONFLICTED',
+] as const;
 export type BitcoinPaymentState = (typeof BITCOIN_PAYMENT_STATES)[number];
+/** The states in which a record holds no claim and nothing of it can ever confirm: the payment may be made again. */
+export const GIVEN_UP_STATES: readonly BitcoinPaymentState[] = ['ABANDONED', 'ABANDONED_CONFLICTED'];
 
 /** One mirror unit is 100 sat (D4). */
 export const SATS_PER_MIRROR_UNIT = 100n;
@@ -113,6 +125,8 @@ export const QUOTE_ASSUMED_INPUTS = 2;
 export const MAX_PAYMENT_INPUTS = 20;
 /** An unconfirmed payment is replaced by fee once its current version has waited this long. */
 export const REPLACE_AFTER_MS = 30 * 60_000;
+/** A payment still unconfirmed this long after it was planned is raised (rate-limited), whatever the replacements do. */
+export const STALLED_ALERT_AFTER_MS = 3 * 3_600_000;
 /** Replacements one payment may have, at most; past them it is raised for an operator. */
 export const MAX_REPLACEMENTS = 5;
 /** nSequence of every input: opts in to replacement (BIP125), no relative lock time. */
@@ -307,9 +321,11 @@ export interface BitcoinPaymentRecord {
   confirmedTxid: string | null;
   blockHash: string | null;
   blockHeight: number | null;
+  /** When it was first planned: the stall alarm's clock. */
+  createdAt: Date;
 }
 
-export type PaymentPatch = Partial<Omit<BitcoinPaymentRecord, 'id' | 'network' | 'redemptionRef' | 'version'>>;
+export type PaymentPatch = Partial<Omit<BitcoinPaymentRecord, 'id' | 'network' | 'redemptionRef' | 'version' | 'createdAt'>>;
 
 export interface BitcoinPaymentStore {
   byRef(redemptionRef: string): Promise<BitcoinPaymentRecord | null>;
@@ -317,15 +333,17 @@ export interface BitcoinPaymentStore {
   claimed(): Promise<Set<string>>;
   /** Insert a PLANNED record and claim its inputs in one transaction: 'exists' when the reference has one, 'claimed' when an input is taken. */
   plan(r: BitcoinPaymentRecord): Promise<'planned' | 'exists' | 'claimed'>;
-  /** A PLANNED or ABANDONED record planned again in place (new inputs, claims swapped in one transaction); false when the compare-and-set or a claim fails. */
+  /** A PLANNED, ABANDONED or ABANDONED_CONFLICTED record planned again in place (new inputs, claims swapped in one transaction); false when the compare-and-set or a claim fails. */
   replan(id: string, from: { state: BitcoinPaymentState; version: number }, patch: PaymentPatch): Promise<boolean>;
   /** Compare-and-set on (state, version); bumps the version. */
   update(id: string, from: { state: BitcoinPaymentState; version: number }, patch: PaymentPatch): Promise<boolean>;
   /** PLANNED -> ABANDONED and its claims released, in one transaction; false when it is no longer that PLANNED version. */
   abandon(id: string, version: number): Promise<boolean>;
+  /** SIGNED, BROADCAST or REORGED_AFTER_PAY -> ABANDONED_CONFLICTED and its claims released, in one transaction; a compare-and-set on (state, version). */
+  abandonConflicted(id: string, from: { state: BitcoinPaymentState; version: number }): Promise<boolean>;
   /** Records the watch reads: SIGNED, BROADCAST, REORGED_AFTER_PAY, and CONFIRMED at or above `recheckFrom`. */
   active(recheckFrom: number): Promise<BitcoinPaymentRecord[]>;
-  /** Whether `address` is one of this network's deposit addresses. */
+  /** Whether `address` (canonical: lower case, as derive.ts writes them) is one of this network's deposit addresses. */
   isDepositAddress(address: string): Promise<boolean>;
 }
 
@@ -367,8 +385,17 @@ export async function bitcoinDestinationError(
   if (netSats < dust) return `the payment of ${netSats} sat is under the ${dust} sat dust limit of that address type`;
   const treasury = treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey });
   if (scriptOfAddress(d.network, destination) === scriptOfAddress(d.network, treasury)) return 'that is the platform\'s own treasury address';
-  if (await d.store.isDepositAddress(destination)) return 'that is one of the platform\'s own deposit addresses';
+  if (await d.store.isDepositAddress(canonicalAddress(d.network, destination))) return 'that is one of the platform\'s own deposit addresses';
   return null;
+}
+
+/**
+ * The canonical form of an address: re-encoded from its script, so an
+ * all-upper-case bech32 address (valid, BIP-173) reads as the lower-case one
+ * the deposit addresses are stored as.
+ */
+export function canonicalAddress(network: string, address: string): string {
+  return Address(bitcoinAddressParams(network)).encode(OutScript.decode(Buffer.from(scriptOfAddress(network, address), 'hex')));
 }
 
 /** A signed payment: the same inputs in the same order, the destination first, the change to the treasury second. */
@@ -558,7 +585,7 @@ export async function payBitcoinWithdrawal(d: BitcoinPaymentDeps, w: WithdrawalR
     if (r && (r.destination !== w.destination || r.netSats !== split.netSats || r.ceilingSats !== split.minerFeeCapSats)) {
       throw new Error(`bitcoin payment of ${w.redemptionRef}: its record does not match the withdrawal row; nothing is sent: an operator must look`);
     }
-    if (!r || r.state === 'ABANDONED') {
+    if (!r || GIVEN_UP_STATES.includes(r.state)) {
       // Nothing signed exists for this reference: the only place a payment is planned.
       const refusal = await bitcoinDestinationError(d, w.destination, split.netSats);
       if (refusal) throw new PermanentBitcoinPayoutError(refusal);
@@ -568,13 +595,17 @@ export async function payBitcoinWithdrawal(d: BitcoinPaymentDeps, w: WithdrawalR
           id: randomUUID(), network: d.network, redemptionRef: w.redemptionRef, withdrawalId: w.id,
           destination: w.destination, netSats: split.netSats, ceilingSats: split.minerFeeCapSats, ...plan,
           txid: null, rawTx: null, replaced: [], state: 'PLANNED', version: 0, broadcastAt: null,
-          confirmedTxid: null, blockHash: null, blockHeight: null,
+          confirmedTxid: null, blockHash: null, blockHeight: null, createdAt: new Date(now()),
         };
         const res = await d.store.plan(rec);
         if (res === 'claimed') continue; // another payment took an input in the meantime: choose again
         continue; // planned, or another pass planned it: read it back
       }
-      await d.store.replan(r.id, { state: 'ABANDONED', version: r.version }, { ...plan, state: 'PLANNED' });
+      // Given up (never signed, or proven never to confirm): planned afresh in place; the dead versions are dropped.
+      if (r.state === 'ABANDONED_CONFLICTED') (d.log ?? (() => {}))(`bitcoin ${d.network}: a payment proven never to confirm is planned again`, { redemptionRef: r.redemptionRef, dead: versionsOf(r).map((v) => v.txid) });
+      await d.store.replan(r.id, { state: r.state, version: r.version }, {
+        ...plan, state: 'PLANNED', txid: null, rawTx: null, replaced: [], broadcastAt: null, confirmedTxid: null, blockHash: null, blockHeight: null,
+      });
       continue;
     }
     if (r.state === 'PLANNED') {
@@ -604,7 +635,7 @@ export async function payBitcoinWithdrawal(d: BitcoinPaymentDeps, w: WithdrawalR
 // ---------------------------------------------------------------------------
 // The watch
 
-export interface PaymentWatchResult { broadcast: number; confirmed: number; replaced: number; reorged: number; atCeiling: number }
+export interface PaymentWatchResult { broadcast: number; confirmed: number; replaced: number; reorged: number; atCeiling: number; stalled: number }
 
 export interface PaymentWatchDeps extends BitcoinPaymentDeps {
   /** The version that confirmed, for the withdrawal row's pay_tx (it may be a replacement). */
@@ -624,11 +655,20 @@ export async function watchBitcoinPayments(d: PaymentWatchDeps): Promise<Payment
   const alert = d.alert ?? log;
   const now = d.now ?? Date.now;
   const alarms = d.alarms ?? new Alarms(now);
-  const res: PaymentWatchResult = { broadcast: 0, confirmed: 0, replaced: 0, reorged: 0, atCeiling: 0 };
+  const res: PaymentWatchResult = { broadcast: 0, confirmed: 0, replaced: 0, reorged: 0, atCeiling: 0, stalled: 0 };
   const tip = await d.chain.tip();
   const net = d.network;
   for (const r of await d.store.active(tip - RECHECK_MULTIPLE * d.confirmations + 1)) {
     try {
+      // A payment still unconfirmed long after it was planned (a pinned original, refused replacements): said, whatever else happens.
+      if ((r.state === 'SIGNED' || r.state === 'BROADCAST') && now() - r.createdAt.getTime() >= STALLED_ALERT_AFTER_MS) {
+        res.stalled++;
+        if (alarms.should(`payment-stalled:${r.redemptionRef}`)) {
+          alert(`bitcoin ${net}: a payment is still unconfirmed ${Math.floor((now() - r.createdAt.getTime()) / 3_600_000)} h after it was planned: an operator must look`, {
+            redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, state: r.state, txids: versionsOf(r).map((v) => v.txid), replacements: r.replaced.length,
+          });
+        }
+      }
       if (r.state === 'SIGNED') {
         const b = await broadcastSigned({ ...d, alarms }, r).catch((e) => { log(`bitcoin ${net}: a signed payment is not yet accepted, will retry`, String(e)); return r; });
         if (b.state === 'BROADCAST') res.broadcast++;
@@ -746,17 +786,17 @@ export type BitcoinPaymentFinding =
 
 /**
  * Whether the withdrawal of `redemptionRef` was paid: PAID (a version N deep
- * in the best chain, with its txid), PENDING (a record that is not ABANDONED,
+ * in the best chain, with its txid), PENDING (a record that is not given up,
  * with no version N deep: planned, signed, in a mempool, mined but shallow, or
- * reorged out), or NOT_FOUND (no record, or ABANDONED: nothing signed was ever
- * stored for it). PENDING is NEVER NOT_FOUND: the adapter's
+ * reorged out), or NOT_FOUND (no record, ABANDONED: nothing signed was ever
+ * stored for it, or ABANDONED_CONFLICTED: proven never to confirm). PENDING is NEVER NOT_FOUND: the adapter's
  * `findPayment(): string | null` must THROW on PENDING (Task 6), since a null
  * there lets returnStuckPayout credit back a payout that may still confirm.
  * A chain read that fails throws.
  */
 export async function findBitcoinPayment(d: BitcoinPaymentDeps, redemptionRef: string): Promise<BitcoinPaymentFinding> {
   const r = await d.store.byRef(redemptionRef);
-  if (!r || r.state === 'ABANDONED') return { status: 'NOT_FOUND' };
+  if (!r || GIVEN_UP_STATES.includes(r.state)) return { status: 'NOT_FOUND' };
   const txids = versionsOf(r).map((v) => v.txid);
   if (r.state === 'PLANNED') return { status: 'PENDING', state: r.state, txids };
   const deep = await deepVersion(d, await lookUp(d, r), await d.chain.tip());
@@ -781,6 +821,85 @@ export async function abandonUnsignedBitcoinPayment(
   if (r.state !== 'PLANNED') return { abandoned: false, reason: `the payment is ${r.state}: a signed payment may be in a mempool and is never abandoned here` };
   if (!(await d.store.abandon(r.id, r.version))) return { abandoned: false, reason: 'the payment changed meanwhile (it may have been signed): read it again' };
   return { abandoned: true, reason: 'abandoned: nothing signed was stored for it' };
+}
+
+/** What moves a withdrawal row whose payment was proven never to confirm: from PAID (or BURNED) to STUCK, for an operator's retry or return. */
+export interface ConflictedWithdrawalPatch { status: 'STUCK'; error: string }
+
+export interface ConflictedAbandon {
+  abandoned: boolean;
+  reason: string;
+  /** The spend that proves it: an input of the payment, spent N deep by a transaction that is none of its versions. */
+  conflict?: { input: string; txid: string; height: number };
+  /** The withdrawal row's move, when abandoned: Task 6 applies it (repo.updateWithdrawal) unless `updateWithdrawal` was given and did. */
+  withdrawal?: { id: string; patch: ConflictedWithdrawalPatch };
+}
+
+/**
+ * An operator's: give up a SIGNED, BROADCAST or REORGED_AFTER_PAY payment that
+ * can NEVER confirm, only on the chain's proof, both of:
+ *
+ *   (a) every version's txid is unknown to EVERY backend (txAnywhere: a
+ *       lagging backend's 404 is not proof, a backend that cannot answer
+ *       refuses), and
+ *   (b) an input of the payment is spent (outspend) by a transaction that is
+ *       none of its versions, mined at least N deep, in a block whose hash is
+ *       the best chain's at that height. An input merely missing from the
+ *       treasury's UTXOs is no proof: one of our own versions may spend it in
+ *       a mempool the explorer does not show.
+ *
+ * Every version conflicts with that spend on the same input, so none can ever
+ * confirm. Then one compare-and-set on (state, version) into
+ * ABANDONED_CONFLICTED, releasing the claims in the same transaction: a pass
+ * confirming or replacing it meanwhile wins, and this refuses. The withdrawal
+ * row must move from PAID to STUCK (`withdrawal` in the answer; applied
+ * through `updateWithdrawal` when given) so an operator can retry it (it is
+ * planned afresh) or return it (findBitcoinPayment says NOT_FOUND).
+ */
+export async function abandonConflictedBitcoinPayment(
+  d: BitcoinPaymentDeps, redemptionRef: string,
+  opts: { updateWithdrawal?: (id: string, patch: ConflictedWithdrawalPatch) => Promise<void> } = {},
+): Promise<ConflictedAbandon> {
+  const r = await d.store.byRef(redemptionRef);
+  if (!r) return { abandoned: false, reason: 'there is no payment record for this reference' };
+  if (!['SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY'].includes(r.state)) {
+    return { abandoned: false, reason: `the payment is ${r.state}: only a signed payment not confirmed is abandoned here` };
+  }
+  const versions = versionsOf(r);
+  const ours = new Set(versions.map((v) => v.txid.toLowerCase()));
+  for (const v of versions) {
+    let known: Tx | null;
+    try { known = await d.chain.txAnywhere(v.txid); } catch (e) {
+      return { abandoned: false, reason: `not every backend could say whether it knows version ${v.txid}: ${(e as Error).message}` };
+    }
+    if (known) return { abandoned: false, reason: `version ${v.txid} is known on chain (in a mempool or mined): it may confirm` };
+  }
+  const tip = await d.chain.tip();
+  let conflict: ConflictedAbandon['conflict'];
+  for (const u of r.inputs) {
+    const o = await d.chain.outspend(u.txid, u.vout);
+    if (!o.spent || !o.txid || ours.has(o.txid.toLowerCase())) continue;
+    const t = await d.chain.tx(o.txid);
+    if (!t?.status.confirmed) continue;
+    const h = t.status.block_height!;
+    if (tip - h + 1 < d.confirmations) continue;
+    if ((await d.chain.blockHash(h)) !== t.status.block_hash!.toLowerCase()) continue;
+    conflict = { input: outpoint(u.txid, u.vout), txid: o.txid.toLowerCase(), height: h };
+    break;
+  }
+  if (!conflict) return { abandoned: false, reason: `no input is proven spent ${d.confirmations} deep in the best chain by a transaction other than this payment's` };
+  if (!(await d.store.abandonConflicted(r.id, { state: r.state, version: r.version }))) {
+    return { abandoned: false, reason: 'the payment changed meanwhile (confirmed or replaced): read it again' };
+  }
+  const withdrawal = {
+    id: r.withdrawalId,
+    patch: { status: 'STUCK' as const, error: `the Bitcoin payment can never confirm (input ${conflict.input} spent by ${conflict.txid}, ${d.confirmations}+ deep): retry pays it afresh, or return it` },
+  };
+  (d.alert ?? d.log ?? (() => {}))(`bitcoin ${d.network}: a signed payment proven never to confirm was abandoned by an operator; its withdrawal must go STUCK`, {
+    redemptionRef, withdrawalId: r.withdrawalId, versions: versions.map((v) => v.txid), conflict,
+  });
+  if (opts.updateWithdrawal) await opts.updateWithdrawal(withdrawal.id, withdrawal.patch);
+  return { abandoned: true, reason: 'abandoned: no version can ever confirm', conflict, withdrawal };
 }
 
 // ---------------------------------------------------------------------------
@@ -843,7 +962,15 @@ export function bitcoinWithdrawalDeps(
       );
     },
     pay: (w) => payBitcoinWithdrawal(d, w),
-    treasuryBalance: async () => (await bitcoinTreasuryAvailableSats(d)) / SATS_PER_MIRROR_UNIT,
+    treasuryBalance: async (w) => {
+      const free = (await bitcoinTreasuryAvailableSats(d)) / SATS_PER_MIRROR_UNIT;
+      // A row whose payment is already planned holds its coins (claimed): it is never "waiting for a refill".
+      if (w) {
+        const r = await d.store.byRef(w.redemptionRef);
+        if (r && !GIVEN_UP_STATES.includes(r.state) && free < w.gross) return w.gross;
+      }
+      return free;
+    },
     canReceive: async (w) => {
       let split: BitcoinWithdrawalSplit;
       try { split = splitOfRow(w); } catch { return false; }

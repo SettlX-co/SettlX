@@ -8,7 +8,7 @@ import { FakeChain, fakeTxOfHex, txidOf } from './fake-chain.fixture';
 import { treasuryAddress } from './sweep';
 import { runWithdrawals, type WithdrawalRow } from '../withdrawals';
 import {
-  BITCOIN_PERMANENT_MARK, MAX_WITHDRAWAL_FEE_RATE, P2PKH_DUST_SATS, P2WPKH_DUST_SATS, RBF_SEQUENCE, REPLACE_AFTER_MS,
+  STALLED_ALERT_AFTER_MS, abandonConflictedBitcoinPayment, BITCOIN_PERMANENT_MARK, MAX_WITHDRAWAL_FEE_RATE, P2PKH_DUST_SATS, P2WPKH_DUST_SATS, RBF_SEQUENCE, REPLACE_AFTER_MS,
   SATS_PER_MIRROR_UNIT, abandonUnsignedBitcoinPayment, bitcoinMinerFeeOf, bitcoinPermanentPayoutError, bitcoinWithdrawalDeps,
   bitcoinWithdrawalSplit, findBitcoinPayment, payBitcoinWithdrawal, paymentVsize, quoteMinerFee, quoteMinerFeeSats,
   sameSpend, watchBitcoinPayments,
@@ -56,7 +56,7 @@ class MemPayments implements BitcoinPaymentStore {
   }
   async replan(id: string, from: { state: BitcoinPaymentState; version: number }, patch: PaymentPatch) {
     const r = this.rows.get(id);
-    if (!r || r.state !== from.state || r.version !== from.version || !['PLANNED', 'ABANDONED'].includes(r.state)) return false;
+    if (!r || r.state !== from.state || r.version !== from.version || !['PLANNED', 'ABANDONED', 'ABANDONED_CONFLICTED'].includes(r.state)) return false;
     const mine = (o: string) => this.claims.get(o) === id;
     if (patch.inputs?.some((i) => this.claims.has(`${i.txid}:${i.vout}`) && !mine(`${i.txid}:${i.vout}`))) return false;
     for (const [o, p] of [...this.claims]) if (p === id) this.claims.delete(o);
@@ -77,6 +77,13 @@ class MemPayments implements BitcoinPaymentStore {
     const r = this.rows.get(id);
     if (!r || r.state !== 'PLANNED' || r.version !== version) return false;
     r.state = 'ABANDONED'; r.version += 1;
+    for (const [o, p] of [...this.claims]) if (p === id) this.claims.delete(o);
+    return true;
+  }
+  async abandonConflicted(id: string, from: { state: BitcoinPaymentState; version: number }) {
+    const r = this.rows.get(id);
+    if (!r || r.state !== from.state || r.version !== from.version || !['SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY'].includes(r.state)) return false;
+    r.state = 'ABANDONED_CONFLICTED'; r.version += 1;
     for (const [o, p] of [...this.claims]) if (p === id) this.claims.delete(o);
     return true;
   }
@@ -119,7 +126,7 @@ function setup(opts: { utxos?: number[] } = {}) {
     network: NETWORK_NAME, confirmations: N, treasuryKey: cfg.treasuryKey, chain: wrapped, store,
     log: (m) => { logs.push(m); }, alert: (m) => { alerts.push(m); }, alarms, now: () => clock.now,
   });
-  return { clock, chain, store, events, alerts, logs, deps, outage, sent, pay: (w: WithdrawalRow) => payBitcoinWithdrawal(deps(), w), watch: () => watchBitcoinPayments(deps()) };
+  return { clock, chain, store, events, alerts, logs, deps, outage, sent, view: wrapped as any, pay: (w: WithdrawalRow) => payBitcoinWithdrawal(deps(), w), watch: () => watchBitcoinPayments(deps()) };
 }
 
 let seq = 0;
@@ -579,5 +586,179 @@ describe('bitcoinWithdrawalDeps', () => {
     expect(await d.treasuryBalance()).toBe((900_050n - 330n) / 100n);
     await t.pay(row(DEST.wpkh)); // claims the 600 050 output
     expect(await d.treasuryBalance()).toBe((300_000n - 330n) / 100n);
+  });
+});
+
+describe('review round 1', () => {
+  /** runWithdrawals over Bitcoin deps whose rows take their own patches, as the repository would. */
+  function runner(t: ReturnType<typeof setup>, rows: WithdrawalRow[]) {
+    const sx = { withToken: () => ({ redeemWithPermit: async () => ({ txHash: '0xburned' }) }) };
+    const logs: string[] = [];
+    const d = bitcoinWithdrawalDeps(cfg, {
+      mirrorToken: MBTC, sx, chain: t.view, store: t.store,
+      rows: {
+        pending: async () => rows.filter((r) => ['REQUESTED', 'BURNED', 'HELD'].includes(r.status)),
+        update: async (id, patch) => { Object.assign(rows.find((r) => r.id === id)!, patch); },
+      },
+      now: () => t.clock.now, alarms: new Alarms(() => t.clock.now), log: (m) => { logs.push(m); },
+    });
+    return { run: () => runWithdrawals({ ...d, log: (m) => { logs.push(m); } }), logs };
+  }
+
+  it('1a. a row whose PLANNED payment holds the only treasury output is signed and paid next pass, not held for a refill', async () => {
+    const t = setup({ utxos: [600_000] });
+    const w = row(DEST.wpkh);
+    const r = runner(t, [w]);
+    t.store.dieBefore = 'SIGNED';
+    await r.run();
+    expect([...t.store.rows.values()][0].state).toBe('PLANNED');
+    expect(await r.run()).toMatchObject({ paid: 1 });
+    expect(w.status).toBe('PAID');
+    expect(r.logs.join('\n')).not.toMatch(/waiting for the hot wallet/);
+  });
+
+  it('1b. a row whose SIGNED payment met a broadcast outage is paid when the outage ends', async () => {
+    const t = setup({ utxos: [600_000] });
+    const w = row(DEST.wpkh);
+    const r = runner(t, [w]);
+    t.outage.next = 1;
+    await r.run();
+    expect([...t.store.rows.values()][0].state).toBe('SIGNED');
+    expect(await r.run()).toMatchObject({ paid: 1 });
+    expect(w).toMatchObject({ status: 'PAID', payTx: [...t.store.rows.values()][0].txid });
+  });
+
+  it('1c. a row with no payment yet still waits while the treasury is short', async () => {
+    const t = setup({ utxos: [100_000] });
+    const w = row(DEST.wpkh);
+    const r = runner(t, [w]);
+    expect(await r.run()).toMatchObject({ paid: 0 });
+    expect(r.logs.join('\n')).toMatch(/waiting for the hot wallet/);
+    expect(t.store.rows.size).toBe(0);
+  });
+
+  /** A broadcast payment whose input is then spent by another transaction (a double spend), buried `depth` deep. */
+  async function conflicted(depth = N, utxos = [600_000, 600_000]) {
+    const t = setup({ utxos });
+    const w = row(DEST.wpkh);
+    const txid = await t.pay(w);
+    const rec = [...t.store.rows.values()][0];
+    const input = rec.inputs[0];
+    const other = { txid: txidOf('double-spend'), ins: [{ txid: input.txid, vout: input.vout }], outs: [{ script: '51', value: 1 }] };
+    t.chain.send(other); // evicts the payment: they conflict
+    if (depth > 0) t.chain.mine(depth);
+    return { t, w, txid, rec, other };
+  }
+
+  it('2. abandons a signed payment proven never to confirm, moves its withdrawal to STUCK, and a retry pays it afresh', async () => {
+    const { t, w, txid, other } = await conflicted();
+    expect((await findBitcoinPayment(t.deps(), w.redemptionRef)).status).toBe('PENDING');
+    const moved: { id: string; patch: unknown }[] = [];
+    const res = await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef, { updateWithdrawal: async (id, patch) => { moved.push({ id, patch }); } });
+    expect(res).toMatchObject({ abandoned: true, conflict: { txid: other.txid } });
+    expect(res.withdrawal).toEqual({ id: w.id, patch: { status: 'STUCK', error: expect.stringMatching(/can never confirm/) } });
+    expect(moved).toEqual([res.withdrawal]);
+    expect([...t.store.rows.values()][0].state).toBe('ABANDONED_CONFLICTED');
+    expect(t.store.claims.size).toBe(0);
+    expect(await findBitcoinPayment(t.deps(), w.redemptionRef)).toEqual({ status: 'NOT_FOUND' });
+    const again = await t.pay(w);
+    expect(again).not.toBe(txid);
+    const r = [...t.store.rows.values()][0];
+    expect(r).toMatchObject({ state: 'BROADCAST', replaced: [] });
+    expect(r.inputs[0].txid).not.toBe(other.ins[0].txid);
+    expect(t.store.rows.size).toBe(1);
+  });
+
+  it('2. refuses while any backend still knows a version, or one cannot say', async () => {
+    const { t, w, txid } = await conflicted();
+    t.chain.alsoKnown.add(txid);
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/known on chain/) });
+    t.chain.down.tx = true;
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/not every backend/) });
+    expect([...t.store.rows.values()][0].state).toBe('BROADCAST');
+  });
+
+  it.each([['unconfirmed', 0], ['only N-1 deep', N - 1]])('2. refuses when the conflicting spend is %s', async (_label, depth) => {
+    const { t, w } = await conflicted(depth as number);
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/no input is proven spent/) });
+    expect([...t.store.rows.values()][0].state).toBe('BROADCAST');
+  });
+
+  it('2. refuses when the conflicting spend is on a stale fork (its block is not the best chain one at that height)', async () => {
+    const { t, w, other } = await conflicted();
+    const real = t.view.tx;
+    t.view.tx = async (id: string) => {
+      const x = await real(id);
+      return id === other.txid && x ? { ...x, status: { ...x.status, block_hash: 'ab'.repeat(32) } } : x;
+    };
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/no input is proven spent/) });
+    expect([...t.store.rows.values()][0].state).toBe('BROADCAST');
+  });
+
+  it('2. refuses when the input is gone from the UTXOs only because one of our own versions spends it', async () => {
+    const t = setup({ utxos: [600_000] });
+    const w = row(DEST.wpkh);
+    await t.pay(w);
+    t.chain.forgetful = true; // no explorer shows our version, yet it spends the input
+    expect((await t.view.utxos(TREASURY)).map((u: { txid: string }) => u.txid)).not.toContain(txidOf('fund-0'));
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/no input is proven spent/) });
+  });
+
+  it('2. loses to a pass that confirmed it meanwhile', async () => {
+    const { t, w } = await conflicted();
+    const real = t.store.abandonConflicted.bind(t.store);
+    t.store.abandonConflicted = async (id, from) => {
+      await t.store.update(id, from, { state: 'CONFIRMED', confirmedTxid: 'cd'.repeat(32), blockHash: 'ef'.repeat(32), blockHeight: 1 });
+      return real(id, from);
+    };
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/changed meanwhile/) });
+    expect([...t.store.rows.values()][0].state).toBe('CONFIRMED');
+    expect(t.store.claims.size).toBe(1);
+  });
+
+  it('2. refuses a payment that is not signed and unconfirmed', async () => {
+    const t = setup();
+    const w = row(DEST.wpkh);
+    await t.pay(w);
+    t.chain.mine(N);
+    await t.watch();
+    expect(await abandonConflictedBitcoinPayment(t.deps(), w.redemptionRef)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/CONFIRMED/) });
+  });
+
+  it('3. refuses an upper-case deposit address of ours and the upper-case treasury', async () => {
+    const t = setup();
+    const { address } = depositAddress(cfg, '00000000-0000-4000-8000-000000000002');
+    t.store.deposits.add(address);
+    const refusal = async (dest: string) => { try { await t.pay(row(dest)); return ''; } catch (e) { return (e as Error).message; } };
+    expect(await refusal(address.toUpperCase())).toMatch(/deposit addresses/);
+    expect(await refusal(TREASURY.toUpperCase())).toMatch(/treasury/);
+    expect(t.sent).toEqual([]);
+  });
+
+  it('4. with an unchanged estimate, a replacement adds exactly the incremental relay fee on its size, at a strictly higher rate', async () => {
+    const t = setup();
+    await t.pay(row(DEST.wpkh, 5_000n, 60n));
+    const before = clone([...t.store.rows.values()][0]);
+    t.clock.now += REPLACE_AFTER_MS;
+    expect((await t.watch()).replaced).toBe(1);
+    const after = [...t.store.rows.values()][0];
+    const vsize = parse(after.rawTx!).vsize;
+    expect(after.feeSats - before.feeSats).toBe(BigInt(vsize)); // 1 sat/vB on its own size (BIP125 rule 4)
+    expect(after.feeRateMilli).toBeGreaterThan(before.feeRateMilli);
+  });
+
+  it('5. raises a payment still unconfirmed past the stall threshold, once per alarm interval, even while replacements are refused', async () => {
+    const t = setup();
+    await t.pay(row(DEST.wpkh, 5_000n, 60n));
+    t.chain.reject = 'insufficient fee'; // every replacement refused: the original stays pinned
+    t.clock.now += STALLED_ALERT_AFTER_MS - 1;
+    expect((await t.watch()).stalled).toBe(0);
+    expect(t.alerts.join('\n')).not.toMatch(/still unconfirmed/);
+    t.clock.now += 1;
+    expect((await t.watch()).stalled).toBe(1);
+    expect(t.alerts.filter((a) => /still unconfirmed 3 h/.test(a))).toHaveLength(1);
+    await t.watch();
+    expect(t.alerts.filter((a) => /still unconfirmed/.test(a))).toHaveLength(1);
+    expect([...t.store.rows.values()][0].replaced.length).toBeGreaterThan(0);
   });
 });

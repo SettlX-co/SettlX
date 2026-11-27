@@ -225,7 +225,7 @@ function toPayment(r: PaymentDbRow): BitcoinPaymentRecord {
     id: r.id, network: r.network, redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, destination: r.destination,
     netSats: r.netSats, ceilingSats: r.ceilingSats, inputs, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
     txid: r.txid, rawTx: r.rawTx, replaced, state: r.state as BitcoinPaymentState, version: r.version,
-    broadcastAt: r.broadcastAt, confirmedTxid: r.confirmedTxid, blockHash: r.blockHash, blockHeight: r.blockHeight,
+    broadcastAt: r.broadcastAt, confirmedTxid: r.confirmedTxid, blockHash: r.blockHash, blockHeight: r.blockHeight, createdAt: r.createdAt,
   };
 }
 
@@ -270,7 +270,7 @@ export function bitcoinPaymentStore(network: string): BitcoinPaymentStore {
             id: r.id, network, redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, destination: r.destination,
             netSats: r.netSats, ceilingSats: r.ceilingSats, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
             inputs: r.inputs.map((x) => ({ txid: x.txid, vout: x.vout, sats: x.sats.toString() })), replaced: [],
-            state: 'PLANNED', version: 0,
+            state: 'PLANNED', version: 0, createdAt: r.createdAt,
           }).onConflictDoNothing({ target: p.redemptionRef }).returning({ id: p.id });
           if (!inserted.length) return 'exists' as const;
           await q.insert(k).values(claimRows(r.id, r.inputs));
@@ -285,7 +285,7 @@ export function bitcoinPaymentStore(network: string): BitcoinPaymentStore {
       try {
         return await db.transaction(async (q) => {
           const done = await q.update(p).set({ ...paymentColumns(patch), version: sql`${p.version} + 1`, updatedAt: new Date() })
-            .where(and(eq(p.id, id), eq(p.state, from.state), eq(p.version, from.version), inArray(p.state, ['PLANNED', 'ABANDONED'])))
+            .where(and(eq(p.id, id), eq(p.state, from.state), eq(p.version, from.version), inArray(p.state, ['PLANNED', 'ABANDONED', 'ABANDONED_CONFLICTED'])))
             .returning({ id: p.id });
           if (!done.length) throw new PaymentNotPlanned();
           await q.delete(k).where(eq(k.paymentId, id));
@@ -306,6 +306,16 @@ export function bitcoinPaymentStore(network: string): BitcoinPaymentStore {
       return db.transaction(async (q) => {
         const done = await q.update(p).set({ state: 'ABANDONED', version: sql`${p.version} + 1`, updatedAt: new Date() })
           .where(and(eq(p.id, id), eq(p.state, 'PLANNED'), eq(p.version, version))).returning({ id: p.id });
+        if (!done.length) return false;
+        await q.delete(k).where(eq(k.paymentId, id));
+        return true;
+      });
+    },
+    async abandonConflicted(id, from) {
+      return db.transaction(async (q) => {
+        const done = await q.update(p).set({ state: 'ABANDONED_CONFLICTED', version: sql`${p.version} + 1`, updatedAt: new Date() })
+          .where(and(eq(p.id, id), eq(p.state, from.state), eq(p.version, from.version),
+            inArray(p.state, ['SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY']))).returning({ id: p.id });
         if (!done.length) return false;
         await q.delete(k).where(eq(k.paymentId, id));
         return true;

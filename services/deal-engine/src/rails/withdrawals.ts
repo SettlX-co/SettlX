@@ -80,8 +80,13 @@ export interface WithdrawalDeps {
   burn(w: WithdrawalRow): Promise<{ txHash: string | null }>;
   /** Pays `net` to the destination and `fee` to the fee account; idempotent on the memo. */
   pay(w: WithdrawalRow): Promise<string>;
-  /** What the treasury can pay, in mirror base units. */
-  treasuryBalance(): Promise<bigint>;
+  /**
+   * What the treasury can pay, in mirror base units, for `w` when given: a
+   * rail whose payment of `w` already holds its coins (Bitcoin's claimed
+   * outputs) counts them, so a row it has started paying is never held back
+   * as waiting for a refill. Rails that keep no such record ignore it.
+   */
+  treasuryBalance(w?: WithdrawalRow): Promise<bigint>;
   /**
    * Public payouts only: can the destination receive on its chain right now?
    * false holds the payout; null (cannot tell, e.g. Horizon down) skips this pass.
@@ -159,7 +164,7 @@ export async function runWithdrawals(d: WithdrawalDeps)
       }
     }
     if (status === 'BURNED') {
-      if ((await d.treasuryBalance()) < w.gross) {
+      if ((await d.treasuryBalance(w)) < w.gross) {
         // Back in the queue: nothing is wrong with it, the float is short.
         if (w.status === 'HELD') await d.update(w.id, { status: 'BURNED', error: null });
         log(`withdrawal ${w.id}: waiting for the hot wallet to be refilled`);

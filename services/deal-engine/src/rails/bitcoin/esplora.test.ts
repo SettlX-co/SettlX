@@ -232,6 +232,63 @@ describe('Esplora.tx', () => {
   });
 });
 
+describe('Esplora.txAnywhere', () => {
+  it('asks every backend: a 404 from a lagging one is not proof when another knows it', async () => {
+    const { fn, calls } = stub(text('Transaction not found', 404), json(tx(3)));
+    expect((await new Esplora([A, B], { fetch: fn }).txAnywhere(hex64(3)))?.txid).toBe(hex64(3));
+    expect(calls.map((c) => c.url)).toEqual([`${A}/tx/${hex64(3)}`, `${B}/tx/${hex64(3)}`]);
+  });
+
+  it('is null only when every backend answers 404', async () => {
+    const { fn } = stub(text('Transaction not found', 404), text('Transaction not found', 404));
+    expect(await new Esplora([A, B], { fetch: fn }).txAnywhere(hex64(3))).toBeNull();
+  });
+
+  it('throws rather than answer null when a backend cannot say (down or malformed)', async () => {
+    const { fn } = stub(text('Transaction not found', 404), text('bad gateway', 502));
+    await expect(new Esplora([A, B], { fetch: fn }).txAnywhere(hex64(3))).rejects.toThrow(/not every Esplora URL/);
+    const m = stub(text('<html>', 200), text('Transaction not found', 404));
+    await expect(new Esplora([A, B], { fetch: m.fn }).txAnywhere(hex64(3))).rejects.toThrow(/not every Esplora URL/);
+  });
+
+  it('refuses an id that is not 32 bytes of hex before any request', async () => {
+    const { fn, calls } = stub();
+    await expect(new Esplora([A], { fetch: fn }).txAnywhere('abc')).rejects.toThrow(/txid/i);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('Esplora.outspend', () => {
+  it('says whether an output is spent, and by which input of which transaction', async () => {
+    const spent = { spent: true, txid: hex64(7).toUpperCase(), vin: 1, status: { confirmed: true, block_height: 800_007, block_hash: hex64(70) } };
+    const { fn, calls } = stub(json({ spent: false }), json(spent));
+    const e = new Esplora([A], { fetch: fn });
+    expect(await e.outspend(hex64(3), 0)).toEqual({ spent: false });
+    expect(await e.outspend(hex64(3), 2)).toEqual({ spent: true, txid: hex64(7), vin: 1, status: spent.status });
+    expect(calls.map((c) => c.url)).toEqual([`${A}/tx/${hex64(3)}/outspend/0`, `${A}/tx/${hex64(3)}/outspend/2`]);
+  });
+
+  it('treats a malformed answer as the backend failing and tries the next', async () => {
+    const { fn, calls } = stub(json({ spent: true, txid: 'nope', vin: 0 }), json({ spent: false }));
+    expect(await new Esplora([A, B], { fetch: fn }).outspend(hex64(3), 0)).toEqual({ spent: false });
+    expect(calls).toHaveLength(2);
+    const m = stub(json({ spent: 'yes' }));
+    await expect(new Esplora([A], { fetch: m.fn }).outspend(hex64(3), 0)).rejects.toThrow(/malformed/);
+    const n = stub(json({ spent: true, txid: hex64(7), vin: 0, status: { confirmed: true } }));
+    await expect(new Esplora([A], { fetch: n.fn }).outspend(hex64(3), 0)).rejects.toThrow(/malformed/);
+  });
+
+  it('falls back on a 5xx, and refuses a bad txid or index before any request', async () => {
+    const { fn } = stub(text('down', 503), json({ spent: false }));
+    expect(await new Esplora([A, B], { fetch: fn }).outspend(hex64(3), 0)).toEqual({ spent: false });
+    const m = stub();
+    const e = new Esplora([A], { fetch: m.fn });
+    await expect(e.outspend('abc', 0)).rejects.toThrow(/txid/i);
+    await expect(e.outspend(hex64(3), -1)).rejects.toThrow(/index/);
+    expect(m.calls).toEqual([]);
+  });
+});
+
 describe('Esplora.broadcast', () => {
   const RAW = '02000000' + '00'.repeat(60);
 

@@ -1411,7 +1411,9 @@ export const bitcoinSweeps = pgTable('bitcoin_sweeps', {
  * A Bitcoin withdrawal's payment (rails/bitcoin/payments.ts, design D8), one per
  * redemption reference: PLANNED -> SIGNED -> BROADCAST -> CONFIRMED, with
  * REORGED_AFTER_PAY (a confirmed one left the best chain: raised, never paid
- * again) and ABANDONED (an operator, only while never signed). The signed
+ * again), ABANDONED (an operator, only while never signed) and
+ * ABANDONED_CONFLICTED (an operator, only on the chain's proof that no version
+ * can ever confirm). The signed
  * transaction and its txid are written before any broadcast; a replacement by
  * fee keeps every earlier version in `replaced`, any of which confirming is the
  * payment. `version` is bumped by every write: the compare-and-set key.
@@ -1447,7 +1449,7 @@ export const bitcoinPayments = pgTable('bitcoin_payments', {
   byState: index('bitcoin_payments_state_idx').on(t.network, t.state),
 }));
 
-/** A treasury output claimed by a payment: unique per outpoint, so no two payments ever spend one; released only when it is ABANDONED. */
+/** A treasury output claimed by a payment: unique per outpoint, so no two payments ever spend one; released only when it is ABANDONED or ABANDONED_CONFLICTED. */
 export const bitcoinPaymentClaims = pgTable('bitcoin_payment_claims', {
   network: text('network').notNull(),
   txid: text('txid').notNull(),

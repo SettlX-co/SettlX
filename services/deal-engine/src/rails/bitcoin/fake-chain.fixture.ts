@@ -72,6 +72,9 @@ export class FakeChain {
     return (a.ins ?? []).some((i) => (b.ins ?? []).some((j) => i.txid === j.txid && i.vout === j.vout));
   }
 
+  /** Txids a second backend still knows after this one forgot them (txAnywhere answers them). */
+  readonly alsoKnown = new Set<string>();
+
   /** Whether a transaction is in the mempool (not mined, not dropped). */
   inMempool(txid: string): boolean { return this.mempool.has(txid); }
 
@@ -147,6 +150,20 @@ export class FakeChain {
         if (this.forgetful) return null;
         const t = this.txs.get(txid);
         return t ? this.esploraTx(t) : null;
+      },
+      txAnywhere: async (txid: string) => {
+        if (this.down.tx) throw new Error('not every Esplora URL could say whether it knows the transaction: a.test: HTTP 503');
+        const t = this.txs.get(txid);
+        if (t && !this.forgetful) return this.esploraTx(t);
+        if (this.alsoKnown.has(txid)) return { ...this.esploraTx(t ?? { txid, outs: [] }), txid };
+        return null;
+      },
+      outspend: async (txid: string, vout: number) => {
+        for (const t of this.txs.values()) {
+          const vin = (t.ins ?? []).findIndex((i) => i.txid === txid && i.vout === vout);
+          if (vin >= 0) return { spent: true, txid: t.txid, vin, status: this.status(t.txid) };
+        }
+        return { spent: false };
       },
       utxos: async (addr: string): Promise<Utxo[]> => {
         const script = this.scriptOf.get(addr);

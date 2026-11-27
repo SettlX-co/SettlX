@@ -29,6 +29,8 @@ export interface Tx {
   vout: TxVout[];
   status: TxStatus;
 }
+/** Whether an output is spent, and if so by which input of which transaction (mempool spends included). */
+export interface Outspend { spent: boolean; txid?: string; vin?: number; status?: TxStatus }
 export interface Utxo { txid: string; vout: number; /** Satoshis. */ value: number; status: TxStatus }
 
 export interface EsploraOptions {
@@ -190,6 +192,41 @@ export class Esplora {
       if (t.txid.toLowerCase() !== txid.toLowerCase()) throw new Malformed('the answer is for a different transaction');
       return t;
     }, undefined, undefined, true);
+  }
+
+  /**
+   * One transaction as EVERY backend sees it: the transaction from the first
+   * that knows it, or null only when every backend answers that it does not
+   * (a 404). A lagging backend's 404 is not proof that a transaction is
+   * nowhere, so this asks them all; one that cannot answer (down, malformed)
+   * makes it throw rather than answer null.
+   */
+  async txAnywhere(txid: string): Promise<Tx | null> {
+    if (!isHex64(txid)) throw new Error('a txid is 32 bytes of hex');
+    const failures: string[] = [];
+    for (const base of this.urls) {
+      try {
+        const t = await new Esplora([base], { fetch: this.doFetch, timeoutMs: this.timeoutMs }).tx(txid);
+        if (t) return t;
+      } catch (e) {
+        failures.push(this.clean(e instanceof Error ? e.message : String(e)));
+      }
+    }
+    if (failures.length) throw new Error(`not every Esplora URL could say whether it knows the transaction: ${failures.join('; ')}`);
+    return null;
+  }
+
+  /** Whether output `vout` of `txid` is spent, and by what (mempool spends included). */
+  async outspend(txid: string, vout: number): Promise<Outspend> {
+    if (!isHex64(txid)) throw new Error('a txid is 32 bytes of hex');
+    if (!isCount(vout)) throw new Error('an output index is a whole number, 0 or more');
+    return this.call(`/tx/${txid}/outspend/${vout}`, (body) => {
+      const o = parseJson(body) as Outspend | null;
+      if (!o || typeof o !== 'object' || typeof o.spent !== 'boolean') throw new Malformed('an outspend has no spent flag');
+      if (!o.spent) return { spent: false };
+      if (!isHex64(o.txid) || !isCount(o.vin)) throw new Malformed('a spent output does not name its spending input');
+      return { spent: true, txid: o.txid.toLowerCase(), vin: o.vin, status: checkStatus(o.status) };
+    });
   }
 
   /**
