@@ -234,7 +234,7 @@ Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
 | POST | `/v1/deals/:id/securex/return-permit` | `{ signature, deadline }`, signed with the party's deal key; applied at once. |
 | GET | `/v1/rails/withdrawals/stuck` | SettlX operators. Payouts burned and failing (`STUCK`): still owed, no longer retried. |
 | POST | `/v1/rails/withdrawals/:id/retry` | SettlX operators. Back into the payout queue. |
-| POST | `/v1/rails/withdrawals/:id/return` | SettlX operators, passkey step-up `withdrawal-return`. Proven unpaid on its chain first (`ALREADY_PAID`, 409, when it was: marked paid, nothing returned); then closed (`RETURNED`), minted again on SecureX against that chain's collateral, and credited to the account (`WITHDRAW_REVERSED`). A payout on a rail whose money is not the USD mirror (Bitcoin, in mBTC) is never returned: `RETURN_REFUSED` (409), nothing read, minted or credited (there is no BTC ledger); retry it instead. A Bitcoin payout whose payment is still planned, signed or not yet buried cannot be proven unpaid: the return answers the error that names the abandon route to use. |
+| POST | `/v1/rails/withdrawals/:id/return` | SettlX operators, passkey step-up `withdrawal-return`. Proven unpaid on its chain first (`ALREADY_PAID`, 409, when it was: marked paid, nothing returned); then closed (`RETURNED`), minted again on SecureX against that chain's collateral, and credited to the account (`WITHDRAW_REVERSED`). A payout on a rail whose money is not the USD mirror (Bitcoin, in mBTC) is never returned: `RETURN_REFUSED` (409), nothing read, minted or credited (there is no BTC ledger); retry it instead. The refusal adds that an operator can first abandon its Bitcoin payment where the chain allows. |
 | POST | `/v1/rails/bitcoin/sweeps/:id/abandon` | SettlX operators. Gives up the open Bitcoin sweep the chain shows nowhere and none of whose inputs it shows spent; its deposits go to the next sweep. Runs under the Bitcoin pass lock: `BITCOIN_PASS_RUNNING` (409) while a pass runs. `200 { ok, abandoned: true, reason, sweepId }`, or `409 { error, code: 'NOT_ABANDONED', abandoned: false }` with the reason. Audited as `BITCOIN_SWEEP_ABANDONED`. `404` without a Bitcoin rail. |
 | POST | `/v1/rails/bitcoin/payments/:redemptionRef/abandon-unsigned` | SettlX operators. For a `STUCK` Bitcoin withdrawal (`WRONG_WITHDRAWAL_STATUS`, 409, otherwise; `404` when no withdrawal on the rail carries the reference) whose payment is only `PLANNED` (nothing signed was stored): the payment is abandoned and its treasury outputs released, so the withdrawal can be retried or, once there is a BTC ledger, returned. Same lock, answers and refusals as above. Audited as `BITCOIN_PAYMENT_ABANDONED` (`signed: false`). |
 | POST | `/v1/rails/bitcoin/payments/:redemptionRef/abandon-conflicted` | SettlX operators. For a `PAID`, `BURNED` or `STUCK` Bitcoin withdrawal whose signed payment the chain proves can never confirm (every version unknown to every explorer, and an input spent N blocks deep in the best chain by another transaction): the payment is `ABANDONED_CONFLICTED`, its outputs released, and the withdrawal moves to `STUCK` for a retry. `200` with the `conflict` and the `withdrawal` move; same lock and refusals. Audited as `BITCOIN_PAYMENT_ABANDONED` (`signed: true`). |
@@ -242,6 +242,71 @@ Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
 
 Finalising a SecureX deal (buyer) is refused with `ACCOUNT_SHORT` (409) when the
 buyer's account cannot fund the price and the guaranty fund.
+
+### Bitcoin rail
+
+Bitcoin (Phase A, test networks only; `docs/Mainnet-Readiness.md`, section H) is a rail
+whose money is the BTC mirror, mBTC: 6 decimals, 100 satoshis a unit. It is on when the
+network, the explorer URLs and the two secrets of `RAILS_BITCOIN_*` are set, and
+`SECUREX_BTC_TOKEN` is then required: the engine stops without it
+(`services/deal-engine/.env.example`).
+**No customer route offers it.** Every customer amount is in the USD mirror and BTC is
+not yet a deal or account currency, so the deposit, withdrawal, deal and loan routes list
+USD rails only. Bitcoin shows in the operator reports and the three operator routes
+below. The response shapes marked *unreachable* are implemented and tested against the
+adapter, and appear only once BTC is a deal or account currency
+(`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
+
+**Operator routes.** SettlX operators (`requireSettlx`, as `/v1/rails/withdrawals/:id/retry`).
+No passkey step-up yet: it is required before mainnet and waits for the web
+(`Mainnet-Readiness.md`, H11). None mints, burns or credits anything. Each runs under the
+rail's pass lock and changes records only.
+
+| Method | Path | Takes | Succeeds with |
+|---|---|---|---|
+| POST | `/v1/rails/bitcoin/sweeps/:id/abandon` | `:id` a sweep id (a uuid) | `200 { ok: true, abandoned: true, reason, sweepId }`. The open sweep is given up only when its transaction is known to no backend and each input is off the best chain or still unspent at its deposit address; its deposits are free for the next sweep. |
+| POST | `/v1/rails/bitcoin/payments/:redemptionRef/abandon-unsigned` | `:redemptionRef` the withdrawal's redemption reference, `0x` and 64 hex digits | `200 { ok: true, abandoned: true, reason, withdrawalId }`. For a `STUCK` withdrawal whose payment record is only `PLANNED` (nothing signed was stored): the record becomes `ABANDONED` and its treasury outputs are released. The withdrawal can then be retried, or returned once a BTC ledger exists. |
+| POST | `/v1/rails/bitcoin/payments/:redemptionRef/abandon-conflicted` | `:redemptionRef` as above | `200 { ok: true, abandoned: true, reason, withdrawalId, conflict: { input, txid, height }, withdrawal: { id, patch } }`. For a `PAID`, `BURNED` or `STUCK` withdrawal whose signed payment can never confirm: every version of the transaction is unknown to every backend, and one of its inputs is spent, at least N blocks deep on the best chain, by another transaction. The record becomes `ABANDONED_CONFLICTED`, its outputs are released and the withdrawal moves to `STUCK` (`patch` is `{ status: 'STUCK', error }`), so a retry pays it afresh. A repeat (the first run's row update failed, or a second press) answers `200 { abandoned: true, already: true, reason, withdrawalId }` and moves a row still `PAID` or `BURNED` to `STUCK`. |
+
+Refusals, in the order they are made:
+
+| Status | Body | When |
+|---|---|---|
+| `404` | `{ error: 'this deployment has no Bitcoin rail' }` | No Bitcoin rail is configured. |
+| `400` | `{ error: 'the sweep id must be a uuid' }` or `{ error: 'the redemption reference must be 0x and 64 hex digits' }` | A malformed parameter, answered before the lock is asked or anything is read. |
+| `409` | `{ error, code: 'BITCOIN_PASS_RUNNING' }` | A Bitcoin pass holds the rail's lock. Nothing was changed; try again once it ends. |
+| `404` | `{ error }` | No withdrawal on the rail carries the redemption reference. |
+| `409` | `{ error, code: 'WRONG_WITHDRAWAL_STATUS', withdrawalId }` | The withdrawal is not `STUCK` (abandon-unsigned) or not `PAID`, `BURNED` or `STUCK` (abandon-conflicted). |
+| `409` | `{ error, code: 'NOT_ABANDONED', abandoned: false }` | The chain does not prove it: the reason says which check failed (a version still known to a backend, a backend that cannot answer, no conflicting spend yet, one under N deep, one on a stale fork, a payment already confirmed or replaced meanwhile, or a payment record that names another withdrawal). |
+
+Each success is audited: `BITCOIN_SWEEP_ABANDONED`, or `BITCOIN_PAYMENT_ABANDONED` with
+`signed: false` (abandon-unsigned) or `signed: true` and the `conflict`
+(abandon-conflicted; `already: true` on a repeat).
+
+**Reports.** Operators only.
+
+| Method | Path | Bitcoin in it |
+|---|---|---|
+| GET | `/v1/rails/reserves` | One entry per Bitcoin rail after the USD rails, with the same keys as a USD entry (`hot`, `inflow`, `vaultCap`, `vaults`, `moves`, `backing`, `owed`, `held`, `atRisk`, `covered`, `shortfall`, `reserved`) read in mBTC's decimals, plus `kind: 'bitcoin'`, `currency: 'BTC'`, `protected: false`, a `note` (Phase A: one hot key, no vault, nothing protected), `treasurySats` (what the treasury address holds, satoshis, confirmed or not), and `maxTreasury` (the configured ceiling in mBTC, `null` for none). `hot.balance` and `held` are the treasury in mBTC rounded down; `atRisk` equals `held`: the whole treasury. `covered` is whether `held` covers what is minted on the rail plus what is owed to burned withdrawals; it reads false between a mint and the sweep that moves it to the treasury. A rail whose explorer cannot be read is listed with the same keys, every figure zero, `covered: false` and `unavailable: true`; it never fails the other entries. |
+| GET | `/v1/rails/map` | `chains` lists every running rail, Bitcoin included. A Bitcoin entry has `currency: 'BTC'`, `protected: false`, a `note`, its treasury as `hot` and `held`, all of it as `atRisk`, `mintedOnSecurex` read in mBTC, `covered`, `free` (what it can pay out now: the smaller of its backing and its capacity, less what is queued), and the stuck and held counts as other entries; unreadable, it is `{ network, unavailable: true, currency: 'BTC', protected: false, ... }` zeroed. `securex.btc` is `{ token, minted, backed, earlierOrigins }` for the mBTC mirror, and `checks.btcMintedIsBacked` compares its supply with the backing of the Bitcoin origins (the USD `everythingMintedIsBacked` is computed as before and never counts a Bitcoin origin). |
+
+**Refusals on existing routes.**
+
+| Route | Answer |
+|---|---|
+| `POST /v1/rails/withdrawals/:id/return` | `409 { error, code: 'RETURN_REFUSED' }` for a payout on a rail whose money is not the USD mirror (Bitcoin): it is never returned, because a return re-mints in the USD mirror and credits the USDC ledger, and there is no BTC ledger. Nothing is read, minted or credited. Retry it instead; the refusal adds that an operator can first abandon its Bitcoin payment where the chain allows (the abandon routes above). It comes after the STUCK check and the passkey step-up. Behind it, the Bitcoin adapter's payment lookup throws, never answering "unpaid", while a payment is planned, signed or not yet N deep. |
+| `POST /v1/admin/fiat-currencies`, `PUT /v1/admin/fiat-currencies/:code/bank`, `DELETE /v1/admin/fiat-currencies/:code` | `409 { error, code: 'CURRENCY_RESERVED' }` for `BTC`, before any lookup: BTC is Bitcoin's, its mirror is recorded apart (`SECUREX_BTC_TOKEN`), and it is never a fiat currency. A fiat mirror cannot be given to it by `npm run fiat:token` either (`npm run btc:token` deploys mBTC). |
+
+A refused, never-burned Bitcoin account withdrawal is not credited back to the USDC ledger by the accounts pass: it stays `FAILED` and an alarm is raised, since there is no BTC ledger.
+
+**Response shapes added, *unreachable* until BTC is a deal or account currency.** All
+additive: a Stellar or EVM answer is byte-identical.
+
+| Where | Addition |
+|---|---|
+| Deposit views (deal, account and loan deposits: `GET /v1/deals/:id/securex/deposits`, the account deposits) | On a Bitcoin row: `sats` (a string: the amount asked for, in satoshis, mirror units x 100) and `paymentRequest` (a BIP-21 URI, `bitcoin:<address>?amount=<BTC>`); `address` is the deposit's own Taproot address. No `escrow`, `token` or `chainId`. |
+| `POST /v1/account/withdrawals` and `POST /v1/deals/:id/securex/withdrawals` (`201`) | `quotes: [{ network, destination, amount, fee, net, minerFee }]`, one per leg, only when a leg's rail fixed a fee at the request (Bitcoin's miner fee, in mBTC, rounded up to a mirror unit). `fee` is the 0.2% plus `minerFee`; `net` is what the destination receives. Absent otherwise. |
+| `RailView.kind` (the rail views operators read) | Can be `'bitcoin'`; its `asset` is `{ code: 'BTC', token }` and `devnet` is `false`: a Bitcoin test network cannot mint on demand, so there is no devnet-pay for it. |
 
 ## Compliance records
 

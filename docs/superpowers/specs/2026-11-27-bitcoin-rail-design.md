@@ -1,6 +1,6 @@
 # Bitcoin rail: design
 
-Date: 2026-11-27. Status: proposed, not built. Decisions D1 to D3 were taken by the user on 2026-11-27 (option A, a rail interface first, match Bitcredit's test network).
+Date: 2026-11-27. Status on 2026-11-27: Tasks 1 to 6 and 8a are built and reviewed on the branch `bitcoin-rail`, and deployed nowhere: the rail interface, chain access and derivation, deposits and sweeps, withdrawals and the payment record, the adapter with the reserve report, the rails map and the operator routes, and the rail's SQL run against a real Postgres. Not built: Task 7 (the web app), the rest of Task 8 (the regtest end to end and a devnet run), Phase B (the vaults), and 6b (BTC as a deal and account currency: `docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`, proposed, not scheduled). Open items: `docs/Mainnet-Readiness.md`, section H. Decisions D1 to D3 were taken by the user on 2026-11-27 (option A, a rail interface first, match Bitcredit's test network).
 
 ## Goal
 
