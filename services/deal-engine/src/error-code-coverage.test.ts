@@ -43,6 +43,9 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 at finalisation when the buyer\'s account was debited for this deal at one amount and the '
     + 'funding now needs another. Nothing more moved; the sentence says SettlX settles the difference '
     + 'by hand, which no screen of the app can do.',
+  CURRENCY_RESERVED:
+    'A 409 when an operator lists, moves or removes BTC as a fiat currency. BTC is the code of Bitcoin (the mBTC mirror); '
+    + 'the sentence says so, nothing was changed, and there is no screen to route to.',
   RETURN_REFUSED:
     'A 409 when an operator returns a stuck Bitcoin payout to an account: there is no BTC ledger, nothing was read, '
     + 'minted or credited, and the sentence says to retry it instead (the retry button on the same row).',

@@ -83,7 +83,7 @@ import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, normaliseWallet, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
-import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError } from './fiat/banks';
+import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError, reservedCurrencyRefusal } from './fiat/banks';
 import { backingRow, withReport, type BackingRow } from './fiat/backing';
 import { arrivalAmounts, baseToMoney, centsText, fiatWireAmount, moneyToBase } from './fiat/amounts';
 import {
@@ -4730,6 +4730,8 @@ app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req,
   const b = (req.body as any) ?? {};
   const code = normaliseCurrency(b.code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) return reply.code(409).send({ error: reserved, code: 'CURRENCY_RESERVED' });
   const named = !(b.bankId === undefined || b.bankId === null || b.bankId === '');
   // Adding one already listed changes nothing, and is not recorded as a change;
   // naming another bank for it is a move, which has its own route.
@@ -4760,6 +4762,8 @@ app.put('/v1/admin/fiat-currencies/:code/bank', { preHandler: requireSettlx }, a
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) return reply.code(409).send({ error: reserved, code: 'CURRENCY_RESERVED' });
   const row = await repo.fiatCurrency(code);
   if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
   const askedBank = (req.body as any)?.bankId;
@@ -4777,6 +4781,8 @@ app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, asy
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) return reply.code(409).send({ error: reserved, code: 'CURRENCY_RESERVED' });
   const row = await repo.fiatCurrency(code);
   if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
   // A currency with a mirror token stays listed (its token is written once), and one a live deal is in waits for it.

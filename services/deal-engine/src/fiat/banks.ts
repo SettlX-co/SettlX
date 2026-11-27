@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { BTC } from '@settlx/shared';
 
 /**
  * Partner banks (platform modes part C). Each fiat currency is held by one
@@ -26,6 +27,20 @@ export function mayActForBank(caller: { role?: string; institution?: string }, b
 export function offeredCurrencies(rows: FiatCurrencyRow[], banks: Array<{ id: string; active: boolean }>): string[] {
   const active = new Set(banks.filter((b) => b.active).map((b) => b.id));
   return rows.filter((r) => !!r.token && active.has(r.bankId)).map((r) => r.code).sort();
+}
+
+/**
+ * Why a code may not be a fiat currency at all, or null: BTC is Bitcoin's (its
+ * mBTC mirror is recorded as SECUREX_BTC_TOKEN, never as a fiat_currencies
+ * row), so a fiat row named BTC would collide with it: a deal "in BTC" would
+ * resolve to that row's token and bank, and a fiat mirror deployed for it
+ * would be a second mBTC. Refused when listing, moving or removing, and by
+ * the fiat token script.
+ */
+export function reservedCurrencyRefusal(code: string): string | null {
+  return code === BTC.code
+    ? `${code} is Bitcoin's (the mBTC mirror, SECUREX_BTC_TOKEN), not a fiat currency: it cannot be listed or held by a bank`
+    : null;
 }
 
 /**

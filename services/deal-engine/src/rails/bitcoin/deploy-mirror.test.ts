@@ -6,8 +6,10 @@ const ADDR = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
 
 it('names the BTC mirror as the fiat mirrors are named: m and the code, 6 decimals', () => {
   expect(btcMirrorArgs()).toEqual({ code: 'BTC', name: 'Mirror BTC', symbol: 'mBTC', decimals: 6 });
-  // The fiat script's own rule gives the same name for the same code.
-  expect(btcMirrorArgs()).toEqual(tokenArgs(['BTC'], MIRROR_DECIMALS));
+  // The fiat script's own naming rule (m and the code, the mirror decimals), which itself refuses BTC: it is not a fiat currency.
+  const eur = tokenArgs(['EUR'], MIRROR_DECIMALS);
+  expect(btcMirrorArgs()).toEqual({ code: 'BTC', name: eur.name.replace('EUR', 'BTC'), symbol: eur.symbol.replace('EUR', 'BTC'), decimals: eur.decimals });
+  expect(() => tokenArgs(['BTC'], MIRROR_DECIMALS)).toThrow(/BTC is Bitcoin's.*btc:token/);
   expect(btcMirrorArgs()).toEqual({ code: BTC.code, name: BTC.mirrorName, symbol: BTC.mirrorSymbol, decimals: BTC.mirrorDecimals });
 });
 

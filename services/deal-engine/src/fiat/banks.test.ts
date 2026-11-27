@@ -1,6 +1,6 @@
 import { ethers } from 'ethers';
 import {
-  bankOrigin, currencyRemovalRefusal, CurrencyTokenMissingError, dealTokenOf, mayActForBank, offeredCurrencies,
+  bankOrigin, currencyRemovalRefusal, CurrencyTokenMissingError, dealTokenOf, mayActForBank, offeredCurrencies, reservedCurrencyRefusal,
 } from './banks';
 
 const delubac = { id: 'b1', code: 'DELUBAC', active: true };
@@ -53,4 +53,9 @@ describe('dealTokenOf', () => {
     await expect(missing).rejects.toBeInstanceOf(CurrencyTokenMissingError);
     expect(lookup).not.toHaveBeenCalled();
   });
+});
+
+it("BTC is Bitcoin's and never a fiat currency: listing, moving or removing it is refused; every ISO code is not", () => {
+  expect(reservedCurrencyRefusal('BTC')).toMatch(/BTC is Bitcoin's .*SECUREX_BTC_TOKEN.*not a fiat currency/);
+  for (const code of ['EUR', 'USD', 'CHF', 'GBP']) expect(reservedCurrencyRefusal(code)).toBeNull();
 });
