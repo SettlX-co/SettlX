@@ -45,6 +45,7 @@ export const HELD_RETRY_MS = 5 * 60_000;
  * returns it to the account (POST /v1/rails/withdrawals/:id/return).
  */
 export const STUCK_AFTER_ATTEMPTS = 20;
+/** Every kind's permanent errors together (rails/stellar-adapter.ts, evm-adapter.ts hold them per kind); what a runner given no rail uses. */
 export const PERMANENT_PAYOUT_ERROR = /op_no_trust|op_no_destination|op_line_full|op_not_authorized|DeclaredCompromised|NotADestination|invalid address|bad address/i;
 
 export interface WithdrawalRow {
@@ -90,6 +91,8 @@ export interface WithdrawalDeps {
     status?: WithdrawalStatus; burnTx?: string | null; payTx?: string; error?: string | null; attempts?: number;
   }): Promise<void>;
   now?: () => number;
+  /** Whether a payout's error can never clear by retrying, by the rail's own errors; PERMANENT_PAYOUT_ERROR where not given. */
+  permanentError?(message: string): boolean;
   log?: (msg: string, detail?: unknown) => void;
 }
 
@@ -97,6 +100,7 @@ export async function runWithdrawals(d: WithdrawalDeps)
   : Promise<{ burned: number; paid: number; failed: number; stuck?: number; held?: number }> {
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
+  const permanent = (message: string) => (d.permanentError ? d.permanentError(message) : PERMANENT_PAYOUT_ERROR.test(message));
   let burned = 0, paid = 0, failed = 0, stuck = 0, held = 0;
   for (const w of await d.pending()) {
     const pub = isPublic(w);
@@ -169,11 +173,11 @@ export async function runWithdrawals(d: WithdrawalDeps)
         // until it is clear that trying again will not help.
         const message = (e as Error)?.message ?? String(e);
         const attempts = (w.attempts ?? 0) + 1;
-        if (pub && (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS)) {
+        if (pub && (permanent(message) || attempts >= STUCK_AFTER_ATTEMPTS)) {
           await d.update(w.id, { status: 'HELD', attempts, error: `payout held after ${attempts} attempt(s), retried every few minutes: ${message}` });
           log(`withdrawal ${w.id}: public payout HELD`, message);
           held++;
-        } else if (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS) {
+        } else if (permanent(message) || attempts >= STUCK_AFTER_ATTEMPTS) {
           await d.update(w.id, { status: 'STUCK', attempts, error: `payout stuck after ${attempts} attempt(s): ${message}` });
           log(`withdrawal ${w.id}: payout STUCK, needs an operator`, message);
           stuck++;

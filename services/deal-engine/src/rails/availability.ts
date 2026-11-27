@@ -1,5 +1,5 @@
 import { planLegs } from '@settlx/securex';
-import type { EvmNetwork } from '@settlx/shared';
+import type { Network } from './rail';
 
 /**
  * What each rail can pay out right now, and how a withdrawal is split.
@@ -16,7 +16,7 @@ import type { EvmNetwork } from '@settlx/shared';
  * customer's deposits on it.
  */
 
-export type Network = 'stellar-testnet' | EvmNetwork;
+export type { Network };
 
 export interface RailLimits {
   network: Network;

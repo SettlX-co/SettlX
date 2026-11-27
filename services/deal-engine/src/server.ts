@@ -32,7 +32,7 @@ import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
 import { keyAddress, verifyPartySignature } from './securex/seats';
-import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
+import { stellarRail, devnetReceiver, receivesAsset } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
@@ -41,12 +41,11 @@ import { startMail } from './mail/runtime';
 import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
-import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
+import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railFor, railOf, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
-import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRails, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
+import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
 import { freeOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
 import { applyReserve, reservedByChain } from './rails/reserve';
-import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
@@ -73,7 +72,7 @@ import * as mfa from './mfa';
 import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
-import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
+import { checkCreate, checkAccept, normaliseWallet, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
 import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError } from './fiat/banks';
 import { backingRow, withReport, type BackingRow } from './fiat/backing';
@@ -5171,8 +5170,7 @@ async function devnetPayLoanDeposit(loan: DealLoan, depositId: string) {
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return { status: 409, body: { error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' } };
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const r = railOf(dep.network as Network);
-  const txHash = r.kind === 'stellar' ? await devnetPay(r.rail, dep.accountRef, amount) : await devnetDeposit(r.rail, amount, dep.accountRef);
+  const txHash = await railFor(dep.network as Network).devnetDeposit(dep.accountRef, amount);
   return { status: 200, body: { txHash } };
 }
 
@@ -5412,12 +5410,12 @@ async function describeRail(network: Network) {
   const devnet = (await securexEnv()).chainId === DEVNET_CHAIN_ID;
   const r = railOf(network);
   if (r.kind === 'stellar') {
-    return { ...railDescription(network), asset: { code: r.rail.asset.code, issuer: r.rail.asset.issuer! }, devnet: devnet && !!r.rail.issuer };
+    return { ...railDescription(network), asset: { code: railFor(network).assetCode(), issuer: r.rail.asset.issuer! }, devnet: devnet && !!r.rail.issuer };
   }
   // Known once read; a chain whose RPC is down must not fail every deal view, so it is described without.
   const decimals = await tokenUnitsOf(r.rail).then((u) => u.decimals, () => undefined);
   return {
-    ...railDescription(network, decimals), asset: { code: 'USDC', token: await r.rail.token.getAddress() },
+    ...railDescription(network, decimals), asset: { code: railFor(network).assetCode(), token: await r.rail.token.getAddress() },
     escrow: await r.rail.escrow.getAddress(), devnet: devnet && r.rail.testToken, testToken: r.rail.testToken,
   };
 }
@@ -5577,23 +5575,15 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   const units = await railUnitsOf(network);
   const gross = depositGrossOn(want, units);
   const depositId = randomUUID();
-  let account: string;
-  let origin: string;
-  if (network === 'stellar-testnet') {
-    const rail = stellarRail()!;
-    const kp = depositKeypair(rail, depositId);
-    try {
-      await openDepositAccount(rail, kp);
-    } catch (e: any) {
-      req.log.error({ err: e?.message }, 'could not open a Stellar deposit account');
-      return reply.code(502).send({ error: 'the Stellar network did not accept the new deposit account; try again', code: 'RAIL_UNAVAILABLE' });
-    }
-    account = kp.publicKey();
-    origin = originOf(network);
-  } else {
-    account = newAccountRef();
-    origin = originOf(network);
+  const adapter = railFor(network);
+  let opened: { account: string; origin: string };
+  try {
+    opened = await adapter.openDeposit(depositId);
+  } catch (e: any) {
+    req.log.error({ err: e?.message }, `could not open a ${adapter.label()} deposit account`);
+    return reply.code(502).send({ error: `the ${adapter.label()} network did not accept the new deposit account; try again`, code: 'RAIL_UNAVAILABLE' });
   }
+  const { account, origin } = opened;
   await repo.createDealDeposit({
     id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network, account, origin,
     gross: ethers.formatUnits(gross, pos.env.decimals),
@@ -5627,10 +5617,7 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const r = railOf(dep.network as Network);
-  const txHash = r.kind === 'stellar'
-    ? await devnetPay(r.rail, dep.accountRef, amount)
-    : await devnetDeposit(r.rail, amount, dep.accountRef);
+  const txHash = await railFor(dep.network as Network).devnetDeposit(dep.accountRef, amount);
   return reply.send({ txHash });
 });
 
@@ -6199,13 +6186,7 @@ function accountCaller(req: any, reply: any): { userId: string; sub: string } | 
 
 /** Open a deposit address on a rail: a fresh Stellar account, or a random reference for the deposit contract. */
 async function openRailDeposit(network: Network, depositId: string): Promise<{ account: string; origin: string }> {
-  if (network === 'stellar-testnet') {
-    const rail = stellarRail()!;
-    const kp = depositKeypair(rail, depositId);
-    await openDepositAccount(rail, kp);
-    return { account: kp.publicKey(), origin: originOf(network) };
-  }
-  return { account: newAccountRef(), origin: originOf(network) };
+  return railFor(network).openDeposit(depositId);
 }
 
 async function accountView(userId: string) {
@@ -6285,10 +6266,7 @@ app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const r = railOf(dep.network as Network);
-  const txHash = r.kind === 'stellar'
-    ? await devnetPay(r.rail, dep.accountRef, amount)
-    : await devnetDeposit(r.rail, amount, dep.accountRef);
+  const txHash = await railFor(dep.network as Network).devnetDeposit(dep.accountRef, amount);
   return reply.send({ txHash });
 });
 
@@ -6525,16 +6503,9 @@ app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, rep
 
   const refs: Array<{ redemptionRef: string; payoutNonce: string | null }> = [];
   for (const l of legs) {
-    if (l.network === 'stellar-testnet') {
-      const rail = stellarRail()!;
-      if (!(await trustsAsset(rail, l.destination))) {
-        return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
-      }
-      refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
-    } else {
-      const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
-      refs.push({ redemptionRef: await evmRedemptionRef(evmRail(l.network)!, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
-    }
+    const prepared = await railFor(l.network).prepareWithdrawal(l.destination, l.amount);
+    if (typeof prepared === 'string') return reply.code(400).send({ error: prepared });
+    refs.push(prepared);
   }
   const hw = hotWallet()!;
   await ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!);
@@ -6817,12 +6788,9 @@ async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown, mov
 
 function parseWithdrawal(network: Network, src: any, decimals: number, balance: bigint): { amount: bigint; destination: string } | string {
   let destination = String(src?.destination ?? '').trim();
-  if (network === 'stellar-testnet') {
-    if (!/^G[A-Z2-7]{55}$/.test(destination)) return 'the destination must be a Stellar account (G...)';
-  } else {
-    if (!ethers.isAddress(destination)) return 'the destination must be an Ethereum address (0x...)';
-    destination = ethers.getAddress(destination);
-  }
+  const refusal = railFor(network).validateDestination(destination);
+  if (refusal) return refusal;
+  destination = normaliseWallet(network, destination);
   let amount: bigint;
   try { amount = displayToBase(String(src?.amount ?? ''), decimals); } catch { return 'the amount must be a number'; }
   if (amount <= 0n) return 'the amount must be more than zero';
@@ -7032,17 +7000,9 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
   // honours only that one -- so the burn must carry exactly it.
   const refs: Array<{ redemptionRef: string; payoutNonce: string | null }> = [];
   for (const l of legs) {
-    if (l.network === 'stellar-testnet') {
-      const rail = stellarRail()!;
-      if (!(await trustsAsset(rail, l.destination))) {
-        return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
-      }
-      refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
-    } else {
-      const rail = evmRail(l.network)!;
-      const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
-      refs.push({ redemptionRef: await evmRedemptionRef(rail, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
-    }
+    const prepared = await railFor(l.network).prepareWithdrawal(l.destination, l.amount);
+    if (typeof prepared === 'string') return reply.code(400).send({ error: prepared });
+    refs.push(prepared);
   }
   if (typeof b.destroySignature === 'string') {
     const destroy = await destroyPayloadFor(t.deal.id, t.party);

@@ -28,16 +28,16 @@ import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
 import { platformSigner } from '../securex/seats';
-import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
+import { PERMANENT_PAYOUT_ERROR, runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
   assetBalance, depositKeypair, payWithdrawal, receivesAsset, stellarRail, sweepCredit, type StellarRail,
 } from './stellar';
 import {
-  depositEvent, evmOriginId, evmRail, evmRails, evmRedemptionRef, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
+  depositEvent, evmOriginId, evmRails, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
   sweepEscrow, tokenUnitsOf, type EvmRail,
 } from './evm';
-import type { Network } from './rail-of';
+import { availableRailAdapters, configuredRail, knownRail, type Network } from './rail-of';
 
 export type { Network };
 
@@ -57,11 +57,8 @@ export const sepoliaOrigin = evmOrigin;
 
 /** The rails this deployment has, by network. */
 export function availableRails(): Network[] {
-  // The EVM chains in registry order, Ethereum Sepolia first: it is the default chain wherever one is picked.
-  return [
-    ...evmRails().map((r) => r.network),
-    ...(stellarRail() ? ['stellar-testnet' as const] : []),
-  ];
+  // The EVM chains in registry order, Ethereum Sepolia first (it is the default chain wherever one is picked), then Stellar.
+  return availableRailAdapters().map((a) => a.network);
 }
 
 type Log = (msg: string, detail?: unknown) => void;
@@ -103,6 +100,7 @@ function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: 
       );
     },
     update: (id: string, patch: Parameters<WithdrawalDeps['update']>[1]) => repo.updateWithdrawal(id, patch),
+    permanentError: (message: string) => knownRail(network)?.permanentPayoutError(message) ?? PERMANENT_PAYOUT_ERROR.test(message),
     log,
   };
 }
@@ -314,11 +312,8 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
     // Deterministic in the collecting transfer: a payout recorded twice
     // (it cannot be: collect_ref is unique) would still burn and pay once.
     redemption: async (network, destination, gross, collectRef) => {
-      if (network === 'stellar-testnet') return stellarRail() ? { redemptionRef: publicRedemptionSeed(collectRef), payoutNonce: null } : null;
-      const rail = evmRail(network);
-      if (!rail) return null;
-      const nonce = publicPayoutNonce(collectRef);
-      return { redemptionRef: await evmRedemptionRef(rail, destination, gross, nonce), payoutNonce: nonce.toString() };
+      const rail = configuredRail(network);
+      return rail ? rail.publicRedemption(destination, gross, publicRedemptionSeed(collectRef), publicPayoutNonce(collectRef)) : null;
     },
     // Deal loans (loans/repay.ts): a financed deal's buyer repays SettlX first from what comes back. LOAN_REPAID is
     // written platform-level (the loan outlives the deal's erasure), in the repayment's own transaction.
