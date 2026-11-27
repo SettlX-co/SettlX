@@ -13,13 +13,15 @@ CREATE TABLE IF NOT EXISTS "bitcoin_deposit_addresses" (
   "attempt" integer NOT NULL,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
   "last_read_at" timestamp with time zone,
+  "last_attempt_at" timestamp with time zone,
   CONSTRAINT "bitcoin_deposit_addresses_address_unique" UNIQUE ("address"),
   CONSTRAINT "bitcoin_deposit_addresses_network_index_unique" UNIQUE ("network", "derivation_index"),
   CONSTRAINT "bitcoin_deposit_addresses_index_range" CHECK ("derivation_index" >= 0 AND "derivation_index" < 2147483648),
   CONSTRAINT "bitcoin_deposit_addresses_attempt_range" CHECK ("attempt" >= 0 AND "attempt" < 8)
 );
 --> statement-breakpoint
--- The watcher reads the addresses of the last 30 days every pass and older ones round-robin by last_read_at.
+-- The watcher reads the addresses of the last 30 days every pass and older ones round-robin by last_attempt_at
+-- (read or not, so an address that keeps failing goes to the back); last_read_at is the last successful read.
 CREATE INDEX IF NOT EXISTS "bitcoin_deposit_addresses_opened_idx" ON "bitcoin_deposit_addresses" ("network", "created_at");
 --> statement-breakpoint
 -- One output paying a deposit address, and where its credit stands. deposit_ref is the Issuer's mint reference

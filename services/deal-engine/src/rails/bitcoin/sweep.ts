@@ -35,10 +35,12 @@ import type { Log, VerifiedChain } from './deposits';
  *
  * NO STARVATION. Candidates are read already filtered to outputs worth more
  * than it costs to spend them at the current rate, largest first, so outputs
- * not worth sweeping can never fill every batch. A credited deposit still
- * unswept UNSWEPT_ALERT_AFTER_MS after it was first seen (dust at every rate
- * since, or an output that cannot be found) is raised for an operator, once
- * per alarm interval.
+ * not worth sweeping can never fill every batch. A credited deposit worth
+ * sweeping and still unswept UNSWEPT_ALERT_AFTER_MS after it was first seen
+ * (its output cannot be found, say) is raised for an operator on its own,
+ * largest first, once per alarm interval; the old dust (worth no more than it
+ * costs to spend) is one aggregated line, so it can neither hide a stuck large
+ * deposit nor alarm once per dust row forever.
  *
  * Secrets: the keys are derived when signing and dropped; no log line or
  * error carries a key, a seed or a signature.
@@ -87,8 +89,10 @@ export interface SweepStore {
   open(): Promise<SweepRecord | null>;
   /** CREDITED deposits in no sweep yet, oldest first. */
   candidates(limit: number, minSats: bigint): Promise<SweepUtxo[]>;
-  /** CREDITED deposits in no sweep, first seen before `before`, oldest first. */
-  stale(before: Date, limit: number): Promise<SweepUtxo[]>;
+  /** CREDITED deposits in no sweep, first seen before `before`, worth more than `minSats`, largest first. */
+  stale(before: Date, minSats: bigint, limit: number): Promise<SweepUtxo[]>;
+  /** How many CREDITED deposits in no sweep, first seen before `before`, are worth `minSats` or less, and their total. */
+  staleDust(before: Date, minSats: bigint): Promise<{ count: number; sats: bigint }>;
   /** Record the sweep and claim its deposits in one transaction; false when another sweep is open or a deposit is claimed. */
   plan(r: SweepRecord): Promise<boolean>;
   /** Compare-and-set of the sweep's state. */
@@ -204,23 +208,34 @@ export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
     return res;
   }
 
-  const stale = await d.store.stale(new Date(now() - UNSWEPT_ALERT_AFTER_MS), STALE_PER_PASS);
-  const taken = await plan(d, res, log, send);
+  const rate = rateFor(await c.feeEstimates());
+  // What spending one output costs now (at the floor rate when there is no estimate): below it, a deposit is dust.
+  const spendCost = feeFor(TAPROOT_INPUT_VBYTES, rate ?? MIN_SWEEP_FEE_RATE);
+  const before = new Date(now() - UNSWEPT_ALERT_AFTER_MS);
+  const stale = await d.store.stale(before, spendCost, STALE_PER_PASS);
+  const taken = await plan(d, res, log, send, rate);
   for (const u of stale) {
     if (taken.has(u.depositRef) || !alarms.should(`unswept:${u.depositRef}`)) continue;
-    alert(`bitcoin ${net}: a credited deposit is still unswept a day after it was first seen (worth less than it costs to spend, or its output cannot be found)`, {
+    alert(`bitcoin ${net}: credited deposit ${u.depositRef} (${u.sats} sat) is still unswept a day after it was first seen; its output may not be found`, {
       depositRef: u.depositRef, txid: u.txid, vout: u.vout, sats: u.sats.toString(), since: u.since.toISOString(),
+    });
+  }
+  const dust = await d.store.staleDust(before, spendCost);
+  if (dust.count > 0 && alarms.should('unswept-dust')) {
+    alert(`bitcoin ${net}: ${dust.count} credited deposit${dust.count === 1 ? '' : 's'} (${dust.sats} sat in all) worth no more than it costs to spend them stay unswept`, {
+      count: dust.count, sats: dust.sats.toString(), spendCost: spendCost.toString(),
     });
   }
   return res;
 }
 
 /** Build, record and send a new sweep; the deposit references it took. */
-async function plan(d: SweepDeps, res: SweepResult, log: Log, send: (s: SweepRecord) => Promise<boolean>): Promise<Set<string>> {
+async function plan(
+  d: SweepDeps, res: SweepResult, log: Log, send: (s: SweepRecord) => Promise<boolean>, rate: number | null,
+): Promise<Set<string>> {
   const net = d.network;
   const c = d.chain;
   const none = new Set<string>();
-  const rate = rateFor(await c.feeEstimates());
   if (rate === null) { log(`bitcoin ${net}: no fee estimate; sweeping waits`); return none; }
   if (rate > MAX_SWEEP_FEE_RATE) { log(`bitcoin ${net}: the fee rate is ${rate} sat/vB, above ${MAX_SWEEP_FEE_RATE}; sweeping waits`); return none; }
   // Only outputs worth more than they cost to spend, largest first: dust can never fill the batch.

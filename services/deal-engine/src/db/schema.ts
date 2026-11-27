@@ -1346,6 +1346,8 @@ export const bitcoinDepositAddresses = pgTable('bitcoin_deposit_addresses', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   /** When the deposit watcher last read its history: older addresses are read round-robin, least recent first. */
   lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+  /** When it last tried, read or not: the round-robin order, so an address that keeps failing goes to the back. */
+  lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
 }, (t) => ({
   indexUniq: unique('bitcoin_deposit_addresses_network_index_unique').on(t.network, t.derivationIndex),
   byOpened: index('bitcoin_deposit_addresses_opened_idx').on(t.network, t.createdAt),

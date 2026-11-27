@@ -5,10 +5,12 @@ const bitcoinRuns: unknown[][] = [];
 // The relay: what it was asked to issue, and in which token (the default client issues the deployment's USD mirror).
 const issued: { token: string; to: string; amount: bigint }[] = [];
 const USD_MIRROR = '0x00000000000000000000000000000000000000d5';
+let mirrorDecimals = 6;
 const clientIn = (token: string) => ({
+  tokenDecimals: async () => (token === USD_MIRROR ? 6 : mirrorDecimals),
   issueDeposit: async (to: string, amount: bigint) => { issued.push({ token, to, amount }); return { txHash: '0xmint' }; },
 });
-const sx = { tokenDecimals: async () => 6, ...clientIn(USD_MIRROR), withToken: (t: string) => clientIn(t) };
+const sx = { ...clientIn(USD_MIRROR), withToken: (t: string) => clientIn(t) };
 let securexOn = false;
 
 jest.mock('../securex.service', () => ({ securex: () => (securexOn ? { sx } : null) }));
@@ -31,7 +33,7 @@ import { railsTick, startRails } from './runtime';
 import type { DealRepository } from '../deal.repository';
 import type { BitcoinRailConfig } from './bitcoin/config';
 
-const VARS = ['RAILS_BITCOIN_NETWORK', 'RAILS_BITCOIN_ESPLORA_URLS', 'RAILS_BITCOIN_DEPOSIT_SEED', 'RAILS_BITCOIN_TREASURY_KEY', 'SECUREX_BTC_TOKEN'];
+const VARS = ['RAILS_BITCOIN_NETWORK', 'RAILS_BITCOIN_ESPLORA_URLS', 'RAILS_BITCOIN_DEPOSIT_SEED', 'RAILS_BITCOIN_TREASURY_KEY', 'SECUREX_BTC_TOKEN', 'SECUREX_TOKEN'];
 const MBTC = '0x00000000000000000000000000000000000000b7';
 
 /** A complete regtest Bitcoin rail in the environment (test values only). */
@@ -47,6 +49,7 @@ beforeEach(() => {
   bitcoinRuns.length = 0;
   issued.length = 0;
   securexOn = false;
+  mirrorDecimals = 6;
 });
 afterEach(() => { for (const v of VARS) { if (saved[v] === undefined) delete process.env[v]; else process.env[v] = saved[v]; } });
 
@@ -74,6 +77,37 @@ describe('the Bitcoin rail in the rails runtime', () => {
     expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN.*btc:token/);
     process.env.SECUREX_BTC_TOKEN = MBTC;
     expect(startRails(repo, () => undefined)).toEqual([]);
+  });
+
+  it('refuses SECUREX_BTC_TOKEN set to the USD mirror, in any case', () => {
+    configureRail();
+    process.env.SECUREX_TOKEN = USD_MIRROR;
+    process.env.SECUREX_BTC_TOKEN = USD_MIRROR.toUpperCase().replace('0X', '0x');
+    expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN is the USD mirror/);
+  });
+
+  it('refuses a SECUREX_BTC_TOKEN that is not strictly 0x and 40 hex digits (no ICAP, no bare hex)', () => {
+    configureRail();
+    for (const bad of ['XE7338O073KYGTWWZN0F2WZ0R8PX5ZPPZS', MBTC.slice(2), `${MBTC}00`, '0xZZ00000000000000000000000000000000000000']) {
+      process.env.SECUREX_BTC_TOKEN = bad;
+      expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN.*btc:token/);
+    }
+    process.env.SECUREX_TOKEN = USD_MIRROR;
+    process.env.SECUREX_BTC_TOKEN = MBTC;
+    expect(startRails(repo, () => undefined)).toEqual([]);
+  });
+
+  it('does not run the Bitcoin pass while the recorded mirror does not carry 6 decimals, and says so', async () => {
+    securexOn = true;
+    mirrorDecimals = 8;
+    const alerts: string[] = [];
+    const rt = { cfg: { network: 'bitcoin-testnet' } as BitcoinRailConfig, mirrorToken: MBTC };
+    await railsTick(repo, () => undefined, rt, (m) => { alerts.push(m); });
+    expect(bitcoinRuns).toHaveLength(0);
+    expect(alerts).toEqual([expect.stringMatching(/SECUREX_BTC_TOKEN .*8 decimals/)]);
+    mirrorDecimals = 6;
+    await railsTick(repo, () => undefined, rt, (m) => { alerts.push(m); });
+    expect(bitcoinRuns).toHaveLength(1);
   });
 
   it('runs the Bitcoin pass in railsTick when it is configured, with the error-level alert, and not otherwise', async () => {

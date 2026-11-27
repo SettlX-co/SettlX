@@ -3,7 +3,7 @@ import type { Credit } from '../deposits';
 import type { BitcoinRailConfig } from './config';
 import { depositAddress, taprootAddress } from './derive';
 import {
-  BITCOIN_LAPSED_READS_PER_PASS, MINT_FAILURES_BEFORE_ALERT, READ_FAILURES_BEFORE_ALERT,
+  BITCOIN_FAILED_RETRIES_PER_PASS, BITCOIN_PASS_BUDGET, BITCOIN_LAPSED_READS_PER_PASS, MINT_FAILURES_BEFORE_ALERT, READ_FAILURES_BEFORE_ALERT,
   bitcoinDepositRef, creditBitcoinDeposits, scriptOfAddress, verifiedChain,
   type BitcoinChain, type BitcoinCreditRow, type BitcoinCreditState, type BitcoinCreditStore, type BitcoinDepositDeps,
   type VerifiedChain, type WatchedBitcoinAddress,
@@ -33,9 +33,14 @@ class MemStore implements BitcoinCreditStore {
   swept = new Set<string>();
   readonly readLog: string[][] = [];
   async watched() { return this.watchedList.map((w) => ({ ...w, intent: w.intent && { ...w.intent } })); }
-  async markRead(addresses: string[], at: Date) {
-    this.readLog.push([...addresses]);
-    for (const w of this.watchedList) if (addresses.includes(w.address)) w.lastReadAt = at;
+  readonly attemptLog: string[][] = [];
+  async markRead(read: string[], attempted: string[], at: Date) {
+    this.readLog.push([...read]);
+    this.attemptLog.push([...attempted]);
+    for (const w of this.watchedList) {
+      if (attempted.includes(w.address)) w.lastAttemptAt = at;
+      if (read.includes(w.address)) w.lastReadAt = at;
+    }
   }
   async rows(recheckFrom: number) {
     return [...this.byRef.values()].filter((r) => !['CREDITED', 'DUST', 'EXPIRED_INTENT'].includes(r.state)
@@ -102,7 +107,7 @@ function setup(opts: { maxTreasury?: bigint | null; budget?: { ms: number; reads
     const openedAt = new Date(clock.now - ageDays * DAY);
     chain.scriptOf.set(address, scriptOfAddress(NETWORK, address));
     store.watchedList.push({
-      depositId: id, address, openedAt, lastReadAt: null,
+      depositId: id, address, openedAt, lastReadAt: null, lastAttemptAt: null,
       intent: intent === 'none' ? null : intent === 'default' ? { id, recipient: BUYER, openedAt, closed: false } : intent,
     });
     return address;
@@ -591,7 +596,7 @@ describe('creditBitcoinDeposits: alarms escalate and are rate-limited', () => {
     for (let i = 1; i < READ_FAILURES_BEFORE_ALERT; i++) { await t.pass(); t.clock.now += 15_000; }
     expect(t.alerts).toHaveLength(0);
     await t.pass();
-    expect(t.alerts.map((x) => x.msg)).toEqual([expect.stringMatching(/could not be read .* passes in a row/)]);
+    expect(t.alerts.map((x) => x.msg)).toEqual([expect.stringMatching(/could not be read .* attempts in a row/)]);
     t.clock.now += 15_000;
     await t.pass();
     expect(t.alerts).toHaveLength(1);
@@ -638,5 +643,47 @@ describe('creditBitcoinDeposits: alarms escalate and are rate-limited', () => {
     t.clock.now += ALERT_MIN_INTERVAL_MS;
     await t.pass();
     expect(t.alerts).toHaveLength(2);
+  });
+});
+
+describe('creditBitcoinDeposits: unreadable addresses cannot take the budget', () => {
+  it('reads and credits the readable deposits behind 200 addresses that never read, and retries those a few at a time', async () => {
+    const t = setup();
+    const bad = Array.from({ length: 200 }, (_, i) => t.addr(`bad-${i}`));
+    for (const b of bad) t.chain.unreadable.add(b);
+    const good = Array.from({ length: 3 }, (_, i) => t.addr(`good-${i}`));
+    // Two passes to settle: the first meets every address for the first time and stops at the budget.
+    expect((await t.pass()).budgetSpent).toBe(true);
+    t.clock.now += 15_000;
+    await t.pass();
+    // Steady state: payments arrive; the next single pass reads and credits all three.
+    for (const [i, g] of good.entries()) t.pay(`g${i}`, g, 100_000);
+    t.chain.mine(N);
+    const before = new Map(t.chain.attempts);
+    t.clock.now += 15_000;
+    const r = await t.pass();
+    expect(r.credited).toBe(3);
+    const failingTried = bad.filter((b) => (t.chain.attempts.get(b) ?? 0) > (before.get(b) ?? 0));
+    expect(failingTried.length).toBeLessThanOrEqual(BITCOIN_FAILED_RETRIES_PER_PASS);
+    expect(failingTried.length).toBeGreaterThan(0);
+    // Not abandoned: over enough passes every failing address is tried again, and its alarm fires.
+    for (let i = 0; i < 200 / BITCOIN_FAILED_RETRIES_PER_PASS * READ_FAILURES_BEFORE_ALERT + 2; i++) { t.clock.now += 15_000; await t.pass(); }
+    expect(bad.every((b) => (t.chain.attempts.get(b) ?? 0) >= READ_FAILURES_BEFORE_ALERT)).toBe(true);
+    expect(t.alerts.some((x) => /could not be read .* attempts in a row/.test(x.msg))).toBe(true);
+    expect(BITCOIN_FAILED_RETRIES_PER_PASS).toBeLessThan(BITCOIN_PASS_BUDGET.reads);
+  });
+
+  it('puts an address that failed behind the ones not tried since', async () => {
+    const t = setup({ budget: { ms: 60_000, reads: 2 } });
+    const a = t.addr('a');
+    const b = t.addr('b');
+    const c = t.addr('c');
+    t.chain.unreadable.add(a);
+    await t.pass(); // tries a (fails) and b
+    t.clock.now += 15_000;
+    await t.pass(); // c, never tried, before a, which failed
+    expect(t.store.attemptLog[1][0]).toBe(c);
+    expect(t.store.attemptLog[0]).toEqual(expect.arrayContaining([a]));
+    expect(b).toBeDefined();
   });
 });

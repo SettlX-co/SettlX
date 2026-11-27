@@ -28,6 +28,7 @@ function stores() {
     open: async () => { asked.push('open sweep'); return null; },
     candidates: async () => [],
     stale: async () => [],
+    staleDust: async () => ({ count: 0, sats: 0n }),
     plan: async () => false,
     advance: async () => false,
     swept: async () => undefined,

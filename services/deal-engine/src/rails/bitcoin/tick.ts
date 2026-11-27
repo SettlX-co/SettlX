@@ -41,8 +41,8 @@ export function bitcoinRuntime(
   let mirrorToken: string | null;
   try {
     mirrorToken = recordedBtcMirror(env);
-  } catch {
-    throw new Error(`the Bitcoin rail is configured but ${BTC_MIRROR_TOKEN_ENV} is not an address: ${how} (btc:token)`);
+  } catch (e) {
+    throw new Error(`the Bitcoin rail is configured but ${(e as Error).message}: ${how} (btc:token)`);
   }
   if (!mirrorToken) throw new Error(`the Bitcoin rail is configured but ${BTC_MIRROR_TOKEN_ENV} is not set: ${how} (btc:token)`);
   return { cfg, mirrorToken };

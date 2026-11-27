@@ -65,21 +65,23 @@ export function bitcoinCreditStore(network: string): BitcoinCreditStore {
     async watched(): Promise<WatchedBitcoinAddress[]> {
       // Every address within the horizon (a database read); the pass chooses which few to read on chain.
       const rows = await db.select({
-        depositId: a.depositId, address: a.address, openedAt: a.createdAt, lastReadAt: a.lastReadAt,
+        depositId: a.depositId, address: a.address, openedAt: a.createdAt, lastReadAt: a.lastReadAt, lastAttemptAt: a.lastAttemptAt,
         intentId: i.id, recipient: i.recipient, status: i.status, intentOpenedAt: i.createdAt,
       }).from(a)
         .leftJoin(i, and(eq(i.id, a.depositId), eq(i.network, network)))
         .where(and(eq(a.network, network), sql`${a.createdAt} > now() - ${days(DEPOSIT_WATCH_DAYS + BITCOIN_LAPSED_WATCH_DAYS)}`));
       return rows.map((r) => ({
-        depositId: r.depositId, address: r.address, openedAt: r.openedAt, lastReadAt: r.lastReadAt,
+        depositId: r.depositId, address: r.address, openedAt: r.openedAt, lastReadAt: r.lastReadAt, lastAttemptAt: r.lastAttemptAt,
         intent: r.intentId && r.recipient && r.intentOpenedAt
           ? { id: r.intentId, recipient: r.recipient, openedAt: r.intentOpenedAt, closed: r.status === 'EXPIRED' }
           : null,
       }));
     },
-    async markRead(addresses: string[], at: Date) {
-      if (!addresses.length) return;
-      await db.update(a).set({ lastReadAt: at }).where(and(eq(a.network, network), inArray(a.address, addresses)));
+    async markRead(read: string[], attempted: string[], at: Date) {
+      if (attempted.length) {
+        await db.update(a).set({ lastAttemptAt: at }).where(and(eq(a.network, network), inArray(a.address, attempted)));
+      }
+      if (read.length) await db.update(a).set({ lastReadAt: at }).where(and(eq(a.network, network), inArray(a.address, read)));
     },
     async rows(recheckFrom: number) {
       const rows = await db.select().from(c).where(and(eq(c.network, network), sql`(
@@ -155,12 +157,17 @@ export function bitcoinSweepStore(network: string): SweepStore {
         .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), gt(c.sats, minSats)))
         .orderBy(desc(c.sats), asc(c.depositRef)).limit(limit);
     },
-    async stale(before: Date, limit: number): Promise<SweepUtxo[]> {
+    async stale(before: Date, minSats: bigint, limit: number): Promise<SweepUtxo[]> {
       return db.select({
         depositRef: c.depositRef, address: c.address, index: a.derivationIndex, txid: c.txid, vout: c.vout, sats: c.sats, since: c.createdAt,
       }).from(c).innerJoin(a, and(eq(a.depositId, c.depositId), eq(a.address, c.address)))
-        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), lt(c.createdAt, before)))
-        .orderBy(asc(c.createdAt)).limit(limit);
+        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), lt(c.createdAt, before), gt(c.sats, minSats)))
+        .orderBy(desc(c.sats), asc(c.depositRef)).limit(limit);
+    },
+    async staleDust(before: Date, minSats: bigint) {
+      const [r] = await db.select({ n: sql<number>`count(*)::int`, s: sql<string>`coalesce(sum(${c.sats}), 0)::text` }).from(c)
+        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), lt(c.createdAt, before), sql`${c.sats} <= ${minSats}`));
+      return { count: Number(r?.n ?? 0), sats: BigInt(r?.s ?? '0') };
     },
     async plan(r: SweepRecord) {
       try {

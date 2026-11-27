@@ -28,6 +28,10 @@ export class FakeChain {
   feeRates: Record<string, number> = { '1': 20, '6': 5, '144': 1 };
   /** Set to make the next calls of a kind fail as a backend outage would. */
   down = { tx: false, addressTxs: false };
+  /** Addresses whose history always fails to read (a backend refusing them, or past the client's page cap). */
+  readonly unreadable = new Set<string>();
+  /** addressTxs calls by address. */
+  readonly attempts = new Map<string, number>();
   /** A lagging backend: answers null for every tx() while set. */
   forgetful = false;
   /** Raw transactions broadcast, by txid, and what broadcasting one says when it is rejected. */
@@ -92,7 +96,9 @@ export class FakeChain {
       tip: async () => this.height,
       blockHash: async (h: number) => this.hashes[h] ?? null,
       addressTxs: async (addr: string) => {
+        this.attempts.set(addr, (this.attempts.get(addr) ?? 0) + 1);
         if (this.down.addressTxs) throw new Error('all 1 Esplora URLs failed: a.test: HTTP 503');
+        if (this.unreadable.has(addr)) throw new Error('the history of this address is more than 40 pages long (25 confirmed transactions each): not reading part of it');
         const script = this.scriptOf.get(addr);
         return [...this.txs.values()]
           .filter((t) => t.outs.some((o) => o.address === addr || (script !== undefined && o.script === script))

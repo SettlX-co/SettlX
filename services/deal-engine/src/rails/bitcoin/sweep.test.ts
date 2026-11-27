@@ -34,8 +34,13 @@ class MemSweeps implements SweepStore {
     return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.sats > minSats)
       .sort((a, b) => (a.sats === b.sats ? 0 : a.sats > b.sats ? -1 : 1)).slice(0, limit);
   }
-  async stale(before: Date, limit: number) {
-    return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.since < before).slice(0, limit);
+  async stale(before: Date, minSats: bigint, limit: number) {
+    return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.since < before && c.sats > minSats)
+      .sort((a, b) => (a.sats === b.sats ? 0 : a.sats > b.sats ? -1 : 1)).slice(0, limit);
+  }
+  async staleDust(before: Date, minSats: bigint) {
+    const dust = this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.since < before && c.sats <= minSats);
+    return { count: dust.length, sats: dust.reduce((s, c) => s + c.sats, 0n) };
   }
   async plan(r: SweepRecord) {
     this.events.push(`plan ${r.txid}`);
@@ -262,9 +267,24 @@ describe('sweepBitcoinDeposits: no starvation', () => {
     expect(t.alerts).toHaveLength(0);
     t.clock.now += UNSWEPT_ALERT_AFTER_MS + 1;
     await t.pass();
-    expect(t.alerts).toEqual([expect.stringMatching(/unswept/)]);
+    expect(t.alerts).toEqual([expect.stringMatching(/1 credited deposits? .*unswept/)]);
     await t.pass();
     expect(t.alerts).toHaveLength(1);
+  });
+
+  it('cannot be blinded by dust: a stuck large deposit is raised on its own, the dust in one line', async () => {
+    const t = setup();
+    for (let i = 0; i < 25; i++) t.credit(`dust-${i}`, 150);
+    t.clock.now += 1_000;
+    // A large credited deposit whose output cannot be found (never on this chain): never swept.
+    const lost = depositAddress(cfg, 'lost');
+    t.store.credits.push({ depositRef: 'ref-lost', address: lost.address, index: lost.index, txid: txidOf('lost'), vout: 0, sats: 900_000n, since: new Date(t.clock.now) });
+    t.chain.mine(N);
+    t.clock.now += UNSWEPT_ALERT_AFTER_MS + 1;
+    await t.pass();
+    expect(t.alerts).toHaveLength(2);
+    expect(t.alerts.filter((m) => /ref-lost/.test(m) || /900000/.test(m))).toHaveLength(1);
+    expect(t.alerts.filter((m) => /25 credited deposits/.test(m))).toHaveLength(1);
   });
 });
 

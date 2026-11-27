@@ -89,7 +89,13 @@ import { btcDepositSplit } from './fees';
  * WHAT A PASS READS (and its cost). Every pass reads the addresses opened in
  * the last BITCOIN_CREDIT_WINDOW_DAYS and those with a payment not final;
  * addresses older than that (up to the store's horizon) are read round-robin,
- * BITCOIN_LAPSED_READS_PER_PASS a pass, least recently read first. Reading
+ * BITCOIN_LAPSED_READS_PER_PASS a pass, least recently tried first. Order is by
+ * the last ATTEMPT, not the last successful read, so an address that fails
+ * goes to the back; and at most BITCOIN_FAILED_RETRIES_PER_PASS addresses whose
+ * previous attempt failed are tried in one pass, so a pile of unreadable
+ * addresses (dust-griefed past the client's page cap, or refused by a backend)
+ * can never take the budget from the others. They are still retried, a few a
+ * pass in turn, and raised once they keep failing. Reading
  * stops when the pass budget (BITCOIN_PASS_BUDGET: calls and time) is spent,
  * so this rail cannot hold up the others; the addresses it did not reach are
  * read first next pass, and nothing at them is judged meanwhile.
@@ -117,8 +123,10 @@ const DAY_MS = 86_400_000;
 export const BITCOIN_LAPSED_READS_PER_PASS = 20;
 /** What one pass may spend reading addresses: Esplora calls, and wall time. */
 export const BITCOIN_PASS_BUDGET = { reads: 150, ms: 5_000 } as const;
-/** An address whose history cannot be read this many passes in a row (an outage, or more than the client's page cap) is raised. */
+/** An address whose history cannot be read this many attempts in a row (an outage, or more than the client's page cap) is raised. */
 export const READ_FAILURES_BEFORE_ALERT = 4;
+/** Addresses whose previous attempt failed that one pass may try again: their share of the budget, at most. */
+export const BITCOIN_FAILED_RETRIES_PER_PASS = 10;
 /** A MINTING payment whose Issuer call fails this many passes in a row is raised. */
 export const MINT_FAILURES_BEFORE_ALERT = 3;
 
@@ -159,8 +167,10 @@ export interface WatchedBitcoinAddress {
   address: string;
   /** When the address was reserved. */
   openedAt: Date;
-  /** When a pass last read its history; null never. */
+  /** When a pass last read its history successfully; null never. */
   lastReadAt: Date | null;
+  /** When a pass last tried to read it, successfully or not; null never. */
+  lastAttemptAt: Date | null;
   /** `closed`: the intent's status is EXPIRED (closed by hand); its age is judged against `openedAt`. */
   intent: { id: string; recipient: string; openedAt: Date; closed: boolean } | null;
 }
@@ -168,8 +178,8 @@ export interface WatchedBitcoinAddress {
 export interface BitcoinCreditStore {
   /** The deposit addresses within the store's horizon, each with its intent; the pass chooses which to read. */
   watched(): Promise<WatchedBitcoinAddress[]>;
-  /** Record that these addresses' histories were read at `at`. */
-  markRead(addresses: string[], at: Date): Promise<void>;
+  /** Record that `attempted` were tried at `at`, and that `read` (among them) were read. */
+  markRead(read: string[], attempted: string[], at: Date): Promise<void>;
   /** Every row not final (PENDING, HELD, MINTING, REORGED_AFTER_CREDIT), and the rest mined at or above `recheckFrom` or not mined. */
   rows(recheckFrom: number): Promise<BitcoinCreditRow[]>;
   /** Insert a new sighting; false when the reference is already recorded. */
@@ -341,20 +351,30 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
   const windowStart = started - BITCOIN_CREDIT_WINDOW_DAYS * DAY_MS;
   const open = new Set([...rows.values()].filter((r) => !['CREDITED', 'DUST', 'EXPIRED_INTENT'].includes(r.state)).map((r) => r.address));
   const isHot = (w: WatchedBitcoinAddress) => w.openedAt.getTime() > windowStart || open.has(w.address);
-  const byLastRead = (a: WatchedBitcoinAddress, b: WatchedBitcoinAddress) =>
-    (a.lastReadAt?.getTime() ?? -1) - (b.lastReadAt?.getTime() ?? -1);
-  const hot = watched.filter(isHot).sort(byLastRead);
-  const lapsed = watched.filter((w) => !isHot(w)).sort(byLastRead).slice(0, BITCOIN_LAPSED_READS_PER_PASS);
+  // Least recently TRIED first: a failed read moves an address to the back like a successful one.
+  const byLastAttempt = (a: WatchedBitcoinAddress, b: WatchedBitcoinAddress) =>
+    (a.lastAttemptAt?.getTime() ?? -1) - (b.lastAttemptAt?.getTime() ?? -1);
+  const failedLast = (w: WatchedBitcoinAddress) =>
+    w.lastAttemptAt !== null && (w.lastReadAt === null || w.lastReadAt.getTime() < w.lastAttemptAt.getTime());
+  const hot = watched.filter(isHot).sort(byLastAttempt);
+  const lapsed = watched.filter((w) => !isHot(w)).sort(byLastAttempt).slice(0, BITCOIN_LAPSED_READS_PER_PASS);
 
   // 2. Read their histories (deposit addresses only: a short history, unlike the treasury's), within the budget.
   const read = new Set<string>();
+  const attempted = new Set<string>();
   const seen = new Map<string, Sighting>();
   let calls = 0;
+  let retries = 0;
   for (const w of [...hot, ...lapsed]) {
     if (calls >= budget.reads || now() - started >= budget.ms) {
       res.budgetSpent = true;
       log(`bitcoin ${net}: the pass budget is spent; the addresses left are read first next pass`, { read: read.size });
       break;
+    }
+    // Failed last time: only a few a pass, so they can never take the budget from the others.
+    if (failedLast(w)) {
+      if (retries >= BITCOIN_FAILED_RETRIES_PER_PASS) continue;
+      retries++;
     }
     let script: string;
     try {
@@ -365,6 +385,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
     }
     let txs;
     calls++;
+    attempted.add(w.address);
     const readKey = `read:${w.address}`;
     try {
       txs = await c.addressTxs(w.address);
@@ -372,7 +393,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
       log(`bitcoin ${net}: could not read deposit ${w.depositId}'s address, will retry`, String(e));
       const n = alarms.failed(readKey);
       if (n >= READ_FAILURES_BEFORE_ALERT) {
-        raise(readKey, `bitcoin ${net}: deposit ${w.depositId}'s address could not be read ${n} passes in a row; payments to it are not judged`, {
+        raise(readKey, `bitcoin ${net}: deposit ${w.depositId}'s address could not be read ${n} attempts in a row; payments to it are not judged`, {
           depositId: w.depositId, error: String(e),
         });
       }
@@ -394,7 +415,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
   }
 
   res.read = read.size;
-  if (read.size) await d.store.markRead([...read], new Date(now()));
+  if (attempted.size) await d.store.markRead([...read], [...attempted], new Date(now()));
 
   // 3. A payment seen for the first time is recorded PENDING before anything is decided about it.
   for (const [ref, s] of seen) {

@@ -39,6 +39,12 @@ import {
 } from './evm';
 import { availableRailAdapters, configuredRail, knownRail, type Network } from './rail-of';
 import { bitcoinRuntime, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
+import { BTC_MIRROR_DECIMALS, BTC_MIRROR_TOKEN_ENV } from './bitcoin/mirror';
+import { Alarms } from './bitcoin/alarms';
+
+/** The BTC mirror tokens read on chain as carrying the mBTC decimals (checked once per process), and the alarm's rate limit. */
+const mbtcChecked = new Set<string>();
+const mbtcAlarms = new Alarms();
 
 export type { Network };
 
@@ -371,7 +377,20 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
     const net = bitcoin.cfg.network;
     try {
       // Minted in mBTC, never through the default client (the deployment's USD mirror): D1, BTC stays BTC.
-      const r = await bitcoinTick(repo, sx.withToken(bitcoin.mirrorToken), bitcoin.cfg, log, alert);
+      const mbtc = sx.withToken(bitcoin.mirrorToken);
+      // The recorded mirror must carry the mBTC decimals (read on chain through the same relay); until it does, no pass.
+      const token = bitcoin.mirrorToken.toLowerCase();
+      if (!mbtcChecked.has(token)) {
+        const decimals = await mbtc.tokenDecimals();
+        if (decimals !== BTC_MIRROR_DECIMALS) {
+          if (mbtcAlarms.should(`decimals:${token}`)) {
+            alert(`bitcoin ${net}: ${BTC_MIRROR_TOKEN_ENV} ${bitcoin.mirrorToken} carries ${decimals} decimals, not ${BTC_MIRROR_DECIMALS}: it is not the mBTC mirror; the Bitcoin pass does not run`);
+          }
+          throw new Error('the recorded BTC mirror is not mBTC');
+        }
+        mbtcChecked.add(token);
+      }
+      const r = await bitcoinTick(repo, mbtc, bitcoin.cfg, log, alert);
       const d = r.deposits;
       if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || d.budgetSpent || r.sweep?.planned || r.sweep?.confirmed)) {
         log(`rails pass: ${net}`, { ...d, sweep: r.sweep });
